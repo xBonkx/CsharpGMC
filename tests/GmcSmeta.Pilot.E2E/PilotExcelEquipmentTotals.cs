@@ -65,5 +65,38 @@ internal static class PilotExcelEquipmentTotals
                 p.Revision() == beforeRevision, "Failed import left a partial document/revision");
         }
         finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_equipment_rollback"); }
+
+        // OUTPUT alone would certify the identity even when a trigger silently
+        // changed its financial header. The new post-DML proof rejects it.
+        var beforeObjects = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.objects");
+        var beforePositions = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.positions");
+        var beforeSystems = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.systems");
+        var beforeAudit = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.change_log");
+        PilotRunner.Execute(conn, """
+            CREATE TRIGGER dbo.qa_equipment_header ON dbo.contracts AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE c SET transport_amount=transport_amount+1
+                FROM dbo.contracts c JOIN inserted i ON i.id=c.id
+                WHERE i.name=N'QA header fault';
+            END
+            """);
+        try
+        {
+            try
+            {
+                SqlServerExcelImport.Import(p.PilotConnection, null, "QA header fault", "header.xlsx",
+                    [new(block, "kp", "", "", "QA header fault")], beforeRevision);
+                throw new InvalidOperationException("Altered imported contract header was accepted");
+            }
+            catch (SqlException ex) when (ex.Number == 51007) { }
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.objects") == beforeObjects &&
+                PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.contracts") == count &&
+                PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.systems") == beforeSystems &&
+                PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.positions") == beforePositions &&
+                PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.change_log") == beforeAudit &&
+                p.Revision() == beforeRevision, "Altered header left a partial Excel import");
+        }
+        finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_equipment_header"); }
     }
 }

@@ -126,7 +126,10 @@ public partial class EstimateView : UserControl
 
     // Explicit isolated S-01 binding. The ordinary constructor keeps the
     // legacy reader/writer; this route never falls back to it.
-    internal EstimateView(DbConnection conn, DocRow doc, string sqlConnectionString, string? scopedNonce)
+    private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
+
+    internal EstimateView(DbConnection conn, DocRow doc, string sqlConnectionString, string? scopedNonce,
+        SqlWriteFeedCursor? scopedLaunchCursor = null)
     {
         _contractId = doc.Id;
         _objectId = doc.ObjectId;
@@ -136,6 +139,9 @@ public partial class EstimateView : UserControl
         _sqlConnectionString = !string.IsNullOrWhiteSpace(sqlConnectionString)
             ? sqlConnectionString
             : throw new InvalidOperationException("Для редактора требуется SQL Server.");
+        if (scopedLaunchCursor is { IsPartial: true } || scopedLaunchCursor is not null && scopedNonce is null)
+            throw new ArgumentException("Для S-01 требуется полный исходный cursor и nonce.", nameof(scopedLaunchCursor));
+        _scopedLaunchCursor = scopedLaunchCursor;
         if (scopedNonce is not null)
         {
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(_sqlConnectionString, scopedNonce);
@@ -546,7 +552,15 @@ public partial class EstimateView : UserControl
                     if (was != "estimate") _ = ReloadDocumentAsync(allowUnchanged: true);
                     break;
                 case "acts":
-                    EnsureContractActsWorkspace(ContractActsPanel).Bind(_sqlConnectionString, _contractId, _estimate.Title);
+                    var ks = EnsureContractActsWorkspace(ContractActsPanel);
+                    if (_scopedReadNonce is { } ksNonce)
+                    {
+                        if (_scopedCursor is not { IsPartial:false } ksCursor)
+                            throw new InvalidOperationException("Сначала обновите исходный снимок договора S-01.");
+                        ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate.Title, ksCursor);
+                    }
+                    else
+                        ks.Bind(_sqlConnectionString, _contractId, _estimate.Title);
                     break;
                 case "costs":
                     // Keep the selected subsection when returning from another main tab.
@@ -558,7 +572,8 @@ public partial class EstimateView : UserControl
                     {
                         using var timing = StartupTrace.Measure("estimate_lazy_procurement");
                         ContractProcurementHost.Content = _contractProcurementPane =
-                            new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce);
+                            new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce, _scopedCursor,
+                                () => _scopedReadNonce is null && !_detached);
                     }
                     else if (was != page) _contractProcurementPane.RefreshOnTabReturn();
                     break;
@@ -567,7 +582,9 @@ public partial class EstimateView : UserControl
                     {
                         using var timing = StartupTrace.Measure("estimate_lazy_shipments");
                         ContractShipmentsHost.Content = _contractShipmentsPane =
-                            new ShipmentsPane(_sqlConnectionString, _objectId, _estimate.ObjectName);
+                            new ShipmentsPane(_sqlConnectionString, _objectId, _estimate.ObjectName,
+                                () => _scopedReadNonce is null && !_detached, _scopedReadNonce,
+                                () => _scopedReadNonce is not null && !_detached, _scopedCursor);
                     }
                     else if (was != page) _contractShipmentsPane.RefreshOnTabReturn();
                     break;
@@ -895,7 +912,10 @@ public partial class EstimateView : UserControl
             _reloadTimer.Start();
             return;
         }
-        if (HasActiveCostGridEdit() || Keyboard.FocusedElement is TextBox editor && IsInside(editor, EstimateGrid))
+        if (HasActiveCostGridEdit() ||
+            (ScopedEstimateEditorReadbackPending
+                ? !TryFinishScopedEstimateEditorForReadback()
+                : Keyboard.FocusedElement is TextBox editor && IsInside(editor, EstimateGrid)))
         {
             _reloadTimer.Start();
             return;
@@ -968,7 +988,9 @@ public partial class EstimateView : UserControl
             if (prefetchedScoped is not null && !ScopedEstimateFeedContextCurrent()) return;
             if (Volatile.Read(ref _pendingWrites) != (ownedMoveReadback ? 1 : 0) ||
                 (ownedMoveReadback && _queuedMoveSteps.Count != 0) ||
-                HasActiveEstimateEdit() || HasActiveCostGridEdit())
+                HasActiveCostGridEdit() ||
+                (HasActiveEstimateEdit() &&
+                    (!ScopedEstimateEditorReadbackPending || !TryFinishScopedEstimateEditorForReadback())))
             {
                 _reloadTimer.Start(); // Last writer will re-arm this timer.
                 return;
@@ -979,7 +1001,8 @@ public partial class EstimateView : UserControl
             // Undo is lazy: only a document edited locally needs its snapshot.
             var needUndoCheckpoint = Volatile.Read(ref _undoCheckpointNeeded) != 0;
             var captureUndo = needUndoCheckpoint && MainWindow.Undo is not null;
-            var prepareInitialRows = _estimate is null && _rows.Count == 0;
+            var initialEstimateLoad = _estimate is null;
+            var prepareInitialRows = initialEstimateLoad && _rows.Count == 0;
             var prepareInitialArea = _uiSettings.AreaUnitVisible || _uiSettings.AreaTotalVisible;
             var reusableRevision = allowUnchanged && CanReusePublishedEstimate(_publishedEstimateRevision)
                 ? _publishedEstimateRevision : "";
@@ -990,13 +1013,16 @@ public partial class EstimateView : UserControl
                 var scopedNonce = _scopedReadNonce;
                 if (scopedNonce is not null && !await ReconcileScopedFinancialAsync(scopedNonce)) return;
                 token.ThrowIfCancellationRequested();
+                var scopedDisplayed = _scopedCursor;
+                var scopedObserved = _scopedFeedCursor;
                 var loaded = prefetchedScoped ?? await Task.Run(async () =>
                 {
                     // Explicit owned route: no legacy connection, revision or
                     // writer is opened beside the scoped protocol fixture.
                     if (scopedNonce is not null)
                         return await ReadOwnedEstimateSnapshotAsync(scopedNonce, token, scopedProbeCursor,
-                            scopedProbeKinds, reusableRevision).ConfigureAwait(false);
+                            scopedProbeKinds, reusableRevision, requiredDisplayed: scopedDisplayed,
+                            requiredObserved: scopedObserved).ConfigureAwait(false);
                     StartupTrace.Mark("estimate_sql_slot_wait_begin");
                     using (StartupTrace.MeasureElapsed("estimate_sql_slot_wait"))
                         await ReloadSqlSlots.WaitAsync(token).ConfigureAwait(false);
@@ -1009,6 +1035,8 @@ public partial class EstimateView : UserControl
                             opened = await SqlServerDatabase.OpenAsync(_sqlConnectionString, token).ConfigureAwait(false);
                         using var read = opened;
                         StartupTrace.Mark("estimate_sql_open_end");
+                        // Every legacy revision batch rechecks protocol admission on this
+                        // actual connection, including cache hits and Snapshot retries.
                         // First use the existing cheap global revision fence.
                         // If another writer overtakes it, prefer one coherent
                         // SQL SNAPSHOT (only when already enabled). Otherwise
@@ -1148,6 +1176,17 @@ public partial class EstimateView : UserControl
                     return;
                 }
 
+                if (scopedNonce != _scopedReadNonce) return;
+                if (scopedNonce is not null)
+                {
+                    if (!ReferenceEquals(scopedDisplayed, _scopedCursor) ||
+                        !ReferenceEquals(scopedObserved, _scopedFeedCursor)) return;
+                    if (loaded.ScopedCursor is not { IsPartial: false } candidate ||
+                        (scopedDisplayed is not null && !candidate.IsCompletedContinuationOf(scopedDisplayed)) ||
+                        (scopedObserved is not null && !candidate.IsCompletedContinuationOf(scopedObserved)))
+                        throw new SqlWriteDependencyException("Изменилось поколение истории S-01. Повторно откройте документ.");
+                }
+
                 if (loaded.Estimate is null)
                 {
                     // Recheck local state after await: an edit, pending focus,
@@ -1177,6 +1216,8 @@ public partial class EstimateView : UserControl
                     _scopedDiscountOriginal = loaded.DiscountOriginal;
                     _scopedArticleOriginal = loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null;
                     _scopedStructureIdentity = loaded.StructureIdentity;
+                    _scopedExcelAppendOriginal = loaded.ExcelAppendOriginal;
+                    _scopedPositionInsertOriginals = loaded.PositionInsertOriginals;
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;
                     ResetScopedQueue();
@@ -1207,6 +1248,7 @@ public partial class EstimateView : UserControl
                 if (identityChanged) IsEnabled = false;
                 var firstLoad = _estimate is null;
                 _publishedEstimateRevision = "";
+                if(loaded.ScopedCursor is not null) PrepareScopedInsertedPositionSelection(loaded,scopedContinuation);
                 StartupTrace.Mark("estimate_publish_begin");
                 using (StartupTrace.Measure("estimate_ui_publish"))
                     SetDocument(loaded.Estimate, metadata, loaded.StageParent, firstLoad ? initialRows : null);
@@ -1268,18 +1310,18 @@ public partial class EstimateView : UserControl
                 if (identityChanged)
                     SetStatus("Тип или принадлежность документа изменились. Нажмите F5 для повторного открытия.", true);
                 // The cache entry was initially added before its rows arrived.
-                if (Window.GetWindow(this) is MainWindow main)
+                if (Window.GetWindow(this) is MainWindow metadataOwner)
                 {
                     if (!identityChanged && !_detached)
                     {
                         // A newer shell snapshot must not be overwritten by
                         // an older restore-navigation projection.
-                        if (ReferenceEquals(main, navigationOwner) &&
-                            main.ScopedTrashNavigationGeneration == navigationGeneration)
+                        if (ReferenceEquals(metadataOwner, navigationOwner) &&
+                            metadataOwner.ScopedTrashNavigationGeneration == navigationGeneration)
                             restoredNavigation = loaded.TrashNavigation;
-                        main.PublishEstimateMetadata(this, metadata);
+                        metadataOwner.PublishEstimateMetadata(this, metadata);
                     }
-                    main.ScheduleEstimateCacheTrim();
+                    metadataOwner.ScheduleEstimateCacheTrim();
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -1328,8 +1370,8 @@ public partial class EstimateView : UserControl
 
     // Only the return-to-estimate tab may use this shortcut. Explicit
     // refresh, pending writes, stage views and recovery still read everything.
-    private bool CanReusePublishedEstimate(string observedRevision) =>
-        _estimate is not null && !_detached && !_serverConflict && !_inlineStagesOn &&
+    private bool CanReusePublishedEstimate(string observedRevision, bool allowInlineStages = false) =>
+        _estimate is not null && !_detached && !_serverConflict && (!_inlineStagesOn || allowInlineStages) &&
         !HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
         !_reloadTimer.IsEnabled && !_reloadAfterAttach &&
         _focusAfterReload is null && _focusSystemAfterReload is null &&

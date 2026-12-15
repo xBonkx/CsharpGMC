@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -8,7 +9,7 @@ internal static class SqlWritePreparation
 {
     internal static SqlWriteJournalResult Read(SqlConnection connection, SqlTransaction transaction,
         SqlWriteScopePlan plan, SqlWriteIntent intent, bool admitMissing, IReadOnlyList<string>? requiredKinds = null,
-        string? schema32FixtureNonce = null, Action? matchingTerminalObserved = null)
+        string? schema32FixtureNonce = null, Action? noMatchingTerminalObserved = null)
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         // The canonical first two locks are the exact operation and shared
@@ -37,18 +38,25 @@ internal static class SqlWritePreparation
         command.CommandText += "SELECT 1 AS preparation_completed;";
         // The journal receipt can be a large LOB; consume all result sets in order.
         using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
-        SqlWriteScopeLocks.ReadAcquisition(reader);
+        SqlWriteScopeLocks.ReadAcquisition(reader, 0, prefixCount);
         if (!reader.NextResult()) throw new InvalidDataException("Missing operation journal result.");
-        var prior = SqlWriteReceiptStore.ReadLookup(reader, intent, matchingTerminalObserved);
+        var prior = SqlWriteReceiptStore.ReadLookup(reader, intent, noMatchingTerminalObserved);
         if (hasDomain && prior.State == SqlWriteJournalState.NotRecorded)
         {
             if (!reader.NextResult()) throw new InvalidDataException("Missing domain lock result.");
-            SqlWriteScopeLocks.ReadAcquisition(reader);
+            SqlWriteScopeLocks.ReadAcquisition(reader, prefixCount, plan.Requests.Count - prefixCount);
         }
         // Consume through a final result: receiving the journal row alone does not establish that
         // the trailing admission succeeded. NextResult also propagates late SQL errors.
-        if (!reader.NextResult() || !reader.Read() || reader.GetInt32(0) != 1 || reader.Read() || reader.NextResult())
-            throw new InvalidDataException("SQL write preparation did not complete.");
+        ReadCompletion(reader);
         return prior;
+    }
+
+    internal static void ReadCompletion(DbDataReader reader)
+    {
+        if (!reader.NextResult() || reader.FieldCount != 1 ||
+            reader.GetName(0) != "preparation_completed" || reader.GetFieldType(0) != typeof(int) ||
+            !reader.Read() || reader.IsDBNull(0) || reader.GetInt32(0) != 1 || reader.Read() || reader.NextResult())
+            throw new InvalidDataException("SQL write preparation did not complete.");
     }
 }

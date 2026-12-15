@@ -16,20 +16,35 @@ public static partial class SqlServerCostOperations
     public static IReadOnlyList<SupplierCost> SupplierCosts(string connectionString, int contractId)
     {
         using var conn = SqlServerDatabase.Open(connectionString);
+        return ReadSupplierCosts(conn, null, contractId, false, default);
+    }
+
+    // Only the transport calculator needs this aggregate. Use the same
+    // calculation as the legacy dialog, with a transaction-owned range fence
+    // for the calculated write (not for ordinary article edits or read-only UI).
+    internal static IReadOnlyList<SupplierCost> ReadSupplierCosts(SqlConnection conn, SqlTransaction? tx,
+        long contractId, bool lockForWrite, CancellationToken token)
+    {
+        if (lockForWrite && tx is null)
+            throw new InvalidOperationException("Transport supplier proof requires a transaction.");
+        var hint = lockForWrite ? " WITH (HOLDLOCK)" : "";
         using var cmd = new SqlCommand(
             "SELECT p.name, par.name, p.qty, p.purchase_price, pr.cost_price, sup.name, " +
             "p.price, p.out_of_kp " +
-            "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "LEFT JOIN dbo.positions par ON par.id=p.parent_id " +
-            "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
-            "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
-            "WHERE sy.contract_id=@contract", conn);
+            "FROM dbo.positions p" + hint + " JOIN dbo.systems sy" + hint + " ON sy.id=p.system_id " +
+            "LEFT JOIN dbo.positions par" + hint + " ON par.id=p.parent_id " +
+            "LEFT JOIN dbo.procurement pr" + hint + " ON pr.position_id=p.id " +
+            "LEFT JOIN dbo.suppliers sup" + hint + " ON sup.id=pr.supplier_id " +
+            "WHERE sy.contract_id=@contract ORDER BY p.id", conn, tx);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         var states = new Dictionary<string, (double Total, int Rows, int Missing)>(
             StringComparer.Ordinal);
-        using var r = cmd.ExecuteReader();
+        token.ThrowIfCancellationRequested();
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         while (r.Read())
         {
+            token.ThrowIfCancellationRequested();
             var name = r.IsDBNull(0) ? "" : r.GetString(0);
             var parent = r.IsDBNull(1) ? null : r.GetString(1);
             if (EstimateStatistics.IsWorkName(name) ||
@@ -56,6 +71,10 @@ public static partial class SqlServerCostOperations
                 (decimal)FinanceReader.PythonRound(x.Value.Total, 2),
                 x.Value.Rows, x.Value.Missing, x.Key.Length == 0))
             .OrderBy(x => x.None ? 1 : 0).ThenByDescending(x => x.Total)
-            .ThenBy(x => x.Name.ToLowerInvariant(), StringComparer.Ordinal).ToList();
+            .ThenBy(x => x.Name.ToLowerInvariant(), StringComparer.Ordinal)
+            .ThenBy(x => x.Name, StringComparer.Ordinal).ToList();
     }
+
+    internal static string SupplierCostsFingerprint(IReadOnlyList<SupplierCost> costs) =>
+        SqlWriteFingerprint.ComputeJsonEvidence(costs);
 }

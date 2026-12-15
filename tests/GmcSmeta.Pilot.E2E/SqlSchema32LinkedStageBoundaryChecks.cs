@@ -1,0 +1,310 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+internal static class SqlSchema32LinkedStageBoundaryChecks
+{
+    internal static void Verify(string cs,string nonce,Guid session)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        var setup=Fixture("""
+            INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                archived,form,works_start)
+                VALUES(N'S1 legal stage boundary',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+            DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.agreements(object_id,number) VALUES(@obj,N'S1-STAGE-BOUNDARY');
+            DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                VALUES(@obj,N'main',N'S1 boundary base',N'',N'S1-STAGE-BOUNDARY',N'14.12.2026',22,0,0,N'',N'',0,
+                SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'');
+            DECLARE @base bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,base_contract_id)
+                VALUES(@obj,N'dop',N'S1 boundary annex',N'',N'1',N'14.12.2026',22,0,0,N'',N'',1,
+                SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'1',@base);
+            DECLARE @annex bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed,pnr_amount)
+                VALUES(@annex,N'1.1','20261214','20261201','20261214',0,20);
+            DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                VALUES(@annex,N'Stage-fence quantity system',0,N'',N'');
+            DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                VALUES(@sys,N'Stage-fence quantity row',10,20,0,0);
+            DECLARE @pos bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.act_lines(act_id,position_id,qty,price,work_price) VALUES(@act,@pos,1,20,0);
+            SELECT @base,@annex,@act,@pos;
+            """, null, 4);
+        var (baseId,annex,act,position)=(setup[0],setup[1],setup[2],setup[3]);
+        SqlActChargeOriginal Read(bool unstaged)=>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                SqlActChargeOriginal.Read(conn,tx,annex,act,SqlActChargeField.Pnr,ct,requireUnstaged:unstaged),
+                default).GetAwaiter().GetResult();
+
+        var original=Read(true);
+        if(original.Identity.BaseContractId!=baseId || original.Identity.Signed)
+            throw new InvalidOperationException("Expected a valid independent legal draft.");
+        var write=SqlActChargeCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,21m);
+        var ack=SqlWriteExecutor.Execute(cs,write.Intent,write);
+        var undo=write.CreateInverse(session,ack,Guid.NewGuid());
+        if(!SqlWriteReceipt.IsConfirmed(session,undo.Intent,SqlWriteExecutor.Execute(cs,undo.Intent,undo)))
+            throw new InvalidOperationException("Unstaged control inverse failed.");
+        SqlActQuantityCommand Quantity(decimal value)
+        {
+            var basis=SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,annex,act,[position])
+                .GetAwaiter().GetResult();
+            return SqlActQuantityCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),session,
+                new Dictionary<long,decimal> { [position]=value });
+        }
+        var quantity=Quantity(2m);
+        var quantityAck=SqlWriteExecutor.Execute(cs,quantity.Intent,quantity);
+        var quantityUndo=quantity.CreateInverse(session,quantityAck,Guid.NewGuid());
+        if(!SqlWriteReceipt.IsConfirmed(session,quantityUndo.Intent,SqlWriteExecutor.Execute(cs,quantityUndo.Intent,quantityUndo)))
+            throw new InvalidOperationException("Legal linked quantity control did not restore its own value.");
+        var preStage=Quantity(3m);
+        var stage=Fixture("""
+            IF EXISTS (SELECT 1 FROM dbo.contracts WHERE stage_of=@annex OR stage_of=@base)
+                THROW 51007,'Unexpected pre-existing stage edge',1;
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,stage_of,stage_no)
+            SELECT object_id,N'kp',N'S1 boundary stage',N'',N'',N'',22,0,0,N'',N'',2,
+                SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',id,1
+            FROM dbo.contracts WHERE id=@annex;
+            IF @@ROWCOUNT<>1 THROW 51007,'Stage edge not created',1;
+            SELECT CONVERT(bigint,SCOPE_IDENTITY());
+            """,cmd=>
+            {
+                cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
+                cmd.Parameters.Add("@base",SqlDbType.BigInt).Value=baseId;
+            },1)[0];
+        try
+        {
+            var staged=Read(false);
+            if(staged.Identity!=original.Identity || !staged.Value.Equals(original.Value))
+                throw new InvalidOperationException("Only a stage edge may differ in the staged control.");
+            var rejected=SqlWriteExecutor.Execute(cs,preStage.Intent,preStage);
+            if(rejected.State!=SqlWriteExecutionState.Rejected || rejected.Receipt is not null ||
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,preStage.Intent).State!=SqlWriteExecutionState.ConfirmedFenced)
+                throw new InvalidOperationException("Pre-stage quantity intent acquired a receipt after the stage boundary changed.");
+            var native=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                using var cmd=new SqlCommand("""
+                    SELECT al.qty FROM dbo.act_lines al
+                    JOIN dbo.acts a ON a.id=al.act_id
+                    WHERE a.contract_id=@doc AND al.act_id=@act AND al.position_id=@position;
+                    """,conn,tx);
+                cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=annex;
+                cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+                cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=position;
+                using var reader=cmd.ExecuteReader();
+                if(!reader.Read()) throw new InvalidOperationException("Original quantity disappeared.");
+                var qty=reader.GetDouble(0);
+                if(reader.Read() || reader.NextResult()) throw new InvalidOperationException("Ambiguous native quantity.");
+                return qty;
+            },default).GetAwaiter().GetResult();
+            if(native!=1d) throw new InvalidOperationException("Rejected quantity changed the native act line.");
+            var before=ReadDependentAmounts();
+            const decimal stagedPnr=23.25m;
+            var stageWrite=SqlActChargeCommand.CreateOwnedSchema32(nonce,staged,Guid.NewGuid(),session,stagedPnr);
+            var stageAck=SqlWriteExecutor.Execute(cs,stageWrite.Intent,stageWrite);
+            var field=stageAck.Receipt?.Changes.Single();
+            var expected=GmcSmeta.Core.Domain.KsFinancialPolicy.Calculate(before.Act.Materials,before.Act.Smr,
+                before.Act.Transport,stagedPnr,before.Act.VatRate,before.Act.VatOnTop,
+                before.Act.GrossAdjustmentCents,before.Act.DiscountPercent,before.Act.ManualTotalCents);
+            var after=ReadDependentAmounts();
+            if(!SqlWriteReceipt.IsConfirmed(session,stageWrite.Intent,stageAck) ||
+                field is null || field.Target!=SqlActChargeCommand.Target(staged) ||
+                !field.Before.Equals(staged.Value) || !field.After.Equals(SqlWriteValue.From((double)stagedPnr)) ||
+                after.Act.Pnr!=stagedPnr || after.Act.Total!=expected.Gross ||
+                after.Act.Ks3Net!=expected.Ks3Net || after.Act.Vat!=expected.Vat ||
+                !before.ContractMoney.SequenceEqual(after.ContractMoney) ||
+                !SqlWriteExecutor.Execute(cs,stageWrite.Intent,stageWrite).AlreadyRecorded)
+                throw new InvalidOperationException("Staged linked charge receipt or dependent sums diverged.");
+            var stageUndo=stageWrite.CreateInverse(session,stageAck,Guid.NewGuid());
+            if(!SqlWriteReceipt.IsConfirmed(session,stageUndo.Intent,SqlWriteExecutor.Execute(cs,stageUndo.Intent,stageUndo)))
+                throw new InvalidOperationException("Staged linked own inverse was not confirmed.");
+            var restored=ReadDependentAmounts();
+            if(restored.Act!=before.Act || !restored.ContractMoney.SequenceEqual(before.ContractMoney))
+                throw new InvalidOperationException("Staged linked own inverse did not restore canonical amounts.");
+            VerifyStageRead();
+            try { _=Read(true); }
+            catch(SqlWriteDependencyException) { return; }
+            throw new InvalidOperationException("Unstaged admission accepted a linked draft with a child stage.");
+        }
+        finally
+        {
+            _=Fixture("""
+                DELETE dbo.contracts WHERE id=@stage AND stage_of=@annex AND name=N'S1 boundary stage';
+                IF @@ROWCOUNT<>1 THROW 51007,'Unexpected stage cleanup count',1;
+                SELECT @stage;
+                """,cmd=>
+                {
+                    cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=stage;
+                    cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
+                },1);
+            var unblocked=Read(true);
+            if(unblocked.Identity!=original.Identity || !unblocked.Value.Equals(original.Value))
+                throw new InvalidOperationException("Removing only the stage edge did not restore admission.");
+        }
+
+        void VerifyStageRead()
+        {
+            SqlServerActs.ActDetails Exact(long doc,long id)=>
+                SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                    SqlServerActs.ReadDetails(conn,id,ct,tx,32,expectedContractId:doc),
+                    default).GetAwaiter().GetResult();
+            void Reject(long doc,long id)
+            {
+                try { _=Exact(doc,id); }
+                catch(SqlWriteDependencyException) { return; }
+                throw new InvalidOperationException("Inexact scoped act read was admitted.");
+            }
+            if(Exact(annex,act).ContractId!=annex)
+                throw new InvalidOperationException("Linked annex act read lost its owner.");
+            Reject(stage,act);
+            var ids=Fixture("""
+                UPDATE dbo.contracts SET agreement_id=(SELECT agreement_id FROM dbo.contracts WHERE id=@annex)
+                WHERE id=@stage AND stage_of=@annex;
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                    SELECT @stage,N'S1 stage read system',0,N'',N'',system_id FROM dbo.positions WHERE id=@pos;
+                DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
+                    VALUES(@sys,N'S1 stage read row',1,20,0,0,@pos);
+                DECLARE @row bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                    VALUES(@stage,N'S1-stage-read','2026-12-14','2026-12-01','2026-12-14',0);
+                DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price) VALUES(@act,@row,1,20,0);
+                SELECT @sys,@row,@act;
+                """,cmd=>
+                {
+                    cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=stage;
+                    cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
+                    cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
+                },3);
+            try
+            {
+                if(Exact(stage,ids[2]).ContractId!=stage)
+                    throw new InvalidOperationException("Stage act read lost its owner.");
+                Reject(annex,ids[2]);
+
+                // A stage parent must itself be a full document, not another stage or its remainder.
+                void ParentLink(long? parentId,bool rest) => _=Fixture("""
+                    UPDATE dbo.contracts SET stage_of=@parent,stage_rest=@rest WHERE id=@annex;
+                    SELECT @annex;
+                    """,cmd=>
+                    {
+                        cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
+                        cmd.Parameters.Add("@parent",SqlDbType.BigInt).Value=(object?)parentId??DBNull.Value;
+                        cmd.Parameters.Add("@rest",SqlDbType.Bit).Value=rest;
+                    },1);
+                try
+                {
+                    ParentLink(baseId,false);
+                    Reject(stage,ids[2]);
+                    ParentLink(null,true);
+                    Reject(stage,ids[2]);
+                }
+                finally { ParentLink(null,false); }
+
+                // An unlinked/manual position is valid, but cannot hide a foreign system source.
+                _=Fixture("""
+                    UPDATE dbo.positions SET stage_src=NULL WHERE id=@row;
+                    SELECT @row;
+                    """,cmd=>cmd.Parameters.Add("@row",SqlDbType.BigInt).Value=ids[1],1);
+                if(Exact(stage,ids[2]).ContractId!=stage)
+                    throw new InvalidOperationException("Unlinked stage act row was rejected.");
+                try
+                {
+                    _=Fixture("""
+                        UPDATE dbo.systems SET stage_sys_src=id WHERE id=@sys;
+                        SELECT @sys;
+                        """,cmd=>cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=ids[0],1);
+                    Reject(stage,ids[2]);
+                }
+                finally
+                {
+                    _=Fixture("""
+                        UPDATE dbo.systems SET stage_sys_src=(SELECT system_id FROM dbo.positions WHERE id=@pos) WHERE id=@sys;
+                        UPDATE dbo.positions SET stage_src=@pos WHERE id=@row;
+                        SELECT @row;
+                        """,cmd=>
+                        {
+                            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
+                            cmd.Parameters.Add("@row",SqlDbType.BigInt).Value=ids[1];
+                            cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=ids[0];
+                        },1);
+                }
+                if(Exact(stage,ids[2]).ContractId!=stage)
+                    throw new InvalidOperationException("Restored stage read was rejected.");
+                _=Fixture("""
+                    UPDATE dbo.positions SET stage_src=id WHERE id=@row;
+                    SELECT @row;
+                    """,cmd=>cmd.Parameters.Add("@row",SqlDbType.BigInt).Value=ids[1],1);
+                Reject(stage,ids[2]);
+            }
+            finally
+            {
+                _=Fixture("""
+                    DELETE dbo.act_lines WHERE act_id=@act;
+                    DELETE dbo.acts WHERE id=@act AND contract_id=@stage;
+                    DELETE dbo.positions WHERE id=@row AND system_id=@sys;
+                    DELETE dbo.systems WHERE id=@sys AND contract_id=@stage;
+                    UPDATE dbo.contracts SET agreement_id=NULL WHERE id=@stage AND stage_of=@annex;
+                    SELECT @stage;
+                    """,cmd=>
+                    {
+                        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=ids[2];
+                        cmd.Parameters.Add("@row",SqlDbType.BigInt).Value=ids[1];
+                        cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=ids[0];
+                        cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=stage;
+                        cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
+                    },1);
+            }
+        }
+
+        (SqlServerActs.ActInfo Act,SqlWriteValue[] ContractMoney) ReadDependentAmounts()=>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var current=SqlServerActs.ActsOfVersion(conn,checked((int)annex),tx,32,ct).Single(a=>a.Id==act);
+                using var query=new SqlCommand("""
+                    SELECT id,smr_amount,transport_amount,pnr_amount
+                    FROM dbo.contracts WHERE id IN (@base,@annex,@stage) ORDER BY id;
+                    """,conn,tx);
+                query.Parameters.Add("@base",SqlDbType.BigInt).Value=baseId;
+                query.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
+                query.Parameters.Add("@stage",SqlDbType.BigInt).Value=stage;
+                using var reader=query.ExecuteReader();
+                var money=new List<SqlWriteValue>(12);
+                while(reader.Read())
+                    for(var index=0;index<4;index++)
+                        money.Add(SqlWriteValue.From(reader.IsDBNull(index)?null:reader.GetValue(index)));
+                if(money.Count!=12 || reader.NextResult()) throw new InvalidOperationException("Missing linked or stage amounts.");
+                return (current,money.ToArray());
+            },default).GetAwaiter().GetResult();
+
+        long[] Fixture(string sql,Action<SqlCommand>? bind,int columns)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var cmd=new SqlCommand(sql,conn,tx);
+            bind?.Invoke(cmd);
+            long[] values;
+            using(var reader=cmd.ExecuteReader())
+            {
+                if(!reader.Read() || reader.FieldCount!=columns) throw new InvalidOperationException("Missing legal fixture.");
+                values=Enumerable.Range(0,columns).Select(i=>SqlInteger.ReadInt64(reader,i)).ToArray();
+                if(reader.Read() || reader.NextResult()) throw new InvalidOperationException("Ambiguous legal fixture.");
+            }
+            tx.Commit();
+            return values;
+        }
+    }
+}

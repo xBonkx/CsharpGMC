@@ -96,6 +96,42 @@ public sealed class GridEditInteractionSourceTests
     {
         var cells = Source("EstimateView.Cells.cs");
         Assert.Contains("GridEditInteraction.FocusTextEditor(EstimateGrid, e);", cells);
+        // Scoped manual area must use the exact original presented on entry,
+        // never the latest projection or the legacy writer after a mode change.
+        Assert.Contains("_scopedAreaEdit = (areaRow, areaNonce, areaOriginal);", cells);
+        var areaGuard = cells.IndexOf("pinned.Nonce != _scopedReadNonce", StringComparison.Ordinal);
+        var submit = cells.IndexOf("e.Cancel = !TrySubmitScopedCell(row, field, input);", StringComparison.Ordinal);
+        var legacy = cells.IndexOf("else QueueSave(row.Id, field, input);", StringComparison.Ordinal);
+        Assert.True(areaGuard >= 0 && submit > areaGuard && legacy > submit);
+        Assert.Contains("!ReferenceEquals(pinned.Row, row)", cells);
+        Assert.Contains("!ReferenceEquals(pinned.Original, currentOriginal)", cells);
+        Assert.Contains("string.Equals(input, areaOriginal.InputText, StringComparison.Ordinal)", cells);
+        Assert.Contains("if (!e.Cancel && field == \"area_manual\") _scopedAreaEdit = null;", cells);
+        // Exact text originals are pinned before typing/clearing. An own
+        // FIFO receipt is preferred to the initial snapshot, never a later
+        // peer original. Losing the editor or protocol cannot allow fallback.
+        Assert.Contains("field is \"note\" or \"basis\" or \"name\" or \"unit\"", cells);
+        Assert.Contains("BeginScopedTextEdit(e);", cells);
+        Assert.Contains("DisplayedTextOriginal(row.Id, field) is not { } original", cells);
+        Assert.Contains("_scopedCellBurst?.Text.GetValueOrDefault((id, field))", cells);
+        Assert.Contains("editor.Unloaded += ScopedTextEditor_Unloaded;", cells);
+        Assert.Contains("textEdit.Editor.Unloaded -= ScopedTextEditor_Unloaded;", cells);
+        Assert.Contains("(_scopedTextEditStarted || _scopedReadNonce is not null)", cells);
+        Assert.Contains("!ReferenceEquals(textEdit.Editor, editor)", cells);
+        Assert.Contains("textEdit.Nonce != _scopedReadNonce", cells);
+        Assert.Contains("textEdit.Connection != _sqlConnectionString", cells);
+        Assert.Contains("textEdit.Contract != _contractId", cells);
+        Assert.Contains("textEdit.Session != _scopedSession", cells);
+        Assert.Contains("!ReferenceEquals(textEdit.Cursor, _scopedCursor)", cells);
+        var textGuard = cells.IndexOf("!ReferenceEquals(textEdit.Original, DisplayedTextOriginal(row.Id, field))", StringComparison.Ordinal);
+        var textNoOp = cells.IndexOf("string.Equals(input, text.InitialInput, StringComparison.Ordinal)", StringComparison.Ordinal);
+        Assert.True(textGuard >= 0 && textNoOp > textGuard && submit > textNoOp && legacy > submit);
+        Assert.Contains("_scopedTextEdit is { PreserveUntouched: true }", cells);
+        Assert.Contains("editor.Text, e.EditingEventArgs is not TextCompositionEventArgs", cells);
+        Assert.Contains("if (!e.Cancel && IsEstimateTextField(field)) EndScopedTextEdit();", cells);
+        var writer = Source("EstimateView.ScopedCells.cs");
+        Assert.Contains("_scopedCellBurst?.Text.GetValueOrDefault((row.Id, field))", writer);
+        Assert.Contains("SqlSchema32NoteCommand.Create(nonce, original, Guid.NewGuid(), _scopedSession, input)", writer);
         var shared = Source("GridEditInteraction.cs");
         Assert.Contains("presenter.ApplyTemplate();", shared);
         Assert.Contains("if (FocusCurrentEditor()) return;", shared);

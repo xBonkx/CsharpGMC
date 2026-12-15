@@ -5,7 +5,8 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlWriteSchemaReviewTests
 {
-    private static Header Healthy() => new("16.0.1000.6", 160, 1, true, true, "32", "AGR10-expand-1", false);
+    private static Header Healthy() => new("16.0.1000.6", 160, 1, true, true, "32", "AGR10-expand-1", false)
+        { RuntimeDatabasePrivilegesRestricted = true };
 
     private static Column[] Columns()
     {
@@ -24,7 +25,7 @@ public sealed class SqlWriteSchemaReviewTests
                 ("procurement","id") or ("procurement","position_id") => (8,false),
                 ("procurement","supplier_id") => (8,true),
                 ("procurement","order_ref") or ("procurement","invoice_ref") => (256,false),
-                ("procurement","due_date") => (3,true),
+                ("procurement","due_date") or ("procurement","paid_date") => (3,true),
                 ("procurement","stage") => (32,false),
                 ("procurement","source") or ("contracts","smr_mode") => (16,false),
                 ("procurement","updated_by") => (128,false),
@@ -39,6 +40,21 @@ public sealed class SqlWriteSchemaReviewTests
                 ("contracts","number") => (128,false),
                 ("contracts","kind") => (32,false),
                 ("act_lines","qty_formula") => (-1,false),
+                ("objects","name") or ("objects","customer") or ("objects","address") or
+                    ("attachments","name") or ("agreement_files","original_name") => (510,false),
+                ("objects","folder") => (1000,false),
+                ("objects","form") or ("tags","key") or ("attachments","role") or
+                    ("agreement_files","role") or ("change_log","entity") or ("change_log","action") => (64,false),
+                ("tags","name") => (240,false),
+                ("trash","kind") => (32,false),
+                ("trash","deleted_by") or ("attachments","added_by") or ("change_log","user") => (128,false),
+                ("tags","id") or ("trash","id") or ("trash","rows") or ("attachments","id") or
+                    ("attachments","contract_id") or ("attachments","size") or ("agreement_files","id") or
+                    ("agreement_files","agreement_id") or ("change_log","id") => (8,false),
+                ("attachments","is_primary") or ("agreement_files","signed") => (1,false),
+                ("agreement_files","file_address") => (4000,false),
+                ("agreement_files","sha256") => (32,false),
+                ("change_log","entity_id") or ("change_log","contract_id") or ("change_log","object_id") => (8,true),
                 _ when c.Table=="act_lines" => (8,false),
                 _ when c.Type == "float" => (8,true),
                 _ => (-1,false)
@@ -50,13 +66,17 @@ public sealed class SqlWriteSchemaReviewTests
     private static ForeignKey[] Composite() =>
     [
         new("contracts","fk","agreement_id","dbo","agreements","id",1,"NO_ACTION","NO_ACTION",false,false),
-        new("contracts","fk","object_id","dbo","agreements","object_id",2,"NO_ACTION","NO_ACTION",false,false)
+        new("contracts","fk","object_id","dbo","agreements","object_id",2,"NO_ACTION","NO_ACTION",false,false),
+        new("attachments","fk_attachment","contract_id","dbo","contracts","id",1,"CASCADE","NO_ACTION",false,false),
+        new("agreement_files","fk_file","agreement_id","dbo","agreements","id",1,"NO_ACTION","NO_ACTION",false,false)
     ];
 
     private static IndexColumn[] Keys() =>
-        new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers", "acts", "act_lines" }
+        new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers", "acts", "act_lines",
+            "tags", "trash", "attachments", "agreement_files", "change_log" }
             .Select(t => new IndexColumn(t,"pk","id",1,true,true,false,false,false))
-            .Append(new IndexColumn("procurement","uq_position","position_id",1,false,true,false,false,false)).ToArray();
+            .Append(new IndexColumn("procurement","uq_position","position_id",1,false,true,false,false,false))
+            .Append(new IndexColumn("tags","uq_key","key",1,false,true,false,false,false)).ToArray();
 
     [Fact]
     public void EvenCompatibleSyntheticMetadataCannotAuthorizeWriter()
@@ -64,6 +84,26 @@ public sealed class SqlWriteSchemaReviewTests
         var issues = Assess(Healthy(), Columns(), Composite(), Keys(), []);
         Assert.Single(issues);
         Assert.Contains("not writer admission", issues[0]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(null)]
+    public void PrivilegedOrUnknownRuntimeDatabasePrincipalIsReportedWithoutAuthorizingWrites(bool? restricted)
+    {
+        var header = Healthy() with { RuntimeDatabasePrivilegesRestricted = restricted };
+        var issues = Assess(header, Columns(), Composite(), Keys(), []);
+        Assert.Contains(issues,b => b.StartsWith("Restricted runtime database privileges not established", StringComparison.Ordinal));
+        Assert.Contains(issues,b => b.Contains("not writer admission", StringComparison.Ordinal));
+        Assert.Contains("N'ALTER ANY ROLE'", RuntimeDatabasePrivilegesPredicate);
+        Assert.Contains("IS_ROLEMEMBER(N'db_datawriter')=0", RuntimeDatabasePrivilegesPredicate);
+        Assert.Contains("HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'UPDATE')=0", RuntimeDatabasePrivilegesPredicate);
+        Assert.Contains("N'TAKE OWNERSHIP'", RuntimeDatabasePrivilegesPredicate);
+        Assert.Contains("N'gmc_write_operations'", RuntimeDatabasePrivilegesPredicate);
+        Assert.Contains("N'UPDATE',c.name,N'COLUMN'", RuntimeDatabasePrivilegesPredicate);
+        // Owner rights are necessary for the installer, not a positive
+        // runtime-role claim. Structural validation must remain separate.
+        RequireSyntheticInstallShape(new Report(header, Columns(), Composite(), Keys(), [], issues));
     }
 
     [Fact]
@@ -148,15 +188,33 @@ public sealed class SqlWriteSchemaReviewTests
     [Fact]
     public void StructuralAndAggregateMetadataRejectsLossyAmountsAndWrongSectionNameWidth()
     {
-        var columns = Columns().Where(c=>!(c.Table=="tags" && c.Name=="rules")).Select(c=>
+        var columns = Columns().Where(c=>!(c.Table=="tags" && c.Name=="rules") &&
+            !(c.Table=="change_log" && c.Name=="action")).Select(c=>
             (c.Table,c.Name) switch
             {
                 ("systems","name") => c with { Length=128 },
                 ("systems","smr_amount") => c with { Length=4, Precision=24 },
+                ("trash","data") => c with { Length=200 },
+                ("attachments","path") => c with { Length=1000 },
+                ("agreement_files","sha256") => c with { Length=16 },
+                ("objects","folder") => c with { Nullable=true },
                 _ => c
             }).ToArray();
-        var issues = Assess(Healthy(),columns,Composite(),Keys(),[]);
+        var keys = Keys().Where(k=>k.Table!="attachments")
+            .Select(k=>k.Index=="uq_key"?k with { Filtered=true }:k).ToArray();
+        var links = Composite().Select(f=>f.Table=="attachments"?f with { Untrusted=true }:f)
+            .Where(f=>f.Table!="agreement_files").ToArray();
+        var issues = Assess(Healthy(),columns,links,keys,[]);
         Assert.Contains(issues,b=>b.Contains("incompatible column: tags.rules"));
+        Assert.Contains(issues,b=>b.Contains("trusted file ownership FK: attachments.contract_id"));
+        Assert.Contains(issues,b=>b.Contains("trusted file ownership FK: agreement_files.agreement_id"));
+        Assert.Contains(issues,b=>b.Contains("incompatible column: change_log.action"));
+        Assert.Contains(issues,b=>b.Contains("length/nullability: trash.data"));
+        Assert.Contains(issues,b=>b.Contains("length/nullability: attachments.path"));
+        Assert.Contains(issues,b=>b.Contains("length/nullability: agreement_files.sha256"));
+        Assert.Contains(issues,b=>b.Contains("length/nullability: objects.folder"));
+        Assert.Contains(issues,b=>b.Contains("primary identity: attachments"));
+        Assert.Contains(issues,b=>b.Contains("unique tag key identity"));
         Assert.Contains(issues,b=>b.Contains("length/nullability: systems.name"));
         Assert.Contains(issues,b=>b.Contains("numeric storage: systems.smr_amount"));
     }

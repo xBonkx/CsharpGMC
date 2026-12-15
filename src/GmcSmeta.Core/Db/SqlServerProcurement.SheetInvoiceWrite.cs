@@ -1,0 +1,210 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public static partial class SqlServerProcurement
+{
+    // Only the exact owned fixture adapter can enter the journal. Ordinary
+    // procurement and legacy whole-sheet routes remain separate.
+    internal sealed class OwnedSheetInvoiceWrite : ISqlWriteAdapter
+    {
+        private readonly OwnedSheetPlan? displayed;
+        private readonly int contractId;
+        private readonly SqlProcurementFieldCommand writer;
+        private readonly HashSet<long> ids;
+        internal const string FixtureKind="fixture32_procurement_excel_invoice";
+        internal string FixtureNonce { get; }
+        internal SqlWriteIntent Intent { get; }
+        public string Kind=>FixtureKind;
+        private SqlWriteScopePlan Scope { get; }
+        internal IEnumerable<long> PositionIds=>ids;
+
+        internal OwnedSheetInvoiceWrite(string nonce,OwnedSheetPlan displayed,SqlProcurementFieldCommand writer,
+            IReadOnlyDictionary<long,string> inputs)
+            : this(nonce,displayed,writer,displayed.NativeTargetProof)
+        {
+            if(!ids.SetEquals(inputs.Keys)) throw new SqlWriteDependencyException("Изменился состав счетов импорта.");
+        }
+
+        private OwnedSheetInvoiceWrite(string nonce,OwnedSheetPlan? displayed,SqlProcurementFieldCommand writer,string provenance)
+        {
+            FixtureNonce=nonce;
+            this.displayed=displayed;
+            this.writer=writer;
+            contractId=checked((int)writer.ContractId);
+            ids=writer.PositionIds.ToHashSet();
+            // The exact sheet witness is part of the outer immutable request.
+            // Matching field writes cannot replay a different reviewed preimage.
+            var inner=writer.Intent;
+            Intent=new(inner.OperationId,inner.ClientSessionId,FixtureKind,inner.Changes,
+                inner.Expectations.Append(new SqlWriteExpectation(
+                    new(SqlWriteEntity.Contract,contractId,"excel_invoice_source"),
+                    SqlWriteValue.From(provenance))),
+                inner.AtomicGroupId,inner.ProtocolEpoch);
+            Scope=new(writer.PrepareScope(inner).Requests.Append(
+                new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,contractId,
+                    SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)));
+            SqlWriteScopeLocks.RequireDomainBudget(Scope);
+        }
+
+        private void RequireIntent(SqlWriteIntent intent)
+        {
+            if(intent.RequestFingerprint!=Intent.RequestFingerprint)
+                throw new SqlWriteDependencyException("Требуется исходное намерение импорта.");
+        }
+
+        public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+        {
+            RequireIntent(intent);
+            return Scope;
+        }
+
+        public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+        {
+            RequireIntent(intent);
+            if(tx.Connection!=conn || tx.IsolationLevel!=IsolationLevel.ReadCommitted)
+                throw new SqlWriteDependencyException("Требуется штатная транзакция импорта.");
+            RequireInvoiceImportAdmitted(conn,tx,default);
+            // Undo/Redo uses its own exact confirmed invoice evidence, not the
+            // old blank-sheet preimage. Other fields are witnessed in Apply.
+            if(displayed is { } preview)
+            {
+                var latest=CaptureOwnedSheetPlan(conn,tx,contractId,preview.Cursor,preview.Rows,default,explicitInvoiceTargets:ids);
+                RequireSameInvoiceSheet(preview,latest);
+            }
+            writer.Validate(conn,tx,writer.Intent);
+        }
+
+        public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+        {
+            RequireIntent(intent);
+            CancellationToken token=default;
+            var protectedBefore=ReadOwnedSheetNativeProof(conn,tx,contractId,ids,token,preserveOthersOnly:true);
+            var applied=writer.Apply(conn,tx,writer.Intent);
+            // Existing SQL uses OUTPUT before triggers. Authoritative reads
+            // in the SAME transaction must equal all requested native values.
+            var values=ReadInvoiceOriginals(conn,tx,contractId,ids);
+            var exact=values.ToDictionary(x=>new SqlWriteTarget(SqlWriteEntity.Procurement,x.ProcurementId,"invoice_ref"),x=>x.Value);
+            if(exact.Count!=Intent.Changes.Count ||
+                Intent.Changes.Any(x=>!exact.TryGetValue(x.Target,out var value) || !value.Equals(x.Desired)) ||
+                !string.Equals(protectedBefore,ReadOwnedSheetNativeProof(conn,tx,contractId,ids,token,
+                    preserveOthersOnly:true),StringComparison.Ordinal))
+                throw new InvalidDataException("Сохранённые реквизиты или соседние поля отличаются от операции импорта.");
+            return new SqlWriteReceipt(Intent,applied.Changes);
+        }
+
+        private SqlWriteExecutionResult ConfirmInner(Guid owner,SqlWriteExecutionResult result)
+        {
+            var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+            return new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+                new SqlWriteReceipt(writer.Intent,receipt.Changes),result.AlreadyRecorded);
+        }
+
+        internal IReadOnlyList<SqlProcurementFieldOriginal> AdvanceConfirmed(Guid owner,SqlWriteExecutionResult result) =>
+            writer.AdvanceConfirmed(owner,ConfirmInner(owner,result));
+
+        internal OwnedSheetInvoiceWrite CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
+        {
+            var inverse=writer.CreateInverse(owner,ConfirmInner(owner,result),operation);
+            return new(FixtureNonce,null,inverse,Intent.RequestFingerprint);
+        }
+    }
+
+    internal static Task<OwnedSheetInvoiceWrite> PrepareOwnedSheetInvoicesAsync(string cs,string nonce,
+        OwnedSheetPlan displayed,Guid operation,Guid session,Guid group,CancellationToken token=default)
+    {
+        displayed=displayed with
+        {
+            Rows=Array.AsReadOnly(displayed.Rows.Take(MaxOwnedSheetInvoiceRows+1).ToArray()),
+            Decisions=Array.AsReadOnly(displayed.Decisions.Take(MaxOwnedSheetInvoiceRows+1).ToArray()),
+            Targets=Array.AsReadOnly(displayed.Targets.Take(MaxOwnedSheetInvoiceRows+1).ToArray()),
+            Suppliers=Array.AsReadOnly(displayed.Suppliers.Take(1).ToArray())
+        };
+        var inputs=RequireOwnedInvoiceInputs(displayed);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed.Cursor);
+            RequireInvoiceImportAdmitted(conn,tx,ct);
+            // Validate the actual canonical lock scope first. The workbook limit
+            // also serves read-only preview and does not imply write admission.
+            var originals=ReadInvoiceOriginals(conn,tx,displayed.ContractId,inputs.Keys);
+            if(originals.Count!=inputs.Count || originals.Any(o=>o.ProtocolEpoch!=displayed.Cursor.ProtocolEpoch ||
+                o.Value.Value is not string { Length:0 }))
+                throw new SqlWriteDependencyException("Нужны существующие закупочные строки с пустым счётом.");
+            var command=SqlProcurementFieldCommand.CreateOwnedSchema32Group(
+                nonce,originals,operation,session,inputs,default,group);
+            var prepared=new OwnedSheetInvoiceWrite(nonce,displayed,command,inputs);
+            var latest=CaptureOwnedSheetPlan(conn,tx,displayed.ContractId,cursor,displayed.Rows,ct,
+                explicitInvoiceTargets:inputs.Keys.ToHashSet());
+            RequireSameInvoiceSheet(displayed,latest);
+            return prepared;
+        },token);
+    }
+
+    private static void RequireInvoiceImportAdmitted(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    {
+        using var cmd=new SqlCommand("""
+            SELECT COUNT_BIG(*) FROM dbo.gmc_write_adapters
+            WHERE protocol_version=2 AND enabled=1 AND kind IN(@sheet,@field)
+            """,conn,tx);
+        cmd.Parameters.Add("@sheet",SqlDbType.NVarChar,64).Value=OwnedSheetInvoiceWrite.FixtureKind;
+        cmd.Parameters.Add("@field",SqlDbType.NVarChar,64).Value=SqlProcurementFieldCommand.FixtureKind;
+        if(!Equals(SqlReadCancellation.Scalar(cmd,token),2L))
+            throw new SqlWriteDependencyException("Запись счетов из Excel не допущена; доступен только предпросмотр.");
+    }
+
+    // Same row bound as preview and the shared owned procurement writer.
+    // The full canonical scope is still bounded before the operation is offered.
+    private const int MaxOwnedSheetInvoiceRows=MaxOwnedSheetRows;
+
+    internal static long[] RequireInvoiceCandidateIds(IReadOnlyList<SheetRow> rows,IReadOnlySet<long> admitted)
+    {
+        if(rows.Count is <1 or >MaxOwnedSheetInvoiceRows || admitted.Count!=rows.Count ||
+            rows.Any(row=>row.PositionId is not >0) ||
+            !admitted.SetEquals(rows.Select(row=>row.PositionId!.Value)))
+            throw new SqlWriteDependencyException("Для ограниченной проверки счетов нужны точные ID всех строк.");
+        return admitted.OrderBy(id=>id).ToArray();
+    }
+
+    internal static Dictionary<long,string> RequireOwnedInvoiceInputs(OwnedSheetPlan plan)
+    {
+        if(plan.Rows.Count is <1 or >MaxOwnedSheetInvoiceRows || plan.Decisions.Count!=plan.Rows.Count ||
+            plan.Targets.Count!=plan.Rows.Count || plan.Suppliers.Count!=0 ||
+            plan.ContractId<=0 || plan.NativeTargetProof.Length!=64 ||
+            !plan.NativeTargetProof.All(Uri.IsHexDigit))
+            throw new SqlWriteDependencyException("Импорт счёта требует ограниченный точный предпросмотр.");
+        var targets=plan.Targets.ToDictionary(x=>x.Id);
+        var inputs=new Dictionary<long,string>(plan.Rows.Count);
+        for(var i=0;i<plan.Rows.Count;i++)
+        {
+            var row=plan.Rows[i];
+            var preview=plan.Decisions[i];
+            var invoice=row.InvoiceRef.Trim();
+            // Own only an explicit existing row's invoice reference. Never
+            // split the sheet, skip a warning, create rows or set other fields.
+            if(row.PositionId is not long id || id<=0 || preview.RowNumber!=i+2 || preview.PositionId!=id || preview.State!="READY" ||
+                !targets.TryGetValue(id,out var target) || target.Linked || target.InvoiceRef.Length!=0 ||
+                invoice.Length is <1 or >128 || !string.IsNullOrWhiteSpace(row.Supplier) ||
+                !string.IsNullOrWhiteSpace(row.Stage) || !string.IsNullOrWhiteSpace(row.OrderRef) ||
+                row.CostPrice.HasValue || row.DueDate.HasValue || !string.IsNullOrWhiteSpace(row.Replacement) ||
+                !string.IsNullOrWhiteSpace(row.Note) || !inputs.TryAdd(id,invoice))
+                throw new SqlWriteDependencyException("Разрешено только заполнение пустых счетов по точным ID всех строк.");
+        }
+        return inputs;
+    }
+
+    private static void RequireSameInvoiceSheet(OwnedSheetPlan displayed,OwnedSheetPlan latest)
+    {
+        if(displayed.ContractId!=latest.ContractId || displayed.Cursor.ProtocolEpoch!=latest.Cursor.ProtocolEpoch ||
+            !displayed.Rows.SequenceEqual(latest.Rows) || !displayed.Decisions.SequenceEqual(latest.Decisions) ||
+            !displayed.Targets.SequenceEqual(latest.Targets) || !displayed.Suppliers.SequenceEqual(latest.Suppliers) ||
+            !string.Equals(displayed.NativeTargetProof,latest.NativeTargetProof,StringComparison.Ordinal))
+            throw new SqlWriteDependencyException("Исходные значения или состав закупок изменились. Повторите предпросмотр.");
+    }
+
+    private static IReadOnlyList<SqlProcurementFieldOriginal> ReadInvoiceOriginals(
+        SqlConnection conn,SqlTransaction tx,int contract,IEnumerable<long> ids) =>
+        SqlProcurementFieldOriginal.ReadCurrent(conn,tx,ids.OrderBy(x=>x).Select(x=>((long)contract,x)).ToArray(),
+            SqlProcurementField.InvoiceRef,schema32Fixture:true);
+}

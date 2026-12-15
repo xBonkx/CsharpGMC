@@ -45,7 +45,7 @@ public partial class EstimateView
     private async Task EnsureUndoBaselineAsync()
     {
         var undo = MainWindow.Undo;
-        if (undo is null || _contractId <= 0 ||
+        if (_scopedReadNonce is not null || undo is null || _contractId <= 0 ||
             Interlocked.CompareExchange(ref _undoCheckpointNeeded, 1, 0) != 0) return;
         var prepared = false;
         try
@@ -86,7 +86,8 @@ public partial class EstimateView
             await ScopedUndoRedoAsync(undo);
             return;
         }
-        if (MainWindow.Undo is null || _estimate?.Locked != false || _serverConflict)
+        var history = MainWindow.Undo;
+        if (history is null || !ActiveEstimateWriter() || _estimate?.Locked != false || _serverConflict)
         {
             SetStatus("Отмена недоступна: документ заблокирован или есть конфликт SQL.", true);
             return;
@@ -107,28 +108,35 @@ public partial class EstimateView
         await _writeLock.WaitWithoutBaselineAsync();
         try
         {
-            if (_serverConflict || _detached)
-                throw new InvalidOperationException("Документ изменился до отмены.");
-            var result = await Task.Run(() =>
+            if (_serverConflict || !ActiveEstimateWriter() || !ReferenceEquals(history, MainWindow.Undo))
             {
-                string? revision;
-                var applied = undo
-                    ? MainWindow.Undo.DoUndo(_contractId, out revision)
-                    : MainWindow.Undo.DoRedo(_contractId, out revision);
-                return (Status: applied, Revision: revision);
-            });
-            status = result.Status;
-            if (status == UndoManager.ApplyStatus.Applied)
+                // No SQL was dispatched: retain this exact local history.
+                status = UndoManager.ApplyStatus.Nothing;
+                SetStatus("Документ изменился до отмены. Команда не отправлена.", true);
+            }
+            else
             {
-                if (string.IsNullOrWhiteSpace(result.Revision))
-                    throw new InvalidOperationException("SQL Server не подтвердил ревизию отмены.");
-                _serverRevision = result.Revision;
-                _saveAwaitingReadback = true;
+                var result = await Task.Run(() =>
+                {
+                    string? revision;
+                    var applied = undo
+                        ? history.DoUndo(_contractId, out revision)
+                        : history.DoRedo(_contractId, out revision);
+                    return (Status: applied, Revision: revision);
+                });
+                status = result.Status;
+                if (status == UndoManager.ApplyStatus.Applied)
+                {
+                    if (string.IsNullOrWhiteSpace(result.Revision))
+                        throw new InvalidOperationException("SQL Server не подтвердил ревизию отмены.");
+                    _serverRevision = result.Revision;
+                    _saveAwaitingReadback = true;
+                }
             }
         }
         catch (Exception ex)
         {
-            MainWindow.Undo.Forget(_contractId);
+            history.Forget(_contractId);
             status = UndoManager.ApplyStatus.Indeterminate;
             _serverConflict = true;
             _saveAwaitingReadback = true;
@@ -165,6 +173,7 @@ public partial class EstimateView
                 SetStatus(_saveError, true);
                 break;
             default:
+                _reloadTimer.Start();
                 DetachSaveCloseGuard();
                 UpdateUndoButtons();
                 return;
@@ -305,7 +314,9 @@ public partial class EstimateView
         if (inTable && ctrl && (e.Key == Key.Oem6 || e.Key == Key.Oem4))
         {
             e.Handled = true;
-            if (CanRunStructuralKeyboardCommand(positionInsert: false, allowEmptyRoot: false))
+            if (_scopedReadNonce is not null
+                ? EstimateGrid.IsKeyboardFocusWithin && CanStartScopedIndent(EstimateGrid.SelectedItem as EditableEstimateRow, key == Key.Oem6)
+                : CanRunStructuralKeyboardCommand(positionInsert: false, allowEmptyRoot: false))
                 _ = IndentSelectedAsync(key == Key.Oem6);
             return;
         }
@@ -333,7 +344,14 @@ public partial class EstimateView
             {
                 e.Handled = true;
                 var positionInsert = modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift;
-                if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;
+                if (_scopedReadNonce is not null)
+                {
+                    var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);
+                    if (modifiers is not (ModifierKeys.None or ModifierKeys.Shift) || !cell.IsValid || cell.Item is not EditableEstimateRow anchor ||
+                        !ReferenceEquals(EstimateGrid.SelectedItem, anchor) ||
+                        !CanStartScopedPositionInsert(anchor,component:modifiers==ModifierKeys.Shift)) return;
+                }
+                else if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;
             }
             if (modifiers == ModifierKeys.None) { AddRow_Click(sender, e); e.Handled = true; return; }
             if (modifiers == ModifierKeys.Shift) { AddComponent_Click(sender, e); e.Handled = true; return; }
@@ -439,8 +457,15 @@ public partial class EstimateView
         if (_scopedReadNonce is not null && key == Key.V && modifiers == ModifierKeys.Control)
             return selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&
                 CanPasteScopedNumber(anchor, Field(cell.Column));
+        if (_scopedReadNonce is not null && key == Key.F2 && anchor.IsSystem)
+            return _estimate is { } renameDocument && selection.Length == 1 &&
+                ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&
+                ScopedStructureReady(renameDocument, selection, reorder: false);
         if (_scopedReadNonce is not null && reorder)
-            return _estimate is { } document && ScopedStructureReady(document, selection, reorder: true);
+            return _estimate is { } document && (anchor.IsSystem || ScopedPositionOrderAdmitted) &&
+                ScopedStructureReady(document, selection, reorder: true);
+        if (_scopedReadNonce is not null && key == Key.M)
+            return CanStartScopedPositionTransfer(selection);
         if (!CanAppendImport(_serverRevision)) return false;
 
         var single = selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor);

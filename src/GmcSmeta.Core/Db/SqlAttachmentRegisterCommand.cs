@@ -44,8 +44,7 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
             if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(file.Path)), folder, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Файл находится вне папки выбранного документа.");
         }
-        primaryIds = signed ? original.Entries.Where(row => row.Role == "signed_contract" && row.IsPrimary)
-            .Select(row => row.Id).OrderBy(id => id).ToArray() : [];
+        primaryIds = signed ? SqlServerAttachments.SignedPrimaryIds(original).ToArray() : [];
         expected = this.files.Select((file, i) => new FileProof(file.Name, file.Path, file.Size,
             signed ? "signed_contract" : "", signed && primaryIds.Length == 0 && i == 0, "")).ToArray();
         var target = Target("attachments_register");
@@ -102,17 +101,10 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
             !string.Equals(context.Folder, objectFolder, StringComparison.Ordinal))
             throw new SqlWriteDependencyException("Карточка, владелец или папка вложений изменились.");
         if (!signed) return;
-        using var cmd = new SqlCommand("""
-            SELECT id FROM dbo.attachments WITH (HOLDLOCK)
-            WHERE contract_id=@c AND role=N'signed_contract' AND is_primary=1 ORDER BY id
-            """, conn, tx);
+        using var cmd = new SqlCommand(SqlServerAttachments.SignedPrimaryIdsSql(" WITH (HOLDLOCK)"), conn, tx);
         cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
         using var reader = cmd.ExecuteReader();
-        foreach (var expectedId in primaryIds)
-            if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != expectedId)
-                throw new SqlWriteDependencyException("Основной PDF изменился.");
-        if (reader.Read() || reader.NextResult())
-            throw new SqlWriteDependencyException("Основной PDF изменился.");
+        SqlServerAttachments.RequireSignedPrimaryIds(reader, primaryIds);
     }
 
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)

@@ -136,7 +136,7 @@ public static partial class SqlServerActs
 
     internal static long UpdateExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,
         string name,string unit,decimal price,long? expectedContractId,Guid? cloneOperation=null,int? expectedShift=null,
-        decimal? inverseLinePrice=null)
+        double? inverseLinePrice=null,double? nativeInversePrice=null)
     {
         var row=LoadExtra(conn,tx,actId,positionId)
             ?? throw new InvalidOperationException("Дополнительная строка не принадлежит этому акту.");
@@ -151,8 +151,11 @@ public static partial class SqlServerActs
         var labelsChanged=!string.Equals(name,row.Name,StringComparison.Ordinal) ||
             !string.Equals(unit,row.Unit,StringComparison.Ordinal);
         var targetId=positionId;
-        if(inverseLinePrice.HasValue && (shared || inverseLinePrice is <0m or >1000000000000m))
+        if(inverseLinePrice.HasValue && (shared || !double.IsFinite(inverseLinePrice.Value) || inverseLinePrice is <0d or >1000000000000d))
             throw new SqlWriteDependencyException("Раздельная обратная цена доппозиции не подтверждена.");
+        if(nativeInversePrice is double native && (!double.IsFinite(native) || native is <0d or >1000000000000d ||
+            shared && labelsChanged))
+            throw new SqlWriteDependencyException("Нативная обратная цена доппозиции не подтверждена.");
         if (shared && labelsChanged)
         {
             // Preserve every other field of this position (notes, pricing and
@@ -219,20 +222,21 @@ public static partial class SqlServerActs
                 {
                     position.Parameters.Add("@name",SqlDbType.NVarChar,-1).Value=name;
                     position.Parameters.Add("@unit",SqlDbType.NVarChar,32).Value=unit;
-                    position.Parameters.Add("@price",SqlDbType.Float).Value=(double)price;
+                    position.Parameters.Add("@price",SqlDbType.Float).Value=nativeInversePrice??(double)price;
                     position.Parameters.Add("@id",SqlDbType.BigInt).Value=positionId;
                     if(SqlDmlCount.Execute(position)!=1) throw new DBConcurrencyException("Позиция исчезла.");
                 }
             // For a shared line price is ALWAYS local to ActLine.
             using var line=new SqlCommand(
                 "UPDATE dbo.act_lines SET price=@price WHERE id=@id AND act_id=@act",conn,tx);
-            line.Parameters.Add("@price",SqlDbType.Float).Value=(double)(inverseLinePrice??price);
+            line.Parameters.Add("@price",SqlDbType.Float).Value=inverseLinePrice??nativeInversePrice??(double)price;
             line.Parameters.Add("@id",SqlDbType.BigInt).Value=row.LineId;
             line.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
             if(SqlDmlCount.Execute(line)!=1) throw new DBConcurrencyException("Строка акта исчезла.");
         }
         LogExtra(conn,tx,actId,row.ContractId,"line",
-            $"Дополнительная строка КС-2: {name[..Math.Min(name.Length,80)]}, {unit}, {price:0.00}");
+            $"Дополнительная строка КС-2: {name[..Math.Min(name.Length,80)]}, {unit}, " +
+            (nativeInversePrice is double auditPrice ? auditPrice.ToString("0.00") : price.ToString("0.00")));
         return targetId;
     }
 
@@ -299,13 +303,13 @@ public static partial class SqlServerActs
     // input. The adapter proved that formulas cannot reference this extra;
     // no second graph scan or rewrite of unrelated formulas is necessary.
     internal static void SetExtraQuantityCore(SqlConnection conn,SqlTransaction tx,long actId,
-        long positionId,long contractId,decimal qty,string formula)
+        long positionId,long contractId,decimal qty,string formula,double? restoredPrivateAggregate=null)
     {
         var row=RequireExtraCore(conn,tx,actId,positionId,contractId);
         if(qty<=Eps)
             throw new SqlWriteDependencyException("Нужен положительный объём доппозиции.");
         UpdateActLineQuantityCore(conn,tx,actId,positionId,qty,formula);
-        UpdateExtraQuantityTotalCore(conn,tx,positionId);
+        UpdateExtraQuantityTotalCore(conn,tx,positionId,restoredPrivateAggregate);
         SqlServerDatabase.SyncActWork(conn,tx,new[]{actId});
         LogExtra(conn,tx,actId,contractId,"line",
             $"КС-2: объём доппозиции {positionId}: {row.Quantity:0.######} → {qty:0.######}");
@@ -361,10 +365,10 @@ public static partial class SqlServerActs
     }
 
     internal static void DeleteExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,
-        long contractId)
+        long contractId,bool syncWork=true)
     {
         var row=RequireExtraCore(conn,tx,actId,positionId,contractId);
-        DeleteExtraLineCore(conn,tx,actId,positionId,row);
+        DeleteExtraLineCore(conn,tx,actId,positionId,row,syncWork);
     }
 
     private static ExtraContext RequireExtraCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,long contractId)
@@ -376,18 +380,22 @@ public static partial class SqlServerActs
         return row;
     }
 
-    private static void DeleteExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,ExtraContext row)
+    private static void DeleteActLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,long lineId)
     {
-        using(var delete=new SqlCommand(
-            "DELETE FROM dbo.act_lines WHERE id=@id AND act_id=@act AND position_id=@pid",conn,tx))
-        {
-            delete.Parameters.Add("@id",SqlDbType.BigInt).Value=row.LineId;
-            delete.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
-            delete.Parameters.Add("@pid",SqlDbType.BigInt).Value=positionId;
-            if(SqlDmlCount.Execute(delete)!=1)throw new DBConcurrencyException("Строка акта была изменена.");
-        }
+        using var delete=new SqlCommand(
+            "DELETE FROM dbo.act_lines WHERE id=@id AND act_id=@act AND position_id=@pid",conn,tx);
+        delete.Parameters.Add("@id",SqlDbType.BigInt).Value=lineId;
+        delete.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        delete.Parameters.Add("@pid",SqlDbType.BigInt).Value=positionId;
+        if(SqlDmlCount.Execute(delete)!=1)throw new DBConcurrencyException("Строка акта была изменена.");
+    }
+
+    private static void DeleteExtraLineCore(SqlConnection conn,SqlTransaction tx,long actId,long positionId,
+        ExtraContext row,bool syncWork=true)
+    {
+        DeleteActLineCore(conn,tx,actId,positionId,row.LineId);
         CleanupOrphanExtra(conn,tx,positionId);
-        SqlServerDatabase.SyncActWork(conn,tx,new[]{actId});
+        if(syncWork) SqlServerDatabase.SyncActWork(conn,tx,new[]{actId});
         LogExtra(conn,tx,actId,row.ContractId,"line",
             $"КС-2: удалена дополнительная строка «{row.Name[..Math.Min(row.Name.Length,60)]}»");
     }

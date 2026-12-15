@@ -139,13 +139,16 @@ public partial class MainWindow
             if (!IsCurrent() || token.IsCancellationRequested) return;
             if (nonce is not null)
             {
+                var displayed = RequireScopedShellCursor();
                 scoped = restored is { Cards: not null } && restored.Object.Id == o.Id && restored.CardMode == mode
                     ? restored
                     : await SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
                     {
-                        var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+                        var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
                         return Workspace.ReadScopedObjectNavigation(conn, tx, o.Id, null, cursor, ct, mode);
                     }, token);
+                if (!scoped.Cursor.IsCompletedContinuationOf(displayed))
+                    throw new SqlWriteDependencyException("Изменилось поколение протокола карточки S-01.");
                 loaded = (scoped.Cards ?? throw new InvalidOperationException("Карточки S-01 не получены."), "");
             }
             else loaded = await Task.Run(async () =>
@@ -199,7 +202,8 @@ public partial class MainWindow
         var documents = loaded.Documents;
         if (scoped is not null)
         {
-            if (ScopedShellNonce != nonce) return;
+            if (ScopedShellNonce != nonce ||
+                !scoped.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
             if (!ReferenceEquals(scoped, restored))
             {
                 PublishScopedObjectRows(scoped);
@@ -257,11 +261,16 @@ public partial class MainWindow
         ObjectTitle.ToolTip = truncated ? o.Name : "Двойной щелчок — переименовать объект";
         ObjectNewKpButton.Visibility = ObjectPropertiesButton.Visibility =
             ObjectMoreButton.Visibility = ObjectRenameButton.Visibility = ObjectCrumb.Visibility = Visibility.Visible;
-        ObjectNewKpButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
+        var ownedLegalCard = ScopedShellNonce is not null && mode == NavigationMode.Contracts && !o.Archived;
+        if (ownedLegalCard) { ObjectNewKpButton.Content = "Юридический договор"; ObjectNewKpButton.ToolTip = "Открыть реквизиты договора"; }
+        ObjectNewKpButton.IsEnabled = ownedLegalCard || SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
         ObjectPropertiesButton.Content = mode == NavigationMode.Kp ? "Свойства" : "Реквизиты";
-        ObjectPropertiesButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
+        ObjectPropertiesButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive ||
+            ScopedShellNonce is not null && (_objectHeaderPending is not null ||
+                !o.Archived && mode == NavigationMode.Kp);
         ObjectMoreButton.IsEnabled = SqlWritesEnabled && (mode != NavigationMode.Archive || o.Archived);
-        ObjectRenameButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
+        ObjectRenameButton.IsEnabled = (SqlWritesEnabled || ScopedShellNonce is not null) &&
+            !o.Archived && mode != NavigationMode.Archive;
         ObjectTitle.TextWrapping = TextWrapping.Wrap;
         var parts = new[] { agreementHeading ?? "", o.Customer.Length > 0 ? "заказчик: " + o.Customer : "", o.Address,
             o.Folder.Length > 0 ? "папка: " + o.Folder : "" }.Where(p => p.Length > 0).ToList();

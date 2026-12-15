@@ -31,7 +31,8 @@ internal static class SqlWriteProtocolFixtureInstaller
             """ + " " + SqlWriteClientAdmission.OwnedFixturePredicate + " AND " +
             SqlWriteProtocolAdmission.MetadataVisiblePredicate + " " + """
               AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=@schema)
-              AND EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND snapshot_isolation_state=1)
+              AND
+            """ + " " + SqlWriteProtocolSchema.RuntimeEnvironmentPredicate + " " + """
               AND EXISTS(SELECT 1 FROM sys.change_tracking_tables
                   WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U'))
               AND NOT EXISTS(SELECT 1 FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id
@@ -101,14 +102,14 @@ internal static class SqlWriteProtocolFixtureInstaller
         }
         // Verify the exact installed guard set and journal generation before
         // enabling even the two fixture-only probe adapters.
-        using (var verify = new SqlCommand("SELECT CASE WHEN " + SqlWriteProtocolSchema.ActiveTrackingPredicate +
-            " AND " + SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate +
-            " AND (SELECT COUNT(*) FROM dbo.gmc_write_guard_manifest)=@count " +
-            " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=@kindCount " +
-            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1) THEN 1 ELSE 0 END;", conn, tx))
+        using (var verify = new SqlCommand { Connection = conn, Transaction = tx })
         {
+            verify.CommandText = "SELECT CASE WHEN " + SqlWriteProtocolSchema.ActiveTrackingPredicate +
+                " AND " + SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate +
+                " AND (SELECT COUNT(*) FROM dbo.gmc_write_guard_manifest)=@count " +
+                " AND " + SqlWriteProtocolAdmission.BindAdapterManifest(verify, kinds, requireDisabled: true) +
+                " THEN 1 ELSE 0 END;";
             verify.Parameters.Add("@count", SqlDbType.Int).Value = tables.Count;
-            verify.Parameters.Add("@kindCount", SqlDbType.Int).Value = kinds.Length;
             if (!Equals(verify.ExecuteScalar(), 1))
                 throw new InvalidOperationException("Installed guard coverage did not match the preflight.");
         }

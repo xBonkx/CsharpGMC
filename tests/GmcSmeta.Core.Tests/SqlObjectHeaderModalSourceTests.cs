@@ -1,0 +1,130 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlObjectHeaderModalSourceTests
+{
+    private static string Source(string file)
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App",file))) root=root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.App",file));
+    }
+
+    [Fact]
+    public void OwnedObjectPropertiesNeverFallsThroughAndUsesPreModalBaseline()
+    {
+        var shell=Source("MainWindow.xaml.cs");
+        Assert.Contains("Closing += GuardOwnedObjectHeaderClose;",shell);
+        var entry=shell.IndexOf("private void EditObjectProperties(int? id)",StringComparison.Ordinal);
+        var branch=shell.IndexOf("OpenOwnedObjectHeaderAsync(objectId,nonce)",entry,StringComparison.Ordinal);
+        var legacy=shell.IndexOf("EditSqlServerObjectProperties(id)",entry,StringComparison.Ordinal);
+        Assert.True(entry>=0 && branch>entry && legacy>branch);
+        Assert.Contains("return;",shell[branch..legacy]);
+        var file=Source("MainWindow.OwnedObjectHeader.cs");
+        var captured=file.IndexOf("CaptureDialogAsync",StringComparison.Ordinal);
+        var shown=file.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal);
+        var save=file.IndexOf("basis.SelectForm(values.Form)",StringComparison.Ordinal);
+        Assert.True(captured>=0 && shown>captured && save>shown);
+        Assert.Contains("!IsCurrent()",file[shown..save]);
+        Assert.Contains("SubmitOwnedObjectHeaderAsync(context,basis.Cursor,command)",file);
+    }
+
+    [Fact]
+    public void ConfirmedReadbackChecksSelectedFormEvidenceInTheSameSnapshot()
+    {
+        var file=Source("../GmcSmeta.Core/Db/SqlServerWorkspace.ObjectHeaderCommand.cs");
+        var start=file.IndexOf("internal Task<bool> IsConfirmedCurrentAsync",StringComparison.Ordinal);
+        var end=file.IndexOf("internal static SqlObjectHeaderCommand Create(",start,StringComparison.Ordinal);
+        var readback=file[start..end];
+        Assert.Contains("ReadTag(conn,tx,original.NewTag.Key,false)",readback);
+        Assert.Contains("==original.NewTag",readback);
+    }
+
+    [Fact]
+    public void AmbiguousObjectOperationIsRetainedAcrossNavigationAndOnlyReconciled()
+    {
+        var file=Source("MainWindow.OwnedObjectHeader.cs");
+        var retained=file.IndexOf("_objectHeaderPending=pending;",StringComparison.Ordinal);
+        var queued=file.IndexOf("queue.EnqueueScoped",StringComparison.Ordinal);
+        var recover=file.IndexOf("private async Task ResolveOwnedObjectHeaderAsync",StringComparison.Ordinal);
+        Assert.True(retained>=0 && queued>retained && recover>queued);
+        var terminal=file[recover..];
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection,pending.Nonce,command.Intent)",terminal);
+        Assert.Contains("command.IsConfirmedCurrentAsync",terminal);
+        Assert.DoesNotContain("ExecutePrepared",terminal);
+        Assert.DoesNotContain("EnqueueScoped",terminal);
+        Assert.DoesNotContain("ReloadAndSelect(",terminal);
+        var receipt=terminal.IndexOf("_objectHeaderPending=pending with {Confirmed=result};",StringComparison.Ordinal);
+        var read=terminal.IndexOf("command.IsConfirmedCurrentAsync",StringComparison.Ordinal);
+        var proof=terminal.IndexOf("command.IsConfirmedCurrent(conn,tx,pending.Cursor,cursor",StringComparison.Ordinal);
+        var card=terminal.IndexOf("Workspace.ReadScopedObjectNavigation(conn,tx,pending.ObjectId,null,cursor",StringComparison.Ordinal);
+        var continuation=terminal.IndexOf("!read.Cursor.IsCompletedContinuationOf(ScopedShellCursor)",StringComparison.Ordinal);
+        var publication=terminal.IndexOf("PublishScopedObjectRows(fresh)",StringComparison.Ordinal);
+        Assert.True(receipt>=0 && proof>receipt && card>proof && continuation>card && publication>continuation && read>publication);
+        Assert.Contains("var navigation=matches ? Workspace.ReadScopedObjectNavigation",terminal);
+        Assert.Contains("result??=pending.Confirmed;",terminal);
+        Assert.Contains("!queriedJournal && result.State==SqlWriteExecutionState.Rejected",terminal);
+        Assert.Contains("HasConsistentEvidence:true",terminal);
+        Assert.Contains("PublishScopedObjectRows(fresh)",terminal);
+        Assert.Contains("ShowObject(fresh.Object,fresh)",terminal);
+        Assert.Contains("await ReloadNavigationDataAsync(SameShell)",terminal);
+        Assert.DoesNotContain("ReloadNavigationAfterWriteAsync",terminal);
+        Assert.Contains("if(SamePage()) ShowObject(fresh.Object,fresh)",terminal);
+        Assert.Contains("else ShowEmptyPage();",terminal);
+    }
+
+    [Fact]
+    public void ObjectHeaderHistoryUsesConfirmedOwnInverseAndSameQueue()
+    {
+        var shell=Source("MainWindow.xaml.cs");
+        var file=Source("MainWindow.OwnedObjectHeader.cs");
+        Assert.Contains("GetOwnedObjectHeaderHistory(selected,historyNonce,undo:true)",shell);
+        Assert.Contains("GetOwnedObjectHeaderHistory(selected,historyNonce,undo:false)",shell);
+        Assert.Contains("entry.Connection==connection && entry.Nonce==nonce && entry.ObjectId==id",file);
+        Assert.Contains("context.Route.Cursor?.IsCompletedContinuationOf(entry.Cursor)==true",file);
+        Assert.Contains("!ReferenceEquals(GetOwnedObjectHeaderHistory(target,nonce,undo),source)",file);
+        Assert.Contains("source.Command.CreateInverse(_objectHeaderSession,source.Result,Guid.NewGuid())",file);
+        Assert.Contains("await SubmitOwnedObjectHeaderAsync(context,cursor,inverse,undo ? -1 : 1,source)",file);
+        Assert.Contains("Direction:direction,HistorySource:historySource",file);
+        Assert.Contains("!ReferenceEquals(source[index],pending.HistorySource)",file);
+        Assert.Contains("if (target.Count>100) target.RemoveAt(0);",file);
+        Assert.Contains("result.Conflict?.MatchesIntent(command.Intent)==true",file);
+        Assert.Contains("SettleOwnedObjectHeaderHistory(pending,result,read.Cursor,current)",file);
+        Assert.Contains("SettleOwnedObjectHeaderHistory(pending,result,ScopedShellCursor,current)",file);
+        var settle=file.IndexOf("private void SettleOwnedObjectHeaderHistory",StringComparison.Ordinal);
+        var close=file.IndexOf("private void GuardOwnedObjectHeaderClose",settle,StringComparison.Ordinal);
+        Assert.True(settle>=0 && close>settle);
+        var settlement=file[settle..close];
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed",settlement);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(pending.Cursor)",settlement);
+        Assert.Contains("ClearOwnedObjectHeaderHistory(pending)",settlement);
+        Assert.DoesNotContain("ExecutePrepared",settlement);
+        Assert.DoesNotContain("EnqueueScoped",settlement);
+        Assert.Equal(1,file.Split("new ContractCellSaveQueue").Length-1);
+        var core=Source("../GmcSmeta.Core/Db/SqlServerWorkspace.ObjectHeaderCommand.cs");
+        Assert.Contains("new SqlWriteConflictException(new(change.Target,change.Expected,before,change.Desired,Isolated:false))",core);
+    }
+
+    [Fact]
+    public void OwnedRenameUsesExistingInlineAndTreeInputAndSharedReceiptOwner()
+    {
+        var shell=Source("MainWindow.xaml.cs");
+        Assert.Contains("RenameOwnedObjectAsync(obj,nonce,page:true)",shell);
+        Assert.Contains("RenameOwnedObjectAsync(target,nonce,page:false)",shell);
+        Assert.Contains("SaveOwnedPageRenameAsync(owned,name)",shell);
+        Assert.Contains("_ownedPageRenameDraft = null;",shell);
+        Assert.Contains("ownedHeader:true",shell);
+        var file=Source("MainWindow.OwnedObjectHeader.cs");
+        var capture=file.IndexOf("HeaderCommand.CaptureRenameAsync",StringComparison.Ordinal);
+        var inline=file.IndexOf("ShowPageRenameEditor(basis.Name)",capture,StringComparison.Ordinal);
+        var prompt=file.IndexOf("new PromptDialog",capture,StringComparison.Ordinal);
+        Assert.True(capture>=0 && inline>capture && prompt>inline);
+        Assert.Contains("StringComparer.Ordinal.Equals(basis.Name,target.Name)",file);
+        Assert.Contains("context.DataGeneration==_navigationDataGeneration",file);
+        Assert.Contains("HeaderCommand.CreateRename(draft.Context.Route.Nonce!",file);
+        Assert.Contains("SubmitOwnedObjectHeaderAsync(draft.Context,draft.Basis.Cursor,command)",file);
+        Assert.Equal(1,file.Split("new ContractCellSaveQueue").Length-1);
+        Assert.DoesNotContain("SaveSqlServerObjectRename",file);
+        Assert.DoesNotContain("SqlServerDatabase.Revision",file);
+    }
+}

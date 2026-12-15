@@ -92,7 +92,7 @@ public partial class EstimateView
         public decimal Price { get; init; }
 
         public string NameTooltip => IsGroup
-            ? $"{Name}\n{MemberIds.Length} одинаковых строк — цена, закуп, наценка и поставщик, вписанные сюда, встанут во все. ▸ — раскрыть."
+            ? $"{Name}\n{MemberIds.Length} одинаковых строк — изменения группы относятся ко всем её позициям, включая скрытые фильтром. Для изменения отдельных позиций раскройте группу."
             : $"{Name}\n{SystemLabel}\nДвойной щелчок — поправить наименование (меняется и в смете)";
         public string PriceTooltip => "";
         public string CostTooltip => HasFact
@@ -137,11 +137,19 @@ public partial class EstimateView
         "Цена клиенту" => "price",
         "Закуп за ед." => "purchase_price",
         "Пометки" => "cost_note",
+        "Поставщик" => "supplier",
         _ => null
     };
 
-    private bool CanEditScopedMaterialsCell(MaterialsRow row, string column) =>
-        ScopedMaterialsField(column) is { } field && ScopedMaterialsTargets(row, field) is not null;
+    private sealed record ScopedMaterialsEditor(MaterialsRow Row, DataGridColumn Column, string Field,
+        ScopedCells? Originals, SqlWriteFeedCursor Cursor, string Nonce, int Contract, long[] Ids, string Input,
+        ScopedMaterialsSupplierBasis? SupplierBasis);
+    private ScopedMaterialsEditor? _scopedMaterialsEditor;
+
+    private static string ScopedMaterialsInput(MaterialsRow row, string field) => field switch
+    {
+        "qty" => row.QtyRaw, "price" => row.PriceRaw, "cost_note" => row.NoteText, "supplier" => row.Supplier, _ => row.CostRaw
+    };
 
     // One admission/target planner at both edit start and commit. A group
     // represents every matching top position, not just its visible children.
@@ -151,51 +159,139 @@ public partial class EstimateView
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color")) ||
             _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
             _materialsSearchDirty || _materialsViewProjection.IsPending ||
+            _materialsSearchProjection.IsPending || _materialsProjection.IsPending ||
             _materialsRevision != _serverRevision || _materialsData is not { } data ||
             data.Locked != estimate.Locked ||
             _scopedMaterialsCursor is not { } cursor || _scopedCursor is not { } owner ||
-            cursor.ProtocolEpoch != owner.ProtocolEpoch ||
-            cursor.TrackingStartVersion != owner.TrackingStartVersion ||
-            cursor.JournalTableObjectId != owner.JournalTableObjectId ||
-            row.IsSystemHeader || row.IsSub || row.IsWork ||
-            MaterialsGrid?.Items.Contains(row) != true || _scopedMaterialsCells is not { } originals)
+            !cursor.IsCompletedContinuationOf(owner) ||
+            _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
+            row.IsSystemHeader || row.IsWork ||
+            row.IsSub && field is not ("qty" or "purchase_price" or "cost_note" or "cost_color") ||
+            MaterialsGrid?.Items.Contains(row) != true)
             return null;
+        if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
+        if (_scopedMaterialsCells is not { } originals) return null;
 
-        bool Eligible(long id) => id > 0 && _materialsById.TryGetValue(id, out var source) &&
-            source.ParentId is null && !source.Work && !source.IsAreaSummary &&
-            (field is "cost_note" or "cost_color" ? originals.AdditionalText.ContainsKey((id, field)) :
-                originals.Numbers.ContainsKey((id, field)));
+        bool Eligible(long id)
+        {
+            if (id <= 0 || !_materialsById.TryGetValue(id, out var source) ||
+                source.Work || source.IsAreaSummary) return false;
+            if (source.ParentId is long parent &&
+                (!_materialsById.TryGetValue(parent, out var root) || root.ParentId is not null ||
+                 root.SystemId != source.SystemId || field == "qty" && root.IsAreaSummary)) return false;
+            if (field is not ("cost_note" or "cost_color"))
+            {
+                if (!originals.Numbers.TryGetValue((id, field), out var number) ||
+                    number.Identity.ComponentNumeric != source.ParentId.HasValue)
+                    return false;
+                var expectedField = field switch
+                {
+                    "qty" => SqlPositionNumericField.Quantity,
+                    "price" when source.ParentId is null => SqlPositionNumericField.SalePrice,
+                    "purchase_price" => SqlPositionNumericField.PurchasePrice,
+                    _ => (SqlPositionNumericField?)null
+                };
+                // Use the display conversion only for admission, never as the
+                // SQL CAS baseline. A purchase edit changes plan, not fact.
+                return number.Field == expectedField &&
+                    number.Identity.ProtocolEpoch == cursor.ProtocolEpoch &&
+                    number.ContractId == _contractId && number.PositionId == id &&
+                    number.Identity.SystemId == source.SystemId &&
+                    number.Identity.ParentId == source.ParentId &&
+                    string.Equals(number.Identity.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) &&
+                    string.Equals(number.Identity.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) &&
+                    (number.Value.Value switch
+                    {
+                        null => field switch { "qty" => source.Qty == 0m, "price" => source.Price == 0m, _ => source.Plan is null },
+                        double native => field switch
+                        {
+                            "qty" => source.Qty == Money.FromDouble(native),
+                            "price" => source.Price == Money.FromDouble(native),
+                            _ => source.Plan == Money.FromDouble(native)
+                        },
+                        _ => false
+                    });
+            }
+            if (!originals.AdditionalText.TryGetValue((id, field), out var original)) return false;
+            // Keep SQL NULL distinct in the original and the inverse; only
+            // the displayed projection maps NULL to empty text.
+            return original.ProtocolEpoch == cursor.ProtocolEpoch && original.ContractId == _contractId &&
+                original.PositionId == id && original.SystemId == source.SystemId &&
+                original.ParentId == source.ParentId &&
+                string.Equals(original.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) &&
+                string.Equals(original.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) &&
+                string.Equals(original.OriginalNote.Value as string ?? "",
+                    field == "cost_note" ? source.CostNote : source.CostColor, StringComparison.Ordinal);
+        }
 
         if (!row.IsGroup)
-            return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId])
+            return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId]) &&
+                row.IsSub == (_materialsById[row.PositionId].ParentId is not null) &&
+                (field != "cost_note" || string.Equals(row.NoteText, _materialsById[row.PositionId].CostNote, StringComparison.Ordinal)) &&
+                (field != "qty" || string.Equals(row.QtyRaw,
+                    _materialsById[row.PositionId].Qty.ToString("0.############################", Ru), StringComparison.Ordinal)) &&
+                (field != "price" || row.Price == _materialsById[row.PositionId].Price &&
+                    string.Equals(row.PriceRaw, MaterialsSaleInput(_materialsById[row.PositionId]), StringComparison.Ordinal) &&
+                    string.Equals(row.PriceText, MatMoney(_materialsById[row.PositionId].Price), StringComparison.Ordinal)) &&
+                (field != "purchase_price" || row.Plan == _materialsById[row.PositionId].Plan &&
+                    row.HasFact == (_materialsById[row.PositionId].Fact is not null) &&
+                    row.UnitCost == _materialsById[row.PositionId].UnitCost &&
+                    string.Equals(row.CostRaw, MaterialsPlanInput(_materialsById[row.PositionId]), StringComparison.Ordinal))
                 ? new[] { row.PositionId } : null;
 
-        // Supplier-dependent and filtered groups have separate semantics.
-        // Do not infer their membership or silently change hidden rows.
+        // Filtering changes visibility, never the displayed aggregate's member IDs.
+        // Keep legacy full-group semantics, including collapsed/filtered children.
+        // The SQL adapter still proves the entire identity group at execution.
+        // Supplier-dependent groups need separate supplier ownership evidence.
         if (_materialsMode != "same" || field is not ("price" or "purchase_price" or "cost_note" or "cost_color") ||
-            !string.IsNullOrWhiteSpace(MaterialsSearch?.Text) ||
-            MaterialsNoCostToggle?.IsChecked == true || MaterialsNoPriceToggle?.IsChecked == true ||
-            (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id is not null ||
             row.MemberIds.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
             !row.MemberIds.All(Eligible))
             return null;
         var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);
         var ids = row.MemberIds.Order().ToArray();
-        return _materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key)
-            .Select(p => p.Id).Order().SequenceEqual(ids) ? ids : null;
+        if (!_materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key)
+            .Select(p => p.Id).Order().SequenceEqual(ids)) return null;
+        if (field == "cost_note")
+        {
+            var first = _materialsById[ids[0]].CostNote;
+            var shown = ids.Any(id => !string.Equals(_materialsById[id].CostNote, first, StringComparison.Ordinal))
+                ? "разные" : first;
+            if (!string.Equals(row.NoteText, shown, StringComparison.Ordinal)) return null;
+        }
+        if (field == "price")
+        {
+            var prices = ids.Select(id => Money.Round2(_materialsById[id].Price)).ToHashSet();
+            if (row.PriceRaw.Length != 0 ||
+                !string.Equals(row.PriceText, MaterialsMergedPriceText(prices), StringComparison.Ordinal)) return null;
+        }
+        if (field == "purchase_price")
+        {
+            var costs = ids.Select(id => _materialsById[id].UnitCost is decimal unit
+                ? (decimal?)Money.Round2(unit) : null).ToHashSet();
+            if (row.CostRaw.Length != 0 ||
+                !string.Equals(row.CostText, MaterialsMergedCostText(costs), StringComparison.Ordinal)) return null;
+        }
+        return ids;
     }
 
-    private bool TrySubmitScopedMaterialsCell(MaterialsRow row, string column, string input)
+    private bool TrySubmitScopedMaterialsCell(ScopedMaterialsEditor editor, MaterialsRow row,
+        DataGridColumn column, string input)
     {
-        if (ScopedMaterialsField(column) is not { } field ||
-            ScopedMaterialsTargets(row, field) is not { } ids ||
-            _scopedReadNonce is not { } nonce || _scopedMaterialsCells is not { } originals)
+        if (!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column) ||
+            !ReferenceEquals(editor.Originals, _scopedMaterialsCells) ||
+            (editor.Field == "supplier" && !ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier)) ||
+            editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce ||
+            editor.Contract != _contractId || ScopedMaterialsField(column.Header?.ToString() ?? "") != editor.Field ||
+            !string.Equals(editor.Input, ScopedMaterialsInput(row, editor.Field), StringComparison.Ordinal) ||
+            ScopedMaterialsTargets(row, editor.Field) is not { } ids || !ids.SequenceEqual(editor.Ids))
             return false;
+        var field = editor.Field;
+        var nonce = editor.Nonce;
+        var originals = editor.Originals;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
-        if (input == (field switch { "qty" => row.QtyRaw, "price" => row.PriceRaw, "cost_note" => row.NoteText, _ => row.CostRaw }))
-            return true;
-        var validation = MaterialsEditPolicy.Validate(column, input);
+        if (input == editor.Input) return true;
+        var validation = MaterialsEditPolicy.Validate(column.Header?.ToString() ?? "", input);
         if (!validation.Handled || !validation.Allowed)
         {
             if (validation.Error is { } error) SetStatus(error, true);
@@ -203,25 +299,28 @@ public partial class EstimateView
         }
         try
         {
-            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? row : null);
+            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : []);
             _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input);
             return true;
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return false; }
     }
 
-    private SqlWritePreparedCommand PrepareScopedMaterialsEdit(ScopedCells originals, string nonce,
-        string field, long[] ids, string input, MaterialsRow? group)
+    private SqlWritePreparedCommand PrepareScopedMaterialsEdit(ScopedCells? originals, string nonce,
+        string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups)
     {
         var operation = Guid.NewGuid();
+        var groupKeys = groups.Select(group => (group.Name, group.Unit)).ToArray();
         var value = input.Trim();
+        if (field == "supplier") return PrepareScopedMaterialSupplier(nonce, ids, value, groupKeys);
+        ArgumentNullException.ThrowIfNull(originals);
         if (field is "cost_note" or "cost_color")
         {
             var rows = ids.Select(id => originals.AdditionalText[(id, field)]).ToArray();
             var command = rows.Length > 1
                 ? SqlSchema32NoteCommand.CreateGroup(nonce, rows, operation, _scopedSession,
                     ids.ToDictionary(id => id, _ => value), Guid.NewGuid(),
-                    group is null ? null : SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, group.Name, group.Unit))
+                    groupKeys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, groupKeys))
                 : SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, value);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
@@ -231,21 +330,21 @@ public partial class EstimateView
             var command = rows.Length > 1
                 ? SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
                     ids.ToDictionary(id => id, _ => value), Guid.NewGuid(),
-                    group is null ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, group.Name, group.Unit), requireInEstimate: true)
+                    groupKeys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, groupKeys), requireInEstimate: true)
                 : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value, requireInEstimate: true);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
     }
 
-    // Fixed explicit rows, or one complete unfiltered same-group. Multiple
-    // group selectors require a wider atomic proof and remain fenced (R25/R26).
+    // Explicit rows and complete same-groups can share one atomic selection.
+    // Each group is checked before the union is formed; hidden members remain included.
     private MaterialsRow[]? ScopedMaterialsSelection(string field, long[] ids, DataGridColumn? column = null)
     {
         if (ids.Length is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions || HasGridEdit(MaterialsGrid))
             return null;
         var rows = (column is null ? GridSelectionScope.Rows(MaterialsGrid) :
             GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
-        if (rows.Length == 0 || rows.Length > 1 && rows.Any(row => row.IsGroup)) return null;
+        if (rows.Length == 0) return null;
         var targets = new HashSet<long>();
         foreach (var row in rows)
         {
@@ -260,10 +359,10 @@ public partial class EstimateView
     {
         try
         {
-            if (_scopedReadNonce is not { } nonce || _scopedMaterialsCells is not { } originals)
+            if (_scopedReadNonce is not { } nonce)
                 throw new SqlWriteDependencyException("Недоступны точные исходные значения материалов.");
-            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input,
-                selection.Length == 1 && selection[0].IsGroup ? selection[0] : null);
+            var prepared = PrepareScopedMaterialsEdit(_scopedMaterialsCells, nonce, field, ids, input,
+                selection.Where(row => row.IsGroup).ToArray());
             await SubmitScopedCellAsync(prepared, ids, caption, field, input);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
@@ -276,7 +375,11 @@ public partial class EstimateView
             data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary).Select(p => p.Id),
             data.Locked ? SqlPositionFeedFields.PurchasePrice :
                 SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice,
-            token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch);
+            token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch,
+            costTextIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
+                .Select(p => p.Id),
+            componentNumericIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
+                .Select(p => p.Id));
 
     private bool MaterialsWriteContextCurrent => ActiveEstimateWriter() &&
         _visibleEstimateMode == "materials" && !_cellSaveQueue.Blocked &&
@@ -335,7 +438,13 @@ public partial class EstimateView
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;
-        var publishedBaseline = CapturePublishedCostBaseline(expected, force);
+        var readNonce = _scopedReadNonce;
+        if (readNonce is not null && (_visibleEstimateMode != "materials" ||
+            _scopedCursor is not { IsPartial: false })) return;
+        // A foreground request supersedes a pending idle Materials observation.
+        if (readNonce is not null && ReferenceEquals(_scopedEstimatePollOwner, MaterialsPanel))
+            _scopedEstimatePollCancellation?.Cancel();
+        var publishedBaseline = readNonce is null ? CapturePublishedCostBaseline(expected, force) : null;
         var ownRevision = _materialsData is not null && _materialsCellBaseline is not null &&
             _materialsCellBaselineRevision == _materialsRevision ? _materialsRevision : "";
         CancelMaterialsSearchProjection();
@@ -343,6 +452,8 @@ public partial class EstimateView
         _materialsLoading = true;
         _materialsRevision = "";
         _scopedMaterialsCells = null;
+        _scopedMaterialsSupplier = null;
+        _scopedMaterialsArticles = null;
         _scopedMaterialsCursor = null;
         var version = ++_materialsLoadVersion;
         using var request = _materialsLoadRequest.Begin();
@@ -354,37 +465,36 @@ public partial class EstimateView
             // Only a cold view has no live rows to reuse or disclosure to preserve.
             var initialFilter = _materialsBuilt.Count == 0 && MaterialsGrid?.ItemsSource is null
                 ? CaptureMaterialsFilter() : null;
-            if (_scopedReadNonce is { } nonce)
+            if (readNonce is { } nonce)
             {
                 var owner = _scopedCursor;
+                var observed = _materialsFeedObserved;
                 var displayed = _estimate;
-                if (owner is null || displayed is null) return;
+                var kind = _doc.Kind;
+                var visit = _materialsFeedVisit;
+                if (_scopedReadNonce != nonce || owner is not { IsPartial: false } || displayed is null) return;
+                var stageGroupHint = _doc.IsStage || displayed.MoneyFromStages;
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
-                    // One Snapshot for display, exact logical inputs and feed generation.
-                    var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, owner);
-                    var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, ct);
-                    var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, ct);
-                    return (Cursor: cursor, Data: data, Cells: cells);
+                    var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, owner);
+                    var cursor = checkpoint.Cursor;
+                    if (observed is not null && !cursor.IsCompletedContinuationOf(observed))
+                        throw new SqlWriteDependencyException("Изменилось поколение истории материалов S-01.");
+                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, cursor, checkpoint.EnabledKinds, ct, stageGroupHint);
                 }, token);
                 // Release the SQL Snapshot before CPU-heavy UI projection.
                 var prepared = await Task.Run(() =>
                     PrepareMaterialsProjection(scoped.Data, options, token, initialFilter), token);
                 if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                     _detached || _visibleEstimateMode != "materials" || expected != _serverRevision ||
+                    _scopedReadNonce != nonce || visit != _materialsFeedVisit ||
                     !ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor) ||
+                    !ReferenceEquals(observed, _materialsFeedObserved) ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)) return;
-                _materialsData = scoped.Data;
-                _materialsPreparedProjection = prepared;
-                _materialsCellBaseline = null;
-                _materialsCellBaselineRevision = "";
-                _scopedMaterialsCells = scoped.Cells;
-                _scopedMaterialsCursor = scoped.Cursor;
-                MaterialsPrepareCache();
-                MaterialsRebuild(preserveRows: true);
-                _materialsRevision = expected; // local publication generation, not a SQL CAS
+                PublishScopedMaterialsSnapshot(scoped, prepared, expected);
                 return;
             }
+            if (_scopedReadNonce is not null) return;
             var snapshot = await Task.Run(async () =>
             {
                 using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
@@ -616,10 +726,10 @@ public partial class EstimateView
             QtyText = NumberText.QtyText(p.Qty),
             QtyRaw = p.Qty.ToString("0.############################", Ru),
             PriceText = priceText,
-            PriceRaw = !sub && p.Price != 0m ? NumberText.QtyText(p.Price) : "",
+            PriceRaw = MaterialsSaleInput(p),
             AmountText = sub ? "" : MatMoney(amount),
             CostText = costText,
-            CostRaw = p.Plan is decimal plan ? NumberText.QtyText(plan) : "",
+            CostRaw = MaterialsPlanInput(p),
             CostSumText = costSumText,
             MarkupText = markupText,
             MarkupRaw = markupRaw,
@@ -644,7 +754,7 @@ public partial class EstimateView
         var rows = new List<MaterialsRow>();
         token.ThrowIfCancellationRequested();
         var children = data.Positions.Where(p => p.ParentId is not null)
-            .GroupBy(p => p.ParentId!.Value).ToDictionary(g => g.Key, g => g.ToList());
+            .ToLookup(p => p.ParentId!.Value);
         var topBySystem = top.ToLookup(p => p.SystemId);
         var num = 1;
         foreach (var (id, name, isSub, _) in data.Systems)
@@ -660,12 +770,11 @@ public partial class EstimateView
                 token.ThrowIfCancellationRequested();
                 var position = MaterialsPositionRow(p, num.ToString(Ru), labels.GetValueOrDefault(p.SystemId), header);
                 rows.Add(position);
-                if (children.TryGetValue(p.Id, out var kids))
-                    foreach (var kid in kids)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        rows.Add(MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), position));
-                    }
+                foreach (var kid in children[p.Id])
+                {
+                    token.ThrowIfCancellationRequested();
+                    rows.Add(MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), position));
+                }
                 num++;
             }
         }
@@ -730,27 +839,25 @@ public partial class EstimateView
         return rows;
     }
 
-    private static List<MaterialsRow> MaterialsMergedRows(List<CostMaterialsPosition> top,
+    private static IEnumerable<MaterialsRow> MaterialsMergedRows(List<CostMaterialsPosition> top,
         Dictionary<long, string> labels, CancellationToken token, MaterialsRow? parent = null)
     {
-        var rows = new List<MaterialsRow>();
         foreach (var ps in GmcSmeta.Core.Domain.MaterialsMerge.Groups(top))
         {
             token.ThrowIfCancellationRequested();
             if (ps.Count == 1)
             {
-                rows.Add(MaterialsPositionRow(ps[0], "", labels.GetValueOrDefault(ps[0].SystemId), parent));
+                yield return MaterialsPositionRow(ps[0], "", labels.GetValueOrDefault(ps[0].SystemId), parent);
                 continue;
             }
             var group = MaterialsMergedHeader(ps, labels, parent);
-            rows.Add(group);
+            yield return group;
             foreach (var p in ps)
             {
                 token.ThrowIfCancellationRequested();
-                rows.Add(MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), group));
+                yield return MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), group);
             }
         }
-        return rows;
     }
 
     private static MaterialsRow MaterialsSupplierHeader(string supplier,
@@ -767,13 +874,24 @@ public partial class EstimateView
         };
     }
 
+    private static string MaterialsSaleInput(CostMaterialsPosition position) =>
+        position.ParentId is null && position.Price != 0m ? NumberText.QtyText(position.Price) : "";
+
+    private static string MaterialsMergedPriceText(IReadOnlySet<decimal> prices) =>
+        prices.Count == 1 ? MatMoney(prices.First()) : "разные";
+
+    private static string MaterialsPlanInput(CostMaterialsPosition position) =>
+        position.Plan is decimal plan ? NumberText.QtyText(plan) : "";
+
+    private static string MaterialsMergedCostText(IReadOnlySet<decimal?> costs) =>
+        costs.Count == 1 ? costs.First() is decimal value ? MatMoney(value) : "" : "разные";
+
     private static MaterialsRow MaterialsMergedHeader(IReadOnlyList<CostMaterialsPosition> ps,
         Dictionary<long, string> labels, MaterialsRow? parent)
     {
         var p0 = ps[0];
         var merged = GmcSmeta.Core.Domain.MaterialsMerge.Summarize(ps);
         var (qty, sum, costSum, cov, prices, costs, suppliers, notes, oneMarkup, markupValues) = merged;
-        string Same(decimal? v) => v is decimal value ? MatMoney(value) : "";
         return new MaterialsRow
         {
             IsGroup = true,
@@ -783,10 +901,10 @@ public partial class EstimateView
             Name = p0.Name,
             Unit = p0.Unit,
             QtyText = NumberText.QtyText(qty),
-            PriceText = prices.Count == 1 ? MatMoney(prices.First()) : "разные",
+            PriceText = MaterialsMergedPriceText(prices),
             PriceRaw = "",
             AmountText = MatMoney(sum),
-            CostText = costs.Count == 1 ? Same(costs.First()) : "разные",
+            CostText = MaterialsMergedCostText(costs),
             CostRaw = "",
             CostMissing = costs.Any(c => c is null),
             CostSumText = costSum != 0m ? MatMoney(Money.Round2(costSum)) : "",
@@ -842,6 +960,7 @@ public partial class EstimateView
         // rows. Restore only those exact references; never select a deleted row.
         var selected = GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid);
         var current = grid.CurrentCell;
+        var currentItem = GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as MaterialsRow : null;
         var viewport = GridViewportOffsets.Capture(grid);
         // The shared restore checks only the captured live references.
         // No full-result hash set is needed, even for large projections.
@@ -851,8 +970,8 @@ public partial class EstimateView
         bool IsCurrent() => !_detached && _contractId == contract &&
             ReferenceEquals(grid.ItemsSource, source) && !HasGridEdit(grid);
         if (!GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent)) return;
-        if (current.Item is MaterialsRow item)
-            GridSelectionScope.RestoreCurrentCell(grid, item, current.Column);
+        if (currentItem is not null)
+            GridSelectionScope.RestoreCurrentCell(grid, currentItem, current.Column);
         if (IsCurrent()) viewport?.Restore(grid);
     }
 
@@ -982,10 +1101,21 @@ public partial class EstimateView
     // ------------------------------------------------------------------ editing
     private void MaterialsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
-        if (_scopedReadNonce is not null)
+        _scopedMaterialsEditor = null;
+        if (_scopedReadNonce is { } nonce)
         {
-            e.Cancel = e.Row.Item is not MaterialsRow scopedRow ||
-                !CanEditScopedMaterialsCell(scopedRow, e.Column.Header?.ToString() ?? "");
+            if (e.Row.Item is not MaterialsRow scopedRow ||
+                ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
+                ScopedMaterialsTargets(scopedRow, field) is not { } ids ||
+                (field != "supplier" && _scopedMaterialsCells is null) || _scopedMaterialsCursor is not { } cursor)
+            {
+                e.Cancel = true;
+                return;
+            }
+            _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
+                ids, ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier);
+            if (scopedRow.IsGroup)
+                SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
             return;
         }
         if (!MaterialsCellReady || e.Row.Item is not MaterialsRow row)
@@ -1045,7 +1175,12 @@ public partial class EstimateView
     private void MaterialsGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
         if (e.Column.Header?.ToString() == "Поставщик")
-            SupplierCompletion.Attach(e.EditingElement, _materialsById.Values.Select(p => p.Supplier), _sqlConnectionString);
+        {
+            if (_scopedReadNonce is null)
+                SupplierCompletion.Attach(e.EditingElement, _materialsById.Values.Select(p => p.Supplier), _sqlConnectionString);
+            else if (_scopedMaterialsSupplier is { } basis)
+                SupplierCompletion.Attach(e.EditingElement, basis.Directory?.Select(s => s.Name) ?? Enumerable.Empty<string>());
+        }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
     }
 
@@ -1064,14 +1199,24 @@ public partial class EstimateView
                 GridEditInteraction.FinishIdleRowEdit(grid);
             FlushMaterialsCellFilter();
         }));
-        if (e.EditAction != DataGridEditAction.Commit) return;
-        if (_scopedReadNonce is not null)
+        var scoped = _scopedMaterialsEditor;
+        if (e.EditAction != DataGridEditAction.Commit)
         {
-            e.Cancel = e.Row.Item is not MaterialsRow scopedRow ||
-                MaterialsEditorTextBox(e.EditingElement) is not { } scopedEditor ||
-                !TrySubmitScopedMaterialsCell(scopedRow, e.Column.Header?.ToString() ?? "", scopedEditor.Text);
+            _scopedMaterialsEditor = null;
             return;
         }
+        if (scoped is not null || _scopedReadNonce is not null)
+        {
+            e.Cancel = scoped is null || e.Row.Item is not MaterialsRow scopedRow ||
+                MaterialsEditorTextBox(e.EditingElement) is not { } scopedEditor ||
+                !TrySubmitScopedMaterialsCell(scoped, scopedRow, e.Column, scopedEditor.Text);
+            // WPF keeps the same editor alive after a canceled commit. Keep
+            // its original intent context too, so correction of invalid input
+            // needs no new baseline. A stale context still fails every guard.
+            if (!e.Cancel) _scopedMaterialsEditor = null;
+            return;
+        }
+        _scopedMaterialsEditor = null;
         if (!MaterialsCellReady) { e.Cancel = true; return; }
         if (e.Row.Item is not MaterialsRow row) return;
         if (row.IsSystemHeader) { e.Cancel = true; return; }
@@ -1274,12 +1419,14 @@ public partial class EstimateView
         if (scoped)
         {
             if (clearField is not { } scopedClear || cell.Column is not { } clearColumn ||
-                scopedClear.Field is not ("price" or "purchase_price" or "cost_note") ||
+                scopedClear.Field is not ("price" or "purchase_price" or "cost_note" or "supplier") ||
                 ScopedMaterialsSelection(scopedClear.Field, clearIds, clearColumn) is null)
                 clearIds = [];
             if (ScopedMaterialsSelection("cost_color", colorIds) is null) colorIds = [];
         }
-        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0)
+        var scopedRequest = scoped && ids.Count > 0 && ScopedMaterialsRequestReady;
+        var scopedSupplier = scoped && ScopedMaterialsSelection("supplier", ids.Order().ToArray()) is not null;
+        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0 && !scopedRequest && !scopedSupplier)
         {
             e.Handled = true;
             return;
@@ -1291,7 +1438,9 @@ public partial class EstimateView
         var revision = _materialsRevision;
         var connection = _sqlConnectionString;
         var originalCells = _scopedMaterialsCells;
-        bool CanExecute() => (scoped ? _scopedReadNonce is not null && ReferenceEquals(originalCells, _scopedMaterialsCells) :
+        var supplierBasis = _scopedMaterialsSupplier;
+        bool CanExecute() => (scoped ? _scopedReadNonce is not null && ReferenceEquals(originalCells, _scopedMaterialsCells) &&
+            ReferenceEquals(supplierBasis, _scopedMaterialsSupplier) :
             _scopedReadNonce is null && MaterialsSnapshotReady) && !_detached && contractId == _contractId && revision == _materialsRevision &&
             connection == _sqlConnectionString &&
             ContextMenuTarget.MenuScopeCurrent(MaterialsGrid, selection, hit) &&
@@ -1327,6 +1476,13 @@ public partial class EstimateView
             Add(ids.Count > 1 ? $"Поставщик для выделенных… ({ids.Count})" : "Поставщик для выделенных…",
                 MaterialsSupplier_Click, "Building");
             Add("Заявка поставщику…", MaterialsRequest_Click, "File");
+        }
+        else if (scopedRequest || scopedSupplier)
+        {
+            if (menu.Items.Count > 0) menu.Items.Add(new Separator());
+            if (scopedSupplier) Add(ids.Count > 1 ? $"Поставщик для выделенных… ({ids.Count})" : "Поставщик для выделенных…",
+                MaterialsSupplier_Click, "Building");
+            if (scopedRequest) Add("Заявка поставщику…", MaterialsRequest_Click, "File");
         }
         if (colorIds.Length > 0)
         {
@@ -1376,7 +1532,7 @@ public partial class EstimateView
         var connectionString = _sqlConnectionString;
         if (_scopedReadNonce is not null)
         {
-            if (field is not ("price" or "purchase_price" or "cost_note") ||
+            if (field is not ("price" or "purchase_price" or "cost_note" or "supplier") ||
                 revision != _materialsRevision || !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 ScopedMaterialsSelection(field, ids, column) is not { } selection)
             {
@@ -1384,11 +1540,13 @@ public partial class EstimateView
                 return;
             }
             var originals = _scopedMaterialsCells;
+            var supplierBasis = _scopedMaterialsSupplier;
             if (MessageBox.Show(Window.GetWindow(this), $"Очистить {label} у {ids.Length} позиций?",
                     "Очистка материалов", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (contractId != _contractId || connectionString != _sqlConnectionString ||
                 revision != _materialsRevision || !ReferenceEquals(originals, _scopedMaterialsCells) ||
+                (field == "supplier" && !ReferenceEquals(supplierBasis, _scopedMaterialsSupplier)) ||
                 !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 ScopedMaterialsSelection(field, ids, column) is not { } current || !current.SequenceEqual(selection))
             {
@@ -1469,7 +1627,12 @@ public partial class EstimateView
     /// <summary>Поставщик для выделенных строк (cost_view.set_supplier_selected).</summary>
     private async void MaterialsSupplier_Click(object sender, RoutedEventArgs e)
     {
-        if (!MaterialsSnapshotReady) return;
+        if (_scopedReadNonce is not null)
+        {
+            await AssignScopedMaterialsSupplierAsync();
+            return;
+        }
+        if (!MaterialsSnapshotReady || MaterialsGrid is not { } grid) return;
         var ids = MaterialsSelectedIds();
         if (ids.Count == 0)
         {
@@ -1484,11 +1647,22 @@ public partial class EstimateView
         { Owner = Window.GetWindow(this) };
         dialog.EnableSupplierCompletion(_materialsById.Values.Select(p => p.Supplier), _sqlConnectionString);
         var selectedRevision = _materialsRevision;
+        var displayedData = _materialsData;
+        var displayedRows = _materialsVisibleRows;
+        var displayedMode = _materialsMode;
+        var displayedOrder = _materialsOrderVersion;
+        var selectedRows = GridSelectionScope.Rows(grid).OfType<MaterialsRow>().ToArray();
         _materialsBusy = true;
         try
         {
             if (dialog.ShowDialog() != true) return;
-            if (!CanContinueMaterialsWrite(selectedRevision) ||
+            if (_scopedReadNonce is not null || !CanContinueMaterialsWrite(selectedRevision) ||
+                !ReferenceEquals(grid, MaterialsGrid) ||
+                !ReferenceEquals(displayedData, _materialsData) ||
+                !ReferenceEquals(displayedRows, _materialsVisibleRows) ||
+                displayedMode != _materialsMode || displayedOrder != _materialsOrderVersion ||
+                !GridSelectionScope.Rows(grid).OfType<MaterialsRow>()
+                    .SequenceEqual(selectedRows, ReferenceEqualityComparer.Instance) ||
                 !MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(ids.OrderBy(id => id)))
             {
                 SetStatus("Данные или выбор изменились. Повторите действие.", true);
@@ -1547,6 +1721,11 @@ public partial class EstimateView
 
     private async void MaterialsMarkup_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            SetStatus("Массовая наценка пока недоступна в S-01: требуется точная проверка исходных цен.", true);
+            return;
+        }
         if (!MaterialsSnapshotReady) return;
         var ids = MaterialsSelectedIds();
         if (ids.Count == 0)
@@ -1561,11 +1740,15 @@ public partial class EstimateView
         }
         var dialog = new MaterialsMarkupDialog(ids.Count) { Owner = Window.GetWindow(this) };
         var selectedRevision = _materialsRevision;
+        var selectedData = _materialsData;
+        var contractId = _contractId;
+        var connection = _sqlConnectionString;
         _materialsBusy = true;
         try
         {
             if (dialog.ShowDialog() != true) return;
-            if (!CanContinueMaterialsWrite(selectedRevision) || MaterialsLocked ||
+            if (_scopedReadNonce is not null || contractId != _contractId || connection != _sqlConnectionString ||
+                !ReferenceEquals(selectedData, _materialsData) || !CanContinueMaterialsWrite(selectedRevision) || MaterialsLocked ||
                 !MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(ids.OrderBy(id => id)))
             {
                 SetStatus("Данные или выбор изменились. Повторите действие.", true);
@@ -1578,11 +1761,14 @@ public partial class EstimateView
             _materialsBusy = false;
             await QueueMaterialsChange(ProjectMaterialsRows(ids, p =>
             {
-                if (!fromCost)
-                    return p.Price != 0m && (!onlyEmpty || p.Plan is null)
-                        ? p with { Plan = SqlServerCostOperations.CostFromRetail(p.Price, factor) } : p;
-                return !p.Work && p.UnitCost is decimal cost && (!onlyEmpty || p.Price == 0m)
-                    ? p with { Price = SqlServerCostOperations.PriceFromFactor(cost, factor, wholeRubles) } : p;
+                var target = SqlServerCostOperations.MaterialMarkupTarget(p.Price, p.Plan, p.Fact,
+                    factor, fromCost, onlyEmpty, wholeRubles);
+                if (target is not decimal price) return p;
+                // The preview mirrors the selected SQL targets, including
+                // rows classified as work by their display name.
+                return fromCost
+                    ? p.Price == price ? p : p with { Price = price }
+                    : p.Plan == price ? p : p with { Plan = price };
             }), (connection, contract, expected) => SqlServerCostOperations.MarkupMaterials(
                 connection, contract, ids, factor, fromCost, onlyEmpty, wholeRubles, expected).Revision,
                 _cellRecovery.Begin(ids, fromCost ? "price" : "purchase_price",
@@ -1602,6 +1788,11 @@ public partial class EstimateView
 
     private async void MaterialsRequest_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await OpenScopedMaterialsRequestAsync();
+            return;
+        }
         if (!MaterialsSnapshotReady) return;
         var expectedRevision = _materialsRevision;
         var supplier = ((GridSelectionScope.ContainsCell(MaterialsGrid, MaterialsGrid.CurrentCell)
@@ -1733,6 +1924,11 @@ public partial class EstimateView
 
     private async void MatTileTrans_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await EditScopedMaterialsTransportAsync();
+            return;
+        }
         if (!MaterialsSnapshotReady) return;
         var data = _materialsData;
         if (data is null) return;
@@ -1770,6 +1966,91 @@ public partial class EstimateView
         {
             SetStatus("Транспорт: " + ex.Message, true);
             await LoadMaterialsAsync(force: true);
+        }
+        finally
+        {
+            _materialsBusy = false;
+            UpdateUndoButtons();
+        }
+    }
+
+    private async Task EditScopedMaterialsTransportAsync()
+    {
+        if (_scopedReadNonce is not { } nonce || _estimate is not { } estimate ||
+            _scopedMaterialsArticles is not { } original || original.TransportNote is not { } note ||
+            _scopedMaterialsCursor is not { IsPartial: false } displayed ||
+            _scopedCursor is not { IsPartial: false } owner ||
+            _materialsData is not { } data || _materialsBusy ||
+            !displayed.IsCompletedContinuationOf(owner) ||
+            !ScopedArticleAvailable(_scopedArticleOriginal, SqlTotalsArticle.TransportCost) ||
+            !ScopedArticleAvailable(original, SqlTotalsArticle.TransportCost))
+        {
+            SetStatus("Транспорт недоступен: обновите материалы S-01.", true);
+            return;
+        }
+
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
+        var revision = _materialsRevision;
+        var visit = _materialsFeedVisit;
+        var version = _materialsLoadVersion;
+        bool Current() => ScopedEstimateReady(estimate) && _visibleEstimateMode == "materials" &&
+            !_materialsLoading && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
+            !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
+            _costTabSavingMode is null && !HasGridEdit(MaterialsGrid) &&
+            revision.Length != 0 && revision == _materialsRevision && revision == _serverRevision &&
+            contract == _contractId && connection == _sqlConnectionString && nonce == _scopedReadNonce &&
+            visit == _materialsFeedVisit && version == _materialsLoadVersion &&
+            ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(displayed, _scopedMaterialsCursor) &&
+            ReferenceEquals(original, _scopedMaterialsArticles) && ReferenceEquals(data, _materialsData);
+        if (!Current()) return;
+
+        _materialsBusy = true;
+        string? input = null;
+        try
+        {
+            // Supplier purchases are first displayed in the dialog. Read them
+            // in a single owned Snapshot, but never replace the earlier exact
+            // article originals captured with the Materials projection.
+            var suppliers = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+            {
+                var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+                var fresh = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract,
+                    original.LegalOwner?.Kind ?? "kp", ct, includeTransportNote: true,
+                    stageGroupHint: original.StageGroup);
+                if (!cursor.IsCompletedContinuationOf(displayed) || !original.SameTransportEvidence(fresh))
+                    throw new SqlWriteDependencyException("Транспорт изменился. Обновите материалы.");
+                return SqlServerCostOperations.ReadSupplierCosts(conn, tx, contract, false, ct);
+            }, default);
+            if (!Current()) return;
+
+            var current = (Cost: original.Value(SqlTotalsArticle.TransportCost).Value is double cost
+                ? Convert.ToDecimal(cost) : (decimal?)null,
+                Customer: original.Value(SqlTotalsArticle.TransportAmount).Value is double sale
+                    ? Convert.ToDecimal(sale) : 0m,
+                Note: note.Value as string ?? "");
+            var dialog = new CostTransportDialog(current, suppliers, original.Locked.Value is true,
+                original.StageGroup ? "Сумма клиента определяется денежным расчётом этапов." : null)
+            { Owner = Window.GetWindow(this) };
+            if (dialog.ShowDialog() != true) return;
+            input = $"Себестоимость: {dialog.OurCost}; клиенту: {dialog.CustomerAmount}; расчёт: {dialog.CalculationNote}";
+            if (!Current()) throw new SqlWriteDependencyException("Контекст транспорта изменился.");
+            var command = SqlTotalsArticleCommand.CreateOwnedTransport(nonce, original,
+                Guid.NewGuid(), _scopedSession, dialog.OurCost, dialog.CustomerAmount,
+                dialog.CalculationNote, suppliers, Guid.NewGuid(), dialog.PreserveCalculationNote);
+            _materialsBusy = false;
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                "Транспорт в материалах", "transport", input);
+        }
+        catch (Exception ex)
+        {
+            if (input is not null)
+            {
+                _cellRecovery.RecordFailure(_cellRecovery.BeginContract(contract, "transport", input,
+                    "Транспорт в материалах"), false, ex.Message);
+                ScheduleCellRecoveryReport();
+            }
+            SetStatus("Транспорт: " + ex.Message, true);
         }
         finally
         {

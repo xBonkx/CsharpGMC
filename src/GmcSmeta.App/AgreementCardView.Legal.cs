@@ -65,7 +65,8 @@ public partial class AgreementCardView
 
     private async void LegalSelector_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (_loadingLegal || _saving || _loadingCard || _pendingPdf is not null || LegalSelector.SelectedValue is not long id || id == _snapshot?.SelectedLegal?.Id) return;
+        if (_loadingLegal || _saving || _loadingCard || _pendingPdf is not null || _ownedLegalCreatePending is not null || _ownedLegalCreateDraft ||
+            LegalSelector.SelectedValue is not long id || id == _snapshot?.SelectedLegal?.Id) return;
         if (_scopedNonce is null && HasUnsavedChanges())
         {
             StatusText.Text = "Сначала сохраните текущие реквизиты.";
@@ -80,7 +81,8 @@ public partial class AgreementCardView
 
     private async void NewLegal_Click(object sender, RoutedEventArgs e)
     {
-        if (_scopedNonce is not null || _saving || _loadingCard || _snapshot is null) return;
+        if (_scopedNonce is not null) { BeginOwnedLegalCreate(); return; }
+        if (_saving || _loadingCard || _snapshot is null) return;
         if (HasUnsavedChanges()) { StatusText.Text = "Сначала сохраните текущие реквизиты."; return; }
         Fields.IsEnabled = SaveButton.IsEnabled = false;
         await LoadCard(0);
@@ -88,19 +90,22 @@ public partial class AgreementCardView
 
     private async void LegalPdf_Add(object sender, RoutedEventArgs e)
     {
-        if (_saving || _loadingCard || _pendingPdf is not null || _snapshot is not { SelectedLegal: { } legal } snapshot)
+        if (_saving || _loadingCard || _pendingPdf is not null || _ownedLegalCreateDraft || _ownedLegalCreatePending is not null ||
+            _snapshot is not { SelectedLegal: { } legal } snapshot)
         { StatusText.Text = "Сначала сохраните договор."; return; }
         if (_scopedNonce is not null && snapshot.ScopedPdfHistory is null) return;
         if (_scopedNonce is null && HasUnsavedChanges()) { StatusText.Text = "Сначала сохраните реквизиты и папку документов."; return; }
         var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "PDF (*.pdf)|*.pdf", Title = "Подписанный договор" };
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
-        if (!IsLoaded || _saving || _loadingCard || _pendingPdf is not null || !ReferenceEquals(snapshot, _snapshot) ||
+        if (!IsLoaded || _saving || _loadingCard || _pendingPdf is not null || _ownedLegalCreatePending is not null ||
+            _ownedLegalCreateDraft || !ReferenceEquals(snapshot, _snapshot) ||
             (_scopedNonce is null && HasUnsavedChanges())) return;
         var source = dialog.FileName;
         _saving = true; Fields.IsEnabled = SaveButton.IsEnabled = false;
         try
         {
             Action<SqlServerWorkspace.AgreementCardSnapshot>? verify = null;
+            SqlAgreementPdfRegisterCommand.PdfReadback? shownPdf = null;
             if (_scopedNonce is { } nonce)
             {
                 var history = snapshot.ScopedPdfHistory!;
@@ -110,21 +115,31 @@ public partial class AgreementCardView
                 if (_pendingPdf is not { } pending || _pendingPdfResult is not { } result ||
                     !SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result))
                     throw new InvalidOperationException("Нет подтверждённой квитанции PDF.");
-                verify = fresh => { pending.RequireReadback(fresh, result); };
+                verify = fresh => { shownPdf = pending.AssessConfirmedReadback(fresh, result); };
             }
             else await Task.Run(() => SqlServerAgreementFiles.AddSignedPdf(_connection, legal.Id, source, snapshot.Revision));
             if (await LoadCard(legal.Id, verify))
             {
+                var path = _pendingPdf?.Published.Path;
                 if (_scopedNonce is not null) ClearPendingPdf();
-                StatusText.Text = "Добавлен новый PDF. Ранее добавленные файлы сохранены.";
+                StatusText.Text = shownPdf is { } verdict && verdict != SqlAgreementPdfRegisterCommand.PdfReadback.Exact
+                    ? ConfirmedPdfReadbackStatus(verdict, path!)
+                    : "Добавлен новый PDF. Ранее добавленные файлы сохранены.";
             }
             else if (IsLoaded)
                 StatusText.Text = "PDF зарегистрирован, но перечитывание карточки не удалось. " +
                     (_pendingPdf is not null ? "Повторите сверку записи PDF." : "Откройте её заново.");
         }
-        catch (SqlServerAgreementFiles.RegistrationUnconfirmedException error) when (_scopedNonce is not null && _pendingPdf is not null)
+        catch (Exception error) when (_scopedNonce is not null && _pendingPdf is { } unresolved)
         {
-            if (IsLoaded) StatusText.Text = error.Message + " Используйте «Сверить запись PDF…».";
+            // FinishCopies may wrap an uncertain registration or a confirmed
+            // write in a cleanup error. Preserve the exact pending owner and
+            // direct the user to reconciliation, not a new registration.
+            var confirmed = _pendingPdfResult is { } result &&
+                SqlWriteReceipt.IsConfirmed(_pdfSession, unresolved.Intent, result);
+            if (IsLoaded) StatusText.Text = (confirmed ? "Запись PDF подтверждена. " :
+                "Исход записи PDF пока неизвестен. ") + error.Message +
+                " Копия сохранена: " + unresolved.Published.Path + " Используйте «Сверить запись PDF…».";
         }
         catch (Exception error)
         {
@@ -162,14 +177,30 @@ public partial class AgreementCardView
         try { ack = await queue.EnqueueScoped(prepared, _pdfOrder.Reserve()); }
         finally { await queue.SealScopedAndDrainAsync(); }
         var result = ack.ScopedResult;
+        var queriedJournal = false;
         if (!ack.Saved && !ack.UnknownCommit && result is null)
             result = new(SqlWriteExecutionState.Rejected, errorType: "NotDispatched");
         else if (ack.UnknownCommit || result is null || result.State == SqlWriteExecutionState.Unconfirmed)
+        {
+            queriedJournal = true;
             result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connection, nonce, command.Intent));
+        }
         if (SqlWriteReceipt.IsConfirmed(_pdfSession, command.Intent, result))
             _pendingPdfResult = result; // keep exact receipt until readback
-        else if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
-            ClearPendingPdf();
+        else
+        {
+            switch (AttachmentFileRecovery.Disposition(result, queriedJournal))
+            {
+                case AttachmentFileRecovery.Result.BeforeCommitRejected:
+                case AttachmentFileRecovery.Result.FencedKeepCopies:
+                    ClearPendingPdf();
+                    break;
+                default:
+                    // The file worker must not treat a failed journal query as
+                    // a direct dispatch rejection; keep the pending command.
+                    throw new InvalidOperationException("Исход записи PDF не подтверждён.");
+            }
+        }
         return result;
     }
 
@@ -182,7 +213,8 @@ public partial class AgreementCardView
 
     private async void RecoverPdf_Click(object sender, RoutedEventArgs e)
     {
-        if (_saving || _loadingCard || _scopedNonce is not { } nonce || _pendingPdf is not { } pending) return;
+        if (_saving || _loadingCard || _ownedLegalCreatePending is not null || _ownedLegalCreateDraft ||
+            _scopedNonce is not { } nonce || _pendingPdf is not { } pending) return;
         _saving = true;
         UpdatePdfRecovery();
         try
@@ -190,19 +222,22 @@ public partial class AgreementCardView
             var result = _pendingPdfResult ?? await Task.Run(() =>
                 SqlWriteExecutor.ReconcileOwnedSchema32(_connection, nonce, pending.Intent));
             var confirmed = SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result);
-            if (!confirmed && result.State != SqlWriteExecutionState.ConfirmedFenced)
+            if (!confirmed && AttachmentFileRecovery.Disposition(result, queriedJournal: true) !=
+                AttachmentFileRecovery.Result.FencedKeepCopies)
                 throw new InvalidOperationException("Исход записи пока не подтверждён.");
             if (confirmed) _pendingPdfResult = result;
             else ClearPendingPdf(); // fenced; retain the published file
             var legalId = pending.Intent.Changes.Single().Target.Id;
+            SqlAgreementPdfRegisterCommand.PdfReadback? shownPdf = null;
             Action<SqlServerWorkspace.AgreementCardSnapshot>? verify = confirmed
-                ? fresh => { pending.RequireReadback(fresh, result); } : null;
+                ? fresh => { shownPdf = pending.AssessConfirmedReadback(fresh, result); } : null;
             var status = confirmed ? "Регистрация PDF подтверждена по журналу." :
                 "Запись не выполнена. Копия сохранена: " + pending.Published.Path;
             if (await LoadCard(legalId, verify) && IsLoaded)
             {
                 if (confirmed) ClearPendingPdf();
-                StatusText.Text = status;
+                StatusText.Text = shownPdf is { } verdict && verdict != SqlAgreementPdfRegisterCommand.PdfReadback.Exact
+                    ? ConfirmedPdfReadbackStatus(verdict, pending.Published.Path) : status;
             }
             else if (IsLoaded)
                 StatusText.Text = status + " Перечитывание карточки не удалось." +
@@ -218,6 +253,12 @@ public partial class AgreementCardView
             UpdatePdfRecovery();
         }
     }
+
+    private static string ConfirmedPdfReadbackStatus(SqlAgreementPdfRegisterCommand.PdfReadback verdict, string path) =>
+        (verdict == SqlAgreementPdfRegisterCommand.PdfReadback.DifferentHistory
+            ? "PDF подтверждён в прежней истории SQL. Показана текущая карточка."
+            : "PDF подтверждён журналом, но текущий список отличается. Показана текущая карточка.") +
+        " Повторная запись не выполнялась. Копия сохранена: " + path;
 
     private async void LegalPdf_Open(object sender, RoutedEventArgs e)
     {

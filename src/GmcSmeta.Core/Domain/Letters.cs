@@ -32,6 +32,24 @@ public sealed class LetterDocument
     public List<LetterAttachment> Files { get; set; } = new();
     public List<string> Releases { get; set; } = new();
     [JsonIgnore] public long Revision { get; set; }
+
+    // SQL validation reads attachment and sending data; only Releases is edited by SaveCore.
+    internal LetterDocument PrepareSave(bool appendRelease)
+    {
+        var pending = (LetterDocument)MemberwiseClone();
+        if (appendRelease) pending.Releases = new(Releases);
+        return pending;
+    }
+
+    internal void AcceptSaved(LetterDocument pending)
+    {
+        Number = pending.Number;
+        AgreementId = pending.AgreementId;
+        ContractLabel = pending.ContractLabel;
+        Recipient = pending.Recipient;
+        Releases = pending.Releases;
+        Revision = pending.Revision;
+    }
 }
 
 public sealed class LetterAttachment

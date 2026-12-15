@@ -18,6 +18,10 @@ public sealed record CostSummaryRow(
     /// <summary>Exact component subtotal before adding the parent unit cost.</summary>
     public decimal ComponentCost { get; init; }
 
+    // The projected cost is limited to six decimals. Near a rounding
+    // boundary, markup must instead use the writer's unrounded input.
+    internal decimal? MarkupCostOverride { get; init; }
+
     /// <summary>Маржа материалов: розница − закуп (включая «Монтаж …» в закупе).</summary>
     public decimal MatMargin => decimal.Round(MSell - MCost, 2);
 
@@ -464,8 +468,7 @@ public static partial class SqlServerCostSummary
             foreach (var item in candidates)
             {
                 if (item.Cost == 0m) { skipped++; continue; }
-                var newSell = (decimal)FinanceReader.PythonRound(
-                    (double)item.Cost * (1d + (double)percent / 100d), 2);
+                var newSell = SqlServerCostOperations.PriceFromMarkup(item.Cost, percent);
                 if (newSell < 0m || newSell > GmcSmeta.Core.NumberText.MaxNumber)
                     throw new ArgumentOutOfRangeException(nameof(percent), "Цена СМР вне допустимого диапазона.");
                 if (item.Sell == newSell) continue;

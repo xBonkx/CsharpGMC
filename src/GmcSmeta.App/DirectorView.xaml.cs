@@ -4,6 +4,7 @@ using ClosedXML.Excel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 
@@ -59,21 +60,44 @@ public sealed class DirectorPreviewRow
 public partial class DirectorView : UserControl
 {
     private readonly string _connectionString;
+    internal string? OwnedNonce { get; }
+    private SqlWriteFeedCursor? _ownedCursor;
     private readonly System.Threading.SemaphoreSlim _readGate = new(1, 1);
     private long _loadGeneration;
     private bool _snapshotReady;
     private readonly Dictionary<string, DirectorSnapshot> _snapshots = new();
     private CancellationTokenSource? _readCancellation;
     private CancellationTokenSource? _exportCancellation;
+    private DispatcherTimer? _ownedPollTimer;
     public event Action<int>? ObjectOpenRequested;
 
-    public DirectorView(string connectionString)
+    public DirectorView(string connectionString, string? ownedNonce = null, SqlWriteFeedCursor? displayed = null)
     {
         _connectionString = connectionString;
+        OwnedNonce = ownedNonce;
+        _ownedCursor = displayed;
         InitializeComponent();
-        Loaded += (_, _) => _ = ReloadAsync();
+        Loaded += (_, _) =>
+        {
+            _ = ReloadAsync();
+            if (OwnedNonce is not null)
+            {
+                if (_ownedPollTimer is null)
+                {
+                    _ownedPollTimer = new DispatcherTimer(DispatcherPriority.Background)
+                    { Interval = TimeSpan.FromSeconds(10) };
+                    _ownedPollTimer.Tick += async (_, _) =>
+                    {
+                        if (_readCancellation is null && CanPublishOwnedPoll())
+                            await ReloadAsync(poll: true);
+                    };
+                }
+                _ownedPollTimer.Start();
+            }
+        };
         Unloaded += (_, _) =>
         {
+            _ownedPollTimer?.Stop();
             ++_loadGeneration;
             _snapshotReady = false;
             _readCancellation?.Cancel();
@@ -83,7 +107,7 @@ public partial class DirectorView : UserControl
 
     internal void RequestRefresh()
     {
-        _snapshots.Clear();
+        if (OwnedNonce is null) _snapshots.Clear();
         if (IsLoaded) _ = ReloadAsync();
     }
 
@@ -104,37 +128,50 @@ public partial class DirectorView : UserControl
         if (DirectorTiles.Columns != columns) DirectorTiles.Columns = columns;
     }
 
-    private async Task ReloadAsync()
+    private bool CanPublishOwnedPoll() =>
+        OwnedNonce is not null && _snapshotReady && IsLoaded && IsVisible && IsEnabled &&
+        Window.GetWindow(this) is { IsActive: true } && _exportCancellation is null &&
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
+        Mouse.LeftButton == MouseButtonState.Released;
+
+    private async Task ReloadAsync(bool poll = false)
     {
+        if (poll && (_readCancellation is not null || !CanPublishOwnedPoll())) return;
         var generation = ++_loadGeneration;
         _readCancellation?.Cancel();
-        _exportCancellation?.Cancel();
+        if (!poll) _exportCancellation?.Cancel();
         using var cancellation = new CancellationTokenSource();
         _readCancellation = cancellation;
         var token = cancellation.Token;
-        _snapshotReady = false;
-        DirectorGrid.ItemsSource = null;
-        ExportButton.IsEnabled = false;
-        RetryButton.Visibility = Visibility.Collapsed;
-        LoadStatus.Text = "Загрузка сводки из SQL Server…";
-        LoadStatusPanel.Visibility = Visibility.Visible;
-        TileTotalValue.Text = TileClosedValue.Text = TileExtraValue.Text = TileEarnedValue.Text = "—";
+        if (!poll)
+        {
+            _snapshotReady = false;
+            DirectorGrid.ItemsSource = null;
+            ExportButton.IsEnabled = false;
+            RetryButton.Visibility = Visibility.Collapsed;
+            LoadStatus.Text = "Загрузка сводки из SQL Server…";
+            LoadStatusPanel.Visibility = Visibility.Visible;
+            TileTotalValue.Text = TileClosedValue.Text = TileExtraValue.Text = TileEarnedValue.Text = "—";
+        }
         var mode = (ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "contracts";
         var kp = mode == "kp";
-        HeadingText.Text = kp ? "КП — предварительные просчёты" : "Договоры и группы — в работе";
-        TileTotalCaption.Text = kp ? "КП всего, с НДС" : "Договоры всего, с НДС";
-        TileEarnedCaption.Text = kp ? "Расчётная прибыль" : "Заработано (материалы + монтаж)";
-        TileClosed.Visibility = kp ? Visibility.Collapsed : Visibility.Visible;
-        TileExtra.Visibility = kp ? Visibility.Collapsed : Visibility.Visible;
-        ClosedColumn.Visibility = TileClosed.Visibility;
-        ExtraColumn.Visibility = TileExtra.Visibility;
-        IssuedColumn.Visibility = TileClosed.Visibility;
-        LateColumn.Visibility = TileClosed.Visibility;
-        // Python keeps purchase coverage visible in KP mode.
-        CoverageColumn.Visibility = Visibility.Visible;
-        UpdateDirectorTileColumns();
-        TotalColumn.Header = kp ? "КП, ₽" : "Итого,\n₽";
-        EarnedColumn.Header = kp ? "Расчётная\nприбыль" : "Заработано";
+        if (!poll)
+        {
+            HeadingText.Text = kp ? "КП — предварительные просчёты" : "Договоры и группы — в работе";
+            TileTotalCaption.Text = kp ? "КП всего, с НДС" : "Договоры всего, с НДС";
+            TileEarnedCaption.Text = kp ? "Расчётная прибыль" : "Заработано (материалы + монтаж)";
+            TileClosed.Visibility = kp ? Visibility.Collapsed : Visibility.Visible;
+            TileExtra.Visibility = kp ? Visibility.Collapsed : Visibility.Visible;
+            ClosedColumn.Visibility = TileClosed.Visibility;
+            ExtraColumn.Visibility = TileExtra.Visibility;
+            IssuedColumn.Visibility = TileClosed.Visibility;
+            LateColumn.Visibility = TileClosed.Visibility;
+            // Python keeps purchase coverage visible in KP mode.
+            CoverageColumn.Visibility = Visibility.Visible;
+            UpdateDirectorTileColumns();
+            TotalColumn.Header = kp ? "КП, ₽" : "Итого,\n₽";
+            EarnedColumn.Header = kp ? "Расчётная\nприбыль" : "Заработано";
+        }
 
         var entered = false;
         try
@@ -144,12 +181,26 @@ public partial class DirectorView : UserControl
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             StartupTrace.Mark("director_load_begin");
             var cached = _snapshots.GetValueOrDefault(mode);
-            var data = await Task.Run(() => BuildSnapshot(_connectionString, mode, cached, token), token);
+            var displayed = _ownedCursor;
+            var data = await Task.Run(() => BuildSnapshot(_connectionString, mode, cached, token,
+                OwnedNonce, displayed), token);
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+            if (poll && !CanPublishOwnedPoll()) return;
             if (data.Day != DateTime.Today)
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите сводку.");
+            if (OwnedNonce is not null)
+                _ownedCursor = data.Cursor ?? throw new InvalidOperationException("Нет подтверждённого снимка S-01.");
             _snapshots[mode] = data;
+            // An unchanged feed only advances its checkpoint. No rebinding.
+            if (poll && ReferenceEquals(cached?.Rows, data.Rows))
+            {
+                StartupTrace.Mark("director_load_end");
+                return;
+            }
+            var selected = poll ? (DirectorGrid.SelectedItem as DirectorPreviewRow)?.ObjectId : null;
             DirectorGrid.ItemsSource = data.Rows;
+            if (selected is long id)
+                DirectorGrid.SelectedItem = data.Rows.FirstOrDefault(row => row.ObjectId == id);
             TileTotalValue.Text = Money.Format(data.Total);
             TileClosedValue.Text = $"{Money.Format(data.Closed)}  ·  {Pct(data.Total != 0m ? data.Closed / data.Total * 100m : null)}";
             TileExtraValue.Text = data.Out != 0m ? Money.Format(data.Out) : "нет";
@@ -164,7 +215,12 @@ public partial class DirectorView : UserControl
         catch (Exception ex)
         {
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+            if (poll && !CanPublishOwnedPoll()) return;
             _snapshots.Remove(mode);
+            _snapshotReady = false;
+            ExportButton.IsEnabled = false;
+            DirectorGrid.ItemsSource = null;
+            TileTotalValue.Text = TileClosedValue.Text = TileExtraValue.Text = TileEarnedValue.Text = "—";
             LoadStatus.Text = "Не удалось загрузить сводку: " + ex.Message;
             LoadStatusPanel.Visibility = Visibility.Visible;
             RetryButton.Visibility = Visibility.Visible;
@@ -185,14 +241,20 @@ public partial class DirectorView : UserControl
     private static string DisplayText(string value) =>
         value.Replace('\u00A0', ' ').Replace('\u202F', ' ');
     private sealed record DirectorSnapshot(List<DirectorPreviewRow> Rows,
-        decimal Total, decimal Closed, decimal Out, decimal Earned, string Revision, DateTime Day);
+        decimal Total, decimal Closed, decimal Out, decimal Earned, string Revision, DateTime Day,
+        SqlWriteFeedCursor? Cursor, IReadOnlySet<string>? EnabledKinds);
 
     private static DirectorSnapshot BuildSnapshot(string connectionString, string mode,
-        DirectorSnapshot? cached, CancellationToken token)
+        DirectorSnapshot? cached, CancellationToken token, string? nonce, SqlWriteFeedCursor? displayed)
     {
-        var snapshot = SqlServerDirector.ReadIfChanged(connectionString, mode,
-            cached?.Revision ?? "", cached?.Day, token);
+        var snapshot = nonce is null
+            ? SqlServerDirector.ReadIfChanged(connectionString, mode, cached?.Revision ?? "", cached?.Day, token)
+            : SqlServerDirector.ReadOwned(connectionString, nonce, mode, displayed, token,
+                cached?.Cursor, cached?.EnabledKinds, cached?.Day);
         if (snapshot is null) return cached ?? throw new InvalidOperationException("Нет снимка сводки.");
+        if (snapshot.ReusePublished)
+            return (cached ?? throw new InvalidOperationException("Нет исходного снимка сводки.")) with
+            { Cursor = snapshot.Cursor, EnabledKinds = snapshot.EnabledKinds };
         var rows = snapshot.Rows;
         var items = new List<DirectorPreviewRow>(rows.Count);
         decimal sumTotal = 0m, sumClosed = 0m, sumOut = 0m, sumEarned = 0m;
@@ -245,7 +307,7 @@ public partial class DirectorView : UserControl
             sumOut += d.OutCost;
             sumEarned += d.Earned;
         }
-        return new DirectorSnapshot(items, sumTotal, sumClosed, sumOut, sumEarned, snapshot.Revision, snapshot.Day);
+        return new DirectorSnapshot(items, sumTotal, sumClosed, sumOut, sumEarned, snapshot.Revision, snapshot.Day, snapshot.Cursor, snapshot.EnabledKinds);
     }
 
     private void Mode_Changed(object sender, SelectionChangedEventArgs e)

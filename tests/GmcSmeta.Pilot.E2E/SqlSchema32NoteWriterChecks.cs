@@ -8,7 +8,8 @@ internal static class SqlSchema32NoteWriterChecks
 {
     internal static string[] Run(string cs, string nonce, int contract, long row, int otherContract, long otherRow,
         int signedContract, long signedRow, int percentContract, int structuralContract, long structuralRow, int reorderContract, long reorderRow,
-        int ksContract,long ksRow,int signedKsContract,long signedKsRow)
+        int ksContract,long ksRow,int signedKsContract,long signedKsRow,
+        long? noteObservationRow=null, Action<SqlR66NoteObservation.Series>? reportNoteObservation=null, Action<string?>? setNoteTracePhase=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
@@ -52,6 +53,8 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
             Exec(SqlSchema32ReviewChecks.SyntheticShapeDdl, tx);
             filesFixture.SeedAgreements(conn,tx);
+            SqlSchema32EmptyAgreementCreateChecks.SeedBeforeGuards(conn,tx,nonce);
+            SqlSchema32RootPositionInsertChecks.SeedBeforeGuards(conn,tx,nonce);
             // The other contract is deliberately linked. It must not be
             // admitted merely because its row has an otherwise valid identity.
             Exec("""
@@ -73,8 +76,9 @@ internal static class SqlSchema32NoteWriterChecks
             }
             // Existing procurement identity and directory entries only. Seed
             // before guards on the owned synthetic catalog, never via new writers.
-            using (var finance = new SqlCommand("""
-                UPDATE dbo.contracts SET smr_mode=N'sum',discount_percent=7.5 WHERE id=@main;
+            using (var financeSeed = new SqlCommand("""
+                UPDATE dbo.contracts SET smr_mode=N'sum',discount_percent=7.5,
+                    transport_note=N'{"pct":1.25} ' WHERE id=@main;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing main fixture',1;
                 UPDATE dbo.contracts SET smr_mode=N'percent' WHERE id=@percent;
                 IF @@ROWCOUNT<>1 THROW 51007,'Missing percent fixture',1;
@@ -84,17 +88,25 @@ internal static class SqlSchema32NoteWriterChecks
                 INSERT dbo.procurement(position_id,stage)
                   SELECT id,N'plan' FROM dbo.positions WHERE id BETWEEN @first AND @last
                   OR id IN (@linked,@signed);
-                IF @@ROWCOUNT<>34 THROW 51007,'Missing procurement fixture rows',1;
+                IF @@ROWCOUNT<>98 THROW 51007,'Missing procurement fixture rows',1;
+                -- Reuse the independent percent document for a two-chunk
+                -- read-only procurement probe. Do not change its positions,
+                -- financial values or the main fixture's 96 procurement IDs.
+                INSERT dbo.procurement(position_id,stage)
+                  SELECT TOP(257) p.id,N'plan' FROM dbo.positions p
+                  JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@percent
+                  ORDER BY p.id;
+                IF @@ROWCOUNT<>257 THROW 51007,'Missing multi-chunk procurement read fixture',1;
                 """,conn,tx))
             {
-                finance.Parameters.Add("@main",SqlDbType.BigInt).Value=contract;
-                finance.Parameters.Add("@percent",SqlDbType.BigInt).Value=percentContract;
-                finance.Parameters.Add("@structural",SqlDbType.BigInt).Value=structuralContract;
-                finance.Parameters.Add("@first",SqlDbType.BigInt).Value=row+400;
-                finance.Parameters.Add("@last",SqlDbType.BigInt).Value=row+431;
-                finance.Parameters.Add("@linked",SqlDbType.BigInt).Value=otherRow+400;
-                finance.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedRow+400;
-                finance.ExecuteNonQuery();
+                financeSeed.Parameters.Add("@main",SqlDbType.BigInt).Value=contract;
+                financeSeed.Parameters.Add("@percent",SqlDbType.BigInt).Value=percentContract;
+                financeSeed.Parameters.Add("@structural",SqlDbType.BigInt).Value=structuralContract;
+                financeSeed.Parameters.Add("@first",SqlDbType.BigInt).Value=row+400;
+                financeSeed.Parameters.Add("@last",SqlDbType.BigInt).Value=row+495;
+                financeSeed.Parameters.Add("@linked",SqlDbType.BigInt).Value=otherRow+400;
+                financeSeed.Parameters.Add("@signed",SqlDbType.BigInt).Value=signedRow+400;
+                financeSeed.ExecuteNonQuery();
             }
             // PilotSchema declares note NOT NULL. Exercise the explicitly
             // supported nullable note variant only on this fresh synthetic
@@ -282,6 +294,92 @@ internal static class SqlSchema32NoteWriterChecks
                 DECLARE @extra bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.procurement(position_id,stage) VALUES(@component,N'plan'),(@extra,N'plan');
                 """,tx);
+            // A legal procurement source may have ordinary/rest stage copies.
+            // Separate from the unstaged legal financial/act fixtures.
+            Exec("""
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                    archived,form,works_start)
+                    VALUES(N'S1 procurement linked object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+                DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.agreements(object_id,number) VALUES(@obj,N'S1-PROC-STAGE');
+                DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                    VALUES(@obj,N'main',N'S1 procurement linked main',N'',N'S1-PROC-STAGE',N'14.12.2026',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'');
+                DECLARE @main bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,stage_of,stage_no,stage_sum)
+                    VALUES(@obj,N'kp',N'S1 procurement linked stage',N'',N'',N'',22,0,0,N'',N'',1,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',NULL,N'',@main,1,NULL);
+                DECLARE @stage bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                -- AGR10 mapped main/dop only; an old stage can retain NULL.
+                INSERT dbo.agreement_migration_links(document_id,agreement_id) VALUES(@main,@agreement);
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@main,N'Procurement linked source system',0,N'',N'');
+                DECLARE @sourceSystem bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@sourceSystem,N'Procurement linked valid root',4,10,0,0);
+                DECLARE @root bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],parent_id)
+                    VALUES(@sourceSystem,N'Procurement linked valid component',1,2,0,1,@root);
+                DECLARE @component bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@sourceSystem,N'Procurement linked invalid root',4,10,0,2);
+                DECLARE @bad bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.procurement(position_id,stage) VALUES(@root,N'plan'),(@component,N'plan'),(@bad,N'plan');
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                    VALUES(@stage,N'Procurement linked stage system',0,N'',N'',@sourceSystem);
+                DECLARE @stageSystem bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
+                    VALUES(@stageSystem,N'Procurement linked valid root',2,10,0,0,@root);
+                DECLARE @copy bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],parent_id,stage_src)
+                    VALUES(@stageSystem,N'Procurement linked valid component',1,2,0,1,@copy,@component);
+                INSERT dbo.procurement(position_id,stage) VALUES(@copy,N'plan');
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@stage,N'Procurement wrong stage system',1,N'',N'');
+                DECLARE @wrong bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
+                    VALUES(@wrong,N'Procurement linked invalid root',2,10,0,0,@bad);
+
+                -- AGR10 preserved multiple applications, blank original
+                -- metadata and historic DS with a missing or independent KP base.
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                    VALUES(@obj,N'main',N'S1 procurement AGR10 application',N'',N'',N'',22,0,0,N'',N'',2,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'2');
+                DECLARE @application bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by)
+                    VALUES(@obj,N'kp',N'S1 procurement AGR10 base KP',N'',N'',N'',22,0,0,N'',N'',3,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'');
+                DECLARE @kp bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,base_contract_id)
+                    VALUES(@obj,N'dop',N'S1 procurement AGR10 DS without base',N'',N'',N'',22,0,0,N'',N'',4,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'',NULL),
+                    (@obj,N'dop',N'S1 procurement AGR10 DS with KP base',N'',N'3',N'',22,0,0,N'',N'',5,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'',@kp),
+                    (@obj,N'dop',N'S1 procurement AGR10 unproved DS',N'',N'4',N'',22,0,0,N'',N'',6,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'',@kp);
+                INSERT dbo.agreement_migration_links(document_id,agreement_id)
+                    SELECT id,@agreement FROM dbo.contracts WHERE id=@application OR
+                    (object_id=@obj AND name IN(N'S1 procurement AGR10 DS without base',N'S1 procurement AGR10 DS with KP base'));
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    SELECT id,N'AGR10 procurement system',0,N'',N'' FROM dbo.contracts
+                    WHERE object_id=@obj AND name LIKE N'S1 procurement AGR10%' AND kind<>N'kp';
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    SELECT id,N'AGR10 existing procurement',1,10,0,0 FROM dbo.systems WHERE name=N'AGR10 procurement system';
+                INSERT dbo.procurement(position_id,stage)
+                    SELECT id,N'plan' FROM dbo.positions WHERE name=N'AGR10 existing procurement';
+                """,tx);
             // Independent stage group, before business guards. No changes to
             // existing ordinary estimate or legal KS fixture identities.
             Exec("""
@@ -366,6 +464,39 @@ internal static class SqlSchema32NoteWriterChecks
                 INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
                     VALUES(@basisSystem,N'S1 basis row',1,2,0,0);
                 """,tx);
+            // History predates the protocol. Seed before guard installation,
+            // in a dedicated legal draft rather than modifying another case.
+            using (var history=new SqlCommand("""
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                    archived,form,works_start)
+                    VALUES(N'S1 exact extra object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+                DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.agreements(object_id,number) VALUES(@obj,N'S1-EXTRA-NATIVE');
+                DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                    VALUES(@obj,N'main',N'S1 exact extra history',N'',N'S1-EXTRA-NATIVE',N'14.12.2026',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'');
+                DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@doc,N'S1 extra history section',0,N'',N'');
+                DECLARE @system bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                    VALUES(@doc,N'1',CONVERT(date,'20261214'),CONVERT(date,'20261201'),CONVERT(date,'20261214'),0);
+                DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,[order],out_of_kp)
+                    VALUES(@system,N'  S1 historical  ',N' шт ',2,@positionPrice,0,1);
+                DECLARE @pos bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                    VALUES(@act,@pos,2,@linePrice,0);
+                """,conn,tx))
+            {
+                history.Parameters.Add("@positionPrice",SqlDbType.Float).Value=Math.BitIncrement(12.5d);
+                history.Parameters.Add("@linePrice",SqlDbType.Float).Value=Math.BitIncrement(11.25d);
+                history.ExecuteNonQuery();
+            }
             Exec(SqlWriteProtocolSchema.JournalDdl, tx);
             Exec("ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;", tx);
             tx.Commit();
@@ -491,6 +622,49 @@ internal static class SqlSchema32NoteWriterChecks
             " THEN 1 ELSE 0 END;"),1),"Rollback did not restore the exact current guard generation.");
         Pass("s1_schema32_old_guard_generation_rejected_even_with_matching_hash");
 
+        // Test the same runtime predicates used by startup and writers.
+        // All deliberate metadata corruption remains in rolled-back owned
+        // transactions; no business data or actual database permissions change.
+        foreach (var corruptManifest in new[] {
+            "DELETE dbo.gmc_write_adapters WHERE kind=N'fixture32_position_note';",
+            "UPDATE dbo.gmc_write_adapters SET protocol_version=1 WHERE kind=N'fixture32_position_note';",
+            "UPDATE dbo.gmc_write_adapters SET kind=UPPER(kind) WHERE kind=N'fixture32_position_note';",
+            "UPDATE dbo.gmc_write_adapters SET kind=kind+N' ' WHERE kind=N'fixture32_position_note';",
+            "INSERT dbo.gmc_write_adapters VALUES(N'fixture32_unknown_disabled',2,0);" })
+        {
+            using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            Exec(corruptManifest,tx);
+            using var check = new SqlCommand { Connection=conn, Transaction=tx };
+            check.CommandText="SELECT CASE WHEN "+
+                SqlWriteProtocolAdmission.BindAdapterManifest(check,SqlWriteProtocolAdmission.Fixture32Kinds.ToArray(),requireDisabled:false)+
+                " THEN 1 ELSE 0 END;";
+            Check(Equals(check.ExecuteScalar(),0),"Incomplete or aliased adapter manifest was admitted.");
+            tx.Rollback();
+        }
+        using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            Exec("INSERT dbo.gmc_write_guard_manifest VALUES(-1,-1,CONVERT(binary(32),0x));",tx);
+            using var check=new SqlCommand("SELECT CASE WHEN "+
+                SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate+" THEN 1 ELSE 0 END;",conn,tx);
+            Check(Equals(check.ExecuteScalar(),0),"Orphan guard manifest row was admitted.");
+            tx.Rollback();
+        }
+        using (var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            Check(SqlFeedSnapshot.IsSchema32ReadAdmitted(conn,tx,default),"Exact manifest was not restored after rollback.");
+            tx.Rollback();
+        }
+        // A manifest check must reject case/padding aliases even on the
+        // fixture's usual case-insensitive SQL collation.
+        Check(SqlWriteProtocolAdmission.Fixture32SchemaPredicate.Contains("COLLATE Latin1_General_100_BIN2",StringComparison.Ordinal)
+            && SqlWriteProtocolAdmission.Fixture32SchemaPredicate.Contains("DATALENGTH",StringComparison.Ordinal),
+            "Schema markers are not compared exactly.");
+        Pass("s1_schema32_exact_adapter_and_guard_manifest_refuses_incomplete_or_aliased_evidence");
+
         var session = Guid.NewGuid();
         var peer = Guid.NewGuid();
         SqlNoteWriteBaseline Capture(long target) => SqlSchema32NoteCommand.CaptureOwned(cs, nonce, [(contract,target)])[0];
@@ -519,6 +693,351 @@ internal static class SqlSchema32NoteWriterChecks
             Exec("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'fixture32_position_note' AND protocol_version=2;",tx);
             tx.Commit();
         }
+        // Excluded planning rows cannot enter the ordinary estimate note writer.
+        try
+        {
+            _ = Capture(row+210);
+            throw new Exception("Excluded estimate row admitted a note original.");
+        }
+        catch (SqlWriteDependencyException) { }
+        using (var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            var eligible=SqlPlainPositionRead.ReviewSchema32NoteTargets(conn,tx,nonce,
+                [((long)contract,row),((long)contract,row+210)]);
+            Check(eligible.SequenceEqual(new[]{row}),"Excluded estimate row appeared in note review.");
+            try
+            {
+                _ = SqlPositionFeedProjection.Read(conn,tx,contract,[(row+210,SqlPositionFeedFields.Note)],
+                    schema32Fixture:true);
+                throw new Exception("Excluded estimate row admitted a note projection.");
+            }
+            catch (SqlWriteDependencyException) { }
+            tx.Commit();
+        }
+        Pass("s1_schema32_excluded_row_refuses_note_capture_review_and_projection");
+
+        // A customer's note does not own prices, procurement or allocation.
+        // Permit the actual note-only KP route without widening numeric capture.
+        var purchasedId = row+400;
+        SqlNoteWriteBaseline CaptureEstimateNote(long id) =>
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(contract,id)],estimateNoteOnly:true).Single();
+        var purchasedNote = CaptureEstimateNote(purchasedId);
+        Check(purchasedNote.EstimateNoteOnly && purchasedNote.ParentId is null,
+            "Purchased position missing estimate-note identity.");
+        try
+        {
+            _=Capture(purchasedId);
+            throw new Exception("Narrow plain capture unexpectedly admitted procurement.");
+        }
+        catch(SqlWriteDependencyException) { }
+        using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var notes=SqlPlainPositionRead.ReadSchema32Notes(conn,tx,
+                [(contract,purchasedId),(contract,row+210),(otherContract,row)],
+                estimateNoteOnly:true,allowIneligible:true);
+            Check(notes.Count==1 && notes[0].PositionId==purchasedId &&
+                notes[0].OriginalNote.Equals(purchasedNote.OriginalNote),
+                "Estimate note projection admitted excluded/foreign row.");
+            tx.Commit();
+        }
+        var purchasedWrite=Make(purchasedNote,session,"Purchased position note");
+        var purchasedAck=Execute(purchasedWrite);
+        Check(SqlWriteReceipt.IsConfirmed(session,purchasedWrite.Intent,purchasedAck),
+            "Note-only purchase-linked write was not confirmed.");
+        var clearPurchased=Make(CaptureEstimateNote(purchasedId),session,"");
+        var clearPurchasedAck=Execute(clearPurchased);
+        Check(SqlWriteReceipt.IsConfirmed(session,clearPurchased.Intent,clearPurchasedAck) &&
+            Equals(CaptureEstimateNote(purchasedId).OriginalNote.Value,""),
+            "Note-only purchase-linked clear failed.");
+        var undoPurchasedClear=clearPurchased.CreateInverse(session,clearPurchasedAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoPurchasedClear.Intent,Execute(undoPurchasedClear)),
+            "Note-only clear inverse failed.");
+        var undoPurchasedWrite=purchasedWrite.CreateInverse(session,purchasedAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoPurchasedWrite.Intent,Execute(undoPurchasedWrite)) &&
+            CaptureEstimateNote(purchasedId).OriginalNote.Equals(purchasedNote.OriginalNote),
+            "Note-only original native value not restored.");
+        Pass("s1_schema32_estimate_note_purchase_linked_capture_clear_undo");
+
+        SqlNoteWriteBaseline[] CaptureKpColors(int doc,params long[] ids)
+        {
+            using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var colors=SqlPlainPositionRead.ReadSchema32Notes(conn,tx,ids.Select(id=>((long)doc,id)).ToArray(),
+                field:"cost_color",requireUnsignedColor:true).ToArray();
+            tx.Commit();
+            return colors;
+        }
+        var purchasedColor=CaptureKpColors(contract,purchasedId).Single();
+        var purchasedPaint=SqlSchema32NoteCommand.Create(nonce,purchasedColor,Guid.NewGuid(),session,
+            "#ABCDEF",requireUnsignedColor:true);
+        var purchasedPaintAck=Execute(purchasedPaint);
+        Check(SqlWriteReceipt.IsConfirmed(session,purchasedPaint.Intent,purchasedPaintAck) &&
+            Equals(CaptureKpColors(contract,purchasedId).Single().OriginalNote.Value,"#ABCDEF"),
+            "Independent procurement row could not be colored in KP.");
+        var purchasedColorUndo=purchasedPaint.CreateInverse(session,purchasedPaintAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,purchasedColorUndo.Intent,Execute(purchasedColorUndo)) &&
+            CaptureKpColors(contract,purchasedId).Single().OriginalNote.Equals(purchasedColor.OriginalNote) &&
+            CaptureEstimateNote(purchasedId).OriginalNote.Equals(purchasedNote.OriginalNote),
+            "KP procurement color inverse changed note or native color.");
+
+        // A legal document's note is independent of historical act prices
+        // and quantities. It still owns the exact agreement and document.
+        SqlNoteWriteBaseline LegalNote(long id) =>
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(ksContract,id)],estimateNoteOnly:true).Single();
+        var legalNoteOriginal=LegalNote(ksRow);
+        Check(legalNoteOriginal.NoteOwner is { Kind:"main", AgreementId: not null, Locked:false },
+            "Legal note did not capture its exact document/agreement.");
+        try
+        {
+            _=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(signedContract,signedRow)],estimateNoteOnly:true);
+            throw new Exception("Signed document note admitted.");
+        }
+        catch(SqlWriteDependencyException) { }
+        string LegalNoteActEvidence()
+        {
+            using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+            using var cmd=new SqlCommand("""
+                SELECT (SELECT a.id,a.signed,a.smr_amount,a.transport_amount,a.pnr_amount
+                    FROM dbo.acts a WHERE a.contract_id=@doc ORDER BY a.id FOR JSON PATH,INCLUDE_NULL_VALUES),
+                    (SELECT al.act_id,al.position_id,al.qty,al.price,al.work_price
+                    FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                    WHERE a.contract_id=@doc ORDER BY al.act_id,al.position_id FOR JSON PATH,INCLUDE_NULL_VALUES);
+                """,conn,tx);
+            cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=ksContract;
+            string evidence;
+            using(var reader=cmd.ExecuteReader())
+            {
+                Check(reader.Read(),"Missing historical act evidence.");
+                evidence=reader.GetString(0)+"|"+reader.GetString(1);
+            }
+            tx.Commit();
+            return evidence;
+        }
+        var legalActsBefore=LegalNoteActEvidence();
+        var legalNoteEdit=Make(legalNoteOriginal,session,"Legal document note");
+        var legalNoteAck=Execute(legalNoteEdit);
+        Check(SqlWriteReceipt.IsConfirmed(session,legalNoteEdit.Intent,legalNoteAck) &&
+            LegalNoteActEvidence()==legalActsBefore &&
+            Equals(LegalNote(ksRow).OriginalNote.Value,"Legal document note"),
+            "Legal note did not preserve draft/signed act evidence.");
+        var legalNoteClear=Make(LegalNote(ksRow),session,"");
+        var legalNoteClearAck=Execute(legalNoteClear);
+        Check(SqlWriteReceipt.IsConfirmed(session,legalNoteClear.Intent,legalNoteClearAck) &&
+            Equals(LegalNote(ksRow).OriginalNote.Value,""),"Legal note clear failed.");
+        var legalUndoClear=legalNoteClear.CreateInverse(session,legalNoteClearAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,legalUndoClear.Intent,Execute(legalUndoClear)),"Legal note clear Undo failed.");
+        var legalUndoEdit=legalNoteEdit.CreateInverse(session,legalNoteAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,legalUndoEdit.Intent,Execute(legalUndoEdit)) &&
+            LegalNote(ksRow).OriginalNote.Equals(legalNoteOriginal.OriginalNote) &&
+            LegalNoteActEvidence()==legalActsBefore && SqlServerDatabase.Revision(conn)==rev,
+            "Legal note inverse changed historical acts or lost native evidence.");
+        Pass("s1_schema32_estimate_note_legal_owner_signed_draft_act_isolation");
+
+        // A component and its parent share the exact owner/system, but each
+        // note has its own field scope. Do not copy the wider identity into
+        // a price/formula command or change the component's parent.
+        long childId, parentId;
+        using (var componentTx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,componentTx,nonce);
+            using (var componentQuery=new SqlCommand("""
+                SELECT p.id,p.parent_id FROM dbo.positions p
+                JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@doc AND p.name=N'Position child A';
+                """,conn,componentTx))
+            {
+                componentQuery.Parameters.Add("@doc",SqlDbType.BigInt).Value=reorderContract;
+                using var componentReader=componentQuery.ExecuteReader();
+                Check(componentReader.Read(),"Missing existing component fixture.");
+                childId=SqlInteger.ReadInt64(componentReader,0);
+                parentId=SqlInteger.ReadInt64(componentReader,1);
+                Check(!componentReader.Read(),"Ambiguous component fixture.");
+            }
+            componentTx.Commit();
+        }
+        SqlNoteWriteBaseline ComponentNote(long id) =>
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(reorderContract,id)],estimateNoteOnly:true).Single();
+        var childOriginal=ComponentNote(childId);
+        var parentOriginal=ComponentNote(parentId);
+        Check(childOriginal.ParentId==parentId && parentOriginal.ParentId is null &&
+            childOriginal.SystemId==parentOriginal.SystemId,
+            "Component note did not capture its exact parent and system.");
+        try
+        {
+            _=new SqlScopedNumericCell(childOriginal,SqlPositionNumericField.Quantity,
+                SqlWriteValue.From(1d),SqlWriteValue.From(null));
+            throw new Exception("Component note evidence admitted a numeric cell.");
+        }
+        catch(ArgumentException) { }
+        var componentWrite=Make(childOriginal,session,"Component note");
+        var parentWrite=Make(parentOriginal,peer,"Parent note");
+        Check(!componentWrite.PrepareScope(componentWrite.Intent).ConflictsWith(parentWrite.PrepareScope(parentWrite.Intent)),
+            "Independent component/parent notes acquired conflicting logical scopes.");
+        var componentAck=Execute(componentWrite);
+        var parentAck=Execute(parentWrite);
+        Check(SqlWriteReceipt.IsConfirmed(session,componentWrite.Intent,componentAck) &&
+            SqlWriteReceipt.IsConfirmed(peer,parentWrite.Intent,parentAck) &&
+            ComponentNote(childId).ParentId==parentId,
+            "Independent component/parent note edits failed.");
+        var undoComponent=componentWrite.CreateInverse(session,componentAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoComponent.Intent,Execute(undoComponent)) &&
+            ComponentNote(childId).OriginalNote.Equals(childOriginal.OriginalNote) &&
+            Equals(ComponentNote(parentId).OriginalNote.Value,"Parent note"),
+            "Component inverse modified the parent's peer note.");
+        var undoParent=parentWrite.CreateInverse(peer,parentAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,undoParent.Intent,Execute(undoParent)) &&
+            ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
+            SqlServerDatabase.Revision(conn)==rev,
+            "Note-only component or parent changed unrelated state/revision.");
+        var componentColors=CaptureKpColors(reorderContract,parentId,childId);
+        Check(componentColors.Length==2 && componentColors[0].ParentId is null &&
+            componentColors[1].ParentId==parentId, "KP color did not capture root and direct component.");
+        var paintComponents=SqlSchema32NoteCommand.CreateGroup(nonce,componentColors,Guid.NewGuid(),session,
+            componentColors.ToDictionary(o=>o.PositionId,_=>"#E8F0FE"),Guid.NewGuid(),requireUnsignedColor:true);
+        var paintComponentsAck=Execute(paintComponents);
+        Check(SqlWriteReceipt.IsConfirmed(session,paintComponents.Intent,paintComponentsAck) &&
+            CaptureKpColors(reorderContract,parentId,childId).All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),
+            "Root and component color did not commit atomically.");
+        var undoComponentColors=paintComponents.CreateInverse(session,paintComponentsAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoComponentColors.Intent,Execute(undoComponentColors)) &&
+            CaptureKpColors(reorderContract,parentId,childId).Select(o=>o.OriginalNote)
+                .SequenceEqual(componentColors.Select(o=>o.OriginalNote)) &&
+            ComponentNote(childId).OriginalNote.Equals(childOriginal.OriginalNote) &&
+            ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote),
+            "KP root/component color inverse lost native originals or changed notes.");
+        var sectionId=componentColors[0].SystemId;
+        SqlNoteWriteBaseline[] sectionColors;
+        using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var ids=new List<long>();
+            using(var query=new SqlCommand("""
+                SELECT id FROM dbo.positions WHERE system_id=@system AND parent_id IS NULL
+                  AND ISNULL(out_of_kp,0)=0 ORDER BY id;
+                """,conn,tx))
+            {
+                query.Parameters.Add("@system",SqlDbType.BigInt).Value=sectionId;
+                using var reader=query.ExecuteReader();
+                while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
+            }
+            Check(ids.Count==2 && ids.Contains(parentId),"Missing exact section color fixture.");
+            sectionColors=SqlPlainPositionRead.ReadSchema32Notes(conn,tx,
+                ids.Select(id=>((long)reorderContract,id)).ToArray(),field:"cost_color",requireUnsignedColor:true).ToArray();
+            tx.Commit();
+        }
+        SqlSchema32NoteCommand SectionPaint(SqlNoteWriteBaseline[] originals)
+        {
+            var proof=SqlCostGroupOriginal.FromOwnedEstimateColors(originals,[],[sectionId]);
+            return SqlSchema32NoteCommand.CreateGroup(nonce,originals,Guid.NewGuid(),session,
+                originals.ToDictionary(o=>o.PositionId,_=>"#ABCDEF"),Guid.NewGuid(),proof,requireUnsignedColor:true);
+        }
+        var incompleteSection=SectionPaint([sectionColors[0]]);
+        Check(Execute(incompleteSection).State==SqlWriteExecutionState.Rejected,
+            "Incomplete singleton section selector accepted an undisplayed root.");
+        var sectionPaint=SectionPaint(sectionColors);
+        var sectionAck=Execute(sectionPaint);
+        Check(SqlWriteReceipt.IsConfirmed(session,sectionPaint.Intent,sectionAck) &&
+            CaptureKpColors(reorderContract,sectionColors.Select(o=>o.PositionId).ToArray())
+                .All(o=>Equals(o.OriginalNote.Value,"#ABCDEF")) &&
+            CaptureKpColors(reorderContract,childId).Single().OriginalNote.Equals(componentColors[1].OriginalNote),
+            "Complete section color changed the component or missed a root.");
+        var sectionUndo=sectionPaint.CreateInverse(session,sectionAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,sectionUndo.Intent,Execute(sectionUndo)) &&
+            CaptureKpColors(reorderContract,sectionColors.Select(o=>o.PositionId).ToArray())
+                .Select(o=>o.OriginalNote).SequenceEqual(sectionColors.Select(o=>o.OriginalNote)),
+            "Section color inverse lost native originals.");
+        Pass("s1_schema32_kp_color_root_component_procurement_exact_inverse");
+        // Material formatting is a separate capability: capture both fields
+        // in one Snapshot, keep the exact parent and use the same local inverse.
+        (SqlNoteWriteBaseline Note, SqlNoteWriteBaseline Color) ComponentCostTexts() =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(connection,transaction,token) =>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(connection,transaction,token);
+                var pair=SqlPlainPositionRead.ReadSchema32CostTexts(connection,transaction,
+                    [(reorderContract,childId)],token,new SqlFeedProjectionBudget()).Single();
+                Check(pair.Note.ParentId==parentId && pair.Color.ParentId==parentId &&
+                    pair.Note.ProtocolEpoch==cursor.ProtocolEpoch && pair.Color.ProtocolEpoch==cursor.ProtocolEpoch,
+                    "Component cost text lost its exact displayed identity.");
+                return pair;
+            },default).GetAwaiter().GetResult();
+        var originalFormatting=ComponentCostTexts();
+        Check(originalFormatting.Note.Field=="cost_note" && originalFormatting.Color.Field=="cost_color",
+            "Component cost text fields were conflated.");
+        try
+        {
+            _=new SqlScopedNumericCell(originalFormatting.Note,SqlPositionNumericField.Quantity,
+                SqlWriteValue.From(1d),SqlWriteValue.From(null));
+            throw new Exception("Component cost text evidence admitted a numeric cell.");
+        }
+        catch(ArgumentException) { }
+        var componentCostWrite=Make(originalFormatting.Note,session,"Внутренняя пометка комплектующего");
+        var componentColorWrite=Make(originalFormatting.Color,peer,"#E8F0FE");
+        Check(!componentCostWrite.PrepareScope(componentCostWrite.Intent).ConflictsWith(
+            componentColorWrite.PrepareScope(componentColorWrite.Intent)),
+            "Independent component text and color acquired conflicting scopes.");
+        var componentCostAck=Execute(componentCostWrite);
+        var componentColorAck=Execute(componentColorWrite);
+        Check(SqlWriteReceipt.IsConfirmed(session,componentCostWrite.Intent,componentCostAck) &&
+            SqlWriteReceipt.IsConfirmed(peer,componentColorWrite.Intent,componentColorAck),
+            "Component material formatting failed.");
+        var savedFormatting=ComponentCostTexts();
+        Check(Equals(savedFormatting.Note.OriginalNote.Value,"Внутренняя пометка комплектующего") &&
+            Equals(savedFormatting.Color.OriginalNote.Value,"#E8F0FE"),
+            "Component formatting readback was incomplete.");
+        var staleComponentCost=Make(originalFormatting.Note,peer,"Устаревшая пометка");
+        Check(Execute(staleComponentCost).State==SqlWriteExecutionState.Rejected,
+            "Stale component formatting overwrote an independent edit.");
+        var undoComponentCost=componentCostWrite.CreateInverse(session,componentCostAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoComponentCost.Intent,Execute(undoComponentCost)) &&
+            ComponentCostTexts().Color.OriginalNote.Equals(savedFormatting.Color.OriginalNote),
+            "Component note inverse modified the peer color.");
+        var undoComponentColor=componentColorWrite.CreateInverse(peer,componentColorAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,undoComponentColor.Intent,Execute(undoComponentColor)),
+            "Component color inverse failed.");
+        var restoredFormatting=ComponentCostTexts();
+        Check(restoredFormatting.Note.OriginalNote.Equals(originalFormatting.Note.OriginalNote) &&
+            restoredFormatting.Color.OriginalNote.Equals(originalFormatting.Color.OriginalNote) &&
+            ComponentNote(childId).OriginalNote.Equals(childOriginal.OriginalNote) &&
+            ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
+            SqlServerDatabase.Revision(conn)==rev,
+            "Component formatting inverse lost native originals or changed customer notes/revision.");
+        Pass("s1_schema32_estimate_note_component_parent_independent_history");
+
+        // One admitted Snapshot across the whole large eligibility selection.
+        // Compare with the previous per-chunk selection, including the
+        // excluded row, foreign contract and an eligible row past the boundary.
+        var largeTargets=Enumerable.Range(0,300).Select(i =>
+            (ContractId: (long)(i==260 ? otherContract : contract), PositionId: row+i)).ToArray();
+        using (var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            var oldChunks=largeTargets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)
+                .SelectMany(chunk=>SqlPlainPositionRead.ReviewSchema32NoteTargets(conn,tx,nonce,chunk)).ToArray();
+            var reviewed=SqlPlainPositionRead.ReviewSchema32NoteTargets(conn,tx,nonce,largeTargets);
+            Check(reviewed.SequenceEqual(oldChunks) && reviewed.Contains(row) &&
+                reviewed.Contains(row+299) && !reviewed.Contains(row+210) && !reviewed.Contains(row+260),
+                "Large eligibility review changed membership or order across chunks.");
+            var duplicateTargets=largeTargets.Append(largeTargets[0]).ToArray();
+            try
+            {
+                _=SqlPlainPositionRead.ReviewSchema32NoteTargets(conn,tx,nonce,duplicateTargets);
+                throw new Exception("Duplicate position across review chunks was admitted.");
+            }
+            catch (ArgumentException) { }
+            tx.Commit();
+        }
+        using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                _=SqlPlainPositionRead.ReviewSchema32NoteTargets(conn,tx,nonce,largeTargets);
+                throw new Exception("Large review outside Snapshot was admitted.");
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("Snapshot",StringComparison.Ordinal)) { }
+            tx.Rollback();
+        }
+        Pass("s1_schema32_large_note_review_preserves_order_membership_and_snapshot");
+
         // A caller holding only an operation lock cannot bypass the shared
         // barrier used by freeze, even with apparently valid session context.
         void RequireRawGuardRefusal(bool sharedProtocol, string kind)
@@ -580,7 +1099,20 @@ internal static class SqlSchema32NoteWriterChecks
             tx.Rollback();
         }
         Pass("s1_schema32_freeze_waits_for_shared_protocol_owner");
-
+        if(reportNoteObservation is not null)
+        {
+            var observationRow=noteObservationRow ?? throw new InvalidOperationException("Missing exact R66 fixture row.");
+            reportNoteObservation(SqlR66NoteObservation.ObserveSeries("scoped",()=>
+            {
+                var basis=Capture(observationRow);
+                return (basis,basis.OriginalNote.Value as string);
+            },(basis,value)=>
+            {
+                var command=Make(basis,session,value);
+                var outcome=Execute(command);
+                return !outcome.AlreadyRecorded && SqlWriteReceipt.IsConfirmed(session,command.Intent,outcome);
+            },()=>Capture(observationRow).OriginalNote.Value as string,setNoteTracePhase));
+        }
         var originals = SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(contract,row),(contract,row+1)]);
         var left = Make(originals[0],session,"schema32 left");
         var right = Make(originals[1],peer,"schema32 right");
@@ -610,6 +1142,83 @@ internal static class SqlSchema32NoteWriterChecks
         Check(SqlServerDatabase.Revision(conn) == rev, "Scoped notes touched the global revision.");
         Check(Equals(Scalar("SELECT note FROM dbo.positions WHERE id=@row"),"schema32 left"),"Authoritative note changed.");
         Pass("s1_schema32_note_overlap_ack_reconciliation_and_fence_preserve_meta_rev");
+
+        // Rollback-only fault injection after admission, on the owned fixture.
+        // An AFTER trigger can change identity without changing the note receipt.
+        // Test both the changed member and an otherwise unchanged group member.
+        foreach (var faultId in new[] { row, row+1 })
+        {
+            var faultOriginals = new[] { Capture(row), Capture(row+1) };
+            var fault = SqlSchema32NoteCommand.CreateGroup(nonce,faultOriginals,Guid.NewGuid(),session,
+                new Dictionary<long,string> { [row]="S01 identity fault probe",
+                    [row+1]=(string?)faultOriginals[1].OriginalNote.Value ?? "" },Guid.NewGuid());
+            var preparedFault = SqlWriteExecutor.Prepare(fault.Intent,fault);
+            using (var faultConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using (var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn,faultTx,nonce);
+                var journal = SqlWritePreparation.Read(faultConn,faultTx,preparedFault.ExecutionScope,
+                    fault.Intent,admitMissing:true,schema32FixtureNonce:nonce);
+                Check(journal.State == SqlWriteJournalState.NotRecorded,"Fault operation must be fresh.");
+                fault.Validate(faultConn,faultTx,fault.Intent);
+                using (var inject = new SqlCommand(
+                    "CREATE TRIGGER dbo.s01_note_identity_fault ON dbo.positions AFTER UPDATE AS " +
+                    "BEGIN SET NOCOUNT ON; IF NOT UPDATE(note) RETURN; " +
+                    "IF NOT EXISTS(SELECT 1 FROM inserted WHERE note=N'S01 identity fault probe') RETURN; " +
+                    "UPDATE dbo.positions SET unit=N'S01 injected identity' WHERE id=" +
+                    faultId.ToString(System.Globalization.CultureInfo.InvariantCulture) + "; END;",
+                    faultConn,faultTx))
+                    inject.ExecuteNonQuery();
+                var refused = false;
+                try { _ = fault.Apply(faultConn,faultTx,fault.Intent); }
+                catch (InvalidOperationException ex) when (ex.Message == "Incomplete actual receipt.") { refused = true; }
+                Check(refused,"Note receipt accepted post-trigger identity drift.");
+                faultTx.Rollback();
+            }
+            foreach (var faultOriginal in faultOriginals)
+            {
+                var restoredFaultNote = Capture(faultOriginal.PositionId);
+                Check(restoredFaultNote.Unit.Equals(faultOriginal.Unit) && restoredFaultNote.OriginalNote.Equals(faultOriginal.OriginalNote),
+                    "Rollback did not restore note and identity.");
+            }
+        }
+        Check(SqlServerDatabase.Revision(conn) == rev,"Fault probe touched global revision.");
+        Pass("s1_schema32_note_post_trigger_changed_and_noop_identity_rollback");
+
+        // A same-length substitution in the final text chunk must fail,
+        // not just an oversized value or a changed first character.
+        var textOriginals = new[] { Capture(row), Capture(row+1) };
+        var longNote = new string('Ж', 4096) + "Y";
+        var textFault = SqlSchema32NoteCommand.CreateGroup(nonce,textOriginals,Guid.NewGuid(),session,
+            new Dictionary<long,string> { [row]=longNote, [row+1]=(string?)textOriginals[1].OriginalNote.Value ?? "" },
+            Guid.NewGuid());
+        var textPrepared = SqlWriteExecutor.Prepare(textFault.Intent,textFault);
+        using (var faultConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using (var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(faultConn,faultTx,nonce);
+            var priorText=SqlWritePreparation.Read(faultConn,faultTx,textPrepared.ExecutionScope,textFault.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(priorText.State==SqlWriteJournalState.NotRecorded,"Text fault must be fresh.");
+            textFault.Validate(faultConn,faultTx,textFault.Intent);
+            using (var inject=new SqlCommand(
+                "CREATE TRIGGER dbo.s01_note_text_fault ON dbo.change_log AFTER INSERT AS " +
+                "BEGIN SET NOCOUNT ON; UPDATE p SET note=REPLICATE(CONVERT(nvarchar(max),N'Ж'),4096)+N'X' " +
+                "FROM dbo.positions p WHERE p.id="+row.ToString(System.Globalization.CultureInfo.InvariantCulture)+
+                " AND EXISTS(SELECT 1 FROM inserted i WHERE i.entity=N'position' AND i.entity_id=p.id); END;",
+                faultConn,faultTx))
+                inject.ExecuteNonQuery();
+            var refused=false;
+            try { _=textFault.Apply(faultConn,faultTx,textFault.Intent); }
+            catch (InvalidOperationException ex) when (ex.Message=="Actual receipt does not match the exact submitted command.")
+            { refused=true; }
+            finally { faultTx.Rollback(); }
+            Check(refused,"Note receipt accepted same-length final chunk substitution.");
+        }
+        foreach(var originalText in textOriginals)
+            Check(originalText.OriginalNote.Equals(Capture(originalText.PositionId).OriginalNote),
+                "Long-text rollback changed a group member.");
+        Pass("s1_schema32_note_final_chunk_exact_after_audit_rollback");
 
         // Explicit displayed colour selection shares note CAS and history,
         // but never owns or changes the actual note field.
@@ -722,6 +1331,26 @@ internal static class SqlSchema32NoteWriterChecks
                 throw new InvalidOperationException("Owned history FIFO did not confirm exact receipt.");
             return result;
         }
+        foreach (var before in groupOriginals.Take(3))
+        {
+            var clearNote=Make(before,session," \t ");
+            var expectedNote=before.OriginalNote.Value is null ? before.OriginalNote : SqlWriteValue.From("");
+            var confirmedClear=Dispatch(clearNote);
+            var clearReceipt=confirmedClear.Receipt!.Changes.Single();
+            Check(clearReceipt.Before.Equals(before.OriginalNote) && clearReceipt.After.Equals(expectedNote) &&
+                Capture(before.PositionId).OriginalNote.Equals(expectedNote),
+                "Single note clear did not preserve exact NULL/empty evidence.");
+            if (!before.OriginalNote.Equals(expectedNote))
+            {
+                var inverseNote=clearNote.CreateInverse(session,confirmedClear,Guid.NewGuid());
+                _=Dispatch(inverseNote);
+                Check(Capture(before.PositionId).OriginalNote.Equals(before.OriginalNote),
+                    "Single note clear inverse lost exact original whitespace.");
+            }
+        }
+        Check(SqlServerDatabase.Revision(conn)==rev,"Single note clear changed the global revision.");
+        Pass("s1_schema32_single_note_clear_exact_null_empty_whitespace_and_inverse");
+
         var appliedGroup = Dispatch(group);
         Check(appliedGroup.Receipt?.Changes.Count==32 &&
             MatchesForward(),"Atomic schema32 note group incomplete.");
@@ -806,6 +1435,68 @@ internal static class SqlSchema32NoteWriterChecks
         var numeric = SqlSchema32NumericChecks.Run(cs,nonce,epoch,session,peer,contract,row,
             otherContract,otherRow,signedContract,signedRow);
         results.AddRange(numeric.Outcomes);
+        // Reuse the already seeded ordinary component and the now enabled
+        // numeric kind; both edits start from the same displayed Snapshot.
+        SqlScopedNumericCell[] ComponentNumbers() =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(connection,transaction,token) =>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(connection,transaction,token);
+                var projected=SqlPlainPositionRead.ReadSchema32ComponentValues(connection,transaction,
+                    [(reorderContract,childId)],token,new SqlFeedProjectionBudget(),includeQuantity:true).Single();
+                var cells=SqlScopedNumericCell.FromProjection(projected.Numbers,token);
+                Check(cells.Length==2 && cells.All(c=>c.Identity.ComponentNumeric &&
+                    c.Identity.ParentId==parentId && c.Identity.ProtocolEpoch==cursor.ProtocolEpoch),
+                    "Component numeric originals lost parent, field or epoch.");
+                return cells;
+            },default).GetAwaiter().GetResult();
+        var componentNumbers=ComponentNumbers();
+        var componentQuantity=componentNumbers.Single(c=>c.Field==SqlPositionNumericField.Quantity);
+        var componentPurchase=componentNumbers.Single(c=>c.Field==SqlPositionNumericField.PurchasePrice);
+        var componentQuantityWrite=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,componentQuantity,
+            Guid.NewGuid(),session,"3*7",requireInEstimate:true);
+        var componentPurchaseWrite=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,componentPurchase,
+            Guid.NewGuid(),peer,"123.45",requireInEstimate:true);
+        try
+        {
+            _=SqlSchema32NoteCommand.Create(nonce,componentQuantity.Identity,Guid.NewGuid(),session,"Not a note");
+            throw new Exception("Component numeric identity admitted a text write.");
+        }
+        catch(ArgumentException) { }
+        try
+        {
+            _=new SqlScopedNumericCell(componentQuantity.Identity,SqlPositionNumericField.SalePrice,
+                SqlWriteValue.From(1d),SqlWriteValue.From(null));
+            throw new Exception("Component numeric identity admitted a selling price.");
+        }
+        catch(ArgumentException) { }
+        SqlWriteExecutionResult ExecuteComponent(SqlPurchasePriceKeyCommand c) => SqlWriteExecutor.Execute(cs,c.Intent,c);
+        var quantityAck=ExecuteComponent(componentQuantityWrite);
+        var purchaseAck=ExecuteComponent(componentPurchaseWrite);
+        Check(SqlWriteReceipt.IsConfirmed(session,componentQuantityWrite.Intent,quantityAck) &&
+            SqlWriteReceipt.IsConfirmed(peer,componentPurchaseWrite.Intent,purchaseAck),
+            "Independent component quantity/purchase fields did not confirm.");
+        var componentReadback=ComponentNumbers().ToDictionary(c=>(c.PositionId,SqlPositionNumericPolicy.Column(c.Field)));
+        Check(componentQuantityWrite.MatchesOwnedReadback(quantityAck.Receipt!,componentReadback) &&
+            componentPurchaseWrite.MatchesOwnedReadback(purchaseAck.Receipt!,componentReadback),
+            "Component native readback lost a peer formula or exact identity.");
+        var staleComponentNumber=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,componentQuantity,
+            Guid.NewGuid(),peer,"99",requireInEstimate:true);
+        Check(ExecuteComponent(staleComponentNumber).State==SqlWriteExecutionState.Rejected,
+            "Stale component quantity overwrote the confirmed value.");
+        var quantityInverse=componentQuantityWrite.CreateInverse(session,quantityAck,Guid.NewGuid());
+        var quantityUndo=ExecuteComponent(quantityInverse);
+        Check(SqlWriteReceipt.IsConfirmed(session,quantityInverse.Intent,quantityUndo) &&
+            componentPurchaseWrite.MatchesOwnedReadback(purchaseAck.Receipt!,
+                ComponentNumbers().ToDictionary(c=>(c.PositionId,SqlPositionNumericPolicy.Column(c.Field)))),
+            "Component quantity undo changed peer purchase price.");
+        var purchaseInverse=componentPurchaseWrite.CreateInverse(peer,purchaseAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,purchaseInverse.Intent,ExecuteComponent(purchaseInverse)),
+            "Component purchase inverse failed.");
+        var restoredNumbers=ComponentNumbers().ToDictionary(c=>c.Field);
+        Check(componentNumbers.All(c=>c.Value.Equals(restoredNumbers[c.Field].Value) &&
+            c.FormulaEvidence.Equals(restoredNumbers[c.Field].FormulaEvidence)) &&
+            SqlServerDatabase.Revision(conn)==rev,"Component numeric inverse lost exact original or global revision.");
+        Pass("s1_schema32_material_component_numeric_formula_peer_and_inverse");
         var finance = SqlSchema32FinancialFieldsChecks.Run(cs,nonce,epoch,session,peer,contract,row,
             otherContract,otherRow,signedContract,signedRow,percentContract);
         results.AddRange(finance.Outcomes);
@@ -820,10 +1511,13 @@ internal static class SqlSchema32NoteWriterChecks
         results.AddRange(sectionOrder.Outcomes);
         var positionOrder = SqlSchema32PositionOrderChecks.Run(cs,nonce,session,peer,reorderContract,reorderRow);
         results.AddRange(positionOrder.Outcomes);
+        results.Add(SqlSchema32RootPositionInsertChecks.Run(cs,nonce,session,peer));
         var ksCharge=SqlSchema32ActChargeChecks.Run(cs,nonce,session,peer,ksContract,signedKsContract);
         results.AddRange(ksCharge.Outcomes);
         var files = SqlSchema32FileChecks.Run(cs,nonce,session,peer,filesFixture);
         results.AddRange(files.Outcomes);
+        results.Add(SqlSchema32ObjectHeaderChecks.Run(cs,nonce,session,peer,contract));
+        results.Add(SqlSchema32EmptyAgreementCreateChecks.Run(cs,nonce,session,peer));
         var wpf = Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE");
         if (!string.IsNullOrWhiteSpace(wpf))
         {

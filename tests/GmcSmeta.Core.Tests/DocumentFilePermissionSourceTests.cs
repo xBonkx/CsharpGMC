@@ -34,8 +34,12 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("ownedPaths.Add(temp);", app);
         Assert.Contains("ownedPaths.Remove(temp);", app);
         Assert.Contains("ownedPaths.Add(dst);", app);
-        Assert.Contains("catch (Exception error) when (error is not SqlServerAttachments.RegistrationUnconfirmedException)", app);
-        Assert.Contains("foreach (var path in ownedPaths)", app);
+        Assert.Contains("retainCopies = error is SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException", app);
+        Assert.Contains("AttachmentFileRecovery.FinishCopies(publishedGuards, ownedPaths, retainCopies, failure,", app);
+        var recovery = Read("GmcSmeta.Core", "Db/AttachmentFileRecovery.cs");
+        Assert.Contains("if (!retainCopies)", recovery);
+        Assert.Contains("foreach (var path in ownedPaths)", recovery);
+        Assert.Contains("try { delete(path); }", recovery);
         Assert.DoesNotContain("if (File.Exists(temp)) File.Delete", app);
     }
 
@@ -47,7 +51,27 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("DocumentMatchesServer(doc, revision)", code);
         Assert.Equal(2, code.Split("if (!CurrentTarget())").Length - 1);
         Assert.Contains("GmcsDocumentLink.Serialize(doc, obj.Name", code);
-        Assert.DoesNotContain("_sqlConnectionString", code);
+        var scoped = code[code.IndexOf("private async void CreateOwnedGmcsLink", StringComparison.Ordinal)..
+            code.IndexOf("private string? ChooseDocumentLinkPath", StringComparison.Ordinal)];
+        Assert.Contains("if (ScopedShellNonce is not null)", code);
+        Assert.Contains("CaptureDocumentFileRoute(connection)", code);
+        Assert.True(code.IndexOf("CreateOwnedGmcsLink(doc, scopedObject, route)", StringComparison.Ordinal) <
+            code.IndexOf("SqlServerDatabase.Revision(conn)", StringComparison.Ordinal));
+        Assert.Contains("DocumentFileRouteCurrent(route)", scoped);
+        Assert.Contains("Workspace.ReadOwnedDocumentLinkMetadataAsync", scoped);
+        Assert.Contains("DocumentMetadata(actual)", scoped);
+        Assert.Contains("cursor = snapshot.Cursor", scoped);
+        Assert.Equal(2, scoped.Split("if (!await ReadMatchesAsync())").Length - 1);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
+        var workspace = Read("GmcSmeta.Core", "Domain/Workspace.cs");
+        var projection = workspace[workspace.IndexOf("ReadOwnedDocumentLinkMetadataAsync", StringComparison.Ordinal)..
+            workspace.IndexOf("private static void AddObjectParameter", StringComparison.Ordinal)];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", projection);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", projection);
+        Assert.Contains("ReadNavigationMetadata(conn, objectId, null, ct, tx, contractId)", projection);
+        Assert.Contains("id == contractId ? document : ReadDocumentMetadata(conn, id, ct, tx)", projection);
+        Assert.Contains("DocumentQuery(objectId, contractId", projection);
+        Assert.Contains("cmd.Parameters.Add(\"@contract\"", projection);
     }
 
     [Fact]
@@ -58,12 +82,14 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("owner.CanOpenOwnedFiles(connection, nonce)", main);
         Assert.Contains("ReferenceEquals(PageHost.Content, owner)", main);
         Assert.Contains("var nonce = ScopedShellNonce;", main);
-        Assert.Contains("return new(connection, null, nonce, _estimateOpenGeneration);", main);
+        Assert.Contains("return new(connection, null, nonce, _estimateOpenGeneration, cursor);", main);
         Assert.Contains("route.NavigationGeneration == _estimateOpenGeneration && route.Nonce == ScopedShellNonce", main);
         Assert.Contains("route.Nonce is null || PageHost.Content is not EstimateView", main);
         Assert.DoesNotContain("return new(connection, null, null);", main);
         var shell = Read("GmcSmeta.App", "MainWindow.SqlServer.cs");
-        Assert.Contains("?.ScopedNonce ?? _ownedShellNonce", shell);
+        Assert.Contains("_ownedShellNonce ??", shell);
+        Assert.Contains("route.Cursor", main);
+        Assert.Contains("expectedObjectId: doc.ObjectId, displayed: route.Cursor", main);
         Assert.Contains("_ownedShellNonce = nonce;", shell);
         Assert.Contains("DocumentFileRouteCurrent(route)", main);
         Assert.Contains("route.Nonce", main);

@@ -1,0 +1,103 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? _scopedPositionInsertOriginals;
+
+    private void PrepareScopedInsertedPositionSelection(EstimateLoad loaded,bool continuous)
+    {
+        if(!continuous || _serverConflict || loaded.Estimate is not { } displayed || displayed.ContractId!=_contractId ||
+            loaded.CreatedPosition is not long createdId || createdId is <=0 or >int.MaxValue ||
+            _scopedConfirmedReadback is not { } pending ||
+            pending.Command.Adapter is not SqlRootPositionInsertCommand { RemovesRoot:false } root ||
+            pending.Command.Intent.ClientSessionId!=_scopedSession || root.FixtureNonce!=_scopedReadNonce ||
+            loaded.ScopedCursor?.ProtocolEpoch!=pending.Command.Intent.ProtocolEpoch ||
+            !pending.Receipt.Changes.All(change=>MatchesScopedStructuralChange(loaded,change)) ||
+            !root.MatchesCreatedPositionProjection(displayed,createdId)) return;
+        _focusAfterReload=(int)createdId;
+        _focusSystemAfterReload=null;
+        _editAfterReload=true;
+    }
+
+    private bool CanStartScopedPositionInsert(EditableEstimateRow? row,bool component=false)
+    {
+        if (_scopedReadNonce is null || _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) != true ||
+            _estimate is not { } snapshot || row is null ||
+            row.Source.SystemId<=0 ||
+            _scopedStructureIdentity is not { Schema32Fixture:true,Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null,Form:"" } ||
+            !ScopedStructureContextReady(snapshot) || !ScopedOrderViewReady ||
+            EstimateGrid.SelectedItems.Count!=1 || !ReferenceEquals(EstimateGrid.SelectedItem,row) ||
+            !CommandSelectionCurrent(new[] { row }))
+            return false;
+        if(_scopedPositionInsertOriginals is not { } originals || !originals.TryGetValue(row.Source.SystemId,out var original) ||
+            original.Identity!=_scopedStructureIdentity ||
+            (original.Members?.Count??0)>=SqlPositionOrderOriginal.MaxPositions ||
+            original.Members?.Any(entry=>entry.StageSource is not null)==true) return false;
+        var section=_rows.FirstOrDefault(item=>item.IsSystem && item.Source.SystemId==row.Source.SystemId);
+        if(section is null || original.Name!=section.Source.Name || original.ParentSystemId!=section.ParentSystemId) return false;
+        if(!row.IsSystem && original.Members?.Any(entry=>entry.Id==row.Id && entry.ParentId==row.Source.ParentPositionId &&
+            (entry.Outside==true)==row.Source.OutOfKp)!=true) return false;
+        if(!component) return true;
+        if(row.IsSystem || row.Source.OutOfKp) return false;
+        var parent=row.Source.ParentPositionId??row.Id;
+        return _rows.Any(item=>!item.IsSystem && item.Id==parent && !item.IsAreaSummary && !item.Source.OutOfKp);
+    }
+
+    private async Task InsertScopedPositionAsync(bool component=false)
+    {
+        // CommitEdit raises edit-ending callbacks and may pump the dispatcher.
+        // Capture the actual command target before it can change selection or owner.
+        if (_estimate is not { } snapshot || _scopedReadNonce is not { } nonce ||
+            _scopedCursor is not { IsPartial:false } cursor || _scopedStructureIdentity is not { } identity ||
+            EstimateGrid.SelectedItem is not EditableEstimateRow row ||
+            !ReferenceEquals(EstimateGrid.CurrentItem,row) ||
+            _scopedPositionInsertOriginals is not { } originals ||
+            !originals.TryGetValue(row.Source.SystemId,out var original) || original.Identity!=identity)
+            return;
+        var owner=_scopedSession;
+        var cs=_sqlConnectionString;
+        var source=row.Source;
+        long? after=row.IsSystem?null:row.Id;
+        long? parent=component?source.ParentPositionId??row.Id:null;
+        if(!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
+        try
+        {
+            if (!ReferenceEquals(snapshot,_estimate) || _scopedCursor?.IsCompletedContinuationOf(cursor)!=true ||
+                _scopedReadNonce!=nonce || _scopedSession!=owner || _sqlConnectionString!=cs ||
+                _scopedStructureIdentity!=identity || !ReferenceEquals(originals,_scopedPositionInsertOriginals) ||
+                !ReferenceEquals(EstimateGrid.CurrentItem,row) || !ReferenceEquals(row.Source,source) ||
+                !CanStartScopedPositionInsert(row,component))
+                throw new SqlWriteDependencyException("Выделение или раздел изменились. Обновите смету.");
+            var command=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner,after,parent);
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
+                component?"Добавление комплектующей":"Добавление позиции", "root_position_creation", row.Name);
+        }
+        catch(Exception ex) { SetStatus(ex.Message,true); }
+    }
+
+    private async Task<bool> TryRunScopedRootHistoryAsync(bool undo,
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous)
+    {
+        if(previous.Command.Adapter is not SqlRootPositionInsertCommand root) return false;
+        if(!ScopedHistoryReady(undo) || _estimate is not { } snapshot ||
+            _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
+            !ScopedStructureContextReady(snapshot) || undo==root.RemovesRoot)
+            throw new SqlWriteDependencyException("Контекст отмены вставки изменился.");
+        var cs=_sqlConnectionString;
+        var owner=_scopedSession;
+        var id=await root.ResolveConfirmedNativeIdAsync(cs,owner,previous.Result,cursor);
+        if(!ScopedHistoryReady(undo) || !ReferenceEquals(snapshot,_estimate) ||
+            !ReferenceEquals(cursor,_scopedCursor) || _scopedReadNonce!=nonce ||
+            _sqlConnectionString!=cs || _scopedSession!=owner || !ScopedStructureContextReady(snapshot) ||
+            (undo?_scopedUndo:_scopedRedo)[^1]!=previous)
+            throw new SqlWriteDependencyException("История или смета изменились.");
+        var command=undo?root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id):
+            root.CreateRedo(owner,previous.Result,Guid.NewGuid());
+        await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
+            undo?"Отмена вставки":"Повтор вставки","root_position_creation","",undo?-1:1);
+        return true;
+    }
+}

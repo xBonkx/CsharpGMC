@@ -44,8 +44,99 @@ internal static class SqlSchema32PositionOrderChecks
         var roots=original.Entries.Where(e=>e.ParentId is null).OrderBy(e=>e.Order).ToArray();
         var children=original.Entries.Where(e=>e.ParentId==roots[0].Id).OrderBy(e=>e.Order).ToArray();
         Check(roots.Length==2 && children.Length==2,"Position tree shape changed.");
+        var scopeProbe=Make(original,new[]{roots[1].Id,roots[0].Id,children[0].Id,children[1].Id});
+        Check(scopeProbe.MatchesReadbackScope(original),"Original position scope was not recognized.");
+        var indent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,original,
+            Guid.NewGuid(),session,Guid.NewGuid(),roots[1].Id,true);
+        SqlWriteExecutionResult ExecuteIndent(SqlPositionIndentCommand value)=>
+            SqlWriteExecutor.Execute(cs,value.Intent,value);
+        void SetIndentAdmission(bool enabled)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var cmd=new SqlCommand("""
+                UPDATE dbo.gmc_write_adapters SET enabled=@enabled
+                WHERE kind=@kind AND protocol_version=2 AND enabled<>@enabled
+                """,conn,tx);
+            cmd.Parameters.Add("@enabled",SqlDbType.Bit).Value=enabled;
+            cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlPositionIndentCommand.FixtureKind;
+            Check(cmd.ExecuteNonQuery()==1,"Exact indent fixture admission unavailable.");
+            tx.Commit();
+        }
+        Check(ExecuteIndent(indent).State==SqlWriteExecutionState.Rejected,
+            "Indent fixture did not start disabled.");
+        SetIndentAdmission(true);
+        try
+        {
+            var indentAck=ExecuteIndent(indent);
+            Check(SqlWriteReceipt.IsConfirmed(session,indent.Intent,indentAck),"Exact indent failed: "+indentAck.ErrorType);
+            var expected=original.Entries.Select(e=>e.Id==roots[1].Id ? e with { ParentId=roots[0].Id } : e);
+            Check(Capture().Entries.Select(e=>(e.Id,e.ParentId)).SequenceEqual(expected.Select(e=>(e.Id,e.ParentId))),
+                "Exact indent changed an unexpected parent.");
+            var peerDenied=false;
+            try { _=indent.CreateInverse(peer,indentAck,Guid.NewGuid()); }
+            catch(InvalidOperationException) { peerDenied=true; }
+            Check(peerDenied,"Peer acquired the owner's inverse.");
+            var staleIndent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,original,
+                Guid.NewGuid(),session,Guid.NewGuid(),roots[1].Id,true);
+            Check(!SqlWriteReceipt.IsConfirmed(session,staleIndent.Intent,ExecuteIndent(staleIndent)),"Stale indent was reapplied.");
+            // A new forward outdent, not merely the inverse of indent.
+            var indented=Capture();
+            Check(indent.MatchesReadbackScope(indented) && !indent.MatchesReadbackScope(original),
+                "Indent readback did not prove the intended parent change.");
+            Check(!scopeProbe.MatchesReadbackScope(indented),
+                "A later peer parent change was admitted as the old position order readback.");
+            var outdent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,indented,
+                Guid.NewGuid(),session,Guid.NewGuid(),roots[1].Id,false);
+            var staleOutdent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,indented,
+                Guid.NewGuid(),peer,Guid.NewGuid(),roots[1].Id,false);
+            var outAck=ExecuteIndent(outdent);
+            Check(SqlWriteReceipt.IsConfirmed(session,outdent.Intent,outAck),"Exact forward outdent failed.");
+            var outdented=Capture();
+            Check(outdent.MatchesReadbackScope(outdented) && !indent.MatchesReadbackScope(outdented),
+                "A later parent change was accepted as the old indent readback.");
+            Check(outdented.Entries.Single(e=>e.Id==roots[1].Id).ParentId is null &&
+                outdented.Entries.Where(e=>e.Id!=roots[1].Id).Select(e=>(e.Id,e.ParentId))
+                    .SequenceEqual(indented.Entries.Where(e=>e.Id!=roots[1].Id).Select(e=>(e.Id,e.ParentId))),
+                "Forward outdent changed a peer parent.");
+            Check(outAck.Receipt!.Changes.Count==original.Entries.Count+1 &&
+                outAck.Receipt.Changes.Where(c=>c.Target.Field=="order").All(c=>
+                    Equals(c.After.Value,outdented.Entries.Single(e=>e.Id==c.Target.Id).Order)),
+                "Forward outdent lost native order receipt.");
+            Check(!SqlWriteReceipt.IsConfirmed(peer,staleOutdent.Intent,ExecuteIndent(staleOutdent)) &&
+                Capture().SameScope(outdented),"Stale peer outdent modified the hierarchy.");
+            var undoOutdent=outdent.CreateInverse(session,outAck,Guid.NewGuid());
+            var undoOutAck=ExecuteIndent(undoOutdent);
+            Check(SqlWriteReceipt.IsConfirmed(session,undoOutdent.Intent,undoOutAck) &&
+                Capture().SameScope(indented),"Outdent inverse lost native parent/order.");
+            var redoOutdent=undoOutdent.CreateInverse(session,undoOutAck,Guid.NewGuid());
+            var redoOutAck=ExecuteIndent(redoOutdent);
+            Check(SqlWriteReceipt.IsConfirmed(session,redoOutdent.Intent,redoOutAck) &&
+                Capture().SameScope(outdented),"Outdent redo lost native parent/order.");
+            var restoreIndented=redoOutdent.CreateInverse(session,redoOutAck,Guid.NewGuid());
+            Check(SqlWriteReceipt.IsConfirmed(session,restoreIndented.Intent,ExecuteIndent(restoreIndented)) &&
+                Capture().SameScope(indented),"Outdent history could not restore original indent receipt.");
+            var undoIndent=indent.CreateInverse(session,indentAck,Guid.NewGuid());
+            Check(SqlWriteReceipt.IsConfirmed(session,undoIndent.Intent,ExecuteIndent(undoIndent)) &&
+                Capture().SameScope(original),"Indent inverse did not restore native NULL parent and noncanonical order.");
+        }
+        catch { SetIndentAdmission(false); throw; }
+        // Keep the disposable fixture enabled for the existing all-kinds freeze gate.
+        Pass("s1_schema32_position_indent_exact_nullable_parent_and_order_inverse");
         var normal=new[]{roots[0].Id,children[0].Id,children[1].Id,roots[1].Id};
         var reordered=new[]{roots[1].Id,roots[0].Id,children[1].Id,children[0].Id};
+        foreach (var invalid in new[]
+        {
+            new[] { children[0].Id, roots[0].Id, children[1].Id, roots[1].Id },
+            new[] { roots[0].Id, children[0].Id, roots[1].Id, children[1].Id },
+        })
+        {
+            try { _=Make(original,invalid); throw new Exception("Invalid group order reached the writer."); }
+            catch (SqlWriteDependencyException) { }
+        }
+        Check(Capture().Entries.SequenceEqual(original.Entries),"Invalid group order changed source rows.");
         Check(Execute(Make(original,reordered)).State==SqlWriteExecutionState.Rejected,"Disabled position order executed.");
         var largeCount=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
@@ -82,6 +173,8 @@ internal static class SqlSchema32PositionOrderChecks
         var boot=Await(SqlPositionFeedBootstrap.CaptureOwnedSchema32NotesAsync(cs,nonce,contract,[roots[1].Id]));
         var gate=new SqlNoteFeedPublicationGate(boot.View,boot.Cursor);
         var ack=Applied(command);
+        Check(command.MatchesReadbackScope(Capture()),
+            "Own position order readback lost exact owner or membership after unrelated peer notes.");
         Check(ack.Receipt?.Changes.Count==4 && Execute(command).AlreadyRecorded &&
             Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(reordered),
             "Position order lost exact complete receipt.");
@@ -134,6 +227,8 @@ internal static class SqlSchema32PositionOrderChecks
             tx.Commit();
         }
         var maximum=Capture();
+        Check(!command.MatchesReadbackScope(maximum),"Superseded position membership admitted old order readback.");
+        Check(!indent.MatchesReadbackScope(maximum),"Superseded position membership admitted old indent readback.");
         Check(maximum.Entries.Count==SqlPositionOrderOriginal.MaxPositions,"Missing maximum reorder tree.");
         var childrenByRoot=maximum.Entries.ToLookup(e=>e.ParentId);
         var largeOrder=childrenByRoot[null].OrderByDescending(e=>e.Order).ThenByDescending(e=>e.Id)
@@ -147,6 +242,7 @@ internal static class SqlSchema32PositionOrderChecks
             !largeScope.ConflictsWith(outside.PrepareScope(outside.Intent)),
             "Maximum reorder widened the section-local scope or exceeded the common budget.");
         var largeAck=Applied(large);
+        Check(large.MatchesReadbackScope(Capture()),"Maximum position order lost native scope.");
         Check(largeAck.Receipt?.Changes.Count==maximum.Entries.Count &&
             Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(largeOrder),
             "Maximum reorder lost atomic receipt.");
@@ -184,6 +280,12 @@ internal static class SqlSchema32PositionOrderChecks
             return (string)cmd.ExecuteScalar()!;
         },default));
         var procurementBefore=ProcurementEvidence();
+        var beforeProtectedIndent=Capture();
+        var protectedIndent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,beforeProtectedIndent,
+            Guid.NewGuid(),session,Guid.NewGuid(),roots[1].Id,true);
+        Check(!SqlWriteReceipt.IsConfirmed(session,protectedIndent.Intent,ExecuteIndent(protectedIndent)) &&
+            Capture().SameScope(beforeProtectedIndent) && ProcurementEvidence()==procurementBefore,
+            "Protected indent changed a linked procurement row.");
         var withProcurement=Make(Capture(),reordered);
         var procAck=Applied(withProcurement);
         Check(ProcurementEvidence()==procurementBefore,"Position reorder modified procurement.");
@@ -233,10 +335,13 @@ internal static class SqlSchema32PositionOrderChecks
             using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
             {
                 SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
-                using var seed=new SqlCommand("INSERT dbo.positions(system_id,name,[order]) VALUES(@system,@tag,5000)",conn,tx);
+                var legalIndent=name=="S1 linked KS main";
+                using var seed=new SqlCommand(legalIndent
+                    ? "INSERT dbo.positions(system_id,name,[order]) VALUES(@system,@tag,5000),(@system,@tag,5001)"
+                    : "INSERT dbo.positions(system_id,name,[order]) VALUES(@system,@tag,5000)",conn,tx);
                 seed.Parameters.Add("@system",SqlDbType.BigInt).Value=linked.System;
                 seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=linkedTag;
-                Check(seed.ExecuteNonQuery()==1,"Missing linked order second root.");
+                Check(seed.ExecuteNonQuery()==(legalIndent?2:1),"Missing linked order roots.");
                 tx.Commit();
             }
             var basis=Await(SqlPositionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,linked.Document,linked.System));
@@ -252,6 +357,22 @@ internal static class SqlSchema32PositionOrderChecks
             Check(RelatedEvidence(linked.Document)==evidence &&
                 Await(SqlPositionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,linked.Document,linked.System)).Entries.SequenceEqual(basis.Entries),
                 "Linked position inverse changed dependent data or lost native order.");
+            if(name=="S1 linked KS main")
+            {
+                var parent=basis.Entries.Single(e=>e.Order==5000);
+                var child=basis.Entries.Single(e=>e.Order==5001);
+                var legalIndent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,basis,
+                    Guid.NewGuid(),session,Guid.NewGuid(),child.Id,true);
+                var legalAck=ExecuteIndent(legalIndent);
+                Check(SqlWriteReceipt.IsConfirmed(session,legalIndent.Intent,legalAck) &&
+                    Await(SqlPositionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,linked.Document,linked.System))
+                        .Entries.Single(e=>e.Id==child.Id).ParentId==parent.Id &&
+                    RelatedEvidence(linked.Document)==evidence,"Independent legal indent changed an act or owner.");
+                var legalUndo=legalIndent.CreateInverse(session,legalAck,Guid.NewGuid());
+                Check(SqlWriteReceipt.IsConfirmed(session,legalUndo.Intent,ExecuteIndent(legalUndo)) &&
+                    Await(SqlPositionOrderOriginal.CaptureOwnedSchema32Async(cs,nonce,linked.Document,linked.System)).SameScope(basis) &&
+                    RelatedEvidence(linked.Document)==evidence,"Legal indent inverse lost exact scope.");
+            }
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
             using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
             {
@@ -259,7 +380,7 @@ internal static class SqlSchema32PositionOrderChecks
                 using var remove=new SqlCommand("DELETE dbo.positions WHERE system_id=@system AND name=@tag",conn,tx);
                 remove.Parameters.Add("@system",SqlDbType.BigInt).Value=linked.System;
                 remove.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=linkedTag;
-                Check(remove.ExecuteNonQuery()==1,"Missing linked order cleanup.");
+                Check(remove.ExecuteNonQuery()==(name=="S1 linked KS main"?2:1),"Missing linked order cleanup.");
                 tx.Commit();
             }
         }

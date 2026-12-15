@@ -128,6 +128,19 @@ public sealed class KsWorkspaceProjectionTests
         Assert.False(group.Signed);
         Assert.Equal(Sample.Sum(a => a.Total), result.Sum(g => g.Total));
         Assert.True(KsWorkspaceProjection.Build(new[] { Sample[0] })[0].Signed);
+        // KS-3 status is derived from all included KS-2 acts; there is no
+        // independent signature mutation or separate persisted Boolean.
+        var allSigned = Sample.Select(a => a.Id == 102 ? a with { Signed = true } : a).ToArray();
+        var signedGroup = Assert.Single(KsWorkspaceProjection.Build(allSigned).Where(g => g.Key == "8"));
+        Assert.True(signedGroup.Signed);
+        Assert.Equal("Подписана", signedGroup.Status);
+        Assert.Equal(group.Total, signedGroup.Total);
+        Assert.Equal(group.Acts.Select(a => a.Id), signedGroup.Acts.Select(a => a.Id));
+        var reopened = allSigned.Select(a => a.Id == 101 ? a with { Signed = false } : a).ToArray();
+        var reopenedGroup = Assert.Single(KsWorkspaceProjection.Build(reopened).Where(g => g.Key == "8"));
+        Assert.False(reopenedGroup.Signed);
+        Assert.Equal("На подготовке", reopenedGroup.Status);
+        Assert.Equal(group.Total, reopenedGroup.Total);
     }
 
     [Theory]

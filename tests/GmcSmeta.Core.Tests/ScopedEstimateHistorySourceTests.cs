@@ -1,0 +1,80 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ScopedEstimateHistorySourceTests
+{
+    [Fact]
+    public void ToolbarAndShortcutsRequireOwnCurrentEpochAndRespectSignedNumericPolicy()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+
+        var history = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));
+        var start = history.IndexOf("private bool ScopedHistoryReady(bool undo)", StringComparison.Ordinal);
+        var end = history.IndexOf("private async Task ScopedUndoRedoAsync(bool undo)", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var guard = history[start..end];
+        Assert.Contains("estimate.Locked &&", guard);
+        Assert.Contains("SqlPositionNumericPolicy.RequiresUnsigned(number.Field)", guard);
+        Assert.Contains("SqlSchema32NoteCommand => steps[^1].Command.Intent.Changes.Any", guard);
+        Assert.Contains("change.Target.Entity != SqlWriteEntity.Position", guard);
+        Assert.Contains("change.Target.Field is not (\"cost_note\" or \"cost_color\")", guard);
+        Assert.Contains("SqlTotalsArticleCommand =>", guard);
+        Assert.Contains("SqlTotalsArticlePolicy.IsClient(article)", guard);
+        Assert.Contains("!ScopedEstimateReady(estimate)", guard);
+        Assert.Contains("_scopedCursor is not { IsPartial: false } cursor", guard);
+        Assert.Contains("_scopedFeedCursor?.IsCompletedContinuationOf(cursor) != true", guard);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedSession, source, steps[^1].Result)", guard);
+        Assert.Contains("var steps = undo ? _scopedUndo : _scopedRedo;", guard);
+        Assert.Contains("steps.Count == 0", guard);
+        Assert.Contains("var adapter = steps[^1].Command.Adapter;", guard);
+        Assert.Contains("IsScopedStageCommand(adapter)", guard);
+        Assert.Contains("!CanTransferDocument || _inlineStageCommandBusy || _stageEditSession is not null", guard);
+        Assert.Contains("_scopedFeedKinds?.Contains(adapter.Kind) != true", guard);
+        var stages = File.ReadAllText(Path.Combine(app, "EstimateView.InlineStages.cs"));
+        Assert.Contains("_inlineStagesLoading = true;", stages);
+        Assert.Contains("if (_scopedReadNonce is not null) UpdateUndoButtons();", stages);
+        var stageHistory = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedStages.cs"));
+        Assert.Contains("allocation.CreateInverse(_scopedSession, result, Guid.NewGuid())", stageHistory);
+        Assert.Contains("money.CreateInverse(_scopedSession, result, Guid.NewGuid())", stageHistory);
+        foreach (var (adapterType, local) in new[] { ("SqlStageRenameCommand", "stageName"),
+            ("SqlStageAllocationCommand", "allocation"), ("SqlStageTargetCommand", "money") })
+        {
+            Assert.Contains(adapterType + " " + local + " => PrepareInverse(" + local +
+                ".CreateInverse(_scopedSession, previous.Result, operation))", history[end..]);
+        }
+        Assert.Contains("steps[^1].Command.Intent", guard);
+        Assert.Contains("source.ClientSessionId == _scopedSession && source.ProtocolEpoch == cursor.ProtocolEpoch", guard);
+        Assert.Contains("if (!ScopedHistoryReady(undo)) return;", history[end..]);
+        var editor = history.IndexOf("HasActiveEstimateEdit() || HasNestedCacheActivity", end, StringComparison.Ordinal);
+        var sourceStep = history.IndexOf("var previous = (undo ? _scopedUndo : _scopedRedo)[^1];", end, StringComparison.Ordinal);
+        var dispatch = history.IndexOf("await SubmitScopedEstimateAsync(prepared", end, StringComparison.Ordinal);
+        Assert.True(editor > end && sourceStep > editor && dispatch > sourceStep);
+
+        var recordStart = history.IndexOf("private void RecordScopedFinancialHistory", StringComparison.Ordinal);
+        var recordEnd = history.IndexOf("private bool IsScopedHistoryNeutral", recordStart, StringComparison.Ordinal);
+        Assert.True(recordStart > end && recordEnd > recordStart);
+        var record = history[recordStart..recordEnd];
+        var confirmed = record.IndexOf("SqlWriteReceipt.RequireConfirmed(", StringComparison.Ordinal);
+        var neutral = record.IndexOf("IsScopedHistoryNeutral(prepared.Adapter)", StringComparison.Ordinal);
+        var inverse = record.IndexOf("CanReverseScopedStage(prepared, confirmed)", StringComparison.Ordinal);
+        var barrier = record.IndexOf("ClearScopedEstimateHistory();", inverse, StringComparison.Ordinal);
+        var direction = record.IndexOf("if (direction != 0)", StringComparison.Ordinal);
+        Assert.True(confirmed >= 0 && neutral > confirmed && inverse > neutral && barrier > inverse && direction > barrier);
+        Assert.Contains("!receipt.Changes.Any(c => !c.Before.Equals(c.After))", record);
+        Assert.Contains("if (source.Count == 0)", record);
+        Assert.Contains("return;", record[barrier..direction]);
+        var readback = history[history.IndexOf("private bool VerifyScopedFinancialReadback", StringComparison.Ordinal)..];
+        Assert.Contains("clearHistory: !IsScopedHistoryNeutral(pending.Command.Adapter)", readback);
+        Assert.Contains("if (clearHistory) ClearScopedEstimateHistory();", readback);
+        Assert.Contains("_serverConflict = true;", readback);
+        Assert.Contains("UpdateUndoButtons();", readback);
+
+        var ui = File.ReadAllText(Path.Combine(app, "EstimateView.Undo.cs"));
+        Assert.Contains("UndoButton.IsEnabled = ScopedHistoryReady(true);", ui);
+        Assert.Contains("RedoButton.IsEnabled = ScopedHistoryReady(false);", ui);
+        Assert.Contains("await ScopedUndoRedoAsync(undo);", ui);
+    }
+}

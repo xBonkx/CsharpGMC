@@ -22,7 +22,10 @@ public static class SqlServerKsContractScope
             : (string.IsNullOrWhiteSpace(Name) ? "Договор № " + Number : Name);
     }
 
-    internal sealed record GroupStorage(string? Ledger,string? Order,string? Initial);
+    internal sealed record GroupStorage(string? Ledger,string? Order,string? Initial)
+    {
+        internal string? Opening { get; init; }
+    }
 
     public sealed record Scope(long SelectedDocumentId, string AgreementNumber,
         IReadOnlyList<Document> Documents, IReadOnlyList<SqlServerActs.ActInfo> Acts,
@@ -112,10 +115,10 @@ public static class SqlServerKsContractScope
         using var conn = SqlReadCancellation.Open(connectionString, token);
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var before = SqlReadCancellation.Revision(conn, token);
+            var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
             var result = Read(conn, selectedDocumentId, token: token);
             var ownership = requireOverview ? ReadLegalOwnership(conn, result, token) : null;
-            if (!string.IsNullOrWhiteSpace(before) && before == SqlReadCancellation.Revision(conn, token))
+            if (!string.IsNullOrWhiteSpace(before) && before == SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             {
                 if (ownership is not null)
                     KsLegalScopePolicy.RequireOverview(result, ownership);
@@ -179,15 +182,10 @@ public static class SqlServerKsContractScope
         Ks3OpeningBalance? opening = null;
         // The importer stores a gross opening amount, keyed by object and base contract.
         // Read only: no SQL write or migration, and never include another object's marker.
-        using (var marker = new SqlCommand(
-            "SELECT [value] FROM dbo.meta WHERE [key]=@key", conn, transaction))
-        {
-            marker.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value =
-                $"ks3_opening:{objectId}:{agreementNumber}";
-            var json = Convert.ToString(SqlReadCancellation.Scalar(marker, token), CultureInfo.InvariantCulture);
-            if (!string.IsNullOrWhiteSpace(json))
-                opening = Ks3OpeningBalance.Parse(json);
-        }
+        var openingJson=SqlServerKsExplicitGroups.ReadMeta(conn,transaction,
+            OpeningKey(objectId,agreementNumber),token);
+        if (!string.IsNullOrWhiteSpace(openingJson))
+            opening = Ks3OpeningBalance.Parse(openingJson);
         var scope = new Scope(selectedDocumentId, agreementNumber, scopeDocs, acts, opening);
         var legalId = SqlServerKsExplicitGroups.AgreementId(conn, transaction, selectedDocumentId, token);
         if (legalId is not long id)
@@ -195,7 +193,7 @@ public static class SqlServerKsContractScope
             if(requireOverview) throw new SqlWriteDependencyException("Нет действующего юридического договора КС.");
             return scope;
         }
-        var storage=ReadGroupStorage(conn,transaction,id,token);
+        var storage=ReadGroupStorage(conn,transaction,id,token) with { Opening=openingJson };
         var initialCosts=SqlServerKsInitialCosts.Parse(storage.Initial);
         scope = scope with { LegalAgreementId = id, InitialCosts = initialCosts,Storage=storage,
             OptionalDeductionsActIds = scopeDocs.Any(d => d.Form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase))
@@ -246,6 +244,8 @@ public static class SqlServerKsContractScope
 
     // One query for the three exact persisted originals used by both the
     // normal legal overview and the scoped writer; no second JSON readback.
+    internal static string OpeningKey(long objectId,string agreementNumber) => $"ks3_opening:{objectId}:{agreementNumber}";
+
     private static GroupStorage ReadGroupStorage(SqlConnection conn,SqlTransaction? tx,long id,CancellationToken token)
     {
         var keys=new[]{SqlServerKsExplicitGroups.Key(id),SqlServerKsExplicitGroups.OrderKey(id),SqlServerKsInitialCosts.Key(id)};
@@ -253,16 +253,25 @@ public static class SqlServerKsContractScope
         cmd.Parameters.Add("@ledger",SqlDbType.NVarChar,512).Value=keys[0];
         cmd.Parameters.Add("@order",SqlDbType.NVarChar,512).Value=keys[1];
         cmd.Parameters.Add("@initial",SqlDbType.NVarChar,512).Value=keys[2];
-        var values=new Dictionary<string,string?>(StringComparer.OrdinalIgnoreCase);
         using var registration=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        var values=ReadStorageValues(reader,token);
+        return new(values.GetValueOrDefault(keys[0]),values.GetValueOrDefault(keys[1]),values.GetValueOrDefault(keys[2]));
+    }
+
+    // Shared exact raw reader. No parsing/re-serialization of stored group,
+    // correction or opening data during an unrelated contract article write.
+    internal static Dictionary<string,string?> ReadStorageValues(System.Data.Common.DbDataReader reader,
+        CancellationToken token)
+    {
+        var values=new Dictionary<string,string?>(StringComparer.OrdinalIgnoreCase);
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
             if(!values.TryAdd(reader.GetString(0),reader.IsDBNull(1)?null:reader.GetString(1)))
                 throw new InvalidDataException("Неоднозначная запись данных КС-3.");
         }
-        return new(values.GetValueOrDefault(keys[0]),values.GetValueOrDefault(keys[1]),values.GetValueOrDefault(keys[2]));
+        return values;
     }
 
     // Null means the legacy schema has no legal IDs; an empty map on schema 32

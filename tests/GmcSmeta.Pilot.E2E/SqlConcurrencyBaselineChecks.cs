@@ -14,8 +14,10 @@ internal static class SqlConcurrencyBaselineChecks
     private sealed record Sample(string Scenario, int Client, int Iteration, string Phase,
         double Ms, long AllocatedBytes);
 
-    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false)
+    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false)
     {
+        if ((observeSingleNote || observePairedNote) && (protocolProbe || schemaReview) || (observeSingleNote && observePairedNote))
+            return 1;
         var nonce = Guid.NewGuid().ToString("N");
         var database = "GmcSmetaPilot_SqlConcur_" + nonce[..12];
         var output = Path.GetFullPath(Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_OUT")
@@ -26,6 +28,9 @@ internal static class SqlConcurrencyBaselineChecks
         var failure = "";
         var created = false;
         var rowsPerDocument = 2500;
+        SqlR66OwnedPairedNote.Evidence? pairedNote=null;
+        long? noteObservationRow=null;
+        SqlR66NoteObservation.Series? noteObservation=null;
         var phase = "setup";
         var commandPhase = new AsyncLocal<string?>();
         string[] protocolResults = [];
@@ -62,6 +67,13 @@ internal static class SqlConcurrencyBaselineChecks
                 provenance.Parameters.Add("@token", SqlDbType.NVarChar, 40).Value = nonce;
                 provenance.ExecuteNonQuery();
             }
+            if(observePairedNote)
+            {
+                phase="r66_owned_pair";
+                pairedNote=SqlR66OwnedPairedNote.Run(cs,nonce,seed,schema32Writer);
+                status="PASS";
+                return 0;
+            }
             string Rev() => SqlServerDatabase.Revision(seed);
             var obj = SqlServerWorkspace.CreateObject(cs, new ObjectProperties("Synthetic SQL-CONCUR baseline"), Rev());
             // The schema32 rehearsal also needs a zero-money unsigned SMR/structure contract.
@@ -84,12 +96,30 @@ internal static class SqlConcurrencyBaselineChecks
                 using var first = new SqlCommand("SELECT MIN(id) FROM dbo.positions WHERE system_id=@system", seed);
                 first.Parameters.Add("@system", SqlDbType.BigInt).Value = system;
                 rows[i] = Convert.ToInt64(first.ExecuteScalar(), CultureInfo.InvariantCulture);
+                if (observeSingleNote && i==0)
+                {
+                    using var target=new SqlCommand("""
+                        SELECT TOP(2) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                        WHERE sy.contract_id=@doc AND p.system_id=@system AND p.parent_id IS NULL
+                            AND p.[order]=@sequence AND p.name=@label ORDER BY p.id;
+                        """,seed);
+                    target.Parameters.Add("@doc",SqlDbType.BigInt).Value=docs[i];
+                    target.Parameters.Add("@system",SqlDbType.BigInt).Value=system;
+                    target.Parameters.Add("@sequence",SqlDbType.Int).Value=rowsPerDocument;
+                    target.Parameters.Add("@label",SqlDbType.NVarChar,40).Value="Row "+rowsPerDocument.ToString(CultureInfo.InvariantCulture);
+                    using var reader=target.ExecuteReader();
+                    if(!reader.Read()) throw new InvalidOperationException("R66 exact seeded position is missing.");
+                    var id=SqlInteger.ReadInt64(reader,0);
+                    if(id<=0 || reader.Read() || reader.NextResult())
+                        throw new InvalidOperationException("R66 exact seeded position is ambiguous.");
+                    noteObservationRow=id;
+                }
             }
 
             if (schema32Writer)
             {
                 phase = "schema32_note_writer";
-                protocolResults = SqlSchema32NoteWriterChecks.Run(cs, nonce, docs[0], rows[0], docs[1], rows[1], docs[2], rows[2], docs[3], docs[4], rows[4], docs[5], rows[5], docs[6], rows[6], docs[7], rows[7]);
+                protocolResults = SqlSchema32NoteWriterChecks.Run(cs, nonce, docs[0], rows[0], docs[1], rows[1], docs[2], rows[2], docs[3], docs[4], rows[4], docs[5], rows[5], docs[6], rows[6], docs[7], rows[7], noteObservationRow, observeSingleNote ? observed=>noteObservation=observed : null, value=>commandPhase.Value=value);
                 status = "PASS";
                 return 0;
             }
@@ -185,6 +215,24 @@ internal static class SqlConcurrencyBaselineChecks
             if (!firstWrite.Saved || secondWrite.Saved) throw new InvalidOperationException("Same cell conflict not protected.");
             Verify(rows[0], "note", "same-cell-first");
             Console.WriteLine("PASS same_cell_conflict");
+            if (noteObservationRow is long observationRow)
+            {
+                phase="r66_single_note_observation";
+                noteObservation=SqlR66NoteObservation.ObserveSeries("legacy",()=>
+                {
+                    var captured=Baseline(docs[0]);
+                    var found=captured.Baseline.Snapshot.Rows("positions").Single(
+                        item=>Convert.ToInt64(item["id"],CultureInfo.InvariantCulture)==observationRow);
+                    return (captured,found["note"] as string);
+                },(captured,value)=>SqlServerDatabase.SaveCell(cs,observationRow,"note",value,
+                    captured.Revision,docs[0],captured.Baseline).Saved,()=>
+                {
+                    using var fresh=SqlServerDatabase.Open(cs);
+                    using var read=new SqlCommand("SELECT note FROM dbo.positions WHERE id=@row;",fresh);
+                    read.Parameters.Add("@row",SqlDbType.BigInt).Value=observationRow;
+                    return read.ExecuteScalar() as string;
+                },value=>commandPhase.Value=value);
+            }
             status = "PASS";
         }
         catch (Exception ex)
@@ -203,14 +251,20 @@ internal static class SqlConcurrencyBaselineChecks
                 double Percentile(double p) => times[(int)Math.Ceiling(p * times.Length) - 1];
                 return new { g.Key.Scenario, g.Key.Phase, Samples = times.Length, P50Ms = Percentile(.5), P95Ms = Percentile(.95), MaxMs = times[^1], AllocatedBytes = g.Sum(s => s.AllocatedBytes) };
             }).ToArray();
+            var (providerSamples,unfinishedProviderPhases)=trace.CaptureEvidence();
             var report = new
             {
                 Status = status, FailureType = failure, Database = database, Nonce = nonce,
                 ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, ProtocolResults = protocolResults,
                 DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
-                RowsPerDocument = rowsPerDocument, Documents = schema32Writer ? 8 : 2, AdditionalKsDocuments = schema32Writer ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
-                Scope = schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
-                Metrics = metrics, Samples = sorted, ProviderSamples = trace.Samples.ToArray()
+                RowsPerDocument = rowsPerDocument, Documents = schema32Writer && !observePairedNote ? 8 : 2, AdditionalKsDocuments = schema32Writer && !observePairedNote ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer && !observePairedNote ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
+                Scope = observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
+                Metrics = metrics, Samples = sorted, NoteObservation=noteObservation, PairedNote=pairedNote,
+                NoteTraceContract = noteObservation is null ? null : "gmc-s01-serial-provider-handoff-v1",
+                NoteUnfinishedProviderPhases = noteObservation is null ? null : unfinishedProviderPhases
+                    .Where(key=>key.StartsWith("r66_note/"+noteObservation?.Mode+"/",StringComparison.Ordinal)).ToArray(),
+                NoteProviderEvidence=noteObservation is null ? null : SqlR66NoteObservation.SummarizeProvider(noteObservation,providerSamples,unfinishedProviderPhases),
+                ProviderSamples = providerSamples
             };
             File.WriteAllText(Path.Combine(output, "baseline.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine("Evidence: " + output);

@@ -99,8 +99,15 @@ public sealed class WorkspaceNavigationTests
         // в requiresLegalSelection/SelectLegalCard.
         Assert.Contains("legalId is null && cards.Count > 1", read);
         Assert.Contains("if (legalId == 0) return null;", read);
-        Assert.True(read.IndexOf("var legalCompanies =", StringComparison.Ordinal) <
-            read.IndexOf("revision == SqlServerDatabase.Revision(conn)", StringComparison.Ordinal));
+        // The helper now projects the companies before the legacy caller
+        // checks its starting revision and returns that same snapshot.
+        var projection = read.IndexOf("var snapshot = ReadAgreementCardCore(", StringComparison.Ordinal);
+        var fence = read.IndexOf("revision == SqlServerDatabase.Revision(conn)", StringComparison.Ordinal);
+        var publish = read.IndexOf("return snapshot;", StringComparison.Ordinal);
+        var companies = read.IndexOf("var legalCompanies =", StringComparison.Ordinal);
+        var card = read.IndexOf("LegalCompanies = legalCompanies", StringComparison.Ordinal);
+        Assert.True(projection >= 0 && fence > projection && publish > fence);
+        Assert.True(companies >= 0 && card > companies);
     }
 
     [Fact]

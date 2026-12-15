@@ -5,6 +5,34 @@ namespace GmcSmeta.Core.Tests;
 public sealed class CatalogSnapshotLifecycleTests
 {
     [Fact]
+    public void RetainedCatalogMutationRejectsRetiredLegacyAdmissionBeforeRevision()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCatalog.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCatalog.cs"));
+        Assert.DoesNotContain("RequireLegacyCatalogOperation(", source);
+        var workspace = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerWorkspace.cs"));
+        Assert.Contains("var actual = SqlServerDatabase.LockRevision(conn, tx);", workspace);
+        foreach (var signature in new[] { "public static long UpdateCatalogItem", "public static void DeleteCatalogItem" })
+        {
+            var start = source.IndexOf(signature, StringComparison.Ordinal);
+            Assert.True(start >= 0);
+            var transaction = source.IndexOf("BeginTransaction(IsolationLevel.Serializable)", start, StringComparison.Ordinal);
+            var legacyRevision = source.IndexOf("CheckRevision(conn, tx", start, StringComparison.Ordinal);
+            Assert.True(transaction > start && legacyRevision > transaction);
+        }
+        var preview = source.IndexOf("public static MergePreview PreviewMerge", StringComparison.Ordinal);
+        Assert.True(preview >= 0);
+        var target = source.IndexOf("var target = ReadMergeTarget(conn, null", preview, StringComparison.Ordinal);
+        var firstRevision = source.IndexOf("SqlWriteClientAdmission.ReadLegacyRevision(conn)", preview, StringComparison.Ordinal);
+        Assert.True(firstRevision > preview && target > firstRevision);
+        var finalRevision = source.IndexOf("SqlWriteClientAdmission.ReadLegacyRevision(conn)", target, StringComparison.Ordinal);
+        Assert.True(finalRevision > target);
+    }
+
+    [Fact]
     public void CancelledPageDoesNotConnect()
     {
         using var cancellation = new CancellationTokenSource();
@@ -57,8 +85,9 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.True(search.IndexOf("_items.ItemsSource = null;", StringComparison.Ordinal) <
             search.IndexOf("_delay.Restart();", StringComparison.Ordinal));
         Assert.Contains("_historyRequest.Cancel();", catalog);
-        Assert.Contains("search, skip, 201, token: token), token)", catalog);
-        Assert.Contains("PriceHistory(_connectionString, id, revision, token), token)", catalog);
+        Assert.Contains("SqlServerWorkspaceNavigation.CatalogSnapshot(", catalog);
+        Assert.Contains("search,skip,201,token:token),token)", catalog.Replace(" ", "", StringComparison.Ordinal));
+        Assert.Contains("PriceHistory(_connectionString,id,revision,token),token)", catalog.Replace(" ", "", StringComparison.Ordinal));
         Assert.Contains("catch (System.Data.DBConcurrencyException)", catalog);
         Assert.Contains("Каталог изменился. Нажмите", catalog);
         var history = sql[sql.IndexOf("string? expectedRevision, CancellationToken token = default)", StringComparison.Ordinal)..];
@@ -67,7 +96,7 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("using var request = _pageRequest.Begin();", catalog);
         Assert.Contains("using var request = _historyRequest.Begin();", catalog);
         Assert.Contains("request.IsCurrent &&", catalog);
-        Assert.Contains("revision == _revision && Selected?.Id == id", catalog);
+        Assert.Contains("revision == _revision && ReferenceEquals(cursor,_catalogCursor) && ReferenceEquals(Selected,entry)", catalog);
         Assert.Contains("generation != _request || revision != _revision", catalog);
         Assert.Contains("_writing = true;\n        InvalidatePage();", catalog.Replace("\r\n", "\n"));
         Assert.Contains("if (!_closed) await ReloadAsync();", catalog);
@@ -76,5 +105,20 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("before != Revision()", sql);
         Assert.Contains("bool includeUsageCount = true", sql);
         Assert.Contains("includeUsageCount ? \"(SELECT COUNT_BIG(*)", sql);
+        var owned=sql[sql.IndexOf("CatalogOwnedPageAsync",StringComparison.Ordinal)..
+            sql.IndexOf("// Resolve the stable catalog page",StringComparison.Ordinal)];
+        Assert.Contains("RunOwnedSchema32Async",owned);
+        Assert.Contains("CaptureSchema32ReadCursor(conn,tx,ct,cursor)",owned);
+        Assert.Contains("ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id)",owned);
+        Assert.Contains("current.Count!=1 || current[0]!=displayed",owned);
+        Assert.Contains("ReadPriceHistory(conn,tx,displayed.Id,ct)",owned);
+        Assert.DoesNotContain("Revision(",owned);
+        Assert.Contains("_writablePilot = ownedNonce is null",catalog);
+        Assert.Contains("CatalogOwnedPageAsync(",catalog);
+        Assert.Contains("CatalogOwnedHistoryAsync(",catalog);
+        Assert.Contains("_catalogRouteCurrent() && revision",catalog);
+        var exact=SqlServerWorkspaceNavigation.CatalogPageSql([],true,exactItem:true);
+        Assert.Contains("AND c.id=@catalog_id",exact);
+        Assert.DoesNotContain("@catalog_id",SqlServerWorkspaceNavigation.CatalogPageSql([],true));
     }
 }

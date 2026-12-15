@@ -95,7 +95,7 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("scopedContextCurrent?.Invoke() == false", source);
         var app = Path.Combine(root.FullName, "src", "GmcSmeta.App");
         var shell = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
-        Assert.Contains("new HistoryWindow(connection, contractId, route.Nonce, route.ScopedOwner?.ScopedCursor,", shell);
+        Assert.Contains("new HistoryWindow(connection, contractId, route.Nonce, route.Cursor,", shell);
         Assert.Contains("route.Nonce is null ? null : ContextCurrent", shell);
         var editor = File.ReadAllText(Path.Combine(app, "EstimateView.Header.cs"));
         Assert.Contains("main.OpenHistory(_contractId);", editor);

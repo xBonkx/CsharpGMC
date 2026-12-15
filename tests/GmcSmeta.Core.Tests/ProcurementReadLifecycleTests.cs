@@ -44,6 +44,22 @@ public sealed class ProcurementReadLifecycleTests
     }
 
     [Fact]
+    public void OwnedSparseReadUsesLogicalLimitWithoutRelaxingPhysicalOrLegacyLimit()
+    {
+        var day = new DateTime(2026, 12, 15);
+        var ids = Enumerable.Range(1, SqlProcurementFieldCommand.MaxOwnedPositions).Select(i => (long)i).ToArray();
+        Assert.True(SqlServerProcurement.CanPublishOwnedBuyDelta(ids, ids.Reverse().ToArray(), day, day));
+        Assert.False(SqlServerProcurement.CanPublishBuyDelta(ids, ids, day, day));
+        Assert.False(SqlServerProcurement.CanPublishOwnedBuyDelta(ids, ids[..^1], day, day));
+        Assert.False(SqlServerProcurement.CanPublishOwnedBuyDelta(ids, ids[..^1].Append(1L).ToArray(), day, day));
+        Assert.False(SqlServerProcurement.CanPublishOwnedBuyDelta(ids, ids[..^1].Append(long.MaxValue).ToArray(), day, day));
+        Assert.False(SqlServerProcurement.CanPublishOwnedBuyDelta(ids, ids, day, day.AddDays(1)));
+        var tooLarge = ids.Append((long)ids.Length+1).ToArray();
+        Assert.False(SqlServerProcurement.CanPublishOwnedBuyDelta(tooLarge, tooLarge, day, day));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlServerProcurement.BuyRowsQuery(SqlServerProcurement.MaxIncrementalBuyRows+1));
+    }
+
+    [Fact]
     public void SparseStructureTracksExactParentAndOrder()
     {
         var key = new SqlServerProcurement.BuyRowStructure(1, 2, 3, 4, 5, 6);
@@ -135,9 +151,9 @@ public sealed class ProcurementReadLifecycleTests
     [Fact]
     public void OwnedProcurementSnapshotUsesSharedProjectionAndNeverFabricatesRevision()
     {
-        Assert.Throws<InvalidOperationException>(() => SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
             "Server=localhost;Database=GmcSmetaPilot_Test;Integrated Security=True",
-            "abcdef0123456789abcdef0123456789", 7));
+            "abcdef0123456789abcdef0123456789", 7); });
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerProcurement.cs")))
             root = root.Parent;
@@ -152,12 +168,25 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("ReadCompleteWindow(conn, tx, basis.Cursor, token: ct)", scoped);
         Assert.Contains("TryPlanOwnedBuyFeed(basis, page, out var ids, ct)", scoped);
         Assert.Contains("next with { Cursor = page.Cursor }", scoped);
-        Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contractId, ct)", scoped);
+        Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed)", scoped);
+        Assert.Contains("if (!observed.IsCompletedContinuationOf(basis.Cursor))", scoped);
         Assert.Contains("(scopeValue == 1) != basis.WriteScope", scoped);
         Assert.Contains("admitted != basis.ProjectionAdmitted", scoped);
         Assert.DoesNotContain("if (!basis.Snapshot.CanWrite", scoped);
         Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", scoped);
         Assert.Contains("SqlFeedSnapshot.MaxLargeRows", scoped);
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)", scoped);
+        Assert.Contains("ids.Chunk(MaxIncrementalBuyRows)", scoped);
+        Assert.Contains("ReadOwnedBuyDeltaBatch(conn, tx, contractId, batch, current, day, ct, budget)", scoped);
+        Assert.Contains("if (delta is null) return null;", scoped);
+        Assert.Contains("ChargeBuyRowText(reader, budget)", scoped);
+        Assert.Contains("if (next is null) return Full();", scoped);
+        Assert.Contains("!old.SameOwnership(original)", scoped);
+        Assert.Contains("row.ProcurementId != updated.ProcurementId", scoped);
+        Assert.Contains("builder.ToImmutable()", scoped);
+        var incremental = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementPane.Incremental.cs"));
+        Assert.Contains("TryMergeOwnedBuyDelta(basis, delta)", incremental);
+        Assert.Contains("if (merged is null) return false;", incremental);
         Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
         Assert.DoesNotContain("ReadCellWriteBaseline", scoped);
         var exact = File.ReadAllText(Path.Combine(db, "SqlPlainPositionRead.cs"));
@@ -178,10 +207,48 @@ public sealed class ProcurementReadLifecycleTests
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         string Read(string name) => File.ReadAllText(Path.Combine(app, name));
-        Assert.Contains("new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce)", Read("EstimateView.xaml.cs"));
-        Assert.Contains("new ProcurementWindow(connection, doc.Id, doc.Title, nonce)", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce, _scopedCursor,", Read("EstimateView.xaml.cs"));
+        Assert.Contains("new ProcurementWindow(connection, doc.Id, doc.Title, nonce, snapshot.Cursor)", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("OpenOwnedTreeWorkspace(doc, \"procurement\")", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("RunDocumentCommand(() => OpenProcurement(doc))", Read("MainWindow.xaml.cs"));
         Assert.Contains("DocumentFileRouteCurrent(route)", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("new ProcurementPane(connectionString, contractId, title, scopedNonce, displayed, legacyAdmission)", Read("ProcurementWindow.xaml.cs"));
+        Assert.Contains("_contractProcurementPane?.HasCacheActivity == true", Read("EstimateView.xaml.cs"));
+        var pane = Read("ProcurementPane.xaml.cs");
+        var loader = Read("ProcurementPane.Loading.cs");
+        var owner = Read("ProcurementPane.ScopedCells.cs");
+        Assert.Contains("public void RefreshFromSqlServer() => _ = RefreshBuyExplicitAsync();", pane);
+        Assert.Contains("=> await RefreshBuyExplicitAsync();", pane);
+        Assert.Contains("await RecoverScopedBuyAsync();", pane);
+        Assert.Contains("if (ResumeScopedBuyPending()) return;", pane);
+        Assert.Contains("if (ResumeScopedBuyPending()) return;", loader);
+        var resume = owner[owner.IndexOf("private bool ResumeScopedBuyPending()", StringComparison.Ordinal)..
+            owner.IndexOf("private async Task CompleteScopedBuyAsync", StringComparison.Ordinal)];
+        Assert.Contains("if (pending.Result is not null) _ = RecoverScopedBuyAsync();", resume);
+        Assert.Contains("else SetStatus(", resume);
+        Assert.DoesNotContain("EnqueueScoped", resume);
+        Assert.DoesNotContain("ReconcileOwnedSchema32", resume);
+        Assert.Contains("CompleteScopedBuyAsync(pending) : Task.CompletedTask", resume);
+        Assert.DoesNotContain("CompleteScopedBuyAsync(pending,", resume);
+        Assert.Contains("if (!BuyReadAdmissionCurrent || !IsLoaded || _pendingScopedBuy is { Result: null }) return false;", loader);
         Assert.Contains("ReadMovementHistoryOwnedSchema32Async", Read("ProcurementPane.Loading.cs"));
+        Assert.Contains("RequireBuyLaunchContinuation(refresh.Snapshot.Cursor)", Read("ProcurementPane.Loading.cs"));
+        Assert.Contains("var displayed = observed ?? _scopedBuyLaunchCursor;", loader);
+        Assert.Contains("displayed: displayed", loader);
+        Assert.Contains("displayed: refresh.Snapshot.Cursor", loader);
+        Assert.Contains("displayed: scoped!.Cursor", loader);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(_scopedBuyLaunchCursor)", loader);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(observed)", loader);
+        Assert.Contains("ReferenceEquals(lastObserved, _scopedBuyHistoryCursor)", loader);
+        Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", loader);
+        Assert.Contains("System.Windows.Input.Mouse.LeftButton == System.Windows.Input.MouseButtonState.Released", loader);
+        Assert.DoesNotContain("_scopedBuyHistoryCursor = null;", loader);
+        Assert.DoesNotContain("_scopedBuyHistoryCursor = null;", Read("ProcurementPane.Incremental.cs"));
+        Assert.Contains("!ReferenceEquals(observed, _scopedBuyHistoryCursor)", Read("ProcurementPane.Incremental.cs"));
+        Assert.Contains("_buyEditSnapshot is not null || _buyCellSession is not null || HasUnsubmittedBuyDetails()", loader);
+        Assert.Contains("!requiredReadback && HasUnsubmittedBuyDetails()", loader);
+        Assert.Contains("observed is null || !observed.IsCompletedContinuationOf(scoped.Cursor)", loader);
+        Assert.Contains("row.SnapshotRow ?? throw new InvalidOperationException(\"Нет исходной строки закупок.\"), observed!, token)", loader);
         Assert.Contains("HasPublishedBuySnapshot", Read("ProcurementPane.Filtering.cs"));
         var exports = Read("ProcurementPane.Exports.cs");
         Assert.Contains("ScopedBuyReportReady", exports);
@@ -203,8 +270,57 @@ public sealed class ProcurementReadLifecycleTests
             sql.IndexOf("/// <summary>Python proc_view.py:delete_movement", StringComparison.Ordinal)];
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, cursor)", history);
         Assert.Contains("rows[0].Structure != displayed.Structure", history);
-        Assert.Contains("MovementsForPosition(conn, contractId, displayed.PositionId, ct, tx)", history);
+        Assert.Contains("BuyRowsQuery(1) + \";\\nIF @@ROWCOUNT = 1 \" + MovementHistoryQuery", history);
+        Assert.Contains("ReadMovementHistory(reader, ct)", history);
+        Assert.Contains("if (!reader.NextResult())", history);
+        Assert.Contains("if (reader.NextResult())", history);
+        Assert.Contains("new SqlCommand(MovementHistoryQuery, conn, tx)", sql);
+        Assert.Contains("return ReadMovementHistory(reader, token);", sql);
+        Assert.DoesNotContain("MovementsForPosition(conn", history);
         Assert.DoesNotContain("SqlServerDatabase.Revision", history);
+    }
+
+    [Fact]
+    public void LegacyProcurementRechecksHostAndSqlAdmissionBeforeUsingRevision()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementPane.Loading.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        string Read(string name) => File.ReadAllText(Path.Combine(app, name));
+        var pane = Read("ProcurementPane.xaml.cs");
+        Assert.Contains("LegacyBuyAdmissionCurrent => _scopedBuyNonce is null", pane);
+        Assert.Contains("_legacyBuyAdmission?.Invoke() ?? true", pane);
+        Assert.Contains("CanStartReadOperation => LegacyBuyAdmissionCurrent", pane);
+        Assert.Contains("!_writeStarted && _owner.LegacyBuyAdmissionCurrent", pane);
+        Assert.Contains("() => _scopedReadNonce is null && !_detached", Read("EstimateView.xaml.cs"));
+        Assert.Contains("legacyAdmission:", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("() => ScopedShellNonce is null && connection == _sqlConnectionString && !_startupClosed", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("LegacyBuyAdmissionCurrent && ReferenceEquals(_buyCellSession, session)", Read("ProcurementPane.CellQueue.cs"));
+        var load = Read("ProcurementPane.Loading.cs");
+        Assert.Contains("!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _reloadGeneration", load);
+        Assert.Contains("!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _historyLoadToken", load);
+        Assert.Contains("!LegacyBuyAdmissionCurrent || !IsLoaded", Read("ProcurementPane.Incremental.cs"));
+        Assert.Contains("nonce is null ? LegacyBuyAdmissionCurrent : ScopedBuyReportReady", Read("ProcurementPane.Exports.cs"));
+        // All four legacy reads use the same guarded revision command. Do
+        // not add a separate metadata round trip in front of that command.
+        Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", load);
+        var db = Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db");
+        var sql = File.ReadAllText(Path.Combine(db, "SqlServerProcurement.cs"));
+        Assert.Contains("if (SqlServerDatabase.Revision(conn) != committedRevision)", sql);
+        Assert.Contains("string Revision() => token.CanBeCanceled", sql);
+        Assert.DoesNotContain("RequireLegacyWorkspace(conn", sql);
+        var report = File.ReadAllText(Path.Combine(db, "ProcurementRequestPlanner.ReportRead.cs"));
+        Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", report);
+        Assert.DoesNotContain("RequireLegacyWorkspace(conn", report);
+        var database = File.ReadAllText(Path.Combine(db, "SqlServerDatabase.cs"));
+        Assert.Contains("cmd.CommandText = SqlWriteClientAdmission.LegacyRevisionSql;", database);
+        var admission = File.ReadAllText(Path.Combine(db, "SqlWriteClientAdmission.cs"));
+        Assert.Contains("IF @footprint=0 BEGIN ", admission);
+        Assert.Contains("SqlServerDatabase.RevisionSql + \"; END ELSE SELECT @footprint;\"", admission);
+        Assert.Contains("internal static string? LockLegacyRevision", admission);
+        Assert.Contains("LegacyLockedRevisionSql", admission);
     }
 
     [Fact]
@@ -221,15 +337,37 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("c.kind IN (N'main',N'dop')", read);
         Assert.Contains("b.agreement_id=g.id", read);
         Assert.Contains("g.object_id=c.object_id", read);
+        var legalStart = read.IndexOf("private const string LegalProcurementEligibility", StringComparison.Ordinal);
+        var legalEnd = read.IndexOf("private const string ProcurementOwnerColumns", legalStart, StringComparison.Ordinal);
+        var legal = read[legalStart..legalEnd];
+        Assert.Contains("linked.stage_src=p.id AND NOT EXISTS(", legal);
+        Assert.Contains("dest.stage_sys_src=p.system_id", legal);
+        Assert.Contains("root.stage_sys_src=sy.parent_id", legal);
+        Assert.Contains("d.stage_of=c.id AND d.object_id=c.object_id AND d.kind=N'kp'", legal);
+        Assert.Contains("ml.document_id=c.id AND ml.agreement_id=c.agreement_id", legal);
+        Assert.Contains("ml.document_id=d.id AND (d.agreement_id IS NULL OR ml.agreement_id<>d.agreement_id)", legal);
+        Assert.Contains("parent.stage_src=p.parent_id AND parent.parent_id IS NULL", legal);
+        Assert.Contains("GROUP BY dest.contract_id HAVING COUNT(*)>1", legal);
+        Assert.Contains("AND c.locked=0 AND p.stage_src IS NULL", legal);
+        Assert.Contains("c.kind=N'main' AND c.base_contract_id IS NULL", legal);
+        Assert.Contains("c.base_contract_id IS NULL AND EXISTS", legal);
+        Assert.Contains("b.kind=N'kp' AND (b.agreement_id IS NULL OR b.agreement_id=g.id)", legal);
+        Assert.Contains("ml.document_id=c.id AND ml.agreement_id=g.id", legal);
+        Assert.DoesNotContain("d.kind=N'main' AND d.id<>COALESCE(b.id,c.id)", legal);
+        Assert.DoesNotContain("DATALENGTH(c.number)>0", legal);
         Assert.Contains("AND c.kind=N'kp' AND c.stage_of IS NULL", read);
         var original = Read("SqlProcurementFieldOriginal.cs");
         Assert.Contains("SqlSectionIdentity? LegalOwner", original);
         Assert.Contains("LegalOwner.Dependencies()", original);
         Assert.Contains("Equals(LegalOwner, other.LegalOwner)", original);
+        Assert.Contains("Equals(LegalBase, other.LegalBase)", original);
+        Assert.Contains("ReadLegalBase(reader, 25, owner, budget)", original);
+        Assert.Contains("ReadLegalBase(reader, allowIneligible ? 36 : 32, owner, textBudget)", Read("SqlProcurementFeedProjection.cs"));
+        Assert.Contains("SqlWriteValue.From(baseOwner.AgreementId)", original);
         Assert.Contains("ReadLegalOwner(reader, identity, 15, budget)", original);
         Assert.Contains("ReadLegalOwner(reader, identity, 22, textBudget)", Read("SqlProcurementFeedProjection.cs"));
         var command = Read("SqlProcurementFieldCommand.cs");
         Assert.Contains("IdentityScopes(exclusiveContract: false)", command);
-        Assert.Contains("Equals(before.LegalOwner, now.LegalOwner)", command);
+        Assert.Contains("if (!before.SameOwnership(now))", command);
     }
 }

@@ -63,7 +63,28 @@ public sealed class StageDistributionProjectionTests
         var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerStages.cs"));
         Assert.Equal(1, code.Split("!map.TryAdd(srcId, qty)", StringSplitOptions.None).Length - 1);
         Assert.Contains("ReadStageTableRows(conn, fullId, stages, tx)", code);
-        Assert.Contains("ReadStageTableRows(conn, fullId, stages, null, token: token)", code);
+        Assert.Contains("ReadStageDistributionCore(conn, fullId, null, token)", code);
+        Assert.Contains("ReadStageTableRows(conn, fullId, stages, transaction, token: token,", code);
         Assert.Contains("rows.Add(projection.Project(", code);
+        Assert.Contains("stages.Count > 0 && tx?.IsolationLevel == IsolationLevel.Snapshot", code);
+        Assert.Contains("Read(allocationsSql + \";\\n\" + rootsSql, r =>", code);
+        Assert.Contains("Read(StageHeadersSql + \";\\n\" + allocationsSql + \";\\n\" + rootsSql, r =>", code);
+        Assert.Contains("snapshotHeaders: headers", code);
+        Assert.Contains("ReadStageHeaders(r, snapshotHeaders, token);", code);
+        Assert.Contains("stages.AddRange(snapshotHeaders.Where(stage => !stage.Rest));", code);
+        Assert.Contains("snapshotHeaders.Count(stage => stage.Rest) > 1", code);
+        Assert.Contains("if (transaction?.IsolationLevel == IsolationLevel.Snapshot)", code);
+        var scoped = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerStages.ScopedRead.cs"));
+        Assert.Contains("var (name, problem) = ReadDistributionParent(conn, tx, fullId, ct);", scoped);
+        Assert.Contains("SELECT f.kind,f.stage_of,f.locked,o.archived,f.name", scoped);
+        Assert.Contains("FullMutationProblemFromRow(reader)", scoped);
+        Assert.DoesNotContain("FullMutationProblem(conn, tx, fullId, ct)", scoped);
+        var safety = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerStages.Safety.cs"));
+        Assert.Contains("FullMutationProblemFromRow(r.Read() ? r : null)", safety);
+        Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", safety);
+        Assert.Contains("if (!r.NextResult())", code);
+        Assert.Contains("if (reader.NextResult())", code);
+        Assert.Contains("if (stages.Count > 0) Read(allocationsSql, ReadAllocations);", code);
+        Assert.Contains("Read(rootsSql, ReadRoots);", code);
     }
 }

@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -10,6 +11,13 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private sealed record EstimateFormulaPick(EditableEstimateRow Row, DataGridColumn Column, decimal Value);
+    // Keep only the bounded logical originals accepted when this editor opened.
+    // Never use a later Snapshot (or a peer's newly published value) to clear a formula.
+    private sealed record ScopedFormulaEdit(EditableEstimateRow Row, DataGridColumn Column, TextBox Editor,
+        string Nonce, string Connection, int Contract, Guid Session, SqlWriteFeedCursor Cursor,
+        long[] Ids, SqlScopedNumericCell[] Originals, string InitialInput, string DisplayInput, bool PreserveUntouched);
+    private ScopedFormulaEdit? _scopedFormulaEdit;
+    private bool _formulaWasScoped;
     private TextBox? _formulaEditor;
     private EditableEstimateRow? _formulaRow;
     private DataGridColumn? _formulaColumn;
@@ -33,18 +41,56 @@ public partial class EstimateView
         return Field(column) is { } field ? EstimateCellFormula.Read(row.Source.Formulas, field) : "";
     }
 
+    private bool TryGetDisplayedFormulaNumber(long id, string field, out SqlScopedNumericCell number)
+    {
+        if (TryGetConfirmedBurstNumber(id, field, out number)) return true;
+        if (_scopedCells is { } cells && cells.Numbers.TryGetValue((id, field), out number!)) return true;
+        number = null!;
+        return false;
+    }
+
     private void BeginEstimateFormulaEdit(DataGridPreparingCellForEditEventArgs e)
     {
         EndEstimateFormulaEdit();
-        if (e.Row.Item is not EditableEstimateRow row || row.IsVirtual ||
-            !IsEstimateFormulaColumn(e.Column) || FindTextBox(e.EditingElement) is not { } editor) return;
+        _formulaWasScoped = false;
+        if (e.Row.Item is not EditableEstimateRow row || !IsEstimateFormulaColumn(e.Column)) return;
+        var field = Field(e.Column);
+        _formulaWasScoped = _scopedReadNonce is not null && !row.IsPendingInsert &&
+            !_inlineStageColumns.Contains(e.Column) && field is not null;
+        if (FindTextBox(e.EditingElement) is not { } editor) return;
+        if (_formulaWasScoped)
+        {
+            if (_scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
+                field is null || !CanEditScopedCell(row, field)) return;
+            var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
+            var originals = new SqlScopedNumericCell[ids.Length];
+            for (var i = 0; i < ids.Length; i++)
+            {
+                if (!TryGetDisplayedFormulaNumber(ids[i], field, out var original)) return;
+                originals[i] = original;
+            }
+            // Typed activation already contains the user's replacement input.
+            // Otherwise a single cell starts from native formula/NULL/FLOAT evidence.
+            var preserveUntouched = e.EditingEventArgs is not TextCompositionEventArgs;
+            var displayInput = editor.Text;
+            if (preserveUntouched && !row.IsGroup)
+            {
+                editor.SetCurrentValue(TextBox.TextProperty, originals[0].InputText);
+                editor.SelectAll();
+            }
+            _scopedFormulaEdit = new(row, e.Column, editor, nonce, _sqlConnectionString, _contractId,
+                _scopedSession, cursor, ids, originals, editor.Text, displayInput, preserveUntouched);
+            editor.Unloaded += EstimateFormula_Unloaded;
+        }
+        // Group editors already accept ordinary arithmetic through the shared
+        // numeric writer; don't introduce numbered-pick behavior on virtual rows.
+        if (row.IsVirtual) return;
         _formulaEditor = editor;
         _formulaRow = row;
         _formulaColumn = e.Column;
         _formulaStageSnapshot = _inlineStageColumns.Contains(e.Column) ? _inlineStagesData : null;
-        _formulaRevision = _formulaStageSnapshot?.Revision ?? _serverRevision;
-        var saved = Field(e.Column) is { } field && TryGetConfirmedBurstNumber(row.Id, field, out var number)
-            ? number.InputText : SavedEstimateFormula(row, e.Column);
+        _formulaRevision = _formulaWasScoped ? null : _formulaStageSnapshot?.Revision ?? _serverRevision;
+        var saved = _formulaWasScoped ? "" : SavedEstimateFormula(row, e.Column);
         if (saved.Length != 0 && e.EditingEventArgs is not TextCompositionEventArgs)
         {
             editor.Text = saved;
@@ -52,7 +98,7 @@ public partial class EstimateView
         }
         editor.ToolTip = "Начните с =, выбирайте числовые ячейки и вводите + − * /. Enter — сохранить, Esc — отменить.";
         editor.TextChanged += EstimateFormula_TextChanged;
-        editor.Unloaded += EstimateFormula_Unloaded;
+        if (!_formulaWasScoped) editor.Unloaded += EstimateFormula_Unloaded;
     }
 
     private void EstimateFormula_PreviewTextInput(object sender, TextCompositionEventArgs e)
@@ -162,8 +208,43 @@ public partial class EstimateView
         }), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    private bool ResolveEstimateFormulaEdit(DataGridCellEditEndingEventArgs e)
+    private bool ResolveEstimateFormulaEdit(DataGridCellEditEndingEventArgs e, out bool unchanged)
     {
+        unchanged = false;
+        var field = Field(e.Column);
+        var scoped = e.Row.Item is EditableEstimateRow { IsPendingInsert: false } &&
+            !_inlineStageColumns.Contains(e.Column) && IsEstimateFormulaColumn(e.Column) &&
+            (_formulaWasScoped || _scopedReadNonce is not null);
+        if (scoped)
+        {
+            if (_scopedFormulaEdit is not { } pinned || field is null ||
+                !ReferenceEquals(pinned.Row, e.Row.Item) || !ReferenceEquals(pinned.Column, e.Column) ||
+                !ReferenceEquals(pinned.Editor, FindTextBox(e.EditingElement)) ||
+                pinned.Nonce != _scopedReadNonce || pinned.Connection != _sqlConnectionString ||
+                pinned.Contract != _contractId || pinned.Session != _scopedSession ||
+                !ReferenceEquals(pinned.Cursor, _scopedCursor) || !CanEditScopedCell(pinned.Row, field) ||
+                !(pinned.Row.IsGroup ? pinned.Row.GroupMemberIds.SequenceEqual(pinned.Ids) :
+                    pinned.Ids.Length == 1 && pinned.Ids[0] == pinned.Row.Id) ||
+                pinned.Originals.Where((original, i) =>
+                    !TryGetDisplayedFormulaNumber(pinned.Ids[i], field, out var current) ||
+                    !ReferenceEquals(original, current)).Any())
+            {
+                SetStatus("Исходные значения формулы S-01 изменились. Отмените ввод и повторите после сверки.", true);
+                return false;
+            }
+            // A plain literal or empty replacement is a real clear, but merely
+            // opening a native value (including explicit JSON null) is not.
+            unchanged = pinned.PreserveUntouched &&
+                string.Equals(pinned.Editor.Text, pinned.InitialInput, StringComparison.Ordinal);
+            if (unchanged)
+            {
+                // CellEditEnding precedes WPF's binding commit. Restore the
+                // original presentation so an untouched formula is not shown
+                // as raw edit text without a corresponding server readback.
+                pinned.Editor.SetCurrentValue(TextBox.TextProperty, pinned.DisplayInput);
+                return true;
+            }
+        }
         if (_formulaEditor is not { } editor || !ReferenceEquals(e.Column, _formulaColumn)) return true;
         if (editor.Text.TrimStart().StartsWith("="))
         {
@@ -173,16 +254,32 @@ public partial class EstimateView
             var stageCurrent = stage && _formulaStageSnapshot is not null &&
                 ReferenceEquals(_formulaStageSnapshot, _inlineStagesData) &&
                 _formulaRow is { } row && CanEditInlineStage(row, e.Column, out _);
-            // Pure arithmetic uses the exact input; numbered picks still
-            // require a settled projection and are never silently rebased.
-            var cellBurstCurrent = !stage && _formulaPicks.Count == 0 &&
-                _formulaRow is { } cell && Field(e.Column) is { } field &&
-                _scopedCellBurst is not null && CanEditScopedCell(cell, field);
-            var resolved = EstimateCellFormula.ResolveCommit(editor.Text,
-                _formulaPicks.ToDictionary(p => p.Key, p => p.Value.Value),
-                _formulaRevision, stageCurrent ? _formulaStageSnapshot!.Revision : _serverRevision,
-                _serverConflict || stage && !stageCurrent,
-                stageCurrent || cellBurstCurrent ? 0 : System.Threading.Volatile.Read(ref _pendingWrites), stage);
+            var pending = System.Threading.Volatile.Read(ref _pendingWrites);
+            var values = _formulaPicks.ToDictionary(p => p.Key, p => p.Value.Value);
+            (string? Input, string? Error) resolved;
+            if (scoped)
+            {
+                // The exact editor/cursor/originals were checked above. Picks
+                // become literal constants, not persisted cross-row references.
+                // Keep their displayed projection settled and never substitute
+                // a newer value; pure arithmetic may use the admitted FIFO burst.
+                if (_serverConflict ||
+                    (_formulaPicks.Count != 0 && (_scopedCellBurst is not null || pending != 0 ||
+                        _formulaPicks.Values.Any(pick => pick.Row.IsPendingInsert || !_rows.Contains(pick.Row) ||
+                            ReadEstimateFormulaValue(pick.Row, pick.Column) != pick.Value))) ||
+                    (_formulaPicks.Count == 0 && _scopedCellBurst is null && pending != 0))
+                {
+                    SetStatus("Исходные значения формулы S-01 изменились. Отмените ввод и повторите после сверки.", true);
+                    return false;
+                }
+                resolved = EstimateCellFormula.ResolveInput(editor.Text, values, stage: false);
+            }
+            else
+            {
+                resolved = EstimateCellFormula.ResolveCommit(editor.Text, values,
+                    _formulaRevision, stageCurrent ? _formulaStageSnapshot!.Revision : _serverRevision,
+                    _serverConflict || stage && !stageCurrent, stageCurrent ? 0 : pending, stage);
+            }
             if (resolved.Input is null)
             {
                 SetStatus(resolved.Error!, true);
@@ -190,13 +287,16 @@ public partial class EstimateView
             }
             editor.Text = resolved.Input;
         }
-        EndEstimateFormulaEdit();
+        // A rejected scoped commit keeps the original and the editor until
+        // cancel/unload; a second attempt cannot recapture a newer baseline.
+        if (!scoped) EndEstimateFormulaEdit();
         return true;
     }
 
     private void EstimateFormula_Unloaded(object sender, RoutedEventArgs e)
     {
-        if (ReferenceEquals(sender, _formulaEditor)) EndEstimateFormulaEdit();
+        if (ReferenceEquals(sender, _formulaEditor) ||
+            ReferenceEquals(sender, _scopedFormulaEdit?.Editor)) EndEstimateFormulaEdit();
     }
 
     private void EndEstimateFormulaEdit()
@@ -206,6 +306,11 @@ public partial class EstimateView
             editor.TextChanged -= EstimateFormula_TextChanged;
             editor.Unloaded -= EstimateFormula_Unloaded;
         }
+        if (_scopedFormulaEdit is { } scoped && !ReferenceEquals(scoped.Editor, _formulaEditor))
+            scoped.Editor.Unloaded -= EstimateFormula_Unloaded;
+        _scopedFormulaEdit = null;
+        // Keep _formulaWasScoped until the next PreparingCellForEdit, so a
+        // protocol loss/unload cannot route the old editor into legacy saving.
         _formulaEditor = null;
         _formulaRow = null;
         _formulaColumn = null;

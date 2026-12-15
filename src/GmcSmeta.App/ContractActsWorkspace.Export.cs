@@ -12,7 +12,9 @@ public partial class ContractActsWorkspace
     private async void SummaryExport_Click(object sender, RoutedEventArgs e)
     {
         if (_summaryExportCancellation is not null || _summaryCancellation is not null ||
-            !IsVisible || SummaryPage.Visibility != Visibility.Visible || string.IsNullOrWhiteSpace(_summaryRevision)) return;
+            !IsVisible || SummaryPage.Visibility != Visibility.Visible ||
+            (_ownedKs2Nonce is null ? string.IsNullOrWhiteSpace(_summaryRevision) :
+                _ownedProgressCursor is not { IsPartial: false })) return;
         var summary = _summary;
         var totals = _totals;
         if (summary is null || totals is null || _summaryActs.Count == 0)
@@ -28,6 +30,8 @@ public partial class ContractActsWorkspace
         var title = _title;
         var date = DateTime.Today;
         var version = _summaryVersion;
+        var nonce = _ownedKs2Nonce;
+        var cursor = _ownedProgressCursor;
         var owner = Window.GetWindow(this);
         using var cancellation = new CancellationTokenSource();
         _summaryExportCancellation = cancellation;
@@ -37,7 +41,8 @@ public partial class ContractActsWorkspace
         ExportFilePublication.PreparedExport? prepared = null;
         bool IsCurrent() => !token.IsCancellationRequested && version == _summaryVersion &&
             IsLoaded && IsVisible && SummaryPage.Visibility == Visibility.Visible &&
-            ReferenceEquals(summary, _summary);
+            ReferenceEquals(summary, _summary) && nonce == _ownedKs2Nonce &&
+            ReferenceEquals(cursor, _ownedProgressCursor);
         try
         {
             var invalid = Path.GetInvalidFileNameChars();

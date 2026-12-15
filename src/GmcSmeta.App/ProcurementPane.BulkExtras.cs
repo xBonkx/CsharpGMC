@@ -8,6 +8,11 @@ public partial class ProcurementPane
 {
     private async void ProcurementDeleteExtras_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is not null)
+        {
+            await DeleteScopedExtrasAsync(GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray());
+            return;
+        }
         using var operation = TryBeginOperation();
         if (operation is null) return;
 
@@ -76,4 +81,59 @@ public partial class ProcurementPane
         }
 
     }
+    private bool CanDeleteScopedExtras(ProcurementPreviewRow[] selected) =>
+        CanStartScopedExtraDeletion && selected.Length is > 0 and <= 2500 &&
+        selected.All(row => row.OutOfKp && !row.IsSub && row.SnapshotRow is not null) &&
+        CurrentBuyingSelection(selected);
+
+    private async Task DeleteScopedExtrasAsync(ProcurementPreviewRow[] selected)
+    {
+        if (!CanDeleteScopedExtras(selected) || _scopedBuySnapshot is not { } basis ||
+            _scopedBuyNonce is not { } nonce) return;
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var selection = _scopedBuySelectionVersion;
+        bool Current() => ReferenceEquals(basis, _scopedBuySnapshot) &&
+            attachment == _attachmentGeneration && generation == _reloadGeneration &&
+            selection == _scopedBuySelectionVersion && CanDeleteScopedExtras(selected);
+        try
+        {
+            SqlServerProcurement.OwnedExtraDeletePreview preview;
+            _batchBusy = true;
+            try
+            {
+                UpdateScopedBuyGrid();
+                SetStatus("Проверка состава дополнительных закупок…");
+                preview = await SqlServerProcurement.CaptureOwnedExtraDeleteAsync(_connectionString, nonce, basis,
+                    selected.Select(r => r.PositionId).ToArray(), Guid.NewGuid(), _scopedBuySession);
+            }
+            finally
+            {
+                _batchBusy = false;
+                UpdateScopedBuyGrid();
+                UpdateHistoryButtons();
+            }
+            if (!Current()) { SetStatus("Данные или выбор изменились. Повторите предпросмотр."); return; }
+            if (preview.Command is not { } command)
+            {
+                var reasons = string.Join("\n", preview.Decisions.Where(r => r.State == "BLOCKED").Take(12)
+                    .Select(r => $"#{r.PositionId} {r.Name}: {r.Reason}"));
+                MessageBox.Show(Window.GetWindow(this), "Удаление отменено для всей группы.\n" + reasons,
+                    "Удаление докупленного", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            var description = string.Join("\n", preview.Decisions.Take(12).Select(r => $"#{r.PositionId} {r.Name}"));
+            if (preview.Decisions.Count > 12) description += "\n…";
+            if (MessageBox.Show(Window.GetWindow(this),
+                $"Удалить {preview.Decisions.Count} дополнительных закупок одним действием?\n\n{description}\n\n" +
+                "При изменении исходных данных весь пакет будет отклонён. Отмена удаления не предусмотрена.",
+                "Удаление докупленного", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+            if (!Current() || !SubmitScopedBuyPrepared(prepared, basis))
+                SetStatus("Данные или выбор изменились. Удаление не отправлено.");
+        }
+        catch (Exception ex) { SetStatus("Удаление не отправлено: " + ex.Message); }
+    }
+
 }

@@ -32,7 +32,7 @@ public partial class ProcurementPane
 
     private async void ProcurementExport_Click(object sender, RoutedEventArgs e)
     {
-        if (_controlExportBusy || !IsLoaded) return;
+        if (_controlExportBusy || !BuyReadAdmissionCurrent || !IsLoaded) return;
         if (!IsVisible) return;
         var nonce = _scopedBuyNonce;
         if (nonce is not null && !ScopedBuyReportReady)
@@ -48,7 +48,7 @@ public partial class ProcurementPane
         var visit = _controlExportVisibilityGeneration;
         bool IsCurrent() => IsLoaded && IsVisible && visit == _controlExportVisibilityGeneration &&
             attachment == _attachmentGeneration &&
-            (nonce is null || ScopedBuyReportReady && generation == _reloadGeneration &&
+            (nonce is null ? LegacyBuyAdmissionCurrent : ScopedBuyReportReady && generation == _reloadGeneration &&
                 ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor));
         SetStatus("Подготовка выгрузки контроля…");
         try

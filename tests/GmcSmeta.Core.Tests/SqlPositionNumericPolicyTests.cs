@@ -22,6 +22,15 @@ public sealed class SqlPositionNumericPolicyTests
         var clear = SqlPositionNumericPolicy.Prepare(field, prepared.Value, prepared.Formula, "");
         Assert.Equal(unsigned ? (object)0d : null, clear.Value.Value);
         Assert.Null(clear.Formula.Value);
+        // Replacing an expression by its evaluated literal must remove only
+        // this key. Decimal parsing must not round an unchanged native FLOAT.
+        var native = SqlWriteValue.From(Math.BitIncrement(13.8d));
+        var literal = SqlPositionNumericPolicy.Prepare(field, native, prepared.Formula, "13,8");
+        Assert.Same(native, literal.Value);
+        Assert.Null(literal.Formula.Value);
+        var explicitNull = SqlPositionNumericPolicy.Prepare(field, native, SqlWriteValue.From("null"), "13,8");
+        Assert.Same(native, explicitNull.Value);
+        Assert.Null(explicitNull.Formula.Value);
         Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, prepared.Value, prepared.Formula, "-1"));
     }
 

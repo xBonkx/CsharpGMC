@@ -14,7 +14,7 @@ public partial class ShipmentsPane
     {
         _exportedShipments.Add(shipmentId);
         // An export can finish after navigating to a different shipment.
-        if (IsLoaded && !_building && _revision.Length > 0 &&
+        if (IsLoaded && !_building && ReadAdmissionCurrent && HasPublishedShipment &&
             Current is { } current && current.Id == shipmentId && current.Id == _shipmentId)
             UpdateShipmentSteps(current);
     }

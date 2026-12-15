@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -23,6 +24,19 @@ public sealed class StageMoneyAllocationTests
         Assert.Equal(0.25m, StageMoneyAllocation.Share(100m, 25m));
         Assert.Equal(1.2m, StageMoneyAllocation.Share(100m, 120m));
         Assert.Equal(-0.2m, StageMoneyAllocation.Share(100m, -20m));
+
+        // A non-sum stage must retain its exact native SMR, mode and percent.
+        var header = new SqlServerStages.StageMoneyRefreshHeader(4, SqlWriteValue.From("percent"),
+            SqlWriteValue.From(7d), SqlWriteValue.From(null), SqlWriteValue.From(false),
+            SqlWriteValue.From(false), SqlWriteValue.From("percent"), SqlWriteValue.From(100d),
+            SqlWriteValue.From(50d), SqlWriteValue.From(20d));
+        Assert.Equal(header, header.After(null));
+        Assert.Equal(SqlWriteValue.From(25d), header.After(25d).Smr);
+        Assert.NotEqual(header.After(null), header with { Smr = SqlWriteValue.From(0d) });
+        Assert.NotEqual(header.After(25d), header.After(25d) with { Percent = SqlWriteValue.From(Math.BitIncrement(7d)) });
+        Assert.NotEqual(header, header with { Mode = SqlWriteValue.From("percent ") });
+        Assert.NotEqual(header, header with { FullTransport = SqlWriteValue.From(Math.BitIncrement(50d)) });
+        Assert.NotEqual(header, header with { ObjectId = 5 });
     }
 
     [Fact]
@@ -31,6 +45,33 @@ public sealed class StageMoneyAllocationTests
         Assert.Equal(0.006m, StageMoneyAllocation.MaterialLine(1m, 0.006m, false));
         Assert.Equal(0.01m, StageMoneyAllocation.MaterialLine(1m, 0.006m, true));
         Assert.Equal(-0.01m, StageMoneyAllocation.MaterialLine(-1m, 0.005m, true));
+    }
+
+    [Fact]
+    public void CancelledParentMoneyReadStopsBeforeOpeningSql()
+    {
+        using var connection = new Microsoft.Data.SqlClient.SqlConnection();
+        var token = new CancellationToken(canceled: true);
+        var exception = Assert.Throws<OperationCanceledException>(() =>
+            GmcSmeta.Core.Db.SqlServerStages.ReadParentMoneyParts(connection, null!, 1, token: token));
+        Assert.Equal(token, exception.CancellationToken);
+    }
+
+    [Fact]
+    public void StageReceiptCancellationReachesCalculatedParentReads()
+    {
+        var scoped = Source("SqlStageTargetCommand.cs");
+        Assert.Contains("ReadParentMoneyParts(conn, tx, fullId, token: token)", scoped);
+        var source = Source("SqlServerStages.MoneyRefresh.cs");
+        var parent = source[source.IndexOf("internal static IReadOnlyList<ParentMoneyPart>? ReadParentMoneyParts(", StringComparison.Ordinal)..
+            source.IndexOf("internal static ParentMoneyPart ProjectLifecycleRestPart(", StringComparison.Ordinal)];
+        Assert.Contains("SqlReadCancellation.ExecuteReader(stageQuery, token)", parent);
+        Assert.Contains("Select(s => s.Id), token)", parent);
+        Assert.Contains("Select(s => (s.Id, s.Mode)), token)", parent);
+        Assert.Contains("batch.ExecuteReaderAsync(token)", source);
+        Assert.Contains("reader.NextResultAsync(token)", source);
+        var materials = source[source.IndexOf("private static Dictionary<long, decimal> MaterialsOfMany", StringComparison.Ordinal)..];
+        Assert.Contains("SqlReadCancellation.ExecuteReader(command, token)", materials);
     }
 
     [Fact]
@@ -57,15 +98,28 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("return parts;", source);
         Assert.Contains("stages.Chunk(128)", source);
         Assert.Contains("StageMoneyAllocation.RoundParent(calculatedSmr[stage.Id])", source);
-        Assert.Contains("reader.NextResult() != (index + 1 < chunk.Length)", source);
+        Assert.Contains("NextResult() != (index + 1 < chunk.Length)", source);
         Assert.Contains("KsFinancialPolicy.HasRule(json, \"round_rows\")", source);
         Assert.Contains("ReadSystemMoneyForStages(conn, tx, fullId, eligible)", source);
-        Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, ReadStageMoneyRefresh", source);
+        Assert.Contains("var plans = ReadStageMoneyRefresh(conn, tx, fullId, ids);", source);
+        Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, plans, verify && deferred is null);", source);
+        Assert.Contains("if (verify) deferred?.AddRange(plans);", source);
+        Assert.Contains("a.Header.After(a.Smr) != ReadStageMoneyRefreshHeader(reader, 3)", source);
+        Assert.Contains("StageMoneyRefreshFrom + names", source);
+        var stages = Source("SqlServerStages.cs");
+        var refresh = stages.IndexOf("private static void RefreshAllocationMoneyAndRest", StringComparison.Ordinal);
+        var rest = stages.IndexOf("SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify);", refresh, StringComparison.Ordinal);
+        var verify = stages.IndexOf("VerifyRefreshedStageMoney(conn, tx, fullId, chunk);", refresh, StringComparison.Ordinal);
+        Assert.True(refresh >= 0 && rest > refresh && verify > rest);
         Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, [plan], verify: true)", source);
         var money = Source("SqlServerStages.Money.cs");
         Assert.Contains("ReadStageSmrMany(conn, tx, [(stageId, mode)])", money);
         Assert.Contains("if (mode == \"pos\") smr = Money.Round2(smr)", money);
         Assert.Contains("ReadStageMoneyCore(conn, tx, stageId)", money);
+        Assert.Contains("var snapshot = tx.IsolationLevel == IsolationLevel.Snapshot;", money);
+        Assert.Contains("sibling.stage_of=s.stage_of", money);
+        Assert.Contains("ISNULL(sibling.stage_rest,0)=0 AND sibling.stage_sum IS NOT NULL", money);
+        Assert.Contains("signedInSnapshot ?? HasSignedStage(conn, tx, fullId)", money);
         Assert.Contains("ReadNativeStageSystems(conn, null, stageId)", money);
         var scoped = Source("SqlStageTargetCommand.cs");
         Assert.Contains("ReadStageMoneyCore(conn, tx, stageId, token)", scoped);
@@ -79,6 +133,33 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("intent.Expectations.Where(e => e.Target.Entity != SqlWriteEntity.System)", scoped);
         Assert.Contains("RestoreStageMoneyCore(conn, tx", scoped);
         Assert.Contains("wanted.Money.Mode.Equals(SqlWriteValue.From(\"sum\"))", scoped);
+        var receiptStart = scoped.IndexOf("internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(", StringComparison.Ordinal);
+        Assert.True(receiptStart >= 0);
+        var receiptEnd = scoped.IndexOf("internal SqlStageTargetCommand CreateInverse(", receiptStart, StringComparison.Ordinal);
+        Assert.True(receiptEnd > receiptStart);
+        var receipt = scoped[receiptStart..receiptEnd];
+        Assert.Contains("if (refreshParent)", receipt);
+        Assert.Contains("RequireCanonicalParentMoney(conn, tx, h.FullId, current, token)", receipt);
+        var proofStart = scoped.IndexOf("internal static void RequireCanonicalParentMoney(", StringComparison.Ordinal);
+        Assert.True(proofStart >= 0 && proofStart < receiptStart);
+        var proof = scoped[proofStart..receiptStart];
+        Assert.Contains("current.Stages.Any(s => s.Mode.Value is \"percent\" or \"pos\" or \"systems\")", proof);
+        Assert.Contains("SqlServerStages.ReadParentMoneyParts(conn, tx, fullId, token: token)", proof);
+        Assert.Contains("Amount(s.Smr), Amount(s.Transport)", proof);
+        Assert.Contains("SqlServerStages.TotalParentMoney(parts)", proof);
+        Assert.Contains("!current.Smr.Equals(SqlWriteValue.From((double)parent.Smr))", proof);
+        Assert.Contains("!current.Transport.Equals(SqlWriteValue.From((double)parent.Transport))", proof);
+        Assert.DoesNotContain("expectedParts", proof);
+        Assert.True(receipt.IndexOf("RequireCanonicalParentMoney(", StringComparison.Ordinal) <
+            receipt.IndexOf("return Intent.Changes.ToDictionary", StringComparison.Ordinal));
+        foreach (var lifecycle in new[] { "SqlStageDeleteCommand.cs", "SqlStageRestoreCommand.cs" })
+        {
+            var sourceLifecycle = Source(lifecycle);
+            var applyStart = sourceLifecycle.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+            Assert.True(applyStart >= 0);
+            Assert.Contains("RequireCanonicalParentMoney(", sourceLifecycle[..applyStart]);
+            Assert.Contains("RequireCanonicalParentMoney(", sourceLifecycle[applyStart..]);
+        }
         Assert.Contains("WriteNativeStageSystemAmounts(conn, tx, stageId", money);
         Assert.Contains("return SyncParentMoney(conn, tx, fullId)", money);
         Assert.Contains("FROM dbo.act_lines al", scoped);

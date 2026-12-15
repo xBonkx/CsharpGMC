@@ -174,7 +174,7 @@ public partial class ProcurementPane
     private async Task<bool> TryPatchCommittedBuyRowsAsync(IReadOnlyList<long> ids, string revision,
         Func<bool>? permitPublication = null, CellWriteBaseline? committedBaseline = null)
     {
-        if (!IsLoaded || _needsReloadAfterAttach || ids.Count == 0 || ids.Count > SqlServerProcurement.MaxIncrementalBuyRows ||
+        if (!LegacyBuyAdmissionCurrent || !IsLoaded || _needsReloadAfterAttach || ids.Count == 0 || ids.Count > SqlServerProcurement.MaxIncrementalBuyRows ||
             _snapshotDay != DateTime.Today ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
         var attachment = _attachmentGeneration;
@@ -184,7 +184,7 @@ public partial class ProcurementPane
         using var readTiming = StartupTrace.MeasureElapsed("procurement_delta_read");
         var rows = await Task.Run(() =>
             SqlServerProcurement.ReadChangedBuyRows(_connectionString, _contractId, ids, revision));
-        if (!IsLoaded || attachment != _attachmentGeneration || generation != _reloadGeneration ||
+        if (!LegacyBuyAdmissionCurrent || !IsLoaded || attachment != _attachmentGeneration || generation != _reloadGeneration ||
             rows is null || _snapshotDay != day ||
             !SqlServerProcurement.CanPublishBuyDelta(ids, rows.Select(row => row.PositionId).ToArray(), day, DateTime.Today) ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
@@ -252,6 +252,9 @@ public partial class ProcurementPane
 
     private async Task<bool> TryPatchScopedBuyRowsAsync(ScopedBuyPending pending)
     {
+        // Structural removal also changes the remaining order, filters and
+        // category counts. Publish a coherent full projection instead.
+        if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate) return false;
         if (_scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis ||
             _scopedBuyHistoryCursor is not { } observed || !IsLoaded || _needsReloadAfterAttach || _snapshotDay != DateTime.Today ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
@@ -259,6 +262,8 @@ public partial class ProcurementPane
         {
             SqlProcurementFieldCommand scalar => scalar.PositionIds,
             SqlMixedCellWriteCommand mixed => mixed.OwnedLogicalKeys().Select(key => key.Id),
+            SqlServerProcurement.OwnedSheetInvoiceWrite invoice => invoice.PositionIds,
+            SqlServerProcurement.OwnedExtraEdit edit => new[] { edit.PositionId },
             _ => throw new InvalidOperationException("Неизвестная операция закупок.")
         }).Distinct().ToArray();
         var attachment = _attachmentGeneration;
@@ -267,18 +272,24 @@ public partial class ProcurementPane
             _contractId, ids, observed, _snapshotDay);
         if (!IsLoaded || attachment != _attachmentGeneration || generation != _reloadGeneration ||
             !ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(pending, _pendingScopedBuy) ||
+            !ReferenceEquals(observed, _scopedBuyHistoryCursor) ||
             _snapshotDay != DateTime.Today || delta is null ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
-        if (delta.HistoryDiscontinuity)
+        if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(pending.Cursor))
         {
-            // Never revive an already disproved history after a second read.
-            _scopedBuyHistoryCursor = null;
-            _scopedBuyUndo.Clear();
-            _scopedBuyRedo.Clear();
-            return false;
+            // Exact own COMMIT is already confirmed; an incompatible journal
+            // cannot be used for projection or Undo. Settle the known outcome
+            // without repeating SQL, preserve the last admitted watermark and
+            // let the owner close/reopen the workspace.
+            _scopedBuySnapshot = null;
+            _needsReloadAfterAttach = true;
+            CompleteScopedBuyReadback(pending, continuation: false, matches: false);
+            SetStatus("SQL подтвердил запись в прежней истории. Заново откройте закупки; не повторяйте запись.");
+            return true;
         }
         if (!TryPrepareBuyReplacements(delta.Rows, ids.Length, out var replacements)) return false;
-        var merged = SqlServerProcurement.MergeOwnedBuyDelta(basis, delta);
+        var merged = SqlServerProcurement.TryMergeOwnedBuyDelta(basis, delta);
+        if (merged is null) return false;
         var matches = RequireScopedBuyReadback(pending, merged);
         _applyingBuySnapshot = true;
         try
@@ -296,10 +307,7 @@ public partial class ProcurementPane
             throw;
         }
         finally { _applyingBuySnapshot = false; }
-        RecordScopedBuyHistory(pending);
-        ClearScopedBuyPending();
-        SetStatus(matches ? "Запись закупок подтверждена SQL и сверкой строк." :
-            "Запись подтверждена. Строки уже изменены; показано текущее состояние без повторной записи.");
+        CompleteScopedBuyReadback(pending, continuation: true, matches: matches);
         StartupTrace.Sample("procurement_scoped_delta_rows", ids.Length, _allRows.Count);
         if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();
         return true;

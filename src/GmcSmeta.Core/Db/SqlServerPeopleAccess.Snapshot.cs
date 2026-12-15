@@ -9,41 +9,43 @@ public sealed partial class SqlServerPeopleAccess
     internal static bool IsSameReadRevision(string before, string after) =>
         !string.IsNullOrWhiteSpace(before) && string.Equals(before, after, StringComparison.Ordinal);
 
-    private static string ReadAccessRevision(SqlConnection conn, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var revision = token.CanBeCanceled
-            ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Revision(conn);
-        token.ThrowIfCancellationRequested();
-        return revision;
-    }
+    private static string ReadAccessRevision(SqlConnection conn, CancellationToken token) =>
+        SqlReadCancellation.Revision(conn, token);
 
     private static (IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars) ReadDirectory(
         SqlConnection conn, bool showInactive, CancellationToken token)
     {
         var people = new List<PeoplePerson>();
         var cars = new List<PeopleCar>();
+        var active = showInactive ? "" : "WHERE active=1 ";
+        // Two independent result sets on the same legacy revision-fenced
+        // connection. No MARS and no change to the filters or sort keys.
         using (var cmd = Command(conn, null,
             "SELECT id,fio,post,birth,note,fio_gen,post_gen,active,sort_order FROM dbo.people " +
-            (showInactive ? "" : "WHERE active=1 ") + "ORDER BY sort_order,id"))
+            active + "ORDER BY sort_order,id;" +
+            "SELECT id,model,plate,note,active,sort_order FROM dbo.cars " +
+            active + "ORDER BY sort_order,id;"))
         using (var registration = SqlReadCancellation.Register(cmd, token))
         using (var reader = SqlReadCancellation.ExecuteReader(cmd, token))
+        {
             while (reader.Read())
             {
                 token.ThrowIfCancellationRequested();
                 people.Add(ReadPerson(reader));
             }
-        using (var cmd = Command(conn, null,
-            "SELECT id,model,plate,note,active,sort_order FROM dbo.cars " +
-            (showInactive ? "" : "WHERE active=1 ") + "ORDER BY sort_order,id"))
-        using (var registration = SqlReadCancellation.Register(cmd, token))
-        using (var reader = SqlReadCancellation.ExecuteReader(cmd, token))
+            token.ThrowIfCancellationRequested();
+            var hasCars = reader.NextResult();
+            token.ThrowIfCancellationRequested();
+            if (!hasCars) throw new InvalidOperationException("Неполный пакет справочников людей и автомобилей.");
             while (reader.Read())
             {
                 token.ThrowIfCancellationRequested();
                 cars.Add(ReadCar(reader));
             }
+            token.ThrowIfCancellationRequested();
+            if (reader.NextResult())
+                throw new InvalidOperationException("Лишний результат пакета справочников.");
+        }
         token.ThrowIfCancellationRequested();
         var sortedPeople = PeopleRules.SortPeople(people);
         var sortedCars = cars.OrderBy(x => x.SortOrder == 0 ? int.MaxValue : x.SortOrder)

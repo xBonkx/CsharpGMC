@@ -50,6 +50,8 @@ internal static class SqlWriteProtocolAdmission
             // The executor already checked actual fixture provenance before
             // journal lookup. Check the reviewed schema and manifest here, too.
             AppendRequireFixture32Schema(command);
+            command.CommandText += "IF NOT (" + BindAdapterManifest(command, Fixture32Kinds.ToArray(), requireDisabled: false) +
+                ") THROW 51006,'Schema32 adapter manifest is not admitted',1; ";
         }
         // A compound adapter cannot silently re-enable a disabled constituent.
         // This is executed only for missing journal evidence, in the same admission batch.
@@ -91,41 +93,75 @@ internal static class SqlWriteProtocolAdmission
     // and transport selection. A fixture kind never falls back to schema28.
     private static readonly Dictionary<string, Func<ISqlWriteAdapter, string?>> Fixture32 = new(StringComparer.Ordinal)
     {
-        [SqlSchema32NoteCommand.CommandKind] = adapter => (adapter as SqlSchema32NoteCommand)?.Nonce,
-        [SqlPurchasePriceKeyCommand.FixtureKind] = adapter => (adapter as SqlPurchasePriceKeyCommand)?.FixtureNonce,
-        [SqlProcurementFieldCommand.FixtureKind] = adapter => (adapter as SqlProcurementFieldCommand)?.FixtureNonce,
-        [SqlTotalsArticleCommand.FixtureKind] = adapter => (adapter as SqlTotalsArticleCommand)?.FixtureNonce,
-        [SqlSmrModeCommand.FixtureKind] = adapter => (adapter as SqlSmrModeCommand)?.FixtureNonce,
-        [SqlSystemSmrTransferCommand.FixtureKind] = adapter => (adapter as SqlSystemSmrTransferCommand)?.FixtureNonce,
-        [SqlSectionRenameCommand.FixtureKind] = adapter => (adapter as SqlSectionRenameCommand)?.FixtureNonce,
-        [SqlMixedCellWriteCommand.FixtureKind] = adapter => (adapter as SqlMixedCellWriteCommand)?.FixtureNonce,
-        [SqlSectionOrderCommand.FixtureKind] = adapter => (adapter as SqlSectionOrderCommand)?.FixtureNonce,
-        [SqlPositionOrderCommand.FixtureKind] = adapter => (adapter as SqlPositionOrderCommand)?.FixtureNonce,
-        [SqlActChargeCommand.FixtureKind] = adapter => (adapter as SqlActChargeCommand)?.FixtureNonce,
-        [SqlActQuantityCommand.FixtureKind] = adapter => (adapter as SqlActQuantityCommand)?.FixtureNonce,
-        [SqlActExtraCommand.FixtureKind] = adapter => (adapter as SqlActExtraCommand)?.FixtureNonce,
-        [SqlActSignatureCommand.FixtureKind] = adapter => (adapter as SqlActSignatureCommand)?.FixtureNonce,
-        [SqlActLifecycleCommand.FixtureKind] = adapter => (adapter as SqlActLifecycleCommand)?.FixtureNonce,
-        [SqlKsGroupCommand.FixtureKind] = adapter => (adapter as SqlKsGroupCommand)?.FixtureNonce,
-        [SqlActPropertiesCommand.FixtureKind] = adapter => (adapter as SqlActPropertiesCommand)?.FixtureNonce,
-        [SqlActAdjustmentCommand.FixtureKind] = adapter => (adapter as SqlActAdjustmentCommand)?.FixtureNonce,
-        [SqlContractDiscountCommand.FixtureKind] = adapter => (adapter as SqlContractDiscountCommand)?.FixtureNonce,
-        [SqlStageRenameCommand.FixtureKind] = adapter => (adapter as SqlStageRenameCommand)?.FixtureNonce,
-        [SqlStageTargetCommand.FixtureKind] = adapter => (adapter as SqlStageTargetCommand)?.FixtureNonce,
-        [SqlStageCreationCommand.FixtureKind] = adapter => (adapter as SqlStageCreationCommand)?.FixtureNonce,
-        [SqlStageAllocationCommand.FixtureKind] = adapter => (adapter as SqlStageAllocationCommand)?.FixtureNonce,
-        [SqlStageDeleteCommand.FixtureKind] = adapter => (adapter as SqlStageDeleteCommand)?.FixtureNonce,
-        [SqlStageRestoreCommand.FixtureKind] = adapter => (adapter as SqlStageRestoreCommand)?.FixtureNonce,
-        [SqlTrashForgetCommand.FixtureKind] = adapter => (adapter as SqlTrashForgetCommand)?.FixtureNonce,
-        [SqlStandaloneTrashRestoreCommand.FixtureKind] = adapter => (adapter as SqlStandaloneTrashRestoreCommand)?.FixtureNonce,
-        [SqlAttachmentRegisterCommand.FixtureKind] = adapter => (adapter as SqlAttachmentRegisterCommand)?.FixtureNonce,
-        [SqlAttachmentMetadataCommand.FixtureKind] = adapter => (adapter as SqlAttachmentMetadataCommand)?.FixtureNonce,
-        [SqlAgreementPdfRegisterCommand.FixtureKind] = adapter => (adapter as SqlAgreementPdfRegisterCommand)?.FixtureNonce,
-        [SqlTagUpdateCommand.FixtureKind] = adapter => (adapter as SqlTagUpdateCommand)?.FixtureNonce,
+        { SqlSchema32NoteCommand.CommandKind, adapter => (adapter as SqlSchema32NoteCommand)?.Nonce },
+        { SqlPurchasePriceKeyCommand.FixtureKind, adapter => (adapter as SqlPurchasePriceKeyCommand)?.FixtureNonce },
+        { SqlProcurementFieldCommand.FixtureKind, adapter => (adapter as SqlProcurementFieldCommand)?.FixtureNonce },
+        { SqlServerProcurement.OwnedExtraDelete.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedExtraDelete)?.FixtureNonce },
+        { SqlServerProcurement.OwnedExtraCreate.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedExtraCreate)?.FixtureNonce },
+        { SqlServerProcurement.OwnedExtraEdit.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedExtraEdit)?.FixtureNonce },
+        { SqlServerProcurement.OwnedSheetInvoiceWrite.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedSheetInvoiceWrite)?.FixtureNonce },
+        { SqlTotalsArticleCommand.FixtureKind, adapter => (adapter as SqlTotalsArticleCommand)?.FixtureNonce },
+        { SqlSmrModeCommand.FixtureKind, adapter => (adapter as SqlSmrModeCommand)?.FixtureNonce },
+        { SqlSystemSmrTransferCommand.FixtureKind, adapter => (adapter as SqlSystemSmrTransferCommand)?.FixtureNonce },
+        { SqlSectionRenameCommand.FixtureKind, adapter => (adapter as SqlSectionRenameCommand)?.FixtureNonce },
+        { SqlMixedCellWriteCommand.FixtureKind, adapter => (adapter as SqlMixedCellWriteCommand)?.FixtureNonce },
+        { SqlSectionOrderCommand.FixtureKind, adapter => (adapter as SqlSectionOrderCommand)?.FixtureNonce },
+        { SqlPositionOrderCommand.FixtureKind, adapter => (adapter as SqlPositionOrderCommand)?.FixtureNonce },
+        { SqlPositionTransferCommand.FixtureKind, adapter => (adapter as SqlPositionTransferCommand)?.FixtureNonce },
+        { SqlPositionIndentCommand.FixtureKind, adapter => (adapter as SqlPositionIndentCommand)?.FixtureNonce },
+        { SqlRootPositionInsertCommand.FixtureKind, adapter => (adapter as SqlRootPositionInsertCommand)?.FixtureNonce },
+        { SqlExcelAppendCommand.FixtureKind, adapter => (adapter as SqlExcelAppendCommand)?.FixtureNonce },
+        { SqlActChargeCommand.FixtureKind, adapter => (adapter as SqlActChargeCommand)?.FixtureNonce },
+        { SqlActQuantityCommand.FixtureKind, adapter => (adapter as SqlActQuantityCommand)?.FixtureNonce },
+        { SqlActExtraCommand.FixtureKind, adapter => (adapter as SqlActExtraCommand)?.FixtureNonce },
+        { SqlActSignatureCommand.FixtureKind, adapter => (adapter as SqlActSignatureCommand)?.FixtureNonce },
+        { SqlActLifecycleCommand.FixtureKind, adapter => (adapter as SqlActLifecycleCommand)?.FixtureNonce },
+        { SqlKsGroupCommand.FixtureKind, adapter => (adapter as SqlKsGroupCommand)?.FixtureNonce },
+        { SqlActPropertiesCommand.FixtureKind, adapter => (adapter as SqlActPropertiesCommand)?.FixtureNonce },
+        { SqlActAdjustmentCommand.FixtureKind, adapter => (adapter as SqlActAdjustmentCommand)?.FixtureNonce },
+        { SqlContractDiscountCommand.FixtureKind, adapter => (adapter as SqlContractDiscountCommand)?.FixtureNonce },
+        { SqlStageRenameCommand.FixtureKind, adapter => (adapter as SqlStageRenameCommand)?.FixtureNonce },
+        { SqlStageTargetCommand.FixtureKind, adapter => (adapter as SqlStageTargetCommand)?.FixtureNonce },
+        { SqlStageCreationCommand.FixtureKind, adapter => (adapter as SqlStageCreationCommand)?.FixtureNonce },
+        { SqlStageAllocationCommand.FixtureKind, adapter => (adapter as SqlStageAllocationCommand)?.FixtureNonce },
+        { SqlStageDeleteCommand.FixtureKind, adapter => (adapter as SqlStageDeleteCommand)?.FixtureNonce },
+        { SqlStageRestoreCommand.FixtureKind, adapter => (adapter as SqlStageRestoreCommand)?.FixtureNonce },
+        { SqlTrashForgetCommand.FixtureKind, adapter => (adapter as SqlTrashForgetCommand)?.FixtureNonce },
+        { SqlStandaloneTrashRestoreCommand.FixtureKind, adapter => (adapter as SqlStandaloneTrashRestoreCommand)?.FixtureNonce },
+        { SqlAttachmentRegisterCommand.FixtureKind, adapter => (adapter as SqlAttachmentRegisterCommand)?.FixtureNonce },
+        { SqlAttachmentMetadataCommand.FixtureKind, adapter => (adapter as SqlAttachmentMetadataCommand)?.FixtureNonce },
+        { SqlAgreementPdfRegisterCommand.FixtureKind, adapter => (adapter as SqlAgreementPdfRegisterCommand)?.FixtureNonce },
+        { SqlTagUpdateCommand.FixtureKind, adapter => (adapter as SqlTagUpdateCommand)?.FixtureNonce },
+        { SqlServerWorkspace.SqlObjectHeaderCommand.FixtureKind, adapter => (adapter as SqlServerWorkspace.SqlObjectHeaderCommand)?.FixtureNonce },
+        { SqlOwnedEmptyAgreementCreate.FixtureKind, adapter => (adapter as SqlOwnedEmptyAgreementCreate)?.FixtureNonce },
     };
 
     internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys;
     internal static bool IsFixture32Kind(string kind) => Fixture32.ContainsKey(kind);
+
+    // Reuse the installer's exact binary set proof at runtime. Disabled
+    // registered kinds remain valid read-only capabilities, but a missing,
+    // extra, aliased or wrong-version row is not a complete manifest.
+    internal static string BindAdapterManifest(SqlCommand command, IReadOnlyList<string> kinds, bool requireDisabled)
+    {
+        if (kinds.Count is < 1 or > 512) throw new ArgumentOutOfRangeException(nameof(kinds));
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var kind in kinds)
+            if (!string.Equals(kind, SqlWriteTarget.Identifier(kind), StringComparison.Ordinal) || !seen.Add(kind))
+                throw new ArgumentException("Expected unique canonical adapter kinds.", nameof(kinds));
+        command.Parameters.Add("@manifestKindCount", SqlDbType.Int).Value = kinds.Count;
+        var values = new string[kinds.Count];
+        for (var index = 0; index < kinds.Count; index++)
+        {
+            var parameter = "@manifestKind" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            command.Parameters.Add(parameter, SqlDbType.NVarChar, 64).Value = kinds[index];
+            values[index] = "(" + parameter + ")";
+        }
+        return "(SELECT COUNT(*) FROM dbo.gmc_write_adapters)=@manifestKindCount AND " +
+            "NOT EXISTS(SELECT DATALENGTH(expected.kind),CONVERT(varbinary(128),expected.kind) FROM (VALUES " +
+            string.Join(",", values) + ") expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind) " +
+            "FROM dbo.gmc_write_adapters WHERE protocol_version=2" + (requireDisabled ? " AND enabled=0" : "") + ")";
+    }
 
     internal static string? RequireFixtureNonce(string kind, ISqlWriteAdapter adapter)
     {
@@ -137,8 +173,11 @@ internal static class SqlWriteProtocolAdmission
     }
 
     internal const string Fixture32SchemaPredicate =
-        "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32') AND " +
-        "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest' AND [value]=N'AGR10-expand-1')";
+        "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32' " +
+        "AND DATALENGTH(CONVERT(nvarchar(max),[value]))=DATALENGTH(N'32')) AND " +
+        "EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'agr10_schema_manifest' AND [value]=N'AGR10-expand-1' " +
+        "AND CONVERT(nvarchar(max),[value]) COLLATE Latin1_General_100_BIN2=N'AGR10-expand-1' " +
+        "AND DATALENGTH(CONVERT(nvarchar(max),[value]))=DATALENGTH(N'AGR10-expand-1'))";
 
     // Called only for missing journal evidence, so previously recorded ACKs
     // and fences can still be reconciled after a schema/admission change.
@@ -167,10 +206,23 @@ internal static class SqlWriteProtocolAdmission
     // Catalog views hide objects from underprivileged principals. A zero
     // missing-guard count is not evidence unless the catalog is visible.
     internal const string MetadataVisiblePredicate =
-        "ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION'),0)=1";
+        "ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION'),0)=1 " +
+        // A database-level grant does not rule out a more specific DENY.
+        // Do not join the denied object to sys.objects: it may be hidden.
+        "AND NOT EXISTS(SELECT 1 FROM sys.database_permissions denied JOIN sys.user_token tok " +
+        "ON tok.principal_id=denied.grantee_principal_id WHERE denied.state=N'D' " +
+        "AND denied.class IN (1,3) AND denied.permission_name IN (N'VIEW DEFINITION',N'CONTROL'))";
+
+    // Forward coverage alone misses manifest rows whose table has been
+    // dropped or hidden. An exact count plus the existing per-table proof
+    // establishes both directions, without a second SQL command.
+    private const string ExactGuardMembershipPredicate =
+        "(SELECT COUNT_BIG(*) FROM dbo.gmc_write_guard_manifest)=" +
+        "(SELECT COUNT_BIG(*) FROM sys.tables t WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate + ")";
 
     internal const string CompleteGuardCoveragePredicate =
-        MetadataVisiblePredicate + " AND NOT " + GuardCoverageFailure + " AND NOT " + ExtraTriggerExists;
+        MetadataVisiblePredicate + " AND NOT " + GuardCoverageFailure + " AND NOT " + ExtraTriggerExists +
+        " AND " + ExactGuardMembershipPredicate;
 
     internal static void Clear(SqlConnection conn)
     {

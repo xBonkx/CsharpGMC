@@ -11,16 +11,28 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlSystemSmrTransfer
 {
     internal const int BatchSize = 256;
-    internal sealed record Entry(long Id, decimal Amount, SqlWriteValue Original);
+    internal sealed record SystemMetadata(long? Order, string? Heading, string? SourceNumber);
+    internal sealed record Entry(long Id, decimal Amount, SqlWriteValue Original,
+        SqlWriteValue? DirectName = null, long? DirectParent = null, SqlWriteValue? DirectDiscount = null,
+        SystemMetadata? DirectSystemMetadata = null);
     internal sealed record Change(long Id, SqlWriteValue Before, SqlWriteValue After);
 
     private const string ReadSql = """
-        SELECT sy.id, COALESCE(SUM(p.work_sell*COALESCE(p.qty,0)),0), MAX(sy.[order])
+        SELECT sy.id, COALESCE(SUM(p.work_sell*COALESCE(p.qty,0)),0), MAX(sy.[order]), sy.smr_amount
         FROM dbo.systems sy
         JOIN dbo.positions p ON p.system_id=sy.id AND p.parent_id IS NULL
           AND ISNULL(p.out_of_kp,0)=0 AND p.work_sell IS NOT NULL
-        WHERE sy.contract_id=@id GROUP BY sy.id ORDER BY MAX(sy.[order]), sy.id;
-        SELECT id,smr_amount FROM dbo.systems WHERE contract_id=@id;
+        WHERE sy.contract_id=@id GROUP BY sy.id, sy.smr_amount ORDER BY MAX(sy.[order]), sy.id;
+        """;
+
+    // A manually entered system amount owns only one native scalar; no
+    // work_sell aggregation or priced-position eligibility is needed.
+    private const string DirectSql = """
+        SELECT sy.id,sy.smr_amount,sy.name,sy.parent_id,c.discount_percent,sy.[order],sy.heading,sy.source_num
+        FROM dbo.systems sy JOIN dbo.contracts c ON c.id=sy.contract_id
+        WHERE sy.contract_id=@id AND sy.id=@system AND sy.stage_sys_src IS NULL
+          AND (sy.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.systems parent
+               WHERE parent.id=sy.parent_id AND parent.contract_id=sy.contract_id));
         """;
 
     internal static IReadOnlyList<Entry> Read(SqlConnection conn, SqlTransaction tx, long contractId,
@@ -28,15 +40,20 @@ internal static class SqlSystemSmrTransfer
         ReadCore(conn, tx, contractId, token, scoped: false).Entries;
 
     internal static (SqlTotalsArticleOriginal Identity, IReadOnlyList<Entry> Entries) ReadScoped(
-        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool schema32Fixture = false)
+        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token,
+        bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
-        var result = ReadCore(conn, tx, contractId, token, scoped: true, schema32Fixture: schema32Fixture);
+        if (directSystemId is not null && (!schema32Fixture || directSystemId <= 0))
+            throw new ArgumentException("Exact owned system amount target required.");
+        var result = ReadCore(conn, tx, contractId, token, scoped: true, schema32Fixture: schema32Fixture,
+            includeTransportNote: includeTransportNote, directSystemId: directSystemId);
         return (result.Identity ?? throw new InvalidDataException("Missing transfer identity."), result.Entries);
     }
 
     private static (SqlTotalsArticleOriginal? Identity, IReadOnlyList<Entry> Entries) ReadCore(
-        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool scoped, bool schema32Fixture = false)
+        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool scoped,
+        bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
         if (contractId <= 0 || !ReferenceEquals(tx.Connection, conn))
@@ -48,46 +65,76 @@ internal static class SqlSystemSmrTransfer
               OR EXISTS(SELECT 1 FROM dbo.systems sy WHERE sy.contract_id=@id AND sy.stage_sys_src IS NOT NULL)
               THEN 1 ELSE 0 END;
             """;
-        var identitySql = schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(SqlTotalsArticleOriginal.OriginalSql)
-            : SqlTotalsArticleOriginal.OriginalSql;
-        using var cmd = new SqlCommand((scoped ? identitySql + dependencies : "") + ReadSql, conn, tx);
+        // Preserve the unrelated transport calculator note across the direct
+        // write and its audit. It is transaction-local evidence, not an edit
+        // expectation: a peer may change it before this transaction begins.
+        if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
+            includeTransportNote = true;
+        var identitySql = SqlTotalsArticleOriginal.ReadSql(schema32Fixture, includeTransportNote);
+        // Keep the transaction's native article preimage stable for the
+        // post-audit check without an exclusive contract applock. Other
+        // direct system writers can share this exact contract-row lock.
+        // Snapshot previews/readback keep their ordinary nonlocking semantics.
+        if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
+            identitySql = identitySql.Replace("FROM dbo.contracts c JOIN",
+                "FROM dbo.contracts c WITH (HOLDLOCK) JOIN", StringComparison.Ordinal);
+        var amountsSql = directSystemId is null ? ReadSql : DirectSql;
+        // The write owns exactly this system row. Stabilize its native metadata
+        // only for the short write transaction; snapshot preview stays nonlocking.
+        if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
+            amountsSql = amountsSql.Replace("FROM dbo.systems sy JOIN",
+                "FROM dbo.systems sy WITH (UPDLOCK,HOLDLOCK) JOIN", StringComparison.Ordinal);
+        using var cmd = new SqlCommand((scoped ? identitySql + dependencies : "") + amountsSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        if (directSystemId is long systemId)
+            cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         SqlTotalsArticleOriginal? identity = null;
         if (scoped)
         {
-            identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token, schema32Fixture);
+            identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token, schema32Fixture, includeTransportNote);
             if (!identity.Locked.Equals(SqlWriteValue.From(false)) ||
                 identity.SmrMode.Value is not string mode || mode is not ("sum" or "pos" or "percent" or "systems"))
                 throw new SqlWriteDependencyException("SMR transfer requires an unsigned ordinary KP with known mode.");
+            if (directSystemId is not null && mode != "systems")
+                throw new SqlWriteDependencyException("Режим СМР не «по системам».");
             if (!reader.NextResult() || !reader.Read() || SqlFlag.Read(reader, 0) || reader.Read())
                 throw new SqlWriteDependencyException("SMR transfer has act or linked system dependencies.");
             if (!reader.NextResult()) throw new InvalidDataException("Missing transfer amounts.");
         }
-        var amounts = new List<(long Id, decimal Amount)>();
+        var entries = new List<Entry>();
+        var seen = new HashSet<long>();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if (scoped && amounts.Count == BatchSize)
+            if (scoped && entries.Count == BatchSize)
                 throw new SqlWriteDependencyException("SMR transfer exceeds bounded system scope.");
-            amounts.Add((SqlInteger.ReadInt64(reader, 0), Money.FromDouble(FinanceReader.PythonRound(
-                Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture), 2))));
-        }
-        if (!reader.NextResult()) throw new InvalidDataException("Missing system SMR originals.");
-        var expected = amounts.Select(a => a.Id).ToHashSet();
-        if (expected.Count != amounts.Count) throw new InvalidDataException("Duplicate SMR system.");
-        var originals = new Dictionary<long, SqlWriteValue>(expected.Count);
-        while (reader.Read())
-        {
-            token.ThrowIfCancellationRequested();
             var id = SqlInteger.ReadInt64(reader, 0);
-            if (expected.Contains(id) && !originals.TryAdd(id, ReadValue(reader, 1)))
-                throw new InvalidDataException("Ambiguous system SMR original.");
+            if (!seen.Add(id)) throw new InvalidDataException("Duplicate SMR system.");
+            if (directSystemId is not null)
+            {
+                if (id != directSystemId || entries.Count != 0)
+                    throw new InvalidDataException("Unexpected direct system amount result.");
+                entries.Add(new Entry(id, 0m, ReadValue(reader, 1),
+                    SqlWriteValue.From(reader.IsDBNull(2) ? null : reader.GetString(2)),
+                    reader.IsDBNull(3) ? null : SqlInteger.ReadInt64(reader, 3), ReadValue(reader, 4),
+                    new SystemMetadata(reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5),
+                        reader.IsDBNull(6) ? null : reader.GetString(6),
+                        reader.IsDBNull(7) ? null : reader.GetString(7))));
+            }
+            else
+            {
+                var amount = Money.FromDouble(FinanceReader.PythonRound(
+                    Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture), 2));
+                entries.Add(new Entry(id, amount, ReadValue(reader, 3)));
+            }
         }
-        if (reader.NextResult() || originals.Count != amounts.Count)
-            throw new SqlWriteDependencyException("SMR system membership changed.");
-        return (identity, amounts.Select(a => new Entry(a.Id, a.Amount, originals[a.Id])).ToArray());
+        if (reader.NextResult())
+            throw new InvalidDataException("Unexpected system SMR transfer result.");
+        if (directSystemId is not null && entries.Count != 1)
+            throw new SqlWriteDependencyException("Система отсутствует или изменила принадлежность.");
+        return (identity, entries.ToArray());
     }
 
     private static SqlWriteValue ReadValue(SqlDataReader reader, int ordinal) =>

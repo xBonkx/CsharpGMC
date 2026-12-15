@@ -28,6 +28,17 @@ public sealed class KsContractScopeTests
             original with { Documents = [Main], Revision = "new" }));
         Assert.False(SqlServerKsContractScope.MatchesGroupWrite(original,
             original with { LegalAgreementId = 51 }));
+        // Semantically equal opening values must not authorize overwriting a
+        // different native marker (including a whitespace-only change).
+        var stored = original with { Storage = new(null, null, null)
+            { Opening = "{\"through\":\"2025-12-31\",\"gross_cents\":100}" } };
+        Assert.True(SqlServerKsContractScope.MatchesGroupWrite(stored,
+            stored with { Revision = "unrelated" }));
+        Assert.False(SqlServerKsContractScope.MatchesGroupWrite(stored,
+            stored with { Storage = stored.Storage! with { Opening = stored.Storage!.Opening + " " } }));
+        var absent = stored with { Storage = stored.Storage! with { Opening = null } };
+        Assert.False(SqlServerKsContractScope.MatchesGroupWrite(absent,
+            absent with { Storage = absent.Storage! with { Opening = "" } }));
     }
 
     [Fact]

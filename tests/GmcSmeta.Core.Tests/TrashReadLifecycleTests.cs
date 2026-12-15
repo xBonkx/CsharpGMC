@@ -87,7 +87,16 @@ public sealed class TrashReadLifecycleTests
         var shellTrash = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.Trash.cs"));
         Assert.Contains("new TrashWindow(connection, nonce, 0, cursor.ProtocolEpoch)", shellTrash);
         Assert.Contains("queue.EnqueueScoped(prepared, _shellTrashOrder.Reserve())", shellTrash);
-        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(connection, nonce, pending.Command.Intent)", shellTrash);
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, pending.Command.Intent)", shellTrash);
+        Assert.Contains("var submitted = new ShellTrashPending(connection, nonce, cursor, prepared);", shellTrash);
+        Assert.Contains("unresolved.Connection != connection || unresolved.Nonce != nonce", shellTrash);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(pending.Cursor)", shellTrash);
+        Assert.Contains("pending.Confirmed ?? await Task.Run", shellTrash);
+        Assert.Contains("_sqlConnectionString == pending.Connection && ScopedShellNonce == pending.Nonce", shellTrash);
+        Assert.Contains("if (_shellTrashPending is not null)", main);
+        Assert.Contains("Сначала вернитесь к исходному подключению S-01 и сверьте операцию корзины.", main);
+        var refresh = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.Navigation.cs"));
+        Assert.Contains("Сначала вернитесь к исходному подключению S-01 и сверьте операцию корзины.", refresh);
         Assert.Contains("receipt.Changes.All", shellTrash);
         Assert.Contains("SqlServerTrash.ReadScopedLifecycleReceipt", shellTrash);
         Assert.DoesNotContain("SqlServerTrash.Restore(", shellTrash);

@@ -282,8 +282,9 @@ public sealed class LettersArchive
 
     private void WriteBackup(Stream stream)
     {
+        var snapshot = SqlServerLettersBackup.Capture(_connectionString);
+        var letters = snapshot.Letters;
         using var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
-        var letters = Sql.List();
         static void AddJson(ZipArchive archive, string name, object value)
         {
             var entry = archive.CreateEntry(name, CompressionLevel.Optimal);
@@ -292,18 +293,102 @@ public sealed class LettersArchive
         }
         AddJson(zip, "letters.json", letters);
         AddJson(zip, "revisions.json", letters.ToDictionary(d => d.Id.ToString("N"), d => d.Revision));
-        AddJson(zip, "history.json", SqlServerLettersBackup.ExportHistory(_connectionString));
-        foreach (var folder in new[] { "files", "exports" })
+        AddJson(zip, "history.json", snapshot.History);
+        AddJson(zip, "releases.json", snapshot.Releases);
+        WriteCommittedFiles(zip, snapshot, Resolve);
+    }
+
+    // Only immutable files referenced by the committed SQL snapshot belong to
+    // a logical backup. In particular, never enumerate another client's staged
+    // or not-yet-committed files, which may disappear on its rollback.
+    private static Dictionary<string, string> CollectOriginals(IReadOnlyList<LetterDocument> letters,
+        IReadOnlyList<SqlServerLettersBackup.HistoryRecord> histories)
+    {
+        var originals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        void AddOriginals(LetterDocument document)
         {
-            foreach (var file in GmcSmeta.Core.Demo.DemoArchivePaths.EnumerateProfileFiles(Path.Combine(Root, folder)))
+            foreach (var file in document.Files)
             {
-                var name = Path.GetRelativePath(Root, file).Replace('\\', '/');
-                if (name.Split('/').Any(x => x.StartsWith(".stage-", StringComparison.Ordinal) ||
-                                            x.Contains(".tmp-", StringComparison.Ordinal)))
-                    continue;
-                zip.CreateEntryFromFile(file, name, CompressionLevel.Optimal);
+                var path = LettersRules.SafeArchiveRelative(file.Path, "files");
+                if (!originals.TryAdd(path, file.Sha256) &&
+                    !originals[path].Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Несогласованная контрольная сумма оригинала: " + path);
             }
         }
+        foreach (var doc in letters) AddOriginals(doc);
+        foreach (var history in histories)
+        {
+            var doc = JsonSerializer.Deserialize<LetterDocument>(history.PayloadJson, LettersRules.Json)
+                ?? throw new InvalidDataException("Повреждена история письма.");
+            if (doc.Id != history.LetterId) throw new InvalidDataException("История относится к другому письму.");
+            AddOriginals(doc);
+        }
+        return originals;
+    }
+
+    internal static void WriteCommittedFiles(ZipArchive zip, SqlServerLettersBackup.ArchiveSnapshot snapshot,
+        Func<string, string, string> resolve)
+    {
+        var originals = CollectOriginals(snapshot.Letters, snapshot.History);
+        var lettersById = snapshot.Letters.ToDictionary(doc => doc.Id);
+        var expectedReleases = snapshot.Letters.SelectMany(doc => doc.Releases.Select(path => (doc.Id, Path: path)))
+            .ToHashSet();
+        if (expectedReleases.Count != snapshot.Releases.Count)
+            throw new InvalidDataException("Опись выпусков не соответствует письмам.");
+        var entries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var buffer = new byte[81920];
+
+        void Claim(string name)
+        {
+            if (name.Any(char.IsControl) || !entries.Add(name))
+                throw new InvalidDataException("Недопустимый или повторный путь резервной копии: " + name);
+        }
+        void CopyVerified(string name, string folder, string expected)
+        {
+            Claim(name);
+            using var input = File.OpenRead(resolve(name, folder));
+            using var output = zip.CreateEntry(name, CompressionLevel.Optimal).Open();
+            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            int count;
+            while ((count = input.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                digest.AppendData(buffer, 0, count);
+                output.Write(buffer, 0, count);
+            }
+            if (!Convert.ToHexString(digest.GetHashAndReset()).Equals(expected, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Файл изменён или повреждён: " + name);
+        }
+
+        foreach (var (path, hash) in originals) CopyVerified(path, "files", hash);
+        foreach (var receipt in snapshot.Releases)
+        {
+            var path = LettersRules.SafeArchiveRelative(receipt.Path, "exports");
+            if (!expectedReleases.Remove((receipt.LetterId, receipt.Path)))
+                throw new InvalidDataException("Выпуск относится к другому письму: " + path);
+            var manifestName = path + "/Состав.json";
+            Claim(manifestName);
+            // Hash, parse and archive the same manifest bytes, not three
+            // independently opened copies of a file.
+            var manifest = File.ReadAllBytes(resolve(manifestName, "exports"));
+            if (!Convert.ToHexString(SHA256.HashData(manifest)).Equals(receipt.ManifestSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Опись выпуска не совпадает с SQL: " + path);
+            using var doc = JsonDocument.Parse(manifest);
+            var fingerprint = doc.RootElement.TryGetProperty("fingerprint", out var fingerprintField)
+                ? fingerprintField.GetString() ?? "" : LettersRules.Fingerprint(lettersById[receipt.LetterId]);
+            if (fingerprint != receipt.Fingerprint ||
+                doc.RootElement.GetProperty("combined").GetBoolean() != receipt.Combined)
+                throw new InvalidDataException("Реквизиты выпуска не совпадают с SQL: " + path);
+            using (var output = zip.CreateEntry(manifestName, CompressionLevel.Optimal).Open())
+                output.Write(manifest);
+            foreach (var file in doc.RootElement.GetProperty("files").EnumerateArray())
+            {
+                var relative = file.GetProperty("file").GetString() ?? "";
+                // Do not allow paths escaping the specific immutable release.
+                var name = LettersRules.SafeArchiveRelative(path + "/" + relative, "exports");
+                CopyVerified(name, "exports", file.GetProperty("sha256").GetString() ?? "");
+            }
+        }
+        if (expectedReleases.Count != 0) throw new InvalidDataException("Не все выпуски найдены.");
     }
 
     public static void ValidateRestoreZip(string zipPath)
@@ -317,7 +402,7 @@ public sealed class LettersArchive
             var s = e.FullName;
             if (s.Contains('\\') || s.StartsWith('/') || s.Contains(':') ||
                 s.Split('/').Any(x => x is "." or "..") ||
-                !(s is "letters.json" or "revisions.json" or "history.json" || s.StartsWith("files/", StringComparison.Ordinal) ||
+                !(s is "letters.json" or "revisions.json" or "history.json" or "releases.json" || s.StartsWith("files/", StringComparison.Ordinal) ||
                   s.StartsWith("exports/", StringComparison.Ordinal)) ||
                 !names.Add(s))
                 throw new InvalidDataException("Недопустимый ZIP path: " + s);
@@ -378,14 +463,6 @@ public sealed class LettersArchive
                 if (revisions?.TryGetValue(doc.Id.ToString("N"), out var revision) == true)
                     doc.Revision = revision;
                 LettersRules.Validate(doc);
-                foreach (var attachment in doc.Files)
-                {
-                    var path = Path.Combine(staging, attachment.Path.Replace('/', Path.DirectorySeparatorChar));
-                    using var file = File.OpenRead(path);
-                    if (!Convert.ToHexString(SHA256.HashData(file)).Equals(
-                        attachment.Sha256, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("Контрольная сумма оригинала не совпадает: " + attachment.Title);
-                }
             }
             var historyFile = Path.Combine(staging, "history.json");
             var history = File.Exists(historyFile)
@@ -393,6 +470,23 @@ public sealed class LettersArchive
                     File.ReadAllText(historyFile), LettersRules.Json)
                 : null;
             history ??= new();
+            var receiptsPath = Path.Combine(staging, "releases.json");
+            var expectedReceipts = File.Exists(receiptsPath)
+                ? JsonSerializer.Deserialize<List<SqlServerLettersBackup.ReleaseRecord>>(
+                    File.ReadAllText(receiptsPath), LettersRules.Json)
+                    ?? throw new InvalidDataException("Повреждена опись выпусков.")
+                : null;
+            // Old ZIPs did not promise complete historical originals or SQL
+            // release receipts; preserve their original restore compatibility.
+            var originals = CollectOriginals(docs, expectedReceipts is null
+                ? Array.Empty<SqlServerLettersBackup.HistoryRecord>() : history);
+            foreach (var (relative, hash) in originals)
+            {
+                var path = Path.Combine(staging, relative.Replace('/', Path.DirectorySeparatorChar));
+                using var file = File.OpenRead(path);
+                if (!Convert.ToHexString(SHA256.HashData(file)).Equals(hash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Контрольная сумма оригинала не совпадает: " + relative);
+            }
             var releases = new List<SqlServerLettersBackup.ReleaseRecord>();
             foreach (var doc in docs)
             {
@@ -402,7 +496,8 @@ public sealed class LettersArchive
                     var releaseDir = Path.GetFullPath(Path.Combine(staging,
                         relative.Replace('/', Path.DirectorySeparatorChar)));
                     var manifest = Path.Combine(releaseDir, "Состав.json");
-                    using var document = JsonDocument.Parse(File.ReadAllText(manifest));
+                    var manifestBytes = File.ReadAllBytes(manifest);
+                    using var document = JsonDocument.Parse(manifestBytes);
                     foreach (var file in document.RootElement.GetProperty("files").EnumerateArray())
                     {
                         var item = file.GetProperty("file").GetString() ?? "";
@@ -423,10 +518,19 @@ public sealed class LettersArchive
                     var fingerprint = document.RootElement.TryGetProperty("fingerprint", out var field)
                         ? field.GetString() ?? "" : LettersRules.Fingerprint(doc);
                     var combined = document.RootElement.GetProperty("combined").GetBoolean();
-                    using var manifestStream = File.OpenRead(manifest);
                     releases.Add(new SqlServerLettersBackup.ReleaseRecord(doc.Id, relative,
-                        fingerprint, Convert.ToHexString(SHA256.HashData(manifestStream)).ToLowerInvariant(), combined));
+                        fingerprint, Convert.ToHexString(SHA256.HashData(manifestBytes)).ToLowerInvariant(), combined));
                 }
+            }
+            if (expectedReceipts is not null)
+            {
+                static SqlServerLettersBackup.ReleaseRecord NormalizeHash(SqlServerLettersBackup.ReleaseRecord receipt) =>
+                    receipt with { ManifestSha256 = receipt.ManifestSha256.ToLowerInvariant() };
+                var receiptSet = expectedReceipts.Select(NormalizeHash).ToHashSet();
+                if (receiptSet.Count != expectedReceipts.Count || receiptSet.Count != releases.Count ||
+                    !receiptSet.SetEquals(releases.Select(NormalizeHash)))
+                    throw new InvalidDataException("Файлы выпусков не совпадают с SQL-описью резервной копии.");
+                releases = expectedReceipts; // restore the captured SQL values, not reconstructed receipts
             }
             GmcSmeta.Core.Demo.DemoMode.ProfilePath(staging);
             GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination);

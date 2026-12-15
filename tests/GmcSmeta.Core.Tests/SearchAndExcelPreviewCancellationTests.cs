@@ -32,6 +32,48 @@ public sealed class SearchAndExcelPreviewCancellationTests
     }
 
     [Fact]
+    public async Task OwnedSearchRejectsUnownedTargetsBeforeSql()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await SqlServerWorkspaceNavigation.SearchOwnedAsync(
+                "Server=localhost;Database=master;Integrated Security=true",
+                "unowned", null, "Договор", CancellationToken.None));
+    }
+
+    [Fact]
+    public void OwnedSearchKeepsSnapshotAndContextThroughResultNavigation()
+    {
+        var sql = Source("GmcSmeta.Core/Db/SqlServerWorkspaceNavigation.cs");
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", sql);
+        Assert.Contains("SearchOnConnectionAsync(conn, tx, query, ct)", sql);
+        Assert.Contains("ReadAgreementHitsAsync(conn, tx, words, hits, cancellationToken)", sql);
+        Assert.Contains("if (tx is null || words.Length == 0)", sql);
+        Assert.Contains("if (words.Length == 0) return hits;", sql);
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)", sql);
+        Assert.Contains("new SqlCommand(objectSql + \";\" +", sql);
+        Assert.Contains("(legalEnabled ? AgreementSearchSql(words) + \";\" : \"\")", sql);
+        Assert.Contains("contractSql + \";\" + positionSql + \";\"", sql);
+        var batch = sql[sql.IndexOf("new SqlCommand(objectSql", StringComparison.Ordinal)..
+            sql.IndexOf("else\n        {\n            if (legalEnabled)\n                await ReadAgreementHitsAsync", StringComparison.Ordinal)];
+        var objects = batch.IndexOf("await ReadObjects(reader)", StringComparison.Ordinal);
+        var agreement = batch.IndexOf("await AppendAgreementHitsAsync(reader", StringComparison.Ordinal);
+        var contracts = batch.IndexOf("await ReadContracts(reader)", StringComparison.Ordinal);
+        var positions = batch.IndexOf("await ReadPositions(reader)", StringComparison.Ordinal);
+        Assert.True(objects >= 0 && agreement > objects && contracts > agreement && positions > contracts);
+        Assert.Contains("if (!await reader.NextResultAsync(cancellationToken)", batch);
+        Assert.Contains("if (await reader.NextResultAsync(cancellationToken)", batch);
+        var ui = Source("GmcSmeta.App/WorkspaceQueryWindows.cs");
+        Assert.Contains("if (_closed || !request.IsCurrent) return;\n            if (!CheckContext()) return;", ui);
+        Assert.Contains("if (!CheckContext() || _searchRequest.IsPending", ui);
+        var shell = Source("GmcSmeta.App/MainWindow.Navigation.cs");
+        Assert.Contains("DocumentFileRouteCurrent(route) &&", shell);
+        Assert.Contains("ReferenceEquals(PageHost.Content, host) &&", shell);
+        Assert.Contains("ReloadNavigationDataAsync(Current, dialog.SearchCursor)", shell);
+        Assert.Contains("Workspace.ReadOwnedNavigationAsync(connection, nonce, token, displayed)", shell);
+        Assert.Contains("contextCurrent?.Invoke() == false || nonce != ScopedShellNonce", shell);
+    }
+
+    [Fact]
     public void CancelledPreviewStopsBeforeSqlOrHashing()
     {
         using var cancellation = new CancellationTokenSource();
@@ -57,7 +99,7 @@ public sealed class SearchAndExcelPreviewCancellationTests
         Assert.True(guard >= 0 && publish > guard);
         var sql = Source("GmcSmeta.Core/Db/SqlServerExcelExistingUpdate.cs");
         Assert.Contains("SqlReadCancellation.Open(connectionString, token)", sql);
-        Assert.Contains("SqlReadCancellation.Scalar(cmd, token)", sql);
+        Assert.Contains("SqlWriteClientAdmission.ReadLegacyRevision(conn, token, tx)", sql);
         Assert.Contains("SHA256.HashDataAsync(stream, token)", sql);
         Assert.Contains("ExcelExistingUpdatePlan.Flatten(blocks, token)", sql);
         Assert.Contains("plan.MappingCandidates(source.Ordinal, token)", ui);

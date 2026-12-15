@@ -95,8 +95,8 @@ public partial class ContractActsWorkspace : UserControl
         InitializeComponent();
         EmbeddedEditor.ActsChanged += Editor_ActsChanged;
         EmbeddedEditor.GroupReportRequested += (_, report) => ShowEditorGroupReport(report);
-        Unloaded += (_, _) => { SuspendEditorGroupReport(); _allActs?.CancelOverviewRead(); InvalidateSummary(); };
-        Loaded += (_, _) => { EnsureAllActs(); ResumeSummaryIfNeeded(); };
+        Unloaded += (_, _) => { SuspendEditorGroupReport(); _allActs?.CancelOverviewRead(); InvalidateSummary(); UpdateOwnedProgressPolling(); };
+        Loaded += (_, _) => { EnsureAllActs(); ResumeSummaryIfNeeded(); UpdateOwnedProgressPolling(); };
         IsVisibleChanged += (_, _) =>
         {
             // A cached contract tab can be collapsed without being unloaded.
@@ -112,11 +112,13 @@ public partial class ContractActsWorkspace : UserControl
                 _allActs?.RequestRefresh();
                 ResumeSummaryIfNeeded();
             }
+            UpdateOwnedProgressPolling();
         };
     }
 
     public void Bind(string connectionString, int contractId, string title)
     {
+        if (_ownedKs2Nonce is not null) return; // an admitted owner must never fall back to legacy
         if (_bound && _contractId == contractId && _connectionString == connectionString)
         {
             if (_creatingAct || _treeCommandPending) return;
@@ -194,9 +196,9 @@ public partial class ContractActsWorkspace : UserControl
         if (ModeOptionsPanel is null || WorkspaceTreeToggle is null || CreateActPanel is null || EditorGroupHost is null) return;
         var acts = ActsPage.Visibility == Visibility.Visible;
         ModeOptionsPanel.Visibility = Visibility.Visible;
-        SettingsButton.Visibility = Visibility.Visible;
-        WorkspaceTreeToggle.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
-        CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
+        SettingsButton.Visibility = _ownedKs2Nonce is null ? Visibility.Visible : Visibility.Collapsed;
+        WorkspaceTreeToggle.Visibility = acts && _ownedKs2Nonce is null ? Visibility.Visible : Visibility.Collapsed;
+        CreateActPanel.Visibility = acts && _ownedKs2Nonce is null ? Visibility.Visible : Visibility.Collapsed;
     }
 
 
@@ -229,7 +231,10 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (CurrentSettingsTarget(sender) is not { } target || !EmbeddedEditor.TryCommitWorkspaceNavigation()) return;
         if (CurrentSettingsTarget(sender) is null) return;
-        var dlg = new KsRequisitesWindow(target.Connection, target.Document);
+        bool LegacyTargetCurrent() => _ownedKs2Nonce is null && _bound && IsLoaded && IsVisible &&
+            target.Connection == _connectionString && target.Document == _contractId &&
+            ReferenceEquals(target.Overview, _allActs);
+        var dlg = new KsRequisitesWindow(target.Connection, target.Document, LegacyTargetCurrent);
         var owner = Window.GetWindow(this);
         if (owner is not null) dlg.Owner = owner;
         dlg.ShowDialog();
@@ -238,6 +243,11 @@ public partial class ContractActsWorkspace : UserControl
     private void EnsureAllActs()
     {
         if (!_bound || !IsLoaded || !IsVisible || _allActs is not null) return;
+        if (_ownedKs2Nonce is { } ownedNonce)
+        {
+            EnsureOwnedKs3(ownedNonce);
+            return;
+        }
         var overview = new AllContractActsWindow(_connectionString, _contractId, _title);
         overview.CanReadOverview = () => ReferenceEquals(_allActs, overview) && !_creatingAct && !_treeCommandPending && IsLoaded && IsVisible && ActsPage.IsVisible;
         overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsVisible &&
@@ -337,6 +347,17 @@ public partial class ContractActsWorkspace : UserControl
     private void ShowMode(string mode)
     {
         var progress = mode == "progress";
+        if (progress && _ownedKs2Nonce is not null)
+        {
+            if (!EmbeddedEditor.TryCommitWorkspaceNavigation() ||
+                EmbeddedEditor.ScopedReadCursor is not { IsPartial: false } cursor ||
+                (_ownedProgressEpoch is Guid expected && expected != cursor.ProtocolEpoch))
+            {
+                ActsMode.IsChecked = true;
+                return;
+            }
+            _ownedProgressEpoch = cursor.ProtocolEpoch;
+        }
         if (progress)
         {
             SuspendEditorGroupReport();
@@ -347,6 +368,7 @@ public partial class ContractActsWorkspace : UserControl
         SummaryBarPanel.Visibility = progress ? Visibility.Visible : Visibility.Collapsed;
         ApplyModeBarLayout();
         UpdateTreeCommandState();
+        UpdateOwnedProgressPolling();
         if (progress && _bound && IsLoaded) _ = RefreshSummaryAsync();
         else if (!progress)
         {
@@ -383,6 +405,8 @@ public partial class ContractActsWorkspace : UserControl
     private void ClearSummarySnapshot()
     {
         _summaryRevision = "";
+        _ownedProgressCursor = null;
+        _ownedProgressKinds = null;
         _summary = null;
         _totals = null;
         _extras = Array.Empty<SqlServerActs.ExtraRow>();
@@ -400,6 +424,11 @@ public partial class ContractActsWorkspace : UserControl
     {
         if (!_bound || !IsLoaded || !IsVisible || SummaryPage.Visibility != Visibility.Visible ||
             _summaryCancellation is not null) return;
+        if (_ownedKs2Nonce is { } nonce)
+        {
+            await RefreshOwnedProgressAsync(nonce);
+            return;
+        }
         var knownRevision = _summary is null ? "" : _summaryRevision;
         _summaryExportCancellation?.Cancel();
         var version = ++_summaryVersion;
@@ -417,7 +446,7 @@ public partial class ContractActsWorkspace : UserControl
                 for (var attempt = 0; attempt < 2; attempt++)
                 {
                     token.ThrowIfCancellationRequested();
-                    var before = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
+                    var before = await SqlWriteClientAdmission.ReadLegacyRevisionAsync(conn, token).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(before) && before == knownRevision)
                         return (Sheet: (SqlServerActs.SummaryData?)null, Extra: (IReadOnlyList<SqlServerActs.ExtraRow>?)null,
                             Totals: (ContractTotals?)null, Revision: before);
@@ -430,7 +459,7 @@ public partial class ContractActsWorkspace : UserControl
                     else (totals, rules) = Totals.ReadOneWithRules(conn, contractId, token);
                     var (sheet, extra) = SqlServerActs.SummaryWithExtras(conn, contractId, token,
                         common?.Acts, rules, totals?.Form);
-                    var after = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
+                    var after = await SqlWriteClientAdmission.ReadLegacyRevisionAsync(conn, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     if (!string.IsNullOrEmpty(before) && before == after)
                         return (Sheet: (SqlServerActs.SummaryData?)sheet, Extra: (IReadOnlyList<SqlServerActs.ExtraRow>?)extra, Totals: totals, Revision: before);
@@ -445,16 +474,7 @@ public partial class ContractActsWorkspace : UserControl
                 StartupTrace.Mark("ks_progress_revision_hit");
                 return;
             }
-            ClearSummarySnapshot();
-            _summary = summary;
-            _extras = extras!;
-            _totals = totals;
-            _summaryRevision = revision;
-            _summaryActs = summary.Acts.ToList();
-            BuildSummaryColumns();
-            FillSummaryTiles();
-            ApplySummaryFilter();
-            BuildExtra();
+            PublishProgress(summary, extras!, totals, revision);
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
@@ -471,6 +491,21 @@ public partial class ContractActsWorkspace : UserControl
         {
             if (ReferenceEquals(_summaryCancellation, cancellation)) _summaryCancellation = null;
         }
+    }
+
+    private void PublishProgress(SqlServerActs.SummaryData summary,
+        IReadOnlyList<SqlServerActs.ExtraRow> extras, ContractTotals? totals, string revision)
+    {
+        ClearSummarySnapshot();
+        _summary = summary;
+        _extras = extras;
+        _totals = totals;
+        _summaryRevision = revision;
+        _summaryActs = summary.Acts.ToList();
+        BuildSummaryColumns();
+        FillSummaryTiles();
+        ApplySummaryFilter();
+        BuildExtra();
     }
 
     private void BuildSummaryColumns()

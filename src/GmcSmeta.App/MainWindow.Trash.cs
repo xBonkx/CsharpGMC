@@ -13,7 +13,8 @@ public partial class MainWindow
     // an explicit inherited owned binding, not a new startup admission.
     private readonly Guid _shellTrashSession = Guid.NewGuid();
     private readonly OrderedWriteGate _shellTrashOrder = new();
-    private sealed record ShellTrashPending(SqlWritePreparedCommand Command, SqlWriteExecutionResult? Confirmed = null);
+    private sealed record ShellTrashPending(string Connection, string Nonce, SqlWriteFeedCursor Cursor,
+        SqlWritePreparedCommand Command, SqlWriteExecutionResult? Confirmed = null);
     private ShellTrashPending? _shellTrashPending;
     private bool _shellTrashBusy;
 
@@ -31,6 +32,12 @@ public partial class MainWindow
     {
         if (_shellTrashBusy || _startupClosed || _sqlConnectionString is not { } connection ||
             ScopedShellNonce != nonce) return;
+        if (_shellTrashPending is { } unresolved &&
+            (unresolved.Connection != connection || unresolved.Nonce != nonce))
+        {
+            StatusText.Text = "Операция корзины относится к прежнему подключению. Вернитесь к нему для сверки; повтор запрещён.";
+            return;
+        }
         _shellTrashBusy = true;
         var enabled = RootLayout.IsEnabled;
         var blocked = false;
@@ -43,13 +50,16 @@ public partial class MainWindow
             {
                 if (source is EstimateView editing && !editing.CanTransferDocument)
                     throw new InvalidOperationException("Завершите текущие правки и сверку.");
+                var displayed = RequireScopedShellCursor();
                 var cursor = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce,
-                    (conn, tx, ct) => SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct), default);
-                if (_startupClosed || ScopedShellNonce != nonce || generation != _estimateOpenGeneration ||
+                    (conn, tx, ct) => SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed), default);
+                if (_startupClosed || _sqlConnectionString != connection || ScopedShellNonce != nonce ||
+                    generation != _estimateOpenGeneration ||
                     !ReferenceEquals(source, PageHost.Content)) return;
                 var dialog = new TrashWindow(connection, nonce, 0, cursor.ProtocolEpoch) { Owner = this };
                 if (dialog.ShowDialog() != true) return;
-                if (_startupClosed || ScopedShellNonce != nonce || generation != _estimateOpenGeneration ||
+                if (_startupClosed || _sqlConnectionString != connection || ScopedShellNonce != nonce ||
+                    generation != _estimateOpenGeneration ||
                     !ReferenceEquals(source, PageHost.Content))
                     throw new InvalidOperationException("Контекст корзины изменился.");
                 var operation = Guid.NewGuid();
@@ -82,7 +92,8 @@ public partial class MainWindow
                 StatusText.Text = "Корзина: сохранение…";
                 var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_shellTrashSession, cursor.ProtocolEpoch,
                     command => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, command))));
-                _shellTrashPending = new(prepared);
+                var submitted = new ShellTrashPending(connection, nonce, cursor, prepared);
+                _shellTrashPending = submitted;
                 ContractCellSaveQueue.Receipt ack;
                 try { ack = await queue.EnqueueScoped(prepared, _shellTrashOrder.Reserve()); }
                 finally { await queue.SealScopedAndDrainAsync(); }
@@ -94,7 +105,7 @@ public partial class MainWindow
                     throw new InvalidOperationException(ack.Error ?? "Операция корзины отклонена.");
                 }
                 if (result is not null && SqlWriteReceipt.IsConfirmed(_shellTrashSession, prepared.Intent, result))
-                    _shellTrashPending = new(prepared, result);
+                    _shellTrashPending = submitted with { Confirmed = result };
             }
 
             CancelNavigationRefresh();
@@ -102,8 +113,10 @@ public partial class MainWindow
             blocked = true;
             StatusText.Text = "Корзина: сверка записи…";
             var pending = _shellTrashPending!;
+            if (_startupClosed || _sqlConnectionString != pending.Connection || ScopedShellNonce != pending.Nonce)
+                throw new SqlWriteDependencyException("Изменилось подключение операции корзины.");
             var confirmed = pending.Confirmed ?? await Task.Run(() =>
-                SqlWriteExecutor.ReconcileOwnedSchema32(connection, nonce, pending.Command.Intent));
+                SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, pending.Command.Intent));
             if (confirmed.State == SqlWriteExecutionState.ConfirmedFenced)
             {
                 _shellTrashPending = null;
@@ -114,11 +127,11 @@ public partial class MainWindow
             Workspace.ScopedObjectNavigation? restored;
             try
             {
-                restored = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+                restored = await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection, pending.Nonce, (conn, tx, ct) =>
                 {
                     var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
-                    if (cursor.ProtocolEpoch != pending.Command.Intent.ProtocolEpoch)
-                        throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
+                    if (!cursor.IsCompletedContinuationOf(pending.Cursor))
+                        throw new SqlWriteDependencyException("Изменилась история SQL корзины.");
                     var values = SqlServerTrash.ReadScopedLifecycleReceipt(conn, tx, pending.Command.Adapter, ct, out var identity);
                     if (values is null || !receipt.Changes.All(c => values.TryGetValue(c.Target, out var value) && c.After.Equals(value)))
                         throw new SqlWriteDependencyException("Текущие данные отличаются от квитанции.");
@@ -131,14 +144,17 @@ public partial class MainWindow
             catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException or FormatException)
             {
                 _shellTrashPending = null; // confirmed own COMMIT, never replay
-                NotifyScopedTrashCaches(pending.Command.Adapter);
-                StatusText.Text = "Операция подтверждена журналом, но результат изменился: " + ex.Message;
+                if (!_startupClosed && _sqlConnectionString == pending.Connection && ScopedShellNonce == pending.Nonce)
+                    NotifyScopedTrashCaches(pending.Command.Adapter);
+                StatusText.Text = "Операция подтверждена журналом, но результат изменился. Обновите список F5, не повторяйте запись: " + ex.Message;
                 return;
             }
             _shellTrashPending = null;
-            NotifyScopedTrashCaches(pending.Command.Adapter);
+            if (!_startupClosed && _sqlConnectionString == pending.Connection && ScopedShellNonce == pending.Nonce)
+                NotifyScopedTrashCaches(pending.Command.Adapter);
             RootLayout.IsEnabled = enabled;
-            if (!_startupClosed && ScopedShellNonce == nonce && generation == _estimateOpenGeneration &&
+            if (!_startupClosed && _sqlConnectionString == pending.Connection &&
+                ScopedShellNonce == pending.Nonce && generation == _estimateOpenGeneration &&
                 dataGeneration == _navigationDataGeneration && ReferenceEquals(source, PageHost.Content))
             {
                 if (restored is not null) PublishScopedTrashNavigation(nonce, restored);
@@ -150,7 +166,9 @@ public partial class MainWindow
         {
             LogError(ex);
             if (!_startupClosed)
-                StatusText.Text = "Корзина: " + ex.Message + (_shellTrashPending is not null
+                StatusText.Text = (_shellTrashPending is { Confirmed: not null }
+                    ? "Операция корзины подтверждена SQL. Не повторяйте запись; требуется обновление: "
+                    : "Корзина: ") + ex.Message + (_shellTrashPending is not null
                     ? " · Повторите сверку через корзину или F5, не повторяйте запись." : "");
         }
         finally

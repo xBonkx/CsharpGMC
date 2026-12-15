@@ -23,6 +23,7 @@ public partial class CompareDialog : Window
     private readonly List<(int Id, string Title)> _docs = new();
     private CompareResult? _result;
     private CompareDisplaySnapshot? _display;
+    private (int A, int B)? _displayedPair;
     private CancellationTokenSource? _loadCancellation;
     private CancellationTokenSource? _exportCancellation;
     private readonly SemaphoreSlim _readGate = new(1, 1);
@@ -63,6 +64,7 @@ public partial class CompareDialog : Window
         InfoText.Text = "Загрузка сравнения…";
         _initializing = false;
         Loaded += async (_, _) => { ComboA.Focus(); await RefreshAsync(); };
+        Activated += (_, _) => { if (_result is not null) RequireCurrentDisplayedScope(); };
         Closing += (_, e) => { if (_publishingExport) e.Cancel = true; };
         Closed += (_, _) =>
         {
@@ -106,6 +108,7 @@ public partial class CompareDialog : Window
         _loadCancellation?.Cancel();
         _exportCancellation?.Cancel();
         _loadCancellation = null;
+        _displayedPair = null;
         _result = null;
         _display = null;
         ExportButton.IsEnabled = false;
@@ -149,8 +152,9 @@ public partial class CompareDialog : Window
             }
             _result = snapshot.Result;
             _display = snapshot.Display;
+            _displayedPair = (a.Id, b.Id);
             ShowResult();
-            ExportButton.IsEnabled = !_exportBusy;
+            ExportButton.IsEnabled = !_exportBusy && _result is not null;
         }
         catch (Exception ex)
         {
@@ -166,9 +170,26 @@ public partial class CompareDialog : Window
         }
     }
 
+    private bool RequireCurrentDisplayedScope()
+    {
+        if (_scopedNonce is null) return true;
+        if (_displayedPair is { } pair &&
+            ComboA.SelectedItem is ComboItem a && a.Id == pair.A &&
+            ComboB.SelectedItem is ComboItem b && b.Id == pair.B &&
+            _scopedSelectionCurrent?.Invoke(pair.A, pair.B) == true) return true;
+        _displayedPair = null;
+        _result = null;
+        _display = null;
+        CompareGrid.ItemsSource = null;
+        TileMatValue.Text = TileSmrValue.Text = TileTotalValue.Text = TileCountValue.Text = "—";
+        ExportButton.IsEnabled = false;
+        InfoText.Text = "Контекст сравнения изменился. Откройте окно заново.";
+        return false;
+    }
+
     private void ShowResult()
     {
-        if (_display is not { } display) return;
+        if (!RequireCurrentDisplayedScope() || _display is not { } display) return;
         TileMatValue.Text = display.Materials;
         TileSmrValue.Text = display.Smr;
         TileTotalValue.Text = display.Total;
@@ -180,14 +201,15 @@ public partial class CompareDialog : Window
     /// <summary>Export the captured comparison snapshot, not a later combo selection.</summary>
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
-        if (_closed || _exportBusy || _result is not { } res) return;
+        if (_closed || _exportBusy || _result is not { } res || !RequireCurrentDisplayedScope()) return;
         var picker = new SaveFileDialog
         {
             Title = "Сохранить в Excel",
             Filter = "Excel (*.xlsx)|*.xlsx",
             FileName = XlsxExport.SanitizeFileName($"Сравнение — {res.TitleB}")
         };
-        if (picker.ShowDialog(this) != true || _closed || !ReferenceEquals(res, _result)) return;
+        if (picker.ShowDialog(this) != true || _closed || !ReferenceEquals(res, _result) ||
+            !RequireCurrentDisplayedScope()) return;
         var path = picker.FileName;
         _exportBusy = true;
         ExportButton.IsEnabled = false;
@@ -208,7 +230,8 @@ public partial class CompareDialog : Window
                 workbook.SaveAs(stream);
                 token.ThrowIfCancellationRequested();
             }), token);
-            if (_closed || token.IsCancellationRequested || !ReferenceEquals(res, _result)) return;
+            if (_closed || token.IsCancellationRequested || !ReferenceEquals(res, _result) ||
+                !RequireCurrentDisplayedScope()) return;
             // Publication is the commit boundary. Keep the captured comparison
             // and window alive until the potentially slow UNC rename completes.
             _publishingExport = true;
@@ -240,7 +263,7 @@ public partial class CompareDialog : Window
                 if (!_closed)
                 {
                     ComboA.IsEnabled = ComboB.IsEnabled = SwapButton.IsEnabled = true;
-                    ExportButton.IsEnabled = _result is not null;
+                    ExportButton.IsEnabled = _result is not null && RequireCurrentDisplayedScope();
                 }
             }
         }

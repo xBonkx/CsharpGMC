@@ -181,14 +181,16 @@ public static partial class SqlServerActs
         return (lines, available);
     }
 
+    internal const string ClosedByActsQuery =
+        "SELECT al.position_id, al.qty FROM dbo.act_lines al " +
+        "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid AND a.id != @exclude";
+
     /// <summary>Закрыто другими актами (acts.closed_by_acts): {позиция: Σ количеств}.</summary>
     public static Dictionary<long, decimal> ClosedByActs(SqlConnection conn, long contractId, long excludeActId,
         SqlTransaction? transaction = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand(
-            "SELECT al.position_id, al.qty FROM dbo.act_lines al " +
-            "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid AND a.id != @exclude", conn, transaction);
+        using var cmd = new SqlCommand(ClosedByActsQuery, conn, transaction);
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@exclude", SqlDbType.BigInt).Value = excludeActId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
@@ -449,18 +451,10 @@ public static partial class SqlServerActs
     internal static void ApplyDelete(SqlConnection conn,SqlTransaction tx,long actId,long contractId,
         string number,SqlServerKsExplicitGroups.DraftDeletionPlan? deletion=null,int? expectedLines=null,int rehearsalSchema=31)
     {
-        using (var log=new SqlCommand(
-            "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
-            "VALUES (@ts,@user,N'act',@id,N'delete',@details,@contract)",conn,tx))
-        {
-            log.Parameters.AddWithValue("@ts",DateTime.Now);
-            log.Parameters.AddWithValue("@user",ChangeLog.CurrentUser);
-            log.Parameters.AddWithValue("@id",actId);
-            log.Parameters.AddWithValue("@details","КС-2 № "+number+": удаление черновика");
-            log.Parameters.AddWithValue("@contract",contractId);
-            if(SqlDmlCount.Execute(log)!=1)
-                throw new InvalidDataException("Не подтверждён журнал удаления КС-2.");
-        }
+        // Legacy preserves audit ordering. Scoped exact witnesses were
+        // captured before this method; run audit after deleting the act
+        // so an audit trigger cannot alter an original just before deletion.
+        if(expectedLines is null) LogDelete();
         var extras = new List<long>();
         using (var candidates = new SqlCommand(
             "SELECT DISTINCT al.position_id FROM dbo.act_lines al " +
@@ -487,7 +481,25 @@ public static partial class SqlServerActs
                 throw new SqlWriteDependencyException("Удаление КС-2 не подтверждено.");
         }
         if (deletion is not null)
-            SqlServerKsExplicitGroups.PersistDraftDeletion(conn, tx, contractId, actId, deletion,rehearsalSchema);
+            SqlServerKsExplicitGroups.PersistDraftDeletion(conn, tx, contractId, actId, deletion,rehearsalSchema,
+                verifyAfter:expectedLines is null);
+        if(expectedLines is not null) LogDelete();
+
+        void LogDelete()
+        {
+            using (var log=new SqlCommand(
+                "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
+                "VALUES (@ts,@user,N'act',@id,N'delete',@details,@contract)",conn,tx))
+            {
+                log.Parameters.AddWithValue("@ts",DateTime.Now);
+                log.Parameters.AddWithValue("@user",ChangeLog.CurrentUser);
+                log.Parameters.AddWithValue("@id",actId);
+                log.Parameters.AddWithValue("@details","КС-2 № "+number+": удаление черновика");
+                log.Parameters.AddWithValue("@contract",contractId);
+                if(SqlDmlCount.Execute(log)!=1)
+                    throw new InvalidDataException("Не подтверждён журнал удаления КС-2.");
+            }
+        }
     }
 
     /// <summary>
@@ -993,6 +1005,27 @@ public static partial class SqlServerActs
         if (syncWork) SqlServerDatabase.SyncActWork(conn, tx, new[] { actId });
     }
 
+    // The scoped graph has already checked exact originals and remaining KP.
+    // Reuse ordinary quantity/cleanup/aggregate DML without a second graph
+    // calculation, transaction or positional-SMR synchronization per row.
+    internal static void ApplyExistingFormulaLineCore(SqlConnection conn,SqlTransaction tx,long actId,
+        long lineId,long positionId,decimal qty,string formula,bool outOfKp,double? restoredPrivateAggregate=null)
+    {
+        if(restoredPrivateAggregate is double native &&
+            (!outOfKp || qty<=Eps || native!=(double)qty))
+            throw new SqlWriteDependencyException("Нативный агрегат частной доппозиции не подтверждён.");
+        if(qty<=Eps)
+        {
+            DeleteActLineCore(conn,tx,actId,positionId,lineId);
+            if(outOfKp) CleanupOrphanExtra(conn,tx,positionId);
+        }
+        else
+        {
+            UpdateActLineQuantityCore(conn,tx,actId,positionId,qty,formula);
+            if(outOfKp) UpdateExtraQuantityTotalCore(conn,tx,positionId,restoredPrivateAggregate);
+        }
+    }
+
     private static void UpdateActLineQuantityCore(SqlConnection conn,SqlTransaction tx,
         long actId,long positionId,decimal qty,string formula)
     {
@@ -1005,10 +1038,18 @@ public static partial class SqlServerActs
         if(SqlDmlCount.Execute(update)!=1) throw new DBConcurrencyException("Объём строки КС не подтверждён.");
     }
 
-    private static void UpdateExtraQuantityTotalCore(SqlConnection conn,SqlTransaction tx,long positionId)
+    private static void UpdateExtraQuantityTotalCore(SqlConnection conn,SqlTransaction tx,long positionId,
+        double? restoredPrivateAggregate=null)
     {
-        using var update=new SqlCommand("UPDATE dbo.positions SET qty=@q WHERE id=@id AND out_of_kp=1",conn,tx);
-        update.Parameters.Add("@q",SqlDbType.Float).Value=(double)TotalLinesFor(conn,tx,positionId);
+        // The inverse of a native private Add value can restore the original
+        // unrounded aggregate, but only with its sole exact act line present.
+        // Normal edits still use the legacy rounded SUM.
+        var sql="UPDATE dbo.positions SET qty=@q WHERE id=@id AND out_of_kp=1";
+        if(restoredPrivateAggregate.HasValue)
+            sql+=" AND (SELECT COUNT_BIG(*) FROM dbo.act_lines WHERE position_id=@id)=1"+
+                " AND EXISTS(SELECT 1 FROM dbo.act_lines WHERE position_id=@id AND qty=@q)";
+        using var update=new SqlCommand(sql,conn,tx);
+        update.Parameters.Add("@q",SqlDbType.Float).Value=restoredPrivateAggregate??(double)TotalLinesFor(conn,tx,positionId);
         update.Parameters.Add("@id",SqlDbType.BigInt).Value=positionId;
         if(SqlDmlCount.Execute(update)!=1) throw new DBConcurrencyException("Общий объём доппозиции не подтверждён.");
     }
@@ -1076,7 +1117,7 @@ public static partial class SqlServerActs
         using var conn = SqlReadCancellation.Open(connectionString, token);
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var before = SqlReadCancellation.Revision(conn, token);
+            var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
             long contractId;
             using (var command = new SqlCommand(
                 "SELECT contract_id FROM dbo.acts WHERE id=@id", conn))
@@ -1090,7 +1131,7 @@ public static partial class SqlServerActs
             var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
             var report = KsGroupReport.CalculateSingle(scope, actId);
             var ownership = SqlServerKsContractScope.ReadLegalOwnership(conn, scope, token);
-            if (!string.IsNullOrWhiteSpace(before) && before == SqlReadCancellation.Revision(conn, token))
+            if (!string.IsNullOrWhiteSpace(before) && before == SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             {
                 if (ownership is not null)
                     KsLegalScopePolicy.RequireReport(scope, report, ownership, groupReport: false);

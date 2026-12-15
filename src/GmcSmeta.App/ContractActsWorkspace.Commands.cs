@@ -50,7 +50,7 @@ public partial class ContractActsWorkspace
     private sealed record SettingsTarget(string Connection, int Document, AllContractActsWindow? Overview,
         SqlServerKsContractScope.Scope? InitialCostsScope);
 
-    private bool CanOpenSettings => _bound && IsLoaded && IsVisible &&
+    private bool CanOpenSettings => _ownedKs2Nonce is null && _bound && IsLoaded && IsVisible &&
         !_creatingAct && !_treeCommandPending && _allActs?.IsBusy != true &&
         EmbeddedEditor.CanNavigateWorkspace;
 

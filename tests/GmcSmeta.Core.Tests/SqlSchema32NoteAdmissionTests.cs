@@ -51,12 +51,12 @@ public sealed class SqlSchema32NoteAdmissionTests
     public void AdditionalTextFieldsAreOwnedOnlyAndUseExistingValidation()
     {
         Assert.Equal("note", SqlNoteWriteBaseline.RequireTextField("note", false));
-        foreach (var field in new[] { "cost_color", "basis", "cost_note" })
+        foreach (var field in new[] { "cost_color", "basis", "cost_note", "name", "unit" })
         {
             Assert.Equal(field, SqlNoteWriteBaseline.RequireTextField(field, true));
             Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField(field, false));
         }
-        Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("name", true));
+        Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("system_id", true));
         Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("cost_color]--", true));
         SqlServerCostOperations.RequireCostFormatting("cost_color", "#E8F0FE");
         SqlServerCostOperations.RequireCostFormatting("cost_color", "");
@@ -118,14 +118,14 @@ public sealed class SqlSchema32NoteAdmissionTests
         const string ordinary = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
         var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 10, 2, 1);
         var mixed = new SqlNoteFeedPublicationGate(new(7, [1L], SqlPositionFeedFields.All), cursor).TryBegin()!;
-        Assert.Throws<InvalidOperationException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,mixed));
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,mixed); });
         var totals = new SqlNoteFeedPublicationGate(SqlNoteFeedView.ForTotalsArticles(7), cursor).TryBegin()!;
-        Assert.Throws<InvalidOperationException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,totals));
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,totals); });
         var financial = new SqlNoteFeedPublicationGate(SqlNoteFeedView.ForFinancialRows(7,[1L]), cursor).TryBegin()!;
-        Assert.Throws<ArgumentException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,financial));
+        Assert.Throws<ArgumentException>(() => { _ = SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,financial); });
         var note = new SqlNoteFeedPublicationGate(new(7, [1L]), cursor).TryBegin()!;
-        Assert.Throws<InvalidOperationException>(() => SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,note));
-        Assert.Throws<InvalidOperationException>(() => SqlPositionFeedBootstrap.CaptureOwnedSchema32NotesAsync(ordinary,Nonce,7,[1L]));
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlNoteFeedReadback.ReadOwnedSchema32Async(ordinary,Nonce,note); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlPositionFeedBootstrap.CaptureOwnedSchema32NotesAsync(ordinary,Nonce,7,[1L]); });
     }
 
     [Fact]
@@ -148,12 +148,18 @@ public sealed class SqlSchema32NoteAdmissionTests
 
     [Theory]
     [InlineData(SqlProcurementFieldCommand.FixtureKind)]
+    [InlineData(SqlServerProcurement.OwnedExtraDelete.FixtureKind)]
+    [InlineData(SqlServerProcurement.OwnedExtraCreate.FixtureKind)]
+    [InlineData(SqlServerProcurement.OwnedExtraEdit.FixtureKind)]
     [InlineData(SqlTotalsArticleCommand.FixtureKind)]
     [InlineData(SqlSmrModeCommand.FixtureKind)]
     [InlineData(SqlSystemSmrTransferCommand.FixtureKind)]
     [InlineData(SqlSectionRenameCommand.FixtureKind)]
     [InlineData(SqlSectionOrderCommand.FixtureKind)]
     [InlineData(SqlPositionOrderCommand.FixtureKind)]
+    [InlineData(SqlPositionTransferCommand.FixtureKind)]
+    [InlineData(SqlPositionIndentCommand.FixtureKind)]
+    [InlineData(SqlExcelAppendCommand.FixtureKind)]
     [InlineData(SqlActChargeCommand.FixtureKind)]
     [InlineData(SqlActQuantityCommand.FixtureKind)]
     [InlineData(SqlActExtraCommand.FixtureKind)]
@@ -193,17 +199,17 @@ public sealed class SqlSchema32NoteAdmissionTests
     {
         const string cs = "Server=localhost;Database=GmcSmetaPilot_Synthetic;Integrated Security=True";
         Assert.Throws<InvalidOperationException>(() => SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,Nonce,[(7L,1L)],SqlProcurementField.FactCost));
-        Assert.Throws<InvalidOperationException>(() => SqlProcurementFeedBootstrap.CaptureOwnedSchema32Async(cs,Nonce,7,[1L],SqlPositionFeedFields.ProcurementAll));
-        Assert.Throws<InvalidOperationException>(() => SqlTotalsArticleOriginal.CaptureOwnedSchema32Async(cs,Nonce,7));
-        Assert.Throws<InvalidOperationException>(() => SqlTotalsArticleFeed.CaptureOwnedSchema32Async(cs,Nonce,7));
-        Assert.Throws<InvalidOperationException>(() => SqlKsGroupCommand.CaptureOwnedSchema32Async(cs,Nonce,7));
-        Assert.Throws<InvalidOperationException>(() => SqlKsGroupCommand.CaptureOverviewOwnedSchema32Async(cs,Nonce,7));
-        Assert.Throws<InvalidOperationException>(() => SqlActAdjustmentCommand.CaptureOwnedSchema32Async(cs,Nonce,7,8));
-        Assert.Throws<InvalidOperationException>(() => SqlActAdjustmentCommand.CaptureSectionsAsync(cs,Nonce,7,8));
-        Assert.Throws<InvalidOperationException>(() => SqlContractDiscountCommand.CaptureOwnedSchema32Async(cs,Nonce,7));
-        Assert.Throws<InvalidOperationException>(() => SqlServerAttachments.CaptureOwnedSchema32Async(cs,Nonce,7));
-        Assert.Throws<InvalidOperationException>(() => SqlServerAgreementFiles.CaptureOwnedSchema32Async(cs,Nonce,1,7));
-        Assert.Throws<InvalidOperationException>(() => SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(cs,Nonce,1,7));
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlProcurementFeedBootstrap.CaptureOwnedSchema32Async(cs,Nonce,7,[1L],SqlPositionFeedFields.ProcurementAll); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlTotalsArticleOriginal.CaptureOwnedSchema32Async(cs,Nonce,7); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlTotalsArticleFeed.CaptureOwnedSchema32Async(cs,Nonce,7); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlKsGroupCommand.CaptureOwnedSchema32Async(cs,Nonce,7); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlKsGroupCommand.CaptureOverviewOwnedSchema32Async(cs,Nonce,7); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlActAdjustmentCommand.CaptureOwnedSchema32Async(cs,Nonce,7,8); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlActAdjustmentCommand.CaptureSectionsAsync(cs,Nonce,7,8); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlContractDiscountCommand.CaptureOwnedSchema32Async(cs,Nonce,7); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlServerAttachments.CaptureOwnedSchema32Async(cs,Nonce,7); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlServerAgreementFiles.CaptureOwnedSchema32Async(cs,Nonce,1,7); });
+        Assert.Throws<InvalidOperationException>(() => { _ = SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(cs,Nonce,1,7); });
     }
 
     private sealed class WrongAdapter(string kind = SqlSchema32NoteCommand.CommandKind) : ISqlWriteAdapter
@@ -218,7 +224,17 @@ public sealed class SqlSchema32NoteAdmissionTests
     public void ExecutorRejectsImpersonatedFixtureKindBeforePreparingSql()
     {
         var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
-        Assert.Equal(31, kinds.Length);
+        Assert.Equal(41, kinds.Length);
+        Assert.Contains(SqlPositionTransferCommand.FixtureKind, kinds);
+        Assert.Contains(SqlPositionIndentCommand.FixtureKind, kinds);
+        Assert.Contains(SqlServerProcurement.OwnedExtraCreate.FixtureKind, kinds);
+        Assert.Contains(SqlServerProcurement.OwnedExtraEdit.FixtureKind, kinds);
+        Assert.Contains(SqlServerProcurement.OwnedExtraDelete.FixtureKind, kinds);
+        Assert.Contains(SqlRootPositionInsertCommand.FixtureKind, kinds);
+        Assert.Contains(SqlExcelAppendCommand.FixtureKind, kinds);
+        Assert.Contains(SqlOwnedEmptyAgreementCreate.FixtureKind, kinds);
+        Assert.Contains(SqlServerProcurement.OwnedSheetInvoiceWrite.FixtureKind, kinds);
+        Assert.Contains(SqlServerWorkspace.SqlObjectHeaderCommand.FixtureKind, kinds);
         Assert.Contains(SqlStandaloneTrashRestoreCommand.FixtureKind, kinds);
         Assert.Contains(SqlTrashForgetCommand.FixtureKind, kinds);
         Assert.Equal(kinds.Length, kinds.Distinct(StringComparer.Ordinal).Count());

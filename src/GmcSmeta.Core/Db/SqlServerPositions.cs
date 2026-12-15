@@ -13,12 +13,8 @@ public static partial class SqlServerDatabase
 {
     private sealed record OrderedPosition(long Id, long? ParentId, int Order, string Name);
 
-    internal static string? LockRevision(SqlConnection conn, SqlTransaction tx)
-    {
-        using var cmd = new SqlCommand(
-            "SELECT [value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'", conn, tx);
-        return Convert.ToString(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
-    }
+    internal static string? LockRevision(SqlConnection conn, SqlTransaction tx) =>
+        SqlWriteClientAdmission.LockLegacyRevision(conn, tx);
 
     private static (long ObjectId, string DocumentName, bool Locked)? LoadPositionContract(
         SqlConnection conn, SqlTransaction tx, long contractId)

@@ -285,17 +285,38 @@ public static class Workspace
         return data;
     }
 
-    // Explicit shell refresh only. Unlike a trash write, a user-requested
-    // refresh needs the whole navigation list. Reuse the canonical batches
-    // within one owned snapshot, not the legacy global revision fence.
-    internal static Task<(List<ObjectRow> Objects, List<DocRow> Documents)> ReadOwnedNavigationAsync(
-        string connection, string nonce, CancellationToken token = default) =>
-        SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+    // Startup and explicit shell refresh need the whole navigation list.
+    // Reuse one projection within the caller's admitted owned Snapshot.
+    private static (List<ObjectRow> Objects, List<DocRow> Documents) ReadOwnedNavigationProjection(
+        Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
+        CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var totals = Totals.ReadSqlBatch(conn, null, out _, rehearsalSchema: 32, token: token, transaction: tx)
+            .ToDictionary(t => t.Id);
+        return ReadNavigationMetadata(conn, null, totals, token, tx);
+    }
+
+    internal static Task<(List<ObjectRow> Objects, List<DocRow> Documents, SqlWriteFeedCursor Cursor)> ReadOwnedNavigationAsync(
+        string connection, string nonce, CancellationToken token = default, SqlWriteFeedCursor? displayed = null)
+    {
+        ArgumentNullException.ThrowIfNull(displayed);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
-            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
-            var totals = Totals.ReadSqlBatch(conn, null, out _, rehearsalSchema: 32, token: ct, transaction: tx)
-                .ToDictionary(t => t.Id);
-            return ReadNavigationMetadata(conn, null, totals, ct, tx);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var navigation = ReadOwnedNavigationProjection(conn, tx, ct);
+            return (navigation.Objects, navigation.Documents, cursor);
+        }, token);
+    }
+
+    // Keep the initial cursor with the exact projection. Startup must prove
+    // its requested epoch before reading data, not just open the connection.
+    internal static Task<(List<ObjectRow> Objects, List<DocRow> Documents, SqlWriteFeedCursor Cursor)>
+        ReadOwnedStartupNavigationAsync(string connection, string nonce, Guid expectedEpoch, CancellationToken token) =>
+        SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(connection, nonce, expectedEpoch, (conn, tx, cursor, ct) =>
+        {
+            var navigation = ReadOwnedNavigationProjection(conn, tx, ct);
+            return (navigation.Objects, navigation.Documents, cursor);
         }, token);
 
     internal sealed record ScopedObjectNavigation(ObjectRow Object, IReadOnlyList<DocRow> Documents,
@@ -349,19 +370,44 @@ public static class Workspace
         return new(obj, documents, restoredDocumentId, cursor, cards, cardMode);
     }
 
+    // A link or workspace entry needs only the selected object and document
+    // metadata, never the other documents or monetary totals of the object.
+    internal static Task<(ObjectRow? Object, DocRow? Document, SqlWriteFeedCursor Cursor, DocRow? FullDocument)>
+        ReadOwnedDocumentLinkMetadataAsync(string connection, string nonce, int objectId, int contractId,
+            SqlWriteFeedCursor? displayed, int? fullId = null, CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var metadata = ReadNavigationMetadata(conn, objectId, null, ct, tx, contractId);
+            var parent = metadata.Objects.SingleOrDefault();
+            var document = metadata.Documents.SingleOrDefault();
+            if (parent is null || document?.ObjectId != parent.Id) document = null;
+            DocRow? full = null;
+            if (fullId is int id && document is { Kind: "kp", IsKpArchived: false } &&
+                (document.StageOf ?? document.Id) == id)
+            {
+                full = id == contractId ? document : ReadDocumentMetadata(conn, id, ct, tx);
+                if (full is not { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } ||
+                    full.ObjectId != document.ObjectId) full = null;
+            }
+            return (parent, document, cursor, full);
+        }, token);
+
     private static (List<ObjectRow> Objects, List<DocRow> Documents) ReadNavigationMetadata(
         Microsoft.Data.SqlClient.SqlConnection conn, int? objectId,
         IReadOnlyDictionary<int, ContractTotals>? totals, CancellationToken token = default,
-        Microsoft.Data.SqlClient.SqlTransaction? tx = null)
+        Microsoft.Data.SqlClient.SqlTransaction? tx = null, int? contractId = null)
     {
         token.ThrowIfCancellationRequested();
         using var timing = StartupTrace.Measure("navigation_sql_metadata");
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = ObjectQuery(objectId, sqlServer: true) + ";" +
-            DocumentQuery(objectId, legal: tx is null ? LegalMetadataEnabled(conn, token) :
+            DocumentQuery(objectId, contractId, legal: tx is null ? LegalMetadataEnabled(conn, token) :
                 SqlServerAgreements.Enabled(conn, tx, token), sqlServer: true);
         if (objectId is int id) AddObjectParameter(cmd, id);
+        if (contractId is int selected)
+            cmd.Parameters.Add("@contract", System.Data.SqlDbType.Int).Value = selected;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         var objects = ReadObjectRows(reader, token);
@@ -397,7 +443,8 @@ public static class Workspace
         static DocRow Metadata(DocRow d) => d with { Materials = 0m, Smr = 0m, Total = 0m, Positions = 0 };
         var expected = navigationDocuments.Where(d => d.ObjectId == obj.Id)
             .OrderBy(d => d.Id).Select(Metadata);
-        var actual = metadata.Documents.OrderBy(d => d.Id).Select(Metadata);
+        // Both metadata readers already return zero financial columns.
+        var actual = metadata.Documents.OrderBy(d => d.Id);
         token.ThrowIfCancellationRequested();
         return expected.SequenceEqual(actual);
     }
@@ -417,8 +464,8 @@ public static class Workspace
         token.ThrowIfCancellationRequested();
         if (transaction is not null && (!ReferenceEquals(transaction.Connection, conn) || rehearsalSchema is null))
             throw new InvalidOperationException("Transaction-bound cards require an explicitly validated schema.");
-        var all = allDocuments.Where(d => d.ObjectId == obj.Id).ToList();
-        var docs = Navigation.VisibleDocuments(obj, all, mode).ToList();
+        // VisibleDocuments already checks ObjectId; no second filtered list.
+        var docs = Navigation.VisibleDocuments(obj, allDocuments, mode).ToList();
         var counted = CountedDocumentIds(docs, mode);
         IReadOnlyDictionary<int, ContractFinance> finances;
         IReadOnlyDictionary<int, EstimateCardData>? estimates = null;
@@ -449,7 +496,7 @@ public static class Workspace
         using var projectionTiming = StartupTrace.Measure("object_cards_prepare");
         var docsById = docs.ToDictionary(d => d.Id);
         var cards = new List<ObjectDocumentCard>(docs.Count);
-        foreach (var doc in OrderDocumentCards(docs))
+        foreach (var doc in OrderDocumentCards(docs, docsById))
         {
             token.ThrowIfCancellationRequested();
             var estimate = estimates is null
@@ -467,7 +514,9 @@ public static class Workspace
         var heading = mode == NavigationMode.Kp ? null : AgreementPresentation.Heading(
             cards.Select(c => (c.Document, c.Estimate.Company)));
         if (heading is not null)
-            cards = cards.Select(c => c with { ShortAgreementTitle = c.Document.Kind == "main" }).ToList();
+            for (var i = 0; i < cards.Count; i++)
+                if (cards[i].Document.Kind == "main")
+                    cards[i] = cards[i] with { ShortAgreementTitle = true };
         var totals = cards.Where(c => counted.Contains(c.Id)).ToList();
         return new ObjectDocuments(cards, totals.Sum(c => c.Total), totals.Sum(c => c.Estimate.Statistics.Materials),
             totals.Sum(c => c.Estimate.Statistics.Smr), totals.Where(c => c.Estimate.VatTop).Sum(c => c.Estimate.Totals.Vat))
@@ -480,25 +529,61 @@ public static class Workspace
 
     public static HashSet<int> CountedDocumentIds(IReadOnlyList<DocRow> documents, NavigationMode mode)
     {
-        if (mode == NavigationMode.Kp)
-            return documents.Where(d => d.Kind == "kp" && !d.IsKpArchived && d.StageOf is null).OrderBy(d => d.Order).ThenBy(d => d.Id)
-                .TakeLast(1).Select(d => d.Id).ToHashSet();
-        var contracts = documents.Where(d => d.Kind is "main" or "dop").ToList();
-        return (contracts.Count > 0 ? contracts : documents.OrderBy(d => d.Order).ThenBy(d => d.Id).TakeLast(1))
-            .Select(d => d.Id).ToHashSet();
+        var counted = new HashSet<int>();
+        DocRow? latest = null;
+        foreach (var doc in documents)
+        {
+            if (mode == NavigationMode.Kp)
+            {
+                if (doc.Kind != "kp" || doc.IsKpArchived || doc.StageOf is not null)
+                    continue;
+            }
+            else if (doc.Kind is "main" or "dop")
+                counted.Add(doc.Id);
+
+            // Equivalent to OrderBy(Order).ThenBy(Id).TakeLast(1).
+            if (latest is null || doc.Order > latest.Order ||
+                (doc.Order == latest.Order && doc.Id >= latest.Id))
+                latest = doc;
+        }
+        if (counted.Count == 0 && latest is not null) counted.Add(latest.Id);
+        return counted;
     }
 
-    public static IReadOnlyList<DocRow> OrderDocumentCards(IReadOnlyList<DocRow> documents)
+    public static IReadOnlyList<DocRow> OrderDocumentCards(IReadOnlyList<DocRow> documents) =>
+        OrderDocumentCards(documents, documents.ToDictionary(d => d.Id));
+
+    private static IReadOnlyList<DocRow> OrderDocumentCards(IReadOnlyList<DocRow> documents,
+        IReadOnlyDictionary<int, DocRow> byId)
     {
-        var byId = documents.ToDictionary(d => d.Id);
-        bool Supplement(DocRow d) => d.BaseContractId is int id && byId.TryGetValue(id, out var parent)
-            && AgreementPresentation.IsSupplementOf(d, parent);
-        var ordered = documents.Where(d => !Supplement(d)).ToList();
-        foreach (var doc in documents.Where(Supplement))
+        var roots = new List<DocRow>();
+        var supplements = new Dictionary<int, List<DocRow>>();
+        foreach (var doc in documents)
         {
-            var index = ordered.FindIndex(d => d.Id == doc.BaseContractId) + 1;
-            while (index < ordered.Count && ordered[index].Kind == "dop" && ordered[index].BaseContractId == doc.BaseContractId) index++;
-            ordered.Insert(index, doc);
+            if (doc.BaseContractId is int id && byId.TryGetValue(id, out var parent)
+                && AgreementPresentation.IsSupplementOf(doc, parent))
+            {
+                if (!supplements.TryGetValue(id, out var children))
+                    supplements.Add(id, children = new List<DocRow>());
+                children.Add(doc);
+            }
+            else roots.Add(doc);
+        }
+        if (supplements.Count == 0) return roots;
+
+        // A valid supplement always belongs to a root main document.
+        // Match the old insert-after-siblings rule, even when an invalid
+        // legal link left a consecutive dop with the same base among roots.
+        var ordered = new List<DocRow>(documents.Count);
+        for (var i = 0; i < roots.Count; i++)
+        {
+            var doc = roots[i];
+            ordered.Add(doc);
+            if (!supplements.TryGetValue(doc.Id, out var children)) continue;
+            while (i + 1 < roots.Count && roots[i + 1].Kind == "dop" &&
+                roots[i + 1].BaseContractId == doc.Id)
+                ordered.Add(roots[++i]);
+            ordered.AddRange(children);
         }
         return ordered;
     }

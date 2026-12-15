@@ -24,7 +24,11 @@ public sealed class DocumentLinkMenuSourceTests
         Assert.Contains("internal void CreateGmcsLink(DocRow doc, string? expectedRevision = null)", links);
         Assert.Contains("GmcsDocumentLink.Serialize(doc,", links);
         Assert.Contains("db = \"\",", codec);
-        Assert.DoesNotContain("_sqlConnectionString", links);
+        // The connection is used only for the admitted read, not serialized.
+        var save = links[links.IndexOf("private void SaveDocumentLink(", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("_sqlConnectionString", save);
+        Assert.DoesNotContain("route.Connection", save);
+        Assert.DoesNotContain("route.Nonce", save);
         Assert.DoesNotContain("_sqlConnectionString", codec);
     }
 }

@@ -36,7 +36,7 @@ public partial class ActsEditorView
         !_building && !_loadingAct && !_loadFailed && !ActWritePending &&
         !_signed && !_contractLocked && _actId == actId &&
         (_scopedReadNonce is null ? !string.IsNullOrWhiteSpace(revision) && _revision == revision :
-            ScopedExtraRowAvailable(row)) &&
+            ScopedExtraCanSubmit && ScopedExtraRowAvailable(row)) &&
         _rows?.Contains(row) == true && !row.IsSection && row.OutOfKp &&
         row.InAct && !_sharedExtraIds.Contains(row.PositionId);
 
@@ -63,10 +63,11 @@ public partial class ActsEditorView
     private async Task MoveExtraFromMenuAsync(KsRowVm row, long actId, string revision, int direction, Func<bool> menuCurrent)
     {
         if (!menuCurrent() || !CanMoveExtra(row, actId, revision)) return;
+        var scoped=_scopedReadNonce is not null;
         var scopedTarget=CaptureScopedReadTarget();
         var displayed=_sheet;
         SqlActExtraCommand.Original? basis=null;
-        if(_scopedReadNonce is not null)
+        if(scoped)
         {
             if(scopedTarget is null || displayed is null) return;
             try { basis=await ReadScopedExtraAsync(scopedTarget,displayed,row.SystemId); }
@@ -113,7 +114,14 @@ public partial class ActsEditorView
             return;
         }
 
-        if(_scopedReadNonce is not null)
+        // A modal picker can pump a reload or switch the admitted context.
+        // Never submit an old selection, or fall through to the legacy writer.
+        if(scoped!=(_scopedReadNonce is not null) || !ReferenceEquals(displayed,_sheet))
+        {
+            SetStatus("Контекст перемещения изменился. Откройте команду снова.",true);
+            return;
+        }
+        if(scoped)
         {
             if(scopedTarget is null || basis is null || !IsCurrentReadCommand(scopedTarget)) return;
             try

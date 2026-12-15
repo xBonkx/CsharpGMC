@@ -52,9 +52,46 @@ public sealed class EstimateMutationGateCompletionSourceTests
     public void QueuedCellPassesExactContractToSqlGuard()
     {
         var queue = Source("EstimateView.QueueSave.cs");
-        Assert.Contains("edit.Input, _serverRevision, _contractId", queue);
+        var original=queue.IndexOf("var revision = _serverRevision;",StringComparison.Ordinal);
+        var exact=queue.IndexOf("edit.Input, revision, _contractId",StringComparison.Ordinal);
+        Assert.True(original>=0 && exact>original);
+        Assert.Contains("currentDocumentRevision: revision",queue);
+        var worker = queue.IndexOf("private ContractCellSaveQueue.Receipt WriteCellUnderLock(", StringComparison.Ordinal);
+        var protocol = queue.IndexOf("if (_scopedReadNonce is not null)", worker, StringComparison.Ordinal);
+        var save = queue.IndexOf("SqlServerDatabase.SaveCell(", worker, StringComparison.Ordinal);
+        Assert.True(worker >= 0 && protocol > worker && save > protocol);
+        var submission = queue.IndexOf("private async Task<bool> QueueSaveAsync", StringComparison.Ordinal);
+        var guard = queue.IndexOf("if (!ActiveEstimateDeleteWriter() || _visibleEstimateMode != \"estimate\")", submission, StringComparison.Ordinal);
+        var enqueue = queue.IndexOf("_cellSaveQueue.Enqueue(", submission, StringComparison.Ordinal);
+        Assert.True(submission >= 0 && guard > submission && enqueue > guard);
+        Assert.Contains("RejectUnsentLegacyInput(recovery);", queue[guard..enqueue]);
+        Assert.Contains("_cellRecovery.RecordFailure(recovery, false, message);", queue);
+        var group = Source("EstimateView.Groups.cs");
+        Assert.Contains("!ActiveEstimateWriter() || _visibleEstimateMode != \"estimate\"", group);
+        var groupGuard = group.IndexOf("!AcceptedCostWriteCurrent(_contractId, _sqlConnectionString, undo)", StringComparison.Ordinal);
+        var groupWrite = group.IndexOf("SqlServerDatabase.SaveGroup(", StringComparison.Ordinal);
+        Assert.True(groupGuard >= 0 && groupWrite > groupGuard);
         var cells = Source("EstimateView.Cells.cs");
         Assert.Contains("!ActiveEstimateWriter() || _visibleEstimateMode != \"estimate\"", cells);
+    }
+
+    [Fact]
+    public void LegacyUndoCapturesHistoryAndChecksOwnerAgainBeforeWorker()
+    {
+        var source = Source("EstimateView.Undo.cs");
+        var baseline = source.IndexOf("private async Task EnsureUndoBaselineAsync()", StringComparison.Ordinal);
+        var protocol = source.IndexOf("if (_scopedReadNonce is not null || undo is null", baseline, StringComparison.Ordinal);
+        var baselineRead = source.IndexOf("SqlServerUndo.ReadConsistent(", baseline, StringComparison.Ordinal);
+        Assert.True(baseline >= 0 && protocol > baseline && baselineRead > protocol);
+        var start = source.IndexOf("private async Task UndoRedoAsync", StringComparison.Ordinal);
+        var owner = source.IndexOf("var history = MainWindow.Undo;", start, StringComparison.Ordinal);
+        var wait = source.IndexOf("await _writeLock.WaitWithoutBaselineAsync();", start, StringComparison.Ordinal);
+        var guard = source.IndexOf("!ActiveEstimateWriter() || !ReferenceEquals(history, MainWindow.Undo)", wait, StringComparison.Ordinal);
+        var dispatch = source.IndexOf("history.DoUndo(", wait, StringComparison.Ordinal);
+        Assert.True(start >= 0 && owner > start && wait > owner && guard > wait && dispatch > guard);
+        Assert.Contains("UndoManager.ApplyStatus.Nothing", source[guard..dispatch]);
+        Assert.DoesNotContain("Forget(", source[guard..dispatch]);
+        Assert.Contains("history.DoRedo(", source[dispatch..]);
     }
 
     [Fact]
@@ -123,7 +160,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("CellEditRecoveryLedger.ResolveDraft(draftEdit", draft);
         Assert.Contains("WriteCellUnderLock(new ContractCellSaveQueue.Edit(", draft);
         Assert.Contains("RecordUnsentDraftEdits(batch.Buffered", draft);
-        Assert.Contains("if (e.Row.Item is not EditableEstimateRow { IsPendingInsert: true })", cells);
+        Assert.Contains("if (e.Row.Item is not EditableEstimateRow { IsPendingInsert: true } &&", cells);
+        Assert.Contains("_scopedReadNonce is null)\n            _publishedEstimateRevision",cells);
         Assert.Contains("pending.BufferedEdits.Enqueue(_cellRecovery.BeginDraft", single);
         Assert.Contains("ReconcileBulkInsert(est);", reload);
         foreach (var (name, count) in new[] {
@@ -161,7 +199,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var flush = insert.IndexOf("await FlushDraftEditsUnderLockAsync", StringComparison.Ordinal);
         Assert.True(reserve >= 0 && wait > reserve && pinned > wait && baseline > pinned &&
             send > baseline && receipt > send && map > receipt && flush > map);
-        Assert.Contains("baseline is null || baseline.ContractId != _contractId", insert);
+        Assert.Contains("_contractId != contractId", insert[wait..baseline]);
+        Assert.Contains("baseline is null || baseline.ContractId != contractId", insert[baseline..send]);
         Assert.Contains("insertDispatched && !insertReceiptReceived", insert);
         var delete = Source("EstimateView.DraftDelete.cs");
         Assert.Contains("realIds, revision, baseline", delete);
@@ -184,8 +223,11 @@ public sealed class EstimateMutationGateCompletionSourceTests
                 var end = code.IndexOf("RecordUnsentBulkEdits(ex.Message)", preview, StringComparison.Ordinal);
                 Assert.True(start >= 0 && end > preview);
                 var route = code[start..end];
-                Assert.Contains("var baseline = MoveWriteBaseline(revision);", route);
-                Assert.Contains("baseline is null || baseline.ContractId != _contractId", route);
+                Assert.True(route.Contains("var baseline = MoveWriteBaseline(revision);",StringComparison.Ordinal) ||
+                    route.Contains("var baseline = scoped ? null : MoveWriteBaseline(revision);",StringComparison.Ordinal));
+                Assert.Contains(name == "EstimateView.Import.cs"
+                    ? "baseline is null || baseline.ContractId != contract"
+                    : "baseline is null || baseline.ContractId != _contractId", route);
                 Assert.Contains("revision, baseline));", route);
                 Assert.Contains("writeReceiptReceived = true;", route);
                 Assert.Contains("writeDispatched && !writeReceiptReceived", route);
@@ -252,7 +294,11 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var map = draft.IndexOf("ResolveDraftDeleteIds(closure, ConfirmedDraftServerId)", StringComparison.Ordinal);
         var send = draft.IndexOf("SqlServerDatabase.DeletePositions(", StringComparison.Ordinal);
         Assert.True(hide >= 0 && wait > hide && map > wait && send > map);
-        Assert.Contains("realIds, revision", draft);
+        var owner = draft.IndexOf("bool OwnerCurrent() => ActiveEstimateDeleteWriter()", StringComparison.Ordinal);
+        var guard = draft.IndexOf("if (!OwnerCurrent() || snapshot.Locked", wait, StringComparison.Ordinal);
+        Assert.True(owner >= 0 && owner < hide && guard > wait && map > guard);
+        Assert.Contains("connection == _sqlConnectionString && contract == _contractId", draft);
+        Assert.Contains("connection, contract, realIds, revision, baseline", draft);
         Assert.Contains("if (!dispatched || receiptReceived)", draft);
         Assert.Contains("_draftDeleteConfirmedIds.UnionWith(closure)", draft);
         Assert.Contains("if (DraftDeleteConfirmationOpen || _stageCellConfirmation is not null)", reload);
@@ -270,8 +316,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
             foreach (var tail in calls.Skip(1))
             {
                 var confirm = tail.IndexOf("await WaitForDraftDeleteConfirmationAsync();", StringComparison.Ordinal);
-                var guard = tail.IndexOf("!BulkInsertWriteCurrent(snapshot, revision,", StringComparison.Ordinal);
-                Assert.True(confirm >= 0 && guard > confirm);
+                var dispatchGuard = tail.IndexOf("!BulkInsertWriteCurrent(snapshot, revision,", StringComparison.Ordinal);
+                Assert.True(confirm >= 0 && dispatchGuard > confirm);
             }
         }
     }
@@ -292,15 +338,23 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("var reservation = start && session.Nonce is null ? _writeLock.Reserve() : null", queue);
         Assert.Contains("DrainScopedStageCellsAsync(session)", queue);
         Assert.Contains("SqlWriteQueueMode.MaxPendingCommands", queue);
-        Assert.Contains("AcceptStageCell(snapshot, row, index, source, change, input)", inline);
+        Assert.Contains("AcceptStageCell(snapshot, row, index, source, change, input, graph)", inline);
         var scoped = Source("EstimateView.ScopedStages.cs");
         Assert.Contains("MatchesScopedAllocation(session.Snapshot, original, [edit.Before.SrcId], edit.Before)", scoped);
         Assert.Contains("await DispatchScopedEstimateAsync", scoped);
         Assert.Contains("prior.Matches(original, requireNativeIdentity: true)", scoped);
         Assert.Contains("MatchesFrozenStageSource(edit, original)", scoped);
         Assert.Contains("ReferenceEquals(session.Document, _estimate)", queue);
-        Assert.Contains("FreezeStageSourceGraph(row)", queue);
-        Assert.Contains("return AcceptStageCell(snapshot, row, index, source, change, input)", inline);
+        Assert.Contains("root != selected.Source", queue);
+        Assert.DoesNotContain("FreezeStageSourceGraph(row)", queue);
+        var freeze = inline.IndexOf("var graph = inputNonce is null ? null : FreezeStageSourceGraph(row);", StringComparison.Ordinal);
+        var confirm = inline.IndexOf("response = MessageBox.Show(", freeze, StringComparison.Ordinal);
+        var guard = inline.IndexOf("inputNonce != _scopedReadNonce", confirm, StringComparison.Ordinal);
+        var enqueue = inline.IndexOf("return AcceptStageCell(snapshot, row, index, source, change, input, graph)", guard, StringComparison.Ordinal);
+        Assert.True(freeze >= 0 && confirm > freeze && guard > confirm && enqueue > guard);
+        Assert.Contains("!ReferenceEquals(inputDocument, _estimate)", inline[guard..enqueue]);
+        Assert.Contains("new StageCellEdit(stage.Id, before, change, recovery, graph)", queue);
+        Assert.Contains("return AcceptStageCell(snapshot, row, index, source, change, input, graph)", inline);
         Assert.Contains("RecordScopedFinancialHistory(prepared, outcome.Confirmed, 0, stageBurst: true)", scoped);
         Assert.Contains("StageBurst: true", scoped);
         Assert.Contains("session.Waiting.TryDequeue", scoped);
@@ -319,7 +373,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("TryGetInlineStageDisplayRow(row.Id, out var source)", inline);
         Assert.Contains("source.Qty, source.PerStage, index, change.Row.PerStage[index]", inline);
         Assert.Contains("!ReferenceEquals(source, current)", inline);
-        Assert.Contains("stageCurrent ? 0 : System.Threading.Volatile.Read", formula);
+        Assert.Contains("var cellBurstCurrent = !stage && _formulaPicks.Count == 0",formula);
+        Assert.Contains("stageCurrent || cellBurstCurrent ? 0 : System.Threading.Volatile.Read", formula);
         Assert.Contains("TryGetInlineStageDisplayRow(row.Id, out var source)", formula);
         Assert.Contains("_stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0", reload);
         Assert.Contains("if (!await RefreshInlineStagesAsync())", reload);
@@ -468,5 +523,56 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("baseline.MatchesDocument(plan.DocumentBaseline)", spec);
         Assert.Contains("expected => expected == revision", spec);
         Assert.Contains("Актуализация подтверждена. Выполняется сверка…\", TargetCurrent,", spec);
+    }
+
+    [Fact]
+    public void EmptyScopedStageBatchRequestsAuthoritativeRefreshWithoutWriting()
+    {
+        var source = Source("EstimateView.InlineStages.Batch.cs");
+        var first = source.IndexOf("if (preview.Count == 0)", StringComparison.Ordinal);
+        Assert.True(first >= 0);
+        var last = source.IndexOf("if (preview.Any", first, StringComparison.Ordinal);
+        Assert.True(last > first);
+        var empty = source[first..last];
+        Assert.Contains("_scopedReadNonce is not null && ScopedStageReady(data)", empty);
+        Assert.Contains("ReferenceEquals(data, _inlineStagesData)", empty);
+        Assert.Contains("SelectedStageSourceIds().SequenceEqual(selected)", empty);
+        Assert.Contains("RequestRefresh();", empty);
+        Assert.DoesNotContain("SubmitScopedStage", empty);
+        Assert.DoesNotContain("ChangeSelected", empty);
+
+        var scoped = Source("EstimateView.ScopedStages.cs");
+        var selected = scoped[scoped.IndexOf("private async Task RunScopedStageBatchAsync", StringComparison.Ordinal)..];
+        var capture = selected.IndexOf("CaptureOwnedSelectionAsync(", StringComparison.Ordinal);
+        var plan = selected.IndexOf("CreateBatchOwnedSchema32(", StringComparison.Ordinal);
+        var noOp = selected.IndexOf("if (command is null) { RequestRefresh(); return; }", StringComparison.Ordinal);
+        var confirm = selected.IndexOf("if (!confirm()) return;", StringComparison.Ordinal);
+        var guard = selected.IndexOf("if (!Current())", confirm, StringComparison.Ordinal);
+        var submit = selected.IndexOf("await SubmitScopedStageAsync(", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && plan > capture && noOp > plan && confirm > noOp && guard > confirm && submit > guard);
+        Assert.Contains("SelectedStageSourceIds().SequenceEqual(selected)", selected[..plan]);
+        Assert.Contains("_scopedSession == session", selected[..plan]);
+        Assert.Contains("ReferenceEquals(estimate, _estimate)", selected[..plan]);
+        Assert.Contains("await PrepareScopedStageBatchAsync", selected[..plan]);
+        Assert.Contains("if (!Current())", selected[plan..noOp]);
+        Assert.DoesNotContain("CaptureOwnedSelectionAsync(", selected[confirm..submit]);
+
+        var whole = scoped[scoped.IndexOf("else if (action is \"put\" or \"clear\")", StringComparison.Ordinal)..];
+        capture = whole.IndexOf("CaptureOwnedSelectionAsync(", StringComparison.Ordinal);
+        plan = whole.IndexOf("CreateClearOwnedSchema32(", StringComparison.Ordinal);
+        confirm = whole.IndexOf("if (!ConfirmStageCommand(", StringComparison.Ordinal);
+        guard = whole.IndexOf("if (_scopedReadNonce != nonce || _scopedSession != session", confirm, StringComparison.Ordinal);
+        submit = whole.IndexOf("await SubmitScopedStageAsync(", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && plan > capture && confirm > plan && guard > confirm && submit > guard);
+        Assert.DoesNotContain("CaptureOwnedSelectionAsync(", whole[confirm..submit]);
+        Assert.Contains("await PrepareScopedStageBatchAsync", whole[..plan]);
+        Assert.Contains("!ReferenceEquals(estimate, _estimate) || !CanRunInlineStageCommand(snapshot)", whole[plan..confirm]);
+        Assert.Contains("!ReferenceEquals(estimate, _estimate) || !CanRunInlineStageCommand(snapshot)", whole[guard..submit]);
+        Assert.Contains("Task.Run<SqlWritePreparedCommand?>(() =>", scoped);
+        Assert.Contains("return command is null ? null : SqlWriteExecutor.Prepare(command.Intent, command);", scoped);
+
+        var owned = source.IndexOf("await RunScopedStageBatchAsync(data, action, stageId, selected, Confirm);", StringComparison.Ordinal);
+        var legacyConfirm = source.IndexOf("if (!Confirm()) return;", StringComparison.Ordinal);
+        Assert.True(owned >= 0 && legacyConfirm > owned);
     }
 }

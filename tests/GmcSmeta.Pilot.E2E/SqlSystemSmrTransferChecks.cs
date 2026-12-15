@@ -90,6 +90,33 @@ internal static class SqlSystemSmrTransferChecks
         var transferPlan = transfer.PrepareScope(transfer.Intent);
         if (!transferPlan.ConflictsWith(samePlan) || transferPlan.ConflictsWith(foreignPlan))
             throw new Exception("Transfer has wrong document scope.");
+        // Compare prepared domain plans of real financial and logical
+        // numeric commands, not just invented field keys. No extra DML.
+        SqlWriteScopePlan Article(SqlTotalsArticle article, decimal amount)
+        {
+            var command = SqlTotalsArticleCommand.Create(basis.Identity, Guid.NewGuid(), peer,
+                new Dictionary<SqlTotalsArticle, decimal?> { [article] = amount });
+            return command.PrepareScope(command.Intent);
+        }
+        SqlWriteScopePlan Number(long doc, long position, SqlPositionNumericField field, string input)
+        {
+            var command = SqlPurchasePriceKeyCommand.Create(
+                SqlPurchasePriceOriginal.ReadOriginal(cs, doc, position, field), Guid.NewGuid(), peer, input);
+            return command.PrepareScope(command.Intent);
+        }
+        var cost = Article(SqlTotalsArticle.PnrCost, 3m);
+        var otherCost = Article(SqlTotalsArticle.TransportCost, 4m);
+        var sameCost = Article(SqlTotalsArticle.PnrCost, 5m);
+        var amount = Article(SqlTotalsArticle.SmrAmount, 6m);
+        var work = Number(otherDocument, otherRow, SqlPositionNumericField.WorkSell, "13");
+        var quantity = Number(otherDocument, otherRow, SqlPositionNumericField.Quantity, "2+1");
+        var foreignQuantity = Number(document, row, SqlPositionNumericField.Quantity, "2+1");
+        if (cost.ConflictsWith(otherCost) || !cost.ConflictsWith(sameCost) ||
+            cost.ConflictsWith(work) || amount.ConflictsWith(quantity) ||
+            !transferPlan.ConflictsWith(cost) || !transferPlan.ConflictsWith(amount) ||
+            !transferPlan.ConflictsWith(work) || !transferPlan.ConflictsWith(quantity) ||
+            transferPlan.ConflictsWith(foreignQuantity))
+            throw new Exception("Financial field independence or transfer source fence is incorrect.");
         var rev = SqlServerDatabase.Revision(conn);
         var financial = SqlFinancialArticleSnapshot.CaptureAsync(cs, checked((int)otherDocument),
             includePlanningRows: true, includeClientAmounts: true).GetAwaiter().GetResult();
@@ -124,6 +151,29 @@ internal static class SqlSystemSmrTransferChecks
         var redo = inverse.CreateInverse(session, undone, Guid.NewGuid());
         var redone = Applied(Execute(redo));
         CheckCurrent(basis, true);
+        if (!redo.MatchesReadbackScope(Read()))
+            throw new Exception("Own transfer readback rejected its exact source.");
+        var staleUndo = redo.CreateInverse(session, redone, Guid.NewGuid());
+        WorkSell("13");
+        if (redo.MatchesReadbackScope(Read()))
+            throw new Exception("Transfer readback accepted a changed aggregate source.");
+        var peerBasis = Read();
+        var staleUndoResult = Execute(staleUndo);
+        var afterRejectedUndo = Read();
+        if (staleUndoResult.State != SqlWriteExecutionState.Rejected ||
+            staleUndoResult.ErrorType != nameof(SqlWriteDependencyException) ||
+            staleUndoResult.Receipt is not null ||
+            !peerBasis.SameSource(afterRejectedUndo) ||
+            !peerBasis.Identity.SmrMode.Equals(afterRejectedUndo.Identity.SmrMode) ||
+            !peerBasis.Entries.SequenceEqual(afterRejectedUndo.Entries))
+            throw new Exception("Stale transfer inverse overwrote the peer source or changed part of the transfer.");
+        if (SqlWriteExecutor.Reconcile(cs, staleUndo.Intent).State != SqlWriteExecutionState.ConfirmedFenced)
+            throw new Exception("Rejected transfer inverse did not prove absence of COMMIT.");
+        WorkSell("12.5");
+        if (Execute(staleUndo).State != SqlWriteExecutionState.ConfirmedFenced)
+            throw new Exception("A fenced stale inverse was replayed after its dependency was restored.");
+        if (!redo.MatchesReadbackScope(Read()))
+            throw new Exception("Transfer readback rejected restored aggregate source.");
         Applied(Execute(redo.CreateInverse(session, redone, Guid.NewGuid())));
         CheckCurrent(basis, false);
         Pass("system_smr_transfer_repeat_noop_and_own_atomic_undo_redo");

@@ -163,32 +163,32 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
         SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result);
         return SqlFeedSnapshot.RunOwnedSchema32Async(connection,FixtureNonce,(conn,tx,ct)=>
         {
-            var next=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,cursor);
-            long? created=operation==Operation.Create ? ReadCreatedTagId(conn,tx,CreationDetails,ct) : null;
+            // The original COMMIT is already proved by its receipt. Capture
+            // an independent current snapshot even if journal history changed.
+            var next=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            long? created=null;
+            if(operation==Operation.Create && next.IsCompletedContinuationOf(cursor))
+            {
+                try { created=ReadCreatedTagId(conn,tx,CreationDetails,ct); }
+                catch(SqlWriteDependencyException) { /* missing/ambiguous marker: do not select a guessed ID */ }
+            }
             return new Snapshot(next,SqlServerWorkspaceNavigation.ReadTags(conn,tx,ct),created);
         },token);
     }
 
-    internal long? RequireReadback(Snapshot snapshot,SqlWriteExecutionResult result)
+    internal (bool Matches,long? SelectedId) AssessReadback(Snapshot snapshot,SqlWriteExecutionResult result)
     {
         SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result);
-        var next=snapshot.Cursor;
-        if(next.IsPartial || next.ProtocolEpoch!=cursor.ProtocolEpoch ||
-            next.TrackingStartVersion!=cursor.TrackingStartVersion ||
-            next.JournalTableObjectId!=cursor.JournalTableObjectId || next.Version<cursor.Version)
-            throw new SqlWriteDependencyException("Поколение данных справочника изменилось.");
+        if(!snapshot.Cursor.IsCompletedContinuationOf(cursor)) return (false,null);
         if(operation==Operation.Delete)
-        {
-            if(snapshot.Rows.Any(r=>r.Id==original.Id))
-                throw new SqlWriteDependencyException("Подтверждённое удаление не видно в справочнике.");
-            return null;
-        }
-        var id=operation==Operation.Create ? snapshot.CreatedId ?? throw new SqlWriteDependencyException("Нет ID нового тега.") : original.Id;
+            return (!snapshot.Rows.Any(r=>r.Id==original.Id),null);
+        long? id=operation==Operation.Create ? snapshot.CreatedId : original.Id;
+        if(id is null) return (false,null);
         var row=snapshot.Rows.SingleOrDefault(r=>r.Id==id);
         if(row is null || (operation==Operation.Create ?
             (TagValues.FromDisplayed(row) with { Id=0,Key="" }) != desired :
             TagValues.FromDisplayed(row)!=desired))
-            throw new SqlWriteDependencyException("Подтверждённое изменение тега не видно в справочнике.");
-        return id;
+            return (false,null);
+        return (true,id);
     }
 }

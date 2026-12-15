@@ -13,6 +13,22 @@ public sealed class WorkspaceNavigationPolicyTests
             NavigationMode.Contracts, new[] { "kp" }, NavigationMode.Contracts));
         Assert.Equal(NavigationMode.Archive, WorkspaceNavigationPolicy.ForObject(true,
             NavigationMode.Contracts, Array.Empty<string>(), NavigationMode.Contracts));
+        var enumerations = 0;
+        IEnumerable<string> Kinds()
+        {
+            Assert.Equal(1, ++enumerations);
+            yield return "unknown";
+            yield return "main";
+            yield return "kp";
+        }
+        Assert.Equal(NavigationMode.Contracts, WorkspaceNavigationPolicy.ForObject(false,
+            NavigationMode.Contracts, Kinds()));
+        Assert.Equal(1, enumerations);
+        Assert.Equal(NavigationMode.Contracts, WorkspaceNavigationPolicy.ForObject(false,
+            NavigationMode.Kp, new[] { "unknown" }));
+        Assert.Equal(NavigationMode.Archive, WorkspaceNavigationPolicy.ForObject(true,
+            NavigationMode.Kp, Kinds()));
+        Assert.Equal(1, enumerations);
     }
 
     [Theory]
@@ -58,7 +74,7 @@ public sealed class WorkspaceNavigationPolicyTests
     public void PostWriteRefreshFencesPublicationAndCacheRechecksCurrentMetadata()
     {
         var nav = Source("MainWindow.Navigation.cs");
-        var start = nav.IndexOf("private async Task ReloadNavigationDataAsync()", StringComparison.Ordinal);
+        var start = nav.IndexOf("private async Task ReloadNavigationDataAsync(", StringComparison.Ordinal);
         var end = nav.IndexOf("private async Task ReloadNavigationAfterWriteAsync", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var read = nav[start..end];

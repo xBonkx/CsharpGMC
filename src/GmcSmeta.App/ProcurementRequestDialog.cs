@@ -46,6 +46,11 @@ public sealed class ProcurementRequestDialog : Window
     public IReadOnlyList<long> MarkedIds { get; private set; } = Array.Empty<long>();
     public string RequestNumber => _number.Text.Trim();
     public string Supplier => (_supplier.SelectedItem as SupplierChoice)?.Name ?? "";
+    internal bool OnlyNew => _onlyNew.IsChecked == true;
+    // Scoped owners prepare the exact complete intent before publishing Excel.
+    // The delegate performs local validation only, never dispatch or SQL.
+    internal Func<string, bool, IReadOnlyList<long>, string, SqlWritePreparedCommand>? PrepareMarking { get; init; }
+    internal SqlWritePreparedCommand? PreparedMarking { get; private set; }
 
     public ProcurementRequestDialog(
         ProcurementRequestPlanner.DocumentInfo document,
@@ -283,16 +288,33 @@ public sealed class ProcurementRequestDialog : Window
             line.PositionIds.AddRange(x.PositionIds);
             return line;
         }).ToArray();
-        var filename = $"Заявка №{number} {Supplier} {_document.ObjectName} {DateTime.Today:dd.MM.yyyy}.xlsx";
-        var success = XlsxExport.SaveCreatedWorkbook(this, filename,
-            () => ProcurementRequestExcel.Create(_document, Supplier, number, DateTime.Today,
-                _due.Text.Trim(), _note.Text.Trim(), Environment.UserName,
-                rows, _withPrices.IsChecked == true));
-        if (!success) return;
-        FileSaved = true;
-        MarkedIds = _mark.IsChecked == true
+        var supplier = Supplier;
+        var day = DateTime.Today;
+        var due = _due.Text.Trim();
+        var note = _note.Text.Trim();
+        var withPrices = _withPrices.IsChecked == true;
+        var marked = _mark.IsChecked == true
             ? rows.SelectMany(r => r.PositionIds).Distinct().ToArray()
             : Array.Empty<long>();
+        SqlWritePreparedCommand? prepared = null;
+        if (marked.Length != 0 && PrepareMarking is { } prepare)
+        {
+            try { prepared = prepare(supplier, OnlyNew, marked, number); }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Весь пакет отметки недоступен: " + ex.Message +
+                    "\nМожно снять «Отметить строки Заказано» и сохранить только Excel.", "Заявка");
+                return;
+            }
+        }
+        var filename = $"Заявка №{number} {supplier} {_document.ObjectName} {day:dd.MM.yyyy}.xlsx";
+        var success = XlsxExport.SaveCreatedWorkbook(this, filename,
+            () => ProcurementRequestExcel.Create(_document, supplier, number, day,
+                due, note, Environment.UserName, rows, withPrices));
+        if (!success) return;
+        FileSaved = true;
+        MarkedIds = marked;
+        PreparedMarking = prepared;
         DialogResult = true;
     }
 }

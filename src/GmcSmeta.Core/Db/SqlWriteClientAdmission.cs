@@ -9,16 +9,90 @@ public static class SqlWriteClientAdmission
 {
     // Reject even incomplete protocol installation. Ordinary UI uses global
     // revision readers and legacy writers, so it must not open this workspace.
-    internal const string ProtocolFootprintSql = """
-        SELECT CASE WHEN EXISTS(
+    internal const string ProtocolFootprintPresentPredicate = """
+        EXISTS(
             SELECT 1 FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id
             WHERE s.name=N'dbo' AND (o.name IN (N'gmc_write_protocol',N'gmc_write_adapters',
                 N'gmc_write_guard_manifest',N'gmc_write_operations')
                 OR o.name LIKE N'gmc[_]v2[_]guard[_]%'))
-            THEN 1 WHEN
-        """ + " " + SqlWriteProtocolAdmission.MetadataVisiblePredicate + " " + """
-            THEN 0 ELSE -1 END;
         """;
+
+    private const string ProtocolFootprintExpression =
+        "CASE WHEN " + ProtocolFootprintPresentPredicate + " THEN 1 WHEN " +
+        SqlWriteProtocolAdmission.MetadataVisiblePredicate + " THEN 0 ELSE -1 END";
+
+    internal const string ProtocolFootprintSql = "SELECT " + ProtocolFootprintExpression + ";";
+
+    // Read the legacy revision only if the same SQL batch proves eligibility.
+    // The branch tags rejection with int; dbo.meta.value is text. This is a
+    // reconnect/read fence, not serialization of concurrent schema migration.
+    internal const string LegacyRevisionSql = "DECLARE @footprint int = " +
+        ProtocolFootprintExpression + "; IF @footprint=0 BEGIN " +
+        SqlServerDatabase.RevisionSql + "; END ELSE SELECT @footprint;";
+
+    // The legacy writer and installer must not pass one another between
+    // admission and COMMIT. Shared protocol ownership does not serialize
+    // legacy clients; the existing meta.rev lock still determines their order.
+    // Refuse an exclusive installation immediately, before reading meta.rev.
+    private const string LegacyProtocolLockSql =
+        "DECLARE @lockResult int; EXEC @lockResult=sys.sp_getapplock " +
+        "@Resource=@protocol,@LockMode=N'Shared',@LockOwner=N'Transaction',@LockTimeout=0; " +
+        "IF @lockResult<0 THROW 51005,'Legacy write protocol admission blocked',1; ";
+
+    internal const string LegacyLockedFootprintSql = LegacyProtocolLockSql + ProtocolFootprintSql;
+
+    internal const string LegacyLockedRevisionSql = LegacyProtocolLockSql +
+        "DECLARE @footprint int = " + ProtocolFootprintExpression + "; " +
+        "IF @footprint=0 BEGIN SELECT [value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'; " +
+        "END ELSE SELECT @footprint;";
+
+    // Independent technical stores already have their own revisions and
+    // transaction-local locks. Do not introduce meta.rev into those writers.
+    // The protocol lock and absence proof must precede any module DDL/DML.
+    internal static void RequireLegacyWriteAdmission(SqlConnection connection, SqlTransaction transaction)
+    {
+        using var command = new SqlCommand(LegacyLockedFootprintSql, connection, transaction);
+        command.Parameters.Add("@protocol", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForProtocol().Resource;
+        RequireLegacyFootprint(command.ExecuteScalar());
+    }
+
+    internal static string? LockLegacyRevision(SqlConnection connection, SqlTransaction transaction)
+    {
+        using var command = new SqlCommand(LegacyLockedRevisionSql, connection, transaction);
+        command.Parameters.Add("@protocol", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForProtocol().Resource;
+        var revision = DecodeLegacyRevision(command.ExecuteScalar());
+        return string.IsNullOrWhiteSpace(revision) ? null : revision;
+    }
+
+    internal static string ReadLegacyRevision(SqlConnection connection, CancellationToken token = default,
+        SqlTransaction? transaction = null)
+    {
+        token.ThrowIfCancellationRequested();
+        // Existing serializable previews retain their shared revision lock.
+        if (transaction is not null && transaction.IsolationLevel != IsolationLevel.Serializable)
+            throw new InvalidOperationException("Legacy preview requires a Serializable transaction.");
+        using var command = new SqlCommand(LegacyRevisionSql, connection, transaction)
+            { CommandTimeout = transaction is null ? 5 : 30 };
+        return DecodeLegacyRevision(SqlReadCancellation.Scalar(command, token));
+    }
+
+    internal static async Task<string> ReadLegacyRevisionAsync(SqlConnection connection, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var command = new SqlCommand(LegacyRevisionSql, connection) { CommandTimeout = 5 };
+        var value = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return DecodeLegacyRevision(value);
+    }
+
+    internal static string DecodeLegacyRevision(object? value)
+    {
+        if (value is string revision) return revision;
+        if (value is null or DBNull) return "";
+        // Only the two rejection flags are admissible here. Unexpected scalar
+        // types/integers imply no usable proof, even if they look like a revision.
+        throw LegacyFootprintRejection(value);
+    }
 
     public static void RequireLegacyWorkspace(SqlConnection connection, CancellationToken token = default)
     {
@@ -34,12 +108,17 @@ public static class SqlWriteClientAdmission
     internal static void RequireLegacyFootprint(object? value)
     {
         if (value is int flag && flag == 0) return;
+        throw LegacyFootprintRejection(value);
+    }
+
+    private static InvalidOperationException LegacyFootprintRejection(object? value)
+    {
         if (value is int present && present == 1)
-            throw new InvalidOperationException("База содержит новый протокол S-1 или неполную установку. " +
+            return new InvalidOperationException("База содержит новый протокол S-1 или неполную установку. " +
                 "Обычный редактор пока не поддерживает этот режим. Автоматический откат запрещён.");
         // SQL catalog rows are permission-filtered. An empty visible result
         // without database metadata visibility is not proof of absence.
-        throw new InvalidOperationException("Не удалось подтвердить отсутствие протокола S-1. " +
+        return new InvalidOperationException("Не удалось подтвердить отсутствие протокола S-1. " +
             "Проверьте права просмотра метаданных базы (VIEW DEFINITION). Открытие старого редактора запрещено.");
     }
 
@@ -70,16 +149,28 @@ public static class SqlWriteClientAdmission
             throw new InvalidOperationException("S-1 requires the original admitted open database.");
     }
 
+    // The generator writes the exact lowercase nonempty N-format token to
+    // both the fixture catalog prefix and its provenance. Never normalize a
+    // caller's different identity (even if it has the same catalog prefix).
+    internal static bool IsCanonicalOwnedFixtureNonce(string? nonce) =>
+        nonce is { Length: 32 } && Guid.TryParseExact(nonce, "N", out var value) &&
+        value != Guid.Empty && string.Equals(nonce, value.ToString("N"), StringComparison.Ordinal);
+
     internal static void RequireOwnedFixtureTarget(string connectionString, string nonce)
     {
+        if (!IsCanonicalOwnedFixtureNonce(nonce))
+            throw new InvalidOperationException("Canonical nonzero owned SQL fixture nonce required.");
         var builder = new SqlConnectionStringBuilder(connectionString);
         RequireScopedPilot(builder);
-        if (!Guid.TryParseExact(nonce, "N", out _) ||
-            !System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
+        if (!System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
                 @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
             !string.Equals(builder.InitialCatalog, "GmcSmetaPilot_SqlConcur_" + nonce[..12], StringComparison.Ordinal) ||
             !builder.IntegratedSecurity)
             throw new InvalidOperationException("Owned SQL concurrency fixture required.");
+        // Startup and every subsequent owned transport must target only the
+        // named LocalDB fixture, even if the primary connection fails.
+        if (!string.IsNullOrEmpty(builder.FailoverPartner))
+            throw new InvalidOperationException("Owned fixture does not admit a failover partner.");
     }
 
     // Administrative/review entry only: verify provenance within the caller's

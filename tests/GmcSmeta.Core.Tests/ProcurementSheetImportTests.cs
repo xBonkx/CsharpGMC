@@ -52,6 +52,26 @@ public sealed class ProcurementSheetImportTests
     }
 
     [Fact]
+    public void MixedExplicitAndCompositeDuplicates_BlockBothRows()
+    {
+        var rows = new[] { Row(id: 11), Row() };
+        var outcome = SqlServerProcurement.PlanSheet(rows, [Candidate()], false);
+        Assert.All(outcome, x => Assert.Equal("BLOCKED", x.State));
+        Assert.All(outcome, x => Assert.Equal(11L, x.PositionId));
+    }
+
+    [Fact]
+    public void InvalidOrForeignExplicitId_NeverFallsBackToMatchingDescription()
+    {
+        foreach (var id in new[] { 0L, -1L, long.MaxValue })
+        {
+            var result = SqlServerProcurement.PlanSheet([Row(id: id)], [Candidate()], false).Single();
+            Assert.Equal("BLOCKED", result.State);
+            Assert.Equal(id, result.PositionId);
+        }
+    }
+
+    [Fact]
     public void ManuallyEnteredPrice_IsNeverOverwritten()
     {
         var result = SqlServerProcurement.PlanSheet(new[] { Row(cost: 125.51m) },

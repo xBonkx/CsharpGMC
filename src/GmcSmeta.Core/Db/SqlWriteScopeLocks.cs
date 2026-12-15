@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Text;
 using Microsoft.Data.SqlClient;
 
@@ -25,6 +26,7 @@ public sealed class SqlWriteScopeLockException : InvalidOperationException
 public static class SqlWriteScopeLocks
 {
     internal const int MaxRequests = 1000;
+    internal const int CompactTransportThreshold = 128;
     internal const int ReservedExecutorRequests = 2; // operation + protocol
     internal const int MaxDomainRequests = MaxRequests - ReservedExecutorRequests;
 
@@ -42,7 +44,7 @@ public static class SqlWriteScopeLocks
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         AppendAcquisition(command, plan, lockTimeoutMs);
         using var reader = command.ExecuteReader();
-        ReadAcquisition(reader);
+        ReadAcquisition(reader, 0, plan.Requests.Count);
         if (reader.NextResult()) throw new InvalidDataException("Unexpected trailing scope acquisition result.");
     }
 
@@ -76,8 +78,17 @@ public static class SqlWriteScopeLocks
         if (plan.Requests.Count > MaxRequests) throw new ArgumentException("Scope plan exceeds the bounded SQL parameter budget.", nameof(plan));
         var count = prefixCount ?? plan.Requests.Count;
         if (count < 1 || count > plan.Requests.Count) throw new ArgumentOutOfRangeException(nameof(prefixCount));
+        // A caller may append non-scope parameters, but it must not bind
+        // another acquisition over an existing timeout/resource namespace.
+        foreach (SqlParameter parameter in command.Parameters)
+            if (IsTimeoutParameter(parameter.ParameterName) || IsResourceParameter(parameter.ParameterName))
+                throw new ArgumentException("Scope acquisition parameters already bound.", nameof(command));
         command.Parameters.Add("@timeout", SqlDbType.Int).Value = lockTimeoutMs;
-        command.CommandText = "DECLARE @result int;\n" + BindRange(command, plan, 0, count);
+        // The journal prefix remains individually bound and independently verifiable.
+        command.CommandText = "DECLARE @result int;\n" +
+            (prefixCount is null && count >= CompactTransportThreshold
+                ? SqlWriteScopeBatch.Bind(command, plan, 0, count)
+                : BindRange(command, plan, 0, count));
     }
 
     // Only the existing preparation batch uses this continuation, after the
@@ -87,17 +98,60 @@ public static class SqlWriteScopeLocks
         if (prefixCount < 1 || prefixCount >= plan.Requests.Count || plan.Requests.Count > MaxRequests ||
             !command.Parameters.Contains("@timeout"))
             throw new ArgumentException("An exact initial scope prefix is required.");
-        command.CommandText += BindRange(command, plan, prefixCount, plan.Requests.Count);
+        // A continuation must extend the same exact resource/mode prefix that
+        // was bound before journal lookup. A different/rebound prefix can
+        // bypass a lock or violate the global acquisition order.
+        var expectedPrefix = "DECLARE @result int;\n" + BindRange(null, plan, 0, prefixCount);
+        if (!command.CommandText.StartsWith(expectedPrefix, StringComparison.Ordinal))
+            throw new ArgumentException("Scope continuation does not match the bound lock modes.", nameof(plan));
+        var boundResourceCount = 0;
+        var boundTimeoutCount = 0;
+        foreach (SqlParameter parameter in command.Parameters)
+        {
+            if (IsResourceParameter(parameter.ParameterName)) boundResourceCount++;
+            if (!IsTimeoutParameter(parameter.ParameterName)) continue;
+            boundTimeoutCount++;
+            if (parameter.ParameterName != "@timeout" ||
+                parameter.SqlDbType != SqlDbType.Int || parameter.Direction != ParameterDirection.Input ||
+                parameter.Value is not int timeout || timeout is < 0 or > 15000)
+                throw new ArgumentException("Scope continuation has an invalid timeout parameter.", nameof(command));
+        }
+        if (boundResourceCount != prefixCount || boundTimeoutCount != 1)
+            throw new ArgumentException("Scope continuation was already bound or its prefix is incomplete.", nameof(command));
+        for (var index = 0; index < prefixCount; index++)
+        {
+            var parameterName = ResourceParameter(index);
+            if (!command.Parameters.Contains(parameterName) || command.Parameters[parameterName] is not
+                { SqlDbType: SqlDbType.NVarChar, Size: 255, Direction: ParameterDirection.Input, Value: string actual } ||
+                command.Parameters[parameterName].ParameterName != parameterName ||
+                !StringComparer.Ordinal.Equals(actual, plan.Requests[index].Key.Resource))
+                throw new ArgumentException("Scope continuation does not match the bound resource keys.", nameof(plan));
+        }
+        command.CommandText += plan.Requests.Count - prefixCount >= CompactTransportThreshold
+            ? SqlWriteScopeBatch.Bind(command, plan, prefixCount, plan.Requests.Count)
+            : BindRange(command, plan, prefixCount, plan.Requests.Count);
     }
 
-    private static string BindRange(SqlCommand command, SqlWriteScopePlan plan, int start, int end)
+    // SqlClient accepts parameter names with or without the leading '@'.
+    // Reserve both spellings and case variants so an alias cannot shadow
+    // the canonical SQL binding.
+    private static bool IsResourceParameter(string name) =>
+        (name.StartsWith('@') ? name.AsSpan(1) : name.AsSpan()).StartsWith("resource", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsTimeoutParameter(string name) =>
+        (name.StartsWith('@') ? name.AsSpan(1) : name.AsSpan()).Equals("timeout", StringComparison.OrdinalIgnoreCase);
+
+    private static string ResourceParameter(int index) => "@resource" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string BindRange(SqlCommand? command, SqlWriteScopePlan plan, int start, int end)
     {
         var sql = new StringBuilder();
         for (var index = start; index < end; index++)
         {
             var request = plan.Requests[index];
             var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            command.Parameters.Add("@resource" + suffix, SqlDbType.NVarChar, 255).Value = request.Key.Resource;
+            if (command is not null)
+                command.Parameters.Add(ResourceParameter(index), SqlDbType.NVarChar, 255).Value = request.Key.Resource;
             var mode = request.Mode switch
             {
                 SqlWriteLockMode.Shared => "N'Shared'",
@@ -107,19 +161,28 @@ public static class SqlWriteScopeLocks
             sql.Append("EXEC @result=sys.sp_getapplock @Resource=@resource").Append(suffix)
                 .Append(",@LockMode=").Append(mode)
                 .Append(",@LockOwner=N'Transaction',@LockTimeout=@timeout;\n")
-                .Append("IF @result<0 BEGIN SELECT @result,").Append(suffix).Append("; RETURN; END;\n");
+                .Append("IF @result<0 BEGIN SELECT @result AS gmc_scope_code,").Append(suffix)
+                .Append(" AS gmc_scope_index; RETURN; END;\n");
         }
-        sql.Append("SELECT 0,-1;");
+        sql.Append("SELECT 0 AS gmc_scope_code,-1 AS gmc_scope_index;");
         return sql.ToString();
     }
 
-    internal static void ReadAcquisition(SqlDataReader reader)
+    internal static void ReadAcquisition(DbDataReader reader, int start, int count)
     {
-        if (!reader.Read()) throw new InvalidOperationException("SQL scope acquisition returned no result; rollback required.");
+        if (start < 0 || count < 1 || start > MaxRequests - count)
+            throw new ArgumentOutOfRangeException(nameof(count));
+        if (reader.FieldCount != 2 || reader.GetName(0) != "gmc_scope_code" ||
+            reader.GetName(1) != "gmc_scope_index" || reader.GetFieldType(0) != typeof(int) ||
+            reader.GetFieldType(1) != typeof(int) || !reader.Read() || reader.IsDBNull(0))
+            throw new InvalidDataException("Invalid scope acquisition result.");
         var code = reader.GetInt32(0);
+        if (reader.IsDBNull(1)) throw new InvalidDataException("Missing scope acquisition index.");
         var failedIndex = reader.GetInt32(1);
-        if (code < 0) throw new SqlWriteScopeLockException(code, failedIndex);
-        if (code != 0 || failedIndex != -1 || reader.Read())
+        if (reader.Read()) throw new InvalidDataException("Duplicate scope acquisition result.");
+        if (code < 0 && failedIndex >= start && failedIndex < start + count)
+            throw new SqlWriteScopeLockException(code, failedIndex);
+        if (code != 0 || failedIndex != -1)
             throw new InvalidDataException("Invalid scope acquisition completion.");
     }
 }

@@ -27,6 +27,77 @@ internal static class SqlConcurrencyProtocolChecks
 
         using var second = new SqlConnection(cs);
         second.Open();
+        // The fixture is still clean. Existing legacy writers keep the shared
+        // protocol barrier for their entire transaction, not just admission.
+        var protocolExclusive = new SqlWriteScopePlan([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]);
+        using (var legacy = conn.BeginTransaction(IsolationLevel.Serializable))
+        {
+            if (string.IsNullOrWhiteSpace(SqlServerDatabase.LockRevision(conn, legacy)))
+                throw new InvalidOperationException("Clean fixture did not admit its legacy writer.");
+            ExpectBlocked(second, protocolExclusive);
+            legacy.Rollback();
+        }
+        // Technical writers keep their own revisions. Two independent
+        // admissions coexist, and do not hold the legacy global row lock.
+        using (var technical = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, technical);
+            using (var legacy = second.BeginTransaction(IsolationLevel.Serializable))
+            {
+                if (string.IsNullOrWhiteSpace(SqlServerDatabase.LockRevision(second, legacy)))
+                    throw new InvalidOperationException("Technical admission interfered with a legacy revision writer.");
+                legacy.Rollback();
+            }
+            ExpectBlocked(second, protocolExclusive);
+            technical.Rollback();
+        }
+        using (var installing = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn, installing, protocolExclusive, 0);
+            using var legacy = second.BeginTransaction(IsolationLevel.Serializable);
+            try
+            {
+                _ = SqlServerDatabase.LockRevision(second, legacy);
+                throw new InvalidOperationException("Legacy writer bypassed exclusive protocol installation.");
+            }
+            catch (SqlException ex) when (ex.Number == 51005) { }
+            finally { legacy.Rollback(); }
+            using (var technical = second.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                try
+                {
+                    SqlWriteClientAdmission.RequireLegacyWriteAdmission(second, technical);
+                    throw new InvalidOperationException("Technical writer bypassed exclusive protocol installation.");
+                }
+                catch (SqlException ex) when (ex.Number == 51005) { }
+                finally { technical.Rollback(); }
+            }
+            installing.Rollback();
+        }
+        // Even incomplete installation must reject the old writer. Use
+        // transactional test-only DDL and leave the clean fixture unchanged.
+        using (var partial = conn.BeginTransaction(IsolationLevel.Serializable))
+        {
+            using (var ddl = new SqlCommand("CREATE TABLE dbo.gmc_write_protocol(id int NOT NULL)", conn, partial))
+                ddl.ExecuteNonQuery();
+            var refused = false;
+            try { _ = SqlServerDatabase.LockRevision(conn, partial); }
+            catch (InvalidOperationException) { refused = true; }
+            if (!refused) throw new InvalidOperationException("Legacy writer accepted partial protocol installation.");
+            refused = false;
+            try { SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, partial); }
+            catch (InvalidOperationException) { refused = true; }
+            if (!refused) throw new InvalidOperationException("Technical writer accepted partial protocol installation.");
+            partial.Rollback();
+        }
+        using (var cleanAgain = conn.BeginTransaction(IsolationLevel.Serializable))
+        {
+            if (string.IsNullOrWhiteSpace(SqlServerDatabase.LockRevision(conn, cleanAgain)))
+                throw new InvalidOperationException("Legacy admission did not recover after rollback.");
+            SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, cleanAgain);
+            cleanAgain.Rollback();
+        }
+        Pass("legacy_writer_protocol_barrier_and_partial_install_refusal");
         using (var validationTx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             try
@@ -35,14 +106,14 @@ internal static class SqlConcurrencyProtocolChecks
                 throw new InvalidOperationException("Mismatched transaction connection accepted.");
             }
             catch (InvalidOperationException ex) when (ex.Message.StartsWith("Scope locks require", StringComparison.Ordinal)) { }
-            var oversized = new SqlWriteScopePlan(Enumerable.Range(1, 1001).Select(i =>
-                new SqlWriteScopeRequest(Field(i, "note"), SqlWriteLockMode.Exclusive)));
             try
             {
+                var oversized = new SqlWriteScopePlan(Enumerable.Range(1, SqlWriteScopeLocks.MaxRequests + 1).Select(i =>
+                    new SqlWriteScopeRequest(Field(i, "note"), SqlWriteLockMode.Exclusive)));
                 SqlWriteScopeLocks.Acquire(conn, validationTx, oversized, 0);
-                throw new InvalidOperationException("Oversized SQL parameter plan accepted.");
+                throw new InvalidOperationException("Oversized SQL scope plan accepted.");
             }
-            catch (ArgumentException ex) when (ex.ParamName == "plan") { }
+            catch (SqlWriteDependencyException) { }
             validationTx.Rollback();
             Pass("invalid_connection_and_parameter_budget_rejected");
         }
@@ -96,6 +167,53 @@ internal static class SqlConcurrencyProtocolChecks
             held.Rollback();
             Pass("partial_scope_acquisition_rollback_releases_prefix");
         }
+
+        // Exact compact transport uses the same keys and modes as the inline
+        // path, including a failed late ordinal and rollback of its prefix.
+        var compact = new SqlWriteScopePlan(Enumerable.Range(1, SqlWriteScopeLocks.CompactTransportThreshold + 1)
+            .Select(i => new SqlWriteScopeRequest(Field(row + i, "scope_probe"),
+                i % 2 == 0 ? SqlWriteLockMode.Shared : SqlWriteLockMode.Exclusive)));
+        using (var held = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        using (var partial = second.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn, held, new([compact.Requests[^1] with {Mode=SqlWriteLockMode.Exclusive}]), 0);
+            try
+            {
+                SqlWriteScopeLocks.Acquire(second, partial, compact, 0);
+                throw new InvalidOperationException("Compact transport accepted a blocked last scope.");
+            }
+            catch (SqlWriteScopeLockException ex) when (ex.ReturnCode == -1 &&
+                ex.FailedIndex == compact.Requests.Count-1) { }
+            using var observer = new SqlConnection(cs);
+            observer.Open();
+            var first = new SqlWriteScopePlan([compact.Requests[0] with {Mode=SqlWriteLockMode.Exclusive}]);
+            ExpectBlocked(observer,first);
+            partial.Rollback();
+            using (var released=observer.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteScopeLocks.Acquire(observer,released,first,0);
+                released.Rollback();
+            }
+            held.Rollback();
+        }
+        using (var acquired=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn,acquired,compact,0);
+            foreach(var request in compact.Requests)
+            {
+                using var inspect=new SqlCommand("SELECT APPLOCK_MODE(N'public',@r,N'Transaction')",conn,acquired);
+                inspect.Parameters.Add("@r",SqlDbType.NVarChar,255).Value=request.Key.Resource;
+                if(!Equals(inspect.ExecuteScalar(),request.Mode.ToString()))
+                    throw new InvalidOperationException("Compact transport changed the canonical lock mode.");
+            }
+            acquired.Rollback();
+        }
+        using (var released=second.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(second,released,compact,0);
+            released.Rollback();
+        }
+        Pass("compact_scope_exact_modes_last_conflict_and_transaction_release");
 
         // Test-only receipt table. No existing product table is rebuilt or migrated.
         using (var ddl = new SqlCommand("CREATE TABLE dbo.__sql_concur_probe_receipts(" +
@@ -224,29 +342,44 @@ internal static class SqlConcurrencyProtocolChecks
             using var command = new SqlCommand(sql, conn);
             command.ExecuteNonQuery();
         }
-        void CheckAsProbe(bool hasVisibility)
+        void CheckAsProbe(int expected)
         {
             Execute("EXECUTE AS USER = 's1_metadata_probe';");
             try
             {
                 using var query = new SqlCommand(SqlWriteClientAdmission.ProtocolFootprintSql, conn);
-                var expected = hasVisibility ? (protocolPresent ? 1 : 0) : -1;
                 if (!Equals(query.ExecuteScalar(), expected))
                     throw new InvalidOperationException("Unexpected legacy footprint evidence under limited metadata permissions.");
                 var accepted = false;
                 try { SqlWriteClientAdmission.RequireLegacyWorkspace(conn); accepted = true; }
                 catch (InvalidOperationException) { }
-                if (accepted != (hasVisibility && !protocolPresent))
+                if (accepted != (expected == 0))
                     throw new InvalidOperationException("Legacy admission did not fail closed on unknown or present footprint.");
+                // The independent writer must obey the same proof, even if
+                // its business table grants would otherwise allow a write.
+                using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+                accepted = false;
+                try { SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx); accepted = true; }
+                catch (InvalidOperationException) { }
+                if (accepted != (expected == 0))
+                    throw new InvalidOperationException("Technical writer admission accepted hidden or present footprint.");
+                tx.Rollback();
             }
             finally { Execute("REVERT;"); }
         }
         Execute("CREATE USER [s1_metadata_probe] WITHOUT LOGIN;");
         try
         {
-            CheckAsProbe(false);
+            CheckAsProbe(-1);
             Execute("GRANT VIEW DEFINITION TO [s1_metadata_probe];");
-            CheckAsProbe(true);
+            CheckAsProbe(protocolPresent ? 1 : 0);
+            // Database-wide VIEW DEFINITION may coexist with a narrower
+            // object DENY. Reject absence proof even when the denied table
+            // would otherwise be unrelated to the currently visible protocol.
+            Execute("DENY VIEW DEFINITION ON OBJECT::dbo.positions TO [s1_metadata_probe];");
+            CheckAsProbe(protocolPresent ? 1 : -1);
+            Execute("REVOKE VIEW DEFINITION ON OBJECT::dbo.positions FROM [s1_metadata_probe];");
+            CheckAsProbe(protocolPresent ? 1 : 0);
         }
         finally { Execute("DROP USER [s1_metadata_probe];"); }
     }

@@ -190,6 +190,16 @@ internal static class S1ScopedNoteOwnerChecks
                     Check(!pnr.IsEnabled && !view.CanCreateAct &&
                         view.FindName("SignedCheck") is CheckBox { IsEnabled:true, IsChecked:true },
                         "Signed act must permit only explicit reopening, not cell or create operations.");
+                    // The preceding formula undo left a redo entry. Going
+                    // through a signed act and back must not restore its history.
+                    view.SelectAct(selected.Id);
+                    Program.PumpUntil(()=>view.ScopedReadCursor is not null && view.SelectedActId==selected.Id,
+                        "return to original scoped act");
+                    Check(!grid.Items.OfType<KsRowVm>().Single(r=>r.PositionId==formulaRow.PositionId&&!r.IsSection).InAct,
+                        "Returning to the original act changed an absent formula row.");
+                    Wait(view.ApplyScopedHistoryAsync(true),"redo after changing act");
+                    Check(!grid.Items.OfType<KsRowVm>().Single(r=>r.PositionId==formulaRow.PositionId&&!r.IsSection).InAct,
+                        "Redo crossed an act-history boundary.");
                     Console.WriteLine("PASS s1_schema32_wpf_actual_ks_editor_scoped_charge_quantity_history");
                 }
                 finally { ksHost.Close(); }

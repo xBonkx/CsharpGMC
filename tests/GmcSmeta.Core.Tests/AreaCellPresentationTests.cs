@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -23,6 +24,20 @@ public sealed class AreaCellPresentationTests
         Assert.Equal("1,25", c.Total);
         Assert.True(c.Manual);
         Assert.Contains("вписано вручную", c.UnitTip);
+    }
+
+    [Fact]
+    public void ScopedAreaEditorUsesNativeOverrideInsteadOfRoundedCalculatedText()
+    {
+        var automatic = AreaCellPresentation.For("Воздуховод 200x100", "м", 5m, null, false);
+        Assert.NotEmpty(automatic.UnitEditor);
+        Assert.Equal("", SqlScopedNumericCell.DisplayEvidence(SqlWriteValue.From(null), null));
+        Assert.Equal("0", SqlScopedNumericCell.DisplayEvidence(SqlWriteValue.From(0d), null));
+        var exact = 0.12345678901234567;
+        var manual = AreaCellPresentation.For("Воздуховод 200x100", "м", 5m, exact, false);
+        var text = SqlScopedNumericCell.DisplayEvidence(SqlWriteValue.From(exact), null);
+        Assert.Equal(exact, double.Parse(text, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.NotEqual(manual.UnitEditor, text);
     }
 
     [Fact]

@@ -72,6 +72,11 @@ public partial class EstimateView
         Action<T> publish, Action<string> setRevision, Func<SqlConnection, int, T> read,
         CostTabCompareAndSave? compareAndSave = null, CostTabCompareAndSave? continueAfterConflict = null) where T : class
     {
+        if (!ActiveEstimateWriter() || _visibleEstimateMode != mode || !CostTabCanQueue(mode))
+        {
+            RejectUnsentLegacyInput(recovery);
+            return Task.CompletedTask;
+        }
         var prepared = new CostEditPreview<T>(preview, current, out var projected);
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         queue.Enqueue(new(prepared, write, recovery, completion, compareAndSave, continueAfterConflict));

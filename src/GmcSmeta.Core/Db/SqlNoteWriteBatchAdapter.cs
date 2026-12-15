@@ -12,6 +12,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     public string Kind { get; }
     private readonly bool exactHistory;
     private readonly string field;
+    internal bool RequireUnsignedColor { get; }
     internal SqlCostGroupOriginal? DisplayGroup { get; }
     // The adapter and intent are immutable. Reuse only a successfully checked exact
     // instance; a weak reference cannot extend the lifetime of a queued request.
@@ -20,7 +21,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     public SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals) : this(originals, CommandKind) { }
 
     internal SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals, string kind, bool exactHistory = false,
-        SqlCostGroupOriginal? displayGroup = null)
+        SqlCostGroupOriginal? displayGroup = null, bool requireUnsignedColor = false)
     {
         ArgumentNullException.ThrowIfNull(originals);
         this.originals = originals.Take(MaxPositions + 1).ToArray();
@@ -30,9 +31,20 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             throw new ArgumentException("One to 32 distinct note originals in one protocol epoch required.", nameof(originals));
         if (this.originals.Any(o => o.Schema32Fixture != (kind == SqlSchema32NoteCommand.CommandKind)))
             throw new ArgumentException("Schema32 fixture originals require the dedicated note kind.", nameof(originals));
+        if (this.originals.Any(o => o.ComponentNumeric))
+            throw new ArgumentException("Component numeric identity cannot authorize a text write.");
         field = this.originals[0].Field;
+        if (requireUnsignedColor && (field != "cost_color" || kind != SqlSchema32NoteCommand.CommandKind) ||
+            displayGroup?.IsOwnedEstimateColor == true && !requireUnsignedColor)
+            throw new ArgumentException("Unsigned KP color requires its exact owned text route.");
+        RequireUnsignedColor = requireUnsignedColor;
+        if (this.originals.Any(o => o.EstimateNoteOnly) &&
+            (this.originals.Length != 1 || field != "note" || displayGroup is not null))
+            throw new ArgumentException("Expanded estimate note admission is single-cell only.");
         if (this.originals.Any(o => o.Field != field))
             throw new ArgumentException("A text group requires one exact field.");
+        if ((field is "name" or "unit") && (this.originals.Length != 1 || displayGroup is not null))
+            throw new ArgumentException("Identity text uses the existing single-row editor, not a displayed group write.");
         Array.Sort(this.originals, (a, b) => a.PositionId.CompareTo(b.PositionId));
         Kind = kind;
         this.exactHistory = exactHistory;
@@ -56,7 +68,10 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         IReadOnlyDictionary<long, SqlWriteValue> desired, Guid? atomicGroupId) =>
         new(operationId, clientSessionId, Kind,
             originals.Select(o => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired[o.PositionId])),
-            originals.SelectMany(o => o.Dependencies()).Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
+            originals.SelectMany(o => o.Dependencies(requireInEstimate: o.Schema32Fixture))
+                .Concat(DisplayGroup is { } group ? new[] { group.Evidence } : [])
+                .Concat(RequireUnsignedColor ? originals.Select(o => new SqlWriteExpectation(
+                    new(SqlWriteEntity.Contract, o.ContractId, "locked"), SqlWriteValue.From(false))).Distinct() : []),
             atomicGroupId, originals[0].ProtocolEpoch);
 
     public IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)
@@ -100,12 +115,28 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     {
         RequireIntent(intent);
         return new(originals.SelectMany(DomainScopes).Concat(intent.Expectations.Select(e => new SqlWriteScopeRequest(
-            new(e.Target.Entity, e.Target.Id, SqlWriteScopeRole.Field, e.Target.Field), SqlWriteLockMode.Shared))));
+            new(e.Target.Entity, e.Target.Id, SqlWriteScopeRole.Field, e.Target.Field), SqlWriteLockMode.Shared)))
+            // SqlCostGroupOriginal requires this existing fence for every writer
+            // that can move rows into/out of a group. Ordinary note edits retain Shared.
+            .Concat(originals.Where(o => (o.Field is "name" or "unit") &&
+                intent.Changes.Any(change => change.Target.Id == o.PositionId && !change.Expected.Equals(change.Desired)))
+                .Select(o => new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,o.ContractId,SqlWriteScopeRole.Membership),
+                    SqlWriteLockMode.Exclusive))));
     }
 
-    private static IEnumerable<SqlWriteScopeRequest> DomainScopes(SqlNoteWriteBaseline original) =>
-        SqlPlainPositionRead.IdentityScopes(original).Append(
-            SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Position, original.PositionId, original.Field), SqlWriteLockMode.Exclusive));
+    private static IEnumerable<SqlWriteScopeRequest> DomainScopes(SqlNoteWriteBaseline original)
+    {
+        foreach (var request in SqlPlainPositionRead.IdentityScopes(original)) yield return request;
+        if (original.NoteOwner is { } owner)
+            foreach (var request in owner.IdentityScopes(exclusiveContract: false)) yield return request;
+        // The parent edge is an exact dependency for component cost text too,
+        // even though the narrow KP original has no expanded legal owner.
+        foreach (var related in new[] { original.ParentId, original.StageSourceId }.OfType<long>().Distinct())
+            foreach (var role in new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership })
+                yield return new(new(SqlWriteEntity.Position, related, role), SqlWriteLockMode.Shared);
+        yield return SqlPlainPositionRead.FieldScope(
+            new(SqlWriteEntity.Position, original.PositionId, original.Field), SqlWriteLockMode.Exclusive);
+    }
 
     public void Validate(Microsoft.Data.SqlClient.SqlConnection connection, Microsoft.Data.SqlClient.SqlTransaction transaction,
         SqlWriteIntent intent)
@@ -114,7 +145,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         DisplayGroup?.RequireCurrent(connection, transaction);
         var targets = originals.Select(o => (o.ContractId, o.PositionId)).ToArray();
         var current = originals[0].Schema32Fixture
-            ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, field: field)
+            ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, field: field,
+                estimateNoteOnly: originals[0].EstimateNoteOnly, requireUnsignedColor: RequireUnsignedColor)
             : SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
         // Check the whole group's dependencies before classifying a field conflict as isolated.
         for (var index = 0; index < originals.Length; index++)

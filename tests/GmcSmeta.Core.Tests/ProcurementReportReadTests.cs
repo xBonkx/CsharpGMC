@@ -32,9 +32,10 @@ public sealed class ProcurementReportReadTests
         table.Rows.Add(1L, 1.25m, new DateTime(2026, 11, 27));
         table.Rows.Add(1L, 0.125m, DBNull.Value);
         table.Rows.Add(2L, 3m, new DateTime(2026, 11, 28));
+        table.Rows.Add(1L, -0.1234567m, new DateTime(2026, 12, 1));
         using var reader = table.CreateDataReader();
         var result = ProcurementRequestPlanner.ReadIssueDates(reader);
-        Assert.Equal("1,25 (27.11.26), 0,125 (б/д)", result[1]);
+        Assert.Equal("1,25 (27.11.26), 0,125 (б/д), -0,123457 (01.12.26)", result[1]);
         Assert.Equal("3 (28.11.26)", result[2]);
     }
 
@@ -62,10 +63,17 @@ public sealed class ProcurementReportReadTests
         Assert.Contains("ReadReportProjection(conn, null, contractId, kind, query, day, token, revision)", source);
         var scoped = source[source.IndexOf("internal static ReportSnapshot ReadOwnedReportOnWorker", StringComparison.Ordinal)..
             source.IndexOf("private static ReportSnapshot ReadReportProjection", StringComparison.Ordinal)];
-        Assert.Contains("kind is not (ReportKind.Control or ReportKind.Shop) || displayed.IsPartial", scoped);
+        Assert.Contains("kind is not (ReportKind.Control or ReportKind.Shop or ReportKind.Supplier) || displayed.IsPartial", scoped);
+        Assert.Contains("includeProcurementIdentity:true,includeRequestEvidence:true", scoped);
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
         Assert.Contains("ReadReportProjection(conn, tx, contractId, kind, query, day, ct, \"\")", scoped);
+        Assert.Contains("RequestBasis = CaptureRequestBasis(conn, tx, contractId, cursor, snapshot, ct)", scoped);
+        Assert.Contains("SqlPositionFeedFields.OrderRef | SqlPositionFeedFields.Supplier", scoped);
+        Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", scoped);
+        Assert.Contains("SqlFeedSnapshot.MaxLargeRows", scoped);
+        Assert.Contains("original.ProtocolEpoch != cursor.ProtocolEpoch", scoped);
+        Assert.Contains("originals.ToImmutable()", scoped);
         Assert.DoesNotContain("Revision()", scoped);
         Assert.DoesNotContain("ReadCellWriteBaseline", scoped);
         Assert.Contains("SqlServerProcurement.ReadBuyRows(reader, day, token)", source);

@@ -27,7 +27,12 @@ public static class SqlServerDirector
     private static readonly HashSet<string> Waiting = new()
     { "none", "ordered", "invoice", "paid", "shop_queued", "shop_work", "part_stock" };
 
-    public sealed record ReadSnapshot(IReadOnlyList<DirectorRow> Rows, string Revision, DateTime Day);
+    public sealed record ReadSnapshot(IReadOnlyList<DirectorRow> Rows, string Revision, DateTime Day)
+    {
+        internal SqlWriteFeedCursor? Cursor { get; init; }
+        internal IReadOnlySet<string>? EnabledKinds { get; init; }
+        internal bool ReusePublished { get; init; }
+    }
 
     public static IReadOnlyList<DirectorRow> DirectorRows(string connectionString, string mode) =>
         ReadIfChanged(connectionString, mode, "", null)!.Rows;
@@ -46,9 +51,7 @@ public static class SqlServerDirector
         using var conn = token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Open(connectionString);
-        string Revision() => token.CanBeCanceled
-            ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Revision(conn);
+        string Revision() => SqlReadCancellation.Revision(conn, token);
         for (var attempt = 0; attempt < 2; attempt++)
         {
             token.ThrowIfCancellationRequested();
@@ -67,20 +70,50 @@ public static class SqlServerDirector
         throw new InvalidOperationException("Данные сводки изменились при чтении. Обновите страницу.");
     }
 
+    // Owned reads use the same financial projection, but every SQL phase shares
+    // one admitted Snapshot. No legacy revision or fallback is consulted.
+    internal static ReadSnapshot ReadOwned(string connectionString, string nonce, string mode,
+        SqlWriteFeedCursor? displayed, CancellationToken token, SqlWriteFeedCursor? cachedCursor = null,
+        IReadOnlySet<string>? cachedKinds = null, DateTime? cachedDay = null) =>
+        SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
+        {
+            var day = DateTime.Today;
+            // Each mode owns its published cursor. Lost or oversized history
+            // requires a fresh projection in this same admitted Snapshot.
+            var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                probeCursor: cachedDay == day ? cachedCursor : null, probeKinds: cachedKinds);
+            // A full reread must not adopt a partial, foreign or older journal either.
+            if (checkpoint.Cursor.IsPartial ||
+                (displayed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(displayed)))
+                throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
+            var reuse = checkpoint.Unchanged;
+            var rows = reuse ? Array.Empty<DirectorRow>() : ReadRows(conn, mode, day, ct, tx);
+            if (day != DateTime.Today)
+                throw new InvalidOperationException("Дата изменилась во время загрузки сводки.");
+            return new ReadSnapshot(rows, "", day)
+            {
+                Cursor = checkpoint.Cursor, EnabledKinds = checkpoint.EnabledKinds,
+                ReusePublished = reuse
+            };
+        }, token);
+
     private static IReadOnlyList<DirectorRow> ReadRows(SqlConnection conn, string mode,
-        DateTime day, CancellationToken token)
+        DateTime day, CancellationToken token, SqlTransaction? transaction = null)
     {
         var objects = new List<(long Id, string Name)>();
         var kpOnly = mode == "kp";
-        var legalEnabled = !kpOnly && SqlServerAgreements.Enabled(conn, token: token);
-        var contracts = new Dictionary<long, List<(long Id, int Order, string Kind, int? StageOf, long? LegalId)>>();
+        var legalEnabled = !kpOnly && SqlServerAgreements.Enabled(conn, transaction, token);
+        var contracts = new Dictionary<long, List<(long Id, long? LegalId)>>();
         using (var read = new SqlCommand(
             "SELECT id,name FROM dbo.objects WHERE archived=0 ORDER BY name;" +
             "SELECT c.id,c.object_id,c.[order],c.kind,c.stage_of," +
             (legalEnabled ? "a.id " : "CAST(NULL AS bigint) ") +
             "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id " +
             (legalEnabled ? "LEFT JOIN dbo.agreements a ON a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0 " : "") +
-            "WHERE o.archived=0 ORDER BY c.[order],c.id;", conn))
+            "WHERE o.archived=0 AND " +
+            (kpOnly ? "(c.kind=N'kp' OR c.kind IS NULL) AND c.stage_of IS NULL " :
+                "c.kind IN (N'main',N'dop') ") +
+            "ORDER BY c.[order],c.id;", conn, transaction))
         using (var cancellation = SqlReadCancellation.Register(read, token))
         using (var r = SqlReadCancellation.ExecuteReader(read, token))
         {
@@ -94,35 +127,37 @@ public static class SqlServerDirector
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
+                // SQL is only a prefilter: database collation may be less strict
+                // than the original ordinal C# kind comparison.
+                var kind = r.IsDBNull(3) ? "kp" : r.GetString(3);
+                if (kpOnly ? kind != "kp" || !r.IsDBNull(4) : kind is not ("main" or "dop"))
+                    continue;
                 var objectId = SqlInteger.ReadInt64(r, 1);
                 if (!contracts.TryGetValue(objectId, out var list))
-                    contracts[objectId] = list = new List<(long, int, string, int?, long?)>();
-                list.Add((
-                    SqlInteger.ReadInt64(r, 0),
-                    SqlInteger.ReadInt32(r, 2),
-                    r.IsDBNull(3) ? "kp" : r.GetString(3),
-                    r.IsDBNull(4) ? null : SqlInteger.ReadInt32(r, 4),
+                    contracts[objectId] = list = new List<(long, long?)>();
+                // The result is already ordered by native order, then unique id.
+                // Keep only the latest eligible KP per object as rows arrive.
+                if (kpOnly) list.Clear();
+                list.Add((SqlInteger.ReadInt64(r, 0),
                     r.IsDBNull(5) ? null : SqlInteger.ReadInt64(r, 5)));
             }
         }
 
         token.ThrowIfCancellationRequested();
-        var scopes = objects.Select(o =>
+        var scopes = new List<(long Id, string Name, List<(long Id, long? LegalId)> Docs)>();
+        foreach (var o in objects)
         {
             token.ThrowIfCancellationRequested();
-            var candidates = contracts.GetValueOrDefault(o.Id) ?? new();
-            var docs = kpOnly
-                ? candidates.Where(c => c.Kind == "kp" && c.StageOf is null)
-                    .OrderBy(c => c.Order).ThenBy(c => c.Id).TakeLast(1).ToList()
-                : candidates.Where(c => c.Kind is "main" or "dop").ToList();
-            return (o.Id, o.Name, Docs: docs);
-        }).Where(o => o.Docs.Count > 0).ToList();
+            if (contracts.TryGetValue(o.Id, out var docs))
+                scopes.Add((o.Id, o.Name, docs));
+        }
         if (scopes.Count == 0) return Array.Empty<DirectorRow>();
         var selected = scopes.SelectMany(o => o.Docs).Select(d => d.Id).Distinct().ToArray();
-        var finance = FinanceReader.ReadSelected(conn, selected.Select(id => checked((int)id)), out var totals, token);
+        var finance = FinanceReader.ReadSelected(conn, selected.Select(id => checked((int)id)), out var totals, token,
+            transaction, transaction is null ? null : 32);
         token.ThrowIfCancellationRequested();
         var totalsById = totals.ToDictionary(t => t.Id);
-        var metrics = ReadContractMetrics(conn, selected, !kpOnly, day, token);
+        var metrics = ReadContractMetrics(conn, selected, !kpOnly, day, token, transaction);
         var rows = new List<DirectorRow>(scopes.Count);
         foreach (var (objectId, objectName, docs) in scopes)
         {
@@ -184,13 +219,15 @@ public static class SqlServerDirector
     internal const int ContractBatchSize = 512;
 
     private static Dictionary<long, ContractMetrics> ReadContractMetrics(SqlConnection conn,
-        IReadOnlyList<long> contractIds, bool countLate, DateTime today, CancellationToken token)
+        IReadOnlyList<long> contractIds, bool countLate, DateTime today, CancellationToken token,
+        SqlTransaction? transaction)
     {
         var result = contractIds.ToDictionary(id => id, _ => new ContractMetrics());
         foreach (var batch in contractIds.Chunk(ContractBatchSize))
         {
             token.ThrowIfCancellationRequested();
             using var read = CreateContractMetricsReadCommand(conn, batch, countLate);
+            read.Transaction = transaction;
             using var timing = StartupTrace.Measure("director_contract_metrics");
             using var cancellation = SqlReadCancellation.Register(read, token);
             using var r = SqlReadCancellation.ExecuteReader(read, token);

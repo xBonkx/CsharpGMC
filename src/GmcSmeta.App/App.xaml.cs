@@ -58,6 +58,14 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // The owned selector is currently serviced only by the explicit
+        // admission probe before WPF startup. A direct Application.Run or
+        // alternate entry point must not start a legacy workspace for it.
+        if (GmcSmeta.Core.Db.SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(e.Args))
+        {
+            Shutdown(2);
+            return;
+        }
         var demo = GmcSmeta.Core.Demo.DemoMode.IsRequested(e.Args);
         var demoSmoke = demo && e.Args.Contains("--smoke-test");
         // DEMO process isolation is already established by StartupEntryPoint.

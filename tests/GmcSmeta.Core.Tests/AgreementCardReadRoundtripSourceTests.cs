@@ -15,15 +15,15 @@ public sealed class AgreementCardReadRoundtripSourceTests
     public void CardReadsLegalSchemaAndCompanyListOncePerRevisionAttempt()
     {
         var code = Source("SqlServerWorkspace.AgreementCard.cs");
-        Assert.Contains("var enabled = SqlServerAgreements.Enabled(conn);", code);
-        Assert.Contains("enabled ? SqlServerAgreements.ReadEnabled(conn, objectId)", code);
-        Assert.Contains("var legalCompanies = enabled ? SqlServerAgreements.Companies(conn)", code);
+        Assert.Contains("var enabled = SqlServerAgreements.Enabled(conn, tx, token);", code);
+        Assert.Contains("enabled ? SqlServerAgreements.ReadEnabled(conn, objectId, tx, token)", code);
+        Assert.Contains("var legalCompanies = enabled ? SqlServerAgreements.Companies(conn, tx, token)", code);
         Assert.Contains("legalCompanies.ToDictionary(c => c.Id, c => c.Name)", code);
-        Assert.Contains(": Companies(conn).ToDictionary(c => c.Id, c => c.Name)", code);
+        Assert.Contains(": Companies(conn, token).ToDictionary(c => c.Id, c => c.Name)", code);
         Assert.Contains("revision == SqlServerDatabase.Revision(conn)", code);
-        Assert.Contains("ReadAgreementDocumentIds(conn, objectId, selected.Id)", code);
+        Assert.Contains("ReadAgreementDocumentIds(conn, objectId, selected.Id, tx, token)", code);
         Assert.DoesNotContain("SqlServerAgreements.Read(conn, objectId)", code);
-        Assert.Single(code.Split("SqlServerAgreements.Companies(conn)").Skip(1));
+        Assert.Single(code.Split("SqlServerAgreements.Companies(conn, tx, token)").Skip(1));
     }
 
     [Fact]

@@ -25,6 +25,7 @@ public partial class HistoryWindow : Window
     private string _summaryText = "";
     private bool _historyLoaded;
     private CancellationTokenSource? _loadCancellation;
+    private readonly Func<bool>? _scopedContextCurrent;
 
     public HistoryWindow(string connectionString, long? contractId = null)
         : this(connectionString, contractId, null, null, null) { }
@@ -37,20 +38,22 @@ public partial class HistoryWindow : Window
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
             ArgumentNullException.ThrowIfNull(scopedContextCurrent);
         }
+        _scopedContextCurrent = scopedContextCurrent;
         _searchTimer = GridSearchDebounce.Create(ApplyFilter, () => _historyLoaded && IsLoaded);
         InitializeComponent();
 
         TitleText.Text = Title;
         SubtitleText.Text = "Загрузка истории…";
         Loaded += async (_, _) => await LoadHistoryAsync(connectionString, contractId,
-            nonce, displayed, scopedContextCurrent);
+            nonce, displayed);
+        Activated += (_, _) => { if (_historyLoaded) CheckHistoryContext(); };
         Closed += (_, _) => { _loadCancellation?.Cancel(); _searchTimer.Stop(); };
     }
 
     private async Task LoadHistoryAsync(string connectionString, long? contractId,
-        string? nonce, SqlWriteFeedCursor? displayed, Func<bool>? scopedContextCurrent)
+        string? nonce, SqlWriteFeedCursor? displayed)
     {
-        if (_historyLoaded || _loadCancellation is not null) return;
+        if (_historyLoaded || _loadCancellation is not null || !CheckHistoryContext()) return;
         using var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
         var token = cancellation.Token;
@@ -80,11 +83,7 @@ public partial class HistoryWindow : Window
                 return (Scope: scope, Rows: rows);
             }, token);
             if (token.IsCancellationRequested || !IsLoaded) return;
-            if (scopedContextCurrent?.Invoke() == false)
-            {
-                SubtitleText.Text = "Контекст документа изменился. Откройте историю повторно.";
-                return;
-            }
+            if (!CheckHistoryContext()) return;
             var scope = snapshot.Scope;
             if (contractId.HasValue && scope is null)
             {
@@ -107,7 +106,7 @@ public partial class HistoryWindow : Window
         catch (Exception ex)
         {
             // SQL cancellation may surface as SqlException rather than OperationCanceledException.
-            if (token.IsCancellationRequested || !IsLoaded) return;
+            if (token.IsCancellationRequested || !IsLoaded || !CheckHistoryContext()) return;
             SubtitleText.Text = "Не удалось загрузить историю.";
             EmptyText.Text = ex.Message;
             EmptyText.Visibility = Visibility.Visible;
@@ -118,9 +117,21 @@ public partial class HistoryWindow : Window
         }
     }
 
+    private bool CheckHistoryContext()
+    {
+        if (_scopedContextCurrent?.Invoke() != false) return true;
+        _historyLoaded = false;
+        _all = Array.Empty<Row>();
+        _searchTimer.Stop();
+        HistoryGrid.ItemsSource = null;
+        EmptyText.Visibility = Visibility.Collapsed;
+        SubtitleText.Text = "Контекст документа изменился. Откройте историю повторно.";
+        return false;
+    }
+
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (!_historyLoaded) return;
+        if (!_historyLoaded || !CheckHistoryContext()) return;
         _searchTimer.Schedule(SearchBox.Text);
     }
 
@@ -132,7 +143,7 @@ public partial class HistoryWindow : Window
     private void ApplyFilter()
     {
         // Если договор не найден, не затираем сообщение о причине пустой истории.
-        if (!_historyLoaded) return;
+        if (!_historyLoaded || !CheckHistoryContext()) return;
 
         _searchTimer.Stop();
         var words = HistoryPresentation.SearchWords(SearchBox.Text);

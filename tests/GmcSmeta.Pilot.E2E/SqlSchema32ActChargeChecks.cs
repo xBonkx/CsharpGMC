@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 internal static class SqlSchema32ActChargeChecks
@@ -46,8 +47,8 @@ internal static class SqlSchema32ActChargeChecks
             try { action(); } catch(SqlWriteDependencyException) { return; }
             throw new InvalidOperationException("Ineligible KS charge original accepted.");
         }
-        SqlServerActs.ActInfo ReadAct(long id)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
-            SqlServerActs.ActsOfVersion(conn,contract,tx,32,ct).Single(a=>a.Id==id),default));
+        SqlServerActs.ActInfo ReadAct(long id,int? document=null)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlServerActs.ActsOfVersion(conn,document??contract,tx,32,ct).Single(a=>a.Id==id),default));
         SqlServerActs.ActInfo Canonical()=>ReadAct(act);
         var signedOriginal=ReadAct(earlierSigned);
         var peerOriginal=ReadAct(peerAct);
@@ -206,7 +207,15 @@ internal static class SqlSchema32ActChargeChecks
         Check(Equals(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],
             SqlActChargeField.Pnr)).Value.Value,20d),"Annex undo did not restore its own amount.");
         Pass("s1_schema32_act_linked_main_annex_independent_charge_and_own_inverse");
-
+        var outsiderBeforeLinkedFault = (Ordinary: Canonical(), Peer: ReadAct(peerAct), Signed: ReadAct(earlierSigned),
+            MainPnr: Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],SqlActChargeField.Pnr)).Value);
+        SqlSchema32LinkedChargeRollbackChecks.Verify(cs,nonce,linked[1],linked[3],session);
+        Check(Canonical()==outsiderBeforeLinkedFault.Ordinary && ReadAct(peerAct)==outsiderBeforeLinkedFault.Peer &&
+            ReadAct(earlierSigned)==outsiderBeforeLinkedFault.Signed &&
+            Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],SqlActChargeField.Pnr))
+                .Value.Equals(outsiderBeforeLinkedFault.MainPnr),
+            "Linked charge fault and own inverse changed an outsider act.");
+        Pass("s1_schema32_act_linked_native_fault_rollback_and_independent_peer");
         var undo=own.CreateInverse(session,ack,Guid.NewGuid());
         var undone=Applied(undo);
         var reverted=Canonical();
@@ -264,6 +273,47 @@ internal static class SqlSchema32ActChargeChecks
         Applied(groupRedo.CreateInverse(session,groupRedone,Guid.NewGuid()));
         Pass("s1_schema32_act_atomic_charge_group_exact_receipt_undo_redo");
 
+        // Linked fault probes already exist; exercise the ordinary legal
+        // main adapter, where OUTPUT alone used to confirm trigger collateral.
+        var mainFaultBasis=Canonical();
+        var mainFault=Make(Capture(SqlActChargeField.Pnr),707m);
+        var mainPrepared=SqlWriteExecutor.Prepare(mainFault.Intent,mainFault);
+        using(var mainConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        {
+            using var fault=mainConn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(mainConn,fault,nonce);
+            var prior=SqlWritePreparation.Read(mainConn,fault,mainPrepared.ExecutionScope,mainPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Main act charge fault requires exact admission.");
+            var actIdLiteral=act.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_main_charge_collateral ON dbo.acts AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                    IF NOT UPDATE(pnr_amount) RETURN;
+                    UPDATE a SET transport_amount=ISNULL(a.transport_amount,0)+1
+                    FROM dbo.acts a JOIN inserted i ON i.id=a.id WHERE i.id={actIdLiteral} AND i.pnr_amount=707;
+                END;
+                """,mainConn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try
+            {
+                _=mainFault.Apply(mainConn,fault,mainPrepared.Intent);
+            }
+            catch(InvalidDataException ex) when(ex.Message=="При сохранении КС основного договора изменилась соседняя сумма.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Ordinary main act charge accepted trigger collateral.");
+        }
+        Check(Canonical()==mainFaultBasis,"Main act charge fault changed canonical amounts or rows.");
+        var mainRecovered=Applied(mainFault);
+        Check(!mainRecovered.AlreadyRecorded && Canonical().Pnr==707m,"Main charge retry lost exact receipt.");
+        Applied(mainFault.CreateInverse(session,mainRecovered,Guid.NewGuid()));
+        Check(Canonical()==mainFaultBasis,"Main charge retry inverse changed unrelated values.");
+        Pass("s1_schema32_act_main_charge_native_collateral_rollback_and_inverse");
+
         var staleGroup=Group(CaptureGroup(),111m,122m,133m);
         Applied(Make(Capture(SqlActChargeField.Transport),222m,peer));
         var peerTotals=Canonical();
@@ -312,6 +362,11 @@ internal static class SqlSchema32ActChargeChecks
             Check(enable.ExecuteNonQuery()==1,"Exact KS quantity registration missing.");
             tx.Commit();
         }
+        // Separate legal annex control. The helper adds/removes only its own
+        // stage edge; no canonical linked fixture is changed.
+        SqlSchema32LinkedStageBoundaryChecks.Verify(cs,nonce,session);
+        Pass("s1_schema32_act_linked_legal_draft_stage_boundary");
+
         // Both legal documents now reuse the exact same quantity writer.
         // Capture independently, then prove no cross-document conflict or undo.
         var linkedRoots=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -498,11 +553,24 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteExecutor.Execute(cs,historicEdit.Intent,historicEdit).State==SqlWriteExecutionState.Rejected,
             "Stale quantity overwrote native price.");
         SeedQuantityPrices(13.125d,2.875d);
-        var freshHistoricEdit=Quantity(HistoricQuantity(),0.5m,session);
+        const decimal preciseHistoricalQty=0.500000123456m;
+        var freshHistoricEdit=Quantity(HistoricQuantity(),preciseHistoricalQty,session);
         var historicEditAck=Queue(freshHistoricEdit);
-        Check(HistoricQuantity().Rows.Single()==(historic.Rows.Single() with {Quantity=SqlWriteValue.From(0.5d)}),
+        Check(HistoricQuantity().Rows.Single()==(historic.Rows.Single() with {Quantity=SqlWriteValue.From((double)preciseHistoricalQty)}),
             "Quantity edit changed native historical prices.");
-        Queue(freshHistoricEdit.CreateInverse(session,historicEditAck,Guid.NewGuid()));
+        var preciseHistorical=HistoricQuantity();
+        var preciseUndo=freshHistoricEdit.CreateInverse(session,historicEditAck,Guid.NewGuid());
+        var preciseUndoAck=Queue(preciseUndo);
+        Check(HistoricQuantity().Rows.SequenceEqual(historic.Rows),"Precise direct quantity inverse lost native prices.");
+        var preciseRedo=preciseUndo.CreateInverse(session,preciseUndoAck,Guid.NewGuid());
+        Queue(preciseRedo);
+        Check(HistoricQuantity().Rows.SequenceEqual(preciseHistorical.Rows),"Precise direct quantity redo lost native amount.");
+        var preciseDelete=Quantity(HistoricQuantity(),0m,session);
+        var preciseDeleteAck=Queue(preciseDelete);
+        Queue(preciseDelete.CreateInverse(session,preciseDeleteAck,Guid.NewGuid()));
+        Check(HistoricQuantity().Rows.SequenceEqual(preciseHistorical.Rows),"Precise historical deletion inverse lost quantity or prices.");
+        Queue(Quantity(HistoricQuantity(),SqlActQuantityCommand.NativeAmount(historic.Rows.Single().Quantity),session));
+        Check(HistoricQuantity().Rows.SequenceEqual(historic.Rows),"Precise historical fixture restoration failed.");
         var historicDelete=Quantity(HistoricQuantity(),0m,session);
         var historicDeleteAck=Queue(historicDelete);
         Check(HistoricQuantity().Rows.Single().Quantity.Value is null &&
@@ -573,7 +641,7 @@ internal static class SqlSchema32ActChargeChecks
             "Formula graph must fence direct quantities.");
         // Planning-only large historical graph: retain every exact native
         // target in the intent without redundant logical field locks.
-        var largeGraphRows=Enumerable.Range(0,SqlActQuantityCommand.MaxFormulaRows).Select(i=>
+        var largeGraphRows=Enumerable.Range(0,SqlActQuantityCommand.FineGrainedFormulaRows).Select(i=>
             graphBefore.Rows[0] with { PositionId=1_000_000L+i,Quantity=SqlWriteValue.From(1d),
                 Limit=SqlWriteValue.From(10d),Formula="",HistoricalPrice=13.125d,HistoricalWorkPrice=2.875d }).ToArray();
         var largeGraphBasis=graphBefore with { Rows=largeGraphRows,OtherLines=[],ExtraLines=null };
@@ -591,6 +659,78 @@ internal static class SqlSchema32ActChargeChecks
         var largePeer=Quantity(new(largeGraphBasis.Header,[largeGraphRows[0]],[]),2m,peer);
         Check(largeScope.ConflictsWith(largePeer.PrepareScope(largePeer.Intent)),
             "Compact full graph lost direct quantity fencing.");
+        // Actual large SQL graph, not just a synthetic lock-plan check.
+        // Seed and exercise it inside the same rollback-only owned fixture
+        // transaction so the ordinary scenarios below keep their original rows.
+        using(var largeConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var largeTx=largeConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(largeConn,largeTx,nonce);
+            using(var seed=new SqlCommand("""
+                DECLARE @next int=(SELECT ISNULL(MAX([order]),-1)+1 FROM dbo.positions WHERE system_id=@system);
+                WITH digits(n) AS (SELECT n FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) d(n)),
+                seq AS (SELECT TOP(2500) ROW_NUMBER() OVER(ORDER BY a.n,b.n,c.n,d.n) AS n
+                    FROM digits a CROSS JOIN digits b CROSS JOIN digits c CROSS JOIN digits d)
+                INSERT dbo.positions(system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,
+                    purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual,
+                    work_price,cost_note,cost_color,work_sell,work_cost)
+                SELECT @system,NULL,NULL,N'',N'',CONCAT(N'Large graph ',n),N'шт',10,1,
+                    NULL,N'',N'',NULL,@next+n,0,N'',NULL,NULL,NULL,N'',N'',NULL,NULL
+                FROM seq;
+                """,largeConn,largeTx))
+            {
+                seed.Parameters.Add("@system",SqlDbType.BigInt).Value=graphBefore.Rows[0].SystemId;
+                Check(SqlDmlCount.Execute(seed)==2500,"Large graph fixture insert incomplete.");
+            }
+            long[] largeIds;
+            using(var read=new SqlCommand("""
+                SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id;
+                """,largeConn,largeTx))
+            {
+                read.Parameters.Add("@cid",SqlDbType.BigInt).Value=contract;
+                using var reader=read.ExecuteReader();
+                var ids=new List<long>();
+                while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
+                largeIds=ids.ToArray();
+            }
+            Check(largeIds.Length==allRoots.Length+2500,"Large SQL root membership incomplete.");
+            var largeBefore=SqlActQuantityCommand.Read(largeConn,largeTx,contract,act,largeIds,fullFormulaScope:true);
+            var addedIds=largeIds.Except(allRoots).ToArray();
+            var independentBatch=Formula(largeBefore,session,addedIds.Select(id=>
+                new SqlServerActs.ActQuantityEdit(id,1m,"",false)).ToArray());
+            var independentTargets=independentBatch.Intent.Changes.Where(change=>!change.Expected.Equals(change.Desired))
+                .Select(change=>change.Target).ToHashSet();
+            Check(independentTargets.Count==addedIds.Length &&
+                largeBefore.Rows.Where(row=>addedIds.Contains(row.PositionId)).All(row=>independentTargets.Contains(row.Target)),
+                "Large independent batch lost exact selected quantities.");
+            var target=addedIds[^1];
+            var largeEdit=Formula(largeBefore,session,new SqlServerActs.ActQuantityEdit(target,0m,expression,false));
+            var largePrepared=SqlWriteExecutor.Prepare(largeEdit.Intent,largeEdit);
+            var largePlan=largeEdit.PrepareScope(largeEdit.Intent);
+            var exactTargets=largeEdit.Intent.Expectations.Select(e=>e.Target).ToHashSet();
+            Check(largePlan.Requests.Count<100 &&
+                largePlan.TryGetMode(new(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.State),out var contractMode) &&
+                contractMode==SqlWriteLockMode.Exclusive &&
+                largeBefore.Rows.All(row=>exactTargets.Contains(row.Target) &&
+                    exactTargets.Contains(row.FormulaTarget) && exactTargets.Contains(new(SqlWriteEntity.Position,row.PositionId,"price"))) &&
+                largePlan.ConflictsWith(plainPeer.PrepareScope(plainPeer.Intent)) &&
+                !largePlan.ConflictsWith(annexQty.PrepareScope(annexQty.Intent)),
+                "Large graph lost exact scope or blocked an unrelated contract.");
+            var admission=SqlWritePreparation.Read(largeConn,largeTx,largePrepared.ExecutionScope,largePrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(admission.State==SqlWriteJournalState.NotRecorded,"Large graph exact admission unavailable.");
+            var receipt=largeEdit.Apply(largeConn,largeTx,largeEdit.Intent);
+            var largeAfter=SqlActQuantityCommand.Read(largeConn,largeTx,contract,act,largeIds,fullFormulaScope:true);
+            Check(receipt.Changes.Count==largeEdit.Intent.Changes.Count &&
+                largeAfter.Rows.Single(row=>row.PositionId==target) is {Formula:var linkedText,Quantity:var linkedQty} &&
+                linkedText==expression && linkedQty.Equals(SqlWriteValue.From(2d)) &&
+                largeAfter.Rows.Where(row=>row.PositionId!=target).SequenceEqual(largeBefore.Rows.Where(row=>row.PositionId!=target)) &&
+                largeAfter.OtherLines.SequenceEqual(largeBefore.OtherLines),
+                "Large SQL graph failed exact mutation/readback.");
+            largeTx.Rollback();
+        }
+        Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Large graph rollback escaped owned fixture.");
         var formulaAck=Queue(formula);
         var graphAfter=Graph();
         try
@@ -617,6 +757,50 @@ internal static class SqlSchema32ActChargeChecks
         Check(Graph().Rows.SequenceEqual(graphAfter.Rows),"Formula redo did not restore expression.");
         Queue(redoFormula.CreateInverse(session,redoAck,Guid.NewGuid()));
         Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Formula restoration failed.");
+        // Preserve the actual SQL value, not its six-decimal calculator
+        // input, including a separate row that the formula did not edit.
+        var preciseSource=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,contract,act,positions)),preciseHistoricalQty,session);
+        var preciseSourceAck=Queue(preciseSource);
+        var preciseSourceGraph=Graph();
+        var independentFormula=Formula(preciseSourceGraph,session,
+            new SqlServerActs.ActQuantityEdit(missing,2m,"=1+1",false));
+        var independentFormulaAck=Queue(independentFormula);
+        var independentFormulaGraph=Graph();
+        Check(independentFormulaGraph.Rows.Single(r=>r.PositionId==positions.Single())==
+            preciseSourceGraph.Rows.Single(r=>r.PositionId==positions.Single()) &&
+            independentFormulaGraph.OtherLines.SequenceEqual(preciseSourceGraph.OtherLines),
+            "An ordinary formula rounded or changed an untouched native source.");
+        Queue(independentFormula.CreateInverse(session,independentFormulaAck,Guid.NewGuid()));
+        Queue(preciseSource.CreateInverse(session,preciseSourceAck,Guid.NewGuid()));
+        Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Independent formula fixture restoration failed.");
+        var preciseExpression="@"+positions.Single()+"/3";
+        var preciseFormula=Formula(Graph(),session,new SqlServerActs.ActQuantityEdit(missing,0m,preciseExpression,false));
+        var preciseFormulaAck=Queue(preciseFormula);
+        var preciseGraph=Graph();
+        var preciseRow=preciseGraph.Rows.Single(r=>r.PositionId==missing);
+        var preciseQty=preciseRow.Quantity;
+        Check(preciseRow.Formula==preciseExpression && preciseQty.Equals(SqlWriteValue.From(0.333333333333d)),
+            "Formula output lost native precision.");
+        var changedExpression="@"+positions.Single()+"/4";
+        var changedFormula=Formula(preciseGraph,session,new SqlServerActs.ActQuantityEdit(missing,0m,changedExpression,false));
+        var changedFormulaAck=Queue(changedFormula);
+        var changedGraph=Graph();
+        Check(changedGraph.Rows.Single(r=>r.PositionId==missing) is {Formula:var changedText,Quantity:var changedQty} &&
+            changedText==changedExpression && changedQty.Equals(SqlWriteValue.From(0.25d)) &&
+            changedGraph.OtherLines.SequenceEqual(preciseGraph.OtherLines),
+            "Ordinary formula edit changed foreign line evidence.");
+        Queue(changedFormula.CreateInverse(session,changedFormulaAck,Guid.NewGuid()));
+        Check(Graph().Rows.SequenceEqual(preciseGraph.Rows),"Exact formula change inverse failed.");
+        var preciseClear=Formula(preciseGraph,session,new SqlServerActs.ActQuantityEdit(missing,0.333333333333m,"",false));
+        var preciseClearAck=Queue(preciseClear);
+        Check(Graph().Rows.Single(r=>r.PositionId==missing) is {Formula:"",Quantity:var clearedQty} &&
+            clearedQty.Equals(preciseQty) && Graph().OtherLines.SequenceEqual(preciseGraph.OtherLines),
+            "Clearing a formula changed its confirmed quantity or foreign rows.");
+        Queue(preciseClear.CreateInverse(session,preciseClearAck,Guid.NewGuid()));
+        Check(Graph().Rows.SequenceEqual(preciseGraph.Rows),"Exact formula inverse lost text or native quantity.");
+        Queue(preciseFormula.CreateInverse(session,preciseFormulaAck,Guid.NewGuid()));
+        Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Precise graph restoration failed.");
         Pass("s1_schema32_act_formula_graph_atomic_recalculation_and_own_history");
         queue.SealScopedAndDrainAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
 
@@ -678,6 +862,34 @@ internal static class SqlSchema32ActChargeChecks
         // Positional SMR is calculated by the same SQL sync and exact
         // planner, and is one actual change in the quantity receipt.
         var positionalAct=Act(signedContract,"2");
+        // The positional fixture already has derived SMR. Deliberately
+        // ask for both fields to exercise the editor reader's native-mode
+        // check independently of earlier UI hints. No guarded seed DML.
+        var independentBaseline=ReadAct(positionalAct,signedContract);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlActChargeField[] fields=[SqlActChargeField.Pnr,SqlActChargeField.Smr];
+            Refuse(()=>SqlActChargeOriginal.ReadGroup(conn,tx,signedContract,positionalAct,fields,allowExtras:true));
+            var original=SqlActChargeOriginal.ReadEditable(conn,tx,signedContract,positionalAct,fields).Single();
+            Check(original.Field==SqlActChargeField.Pnr,"Independent charge editor admission is incorrect.");
+            SqlActChargeOriginal Witness()=>SqlActChargeOriginal.ReadGroup(conn,tx,signedContract,positionalAct,
+                [SqlActChargeField.Pnr],allowExtras:true,captureUnselected:true).Single();
+            var before=Witness();
+            var edit=Make(original,709m);
+            var prepared=SqlWriteExecutor.Prepare(edit.Intent,edit);
+            var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Independent charge requires exact admission.");
+            var receipt=edit.Apply(conn,tx,prepared.Intent);
+            Check(receipt.Changes.Count==1 && Equals(receipt.Changes.Single().After.Value,709d) &&
+                Witness().UnselectedAmounts.SequenceEqual(before.UnselectedAmounts),
+                "Independent PNR write changed derived SMR or transport.");
+            tx.Rollback();
+        }
+        Check(ReadAct(positionalAct,signedContract)==independentBaseline,"Independent editor probe escaped rollback.");
+        Pass("s1_schema32_act_charge_independent_editor_admission");
         var posIds=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             using var cmd=new SqlCommand("SELECT p.id FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id",conn,tx);
@@ -805,6 +1017,12 @@ internal static class SqlSchema32ActChargeChecks
             var sheet=SqlServerActs.ActSheet(conn,act,contract,ct,rules,totals!.Form,tx);
             var details=SqlServerActs.ReadDetails(conn,act,ct,tx,32);
             var (summary,extras)=SqlServerActs.SummaryWithExtras(conn,contract,ct,acts,rules,totals.Form,tx,32);
+            var standaloneClosed=SqlServerActs.ClosedByActs(conn,contract,act,tx,ct);
+            var standaloneIssued=SqlServerActs.ReadIssued(conn,contract,tx,ct);
+            Check(sheet.Positions.All(row=>row.ClosedByOthers==standaloneClosed.GetValueOrDefault(row.PositionId) &&
+                row.Issued==standaloneIssued.GetValueOrDefault(row.PositionId)) &&
+                summary.Positions.All(row=>row.Issued==standaloneIssued.GetValueOrDefault(row.PositionId)),
+                "Batched KS reads changed standalone closed or issued quantities.");
             return (cursor,acts,sheet,details,summary,extras);
         },default));
         var displayed=view.sheet.Positions.Single(row=>row.PositionId==positions.Single());
@@ -841,13 +1059,24 @@ internal static class SqlSchema32ActChargeChecks
         }
         catch(InvalidOperationException) { }
         var groupKey=GmcSmeta.Core.Domain.KsWorkspaceProjection.GroupKey(printAct);
-        var group=Await(SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,view.cursor,contract,groupKey));
+        var groupPrint=Await(SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,view.cursor,contract,groupKey));
         var memberGroup=Await(SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,view.cursor,contract,act,
-            printAct.Number,printAct.Date,single:false,forceGroup:true));
-        Check(group.Report.Key==groupKey && group.Report.Acts.Any(a=>a.Id==act) &&
-            memberGroup.Report.PeriodGross==group.Report.PeriodGross &&
-            memberGroup.Lines.SequenceEqual(group.Lines),
+            printAct.Number,printAct.Date,single:false,forceGroup:true,expectedGroup:groupKey));
+        Check(groupPrint.Report.Key==groupKey && groupPrint.Report.Acts.Any(a=>a.Id==act) &&
+            memberGroup.Report.PeriodGross==groupPrint.Report.PeriodGross &&
+            memberGroup.Lines.SequenceEqual(groupPrint.Lines),
             "Scoped saved-group and member-based print differ.");
+        // Exact member number and date alone are not sufficient: the same
+        // act can be reassigned to another KS-3 without changing either.
+        var staleGroupRefused=false;
+        try
+        {
+            _=Await(SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,view.cursor,contract,act,
+                printAct.Number,printAct.Date,single:false,forceGroup:true,expectedGroup:groupKey+"-stale"));
+        }
+        catch(InvalidOperationException ex) when(ex.Message=="КС-2 перенесена в другую КС-3. Обновите список актов.")
+        { staleGroupRefused=true; }
+        Check(staleGroupRefused,"Member report silently changed its displayed KS-3 group.");
         try
         {
             _=Await(SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,view.cursor,contract,"999",
@@ -899,8 +1128,40 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteReceipt.IsConfirmed(peer,signaturePeerQtyUndo.Intent,
             SqlWriteExecutor.Execute(cs,signaturePeerQtyUndo.Intent,signaturePeerQtyUndo)),
             "Signature peer quantity restoration failed.");
+        // The same reviewed act must remain financially unchanged after
+        // both signature transitions, including native neighboring charges.
+        void RefuseSignatureCollateral(SqlActSignatureCommand command)
+        {
+            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Signature fault requires exact admission.");
+            var id=act.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_signature_collateral ON dbo.acts AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                    IF NOT UPDATE(signed) RETURN;
+                    UPDATE a SET transport_amount=ISNULL(a.transport_amount,0)+1
+                    FROM dbo.acts a JOIN inserted i ON i.id=a.id WHERE i.id={id};
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=command.Apply(conn,fault,prepared.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Signature changed an unjournaled dependency.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Signature accepted a trigger-modified neighboring amount.");
+        }
         var signatureBefore=Canonical();
         var sign=Signature(SignatureBasis(),true);
+        RefuseSignatureCollateral(sign);
+        Check(Canonical()==signatureBefore,"Rejected sign changed the act.");
         var pendingCharge=Make(Capture(SqlActChargeField.Transport),77m,peer);
         var pendingQuantity=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions)),0.5m,peer);
         Check(sign.PrepareScope(sign.Intent).ConflictsWith(pendingCharge.PrepareScope(pendingCharge.Intent)) &&
@@ -923,6 +1184,8 @@ internal static class SqlSchema32ActChargeChecks
         Refuse(()=>Capture(SqlActChargeField.Pnr));
         Refuse(()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions)));
         var unsign=Signature(SignatureBasis(),false);
+        RefuseSignatureCollateral(unsign);
+        Check(Canonical()==(signatureBefore with { Signed=true }),"Rejected unsign changed the act.");
         var unsignAck=ExecuteSignature(unsign);
         Check(SqlWriteReceipt.IsConfirmed(session,unsign.Intent,unsignAck) && Canonical()==signatureBefore,
             "Explicit signature reversal did not restore original status and amounts.");
@@ -951,6 +1214,28 @@ internal static class SqlSchema32ActChargeChecks
             Check(enable.ExecuteNonQuery()==1,"Exact lifecycle registration missing.");
             tx.Commit();
         }
+        void RefuseLifecycleAuditCollateral(ISqlWriteAdapter adapter,SqlWriteIntent intent,string mutation,string error)
+        {
+            var prepared=SqlWriteExecutor.Prepare(intent,adapter);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Lifecycle fault requires exact admission.");
+            using var trigger=new SqlCommand("""
+                CREATE TRIGGER dbo.s1_fixture_lifecycle_audit_collateral ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                """+mutation+"; END;",conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=adapter.Apply(conn,fault,intent); }
+            catch(Exception ex) when(ex.Message==error) { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Lifecycle accepted an audit-trigger modified persisted value.");
+        }
         var mainCreation=Creation(linked[0]);
         var annexCreation=Creation(linked[1]);
         var create=Create(mainCreation,session);
@@ -960,6 +1245,20 @@ internal static class SqlSchema32ActChargeChecks
         var independentCreate=Create(Creation(contract),peer);
         Check(!create.PrepareScope(create.Intent).ConflictsWith(independentCreate.PrepareScope(independentCreate.Intent)),
             "Independent legal creation scopes conflict.");
+        RefuseLifecycleAuditCollateral(create,create.Intent,
+            "UPDATE a SET number=N'9999' FROM dbo.acts a JOIN inserted i ON i.entity_id=a.id WHERE i.entity=N'act' AND i.action=N'create'",
+            "Новая КС не соответствует подтверждённой операции.");
+        var creationPeerId=mainCreation.Scope.Acts.First().Id;
+        // The overview omits note and can round native FLOAT values. Neither
+        // change may escape the transaction-local peer witness.
+        RefuseLifecycleAuditCollateral(create,create.Intent,
+            $"UPDATE dbo.acts SET note=N'R08 collateral note' WHERE id={creationPeerId} AND EXISTS(SELECT 1 FROM inserted WHERE entity=N'act' AND action=N'create')",
+            "Создание КС-2 изменило точные строки или реквизиты соседних актов.");
+        RefuseLifecycleAuditCollateral(create,create.Intent,
+            $"UPDATE dbo.acts SET pnr_amount=ISNULL(pnr_amount,0)+0.0000001 WHERE id={creationPeerId} AND EXISTS(SELECT 1 FROM inserted WHERE entity=N'act' AND action=N'create')",
+            "Создание КС-2 изменило точные строки или реквизиты соседних актов.");
+        Check(SqlServerKsContractScope.MatchesGroupWrite(mainCreation.Scope,Creation(linked[0]).Scope),
+            "Rejected creation changed the legal scope.");
         var created=Lifecycle(create);
         Check(SqlWriteReceipt.IsConfirmed(session,create.Intent,created),"Creation not confirmed: "+created.ErrorType);
         var independentCreated=Lifecycle(independentCreate);
@@ -989,6 +1288,28 @@ internal static class SqlSchema32ActChargeChecks
             linked[0],createdId,[mainRoot])),1m,session);
         var newQtyAck=SqlWriteExecutor.Execute(cs,newQty.Intent,newQty);
         Check(SqlWriteReceipt.IsConfirmed(session,newQty.Intent,newQtyAck),"Created act did not accept ordinary volumes.");
+        var nativeDeleteBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId));
+        var nativeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,nativeDeleteBasis,Guid.NewGuid(),session);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prepared=SqlWriteExecutor.Prepare(nativeDelete.Intent,nativeDelete);
+            var prior=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Native deletion fault requires exact admission.");
+            using var drift=new SqlCommand("UPDATE dbo.act_lines SET qty=qty+0.00000001 WHERE act_id=@act",conn,fault);
+            drift.Parameters.Add("@act",SqlDbType.BigInt).Value=createdId;
+            Check(SqlDmlCount.Execute(drift)==1,"Exact native deletion drift missing.");
+            var rounded=SqlActSignatureCommand.Read(conn,fault,linked[0],createdId,includeAudit:false);
+            Check(rounded.Digest==nativeDeleteBasis.Digest,"Fixture drift must remain invisible in the rounded projection.");
+            var refused=false;
+            try { _=nativeDelete.Apply(conn,fault,nativeDelete.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Изменились точные исходные строки удаляемой КС-2.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Deletion admitted changed native line hidden by rounding.");
+        }
         var newSign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId)),true);
         Check(SqlWriteReceipt.IsConfirmed(session,newSign.Intent,ExecuteSignature(newSign)),"Created act did not sign.");
         try
@@ -1004,6 +1325,14 @@ internal static class SqlSchema32ActChargeChecks
             Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId)),Guid.NewGuid(),session);
         var delayedDeletedCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId,
             SqlActChargeField.Pnr)),14m,peer);
+        var beforeDeleteFault=Creation(linked[0]).Scope;
+        RefuseLifecycleAuditCollateral(delete,delete.Intent,
+            "UPDATE a SET pnr_amount=ISNULL(a.pnr_amount,0)+1 FROM dbo.acts a WHERE a.id="+
+            linked[3].ToString(System.Globalization.CultureInfo.InvariantCulture)+
+            " AND EXISTS(SELECT 1 FROM inserted i WHERE i.entity=N'act' AND i.action=N'delete')",
+            "Удаление КС-2 изменило соседние акты или юридические связи.");
+        Check(SqlServerKsContractScope.MatchesGroupWrite(beforeDeleteFault,Creation(linked[0]).Scope),
+            "Rejected deletion changed surviving legal acts.");
         var deleted=Lifecycle(delete);
         Check(SqlWriteReceipt.IsConfirmed(session,delete.Intent,deleted) && Lifecycle(delete).AlreadyRecorded &&
             Creation(linked[0]).Scope.Acts.All(a=>a.Id!=createdId) &&
@@ -1071,8 +1400,13 @@ internal static class SqlSchema32ActChargeChecks
         var initialYear=decimal.Round(initialReport.YearNet,2);
         var initialEdit=SqlKsGroupCommand.CorrectInitialOwnedSchema32(nonce,initialBasis,firstKey,
             initialStart+123m,initialYear+123m,Guid.NewGuid(),session);
-        GroupApplied(initialEdit);
+        var initialAck=GroupApplied(initialEdit);
         var correctedBasis=GroupBasis(linked[0]);
+        Check(initialEdit.MatchesReadback(session,initialAck,correctedBasis) &&
+            !initialEdit.MatchesReadback(peer,initialAck,correctedBasis) &&
+            !initialEdit.MatchesReadback(session,initialAck,initialBasis) &&
+            !initialEdit.MatchesReadback(session,initialAck,correctedBasis with { Epoch=Guid.NewGuid() }),
+            "KS-3 initial readback accepted wrong owner, original values or epoch.");
         var correctedReport=GmcSmeta.Core.Domain.KsGroupReport.Calculate(correctedBasis.Scope,firstKey);
         Check(correctedBasis.Scope.InitialCosts is { StartNet:123m,YearNet:123m } &&
             decimal.Round(correctedReport.SinceStartNet,2)==initialStart+123m &&
@@ -1080,7 +1414,10 @@ internal static class SqlSchema32ActChargeChecks
             correctedReport.PeriodGross==initialReport.PeriodGross,"Initial correction changed the period.");
         GroupApplied(SqlKsGroupCommand.CorrectInitialOwnedSchema32(nonce,correctedBasis,firstKey,
             initialStart,initialYear,Guid.NewGuid(),session));
-        Check(GroupBasis(linked[0]).Initial is null,"Initial net correction did not reset.");
+        var resetInitialBasis=GroupBasis(linked[0]);
+        Check(resetInitialBasis.Initial is null &&
+            !initialEdit.MatchesReadback(session,initialAck,resetInitialBasis),
+            "Initial net correction did not reset or stale receipt passed readback.");
         var linkedResign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(
             cs,nonce,linked[1],linked[4])),true);
         Check(SqlWriteReceipt.IsConfirmed(session,linkedResign.Intent,ExecuteSignature(linkedResign)),
@@ -1097,15 +1434,38 @@ internal static class SqlSchema32ActChargeChecks
         Applied(groupPeer.CreateInverse(peer,groupPeerAck,Guid.NewGuid()));
         var orderGroup=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Order,"1",
             members.Reverse().ToArray(),session);
-        GroupApplied(orderGroup);
-        Check(GroupWrite(orderGroup).AlreadyRecorded &&
-            GmcSmeta.Core.Domain.KsWorkspaceProjection.Build(GroupBasis(linked[0]).Scope.Acts)
+        var orderAck=GroupApplied(orderGroup);
+        var orderedBasis=GroupBasis(linked[0]);
+        Check(orderGroup.MatchesReadback(session,orderAck,orderedBasis) &&
+            GroupWrite(orderGroup).AlreadyRecorded &&
+            GmcSmeta.Core.Domain.KsWorkspaceProjection.Build(orderedBasis.Scope.Acts)
                 .Single(g=>g.Key=="1").Acts.Select(a=>a.Id).SequenceEqual(members.Reverse()),
             "KS-3 order or replay mismatch.");
+        // A natural KS-3 may have order metadata without explicit membership.
+        var orderOnlyCreate=Create(Creation(linked[0]),session);
+        var orderOnlyAck=Lifecycle(orderOnlyCreate);
+        Check(SqlWriteReceipt.IsConfirmed(session,orderOnlyCreate.Intent,orderOnlyAck),"Ordered draft fixture creation failed.");
+        var orderOnlyId=Await(orderOnlyCreate.ReadConfirmedCreatedIdAsync(cs,session,orderOnlyAck));
+        var orderedIds=members.Reverse().Append(orderOnlyId).ToArray();
+        GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Order,"1",orderedIds,session));
+        var orderOnlyBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],orderOnlyId));
+        Check(orderOnlyBasis.Header.Identity.ExplicitGroup is null && orderOnlyBasis.LegalScope is not null,
+            "Natural ordered draft lacked exact deletion scope.");
+        var orderOnlyDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,orderOnlyBasis,Guid.NewGuid(),session);
+        var orderOnlyResult=Lifecycle(orderOnlyDelete);
+        var orderOnlyAfter=GroupBasis(linked[0]);
+        Check(SqlWriteReceipt.IsConfirmed(session,orderOnlyDelete.Intent,orderOnlyResult) &&
+            orderOnlyResult.Receipt!.Changes.Count==2 &&
+            orderOnlyAfter.Ledger==orderedBasis.Ledger &&
+            SqlServerKsExplicitGroups.ParseOrder(orderOnlyAfter.Order)["1"].SequenceEqual(members.Reverse()) &&
+            orderOnlyAfter.Scope.Acts.All(a=>a.Id!=orderOnlyId),
+            "Order-only deletion rewrote the explicit ledger or left a deleted member.");
         var deductionsGroup=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Deductions,"1",members,
             session,deductions:new(1m,2m));
-        GroupApplied(deductionsGroup);
-        Check(GroupBasis(linked[0]).Scope.ExplicitGroups.Groups.Single(g=>g.Number=="1").Deductions==
+        var deductionAck=GroupApplied(deductionsGroup);
+        var deductionBasis=GroupBasis(linked[0]);
+        Check(deductionsGroup.MatchesReadback(session,deductionAck,deductionBasis) &&
+            deductionBasis.Scope.ExplicitGroups.Groups.Single(g=>g.Number=="1").Deductions==
             new GmcSmeta.Core.Domain.Ks3Deductions(1m,2m),"KS-3 deductions not saved.");
         GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Deductions,"1",members,
             session,deductions:new(0m,0m)));
@@ -1116,8 +1476,19 @@ internal static class SqlSchema32ActChargeChecks
         Check(groupAfter.Scope.ExplicitGroups.Groups.Single(g=>g.Number=="3").Members.Select(m=>m.ActId).ToHashSet().SetEquals(members) &&
             groupAfter.Scope.Acts.Single(a=>a.Id==linked[2]).Number=="1.1" &&
             groupAfter.Scope.Acts.Single(a=>a.Id==linked[3]).Number=="1.2","KS-3 rename changed native KS-2 numbers.");
-        GroupApplied(GroupEdit(groupAfter,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"3",members,session));
-        Check(GroupBasis(linked[0]).Scope.ExplicitGroups.Groups.Length==0,"KS-3 dissolve failed.");
+        var dissolveGroup=GroupEdit(groupAfter,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"3",members,session);
+        var staleDissolveGroup=GroupEdit(groupAfter,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"3",members,peer);
+        var dissolveGroupAck=GroupApplied(dissolveGroup);
+        var dissolvedGroupBasis=GroupBasis(linked[0]);
+        Check(dissolveGroup.MatchesReadback(session,dissolveGroupAck,dissolvedGroupBasis) &&
+            dissolvedGroupBasis.Scope.ExplicitGroups.Groups.Length==0 &&
+            dissolvedGroupBasis.Order==groupAfter.Order && dissolvedGroupBasis.Initial==groupAfter.Initial &&
+            groupAfter.Scope.Acts.OrderBy(a=>a.Id).Select(a=>(a.Id,a.ContractId,a.Number,a.Date,a.Total,a.Signed))
+                .SequenceEqual(dissolvedGroupBasis.Scope.Acts.OrderBy(a=>a.Id)
+                    .Select(a=>(a.Id,a.ContractId,a.Number,a.Date,a.Total,a.Signed))) &&
+            GroupWrite(dissolveGroup).AlreadyRecorded &&
+            GroupWrite(staleDissolveGroup).State==SqlWriteExecutionState.Rejected,
+            "KS-3 dissolve lost native acts, accepted stale input or failed exact receipt/readback.");
         // The last dissolved ledger and stored order are not a financial
         // override. Ordinary cell writes must become available again.
         var reopenedCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
@@ -1255,6 +1626,14 @@ internal static class SqlSchema32ActChargeChecks
             linked[1],linked[3],SqlActChargeField.Pnr)),29m,peer);
         Check(!props.PrepareScope(props.Intent).ConflictsWith(unrelatedPropsPeer.PrepareScope(unrelatedPropsPeer.Intent)),
             "DS text change locked the peer document.");
+        var propsBeforeFault=PropertiesBasis();
+        RefuseLifecycleAuditCollateral(props,props.Intent,
+            "UPDATE a SET transport_amount=ISNULL(a.transport_amount,0)+1 FROM dbo.acts a JOIN inserted i ON i.entity_id=a.id WHERE i.entity=N'act' AND i.action=N'edit'",
+            "Изменились точные финансовые суммы при сохранении реквизитов КС-2.");
+        var propsAfterFault=PropertiesBasis();
+        Check(propsAfterFault.Native==propsBeforeFault.Native &&
+            SqlServerKsContractScope.MatchesGroupWrite(propsBeforeFault.Scope,propsAfterFault.Scope),
+            "Rejected property edit changed the legal scope.");
         var propsAck=PropsWrite(props);
         Check(SqlWriteReceipt.IsConfirmed(session,props.Intent,propsAck) && PropsWrite(props).AlreadyRecorded &&
             PropertiesBasis().Native.DsExtra=="S-01 properties" &&
@@ -1401,6 +1780,8 @@ internal static class SqlSchema32ActChargeChecks
         var propagatedAck=RateApplied(propagated);
         Check(propagatedAck.Receipt!.Changes.Count==2 && AdjustmentBasis().Values.Percent==9d &&
             Execute(inheritedDelayed).State==SqlWriteExecutionState.Rejected,"Inherited draft rate was not atomic.");
+        SqlSchema32AdjustmentRollbackChecks.Verify(cs,nonce,linked[1],linked[3],session);
+        SqlSchema32AdjustmentRollbackChecks.Verify(cs,nonce,linked[1],linked[3],session);
         var noOpBasis=ContractRateBasis();
         var noOpRate=ContractRate(noOpBasis,9m);
         var noOpAck=RateApplied(noOpRate);
@@ -1510,6 +1891,40 @@ internal static class SqlSchema32ActChargeChecks
             Check(enable.ExecuteNonQuery()==1,"Missing extra adapter registration.");
             tx.Commit();
         }
+        var historyIds=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT c.id,a.id,s.id,p.id FROM dbo.contracts c
+                JOIN dbo.acts a ON a.contract_id=c.id AND a.number=N'1'
+                JOIN dbo.systems s ON s.contract_id=c.id
+                JOIN dbo.positions p ON p.system_id=s.id AND p.out_of_kp=1
+                WHERE c.name=N'S1 exact extra history';
+                """,conn,tx);
+            using var reader=cmd.ExecuteReader();
+            Check(reader.Read(),"Missing historical native extra fixture.");
+            var ids=Enumerable.Range(0,4).Select(i=>SqlInteger.ReadInt64(reader,i)).ToArray();
+            Check(!reader.Read(),"Ambiguous historical native extra fixture.");
+            return ids;
+        },default));
+        SqlActExtraCommand.Original History()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
+            cs,nonce,historyIds[0],historyIds[1],historyIds[2]));
+        var beforeHistory=History();
+        var historicalExtra=beforeHistory.Positions.Single(p=>p.Id==historyIds[3]);
+        Check(historicalExtra.Price==Math.BitIncrement(12.5d) && historicalExtra.Name=="  S1 historical  " &&
+            historicalExtra.Unit==" шт " && beforeHistory.Lines.Single().Price==Math.BitIncrement(11.25d),
+            "Native extra fixture did not store exact FLOAT prices and labels.");
+        var historyEdit=SqlActExtraCommand.Edit(nonce,beforeHistory,historyIds[3],"S1 edited history","шт",23.75m,
+            Guid.NewGuid(),session);
+        var historyAck=ExtraApplied(historyEdit);
+        var afterHistory=History();
+        Check(afterHistory.Positions.Single().Price==23.75d && afterHistory.Lines.Single().Price==23.75d,
+            "Historical extra edit did not replace both prices.");
+        var historyUndo=historyEdit.CreateInverse(session,historyAck,Guid.NewGuid());
+        var historyUndoAck=ExtraApplied(historyUndo);
+        Check(History().Digest==beforeHistory.Digest,"Own edit inverse lost native extra prices or labels.");
+        ExtraApplied(historyUndo.CreateInverse(session,historyUndoAck,Guid.NewGuid()));
+        Check(History().Digest==afterHistory.Digest,"Own redo lost the exact confirmed extra edit.");
+        Pass("s1_schema32_act_extra_native_float_and_padded_labels_undo_redo");
         Refuse(()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],sectionId)));
         var emptyExtra=ExtraBasis();
         var displayedExtraSheet=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -1575,6 +1990,7 @@ internal static class SqlSchema32ActChargeChecks
             "Same-quantity extra literal formula was lost.");
         Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),extraId,2m,Guid.NewGuid(),session,"=1+2"));
         Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),extraId,2m,Guid.NewGuid(),session,"@"+annexMissing));
+        Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),extraId,0m,Guid.NewGuid(),session));
         var freshExtraGraph=ExtraGraph();
         Check(freshExtraGraph.FixedExtras.Single(l=>l.PositionId==extraId).Formula=="=1+1",
             "Full graph omitted the exact independent extra formula.");
@@ -1594,6 +2010,217 @@ internal static class SqlSchema32ActChargeChecks
         var literalRedoAck=ExtraApplied(literalRedo);
         Check(ExtraBasis().Lines.Single(l=>l.PositionId==extraId).Formula=="=1+1","Literal extra redo failed.");
         ExtraApplied(literalRedo.CreateInverse(session,literalRedoAck,Guid.NewGuid()));
+        SqlActQuantityCommand.Original ExtraEditGraph(long id)=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,annexRoots,fullFormulaScope:true,extraTargets:[id]));
+        string ExtraGraphDigest(SqlActQuantityCommand.Original graph)=>SqlActSignatureCommand.Digest(new
+            {graph.Rows,graph.OtherLines,graph.FixedExtras,graph.LinkedExtraEvidence,graph.PositionalSmr});
+        SqlActQuantityCommand EditGraphExtra(SqlActQuantityCommand.Original graph,long id,string formula,Guid owner)=>
+            Formula(graph,owner,new SqlServerActs.ActQuantityEdit(id,0m,formula,false));
+        var displayedNativeGraph=ExtraGraph();
+        var displayedNativeSheet=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlServerActs.ActSheet(conn,extraActId,linked[1],ct,transaction:tx),default));
+        var narrowDisplayed=ExtraBasis();
+        SqlActQuantityCommand.RequireDisplayedExtraLines(displayedNativeGraph,displayedNativeSheet,narrowDisplayed);
+        var hiddenNarrowChange=narrowDisplayed with {Lines=narrowDisplayed.Lines.Select(line=>
+            line.PositionId==extraId?line with {Qty=line.Qty+0.0000001d}:line).ToArray()};
+        Refuse(()=>SqlActQuantityCommand.RequireDisplayedExtraLines(displayedNativeGraph,displayedNativeSheet,hiddenNarrowChange));
+        var linkedPrivateBefore=Await(SqlActQuantityCommand.CaptureForExtraSheetAsync(cs,nonce,linked[1],
+            extraActId,displayedNativeSheet,displayedNativeGraph,displayedNativeGraph.Header.Identity.Epoch,[extraId]));
+        Check(ExtraGraphDigest(linkedPrivateBefore)==ExtraGraphDigest(ExtraEditGraph(extraId)),
+            "Displayed native graph did not extend the explicit extra witness.");
+        var hiddenStaleGraph=displayedNativeGraph with {Rows=displayedNativeGraph.Rows.Select((row,i)=>
+            i==0?row with {HistoricalWorkPrice=123.456d}:row).ToArray()};
+        Refuse(()=>Await(SqlActQuantityCommand.CaptureForExtraSheetAsync(cs,nonce,linked[1],
+            extraActId,displayedNativeSheet,hiddenStaleGraph,displayedNativeGraph.Header.Identity.Epoch,[extraId])));
+        var linkedPrivateFormula="@"+annexMissing+"+3";
+        var linkedPrivateStale=EditGraphExtra(linkedPrivateBefore,extraId,linkedPrivateFormula,peer);
+        var linkedSourceChange=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,[annexMissing])),1m,session);
+        var linkedSourceAck=LinkedApply(linkedSourceChange);
+        Check(SqlWriteExecutor.Execute(cs,linkedPrivateStale.Intent,linkedPrivateStale).State==SqlWriteExecutionState.Rejected,
+            "Linked extra accepted changed source quantity.");
+        LinkedApply(linkedSourceChange.CreateInverse(session,linkedSourceAck,Guid.NewGuid()));
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateBefore),"Linked source restoration changed baseline.");
+        try
+        {
+            _=EditGraphExtra(linkedPrivateBefore,extraId,"@"+secondExtraId+"+3",session);
+            throw new Exception("Extra formula accepted another extra as source.");
+        }
+        catch(InvalidOperationException) { }
+        var linkedPrivate=EditGraphExtra(linkedPrivateBefore,extraId,linkedPrivateFormula,session);
+        void SetExtraGraphAdapter(bool enabled)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var set=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=@enabled WHERE kind=@kind AND protocol_version=2",conn,tx);
+            set.Parameters.Add("@enabled",SqlDbType.Bit).Value=enabled;
+            set.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlActExtraCommand.FixtureKind;
+            Check(set.ExecuteNonQuery()==1,"Missing extra graph adapter admission.");
+            tx.Commit();
+        }
+        SetExtraGraphAdapter(false);
+        try
+        {
+            var disabledExtra=EditGraphExtra(linkedPrivateBefore,extraId,linkedPrivateFormula,peer);
+            Check(SqlWriteExecutor.Execute(cs,disabledExtra.Intent,disabledExtra).State==SqlWriteExecutionState.Rejected &&
+                ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateBefore),
+                "Quantity graph bypassed disabled extra writer.");
+        }
+        finally { SetExtraGraphAdapter(true); }
+        var linkedPrivateAck=LinkedApply(linkedPrivate);
+        var linkedPrivateAfter=ExtraEditGraph(extraId);
+        var privateLine=linkedPrivateAfter.FixedExtras.Single(l=>l.PositionId==extraId);
+        Check(privateLine.Quantity.Equals(SqlWriteValue.From(3d)) && privateLine.Formula==linkedPrivateFormula &&
+            privateLine.LineId==linkedPrivateBefore.FixedExtras.Single(l=>l.PositionId==extraId).LineId &&
+            linkedPrivateAfter.LinkedExtraEvidence!.Positions.Single(p=>p.Id==extraId).Qty==3d &&
+            linkedPrivateAck.Receipt!.Changes.Any(c=>c.Target.Field=="qty_formula" && c.Target.Id==privateLine.LineId),
+            "Linked private extra formula or exact identity failed.");
+        var privateChanged=EditGraphExtra(linkedPrivateAfter,extraId,"@"+annexMissing+"+4.25",session);
+        var privateChangedAck=LinkedApply(privateChanged);
+        var privateChangedGraph=ExtraEditGraph(extraId);
+        Check(privateChangedGraph.FixedExtras.Single(l=>l.PositionId==extraId) is {Formula:var privateText,Quantity:var privateQty} &&
+            privateText=="@"+annexMissing+"+4.25" && privateQty.Equals(SqlWriteValue.From(4.25d)) &&
+            privateChangedGraph.FixedExtras.Where(l=>l.PositionId!=extraId).SequenceEqual(
+                linkedPrivateAfter.FixedExtras.Where(l=>l.PositionId!=extraId)),
+            "Direct linked formula change altered another extra.");
+        var privateCleared=Formula(privateChangedGraph,session,new SqlServerActs.ActQuantityEdit(extraId,4.25m,"",false));
+        var privateClearedAck=LinkedApply(privateCleared);
+        Check(ExtraEditGraph(extraId).FixedExtras.Single(l=>l.PositionId==extraId) is {Formula:"",Quantity:var privatePlain} &&
+            privatePlain.Equals(SqlWriteValue.From(4.25d)),"Clearing linked private formula lost its exact quantity.");
+        LinkedApply(privateCleared.CreateInverse(session,privateClearedAck,Guid.NewGuid()));
+        LinkedApply(privateChanged.CreateInverse(session,privateChangedAck,Guid.NewGuid()));
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateAfter),
+            "Direct linked private change/clear inverse lost original evidence.");
+        var linkedSourceEdit=Formula(ExtraGraph(),session,new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
+        var linkedSourceEditAck=LinkedApply(linkedSourceEdit);
+        var linkedPrivateRecalculated=ExtraEditGraph(extraId);
+        Check(linkedPrivateRecalculated.FixedExtras.Single(l=>l.PositionId==extraId).Quantity.Equals(SqlWriteValue.From(4d)) &&
+            linkedPrivateRecalculated.LinkedExtraEvidence!.Positions.Single(p=>p.Id==extraId).Qty==4d &&
+            linkedSourceEditAck.Receipt!.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position &&
+                c.Target.Id==extraId && c.Target.Field=="qty" && c.After.Equals(SqlWriteValue.From(4d))),
+            "Ordinary source edit did not atomically recalculate its dependent extra.");
+        var linkedSourceInverse=linkedSourceEdit.CreateInverse(session,linkedSourceEditAck,Guid.NewGuid());
+        var linkedSourceInverseAck=LinkedApply(linkedSourceInverse);
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateAfter),
+            "Ordinary source inverse did not restore the linked extra.");
+        var linkedSourceRedo=linkedSourceInverse.CreateInverse(session,linkedSourceInverseAck,Guid.NewGuid());
+        var linkedSourceRedoAck=LinkedApply(linkedSourceRedo);
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateRecalculated),
+            "Ordinary source redo did not restore the dependent quantity.");
+        LinkedApply(linkedSourceRedo.CreateInverse(session,linkedSourceRedoAck,Guid.NewGuid()));
+        var linkedPrivateUndo=linkedPrivate.CreateInverse(session,linkedPrivateAck,Guid.NewGuid());
+        var linkedPrivateUndoAck=LinkedApply(linkedPrivateUndo);
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateBefore),"Linked extra undo lost native baseline.");
+        var linkedPrivateRedo=linkedPrivateUndo.CreateInverse(session,linkedPrivateUndoAck,Guid.NewGuid());
+        var linkedPrivateRedoAck=LinkedApply(linkedPrivateRedo);
+        Check(ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateAfter),"Linked extra redo lost native result.");
+        LinkedApply(linkedPrivateRedo.CreateInverse(session,linkedPrivateRedoAck,Guid.NewGuid()));
+        // Positive linked formula whose source becomes zero removes only the
+        // dependent private extra, including its globally checked identity.
+        var zeroGraphExtra=SqlActExtraCommand.Add(nonce,ExtraBasis(),"R03 linked zero probe","шт",
+            preciseHistoricalQty,10.5m,Guid.NewGuid(),session);
+        var zeroGraphId=Await(zeroGraphExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(zeroGraphExtra)));
+        var rawDirectBefore=ExtraBasis();
+        var rawDirectEdit=SqlActExtraCommand.SetQuantity(nonce,rawDirectBefore,zeroGraphId,0.750000123456m,
+            Guid.NewGuid(),session,"=0.750000123456");
+        var rawDirectAck=ExtraApplied(rawDirectEdit);
+        var rawDirectAfter=ExtraBasis();
+        Check(rawDirectAfter.Lines.Single(l=>l.PositionId==zeroGraphId) is {Qty:0.750000123456d,Formula:"=0.750000123456"} &&
+            rawDirectAfter.Positions.Single(p=>p.Id==zeroGraphId).Qty==0.75d,
+            "Direct extra writer lost precise quantity or rounded aggregate.");
+        var rawDirectUndo=rawDirectEdit.CreateInverse(session,rawDirectAck,Guid.NewGuid());
+        var rawDirectUndoAck=ExtraApplied(rawDirectUndo);
+        Check(ExtraBasis().Digest==rawDirectBefore.Digest,"Direct extra inverse lost original native aggregate.");
+        var rawDirectRedo=rawDirectUndo.CreateInverse(session,rawDirectUndoAck,Guid.NewGuid());
+        var rawDirectRedoAck=ExtraApplied(rawDirectRedo);
+        Check(ExtraBasis().Digest==rawDirectAfter.Digest,"Direct extra redo lost native formula or quantity.");
+        ExtraApplied(rawDirectRedo.CreateInverse(session,rawDirectRedoAck,Guid.NewGuid()));
+        var rawPrivateBefore=ExtraEditGraph(zeroGraphId);
+        // Exercise the parameter-bounded SQL witness, not only its planner.
+        // Deleted IDs are deliberately absent from the result just as in
+        // normal post-DML verification; the existing private row is retained.
+        var liveExtraLine=rawPrivateBefore.FixedExtras.Single(l=>l.PositionId==zeroGraphId).NativeLine;
+        var wideWitnessLines=new[]{liveExtraLine}.Concat(Enumerable.Range(0,256).Select(i=>
+            liveExtraLine with {Id=long.MaxValue-i,PositionId=long.MaxValue-i})).ToArray();
+        var wideWitness=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlActExtraCommand.ReadFormulaEvidence(conn,tx,rawPrivateBefore.Header,wideWitnessLines,
+                null,ct,annexRoots.ToHashSet()),default));
+        Check(SqlActSignatureCommand.Digest(wideWitness)==SqlActSignatureCommand.Digest(rawPrivateBefore.LinkedExtraEvidence),
+            "Wide SQL formula witness changed native membership or protected-link evidence.");
+        Check(rawPrivateBefore.LinkedExtraEvidence!.Positions.Single(p=>p.Id==zeroGraphId).Qty==(double)preciseHistoricalQty,
+            "Private native aggregate fixture was rounded.");
+        var rawPrivateEdit=EditGraphExtra(rawPrivateBefore,zeroGraphId,linkedPrivateFormula,session);
+        var rawPrivateAck=LinkedApply(rawPrivateEdit);
+        LinkedApply(rawPrivateEdit.CreateInverse(session,rawPrivateAck,Guid.NewGuid()));
+        Check(ExtraGraphDigest(ExtraEditGraph(zeroGraphId))==ExtraGraphDigest(rawPrivateBefore),
+            "Private aggregate inverse rounded its original native Add quantity.");
+        var zeroSource=Formula(ExtraGraph(),session,new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
+        LinkedApply(zeroSource);
+        var mixedExtra=AddExtra("R05 mixed selection",session);
+        var mixedExtraId=Await(mixedExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(mixedExtra)));
+        var extraOnlyBasis=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,
+            annexRoots,fullFormulaScope:true,extraTargets:[zeroGraphId,mixedExtraId])) with {Rows=[],OtherLines=[]};
+        var extraOnlyClear=Formula(extraOnlyBasis,session,new SqlServerActs.ActQuantityEdit(zeroGraphId,0m,"",false),
+            new SqlServerActs.ActQuantityEdit(mixedExtraId,0m,"",false));
+        Check(extraOnlyClear.IsStructural &&
+            extraOnlyClear.Intent.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.ActLine && c.Target.Field=="line_exists")==2 &&
+            extraOnlyClear.Intent.Changes.All(c=>c.Target.Entity!=SqlWriteEntity.Act),
+            "Extra-only selection required an artificial ordinary root or split its intent.");
+        var zeroFormula=EditGraphExtra(ExtraEditGraph(zeroGraphId),zeroGraphId,"@"+annexMissing,session);
+        LinkedApply(zeroFormula);
+        var zeroBefore=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,
+            annexRoots,fullFormulaScope:true,extraTargets:[mixedExtraId]));
+        var zeroLineId=zeroBefore.FixedExtras.Single(l=>l.PositionId==zeroGraphId).LineId;
+        var mixedLineId=zeroBefore.FixedExtras.Single(l=>l.PositionId==mixedExtraId).LineId;
+        var zeroSourceEdit=Formula(zeroBefore,session,new SqlServerActs.ActQuantityEdit(annexMissing,0m,"",false),
+            new SqlServerActs.ActQuantityEdit(mixedExtraId,0m,"",false));
+        var mixedPrepared=SqlWriteExecutor.Prepare(zeroSourceEdit.Intent,zeroSourceEdit);
+        var mixedChargeBefore=ReadAct(extraActId,checked((int)linked[1]));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,mixedPrepared.ExecutionScope,mixedPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Mixed clear fault requires exact admission.");
+            var actIdLiteral=extraActId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_mixed_formula_collateral ON dbo.act_lines AFTER DELETE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.acts SET pnr_amount=pnr_amount+1
+                    WHERE id={actIdLiteral} AND EXISTS(SELECT 1 FROM deleted WHERE act_id={actIdLiteral});
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=zeroSourceEdit.Apply(conn,fault,mixedPrepared.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Quantity graph changed an unjournaled financial amount.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Mixed quantity graph accepted unjournaled financial collateral.");
+        }
+        Check(ExtraGraphDigest(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,
+                annexRoots,fullFormulaScope:true,extraTargets:[mixedExtraId])))==ExtraGraphDigest(zeroBefore) &&
+            ReadAct(extraActId,checked((int)linked[1]))==mixedChargeBefore,
+            "Rollback of mixed clear did not restore complete graph and financial values.");
+        var zeroSourceAck=LinkedApply(zeroSourceEdit);
+        Check(zeroSourceEdit.IsStructural && ExtraGraph().FixedExtras.All(l=>l.PositionId!=zeroGraphId) &&
+            zeroSourceAck.Receipt!.Changes.Any(c=>c.Target.Id==zeroLineId && c.Target.Field=="line_exists" &&
+                c.After.Equals(SqlWriteValue.From(false))) &&
+            zeroSourceAck.Receipt.Changes.Any(c=>c.Target.Id==zeroGraphId && c.Target.Field=="extra_exists" &&
+                c.After.Equals(SqlWriteValue.From(false))),
+            "Zero source did not prove dependent extra deletion in the same receipt.");
+        var mixedAfter=ExtraGraph();
+        Check(mixedAfter.Rows.Single(r=>r.PositionId==annexMissing).Quantity.Value is null &&
+            mixedAfter.FixedExtras.All(l=>l.PositionId!=mixedExtraId) &&
+            zeroSourceAck.Receipt!.Changes.Any(c=>c.Target.Id==mixedLineId && c.Target.Field=="line_exists" &&
+                c.After.Equals(SqlWriteValue.From(false))) &&
+            zeroSourceAck.Receipt.Changes.Any(c=>c.Target.Id==mixedExtraId && c.Target.Field=="extra_exists" &&
+                c.After.Equals(SqlWriteValue.From(false))),
+            "Mixed clear did not commit ordinary, selected extra and linked dependent in one receipt.");
         // Positional SMR includes native work on fixed extras, even though
         // the ordinary graph never changes their membership or amounts.
         SqlActExtraCommand.Original PosExtraBasis()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
@@ -1622,7 +2249,79 @@ internal static class SqlSchema32ActChargeChecks
         LinkedApply(positionalExtraFormula.CreateInverse(session,positionalExtraFormulaAck,Guid.NewGuid()));
         Check(Equals(PosGraph().PositionalSmr?.Value,12.5d) &&
             PosGraph().Rows.SequenceEqual(positionalExtraGraph.Rows),"Positional extra graph inverse failed.");
-        ExtraApplied(SqlActExtraCommand.Delete(nonce,PosExtraBasis(),positionalExtraId,Guid.NewGuid(),session));
+        // The same positional graph must also recalculate a mutable linked
+        // extra and retain historical work prices of both native lines.
+        SeedPositionalWork(6.25d);
+        SqlActQuantityCommand.Original PosExtraGraph()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,signedContract,positionalAct,posIds,fullFormulaScope:true,extraTargets:[positionalExtraId]));
+        var linkedPosBefore=PosExtraGraph();
+        Check(Equals(linkedPosBefore.PositionalSmr?.Value,17.5d),"Historical linked positional baseline incomplete.");
+        var linkedPosFormula=EditGraphExtra(linkedPosBefore,positionalExtraId,"@"+posRow.PositionId+"+1",session);
+        var linkedPosAck=LinkedApply(linkedPosFormula);
+        var linkedPosAfter=PosExtraGraph();
+        Check(Equals(linkedPosAfter.PositionalSmr?.Value,20d) &&
+            linkedPosAfter.FixedExtras.Single().Quantity.Equals(SqlWriteValue.From(3d)) &&
+            linkedPosAfter.FixedExtras.Single().WorkPrice.Equals(SqlWriteValue.From(2.5d)) &&
+            linkedPosAck.Receipt!.Changes.Any(c=>c.Target==linkedPosBefore.SmrTarget &&
+                c.Before.Equals(linkedPosBefore.PositionalSmr) && c.After.Equals(linkedPosAfter.PositionalSmr)),
+            "Linked extra formula omitted its native work or exact SMR receipt.");
+        var linkedPosSource=Formula(linkedPosAfter,session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,3m,"",false));
+        var linkedPosSourceAck=LinkedApply(linkedPosSource);
+        var linkedPosRecalc=PosExtraGraph();
+        Check(Equals(linkedPosRecalc.PositionalSmr?.Value,28.75d) &&
+            linkedPosRecalc.Rows.Single(r=>r.PositionId==posRow.PositionId).HistoricalWorkPrice==6.25d &&
+            linkedPosRecalc.FixedExtras.Single().Quantity.Equals(SqlWriteValue.From(4d)) &&
+            linkedPosRecalc.OtherLines.SequenceEqual(linkedPosBefore.OtherLines),
+            "Linked positional source edit lost native work price or foreign evidence.");
+        var linkedPosSourceUndo=linkedPosSource.CreateInverse(session,linkedPosSourceAck,Guid.NewGuid());
+        var linkedPosSourceUndoAck=LinkedApply(linkedPosSourceUndo);
+        Check(ExtraGraphDigest(PosExtraGraph())==ExtraGraphDigest(linkedPosAfter),"Linked positional source inverse lost native SMR.");
+        var linkedPosSourceRedo=linkedPosSourceUndo.CreateInverse(session,linkedPosSourceUndoAck,Guid.NewGuid());
+        var linkedPosSourceRedoAck=LinkedApply(linkedPosSourceRedo);
+        Check(ExtraGraphDigest(PosExtraGraph())==ExtraGraphDigest(linkedPosRecalc),"Linked positional source redo lost exact SMR.");
+        LinkedApply(linkedPosSourceRedo.CreateInverse(session,linkedPosSourceRedoAck,Guid.NewGuid()));
+        LinkedApply(linkedPosFormula.CreateInverse(session,linkedPosAck,Guid.NewGuid()));
+        Check(ExtraGraphDigest(PosExtraGraph())==ExtraGraphDigest(linkedPosBefore),"Linked positional formula inverse lost baseline.");
+        SeedPositionalWork((double)posRow.WorkPrice.Value!);
+        Check(ExtraGraphDigest(PosGraph())==ExtraGraphDigest(positionalExtraGraph),"Linked positional fixture restoration failed.");
+        // Numeric zero also removes a dependent extra recalculated to
+        // zero and restores positional SMR using historical work prices.
+        var positionalDependent=SqlActExtraCommand.Add(nonce,PosExtraBasis(),"R04 positional dependent","шт",1m,10m,Guid.NewGuid(),session);
+        var positionalDependentId=Await(positionalDependent.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(positionalDependent)));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                UPDATE dbo.act_lines SET work_price=2.5,qty_formula=@formula WHERE act_id=@act AND position_id=@pos
+                """,conn,tx);
+            seed.Parameters.Add("@formula",SqlDbType.NVarChar,-1).Value="@"+posRow.PositionId+"*0";
+            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=positionalDependentId;
+            Check(seed.ExecuteNonQuery()==1,"Missing positional formula dependent.");
+            SqlServerDatabase.SyncActWork(conn,tx,[positionalAct]);
+            tx.Commit();
+        }
+        var positionalDeletionBasis=Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,signedContract,
+            positionalAct,posRow.SystemId,linkedDeletionTarget:positionalExtraId,captureFormulaEffects:true));
+        Check(positionalDeletionBasis.Smr==15d && positionalDeletionBasis.FormulaDeletion is {Edits.Count:1},
+            "Numeric zero omitted the positional formula dependent.");
+        // Verify the wide parameter route against the exact existing
+        // witness. Absent IDs model the post-delete readback shape.
+        var existingDependent=positionalDeletionBasis.FormulaDeletion!.Edits.Single().Before;
+        var wideDeletionLines=new[]{existingDependent}.Concat(Enumerable.Range(0,256).Select(i=>
+            existingDependent with {Id=long.MaxValue-i,PositionId=long.MaxValue-i})).ToArray();
+        var wideDeletionWitness=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlActExtraCommand.ReadFormulaEvidence(conn,tx,positionalDeletionBasis.Header,
+                wideDeletionLines,null,ct,posIds.ToHashSet()),default));
+        Check(SqlActSignatureCommand.Digest(wideDeletionWitness)==
+            SqlActSignatureCommand.Digest(positionalDeletionBasis.FormulaDeletion.Evidence),
+            "Wide deletion evidence differed from exact inline witness.");
+        var positionalDeleteAck=ExtraApplied(SqlActExtraCommand.SetQuantity(nonce,positionalDeletionBasis,
+            positionalExtraId,0m,Guid.NewGuid(),session));
+        Check(positionalDeleteAck.Receipt!.Changes.Any(c=>c.Target.Field=="smr_amount" &&
+            c.Before.Equals(SqlWriteValue.From(15d)) && c.After.Equals(posBefore.PositionalSmr)),
+            "Numeric zero did not confirm the exact positional SMR.");
         Check(PosGraph().FixedExtras.Count==0 && PosGraph().Rows.SequenceEqual(posBefore.Rows) &&
             Equals(PosGraph().PositionalSmr,posBefore.PositionalSmr),"Fixed positional extra fixture restoration failed.");
         var beforeExtraSign=ExtraBasis();
@@ -1639,26 +2338,23 @@ internal static class SqlSchema32ActChargeChecks
             ExtraBasis().Positions.SequenceEqual(beforeExtraSign.Positions) &&
             ExtraBasis().Lines.SequenceEqual(beforeExtraSign.Lines),
             "Sign/reopen changed extra lines.");
-        // A historical standalone act can have a native price different from the position.
-        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
-        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
-        {
-            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
-            using var seed=new SqlCommand("UPDATE dbo.act_lines SET price=11.25 WHERE act_id=@act AND position_id=@pos",conn,tx);
-            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=extraActId;
-            seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=extraId;
-            Check(seed.ExecuteNonQuery()==1,"Missing historical native price.");
-            tx.Commit();
-        }
         var beforeExtraEdit=ExtraBasis();
-        SqlActExtraCommand EditExtra(string title,decimal price,Guid owner)=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),
-            extraId,title,"шт",price,Guid.NewGuid(),owner);
-        var editExtra=EditExtra("S1 edited",23.75m,session);
-        var staleExtra=EditExtra("S1 stale edit",99m,peer);
+        SqlActExtraCommand EditExtra(string title,string unit,decimal price,Guid owner)=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),
+            extraId,title,unit,price,Guid.NewGuid(),owner);
+        var editExtra=EditExtra("S1 edited","компл.",23.75m,session);
+        var staleExtra=EditExtra("S1 stale edit","м",99m,peer);
         var editExtraAck=ExtraApplied(editExtra);
-        Check(ExtraWrite(staleExtra).State==SqlWriteExecutionState.Rejected &&
-            ExtraBasis().Lines.Single(l=>l.PositionId==extraId).Price==23.75d,
-            "Extra edit price or stale guard failed.");
+        Check(ExtraWrite(staleExtra).State==SqlWriteExecutionState.Rejected,"Stale extra edit was accepted.");
+        var editedExtra=ExtraBasis();
+        var originalPosition=beforeExtraEdit.Positions.Single(p=>p.Id==extraId);
+        var originalLine=beforeExtraEdit.Lines.Single(l=>l.PositionId==extraId);
+        Check(editedExtra.Positions.SequenceEqual(beforeExtraEdit.Positions.Select(p=>p.Id==extraId
+                ? originalPosition with {Name="S1 edited",Unit="компл.",Price=23.75d} : p)) &&
+            editedExtra.Lines.SequenceEqual(beforeExtraEdit.Lines.Select(l=>l.Id==originalLine.Id
+                ? originalLine with {Price=23.75d} : l)) &&
+            editedExtra.PeerLines.SequenceEqual(beforeExtraEdit.PeerLines) &&
+            editedExtra.Smr==beforeExtraEdit.Smr && editedExtra.Transport==beforeExtraEdit.Transport,
+            "Extra edit changed identities, unrelated values, or financial fields.");
         var extraUndo=editExtra.CreateInverse(session,editExtraAck,Guid.NewGuid());
         var extraUndoAck=ExtraApplied(extraUndo);
         Check(ExtraBasis().Positions.SequenceEqual(beforeExtraEdit.Positions) &&
@@ -1666,16 +2362,81 @@ internal static class SqlSchema32ActChargeChecks
         var extraRedo=extraUndo.CreateInverse(session,extraUndoAck,Guid.NewGuid());
         ExtraApplied(extraRedo);
         var oldExtraOrder=ExtraBasis();
+        Check(oldExtraOrder.Positions.SequenceEqual(editedExtra.Positions) &&
+            oldExtraOrder.Lines.SequenceEqual(editedExtra.Lines) &&
+            oldExtraOrder.PeerLines.SequenceEqual(editedExtra.PeerLines),
+            "Extra edit redo did not restore confirmed name, unit, price and identities.");
         var extraMove=SqlActExtraCommand.Move(nonce,oldExtraOrder,secondExtraId,0,extraId,true,Guid.NewGuid(),peer);
+        var competingMove=SqlActExtraCommand.Move(nonce,oldExtraOrder,secondExtraId,0,extraId,true,Guid.NewGuid(),session);
         var extraMoveAck=ExtraApplied(extraMove);
-        Check(ExtraBasis().Positions.Single(p=>p.Id==secondExtraId).Order<ExtraBasis().Positions.Single(p=>p.Id==extraId).Order,
-            "Extra movement did not apply exact order.");
+        var movedExtra=ExtraBasis();
+        Check(movedExtra.Positions.Single(p=>p.Id==secondExtraId).Order<movedExtra.Positions.Single(p=>p.Id==extraId).Order &&
+            movedExtra.Lines.SequenceEqual(oldExtraOrder.Lines),"Extra movement changed order or native line values incorrectly.");
+        Check(ExtraWrite(extraMove).AlreadyRecorded,"Replay of confirmed move did not return its existing receipt.");
+        Check(ExtraWrite(competingMove).State==SqlWriteExecutionState.Rejected &&
+            ExtraBasis().Positions.SequenceEqual(movedExtra.Positions) && ExtraBasis().Lines.SequenceEqual(movedExtra.Lines),
+            "A distinct stale move was accepted or altered peer data.");
         var moveUndo=extraMove.CreateInverse(peer,extraMoveAck,Guid.NewGuid());
-        ExtraApplied(moveUndo);
-        Check(ExtraBasis().Positions.SequenceEqual(oldExtraOrder.Positions),"Extra order undo lost original numbering.");
-        var removeExtra=SqlActExtraCommand.Delete(nonce,ExtraBasis(),extraId,Guid.NewGuid(),session);
-        var removeStale=SqlActExtraCommand.Delete(nonce,ExtraBasis(),extraId,Guid.NewGuid(),peer);
-        ExtraApplied(removeExtra);
+        var moveUndoAck=ExtraApplied(moveUndo);
+        Check(ExtraBasis().Positions.SequenceEqual(oldExtraOrder.Positions) &&
+            ExtraBasis().Lines.SequenceEqual(oldExtraOrder.Lines),"Extra order undo lost original numbering or native line values.");
+        var moveRedo=moveUndo.CreateInverse(peer,moveUndoAck,Guid.NewGuid());
+        var moveRedoAck=ExtraApplied(moveRedo);
+        Check(ExtraBasis().Positions.SequenceEqual(movedExtra.Positions) &&
+            ExtraBasis().Lines.SequenceEqual(movedExtra.Lines),"Extra move redo did not restore the confirmed result.");
+        ExtraApplied(moveRedo.CreateInverse(peer,moveRedoAck,Guid.NewGuid()));
+        void SeedExtraFormula(long act,long position,string formula)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cmd=new SqlCommand("UPDATE dbo.act_lines SET qty_formula=@formula WHERE act_id=@act AND position_id=@pos",conn,tx);
+            cmd.Parameters.Add("@formula",SqlDbType.NVarChar,-1).Value=formula;
+            cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
+            Check(cmd.ExecuteNonQuery()==1,"Synthetic extra formula seed missing line.");
+            tx.Commit();
+        }
+        SqlActExtraCommand.Original LinkedDeleteBasis(long id)=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,sectionId,linkedDeletionTarget:id));
+        SeedExtraFormula(extraActId,extraId,"@"+secondExtraId+"*0+2");
+        Refuse(()=>LinkedDeleteBasis(extraId)); // Extras cannot be formula sources.
+        SeedExtraFormula(extraActId,extraId,"@"+annexMissing+"*0+2");
+        var linkedMetadataBefore=ExtraBasis();
+        var linkedMetadata=SqlActExtraCommand.Edit(nonce,linkedMetadataBefore,extraId,"Linked metadata","шт",23m,Guid.NewGuid(),session);
+        var linkedMetadataAck=ExtraApplied(linkedMetadata);
+        Check(ExtraBasis().Lines.Single(l=>l.PositionId==extraId).Formula==
+            linkedMetadataBefore.Lines.Single(l=>l.PositionId==extraId).Formula,
+            "Linked formula was lost during a metadata edit.");
+        ExtraApplied(linkedMetadata.CreateInverse(session,linkedMetadataAck,Guid.NewGuid()));
+        Check(ExtraBasis().Digest==linkedMetadataBefore.Digest,"Linked metadata inverse changed native evidence.");
+        Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),extraId,3m,Guid.NewGuid(),session));
+        var privateDeleteBasis=LinkedDeleteBasis(extraId);
+        Refuse(()=>SqlActExtraCommand.Edit(nonce,privateDeleteBasis,extraId,"wrong","шт",10m,Guid.NewGuid(),session));
+        var privateDeleteLine=privateDeleteBasis.Lines.Single(l=>l.PositionId==extraId);
+        var privateProof=new SqlActExtraCommand.DeletionProof(extraId,privateDeleteLine.Id,false,0);
+        SqlActExtraCommand.Original VerifyDeletedExtra(SqlActExtraCommand.DeletionProof proof) =>
+            Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                SqlActExtraCommand.Read(conn,tx,linked[1],extraActId,sectionId,ct,proof,proof.PositionId),default));
+        void RefuseDeletionProof(SqlActExtraCommand.DeletionProof proof)
+        {
+            try { _=VerifyDeletedExtra(proof); }
+            catch(InvalidDataException) { return; }
+            throw new InvalidOperationException("False global extra-deletion proof accepted.");
+        }
+        RefuseDeletionProof(privateProof);
+        var removeExtra=SqlActExtraCommand.Delete(nonce,privateDeleteBasis,extraId,Guid.NewGuid(),session);
+        var removeStale=SqlActExtraCommand.Delete(nonce,privateDeleteBasis,extraId,Guid.NewGuid(),peer);
+        var privateDeleteAck=ExtraApplied(removeExtra);
+        var privateDeleted=VerifyDeletedExtra(privateProof);
+        Check(privateDeleted.Positions.All(p=>p.Id!=extraId) &&
+            privateDeleted.Lines.All(l=>l.Id!=privateDeleteLine.Id) &&
+            privateDeleteAck.Receipt!.Changes.Count(c=>c.Target.Field=="extra_exists" &&
+                Equals(c.Before.Value,true) && Equals(c.After.Value,false))==2 &&
+            privateDeleted.Positions.SequenceEqual(privateDeleteBasis.Positions.Where(p=>p.Id!=extraId)) &&
+            privateDeleted.Lines.SequenceEqual(privateDeleteBasis.Lines.Where(l=>l.Id!=privateDeleteLine.Id)),
+            "Private extra deletion did not preserve all other rows or prove both deleted identities.");
+        Check(ExtraWrite(removeExtra).AlreadyRecorded,"Private deletion replay did not recover its existing receipt.");
         Check(ExtraWrite(removeStale).State==SqlWriteExecutionState.Rejected,"Stale extra deletion applied.");
         ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),secondExtraId,Guid.NewGuid(),peer));
         var sharedExtra=AddExtra("S1 shared extra",session);
@@ -1700,6 +2461,63 @@ internal static class SqlSchema32ActChargeChecks
         Check(sharedBasis.Positions.Single(p=>p.Id==sharedId) is {Shared:true,CanonicalNew:false,Copyable:true} &&
             sharedBasis.PeerLines.Single(p=>p.Line.PositionId==sharedId).Signed,
             "Missing shared signed extra fixture.");
+        // Both views join the same global position order; a private drag must
+        // not renumber that shared row through the order-normalization batch.
+        int[] SharedOrders()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT p.[order] FROM dbo.positions p JOIN dbo.act_lines l ON l.position_id=p.id
+                WHERE p.id=@position AND l.act_id IN (@draft,@signed) ORDER BY l.act_id;
+                """,conn,tx);
+            cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=sharedId;
+            cmd.Parameters.Add("@draft",SqlDbType.BigInt).Value=extraActId;
+            cmd.Parameters.Add("@signed",SqlDbType.BigInt).Value=linked[4];
+            using var reader=cmd.ExecuteReader();
+            var actual=new List<int>();
+            while(reader.Read()) actual.Add(Convert.ToInt32(reader.GetValue(0)));
+            return actual.ToArray();
+        },default));
+        long CreateMovementProbe(string title)
+        {
+            var add=AddExtra(title,session);
+            return Await(add.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(add)));
+        }
+        var firstPrivateMoveId=CreateMovementProbe("R03 private order A");
+        var secondPrivateMoveId=CreateMovementProbe("R03 private order B");
+        var sharedMoveBasis=ExtraBasis();
+        var sharedOrders=SharedOrders();
+        var roots=sharedMoveBasis.Positions.Where(p=>p.Root).OrderBy(p=>p.Order).ThenBy(p=>p.Id).ToArray();
+        var currentActPositionIds=sharedMoveBasis.Lines.Select(l=>l.PositionId).ToHashSet();
+        var orderInputs=roots.Select(p=>new KsExtraOrdering.Row(p.Id,p.Extra,currentActPositionIds.Contains(p.Id))).ToArray();
+        var sharedOrder=roots.Single(p=>p.Id==sharedId).Order;
+        Check(sharedOrders.SequenceEqual(new[]{sharedOrder,sharedOrder}),"Shared order not read in both acts.");
+        int SharedPlannedIndex(long moving,long anchor)=>KsExtraOrdering.Plan(orderInputs,moving,0,anchor,true)
+            .Select((id,index)=>(id,index)).Single(pair=>pair.id==sharedId).index;
+        Check(SharedPlannedIndex(firstPrivateMoveId,sharedId)!=sharedOrder &&
+            SharedPlannedIndex(secondPrivateMoveId,firstPrivateMoveId)==sharedOrder,
+            "Fixture must isolate changed versus untouched shared order.");
+        // Legacy forbids moving a shared position in every menu direction,
+        // including an otherwise valid explicit anchor in this same section.
+        Refuse(()=>SqlActExtraCommand.Move(nonce,sharedMoveBasis,sharedId,-1,null,false,Guid.NewGuid(),session));
+        Refuse(()=>SqlActExtraCommand.Move(nonce,sharedMoveBasis,sharedId,1,null,false,Guid.NewGuid(),session));
+        Refuse(()=>SqlActExtraCommand.Move(nonce,sharedMoveBasis,sharedId,0,firstPrivateMoveId,false,Guid.NewGuid(),session));
+        Refuse(()=>SqlActExtraCommand.Move(nonce,sharedMoveBasis,firstPrivateMoveId,0,sharedId,true,Guid.NewGuid(),session));
+        Check(SharedOrders().SequenceEqual(sharedOrders) && ExtraBasis().Digest==sharedMoveBasis.Digest,
+            "Refused shared/private move changed the global order or act evidence.");
+        var safePrivateMove=SqlActExtraCommand.Move(nonce,sharedMoveBasis,secondPrivateMoveId,0,firstPrivateMoveId,true,Guid.NewGuid(),session);
+        var safePrivateMoveAck=ExtraApplied(safePrivateMove);
+        var privateMoveAfter=ExtraBasis();
+        Check(privateMoveAfter.Positions.Single(p=>p.Id==secondPrivateMoveId).Order<
+            privateMoveAfter.Positions.Single(p=>p.Id==firstPrivateMoveId).Order &&
+            SharedOrders().SequenceEqual(sharedOrders) && privateMoveAfter.PeerLines.SequenceEqual(sharedMoveBasis.PeerLines),
+            "Private move with untouched shared order was not isolated.");
+        ExtraApplied(safePrivateMove.CreateInverse(session,safePrivateMoveAck,Guid.NewGuid()));
+        Check(ExtraBasis().Digest==sharedMoveBasis.Digest,"Private move inverse did not restore exact state.");
+        ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),secondPrivateMoveId,Guid.NewGuid(),session));
+        ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),firstPrivateMoveId,Guid.NewGuid(),session));
+        sharedBasis=ExtraBasis();
+        Check(SharedOrders().SequenceEqual(sharedOrders),"Private probe cleanup changed shared order.");
+        Pass("s1_schema32_act_private_extra_move_fences_indirect_shared_order");
         // A shared aggregate must preserve a signed peer, including its
         // native quantity and prices, while the draft changes and undoes its own quantity.
         var sharedQty=SqlActExtraCommand.SetQuantity(nonce,sharedBasis,sharedId,4.125m,Guid.NewGuid(),session,"=3+1.125");
@@ -1718,6 +2536,58 @@ internal static class SqlSchema32ActChargeChecks
         var sharedQtyRedoAck=ExtraApplied(sharedQtyRedo);
         Check(ExtraBasis().Digest==sharedQtyAfter.Digest,"Shared quantity redo did not restore its own change.");
         ExtraApplied(sharedQtyRedo.CreateInverse(session,sharedQtyRedoAck,Guid.NewGuid()));
+        var fractionalSharedBefore=ExtraBasis();
+        var fractionalShared=SqlActExtraCommand.SetQuantity(nonce,fractionalSharedBefore,sharedId,4.125000123456m,
+            Guid.NewGuid(),session,"=4.125000123456");
+        var fractionalSharedAck=ExtraApplied(fractionalShared);
+        var fractionalSharedAfter=ExtraBasis();
+        Check(fractionalSharedAfter.Positions.Single(p=>p.Id==sharedId).Qty==7.125d &&
+            fractionalSharedAfter.Lines.Single(l=>l.PositionId==sharedId).Qty==4.125000123456d &&
+            fractionalSharedAfter.PeerLines.SequenceEqual(fractionalSharedBefore.PeerLines),
+            "Direct fractional shared edit lost native quantity or changed signed peer.");
+        ExtraApplied(fractionalShared.CreateInverse(session,fractionalSharedAck,Guid.NewGuid()));
+        Check(ExtraBasis().Digest==fractionalSharedBefore.Digest,"Fractional shared inverse lost native evidence.");
+        var linkedSharedBefore=ExtraEditGraph(sharedId);
+        var linkedSharedFormula="@"+annexMissing+"+4.125";
+        var linkedShared=EditGraphExtra(linkedSharedBefore,sharedId,linkedSharedFormula,session);
+        var linkedSharedAck=LinkedApply(linkedShared);
+        var linkedSharedAfter=ExtraEditGraph(sharedId);
+        Check(linkedSharedAfter.LinkedExtraEvidence!.Positions.Single(p=>p.Id==sharedId).Qty==7.125d &&
+            linkedSharedAfter.FixedExtras.Single(l=>l.PositionId==sharedId).Quantity.Equals(SqlWriteValue.From(4.125d)) &&
+            linkedSharedAfter.LinkedExtraEvidence.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence!.Peers),
+            "Linked shared formula changed the signed peer or aggregate.");
+        var sharedChanged=EditGraphExtra(linkedSharedAfter,sharedId,"@"+annexMissing+"+4.75",session);
+        var sharedChangedAck=LinkedApply(sharedChanged);
+        var sharedChangedGraph=ExtraEditGraph(sharedId);
+        Check(sharedChangedGraph.LinkedExtraEvidence!.Positions.Single(p=>p.Id==sharedId).Qty==7.75d &&
+            sharedChangedGraph.LinkedExtraEvidence.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence!.Peers),
+            "Changing a linked shared formula changed signed peer evidence.");
+        var sharedCleared=Formula(sharedChangedGraph,session,new SqlServerActs.ActQuantityEdit(sharedId,4.75m,"",false));
+        var sharedClearedAck=LinkedApply(sharedCleared);
+        Check(ExtraEditGraph(sharedId).FixedExtras.Single(l=>l.PositionId==sharedId) is {Formula:"",Quantity:var sharedPlain} &&
+            sharedPlain.Equals(SqlWriteValue.From(4.75d)) &&
+            ExtraEditGraph(sharedId).LinkedExtraEvidence!.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence.Peers),
+            "Clearing a linked shared formula lost native quantity or signed peer.");
+        LinkedApply(sharedCleared.CreateInverse(session,sharedClearedAck,Guid.NewGuid()));
+        LinkedApply(sharedChanged.CreateInverse(session,sharedChangedAck,Guid.NewGuid()));
+        Check(ExtraGraphDigest(ExtraEditGraph(sharedId))==ExtraGraphDigest(linkedSharedAfter),
+            "Direct linked shared change/clear inverse lost native evidence.");
+        var sharedSourceEdit=Formula(ExtraGraph(),session,new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
+        var sharedSourceAck=LinkedApply(sharedSourceEdit);
+        var sharedSourceAfter=ExtraEditGraph(sharedId);
+        Check(sharedSourceAfter.LinkedExtraEvidence!.Positions.Single(p=>p.Id==sharedId).Qty==8.125d &&
+            sharedSourceAfter.FixedExtras.Single(l=>l.PositionId==sharedId).Quantity.Equals(SqlWriteValue.From(5.125d)) &&
+            sharedSourceAfter.LinkedExtraEvidence.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence.Peers),
+            "Ordinary source edit changed signed shared extra evidence.");
+        LinkedApply(sharedSourceEdit.CreateInverse(session,sharedSourceAck,Guid.NewGuid()));
+        Check(ExtraGraphDigest(ExtraEditGraph(sharedId))==ExtraGraphDigest(linkedSharedAfter),"Shared source inverse failed.");
+        var linkedSharedUndo=linkedShared.CreateInverse(session,linkedSharedAck,Guid.NewGuid());
+        var linkedSharedUndoAck=LinkedApply(linkedSharedUndo);
+        Check(ExtraGraphDigest(ExtraEditGraph(sharedId))==ExtraGraphDigest(linkedSharedBefore),"Linked shared undo failed.");
+        var linkedSharedRedo=linkedSharedUndo.CreateInverse(session,linkedSharedUndoAck,Guid.NewGuid());
+        var linkedSharedRedoAck=LinkedApply(linkedSharedRedo);
+        Check(ExtraGraphDigest(ExtraEditGraph(sharedId))==ExtraGraphDigest(linkedSharedAfter),"Linked shared redo failed.");
+        LinkedApply(linkedSharedRedo.CreateInverse(session,linkedSharedRedoAck,Guid.NewGuid()));
         var inconsistentShared=sharedBasis with {Positions=sharedBasis.Positions.Select(p=>
             p.Id==sharedId?p with {Qty=p.Qty+1d}:p).ToArray()};
         Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,inconsistentShared,sharedId,4m,Guid.NewGuid(),session));
@@ -1754,16 +2624,262 @@ internal static class SqlSchema32ActChargeChecks
             seed.ExecuteNonQuery();
             tx.Commit();
         }
-        ExtraApplied(SqlActExtraCommand.Delete(nonce,ExtraBasis(),sharedId,Guid.NewGuid(),session));
-        Check(ExtraBasis().Positions.Single(p=>p.Id==sharedId).Qty==3d &&
-            ExtraBasis().PeerLines.SequenceEqual(sharedBasis.PeerLines),"Shared detach removed signed data.");
+        SeedExtraFormula(extraActId,sharedId,"@"+annexMissing+"*0+2");
+        SeedExtraFormula(linked[4],sharedId,"@"+annexMissing+"*0+3");
+        Refuse(()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],sectionId,
+            linkedDeletionTarget:sharedId)));
+        var detachBasis=LinkedDeleteBasis(sharedId);
+        var detachLine=detachBasis.Lines.Single(l=>l.PositionId==sharedId);
+        var detachProof=new SqlActExtraCommand.DeletionProof(sharedId,detachLine.Id,true,1);
+        RefuseDeletionProof(detachProof);
+        var detach=SqlActExtraCommand.SetQuantity(nonce,detachBasis,sharedId,0m,Guid.NewGuid(),session);
+        var staleDetach=SqlActExtraCommand.Delete(nonce,detachBasis,sharedId,Guid.NewGuid(),peer);
+        var detachAck=ExtraApplied(detach);
+        var detached=VerifyDeletedExtra(detachProof);
+        RefuseDeletionProof(detachProof with {RetainPosition=false});
+        RefuseDeletionProof(detachProof with {RemainingReferences=0});
+        Check(detached.Positions.Single(p=>p.Id==sharedId)==
+                (detachBasis.Positions.Single(p=>p.Id==sharedId) with {Qty=3d}) &&
+            detached.Lines.SequenceEqual(detachBasis.Lines.Where(l=>l.Id!=detachLine.Id)) &&
+            detached.PeerLines.SequenceEqual(detachBasis.PeerLines) &&
+            detachAck.Receipt!.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.ActLine &&
+                c.Target.Id==detachLine.Id && c.Target.Field=="extra_exists" && Equals(c.After.Value,false)) &&
+            ExtraWrite(detach).AlreadyRecorded && ExtraWrite(staleDetach).State==SqlWriteExecutionState.Rejected,
+            "Shared detach changed signed data, lost exact identity evidence or accepted a stale write.");
+        // Restore the synthetic historical formula only after checking that
+        // the scoped deletion left the signed reference unchanged.
+        SeedExtraFormula(linked[4],sharedId,sharedBasis.PeerLines.Single(p=>p.Line.PositionId==sharedId).Line.Formula);
         var clearedExtra=ExtraBasis();
         Check(clearedExtra.Positions.Where(p=>p.Id!=sharedId).SequenceEqual(emptyExtra.Positions) &&
             clearedExtra.Lines.SequenceEqual(emptyExtra.Lines) && clearedExtra.Smr==emptyExtra.Smr,
             "Extra lifecycle changed other rows or SMR.");
+        var retainedExtra=AddExtra("R04 protected linked extra",session);
+        var retainedId=Await(retainedExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(retainedExtra)));
+        void RetainedFixtureSql(string sql,long? positionId=null)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cmd=new SqlCommand(sql,conn,tx);
+            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=positionId??retainedId;
+            cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=sectionId;
+            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=linked[1];
+            cmd.ExecuteNonQuery();
+            tx.Commit();
+        }
+        const string protectedSeed="""
+            INSERT dbo.procurement(position_id,note) VALUES(@pos,N'keep purchase');
+            DECLARE @shipment bigint;
+            INSERT dbo.shipments(object_id,number,fixed)
+                SELECT object_id,N'R04 protected',1 FROM dbo.contracts WHERE id=@cid;
+            SET @shipment=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.shipment_lines(shipment_id,position_id,qty,note)
+                VALUES(@shipment,@pos,1,N'keep fixed shipment');
+            INSERT dbo.movements(position_id,kind,qty,shipment_id,note)
+                VALUES(@pos,N'out',1,@shipment,N'keep movement');
+            INSERT dbo.positions(system_id,parent_id,name,qty,out_of_kp)
+                VALUES(@system,@pos,N'keep child',1,1);
+            """;
+        RetainedFixtureSql(protectedSeed);
+        var retainedBasis=LinkedDeleteBasis(retainedId);
+        Check(retainedBasis.Positions.Single(p=>p.Id==retainedId) is {Unsafe:true,RetainOnDelete:true} &&
+            retainedBasis.ProtectedDeletion is {Count:5},"Missing native protected link and fixed shipment header proof.");
+        RetainedFixtureSql("UPDATE dbo.positions SET stage_src=@pos WHERE parent_id=@pos;");
+        Refuse(()=>LinkedDeleteBasis(retainedId));
+        RetainedFixtureSql("UPDATE dbo.positions SET stage_src=NULL WHERE parent_id=@pos;");
+        retainedBasis=LinkedDeleteBasis(retainedId);
+        Refuse(()=>SqlActExtraCommand.Delete(nonce,ExtraBasis(),retainedId,Guid.NewGuid(),session));
+        var retainedStale=SqlActExtraCommand.Delete(nonce,retainedBasis,retainedId,Guid.NewGuid(),session);
+        RetainedFixtureSql("UPDATE dbo.procurement SET note=N'peer purchase' WHERE position_id=@pos;");
+        Check(ExtraWrite(retainedStale).State==SqlWriteExecutionState.Rejected,
+            "Same-count protected reference change was not rejected.");
+        retainedBasis=LinkedDeleteBasis(retainedId);
+        var staleHeader=SqlActExtraCommand.Delete(nonce,retainedBasis,retainedId,Guid.NewGuid(),session);
+        RetainedFixtureSql("UPDATE dbo.shipments SET fixed_by=N'peer fixed header' WHERE id IN (SELECT shipment_id FROM dbo.shipment_lines WHERE position_id=@pos);");
+        Check(ExtraWrite(staleHeader).State==SqlWriteExecutionState.Rejected,
+            "Same-count fixed shipment header change was not rejected.");
+        retainedBasis=LinkedDeleteBasis(retainedId);
+        var retainedLine=retainedBasis.Lines.Single(l=>l.PositionId==retainedId);
+        var retainedCommand=SqlActExtraCommand.Delete(nonce,retainedBasis,retainedId,Guid.NewGuid(),session);
+        var retainedAck=ExtraApplied(retainedCommand);
+        var retainedAfter=VerifyDeletedExtra(new(retainedId,retainedLine.Id,true,0,true));
+        RefuseDeletionProof(new(retainedId,retainedLine.Id,true,0,false));
+        Check(retainedAfter.ProtectedDeletion==retainedBasis.ProtectedDeletion &&
+            retainedAfter.Positions.Single(p=>p.Id==retainedId)==
+                (retainedBasis.Positions.Single(p=>p.Id==retainedId) with {Qty=0d}) &&
+            retainedAfter.Lines.SequenceEqual(retainedBasis.Lines.Where(l=>l.Id!=retainedLine.Id)) &&
+            retainedAck.Receipt!.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position &&
+                c.Target.Id==retainedId && c.Target.Field=="qty" && Equals(c.After.Value,0d)),
+            "Deletion changed linked procurement, fixed shipment, movement or child instead of retaining the position.");
+        Pass("s1_schema32_act_extra_retains_protected_native_references");
+        const string protectedCleanup="""
+            DECLARE @shipment bigint=(SELECT shipment_id FROM dbo.shipment_lines WHERE position_id=@pos);
+            DELETE FROM dbo.movements WHERE position_id=@pos;
+            DELETE FROM dbo.shipment_lines WHERE position_id=@pos;
+            DELETE FROM dbo.shipments WHERE id=@shipment;
+            DELETE FROM dbo.procurement WHERE position_id=@pos;
+            DELETE FROM dbo.positions WHERE parent_id=@pos;
+            DELETE FROM dbo.positions WHERE id=@pos;
+            """;
+        RetainedFixtureSql(protectedCleanup);
+        // A numeric or linked expression evaluating to zero follows the
+        // old graph recalculation policy. The explicit menu command does not.
+        var graphTarget=CreateMovementProbe("R04 graph target");
+        var graphMenuTarget=CreateMovementProbe("R04 explicit menu deletion");
+        var graphZero=CreateMovementProbe("R04 graph dependent zero");
+        var graphRetain=CreateMovementProbe("R04 graph dependent retained");
+        long GraphSection()
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cmd=new SqlCommand("""
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                VALUES(@cid,N'R04 second section',99,N'',N'');
+                SELECT CONVERT(bigint,SCOPE_IDENTITY());
+                """,conn,tx);
+            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=linked[1];
+            var id=Convert.ToInt64(cmd.ExecuteScalar());
+            tx.Commit();
+            return id;
+        }
+        var graphSection=GraphSection();
+        var graphOther=SqlActExtraCommand.Add(nonce,Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,graphSection)),"R04 cross-section dependent","шт",2m,10m,Guid.NewGuid(),session);
+        var graphOtherId=Await(graphOther.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(graphOther)));
+        void GraphFixtureSql(string sql)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var cmd=new SqlCommand(sql,conn,tx);
+            cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=extraActId;
+            cmd.Parameters.Add("@ordinary",SqlDbType.BigInt).Value=annexMissing;
+            cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=linked[5];
+            cmd.Parameters.Add("@retained",SqlDbType.BigInt).Value=graphRetain;
+            cmd.Parameters.Add("@other",SqlDbType.BigInt).Value=graphOtherId;
+            cmd.Parameters.Add("@section",SqlDbType.BigInt).Value=graphSection;
+            cmd.ExecuteNonQuery();
+            tx.Commit();
+        }
+        GraphFixtureSql("""
+            INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
+                VALUES(@act,@ordinary,1,N'',11.125,7.25);
+            INSERT dbo.procurement(position_id,note) VALUES(@retained,N'keep graph purchase');
+            """);
+        SeedExtraFormula(extraActId,graphZero,"@"+annexMissing+"*0");
+        SeedExtraFormula(extraActId,graphRetain,"@"+annexMissing+"*0");
+        // A linked result can carry twelve native decimal digits while
+        // the position aggregate remains rounded once to six places.
+        GraphFixtureSql("""
+            UPDATE dbo.act_lines SET qty=2.123456499999 WHERE act_id=@act AND position_id=@other;
+            UPDATE dbo.positions SET qty=2.123456 WHERE id=@other;
+            """);
+        SeedExtraFormula(extraActId,graphOtherId,"@"+annexMissing+"*0+3");
+        SeedExtraFormula(extraActId,annexMissing,"@"+linked[5]+"*0+1000000000");
+        SqlActExtraCommand.Original GraphDeleteBasis(string expression="")=>Await(
+            SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,sectionId,
+                linkedDeletionTarget:graphTarget,captureFormulaEffects:true,deletionInputFormula:expression));
+        Refuse(()=>GraphDeleteBasis()); // Remaining KP blocks the entire graph, not just one dependent row.
+        var menuBasis=LinkedDeleteBasis(graphMenuTarget);
+        var menuAck=ExtraApplied(SqlActExtraCommand.Delete(nonce,menuBasis,graphMenuTarget,Guid.NewGuid(),session));
+        var afterMenu=LinkedDeleteBasis(graphTarget);
+        Check(menuAck.Receipt!.Changes.Count==2 &&
+            afterMenu.Lines.SequenceEqual(menuBasis.Lines.Where(l=>l.PositionId!=graphMenuTarget)),
+            "Explicit deletion unexpectedly recalculated a stale unrelated formula.");
+        SeedExtraFormula(extraActId,annexMissing,"@"+linked[5]+"*0+0.5");
+        Refuse(()=>GraphDeleteBasis("@"+annexMissing+"*0+1")); // Positive linked quantity is not deletion.
+        var graphExpression="@"+annexMissing+"*0";
+        var graphBasis=GraphDeleteBasis(graphExpression);
+        Check(graphBasis.FormulaDeletion is {Edits.Count:4},"The old calculator's complete dependent plan was not captured.");
+        Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),session,"@"+annexMissing+"*0+0"));
+        var staleGraphDelete=SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),peer,graphExpression);
+        GraphFixtureSql("UPDATE dbo.procurement SET note=N'peer graph purchase' WHERE position_id=@retained;");
+        Check(ExtraWrite(staleGraphDelete).State==SqlWriteExecutionState.Rejected &&
+            LinkedDeleteBasis(graphTarget).Lines.Any(l=>l.PositionId==graphTarget),
+            "Stale graph proof partially deleted the requested row.");
+        graphBasis=GraphDeleteBasis(graphExpression);
+        var graphCommand=SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),session,graphExpression);
+        var graphPeer=SqlActExtraCommand.SetQuantity(nonce,graphBasis,graphTarget,0m,Guid.NewGuid(),peer,graphExpression);
+        // Rollback-only fault after the target DELETE and dependent UPDATE:
+        // the authoritative readback must reject even a same-count price change.
+        var graphPrepared=SqlWriteExecutor.Prepare(graphCommand.Intent,graphCommand);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,graphPrepared.ExecutionScope,graphPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Formula deletion fault requires exact admission.");
+            var dependentId=graphBasis.Lines.Single(l=>l.PositionId==annexMissing).Id
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_extra_formula_collateral ON dbo.act_lines AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                    IF NOT UPDATE(qty) RETURN;
+                    UPDATE l SET price=l.price+1
+                    FROM dbo.act_lines l JOIN inserted i ON i.id=l.id WHERE l.id={dependentId};
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=graphCommand.Apply(conn,fault,graphPrepared.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Изменены посторонние строки или финансовые реквизиты КС.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Formula deletion accepted unjournaled native price collateral.");
+        }
+        Check(GraphDeleteBasis(graphExpression).Digest==graphBasis.Digest,
+            "Rollback of formula deletion did not restore all graph rows and protected links.");
+        var graphAck=ExtraApplied(graphCommand);
+        var deleteGraphAfter=LinkedDeleteBasis(graphTarget);
+        var otherAfter=Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,graphSection,
+            linkedDeletionTarget:graphOtherId));
+        var graphOrdinaryBefore=graphBasis.Lines.Single(l=>l.PositionId==annexMissing);
+        Check(deleteGraphAfter.Lines.All(l=>l.PositionId!=graphTarget && l.PositionId!=graphZero && l.PositionId!=graphRetain) &&
+            deleteGraphAfter.Positions.All(p=>p.Id!=graphTarget && p.Id!=graphZero) &&
+            deleteGraphAfter.Positions.Single(p=>p.Id==graphRetain).Qty==0d &&
+            deleteGraphAfter.Lines.Single(l=>l.PositionId==annexMissing)==(graphOrdinaryBefore with {Qty=0.5d}) &&
+            otherAfter.Positions.Single(p=>p.Id==graphOtherId).Qty==3d &&
+            otherAfter.Lines.Single(l=>l.PositionId==graphOtherId).Qty==3d &&
+            deleteGraphAfter.PeerLines.SequenceEqual(graphBasis.PeerLines) &&
+            graphAck.Receipt!.Changes.Count==9 &&
+            ExtraWrite(graphCommand).AlreadyRecorded && ExtraWrite(graphPeer).State==SqlWriteExecutionState.Rejected,
+            "Atomic formula deletion lost ordinary prices, cross-section values, protected rows, exact receipt or replay.");
+        Pass("s1_schema32_act_extra_zero_recalculates_complete_exact_formula_graph");
+        // The second zero-input batch removes an ordinary formula line but
+        // must never delete its estimate position or historical peer rows.
+        // Clear the cross-section extra's linked formula before using Add.
+        SeedExtraFormula(extraActId,graphOtherId,"");
+        var ordinaryZeroTarget=CreateMovementProbe("R04 ordinary zero dependent");
+        SeedExtraFormula(extraActId,annexMissing,"@"+linked[5]+"*0");
+        var ordinaryZeroBasis=Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,
+            sectionId,linkedDeletionTarget:ordinaryZeroTarget,captureFormulaEffects:true));
+        var ordinaryZeroLine=ordinaryZeroBasis.Lines.Single(l=>l.PositionId==annexMissing);
+        var ordinaryZeroAck=ExtraApplied(SqlActExtraCommand.SetQuantity(nonce,ordinaryZeroBasis,
+            ordinaryZeroTarget,0m,Guid.NewGuid(),session));
+        var ordinaryZeroAfter=ExtraBasis();
+        Check(ordinaryZeroAfter.Lines.All(l=>l.Id!=ordinaryZeroLine.Id) &&
+            ordinaryZeroAck.Receipt!.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.ActLine &&
+                c.Target.Id==ordinaryZeroLine.Id && c.Target.Field=="line_exists" && Equals(c.After.Value,false)) &&
+            ordinaryZeroAck.Receipt.Changes.All(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Id!=annexMissing),
+            "Dependent ordinary zero removed the estimate position or failed to prove line absence.");
+        Pass("s1_schema32_act_extra_zero_removes_only_ordinary_act_line");
+        // Remove synthetic probes without changing the existing signed peer.
+        GraphFixtureSql("""
+            DELETE FROM dbo.act_lines WHERE act_id=@act AND position_id IN(@ordinary,@other);
+            DELETE FROM dbo.procurement WHERE position_id=@retained;
+            DELETE FROM dbo.positions WHERE id IN(@retained,@other);
+            DELETE FROM dbo.systems WHERE id=@section;
+            """);
         var wholeExtra=AddExtra("Whole act owned extra",session);
         var wholeAck=ExtraApplied(wholeExtra);
         var wholeId=Await(wholeExtra.ReadConfirmedCreatedIdAsync(cs,session,wholeAck));
+        var wholeProtected=AddExtra("Whole act protected extra",session);
+        var wholeProtectedId=Await(wholeProtected.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(wholeProtected)));
+        RetainedFixtureSql(protectedSeed,wholeProtectedId);
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -1780,8 +2896,9 @@ internal static class SqlSchema32ActChargeChecks
         }
         var wholeBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId));
         var wholeCascade=Await(SqlActLifecycleCommand.CaptureDeletionExtrasAsync(cs,nonce,wholeBasis));
-        Check(wholeCascade.Ids.Count==2 && wholeCascade.Ids.Contains(wholeId) && wholeCascade.Ids.Contains(sharedId),
-            "Whole-act deletion missed extra membership.");
+        Check(wholeCascade.Ids.Count==3 && wholeCascade.Ids.Contains(wholeId) && wholeCascade.Ids.Contains(sharedId) &&
+            wholeCascade.Ids.Contains(wholeProtectedId) && wholeCascade.ProtectedLinks is { Count:5 },
+            "Whole-act deletion missed extra or protected membership.");
         var wholeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,wholeBasis,Guid.NewGuid(),session,wholeCascade);
         // A changed signed peer must invalidate the reviewed cascade, even when the current draft is untouched.
         void SeedWholePeerPrice(double price)
@@ -1796,20 +2913,40 @@ internal static class SqlSchema32ActChargeChecks
             Check(seed.ExecuteNonQuery()==1,"Missing signed peer in whole deletion fixture.");
             tx.Commit();
         }
+        RetainedFixtureSql("UPDATE dbo.procurement SET note=N'changed whole purchase' WHERE position_id=@pos;",wholeProtectedId);
+        Check(Lifecycle(wholeDelete).State==SqlWriteExecutionState.Rejected,
+            "Same-count protected reference change admitted whole-act deletion.");
+        RetainedFixtureSql("UPDATE dbo.procurement SET note=N'keep purchase' WHERE position_id=@pos;",wholeProtectedId);
         SeedWholePeerPrice(8.75d);
         Check(Lifecycle(wholeDelete).State==SqlWriteExecutionState.Rejected && ExtraBasis().Positions.Any(p=>p.Id==wholeId),
             "Stale whole-act extra cascade deleted the draft.");
         SeedWholePeerPrice(8.5d);
+        // Full-act removal drops own formulas but preserves the signed peer's
+        // exact ordinary-source formula and all protected linked rows.
+        var wholeOwnFormula="@"+linked[5]+"*0+2";
+        var wholePeerFormula="@"+linked[5]+"*0+3";
+        SeedExtraFormula(extraActId,wholeProtectedId,wholeOwnFormula);
+        SeedExtraFormula(linked[4],sharedId,wholePeerFormula);
         wholeBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId));
         wholeCascade=Await(SqlActLifecycleCommand.CaptureDeletionExtrasAsync(cs,nonce,wholeBasis));
+        Check(wholeCascade.OwnDeletedLines!.Single(l=>l.PositionId==wholeProtectedId).Formula==wholeOwnFormula &&
+            wholeCascade.PeerLines.Single(p=>p.Line.PositionId==sharedId).Line.Formula==wholePeerFormula,
+            "Whole-act deletion lost exact linked formula evidence.");
         wholeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,wholeBasis,Guid.NewGuid(),session,wholeCascade);
         var wholeDeleteAck=Lifecycle(wholeDelete);
         Check(SqlWriteReceipt.IsConfirmed(session,wholeDelete.Intent,wholeDeleteAck),"Whole extra draft deletion failed.");
         var wholeAfter=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
             SqlActExtraCommand.ReadDeletionCascade(conn,tx,linked[1],extraActId,wholeCascade.Ids,ct),default));
         wholeCascade.VerifyAfter(wholeAfter);
-        Check(wholeAfter.Positions.Single().Id==sharedId && wholeAfter.Positions.Single().Qty==3d &&
-            wholeAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines),"Whole-act deletion damaged signed history.");
+        Check(wholeAfter.Positions.Count==2 && wholeAfter.Positions.Single(p=>p.Id==sharedId).Qty==3d &&
+            wholeAfter.Positions.Single(p=>p.Id==wholeProtectedId) is { Qty:0d,RetainOnDelete:true } &&
+            wholeAfter.Positions.All(p=>p.Id!=wholeId) &&
+            wholeAfter.PeerLines.SequenceEqual(wholeCascade.PeerLines) &&
+            wholeAfter.ProtectedLinks==wholeCascade.ProtectedLinks &&
+            wholeDeleteAck.Receipt!.Changes.Any(ch=>ch.Target.Id==wholeProtectedId &&
+                ch.Target.Entity==SqlWriteEntity.Position && ch.Target.Field=="qty" && Equals(ch.After.Value,0d)),
+            "Whole-act deletion damaged signed history or protected linked rows.");
+        RetainedFixtureSql(protectedCleanup,wholeProtectedId);
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {

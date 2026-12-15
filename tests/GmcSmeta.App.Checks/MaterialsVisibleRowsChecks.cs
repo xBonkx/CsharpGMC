@@ -281,9 +281,9 @@ internal static class MaterialsVisibleRowsChecks
     private static void CheckNested()
     {
         var supplier = new Row { IsSystemHeader = true, IsGroup = true, Name = "Север" };
-        var group = new Row { Parent = supplier, IsGroup = true, Name = "Труба", IsExpanded = false, SystemId = 1 };
-        var first = new Row { Parent = group, Name = "Труба", SystemId = 1 };
-        var second = new Row { Parent = group, Name = "Труба", SystemId = 2, NoCostFlag = true };
+        var group = new Row { Parent = supplier, IsGroup = true, Name = "Труба", IsExpanded = false, SystemId = 1, MemberIds = [11, 12] };
+        var first = new Row { Parent = group, Name = "Труба", SystemId = 1, PositionId = 11 };
+        var second = new Row { Parent = group, Name = "Труба", SystemId = 2, PositionId = 12, NoCostFlag = true };
         var section = new Row { IsSystemHeader = true, SystemId = 3 };
         var area = new Row { Parent = section, Name = "м²", SystemId = 3, IsExpanded = false };
         var child = new Row { Parent = area, Name = "Комплект", IsSub = true, SystemId = 3 };
@@ -303,6 +303,68 @@ internal static class MaterialsVisibleRowsChecks
         Equal(index.Filter("", true, false, 2), supplier, group);
         index.SetNestedExpanded(true);
         Equal(index.Filter("", true, false, 2), supplier, group, second);
+        // Filtering a group's children never changes the aggregate's write scope.
+        // Explicit child selection still edits only that child.
+        var groupSelection = new MaterialsSelectionRow(false, true, false, false, group.SystemId, 0, group.MemberIds);
+        var childSelection = new MaterialsSelectionRow(false, false, false, false, second.SystemId, second.PositionId, []);
+        if (!MaterialsEditPolicy.ClearIds("purchase_price", [groupSelection]).SequenceEqual(new long[] { 11, 12 }) ||
+            !MaterialsEditPolicy.ClearIds("purchase_price", [childSelection]).SequenceEqual(new long[] { 12 }) ||
+            !group.MemberIds.SequenceEqual(new long[] { 11, 12 }))
+            throw new Exception("Filtered material group changed full membership or explicit child scope.");
+        // Exercise the real supported "same" projection (not a synthetic supplier group).
+        // The group contains both systems even when only the second child matches.
+        var positions = new List<CostMaterialsPosition>
+        {
+            new(11, 1, null, "Труба", "шт", 2m, 100m, 10m, null, "Север", "", "", false),
+            new(12, 2, null, " труба ", "ШТ", 3m, 100m, null, null, "Юг", "", "", false),
+            new(13, 2, null, "Клапан", "шт", 1m, 0m, null, null, "Юг", "", "", false)
+        };
+        var labels = new Dictionary<long, string> { [1] = "П1", [2] = "П2" };
+        var sameRows = EstimateView.MaterialsBuildOrderedRows(positions, labels, "same", default);
+        var sameGroup = sameRows.Single(r => r.IsGroup);
+        var memberIds = sameGroup.MemberIds;
+        var sameIndex = new MaterialsVisibleRows(sameRows);
+        sameGroup.IsExpanded = true;
+        var filtered = sameIndex.Filter("труба", true, false, 2);
+        if (!filtered.SequenceEqual(new[] { sameGroup, sameRows.Single(r => r.PositionId == 12) }) ||
+            !ReferenceEquals(memberIds, sameGroup.MemberIds) ||
+            !memberIds.Order().SequenceEqual(new long[] { 11, 12 }))
+            throw new Exception("Real same group must retain hidden member IDs across search/system/missing-cost filters.");
+        var selectedGroup = new MaterialsSelectionRow(false, true, false, false, sameGroup.SystemId, 0, memberIds);
+        var selectedChild = new MaterialsSelectionRow(false, false, false, false, 2, 12, []);
+        var independent = new MaterialsSelectionRow(false, false, false, false, 2, 13, []);
+        if (!MaterialsEditPolicy.ClearIds("purchase_price", [selectedGroup, selectedChild, independent])
+                .SequenceEqual(new long[] { 11, 12, 13 }) ||
+            !MaterialsEditPolicy.SelectedIds(positions, [selectedGroup, selectedChild, independent])
+                .Order().SequenceEqual(new long[] { 11, 12, 13 }))
+            throw new Exception("Mixed selection must retain complete groups and deduplicate only exact IDs.");
+        sameGroup.IsExpanded = false;
+        if (!sameIndex.Filter("труба", true, false, 2).SequenceEqual(new[] { sameGroup }) ||
+            !memberIds.Order().SequenceEqual(new long[] { 11, 12 }))
+            throw new Exception("Collapsed filtered group changed its write membership.");
+        // The authoritative post-write projection must reapply the same filter,
+        // not keep a cached missing-cost group or reset the user's options.
+        var beforeReadback = sameIndex.FilterCurrent("труба", true, false, 2);
+        var unrelated = sameRows.Single(r => r.PositionId == 13);
+        var edited = sameRows.Single(r => r.PositionId == 12);
+        var accepted = positions.Select(p => p.Id == 12 ? p with { Plan = 20m } : p).ToList();
+        var freshRows = EstimateView.MaterialsBuildOrderedRows(accepted, labels, "same", default);
+        var expectedGroupCost = freshRows.Single(r => r.IsGroup).CostSumText;
+        var reusedRows = EstimateView.ReuseMaterialRows(sameRows, freshRows);
+        var refreshed = sameIndex.ReuseOrBuild(reusedRows);
+        var afterReadback = refreshed.FilterCurrent("труба", true, false, 2);
+        if (beforeReadback.Count != 1 || afterReadback.Count != 0 ||
+            !ReferenceEquals(reusedRows.Single(r => r.IsGroup), sameGroup) ||
+            !ReferenceEquals(reusedRows.Single(r => r.PositionId == 13), unrelated) ||
+            !ReferenceEquals(reusedRows.Single(r => r.PositionId == 12), edited) ||
+            edited.Plan != 20m || sameGroup.CostSumText != expectedGroupCost ||
+            sameGroup.IsExpanded || !ReferenceEquals(memberIds, sameGroup.MemberIds))
+            throw new Exception("Authoritative group refresh must preserve filter, disclosure, exact IDs and unaffected rows.");
+        var cleared = EstimateView.MaterialsBuildOrderedRows(positions, labels, "same", default);
+        var restored = refreshed.ReuseOrBuild(EstimateView.ReuseMaterialRows(reusedRows, cleared));
+        if (!restored.FilterCurrent("труба", true, false, 2).SequenceEqual(new[] { sameGroup }) ||
+            edited.Plan is not null || sameGroup.IsExpanded)
+            throw new Exception("A subsequent authoritative inverse must reapply the unchanged filter.");
         Equal(index.Filter("", false, false, null), rows);
         Equal(index.Filter("", false, false, null, expanded: collapsed), supplier, group, section, area);
         using var cancellation = new System.Threading.CancellationTokenSource();

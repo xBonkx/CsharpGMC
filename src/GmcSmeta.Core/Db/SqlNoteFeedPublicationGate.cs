@@ -19,7 +19,8 @@ public enum SqlPositionFeedFields
     ClientTotalsArticles = PnrAmount | TransportAmount | SmrAmount | SmrPercent,
     ContractTotalsArticles = TotalsArticles | ClientTotalsArticles,
     ProcurementReplacement = 8388608, ProcurementResponsible = 16777216, ProcurementDirectToSite = 33554432,
-    ProcurementDetails = ProcurementReplacement | ProcurementResponsible | ProcurementDirectToSite,
+    ProcurementPaidDate = 67108864,
+    ProcurementDetails = ProcurementReplacement | ProcurementResponsible | ProcurementDirectToSite | ProcurementPaidDate,
     ProcurementScreen = ProcurementAll | ProcurementDetails
 }
 
@@ -441,7 +442,8 @@ public sealed class SqlNoteFeedPublicationGate
         RequireOwner();
         ArgumentNullException.ThrowIfNull(result);
         return result.State == SqlNoteFeedRefreshState.Ready &&
-            ReferenceEquals(_active, result.Ticket) && !_retired && !_closed && !_requiresResync;
+            ReferenceEquals(_active, result.Ticket) && !_retired && !_closed && !_requiresResync &&
+            result.Page.HasValidContinuationFrom(_cursor);
     }
 
     /// <summary>

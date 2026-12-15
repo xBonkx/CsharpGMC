@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Exact complete bounded tree of an unsigned ordinary parent KP.
-/// Same-parent order only; existing stage copies are not rewritten.</summary>
+/// Existing stage copies are not rewritten. Reparenting has separate link guards.</summary>
 internal sealed class SqlSectionOrderOriginal
 {
     // Section order owns the entire contract structure. The exclusive
@@ -49,11 +49,11 @@ internal sealed class SqlSectionOrderOriginal
         return original;
     }
 
-    internal static void RequireTree(IReadOnlyList<Entry> entries, int maxEntries = MaxSections)
+    internal static void RequireTree(IReadOnlyList<Entry> entries, int maxEntries = MaxSections, int minEntries = 2)
     {
-        if (entries.Count < 2 || entries.Count > maxEntries || entries.Any(e => e.Id <= 0) ||
+        if (entries.Count < minEntries || entries.Count > maxEntries || entries.Any(e => e.Id <= 0) ||
             entries.Select(e => e.Id).Distinct().Count() != entries.Count)
-            throw new SqlWriteDependencyException($"Exact complete section tree of 2–{maxEntries} entries required.");
+            throw new SqlWriteDependencyException($"Exact complete tree of {minEntries}–{maxEntries} entries required.");
         var roots = entries.Where(e => e.ParentId is null).Select(e => e.Id).ToHashSet();
         if (entries.Any(e => e.ParentId is long parent && !roots.Contains(parent)))
             throw new SqlWriteDependencyException("Only a two-level section tree is admitted.");
@@ -63,9 +63,9 @@ internal sealed class SqlSectionOrderOriginal
     // order value. Compare exact membership/parents and sibling ordering,
     // then retain the native values for the command's transaction CAS.
     internal static bool MatchesDisplayedTree(IReadOnlyList<Entry> entries,
-        IEnumerable<(long Id, long? ParentId)> displayed, int maxEntries = MaxSections)
+        IEnumerable<(long Id, long? ParentId)> displayed, int maxEntries = MaxSections, int minEntries = 2)
     {
-        RequireTree(entries, maxEntries);
+        RequireTree(entries, maxEntries, minEntries);
         var children = entries.ToLookup(e => e.ParentId);
         var expected = children[null].OrderBy(e => e.Order).ThenBy(e => e.Id)
             .SelectMany(root => new[] { root }.Concat(children[root.Id].OrderBy(e => e.Order).ThenBy(e => e.Id)))
@@ -104,11 +104,18 @@ internal sealed class SqlSectionOrderOriginal
     // stage membership follows the existing stage creation/rename policy.
     // A signed KS uses live section names/order in print, so retain its
     // explicit guard until immutable historical presentation is available.
-    internal static readonly string OwnedIdentitySql = """
-        SELECT pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
+    internal const string OwnedIdentityColumns = """
+        pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
                CONVERT(varchar(16),g.row_version,2),c.number,b.number,c.locked,c.stage_of,
                CASE WHEN c.stage_of IS NOT NULL THEN r.kind END,
                CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END
+        """;
+
+    // Contract/group ownership only. Scalar internal expenses do not mutate
+    // positions, allocations or historical print names and must not scan
+    // those graphs. Keep signature/target and structural constraints in the
+    // structural caller, while sharing the same exact legal/group identity.
+    internal const string OwnedIdentityFrom = """
         FROM dbo.contracts c
         JOIN dbo.contracts r ON r.id=COALESCE(c.stage_of,c.id) AND r.object_id=c.object_id
         JOIN dbo.objects o ON o.id=c.object_id
@@ -116,12 +123,12 @@ internal sealed class SqlSectionOrderOriginal
         LEFT JOIN dbo.contracts b ON b.id=r.base_contract_id
         CROSS JOIN dbo.gmc_write_protocol pm
         WHERE c.id=@id AND pm.id=1 AND pm.protocol_version=2
-          AND c.locked=0 AND c.stage_rest=0 AND o.archived=0
+          AND c.stage_rest=0 AND o.archived=0
           AND c.form IS NOT NULL AND c.annex_number IS NOT NULL
           AND r.stage_of IS NULL AND r.stage_rest=0
           AND (c.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0))
           AND (c.stage_of IS NULL OR (c.kind=N'kp' AND c.base_contract_id IS NULL
-              AND DATALENGTH(c.annex_number)=0 AND c.stage_sum IS NULL AND r.locked=0
+              AND DATALENGTH(c.annex_number)=0 AND r.locked=0
               AND ISNULL(c.company_id,0)=ISNULL(r.company_id,0)
               AND ISNULL(c.agreement_id,0)=ISNULL(r.agreement_id,0)))
           AND ((r.kind=N'kp' AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number)=0)
@@ -152,6 +159,10 @@ internal sealed class SqlSectionOrderOriginal
               OR EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),d.id)
                   AND m.[value] IS NOT NULL)
               OR EXISTS(SELECT 1 FROM dbo.contracts nested WHERE nested.stage_of=d.id OR nested.base_contract_id=d.id)))
+        """;
+
+    internal static readonly string OwnedIdentitySql = "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityFrom + """
+          AND c.locked=0 AND (c.stage_of IS NULL OR c.stage_sum IS NULL)
           AND NOT EXISTS(SELECT 1 FROM dbo.acts a
               WHERE a.contract_id=c.id AND (a.signed<>0 OR c.kind=N'kp'))
           AND NOT EXISTS(SELECT 1 FROM dbo.systems sy
@@ -252,15 +263,24 @@ internal sealed class SqlSectionOrderOriginal
 
     internal SqlSectionOrderOriginal Advance(SqlWriteReceipt receipt)
     {
-        var orders=receipt.Changes.ToDictionary(c=>c.Target.Id,c=>checked(Convert.ToInt32(c.After.Value)));
-        return new(Identity,Entries.Select(e=>e with { Order=orders[e.Id] }));
+        var orders=receipt.Changes.Where(c=>c.Target.Field=="order")
+            .ToDictionary(c=>c.Target.Id,c=>checked(Convert.ToInt32(c.After.Value)));
+        var parents=receipt.Changes.Where(c=>c.Target.Field=="parent_id")
+            .ToDictionary(c=>c.Target.Id,c=>c.After.Value switch
+            {
+                null => (long?)null,
+                long id when id>0 => id,
+                _ => throw new InvalidDataException("Invalid confirmed section parent.")
+            });
+        return new(Identity,Entries.Select(e=>e with { Order=orders[e.Id],
+            ParentId=parents.TryGetValue(e.Id,out var parent)?parent:e.ParentId }));
     }
 }
 
 /// <summary>One atomic reorder of the exact full tree, with complete original
 /// membership/order proof under the common contract-local structure barrier.
-/// Only owned synthetic schema32; no insert, delete, reparent or legacy route.</summary>
-internal sealed class SqlSectionOrderCommand : ISqlWriteAdapter
+/// Only owned synthetic schema32; no insert, delete or legacy route.</summary>
+internal sealed partial class SqlSectionOrderCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind="fixture32_section_order";
     internal string FixtureNonce { get; }
@@ -304,6 +324,24 @@ internal sealed class SqlSectionOrderCommand : ISqlWriteAdapter
             SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
     }
 
+    // The common receipt comparison checks actual order values. Also prove
+    // unchanged membership, owner and stage-source/parent dependencies in the
+    // same readback, without issuing another SQL query or rebuilding a tree.
+    internal bool MatchesReadbackScope(SqlSectionOrderOriginal current)
+    {
+        if(current.Identity!=original.Identity || current.Entries.Count!=original.Entries.Count) return false;
+        var parentChange=Intent.Changes.SingleOrDefault(c=>c.Target.Field=="parent_id");
+        for(var i=0;i<original.Entries.Count;i++)
+        {
+            var before=original.Entries[i];
+            var after=current.Entries[i];
+            var parent=parentChange is not null && parentChange.Target.Id==before.Id
+                ? (long?)parentChange.Desired.Value : before.ParentId;
+            if(after.Id!=before.Id || after.ParentId!=parent || after.StageSource!=before.StageSource) return false;
+        }
+        return true;
+    }
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact section order intent required.");
@@ -316,7 +354,14 @@ internal sealed class SqlSectionOrderCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var current=SqlSectionOrderOriginal.Read(conn,tx,original.ContractId);
         if(!original.SameScope(current)) throw new SqlWriteDependencyException("Section membership, parent or order changed.");
-        return SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.System,original.ContractId,
+        if(intent.Changes.Any(c=>c.Target.Field=="parent_id")) return ApplyReparent(conn,tx,intent);
+        var receipt=SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.System,original.ContractId,
             original.ContractId,original.Identity.ObjectId);
+        // No-op commands already proved the complete original and ran no DML.
+        // For real writes, prove all native rows including unchanged siblings.
+        if(receipt.Changes.Any(c=>!c.Before.Equals(c.After)) &&
+            !original.Advance(receipt).SameScope(SqlSectionOrderOriginal.Read(conn,tx,original.ContractId)))
+            throw new SqlWriteDependencyException("Exact section order readback failed.");
+        return receipt;
     }
 }

@@ -26,7 +26,13 @@ public sealed class KsGroupReportTests
     [Fact]
     public void GroupIncludesKs2FromMultipleDocumentsWithoutDoubleCounting()
     {
-        var g = KsGroupReport.Calculate(Example(),"2");
+        var scope = Example();
+        var g = KsGroupReport.Calculate(scope,"2");
+        var overview = KsWorkspaceProjection.Build(scope.Acts).Single(group => group.Key == g.Key);
+        Assert.Equal(overview.Total, g.PeriodGross);
+        Assert.Equal(overview.Date, g.Date);
+        Assert.Equal(overview.Acts.Select(act => (act.Id, act.ContractId)),
+            g.Acts.Select(act => (act.Id, act.ContractId)));
         Assert.Equal(2,g.Acts.Count);
         Assert.Equal(new long[]{10,11},g.Acts.Select(a=>a.ContractId));
         Assert.Equal(500m,g.PeriodNet);
@@ -35,6 +41,20 @@ public sealed class KsGroupReportTests
         Assert.Equal(600m,g.SinceStartNet);
         Assert.Equal(500m,g.YearNet);
         Assert.Equal(new DateTime(2026,1,22),g.Date);
+    }
+
+    [Theory]
+    [InlineData("2.2")] // double count in the current group
+    [InlineData("1.2")] // double count through a previous group
+    public void DuplicateLinkedActFailsBeforeProducingFinancialReport(string duplicateNumber)
+    {
+        var scope = Example();
+        var annexAct = scope.Acts.Single(a => a.Id == 3);
+        scope = scope with { Acts = scope.Acts.Append(annexAct with { Number = duplicateNumber }).ToArray() };
+
+        Assert.Throws<InvalidOperationException>(() => KsWorkspaceProjection.Build(scope.Acts));
+        Assert.Throws<InvalidOperationException>(() => KsGroupReport.Calculate(scope, "2"));
+        Assert.Throws<InvalidOperationException>(() => KsGroupReport.CalculateSingle(scope, 2));
     }
 
     [Fact]

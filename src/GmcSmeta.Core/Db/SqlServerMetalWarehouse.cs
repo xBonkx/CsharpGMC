@@ -123,6 +123,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.gmc_met
     {
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
         Lock(conn, tx, "GMC.Metal.Schema");
         using var command = new SqlCommand(Schema, conn, tx) { CommandTimeout = 60 };
         command.ExecuteNonQuery();

@@ -293,7 +293,13 @@ internal static class GridEditingChecks
         };
         grid.PreparingCellForEdit += (_, e) => GridEditInteraction.FocusTextEditor(grid, e);
         string? saved = null;
-        grid.CellEditEnding += (_, e) => { if (e.EditAction == DataGridEditAction.Commit) saved = GridEditInteraction.FindTextEditor(e.EditingElement)?.Text; };
+        var cellCommits = 0;
+        grid.CellEditEnding += (_, e) =>
+        {
+            if (e.EditAction != DataGridEditAction.Commit) return;
+            cellCommits++;
+            saved = GridEditInteraction.FindTextEditor(e.EditingElement)?.Text;
+        };
         var host = new Window { Content = panel, Width = 1800, Height = 400, ShowInTaskbar = false, ShowActivated = false };
         host.Show(); host.Activate();
         try
@@ -341,8 +347,16 @@ internal static class GridEditingChecks
             TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, directNameEditor, "о"));
             Pump();
             Require(directNameEditor.Text == "Но", "Summary second character appends.");
+            var beforeCommit = cellCommits;
+            Require(!GridEditInteraction.FinishIdleRowEdit(grid) && nameCell.IsEditing &&
+                directNameEditor.Text == "Но" && cellCommits == beforeCommit,
+                "Mandatory row settlement must not commit or discard a real editor.");
             Require(grid.CommitEdit(DataGridEditingUnit.Cell, true) && saved == "Но", "Summary typing commits through native event.");
-            GridEditInteraction.FinishIdleRowEdit(grid); Pump();
+            Require(cellCommits == beforeCommit + 1 &&
+                GridEditInteraction.FinishIdleRowEdit(grid) && !GridEditInteraction.HasPendingEdit(grid) &&
+                cellCommits == beforeCommit + 1 && saved == "Но",
+                "Idle row settlement must release readback without another cell submission.");
+            Pump();
             grid.CurrentCell = new DataGridCellInfo(row, name); nameCell.Focus();
             Click(nameCell, 2); Pump();
             var nameEditor = GridEditInteraction.FindTextEditor(nameCell);

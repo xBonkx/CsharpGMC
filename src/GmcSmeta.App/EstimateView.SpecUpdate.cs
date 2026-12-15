@@ -30,19 +30,43 @@ public partial class EstimateView
         _specRevisionBaselineLoaded = true;
     }
 
-    // Updates use SpecificationUpdate_Click exclusively; retain legacy report reading.
+    private bool _specHistoryOpening;
+
     private async void SpecHistory_Click(object sender, RoutedEventArgs e)
     {
+        if (_specHistoryOpening || _detached || !IsLoaded || Window.GetWindow(this) is not { } window) return;
+        var document = _doc;
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
+        var nonce = _scopedReadNonce;
+        var displayed = _scopedCursor;
+        if (nonce is not null && displayed is not { IsPartial: false }) return;
+        using var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        RoutedEventHandler detached = (_, _) => cancellation.Cancel();
+        bool Current() => !token.IsCancellationRequested && !_detached && IsLoaded &&
+            ReferenceEquals(document, _doc) && _contractId == contract && _sqlConnectionString == connection &&
+            _scopedReadNonce == nonce && (nonce is null || ReferenceEquals(displayed, _scopedCursor));
+        _specHistoryOpening = true;
+        Unloaded += detached;
         try
         {
-            var revisions = await Task.Run(() =>
-                SqlServerSpecUpdate.ReadHistory(_sqlConnectionString, _contractId));
-            new SpecUpdateHistoryWindow(Window.GetWindow(this)!, revisions)
-                .ShowDialog();
+            if (!Current()) return;
+            var revisions = nonce is not null
+                ? await SqlServerSpecUpdate.ReadOwnedHistoryAsync(connection, nonce, contract, displayed!, token)
+                : await Task.Run(() => SqlServerSpecUpdate.ReadHistory(connection, contract, token), token);
+            if (!Current()) return;
+            new SpecUpdateHistoryWindow(window, revisions).ShowDialog();
         }
+        catch (Exception) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            SetStatus("Не удалось прочитать историю спецификаций: " + ex.Message, true);
+            if (Current()) SetStatus("Не удалось прочитать историю спецификаций: " + ex.Message, true);
+        }
+        finally
+        {
+            Unloaded -= detached;
+            _specHistoryOpening = false;
         }
     }
 }

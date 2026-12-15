@@ -3,26 +3,40 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>One field of an existing procurement row, or an explicitly atomic
-/// group of up to32 rows. Order edits own the derived stage transition as well.
+/// group within the admitted route and the common transaction scope budget.
+/// Order edits own the derived stage transition as well.
 /// Same executor, FIFO, journal, exact receipt and local history as numeric edits.</summary>
 public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 {
     public const int MaxPositions = SqlNoteWriteBatchAdapter.MaxPositions;
+    // Owned procurement has a separate transport bound; the exact shared
+    // scope budget still governs each complete command before dispatch.
+    internal const int MaxOwnedPositions = SqlFeedSnapshot.MaxLargeRows;
+    internal static int PositionLimit(bool owned) => owned ? MaxOwnedPositions : MaxPositions;
     internal const string FixtureKind = "fixture32_procurement_fields";
     internal string? FixtureNonce { get; }
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
     public SqlProcurementField Field { get; }
+    internal long ContractId => originals[0].ContractId;
     private readonly SqlProcurementFieldOriginal[] originals;
     private readonly SqlWriteScopePlan scope;
     private readonly SqlSupplierChoice[] supplierChoices;
+    private readonly SqlSupplierRequestProof[] requestProof;
+    private readonly bool materialSupplier;
+    private readonly SqlCostGroupOriginal? materialGroup;
 
     private SqlProcurementFieldCommand(SqlProcurementFieldOriginal[] originals, SqlWriteIntent intent,
-        SqlSupplierChoice[]? choices = null, string? fixtureNonce = null)
+        SqlSupplierChoice[]? choices = null, string? fixtureNonce = null,
+        SqlSupplierRequestProof[]? requestProof = null, bool materialSupplier = false,
+        SqlCostGroupOriginal? materialGroup = null)
     {
         FixtureNonce = fixtureNonce;
+        this.materialSupplier = materialSupplier;
+        this.materialGroup = materialGroup;
         this.originals = originals; Intent = intent; Field = originals[0].Field;
         supplierChoices = choices ?? [];
+        this.requestProof = requestProof ?? [];
         scope = new(originals.SelectMany(o => SqlPlainPositionRead.IdentityScopes(o.Identity))
             .Concat(originals.Where(o => o.LegalOwner is not null)
                 .SelectMany(o => o.LegalOwner!.IdentityScopes(exclusiveContract: false)))
@@ -39,6 +53,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
                 new(SqlWriteEntity.Supplier, o.Id, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared)))
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+        SqlWriteScopeLocks.RequireDomainBudget(scope);
     }
 
     public static SqlProcurementFieldCommand Create(SqlProcurementFieldOriginal original,
@@ -87,7 +102,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         RequireNonce(nonce);
         ArgumentNullException.ThrowIfNull(originals);
         if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
-        return CreateCore(originals.Take(MaxPositions + 1).ToArray(), operation, session, inputs, inputDay,
+        return CreateCore(originals.Take(MaxOwnedPositions + 1).ToArray(), operation, session, inputs, inputDay,
             atomicGroupId, fixtureNonce: nonce);
     }
 
@@ -98,11 +113,119 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         RequireNonce(nonce);
         ArgumentNullException.ThrowIfNull(originals);
         if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
-        var rows = originals.Take(MaxPositions + 1).ToArray();
-        if (rows.Length is < 1 or > MaxPositions || rows.Any(o => o is null || o.Field != SqlProcurementField.Supplier))
+        var rows = originals.Take(MaxOwnedPositions + 1).ToArray();
+        if (rows.Length is < 1 or > MaxOwnedPositions || rows.Any(o => o is null || o.Field != SqlProcurementField.Supplier))
             throw new ArgumentException("Exact bounded supplier originals required.");
         return CreateCore(rows, operation, session, rows.ToDictionary(o => o.PositionId, _ => ""),
             default, atomicGroupId, supplierAssignment: true, desiredSupplier: desired, fixtureNonce: nonce);
+    }
+
+    // Materials' legacy SetSupplierBatch/ClearMaterialCells preserve source
+    // on existing procurement rows. Do not apply the Buy pane's source rule.
+    // Only the existing admitted unsigned root rows are accepted here.
+    internal static SqlProcurementFieldCommand AssignOwnedMaterialSupplier(string nonce,
+        IEnumerable<SqlProcurementFieldOriginal> originals, Guid operation, Guid session,
+        SqlSupplierChoice? desired, Guid atomicGroupId, IEnumerable<(string Name, string Unit)> groups)
+    {
+        RequireNonce(nonce);
+        ArgumentNullException.ThrowIfNull(originals);
+        ArgumentNullException.ThrowIfNull(groups);
+        if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.");
+        var rows = originals.Take(MaxOwnedPositions + 1).ToArray();
+        if (rows.Length is < 1 or > MaxOwnedPositions || rows.Any(o => o is null ||
+            o.Field != SqlProcurementField.Supplier || o.Identity.ParentId is not null ||
+            o.LegalParentId is not null || o.LegalOutOfKp == true))
+            throw new SqlWriteDependencyException("Exact existing root material supplier originals required.");
+        var keys = groups.Take(rows.Length + 1).ToArray();
+        var proof = keys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, keys);
+        return CreateCore(rows, operation, session, rows.ToDictionary(o => o.PositionId, _ => ""),
+            default, atomicGroupId, supplierAssignment: true, desiredSupplier: desired, fixtureNonce: nonce,
+            explicitValues: row => (SqlWriteValue.From(desired?.Id), row.Companion!),
+            materialSupplier: true, materialGroup: proof);
+    }
+
+    // The order dialog specifies stage and source explicitly, unlike inline
+    // order/supplier editing. Keep the same native companion CAS and DML.
+    internal static SqlProcurementFieldCommand CreateOwnedOrderPart(string nonce,
+        SqlProcurementFieldOriginal[] originals, Guid operation, Guid session, Guid group,
+        SqlProcurementField field, string? orderRef, string? stage,
+        bool setSupplier, SqlSupplierChoice? supplier, string? source)
+    {
+        RequireNonce(nonce);
+        if (group == Guid.Empty || originals.Length is < 1 or > MaxOwnedPositions ||
+            originals.Any(o => o is null || o.Field != field) ||
+            field is not (SqlProcurementField.OrderRef or SqlProcurementField.Supplier) ||
+            source is not (null or "shop" or "buy"))
+            throw new ArgumentException("Exact order dialog originals required.");
+        var assign = field == SqlProcurementField.Supplier;
+        return CreateCore(originals.ToArray(), operation, session,
+            originals.ToDictionary(o => o.PositionId, _ => ""), default, group,
+            supplierAssignment: assign, desiredSupplier: assign && setSupplier ? supplier : null,
+            fixtureNonce: nonce, explicitValues: row =>
+            {
+                if (!assign)
+                    return (orderRef is null ? row.Value :
+                        SqlProcurementFieldPolicy.Prepare(SqlProcurementField.OrderRef, orderRef, default),
+                        stage is null ? row.Companion! :
+                        SqlProcurementFieldPolicy.Prepare(SqlProcurementField.Stage, stage, default));
+                var desired = setSupplier ? SqlWriteValue.From(supplier?.Id) : row.Value;
+                var companion = source is not null ? SqlWriteValue.From(source) :
+                    stage is "shop_queued" or "shop_work" ? SqlWriteValue.From("shop") :
+                    setSupplier && supplier is not null ?
+                        SqlProcurementFieldPolicy.DesiredCompanion(field, row.Companion!, desired, supplier.Name) :
+                        row.Companion!;
+                return (desired, companion);
+            });
+    }
+
+    // Supplier request uses the existing OrderRef+stage mutation and its
+    // normal inverse; source evidence is immutable and part of the journal key.
+    internal static SqlProcurementFieldCommand CreateOwnedSupplierRequest(string nonce,
+        SqlServerProcurement.ScopedBuySnapshot basis, IReadOnlyList<SqlServerProcurement.BuyRow> rows,
+        Guid operation, Guid session, Guid group, string requestNumber)
+    {
+        if (!basis.ProjectionAdmitted || !basis.WriteScope)
+            throw new SqlWriteDependencyException("Заявка требует точного допустимого пакета закупок.");
+        return CreateOwnedSupplierRequest(nonce, new ProcurementRequestPlanner.OwnedRequestOriginals(
+            basis.ContractId, basis.Cursor, basis.Originals), rows, operation, session, group, requestNumber);
+    }
+
+    internal static SqlProcurementFieldCommand CreateOwnedSupplierRequest(string nonce,
+        ProcurementRequestPlanner.OwnedRequestOriginals basis, IReadOnlyList<SqlServerProcurement.BuyRow> rows,
+        Guid operation, Guid session, Guid group, string requestNumber)
+    {
+        RequireNonce(nonce);
+        if(group==Guid.Empty || rows.Count is <1 or >MaxOwnedPositions ||
+            rows.Select(r=>r.PositionId).Distinct().Count()!=rows.Count || basis.Cursor.IsPartial)
+            throw new SqlWriteDependencyException("Заявка требует точного допустимого пакета закупок.");
+        var proof=rows.Select(SqlSupplierRequestProof.Capture).ToArray();
+        if(proof.Select(p=>p.Native.SupplierId).Distinct().Count()!=1 ||
+            proof.Select(p=>p.Supplier).Distinct(StringComparer.Ordinal).Count()!=1)
+            throw new SqlWriteDependencyException("Заявка должна относиться к одному поставщику.");
+        var originals=new SqlProcurementFieldOriginal[rows.Count];
+        for(var i=0;i<rows.Count;i++)
+        {
+            var row=rows[i];
+            var p=proof[i];
+            if(!basis.Originals.TryGetValue((row.PositionId,SqlProcurementField.OrderRef),out var order) ||
+                !basis.Originals.TryGetValue((row.PositionId,SqlProcurementField.Supplier),out var supplier) ||
+                order.ProcurementId!=p.ProcurementId || supplier.ProcurementId!=p.ProcurementId ||
+                order.ContractId!=basis.ContractId || supplier.ContractId!=basis.ContractId ||
+                order.ProtocolEpoch!=basis.Cursor.ProtocolEpoch || supplier.ProtocolEpoch!=basis.Cursor.ProtocolEpoch ||
+                !order.Value.Equals(SqlWriteValue.From(row.OrderRef)) || !Equals(order.Stage,SqlWriteValue.From(row.Stage)) ||
+                !supplier.Value.Equals(SqlWriteValue.From(p.Native.SupplierId)) ||
+                !Equals(supplier.Companion,SqlWriteValue.From(p.Source)) || supplier.SupplierName!=p.Supplier ||
+                order.Identity.SystemId!=p.SystemId ||
+                !order.Identity.Name.Equals(SqlWriteValue.From(p.Name)) ||
+                !order.Identity.Unit.Equals(SqlWriteValue.From(p.Unit)))
+                throw new SqlWriteDependencyException("Исходные строки заявки отличаются от показанных закупок.");
+            originals[i]=order;
+        }
+        var reference=SqlProcurementFieldPolicy.Prepare(SqlProcurementField.OrderRef,
+            "Заявка №"+(string.IsNullOrWhiteSpace(requestNumber)?"б/н":requestNumber.Trim()),default);
+        var stage=SqlWriteValue.From("ordered");
+        return CreateCore(originals,operation,session,originals.ToDictionary(o=>o.PositionId,_=>""),default,group,
+            fixtureNonce:nonce,explicitValues:_=>(reference,stage),requestProof:proof);
     }
 
     private static void RequireNonce(string nonce)
@@ -113,10 +236,14 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     private static SqlProcurementFieldCommand CreateCore(SqlProcurementFieldOriginal[] rows,
         Guid operationId, Guid clientSessionId, IReadOnlyDictionary<long, string> inputs, DateTime day, Guid? group,
-        bool supplierAssignment = false, SqlSupplierChoice? desiredSupplier = null, string? fixtureNonce = null)
+        bool supplierAssignment = false, SqlSupplierChoice? desiredSupplier = null, string? fixtureNonce = null,
+        Func<SqlProcurementFieldOriginal, (SqlWriteValue Value, SqlWriteValue Companion)>? explicitValues = null,
+        SqlSupplierRequestProof[]? requestProof = null, bool materialSupplier = false,
+        SqlCostGroupOriginal? materialGroup = null)
     {
         ArgumentNullException.ThrowIfNull(inputs);
-        if (rows.Length is < 1 or > MaxPositions || rows.Any(o => o is null || o.Identity.Schema32Fixture != (fixtureNonce is not null)) ||
+        if (rows.Length < 1 || rows.Length > PositionLimit(fixtureNonce is not null) ||
+            rows.Any(o => o is null || o.Identity.Schema32Fixture != (fixtureNonce is not null)) ||
             rows.Select(o => o.PositionId).Distinct().Count() != rows.Length ||
             rows.Select(o => o.ProcurementId).Distinct().Count() != rows.Length ||
             rows.Select(o => o.ProtocolEpoch).Distinct().Count() != 1 ||
@@ -139,6 +266,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             choices[choice.Id] = choice;
         }
         if (desiredSupplier is not null) AddChoice(desiredSupplier);
+        foreach(var p in requestProof ?? []) AddChoice(new(p.Native.SupplierId!.Value,p.Supplier,rows[0].ProtocolEpoch));
         var hasStage = SqlProcurementFieldPolicy.HasCompanion(field);
         var stride = hasStage ? 2 : 1;
         var changes = new SqlWriteChange[rows.Length * stride];
@@ -147,19 +275,24 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             var row = rows[i];
             if (supplierAssignment && row.Value.Value is long oldId)
                 AddChoice(new(oldId, row.SupplierName!, row.ProtocolEpoch));
-            var desired = supplierAssignment ? SqlWriteValue.From(desiredSupplier?.Id) :
-                SqlProcurementFieldPolicy.Prepare(field, inputs[row.PositionId], day);
+            var explicitValue = explicitValues?.Invoke(row);
+            var desired = explicitValue?.Value ?? (supplierAssignment ? SqlWriteValue.From(desiredSupplier?.Id) :
+                SqlProcurementFieldPolicy.Prepare(field, inputs[row.PositionId], day));
             changes[i * stride] = new(row.Target(SqlProcurementFieldPolicy.Column(field)), row.Value, desired);
             if (hasStage)
                 changes[i * stride + 1] = new(row.Target(SqlProcurementFieldPolicy.CompanionColumn(field)!), row.Companion!,
-                    SqlProcurementFieldPolicy.DesiredCompanion(field, row.Companion!, desired, desiredSupplier?.Name));
+                    explicitValue?.Companion ?? SqlProcurementFieldPolicy.DesiredCompanion(field, row.Companion!, desired, desiredSupplier?.Name));
         }
         var intent = new SqlWriteIntent(operationId, clientSessionId,
             fixtureNonce is not null ? FixtureKind : SqlProcurementFieldPolicy.Kind(field), changes,
             rows.SelectMany(o => o.Dependencies()).Concat(choices.Values.Select(c =>
-                new SqlWriteExpectation(new(SqlWriteEntity.Supplier, c.Id, "name"), SqlWriteValue.From(c.Name)))),
+                new SqlWriteExpectation(new(SqlWriteEntity.Supplier, c.Id, "name"), SqlWriteValue.From(c.Name))))
+                .Concat((requestProof ?? []).SelectMany(p=>p.Dependencies()))
+                .Concat(materialGroup is null ? [] : new[] { materialGroup.Evidence })
+                .Concat(materialSupplier ? new[] { new SqlWriteExpectation(new(SqlWriteEntity.Contract,
+                    rows[0].ContractId, "material_supplier"), SqlWriteValue.From(true)) } : []),
             group, rows[0].ProtocolEpoch);
-        return new(rows, intent, choices.Values.OrderBy(c => c.Id).ToArray(), fixtureNonce);
+        return new(rows, intent, choices.Values.OrderBy(c => c.Id).ToArray(), fixtureNonce, requestProof, materialSupplier, materialGroup);
     }
 
     internal static (SqlWriteChange Value, SqlWriteChange? Stage) Changes(SqlWriteIntent intent,
@@ -183,7 +316,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result, allowUnchanged);
         var advanced = AdvanceConfirmed(ownerSession, result);
         return new(advanced, step.CreateInverse(operationId,
-            FixtureNonce is not null ? FixtureKind : SqlProcurementFieldPolicy.Kind(Field, history: true)), supplierChoices, FixtureNonce);
+            FixtureNonce is not null ? FixtureKind : SqlProcurementFieldPolicy.Kind(Field, history: true)), supplierChoices, FixtureNonce, requestProof, materialSupplier, materialGroup);
     }
 
     // One exact receipt advancement for display, history and grouped inputs.
@@ -210,6 +343,39 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.PositionId);
+    // Only the procurement fields that this request/material command wrote
+    // are read for the estimate owner's ACK. Native ownership remains exact.
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadRequestReceiptValues(
+        SqlConnection connection, SqlTransaction transaction, int contractId, CancellationToken token)
+    {
+        if (!(requestProof.Length != 0 && Field == SqlProcurementField.OrderRef ||
+                materialSupplier && Field == SqlProcurementField.Supplier) ||
+            ContractId != contractId || FixtureNonce is null)
+            throw new SqlWriteDependencyException("Требуется исходная операция заявки или поставщика материалов.");
+        token.ThrowIfCancellationRequested();
+        var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
+            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, schema32Fixture: true);
+        if (materialSupplier)
+        {
+            SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
+            if (materialGroup is not null) materialGroup.RequireCurrent(connection, transaction);
+        }
+        var actual = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        for (var i = 0; i < originals.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var before = originals[i];
+            var now = current[i];
+            if (!before.SameOwnership(now))
+                throw new SqlWriteDependencyException("Изменился исходный состав заявки.");
+            actual.Add(now.Target(SqlProcurementFieldPolicy.Column(Field)), now.Value);
+            actual.Add(now.Target(SqlProcurementFieldPolicy.CompanionColumn(Field)!), now.Companion!);
+        }
+        return actual;
+    }
+
+    internal (long ProcurementId, long PositionId)[] ReadbackKeys() =>
+        originals.Select(o => (o.ProcurementId, o.PositionId)).ToArray();
 
     internal string DesiredInput(long positionId)
     {
@@ -235,15 +401,14 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
             originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, FixtureNonce is not null);
         SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
+        if (materialGroup is not null) materialGroup.RequireCurrent(connection, transaction);
+        if(requestProof.Length!=0) SqlSupplierRequestProof.RequireCurrent(connection,transaction,checked((int)ContractId),requestProof);
         // All dependencies must be proved before any isolated scalar conflict.
         for (var i = 0; i < originals.Length; i++)
         {
             var before = originals[i];
             var now = current[i];
-            if (before.ProcurementId != now.ProcurementId ||
-                !SqlPlainPositionRead.SameIdentity(before.Identity, now.Identity) ||
-                !Equals(before.LegalOwner, now.LegalOwner) || before.LegalParentId != now.LegalParentId ||
-                before.LegalOutOfKp != now.LegalOutOfKp)
+            if (!before.SameOwnership(now))
                 throw new SqlWriteDependencyException("Procurement identity or ownership changed.");
             if (before.Companion is not null && !before.Companion.Equals(now.Companion))
                 throw new SqlWriteDependencyException("Procurement dependent stage/source changed after display.");
@@ -263,6 +428,15 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        return SqlProcurementFieldSql.Apply(connection, transaction, intent, originals);
+        var receipt=SqlProcurementFieldSql.Apply(connection, transaction, intent, originals);
+        if(requestProof.Length!=0) SqlSupplierRequestProof.RequireCurrent(connection,transaction,checked((int)ContractId),requestProof);
+        if (materialSupplier)
+        {
+            // Supplier/name evidence and same-group membership must survive
+            // DML and audit triggers within the same transaction.
+            SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
+            if (materialGroup is not null) materialGroup.RequireCurrent(connection, transaction);
+        }
+        return receipt;
     }
 }

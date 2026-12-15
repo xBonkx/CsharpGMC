@@ -13,9 +13,7 @@ public static class SqlServerCompare
         using var conn = token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Open(connectionString);
-        string Revision() => token.CanBeCanceled
-            ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Revision(conn);
+        string Revision() => SqlReadCancellation.Revision(conn, token);
         var revision = Revision();
         if (string.IsNullOrWhiteSpace(revision))
             throw new InvalidOperationException("Не удалось прочитать ревизию документов.");

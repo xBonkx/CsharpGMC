@@ -1,0 +1,115 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ScopedSummaryFeedSourceTests
+{
+    [Fact]
+    public void SummaryPollingUsesSharedCheckpointAndNeverPublishesAnUnprovedDelta()
+    {
+        var feed = Source("EstimateView.ScopedFeed.cs");
+        Assert.Contains("SummaryPanel.IsVisibleChanged", feed);
+        Assert.Contains("await PollScopedSummaryAsync();", feed);
+        var summary = Source("EstimateView.ScopedSummaryFeed.cs");
+        Assert.Contains("!HasGridEdit(SummaryGrid)", summary);
+        Assert.Contains("ReferenceEquals(displayed, _scopedSummaryCursor)", summary);
+        Assert.Contains("CaptureOwnedProjectionCheckpoint", summary);
+        Assert.Contains("_summaryFeedVisit == visit", summary);
+        Assert.Contains("_summarySearchProjection.IsPending", summary);
+        Assert.Contains("!checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)", summary);
+        Assert.Contains("if (!OriginalCurrent() || !SameSummaryProjectionOptions(", summary);
+        Assert.Contains("PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds)", summary);
+        Assert.Contains("PublishLoadedSummary(snapshot.Data, snapshot.Prepared!", Source("EstimateView.CostSummary.cs"));
+        Assert.Equal(1, summary.Split("RunOwnedSchema32Async", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("LoadCostSummaryAsync", summary);
+        Assert.Contains("!_summaryProjection.IsPending", summary);
+        Assert.Contains("!_summaryCellWorkerActive && _summaryDeferredRows is null", summary);
+        Assert.Contains("ReferenceEquals(previous, _costSummaryData)", summary);
+        Assert.Contains("ReferenceEquals(retained, _summaryFeedObserved)", summary);
+        Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(observed)", summary);
+        Assert.Contains("!result.Checkpoint.Cursor.IsCompletedContinuationOf(observed)", summary);
+        Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", summary);
+        Assert.Contains("Mouse.LeftButton == MouseButtonState.Released", summary);
+        var revoke = summary[summary.IndexOf("private void RevokeScopedSummaryRead()", StringComparison.Ordinal)..
+            summary.IndexOf("private bool CanPollScopedSummary()", StringComparison.Ordinal)];
+        Assert.Contains("_summaryRevision = \"\";", revoke);
+        Assert.Contains("_scopedSummaryCursor = _scopedSummaryOwner = null;", revoke);
+        Assert.Contains("_scopedSummaryNumbers = null;", revoke);
+        Assert.Contains("_scopedSummaryArticles = null;", revoke);
+        Assert.Contains("_scopedSummaryTransfer = null;", revoke);
+        Assert.DoesNotContain("_summaryFeedObserved = null", revoke);
+        var publication = summary[summary.IndexOf("private void PublishLoadedSummary(", StringComparison.Ordinal)..
+            summary.IndexOf("private void PublishSummaryEvidence(", StringComparison.Ordinal)];
+        var fence = publication.IndexOf("_summaryRevision = \"\";", StringComparison.Ordinal);
+        var rebuild = publication.IndexOf("SummaryRebuild();", StringComparison.Ordinal);
+        var evidence = publication.IndexOf("PublishSummaryEvidence(", StringComparison.Ordinal);
+        var admit = publication.IndexOf("_summaryRevision = revision;", StringComparison.Ordinal);
+        Assert.True(fence >= 0 && rebuild > fence && evidence > rebuild && admit > evidence);
+        Assert.Contains("ReferenceEquals(_summaryIndexedData, previous)", summary);
+        Assert.Contains("ReferenceEquals(_summaryPublishedAmounts?.Data, previous)", summary);
+        Assert.Contains("SqlServerCostSummary.TryReuseEqualReadback(previous, data, token)", summary);
+        var equalBranch = summary[summary.IndexOf("if (prepared is null)", StringComparison.Ordinal)..
+            summary.IndexOf("else PublishLoadedSummary(data, prepared", StringComparison.Ordinal)];
+        Assert.Contains("PublishSummaryEvidence(revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds);", equalBranch);
+        Assert.Contains("_scopedSummaryNumbers = owned?.Numbers;", summary);
+        Assert.Contains("_scopedSummaryArticles = owned?.Articles;", summary);
+        Assert.Contains("includeTransportNote: true", summary);
+        Assert.Contains("checkpoint.EnabledKinds", summary);
+        Assert.Contains("expectedEpoch: cursor.ProtocolEpoch", summary);
+        Assert.Contains("SummaryUpdateTransferButton();", equalBranch);
+        Assert.DoesNotContain("SummaryRebuild", equalBranch);
+        Assert.Contains("_scopedSummaryCursor = cursor;", summary);
+        Assert.Contains("_scopedSummaryOwner = owner;", summary);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", summary);
+    }
+
+    [Fact]
+    public void ReentrantSummaryBindingCannotAdmitOrRevokeAnotherVisitsEvidence()
+    {
+        var summary = Source("EstimateView.ScopedSummaryFeed.cs");
+        var publication = summary[summary.IndexOf("private void PublishLoadedSummary(", StringComparison.Ordinal)..
+            summary.IndexOf("private void PublishSummaryEvidence(", StringComparison.Ordinal)];
+        Assert.Contains("_summaryFeedVisit == visit && _summaryLoadVersion == load", publication);
+        Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor)", publication);
+        Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData)", publication);
+        var rebuild = publication.IndexOf("SummaryRebuild();", StringComparison.Ordinal);
+        var guard = publication.IndexOf("if (!PublicationCurrent()) return;", rebuild, StringComparison.Ordinal);
+        var evidence = publication.IndexOf("PublishSummaryEvidence(", StringComparison.Ordinal);
+        Assert.True(rebuild >= 0 && guard > rebuild && evidence > guard);
+        var failedBinding = publication.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+        Assert.True(failedBinding > evidence);
+        Assert.Contains("if (!PublicationCurrent()) return;", publication[failedBinding..]);
+
+        var snapshot = summary.IndexOf("else PublishLoadedSummary(data, prepared", StringComparison.Ordinal);
+        Assert.True(snapshot >= 0);
+        var unchanged = summary.IndexOf("_summaryFeedBasis = _scopedSummaryCursor;", snapshot, StringComparison.Ordinal);
+        Assert.True(unchanged > snapshot);
+        Assert.Contains("return;", summary[snapshot..unchanged]);
+        Assert.Contains("if (!result.Checkpoint.Unchanged) return;", summary[snapshot..unchanged]);
+    }
+
+    [Fact]
+    public void TabSwitchCancelsOnlyTheRetiredScopedOwnerEvenIfTheTimerKeepsRunning()
+    {
+        var feed = Source("EstimateView.ScopedFeed.cs");
+        var update = feed.IndexOf("private void UpdateScopedEstimatePolling()", StringComparison.Ordinal);
+        Assert.True(update >= 0);
+        var retired = feed.IndexOf("_scopedEstimatePollOwner is { IsVisible: false }", update, StringComparison.Ordinal);
+        Assert.True(retired > update);
+        var cancel = feed.IndexOf("_scopedEstimatePollCancellation?.Cancel();", retired, StringComparison.Ordinal);
+        Assert.True(cancel > retired);
+        var keepTimer = feed.IndexOf("_scopedEstimatePollTimer?.Start();", cancel, StringComparison.Ordinal);
+        Assert.True(update >= 0 && retired > update && cancel > retired && keepTimer > cancel);
+        Assert.Contains("if (!ReferenceEquals(_scopedEstimatePollCancellation, cancellation)) return;", feed);
+        Assert.Contains("BeginScopedEstimatePoll(EstimateTablePanel, cancellation);", feed);
+        Assert.Contains("BeginScopedEstimatePoll(SummaryPanel, cancellation);", Source("EstimateView.ScopedSummaryFeed.cs"));
+        Assert.Contains("BeginScopedEstimatePoll(MaterialsPanel, cancellation);", Source("EstimateView.ScopedMaterialsFeed.cs"));
+    }
+
+    private static string Source(string name)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", name)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+    }
+}

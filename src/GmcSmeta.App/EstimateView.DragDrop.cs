@@ -19,9 +19,13 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private enum DragKind { Rows, RootSystem, Subsection }
+    private sealed record ScopedDragBasis(EstimateDocument Snapshot, SqlWriteFeedCursor Cursor,
+        SqlSectionIdentity Identity, string Nonce, Guid Owner, string Connection, EditableEstimateRow[] Selection);
     private sealed record DragPayload(int ContractId, string Revision,
-        DragKind Kind, long[] Ids, EstimateDocument? Preview,
-        EstimateDocument? ScopedSnapshot = null, Guid? ScopedEpoch = null);
+        DragKind Kind, long[] Ids, EstimateDocument? Preview, ScopedDragBasis? Scoped = null)
+    {
+        internal EstimateDocument? ScopedSnapshot => Scoped?.Snapshot;
+    }
     private sealed record DragDestination(long SystemId, long? AfterId, string Description);
     private const string DragFormat = "GMC-Smeta-EstimateDrag/v1";
 
@@ -56,7 +60,8 @@ public partial class EstimateView
 
     private bool CanDragEstimate => _isKp && IsDragPilot() && !IsMovePickerPinned &&
         (_scopedReadNonce is not null
-            ? _estimate is { } snapshot && ScopedStructureContextReady(snapshot, allowInlineOrder: true) && ScopedOrderViewReady
+            ? _estimate is { } snapshot && _scopedCursor is { IsPartial: false } &&
+                ScopedStructureContextReady(snapshot, allowInlineOrder: true) && ScopedOrderViewReady
             : CanReorderEstimateRows || CanQueueMovePlacement);
 
     private IReadOnlyList<EditableEstimateRow> DragRows => _movePreviewIndex?.Rows ?? _rows;
@@ -81,9 +86,13 @@ public partial class EstimateView
     private bool DragPayloadCurrent(DragPayload data) =>
         data.ContractId == _contractId && data.Ids.Length > 0 &&
         (_scopedReadNonce is not null
-            ? data.ScopedSnapshot is { } snapshot && data.Preview is null &&
-                data.ScopedEpoch == _scopedCursor?.ProtocolEpoch &&
-                ScopedStructureContextReady(snapshot, allowInlineOrder: data.Kind == DragKind.Rows) && ScopedOrderViewReady
+            ? data.Scoped is { } basis && data.Preview is null &&
+                basis.Nonce == _scopedReadNonce && basis.Owner == _scopedSession &&
+                basis.Connection == _sqlConnectionString && basis.Identity == _scopedStructureIdentity &&
+                _scopedCursor?.IsCompletedContinuationOf(basis.Cursor) == true &&
+                EstimateGrid.SelectedItems.Count == basis.Selection.Length &&
+                (basis.Selection.Length != 1 || ReferenceEquals(EstimateGrid.SelectedItem, basis.Selection[0])) &&
+                ScopedStructureContextReady(basis.Snapshot, allowInlineOrder: data.Kind == DragKind.Rows) && ScopedOrderViewReady
             : data.ScopedSnapshot is null && (data.Preview is null
                 ? CanReorderEstimateRows && data.Revision == _serverRevision
                 : CanQueueMovePlacement && ReferenceEquals(data.Preview, _movePreview) &&
@@ -211,7 +220,7 @@ public partial class EstimateView
         if (!DragSelectionCurrent(selection)) return;
         var scopedSnapshot = _scopedReadNonce is not null ? _estimate : null;
         if (scopedSnapshot is not null &&
-            !ScopedStructureReady(scopedSnapshot, selection, reorder: true))
+            !ScopedStructureReady(scopedSnapshot, selection, reorder: true) && !CanStartScopedPositionTransfer(selection))
             return;
         var preview = scopedSnapshot is null && CanQueueMovePlacement ? _movePreview : null;
         var dragRevision = preview is null ? _serverRevision : _publishedEstimateRevision;
@@ -243,7 +252,15 @@ public partial class EstimateView
         }
 
         if (scopedSnapshot is not null)
-            payload = payload with { ScopedSnapshot = scopedSnapshot, ScopedEpoch = _scopedCursor?.ProtocolEpoch };
+        {
+            if (_scopedCursor is not { IsPartial: false } cursor ||
+                _scopedReadNonce is not { } nonce || _scopedStructureIdentity is not { } identity)
+                return;
+            // DoDragDrop runs routed callbacks before returning. Preserve the
+            // displayed tree, native owner and selection across that loop.
+            payload = payload with { Scoped = new(scopedSnapshot, cursor, identity, nonce,
+                _scopedSession, _sqlConnectionString, selection.ToArray()) };
+        }
 
         try
         {
@@ -321,7 +338,7 @@ public partial class EstimateView
         if (data.Kind == DragKind.Subsection)
         {
             if (!sectionById.TryGetValue(draggingId, out var movingSection) ||
-                ((data.ScopedSnapshot is not null || _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true) &&
+                ((data.ScopedSnapshot is not null && !ScopedSubsectionReparentReady || _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true) &&
                     movingSection.ParentSystemId != rootSystemId))
                 return false;
             long? after = null;
@@ -345,7 +362,11 @@ public partial class EstimateView
         // Python: drop on section header inserts immediately after header
         // (first row). On a component, normalise to its root.
         var targetSystem = (long)on.Source.SystemId;
-        if (data.ScopedSnapshot is not null || _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true)
+        if (data.Scoped is { } orderBasis && !ScopedPositionOrderAdmitted &&
+            orderBasis.Selection.All(r => r.Source.SystemId == targetSystem)) return false;
+        if (data.Scoped is { } scoped &&
+                !CanStartScopedPositionTransfer(scoped.Selection) ||
+            _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true)
         {
             // A large selected block must not scan the whole estimate per ID
             // on every DragOver. Use the existing snapshot index.
@@ -484,13 +505,20 @@ public partial class EstimateView
 
     private async Task DropScopedOrderAsync(EstimateDocument snapshot, DragPayload source, DragDestination destination)
     {
-        if (!DragPayloadCurrent(source) || !ReferenceEquals(snapshot, source.ScopedSnapshot)) return;
-        var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (source.Scoped is not { } basis || !DragPayloadCurrent(source) ||
+            !ReferenceEquals(snapshot, basis.Snapshot) || !DragSelectionCurrent(basis.Selection)) return;
+        var selected = basis.Selection;
+        if (source.Kind == DragKind.Rows && selected.Any(row => row.Source.SystemId != destination.SystemId))
+        {
+            await MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected);
+            return;
+        }
         if (!ScopedStructureReady(snapshot, selected, reorder: true)) return;
         EstimateMovePreview.ArrowStep? step;
         if (source.Kind == DragKind.Rows)
         {
-            if (selected.Any(r => r.IsSystem || r.Source.SystemId != destination.SystemId) ||
+            if (!ScopedPositionOrderBasisCurrent(basis) ||
+                selected.Any(r => r.IsSystem || r.Source.SystemId != destination.SystemId) ||
                 !selected.Select(r => (long)(r.Source.ParentPositionId ?? r.Id)).ToHashSet().SetEquals(source.Ids)) return;
             step = EstimateMovePreview.TryPlanPositionPlacement(snapshot, source.Ids,
                 destination.SystemId, destination.AfterId, allowCrossSystem: false);
@@ -502,9 +530,12 @@ public partial class EstimateView
                 source.Kind is not (DragKind.RootSystem or DragKind.Subsection)) return;
             step = EstimateMovePreview.TryPlanSectionPlacement(snapshot, source.Ids[0],
                 source.Kind == DragKind.Subsection ? destination.SystemId : null,
-                destination.AfterId, allowReparent: false);
+                destination.AfterId, allowReparent: ScopedSubsectionReparentReady);
         }
-        if (step is not null && !step.ChangesMoneyOwner)
+        // The preview is used only to describe the complete requested tree.
+        // Financial projections are published by the authoritative readback.
+        if (step is not null && (!step.ChangesMoneyOwner ||
+                source.Kind == DragKind.Subsection && ScopedSubsectionReparentReady))
             await ApplyScopedOrderAsync(snapshot, selected, step.Preview);
     }
 

@@ -1,0 +1,115 @@
+using ClosedXML.Excel;
+using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+
+internal static class ProcurementSheetImportPlacementChecks
+{
+    internal static void Run()
+    {
+        using var workbook=new XLWorkbook();
+        var sheet=workbook.Worksheets.Add("Control");
+        var headers=new[]{"ID позиции","Система","Наименование","Ед.","Количество","Номер счёта"};
+        for(var i=0;i<headers.Length;i++) sheet.Cell(4,2+i).Value=headers[i];
+        void Row(int row,long id,string invoice)
+        {
+            sheet.Cell(row,2).Value=id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            sheet.Cell(row,3).Value="П1";
+            sheet.Cell(row,4).Value="Воздуховод";
+            sheet.Cell(row,5).Value="шт.";
+            sheet.Cell(row,6).Value="2";
+            sheet.Cell(row,7).Value=invoice;
+        }
+        // Header starts at B4; intentionally leave gaps between records.
+        Row(6,101,"000731");
+        Row(9,102,"04-009");
+        var rows=ProcurementPane.ParseProcurementSheet(sheet);
+        if(rows.Count!=2 || rows[0] is not { PositionId:101,SourceRow:6,InvoiceRef:"000731",Quantity:2m } ||
+            rows[1] is not { PositionId:102,SourceRow:9,InvoiceRef:"04-009",Unit:"шт." })
+            throw new InvalidOperationException("Worksheet offsets changed exact positions, invoices or source coordinates.");
+        SqlServerProcurement.SheetCandidate Candidate(long id,bool linked)=>
+            new(id,"П1","Воздуховод","шт.",2m,linked,null,"","","","",null,null,"","");
+        var plan=SqlServerProcurement.PlanSheet(rows,[Candidate(101,false),Candidate(102,true)],false);
+        if(plan[0].State!="READY" || plan[0].WorkbookRow(rows)!=6 ||
+            plan[1].RowNumber!=3 || plan[1].State!="BLOCKED" || plan[1].WorkbookRow(rows)!=9)
+            throw new InvalidOperationException("Import changed compact SQL indexes or reports the wrong blocked workbook row.");
+
+        var firstReview=rows[0] with { InvoiceRef="00\n\\123\u202e" };
+        var reviewRows=new[]{firstReview,rows[1]};
+        var targets=new[]{Candidate(101,false),Candidate(102,false)};
+        var exact=new SqlServerProcurement.OwnedSheetPlan(1,null!,reviewRows,
+            SqlServerProcurement.PlanSheet(reviewRows,targets,false),targets,[],new string('A',64));
+        var review=ProcurementPane.FormatOwnedInvoiceReview(exact);
+        var expected=new[]{"Строка 6, ID 101: \"00\\u000A\\\\123\\u202E\"","Строка 9, ID 102: \"04-009\""};
+        if(!review.Split(Environment.NewLine).SequenceEqual(expected))
+            throw new InvalidOperationException("Confirmation hides or rewrites exact invoice values or workbook targets.");
+
+        // A numeric cell may already have lost ID digits in Excel before
+        // import. The same 16-digit identifier as text must remain exact.
+        sheet.Cell(6,2).Value=999_999_999_999_999d;
+        if(ProcurementPane.ParseProcurementSheet(sheet)[0].PositionId!=999_999_999_999_999L)
+            throw new InvalidOperationException("An exact 15-digit numerical ID was rejected.");
+        sheet.Cell(6,2).Value="1000000000000001";
+        if(ProcurementPane.ParseProcurementSheet(sheet)[0].PositionId!=1_000_000_000_000_001L)
+            throw new InvalidOperationException("An exact long textual ID was changed.");
+        sheet.Cell(6,2).Value=1_000_000_000_000_001d;
+        RejectPositionId("15 цифр");
+        sheet.Cell(6,2).Value=101.5d;
+        RejectPositionId("целым числом");
+        sheet.Cell(6,2).FormulaA1="101";
+        RejectPositionId("формулой");
+
+        sheet.Cell(6,2).Value="101";
+        sheet.Cell(6,4).Value="";
+        RejectPositionId("наименование");
+        sheet.Cell(6,4).Value="Воздуховод";
+        // Only completely empty recognised input cells may be skipped.
+        sheet.Cell(7,7).Value="Не пропускать";
+        try
+        {
+            _=ProcurementPane.ParseProcurementSheet(sheet);
+            throw new InvalidOperationException("A partially populated workbook row was silently skipped.");
+        }
+        catch(FormatException ex) when(ex.Message.Contains("Строка 7:",StringComparison.Ordinal) &&
+            ex.Message.Contains("наименование",StringComparison.Ordinal)) { }
+
+        CheckSheetRowLimit(workbook, headers);
+
+        void RejectPositionId(string reason)
+        {
+            try { _=ProcurementPane.ParseProcurementSheet(sheet); }
+            catch(FormatException ex) when(ex.Message.Contains("Строка 6:",StringComparison.Ordinal) &&
+                ex.Message.Contains(reason,StringComparison.Ordinal)) { return; }
+            throw new InvalidOperationException("An ambiguous position ID reached import preview.");
+        }
+    }
+
+    private static void CheckSheetRowLimit(XLWorkbook workbook, string[] headers)
+    {
+        var sheet=workbook.Worksheets.Add("Limit");
+        for(var i=0;i<headers.Length;i++) sheet.Cell(1,i+1).Value=headers[i];
+        void AddRow(int row, int id)
+        {
+            sheet.Cell(row,1).Value=id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            sheet.Cell(row,2).Value="П1";
+            sheet.Cell(row,3).Value="Воздуховод";
+            sheet.Cell(row,4).Value="шт.";
+            sheet.Cell(row,5).Value="2";
+            sheet.Cell(row,6).Value="000731";
+        }
+        var limit=SqlServerProcurement.MaxOwnedSheetRows;
+        // A blank row before all records must not count towards the cap.
+        for(var i=0;i<limit;i++) AddRow(i+3,i+1);
+        var exact=ProcurementPane.ParseProcurementSheet(sheet);
+        if(exact.Count!=limit || exact[^1].SourceRow!=limit+2 || exact[^1].PositionId!=limit)
+            throw new InvalidOperationException("The exact sheet row limit or its worksheet coordinates changed.");
+        var overflow=limit+3;
+        AddRow(overflow,limit+1);
+        // The extra record must fail before decoding its invalid ID or quantity.
+        sheet.Cell(overflow,1).Value="not-an-id";
+        sheet.Cell(overflow,5).Value="not-a-quantity";
+        try { _=ProcurementPane.ParseProcurementSheet(sheet); }
+        catch(FormatException ex) when(ex.Message.Contains($"Строка {overflow}:",StringComparison.Ordinal) &&
+            ex.Message.Contains($"не более {limit} строк",StringComparison.Ordinal)) { return; }
+        throw new InvalidOperationException("An oversized sheet was not rejected as a whole before decoding its excess row.");
+    }
+}

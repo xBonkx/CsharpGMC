@@ -58,7 +58,20 @@ public sealed class KsSelectedGroupPreviewTests
         Assert.Equal(2, KsWorkspaceProjection.Build(scope.Acts).Count);
         Assert.Equal("12", KsActNumbering.AvoidExplicitGroup("9.2", original.Acts, reread));
         Assert.Single(KsGroupReport.CalculateSingle(scope, 110).Acts); // VOR/PTO stay individual
-        Assert.Empty(reread.Dissolve(scope, ids, "9").Groups);
+        var dissolved = reread.Dissolve(scope, ids, "9");
+        Assert.Empty(dissolved.Groups);
+        var restored = dissolved.Apply(original);
+        Assert.Equal(original.Acts.ToArray(), restored.Acts.ToArray());
+        Assert.Equal(4, KsWorkspaceProjection.Build(restored.Acts).Count);
+        Assert.Throws<InvalidOperationException>(() => reread.Dissolve(scope, new long[] { 109, 110 }, "9"));
+        Assert.Throws<InvalidOperationException>(() => reread.Dissolve(scope with
+        { Acts = scope.Acts.Where(a => a.Id != 111).ToArray() }, ids, "9"));
+        Assert.Throws<InvalidOperationException>(() => reread.Dissolve(scope with
+        { Acts = scope.Acts.Select(a => a.Id == 111 ? a with { ContractId = 1 } : a).ToArray() }, ids, "9"));
+        Assert.Throws<InvalidOperationException>(() => reread.Dissolve(scope with
+        { Acts = scope.Acts.Select(a => a.Id == 111 ? a with { ExplicitKs3Group = null } : a).ToArray() }, ids, "9"));
+        var deducted = reread.WithDeductions(scope, "9", ids, new Ks3Deductions(1m, 0m));
+        Assert.Throws<InvalidOperationException>(() => deducted.Dissolve(deducted.Apply(original), ids, "9"));
         Assert.Throws<InvalidOperationException>(() => reread.Apply(original with
         { Acts = original.Acts.Where(a => a.Id != 111).ToArray() }));
         Assert.Throws<InvalidOperationException>(() => reread.Apply(original with
@@ -66,6 +79,15 @@ public sealed class KsSelectedGroupPreviewTests
         var signed = scope with { Acts = scope.Acts.Select(a => a.Id == 109 ? a with { Signed = true } : a).ToArray() };
         Assert.Throws<InvalidOperationException>(() => reread.Dissolve(signed, ids, "9"));
         Assert.Throws<InvalidOperationException>(() => reread.Merge(signed, ids, "12"));
+        // A second creation may not replace an existing ledger from a stale
+        // partial projection, even if all its visible members are selected.
+        var missing = scope with { Acts = scope.Acts.Where(a => a.Id != 111).ToArray() };
+        Assert.Throws<InvalidOperationException>(() => reread.Merge(missing, new long[] { 109, 110 }, "12"));
+        var movedOwner = scope with { Acts = scope.Acts.Select(a => a.Id == 111 ? a with { ContractId = 1 } : a).ToArray() };
+        Assert.Throws<InvalidOperationException>(() => reread.Merge(movedOwner, ids, "12"));
+        var rebuilt = reread.Merge(scope, ids, "12");
+        Assert.Equal(Assert.Single(reread.Groups).Members, Assert.Single(rebuilt.Groups).Members);
+        Assert.Equal(report.PeriodGross, KsGroupReport.Calculate(rebuilt.Apply(original), "12").PeriodGross);
     }
 
     [Fact]
@@ -106,6 +128,24 @@ public sealed class KsSelectedGroupPreviewTests
         ledger = ledger.Reassign(split, "15", "16", new long[] { 110 }, true);
         Assert.Equal("10", Assert.Single(KsGroupReport.Calculate(ledger.Apply(source), "16").Acts).Number);
         Assert.Equal(source.Acts.Sum(a => a.Total), ledger.Apply(source).Acts.Sum(a => a.Total));
+
+        // The shared SQL planner must reject stale or signed group order before DML.
+        var owned = combined with { LegalAgreementId = 7 };
+        var orderIds = new long[] { 111, 109, 110 };
+        SqlServerKsExplicitGroups.GroupPlan Order(SqlServerKsContractScope.Scope snapshot, long[] requested) =>
+            SqlServerKsExplicitGroups.Plan(snapshot, SqlServerKsExplicitGroups.GroupOperation.Order,
+                "9", requested, order: new Dictionary<string, long[]>());
+        var plan = Order(owned, orderIds);
+        Assert.Equal(orderIds, plan.Members.Select(a => a.Id));
+        Assert.Equal(orderIds, SqlServerKsExplicitGroups.ParseOrder(plan.Json)["9"]);
+        Assert.Throws<InvalidOperationException>(() => Order(owned, new long[] { 109, 110 }));
+        Assert.Throws<InvalidOperationException>(() => Order(owned, new long[] { 109, 109, 111 }));
+        Assert.Throws<InvalidOperationException>(() => Order(owned with
+        { Acts = owned.Acts.Where(a => a.Id != 111).ToArray() }, new long[] { 109, 110 }));
+        Assert.Throws<InvalidOperationException>(() => Order(owned with
+        { Acts = owned.Acts.Select(a => a.Id == 111 ? a with { ContractId = 1 } : a).ToArray() }, orderIds));
+        Assert.Throws<InvalidOperationException>(() => Order(owned with
+        { Acts = owned.Acts.Select(a => a.Id == 111 ? a with { Signed = true } : a).ToArray() }, orderIds));
     }
 
     [Fact]
@@ -123,6 +163,40 @@ public sealed class KsSelectedGroupPreviewTests
         Assert.All(report.Acts, a => Assert.Equal(originalDate, a.Date));
         Assert.Throws<InvalidOperationException>(() =>
             ledger.Reassign(ledger.Apply(source), "9", "9", new long[] { 109, 110 }, true, originalDate.AddDays(-1)));
+        // Editing KS-3 metadata retains the exact legal members and their
+        // native KS-2 periods/amounts, even with an explicit deduction.
+        var ids = new long[] { 109, 110 };
+        var grouped = ledger.Apply(source);
+        var deductions = new Ks3Deductions(15m, 2m);
+        ledger = ledger.WithDeductions(grouped, "9", ids, deductions);
+        grouped = ledger.Apply(source);
+        var before = KsGroupReport.Calculate(grouped, "9");
+        var nextDate = reportDate.AddDays(1);
+        var renamed = ledger.Reassign(grouped, "9", "12", ids, true, nextDate);
+        var renamedScope = renamed.Apply(source);
+        var after = KsGroupReport.Calculate(renamedScope, "12");
+        Assert.Equal(nextDate, after.Date);
+        Assert.Equal((before.PeriodFrom, before.PeriodTo, before.PeriodNet, before.PeriodVat, before.PeriodGross),
+            (after.PeriodFrom, after.PeriodTo, after.PeriodNet, after.PeriodVat, after.PeriodGross));
+        Assert.Equal(deductions, after.Deductions);
+        Assert.Equal(grouped.Acts.Select(a => (a.Id, a.ContractId, a.Number, a.Date, a.PeriodFrom, a.PeriodTo, a.Total)),
+            renamedScope.Acts.Select(a => (a.Id, a.ContractId, a.Number, a.Date, a.PeriodFrom, a.PeriodTo, a.Total)));
+        Assert.Equal(Assert.Single(ledger.Groups).Members.OrderBy(m => m.ActId),
+            Assert.Single(renamed.Groups).Members.OrderBy(m => m.ActId));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped, "9", "11", ids, true, nextDate));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped, "9", "12", new long[] { 109 }, true, nextDate));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped with
+        { Acts = grouped.Acts.Select(a => a.Id == 110 ? a with { ContractId = 2 } : a).ToArray() },
+            "9", "12", ids, true, nextDate));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped with
+        { Acts = grouped.Acts.Select(a => a.Id == 110 ? a with { ExplicitKs3Date = reportDate.AddDays(1) } : a).ToArray() },
+            "9", "12", ids, true, nextDate));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped with
+        { Acts = grouped.Acts.Where(a => a.Id != 110).ToArray() }, "9", "12", new long[] { 109 }, true, nextDate));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped with
+        { Acts = grouped.Acts.Select(a => a.Id == 110 ? a with { Signed = true } : a).ToArray() },
+            "9", "12", ids, true, nextDate));
+
     }
 
     [Fact]
@@ -229,6 +303,22 @@ public sealed class KsSelectedGroupPreviewTests
         Assert.Equal("10", Assert.Single(KsGroupReport.Calculate(ledger.Apply(scope), "12").Acts).Number);
         Assert.Throws<InvalidOperationException>(() => scope.ExplicitGroups.PlanDraftTransfer(scope, act.Id,
             edit with { GroupTransfer = new("10", "9", true, act.Date) }));
+
+        var existing = scope.ExplicitGroups.Merge(scope, new long[] { 109, 110, 111 }, "9");
+        var grouped = existing.Apply(scope);
+        var splitEdit = edit with { GroupTransfer = new("9", "12", true, act.Date) };
+        var proposed = existing.PlanDraftTransfer(grouped, act.Id, splitEdit);
+        var after = proposed.Apply(scope);
+        Assert.Equal(new long[] { 109, 111 }, KsGroupReport.Calculate(after, "9").Acts.Select(a => a.Id));
+        Assert.Equal(act, Assert.Single(KsGroupReport.Calculate(after, "12").Acts) with
+        { ExplicitKs3Group = null, ExplicitKs3Date = null });
+        Assert.Equal(scope.Acts.Sum(a => a.Total), after.Acts.Sum(a => a.Total));
+        Assert.Throws<InvalidOperationException>(() => existing.PlanDraftTransfer(grouped with
+        { Acts = grouped.Acts.Where(a => a.Id != 111).ToArray() }, act.Id, splitEdit));
+        Assert.Throws<InvalidOperationException>(() => existing.PlanDraftTransfer(grouped with
+        { Acts = grouped.Acts.Select(a => a.Id == 111 ? a with { ContractId = 1 } : a).ToArray() }, act.Id, splitEdit));
+        Assert.Throws<InvalidOperationException>(() => existing.PlanDraftTransfer(grouped with
+        { Acts = grouped.Acts.Select(a => a.Id == 111 ? a with { ExplicitKs3Date = act.Date } : a).ToArray() }, act.Id, splitEdit));
     }
 
     [Fact]

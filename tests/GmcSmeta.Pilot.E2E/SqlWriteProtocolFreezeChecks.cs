@@ -43,6 +43,18 @@ internal static class SqlWriteProtocolFreezeChecks
             try
             {
                 if (!entered.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Freeze fixture writer did not enter.");
+                // An already-open legacy client may have cached its original
+                // revision. It must not be admitted beside the live scoped
+                // transaction, even though its Shared barrier is compatible.
+                LegacyMustRefuse();
+                using (var legacy = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    var refused = false;
+                    try { SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, legacy); }
+                    catch (InvalidOperationException) { refused = true; }
+                    finally { if (legacy.Connection is not null) legacy.Rollback(); }
+                    if (!refused) throw new InvalidOperationException("Mixed legacy/scoped admission was accepted.");
+                }
                 try
                 {
                     SqlWriteProtocolFreeze.FreezeOwnedFixture(cs, token, epoch, 0);
@@ -74,6 +86,14 @@ internal static class SqlWriteProtocolFreezeChecks
         if (frozen.DisabledKinds != enabled.Length || Enabled().Length != 0)
             throw new Exception("Incomplete freeze.");
         LegacyMustRefuse();
+        using (var legacy = conn.BeginTransaction(IsolationLevel.Serializable))
+        {
+            var refused = false;
+            try { _ = SqlServerDatabase.LockRevision(conn, legacy); }
+            catch (InvalidOperationException) { refused = true; }
+            finally { if (legacy.Connection is not null) legacy.Rollback(); }
+            if (!refused) throw new InvalidOperationException("Frozen protocol allowed a legacy revision writer.");
+        }
         var blocked = SqlWriteExecutor.Execute(cs, delayed, new SqlNoteWriteAdapter(next));
         if (blocked.State != SqlWriteExecutionState.Rejected || blocked.SqlErrorNumber != 51006)
             throw new Exception("New scoped write admitted after freeze.");

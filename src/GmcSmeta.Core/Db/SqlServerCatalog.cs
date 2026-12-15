@@ -31,10 +31,10 @@ public static class SqlServerCatalog
         if (name.Length == 0 || unit.Length > 32 || key.Length > 600)
             throw new ArgumentException("Некорректное имя, единица или ключ каталога.");
         using var conn = SqlServerDatabase.Open(connectionString);
-        if (SqlServerDatabase.Revision(conn) != expectedRevision)
+        if (SqlWriteClientAdmission.ReadLegacyRevision(conn) != expectedRevision)
             throw new DBConcurrencyException("Справочник изменился. Обновите данные.");
         var target = ReadMergeTarget(conn, null, itemId, key);
-        if (SqlServerDatabase.Revision(conn) != expectedRevision)
+        if (SqlWriteClientAdmission.ReadLegacyRevision(conn) != expectedRevision)
             throw new DBConcurrencyException("Справочник изменился. Обновите данные.");
         return new MergePreview(itemId, key, expectedRevision, target);
     }

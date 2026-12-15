@@ -89,6 +89,9 @@ public static partial class SqlServerProcurement
     {
         // Native procurement membership is captured only by the owned full/delta readers.
         internal long? ProcurementId { get; init; }
+        // Exact SQL FLOAT for reversible edits of extra root rows; the display quantity can be rounded.
+        internal double? NativeExtraQuantity { get; init; }
+        internal SqlSupplierRequestProof.NativeValues? RequestValues { get; init; }
         public BuyRowStructure Structure => new(PositionId, SystemId, ParentSystemId,
             ParentPositionId, SystemOrder, PositionOrder);
     }
@@ -122,13 +125,17 @@ public static partial class SqlServerProcurement
 
     public static string BuyRowsQuery(int positionCount) => BuyRowsQuery(positionCount, includeProcurementIdentity: false);
 
-    private static string BuyRowsQuery(int positionCount, bool includeProcurementIdentity)
+    internal static string BuyRowsQuery(int positionCount, bool includeProcurementIdentity,
+        bool includeRequestEvidence = false, bool holdRequestLocks = false)
     {
         if (positionCount < 0 || positionCount > MaxIncrementalBuyRows)
             throw new ArgumentOutOfRangeException(nameof(positionCount));
         var ids = string.Join(",", Enumerable.Range(0, positionCount).Select(i => $"@pos{i}"));
         var movementFilter = positionCount == 0 ? "" : " AND m.position_id IN (" + ids + ")";
         var positionFilter = positionCount == 0 ? "" : " AND p.id IN (" + ids + ")";
+        if (includeRequestEvidence && !includeProcurementIdentity || holdRequestLocks && (!includeRequestEvidence || positionCount == 0))
+            throw new ArgumentException("Exact bounded supplier request evidence required.");
+        var hold = holdRequestLocks ? " WITH(HOLDLOCK)" : "";
         return
         "SELECT p.id, sy.name, p.name, p.unit, p.qty, p.price, p.out_of_kp, " +
         "ISNULL(mv.qty_in,0) - ISNULL(mv.qty_back_supplier,0) AS received, " +
@@ -138,11 +145,12 @@ public static partial class SqlServerProcurement
         "ISNULL(pr.direct_to_site,0), sup.name, ISNULL(pr.source,N'buy'), sy.id, sy.parent_id, " +
         "mv.last_issue_date, ISNULL(pr.buy_name,N''), pr.paid_date, ISNULL(pr.responsible,N''), p.parent_id, ISNULL(pp.name,N''), sy.[order], p.[order]" +
         (includeProcurementIdentity ? ", pr.id " : " ") +
-        "FROM dbo.positions p " +
-        "JOIN dbo.systems sy ON sy.id=p.system_id " +
-        "LEFT JOIN dbo.positions pp ON pp.id=p.parent_id " +
-        "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
-        "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
+        (includeRequestEvidence ? ", pr.supplier_id " : "") +
+        "FROM dbo.positions p" + hold + " " +
+        "JOIN dbo.systems sy" + hold + " ON sy.id=p.system_id " +
+        "LEFT JOIN dbo.positions pp" + hold + " ON pp.id=p.parent_id " +
+        "LEFT JOIN dbo.procurement pr" + hold + " ON pr.position_id=p.id " +
+        "LEFT JOIN dbo.suppliers sup" + hold + " ON sup.id=pr.supplier_id " +
         "LEFT JOIN (" +
         " SELECT m.position_id, " +
         " SUM(CASE WHEN m.kind=N'in' THEN m.qty ELSE 0 END) AS qty_in, " +
@@ -150,9 +158,9 @@ public static partial class SqlServerProcurement
         " SUM(CASE WHEN m.kind=N'out' THEN m.qty ELSE 0 END) AS qty_out, " +
         " SUM(CASE WHEN m.kind=N'back' THEN m.qty ELSE 0 END) AS qty_back, " +
         " MAX(CASE WHEN m.kind=N'out' THEN m.[date] END) AS last_issue_date " +
-        " FROM dbo.movements m " +
-        " JOIN dbo.positions mp ON mp.id=m.position_id " +
-        " JOIN dbo.systems ms ON ms.id=mp.system_id " +
+        " FROM dbo.movements m" + hold + " " +
+        " JOIN dbo.positions mp" + hold + " ON mp.id=m.position_id " +
+        " JOIN dbo.systems ms" + hold + " ON ms.id=mp.system_id " +
         " WHERE ms.contract_id=@id" + movementFilter + " GROUP BY m.position_id" +
         ") mv ON mv.position_id=p.id " +
         "WHERE sy.contract_id=@id" + positionFilter + " ORDER BY sy.[order], sy.id, p.[order], p.id";
@@ -184,9 +192,19 @@ public static partial class SqlServerProcurement
 
     // A provider returning duplicate/wrong IDs or a midnight rollover cannot authorize a sparse publication.
     public static bool CanPublishBuyDelta(IReadOnlyList<long> requested, IReadOnlyList<long> returned,
-        DateTime capturedDay, DateTime currentDay)
+        DateTime capturedDay, DateTime currentDay) =>
+        CanPublishBuyDeltaCore(requested, returned, capturedDay, currentDay, MaxIncrementalBuyRows);
+
+    // A confirmed owned group may be larger than one physical SQL request.
+    // Keep legacy/ordinary polling policy independent of this logical limit.
+    internal static bool CanPublishOwnedBuyDelta(IReadOnlyList<long> requested, IReadOnlyList<long> returned,
+        DateTime capturedDay, DateTime currentDay) =>
+        CanPublishBuyDeltaCore(requested, returned, capturedDay, currentDay, SqlProcurementFieldCommand.MaxOwnedPositions);
+
+    private static bool CanPublishBuyDeltaCore(IReadOnlyList<long> requested, IReadOnlyList<long> returned,
+        DateTime capturedDay, DateTime currentDay, int limit)
     {
-        if (capturedDay != currentDay || requested.Count == 0 || requested.Count > MaxIncrementalBuyRows ||
+        if (capturedDay != currentDay || requested.Count == 0 || requested.Count > limit ||
             requested.Count != returned.Count || requested.Any(id => id <= 0)) return false;
         var ids = requested.ToHashSet();
         return ids.Count == requested.Count && returned.All(ids.Remove) && ids.Count == 0;
@@ -328,7 +346,11 @@ public static partial class SqlServerProcurement
 
     internal sealed record ScopedBuySnapshot(BuySnapshot Snapshot, SqlWriteFeedCursor Cursor,
         ImmutableDictionary<(long PositionId, SqlProcurementField Field), SqlProcurementFieldOriginal> Originals,
-        IReadOnlyList<SqlSupplierChoice>? Suppliers, int ContractId, bool WriteScope, bool ProjectionAdmitted);
+        IReadOnlyList<SqlSupplierChoice>? Suppliers, int ContractId, bool WriteScope, bool ProjectionAdmitted)
+    {
+        internal (Guid OperationId, long? PositionId)? ConfirmedExtraCreation { get; init; }
+        internal (Guid OperationId, bool NativeAbsent)? ConfirmedExtraDeletion { get; init; }
+    }
 
     // All screen data and SQL-native editable originals originate in this
     // one read-only transaction. No legacy revision or complete undo image.
@@ -388,9 +410,13 @@ public static partial class SqlServerProcurement
         int contractId, IReadOnlyList<long> positionIds, SqlWriteFeedCursor displayed, DateTime day,
         CancellationToken token = default)
     {
-        if (contractId <= 0 || !CanPublishBuyDelta(positionIds, positionIds, day, DateTime.Today))
+        token.ThrowIfCancellationRequested();
+        var count = positionIds.Count;
+        if (contractId <= 0 || count is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions)
             throw new ArgumentException("Некорректная сверка строк закупок.");
-        var ids = positionIds.ToArray();
+        var ids = positionIds.Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1).ToArray();
+        if (ids.Length != count || !CanPublishOwnedBuyDelta(ids, ids, day, DateTime.Today))
+            throw new ArgumentException("Некорректная сверка строк закупок.");
         return SqlFeedSnapshot.RunOwnedSchema32Async<ScopedBuyDelta?>(cs, nonce, (conn, tx, ct) =>
         {
             var current = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
@@ -407,6 +433,31 @@ public static partial class SqlServerProcurement
     private static ScopedBuyDelta? ReadOwnedBuyDelta(SqlConnection conn, SqlTransaction tx,
         int contractId, long[] ids, SqlWriteFeedCursor current, DateTime day, CancellationToken ct)
     {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var budget = new SqlFeedProjectionBudget();
+        if (ids.Length <= MaxIncrementalBuyRows)
+            return ReadOwnedBuyDeltaBatch(conn, tx, contractId, ids, current, day, ct, budget);
+        var rows = new List<BuyRow>(ids.Length);
+        var originals = new List<SqlProcurementFieldOriginal>();
+        foreach (var batch in ids.Chunk(MaxIncrementalBuyRows))
+        {
+            ct.ThrowIfCancellationRequested();
+            var delta = ReadOwnedBuyDeltaBatch(conn, tx, contractId, batch, current, day, ct, budget);
+            if (delta is null) return null;
+            rows.AddRange(delta.Rows);
+            originals.AddRange(delta.Originals);
+        }
+        ct.ThrowIfCancellationRequested();
+        // Each batch proved the exact disjoint subset and native originals;
+        // never publish the accepted prefix when a later batch fails.
+        return CanPublishOwnedBuyDelta(ids, rows.Select(row => row.PositionId).ToArray(), day, DateTime.Today)
+            ? new ScopedBuyDelta(rows.AsReadOnly(), originals.AsReadOnly(), current) : null;
+    }
+
+    private static ScopedBuyDelta? ReadOwnedBuyDeltaBatch(SqlConnection conn, SqlTransaction tx,
+        int contractId, long[] ids, SqlWriteFeedCursor current, DateTime day, CancellationToken ct,
+        SqlFeedProjectionBudget budget)
+    {
         IReadOnlyList<BuyRow> rows;
         using (var read = new SqlCommand(BuyRowsQuery(ids.Length, includeProcurementIdentity: true), conn, tx))
         {
@@ -415,12 +466,23 @@ public static partial class SqlServerProcurement
                 read.Parameters.Add($"@pos{i}", SqlDbType.BigInt).Value = ids[i];
             using var registration = SqlReadCancellation.Register(read, ct);
             using var reader = SqlReadCancellation.ExecuteReader(read, ct);
-            rows = ReadBuyRows(reader, day, ct);
+            var selected = new List<BuyRow>(ids.Length);
+            while (reader.Read())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (selected.Count == ids.Length || reader.FieldCount != 30) return null;
+                try { ChargeBuyRowText(reader, budget); }
+                catch (SqlWriteDependencyException) { return null; }
+                selected.Add(MapBuyRow(reader, day));
+            }
+            if (reader.NextResult()) return null;
+            rows = selected.AsReadOnly();
         }
         if (!CanPublishBuyDelta(ids, rows.Select(row => row.PositionId).ToArray(), day, DateTime.Today))
             return null;
-        var originals = SqlProcurementFeedProjection.CaptureEligibleOwned(conn, tx, contractId, ids, ct,
-            new SqlFeedProjectionBudget());
+        IReadOnlyList<SqlProcurementFieldOriginal> originals;
+        try { originals = SqlProcurementFeedProjection.CaptureEligibleOwned(conn, tx, contractId, ids, ct, budget); }
+        catch (SqlWriteDependencyException) { return null; }
         var keys = originals.Select(o => (o.PositionId, SqlProcurementFeedProjection.ProjectionGroup(o.Field))).ToHashSet();
         var membership = rows.ToDictionary(row => row.PositionId, row => row.ProcurementId);
         if (originals.Count != keys.Count || originals.Any(o => o.ContractId != contractId ||
@@ -442,10 +504,14 @@ public static partial class SqlServerProcurement
     {
         if (contractId <= 0 || basis.ContractId != contractId)
             throw new ArgumentException("Снимок относится к другому договору.", nameof(contractId));
+        if (!observed.IsCompletedContinuationOf(basis.Cursor))
+            throw new SqlWriteDependencyException("Изменилось поколение исходного снимка закупок.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            ScopedBuyRefresh Full() => new(CaptureOwnedBuySnapshot(conn, tx, contractId, ct), null);
-            if (basis.Snapshot.Day != DateTime.Today || !observed.IsCompletedContinuationOf(basis.Cursor))
+            // A full projection can recover a retention gap, but cannot
+            // silently replace the last observed journal with another one.
+            ScopedBuyRefresh Full() => new(CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed), null);
+            if (basis.Snapshot.Day != DateTime.Today)
                 return Full();
             var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, basis.Cursor, token: ct);
             if (!page.Cursor.IsCompletedContinuationOf(observed) ||
@@ -469,7 +535,8 @@ public static partial class SqlServerProcurement
             if (delta is null || basis.Snapshot.Day != DateTime.Today) return Full();
             // Complete window proves the untouched rows and directory remain
             // valid; advancing here is NOT the sparse own-write ACK path.
-            var next = ids.Length == 0 ? basis : MergeOwnedBuyDelta(basis, delta);
+            var next = ids.Length == 0 ? basis : TryMergeOwnedBuyDelta(basis, delta);
+            if (next is null) return Full();
             return new ScopedBuyRefresh(ReferenceEquals(next.Cursor, page.Cursor) ? next :
                 next with { Cursor = page.Cursor }, delta);
         }, token);
@@ -479,7 +546,7 @@ public static partial class SqlServerProcurement
         out long[] ids, CancellationToken token = default)
     {
         ids = [];
-        if (page.RequiresResync || page.MoreInWindow || !page.Cursor.IsCompletedContinuationOf(basis.Cursor))
+        if (basis.Cursor.IsPartial || page.MoreInWindow || !page.HasValidContinuationFrom(basis.Cursor))
             return false;
         // Build exact membership only when a procurement field actually
         // changes. All rows (including read-only/work rows) were captured.
@@ -488,9 +555,7 @@ public static partial class SqlServerProcurement
         foreach (var notification in page.Notifications)
         {
             token.ThrowIfCancellationRequested();
-            if (notification.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
-                notification.CommitVersion <= basis.Cursor.Version || notification.CommitVersion > page.Cursor.Version)
-                return false;
+            if (!page.ContainsNotificationAfter(basis.Cursor, notification)) return false;
             foreach (var target in notification.Targets)
             {
                 token.ThrowIfCancellationRequested();
@@ -530,23 +595,47 @@ public static partial class SqlServerProcurement
         return true;
     }
 
-    internal static ScopedBuySnapshot MergeOwnedBuyDelta(ScopedBuySnapshot basis, ScopedBuyDelta delta)
+    internal static ScopedBuySnapshot? TryMergeOwnedBuyDelta(ScopedBuySnapshot basis, ScopedBuyDelta delta)
     {
-        if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(basis.Cursor))
-            throw new InvalidOperationException("История закупок изменилась. Требуется полный снимок.");
-        var changed = delta.Rows.ToDictionary(row => row.PositionId);
+        if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(basis.Cursor) ||
+            basis.Snapshot.Day != DateTime.Today) return null;
+        if (delta.Rows.Count > SqlProcurementFieldCommand.MaxOwnedPositions ||
+            delta.Originals.Count != delta.Rows.Count * SqlProcurementFeedProjection.FieldGroups.Count) return null;
+        if (delta.Rows.Count == 0) return basis;
+        var changed = new Dictionary<long, BuyRow>(delta.Rows.Count);
+        foreach (var row in delta.Rows)
+            if (row.PositionId <= 0 || !changed.TryAdd(row.PositionId, row)) return null;
+        // The fresh snapshot proves its own membership; the old snapshot must
+        // independently prove that every changed original is still the same
+        // owned row. A recreated procurement ID or changed owner needs a full
+        // publication, not a patch of the old dictionary.
+        var seen = new HashSet<(long, SqlProcurementField)>();
+        foreach (var original in delta.Originals)
+            if (!changed.TryGetValue(original.PositionId, out var updatedRow) ||
+                updatedRow.ProcurementId != original.ProcurementId ||
+                !seen.Add((original.PositionId, original.Field)) ||
+                !basis.Originals.TryGetValue((original.PositionId, original.Field), out var old) ||
+                !old.SameOwnership(original)) return null;
         var rows = (ImmutableList<BuyRow>)basis.Snapshot.Rows;
-        for (var i = 0; i < rows.Count && changed.Count != 0; i++)
+        var builder = rows.ToBuilder();
+        var index = 0;
+        foreach (var row in rows)
         {
-            if (changed.Remove(rows[i].PositionId, out var updated))
-                rows = rows.SetItem(i, updated);
+            if (changed.Remove(row.PositionId, out var updated))
+            {
+                if (row.ProcurementId != updated.ProcurementId || row.Structure != updated.Structure ||
+                    row.Work != updated.Work || row.OutOfKp != updated.OutOfKp) return null;
+                builder[index] = updated;
+            }
+            if (changed.Count == 0) break;
+            index++;
         }
-        if (changed.Count != 0) throw new InvalidOperationException("Состав закупок изменился.");
-        // Persistent collections share unaffected nodes; no copy of every
-        // original after a one-cell ACK. The original full cursor is retained.
+        if (changed.Count != 0) return null;
+        // Use the transient builder for multiple replacements while retaining
+        // unchanged nodes. The original full-list cursor is retained.
         return basis with
         {
-            Snapshot = basis.Snapshot with { Rows = rows },
+            Snapshot = basis.Snapshot with { Rows = builder.ToImmutable() },
             Originals = basis.Originals.SetItems(delta.Originals.Select(o =>
                 new KeyValuePair<(long, SqlProcurementField), SqlProcurementFieldOriginal>((o.PositionId, o.Field), o)))
         };
@@ -584,12 +673,20 @@ public static partial class SqlServerProcurement
         "THEN 1 ELSE 0 END " +
         "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id";
 
+    // Common text budget for the bounded owned BuyRows projection and
+    // supplier-request proof. Include every string read by MapBuyRow.
+    private static readonly int[] BuyRowTextOrdinals = [1,2,3,9,10,11,14,15,17,18,22,24,26];
+
+    internal static void ChargeBuyRowText(IDataRecord reader, SqlFeedProjectionBudget budget)
+    {
+        foreach (var ordinal in BuyRowTextOrdinals) budget.Charge(reader, ordinal);
+    }
+
     /// <summary>
     /// Decode the SQL Server BuyRows SELECT. Supplier is column 17,
     /// direct_to_site column 16 and note column 15. Additional read-only
     /// projection columns: source 18, system ID 19, parent system ID 20,
-    /// last issue date 21. Older fixtures remain supported.
-    /// Legacy 18-column fixtures remain supported for regression tests.
+    /// last issue date 21. Legacy 18-column fixtures remain supported.
     /// </summary>
     public static BuyRow MapBuyRow(IDataRecord r, DateTime today)
     {
@@ -637,7 +734,15 @@ public static partial class SqlServerProcurement
             r.FieldCount > 27 && !r.IsDBNull(27) ? SqlInteger.ReadInt64(r, 27) : null,
             r.FieldCount > 28 && !r.IsDBNull(28) ? SqlInteger.ReadInt64(r, 28) : null)
         {
-            ProcurementId = r.FieldCount > 29 && !r.IsDBNull(29) ? SqlInteger.ReadInt64(r, 29) : null
+            ProcurementId = r.FieldCount > 29 && !r.IsDBNull(29) ? SqlInteger.ReadInt64(r, 29) : null,
+            NativeExtraQuantity = r.FieldCount > 29 && outOfKp && r.IsDBNull(25) &&
+                !r.IsDBNull(2) && !r.IsDBNull(3) && r.GetValue(4) is double nativeQty && double.IsFinite(nativeQty)
+                ? nativeQty : null,
+            RequestValues = r.FieldCount > 30 ? new(
+                SqlWriteValue.From(r.IsDBNull(4) ? null : r.GetValue(4)),
+                SqlWriteValue.From(r.GetValue(7)), SqlWriteValue.From(r.GetValue(8)),
+                r.IsDBNull(30) ? null : SqlInteger.ReadInt64(r, 30),
+                SqlWriteValue.From(r.IsDBNull(12) ? null : r.GetValue(12))) : null
         };
     }
 
@@ -966,18 +1071,25 @@ public static partial class SqlServerProcurement
         SqlTransaction? tx = null)
     {
         token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand(
-            "SELECT m.id,m.position_id,m.kind,m.qty,m.[date],ISNULL(m.doc,N'')," +
-            "ISNULL(m.note,N''),ISNULL(m.[user],N''),m.shipment_id " +
-            "FROM dbo.movements m " +
-            "JOIN dbo.positions p ON p.id=m.position_id " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@contract AND m.position_id=@position " +
-            "ORDER BY m.[date] DESC,m.id DESC", conn, tx);
-        cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-        cmd.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
+        using var cmd = new SqlCommand(MovementHistoryQuery, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        cmd.Parameters.Add("@pos0", SqlDbType.BigInt).Value = positionId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadMovementHistory(reader, token);
+    }
+
+    private const string MovementHistoryQuery =
+        "SELECT m.id,m.position_id,m.kind,m.qty,m.[date],ISNULL(m.doc,N'')," +
+        "ISNULL(m.note,N''),ISNULL(m.[user],N''),m.shipment_id " +
+        "FROM dbo.movements m " +
+        "JOIN dbo.positions p ON p.id=m.position_id " +
+        "JOIN dbo.systems sy ON sy.id=p.system_id " +
+        "WHERE sy.contract_id=@id AND m.position_id=@pos0 " +
+        "ORDER BY m.[date] DESC,m.id DESC";
+
+    private static IReadOnlyList<MovementHistoryRow> ReadMovementHistory(IDataReader reader, CancellationToken token)
+    {
         var movements = new List<MovementHistoryRow>();
         while (reader.Read())
         {
@@ -997,32 +1109,40 @@ public static partial class SqlServerProcurement
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, cursor);
-            IReadOnlyList<BuyRow> rows;
-            using (var cmd = new SqlCommand(BuyRowsQuery(1), conn, tx))
-            {
-                cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-                cmd.Parameters.Add("@pos0", SqlDbType.BigInt).Value = displayed.PositionId;
-                using var registration = SqlReadCancellation.Register(cmd, ct);
-                using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
-                rows = ReadBuyRows(reader, DateTime.Today, ct);
-            }
+            using var cmd = new SqlCommand(BuyRowsQuery(1) + ";\nIF @@ROWCOUNT = 1 " + MovementHistoryQuery, conn, tx);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+            cmd.Parameters.Add("@pos0", SqlDbType.BigInt).Value = displayed.PositionId;
+            using var registration = SqlReadCancellation.Register(cmd, ct);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
+            var rows = ReadBuyRows(reader, DateTime.Today, ct);
+            ct.ThrowIfCancellationRequested();
             if (rows.Count != 1 || rows[0].Structure != displayed.Structure ||
                 rows[0].Name != displayed.Name || rows[0].Unit != displayed.Unit ||
                 rows[0].Qty != displayed.Qty || rows[0].Received != displayed.Received ||
                 rows[0].Issued != displayed.Issued || rows[0].LastIssueDate != displayed.LastIssueDate)
                 throw new SqlWriteDependencyException("Позиция или остатки изменились. Обновите закупки.");
-            return MovementsForPosition(conn, contractId, displayed.PositionId, ct, tx);
+            if (!reader.NextResult())
+                throw new InvalidDataException("Не получена история движений.");
+            var movements = ReadMovementHistory(reader, ct);
+            if (reader.NextResult())
+                throw new InvalidDataException("Неоднозначная история движений.");
+            ct.ThrowIfCancellationRequested();
+            return movements;
         }, token);
     }
 
     /// <summary>Python proc_view.py:delete_movement never deletes shipment-backed issues.</summary>
-    public static string? MovementDeletionError(MovementHistoryRow? movement, long positionId)
+    public static string? MovementDeletionError(MovementHistoryRow? movement, long positionId) =>
+        IndependentMovementError(movement?.Id, movement?.PositionId, movement?.Kind, movement?.ShipmentId, positionId);
+
+    private static string? IndependentMovementError(long? id, long? actualPositionId, string? kind,
+        long? shipmentId, long positionId)
     {
-        if (movement is null || movement.Id <= 0 || positionId <= 0 || movement.PositionId != positionId)
+        if (id is null or <= 0 || positionId <= 0 || actualPositionId != positionId)
             return "Движение не найдено в выбранной позиции.";
-        if (movement.ShipmentId is not null)
+        if (shipmentId is not null)
             return "Эта выдача сделана по ведомости. Отмените её на вкладке «Выдача».";
-        return movement.Kind is "in" or "out" or "back" or "back_supplier"
+        return kind is "in" or "out" or "back" or "back_supplier"
             ? null : "Неизвестный вид движения. Изменение запрещено.";
     }
 
@@ -1044,31 +1164,23 @@ public static partial class SqlServerProcurement
         try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
         catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
 
-        MovementHistoryRow? movement = null;
-        string name = "";
-        using (var read = new SqlCommand(
-            "SELECT m.id,m.position_id,m.kind,m.qty,m.[date],ISNULL(m.doc,N'')," +
-            "ISNULL(m.note,N''),ISNULL(m.[user],N''),m.shipment_id,p.name " +
-            "FROM dbo.movements m WITH (UPDLOCK,HOLDLOCK) " +
-            "JOIN dbo.positions p ON p.id=m.position_id " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id " +
-            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
-            "WHERE m.id=@mid AND m.position_id=@position AND sy.contract_id=@contract AND c.locked=0 " +
-            "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
-        {
-            read.Parameters.Add("@mid", SqlDbType.BigInt).Value = movementId;
-            read.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
-            read.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            using var reader = read.ExecuteReader();
-            if (reader.Read())
-            {
-                movement = MapMovement(reader);
-                name = reader.IsDBNull(9) ? "" : reader.GetString(9);
-            }
-        }
-        var blocker = MovementDeletionError(movement, positionId);
-        if (blocker is not null) return SqlServerDatabase.SaveResult.Fail(blocker, rev);
+        var problem = ApplyIndependentMovementDeletion(conn, tx, contractId, positionId, movementId);
+        if (problem is not null) return SqlServerDatabase.SaveResult.Fail(problem, rev);
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
+        tx.Commit();
+        return receipt;
+    }
+
+    private static string? ApplyIndependentMovementDeletion(SqlConnection conn, SqlTransaction tx,
+        int contractId, long positionId, long movementId)
+    {
+        var movement = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId);
+        var blocker = IndependentMovementError(movement?.Id, movement?.PositionId, movement?.Kind,
+            movement?.ShipmentId, positionId);
+        if (blocker is not null) return blocker;
+        if (movement is null) throw new InvalidDataException("Missing movement original.");
+        var name = movement.PositionName ?? "";
 
         using (var delete = new SqlCommand(
             "DELETE FROM dbo.movements WHERE id=@mid AND position_id=@position " +
@@ -1076,9 +1188,8 @@ public static partial class SqlServerProcurement
         {
             delete.Parameters.Add("@mid", SqlDbType.BigInt).Value = movementId;
             delete.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
-            if (delete.ExecuteNonQuery() != 1)
-                return SqlServerDatabase.SaveResult.Fail(
-                    "Движение изменилось или удалено. Обновите закупки.", rev);
+            if (SqlDmlCount.Execute(delete) != 1)
+                return "Движение изменилось или удалено. Обновите закупки.";
         }
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
@@ -1089,15 +1200,39 @@ public static partial class SqlServerProcurement
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = movementId;
             log.Parameters.AddWithValue("@details",
                 $"{name[..Math.Min(60,name.Length)]}: удалено движение " +
-                $"{movement!.KindLabel} {movement.Qty:0.######}" +
+                $"{MovementKindLabel(movement.Kind)} {Money.FromDouble(movement.Quantity):0.######}" +
                 (movement.Date is null ? "" : $" ({movement.Date.Value:dd.MM.yyyy})"));
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не удалось записать аудит удаления движения.");
         }
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
-        tx.Commit();
-        return receipt;
+
+        // Global ID absence and the unchanged original owner must both hold
+        // after deletion and audit, even if a trigger changed the position.
+        using (var verify = new SqlCommand("""
+            SELECT p.name,p.system_id,c.object_id
+            FROM dbo.positions p WITH (HOLDLOCK)
+            JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=p.system_id
+            JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id
+            JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id
+            WHERE p.id=@position AND sy.contract_id=@contract
+              AND c.locked=0 AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0
+              AND NOT EXISTS (SELECT 1 FROM dbo.movements WITH (HOLDLOCK) WHERE id=@mid);
+            """, conn, tx))
+        {
+            verify.Parameters.Add("@mid", SqlDbType.BigInt).Value = movementId;
+            verify.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
+            verify.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            using var reader = verify.ExecuteReader();
+            if (!reader.Read() ||
+                !string.Equals(reader.IsDBNull(0) ? null : reader.GetString(0),
+                    movement.PositionName, StringComparison.Ordinal) ||
+                SqlInteger.ReadInt64(reader, 1) != movement.SystemId ||
+                SqlInteger.ReadInt64(reader, 2) != movement.ObjectId ||
+                reader.Read() || reader.NextResult())
+                throw new DBConcurrencyException("SQL не подтвердил удаление движения.");
+        }
+        return null;
     }
 
     private static string PositionName(SqlConnection conn, SqlTransaction tx, long positionId)

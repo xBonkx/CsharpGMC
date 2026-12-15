@@ -16,20 +16,63 @@ public partial class MainWindow
     // shell cannot silently route subsequent object/document actions to legacy.
     // R62/R63 will supply the initial binding at application startup.
     private string? _ownedShellNonce;
-    private string? ScopedShellNonce => (PageHost?.Content as EstimateView)?.ScopedNonce ?? _ownedShellNonce;
+    private SqlWriteFeedCursor? _ownedShellCursor;
+    private bool _ownedShellBindingInvalid;
+    private string? ScopedShellNonce => _ownedShellNonce ?? (PageHost?.Content as EstimateView)?.ScopedNonce;
+
+    // A shell may outlive its editor. Preserve the journal generation, not
+    // merely the fixture nonce. A cached older editor is not a new protocol.
+    private SqlWriteFeedCursor? ScopedShellCursor
+    {
+        get
+        {
+            if (_ownedShellBindingInvalid) return null;
+            var owner = PageHost?.Content as EstimateView;
+            if (owner?.ScopedNonce is not { } nonce) return _ownedShellCursor;
+            if (_ownedShellNonce is not null && nonce != _ownedShellNonce)
+            {
+                _ownedShellBindingInvalid = true;
+                return null;
+            }
+
+            // Pin the first observed owner and advance only within its completed
+            // journal history. Leaving a rejected page must not revive an old cursor.
+            _ownedShellNonce = nonce;
+            var current = owner.ScopedCursor;
+            if (current is null) return _ownedShellCursor;
+            if (current.IsPartial) return null;
+            if (_ownedShellCursor is null || current.IsCompletedContinuationOf(_ownedShellCursor))
+                return _ownedShellCursor = current;
+            if (_ownedShellCursor.IsCompletedContinuationOf(current)) return _ownedShellCursor;
+
+            _ownedShellBindingInvalid = true;
+            return null;
+        }
+    }
+
+    private SqlWriteFeedCursor RequireScopedShellCursor() =>
+        ScopedShellCursor ?? throw new InvalidOperationException("S-01: допуск не подтверждён или поколение протокола изменилось. Откройте исходную тестовую сессию заново.");
 
     private void RetainScopedShellBinding()
     {
         if (PageHost.Content is EstimateView { ScopedNonce: { } nonce })
         {
-            if (_ownedShellNonce is not null && _ownedShellNonce != nonce)
+            _ = ScopedShellCursor; // Retain the binding (including a rejected history) before detach.
+            if (_ownedShellNonce != nonce)
                 throw new InvalidOperationException("Изменился допуск S-01.");
-            _ownedShellNonce = nonce;
         }
+    }
+
+    private void RetainScopedNavigationCursor(SqlWriteFeedCursor? cursor)
+    {
+        if (cursor is null || !cursor.IsCompletedContinuationOf(RequireScopedShellCursor()))
+            throw new SqlWriteDependencyException("Изменился снимок навигации S-01. Повторите обновление.");
+        _ownedShellCursor = cursor;
     }
 
     private void PublishScopedObjectRows(Workspace.ScopedObjectNavigation navigation)
     {
+        RetainScopedNavigationCursor(navigation.Cursor);
         ++_navigationDataGeneration;
         CancelNavigationRefresh();
         _objects.RemoveAll(o => o.Id == navigation.Object.Id);
@@ -200,7 +243,7 @@ public partial class MainWindow
             EstimateDocument estimate;
             if (route.Nonce is { } nonce)
             {
-                var displayed = route.ScopedOwner?.ScopedCursor;
+                var displayed = route.Cursor;
                 estimate = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, token) =>
                 {
                     _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
@@ -291,16 +334,15 @@ public partial class MainWindow
             var connection = _sqlConnectionString;
             var route = CaptureDocumentFileRoute(connection);
             if (route is null || !DocumentFileRouteCurrent(route)) return;
-            if (route.Nonce is { } nonce)
+            if (route.Nonce is not null)
             {
-                if (doc.Kind is not ("main" or "dop") || doc.IsStage || doc.StageRest ||
-                    !_docs.Any(current => Equals(current, doc)) ||
-                    !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived)) return;
-                new ProcurementWindow(connection, doc.Id, doc.Title, nonce) { Owner = this }.ShowDialog();
+                OpenOwnedTreeWorkspace(doc, "procurement");
                 return;
             }
             if (!CanOpenContractWorkspace(doc)) return;
-            new ProcurementWindow(connection, doc.Id, doc.Title) { Owner = this }.Show();
+            new ProcurementWindow(connection, doc.Id, doc.Title, null, legacyAdmission:
+                () => ScopedShellNonce is null && connection == _sqlConnectionString && !_startupClosed)
+                { Owner = this }.Show();
         }
         catch (Exception ex)
         {
@@ -315,8 +357,18 @@ public partial class MainWindow
         try
         {
             if (_serverConn is null || _sqlConnectionString is null) return;
+            var connection = _sqlConnectionString;
+            var route = CaptureDocumentFileRoute(connection);
+            if (route is null || !DocumentFileRouteCurrent(route)) return;
+            if (route.Nonce is not null)
+            {
+                OpenOwnedTreeWorkspace(doc, "shipments");
+                return;
+            }
             if (!CanOpenContractWorkspace(doc)) return;
-            new ShipmentsWindow(_sqlConnectionString, doc.ObjectId, doc.Title) { Owner = this }.Show();
+            new ShipmentsWindow(connection, doc.ObjectId, doc.Title,
+                () => ScopedShellNonce is null && connection == _sqlConnectionString && !_startupClosed)
+                { Owner = this }.Show();
         }
         catch (Exception ex)
         {
@@ -331,6 +383,11 @@ public partial class MainWindow
         try
         {
             if (_serverConn is null || _sqlConnectionString is null) return;
+            if (ScopedShellNonce is not null)
+            {
+                OpenOwnedTreeWorkspace(doc, "acts");
+                return;
+            }
             if (!CanOpenContractWorkspace(doc)) return;
             OpenEstimate(doc.Id, showActs: true);
         }
@@ -338,6 +395,76 @@ public partial class MainWindow
         {
             LogError(ex);
             MessageBox.Show(this, ex.Message, "КС-2", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private bool _ownedTreeWorkspaceOpening;
+    private CancellationTokenSource? _ownedTreeWorkspaceRead;
+
+    // Both the tree command and the admitted editor use the same canonical
+    // document identity. Do not open a cached stage parent or a stale card.
+    private async void OpenOwnedTreeWorkspace(DocRow doc, string workspace)
+    {
+        if (_ownedTreeWorkspaceOpening || _sqlConnectionString is not { } connection ||
+            CaptureDocumentFileRoute(connection) is not { Nonce: { } nonce } route ||
+            !DocumentFileRouteCurrent(route) || !DocumentLocallyCurrent(doc) ||
+            !CanStartDocumentMutation(doc) || doc.IsKpArchived ||
+            _objects.FirstOrDefault(o => o.Id == doc.ObjectId && !o.Archived) is not { } parent) return;
+        var stages = workspace == "stages";
+        if (stages ? doc.Kind != "kp" :
+            workspace is not ("acts" or "procurement" or "shipments") || doc.Kind is not ("main" or "dop") ||
+            doc.IsStage || doc.StageRest) return;
+        var fullId = stages ? doc.StageOf ?? doc.Id : (int?)null;
+        var full = fullId is int id ? _docs.FirstOrDefault(d => d.Id == id && d.ObjectId == doc.ObjectId &&
+            d.Kind == "kp" && !d.IsStage && !d.StageRest && !d.IsKpArchived) : null;
+        if (stages && (full is null || !CanStartDocumentMutation(full))) return;
+        var cursor = route.Cursor;
+        var ownerCursor = route.ScopedOwner?.ScopedCursor;
+        var mode = CurrentMode;
+        var page = PageHost.Content;
+        using var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        bool Current() => !token.IsCancellationRequested && DocumentFileRouteCurrent(route) && CurrentMode == mode &&
+            IsEnabled && RootLayout.IsEnabled && !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
+            ObjectRenameBox.Visibility != Visibility.Visible &&
+            ReferenceEquals(page, PageHost.Content) && DocumentLocallyCurrent(doc) &&
+            CanStartDocumentMutation(doc) && _objects.Any(o => Equals(o, parent)) &&
+            (full is null || DocumentLocallyCurrent(full) && CanStartDocumentMutation(full)) &&
+            (route.ScopedOwner is null || ReferenceEquals(ownerCursor, route.ScopedOwner.ScopedCursor));
+        if (!Current()) return;
+        _ownedTreeWorkspaceOpening = true;
+        _ownedTreeWorkspaceRead = cancellation;
+        try
+        {
+            var snapshot = await Workspace.ReadOwnedDocumentLinkMetadataAsync(connection, nonce, doc.ObjectId,
+                doc.Id, cursor, fullId, token);
+            if (!Current()) return;
+            if (!Equals(snapshot.Object, parent) || snapshot.Document is not { } actual ||
+                !Equals(DocumentMetadata(actual), DocumentMetadata(doc)) ||
+                (full is not null && (snapshot.FullDocument is not { } actualFull ||
+                    !Equals(DocumentMetadata(actualFull), DocumentMetadata(full)))))
+                throw new SqlWriteDependencyException("Документ или принадлежность этапа изменились. Обновите список.");
+            if (workspace == "procurement")
+                new ProcurementWindow(connection, doc.Id, doc.Title, nonce, snapshot.Cursor) { Owner = this }.ShowDialog();
+            else if (workspace == "shipments")
+                new ShipmentsWindow(connection, doc.ObjectId, doc.Title,
+                    () => false, nonce, () => nonce == ScopedShellNonce &&
+                        connection == _sqlConnectionString && !_startupClosed, snapshot.Cursor) { Owner = this }.Show();
+            else
+                OpenEstimate(fullId ?? doc.Id, showStages: stages, showActs: !stages);
+        }
+        catch (Exception ex)
+        {
+            if (Current())
+            {
+                LogError(ex);
+                StatusText.Text = "Не удалось открыть рабочую вкладку: " + ex.Message;
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_ownedTreeWorkspaceRead, cancellation)) _ownedTreeWorkspaceRead = null;
+            _ownedTreeWorkspaceOpening = false;
         }
     }
 
@@ -367,7 +494,7 @@ public partial class MainWindow
                 a != b && _docs.Any(d => d.Id == a && d.ObjectId == doc.ObjectId && CanStartDocumentMutation(d)) &&
                 _docs.Any(d => d.Id == b && d.ObjectId == doc.ObjectId && CanStartDocumentMutation(d));
             var dialog = new CompareDialog(connection, doc.Id, docs, route.Nonce, doc.ObjectId,
-                route.ScopedOwner?.ScopedCursor, route.Nonce is null ? null : SelectionCurrent) { Owner = this };
+                route.Cursor, route.Nonce is null ? null : SelectionCurrent) { Owner = this };
             dialog.ShowDialog();
         }
         catch (Exception ex)
@@ -383,6 +510,11 @@ public partial class MainWindow
         try
         {
             if (_serverConn is null || _sqlConnectionString is null) return;
+            if (ScopedShellNonce is not null)
+            {
+                OpenOwnedTreeWorkspace(doc, "stages");
+                return;
+            }
             if (doc.Kind != "kp" || doc.IsKpArchived ||
                 _objects.FirstOrDefault(o => o.Id == doc.ObjectId && !o.Archived) is not { } parent ||
                 CaptureObjectMutation(parent) is not { } captured ||
@@ -473,11 +605,14 @@ public partial class MainWindow
         if (_estimateCache.TryGetValue(restored.Id, out var cached) && !cached.CanTransferDocument)
             throw new InvalidOperationException("Документ содержит незавершённые локальные операции.");
         RetainScopedShellBinding();
+        var cursor = RequireScopedShellCursor();
         _pendingEstimateFocus = focusPosition;
         _pendingEstimateActs = showActs;
         ActivateDocumentsWorkspace();
         EstimateView page;
-        if (cached is not null && cached.ScopedNonce == nonce && cached.MatchesDocumentIdentity(restored))
+        if (cached is not null && cached.ScopedNonce == nonce && cached.ScopedCursor is { } cachedCursor &&
+            (cursor.IsCompletedContinuationOf(cachedCursor) || cachedCursor.IsCompletedContinuationOf(cursor)) &&
+            cached.MatchesDocumentIdentity(restored))
         {
             page = cached;
             page.RequireScopedRefreshOnAttach();
@@ -486,7 +621,7 @@ public partial class MainWindow
         {
             _estimateCache.Remove(restored.Id);
             _estimateCacheOrder.Remove(restored.Id);
-            page = new EstimateView(_serverConn, restored, connection, nonce);
+            page = new EstimateView(_serverConn, restored, connection, nonce, cursor);
             CacheEstimate(restored.Id, page);
         }
         ShowPage(page);
@@ -691,14 +826,26 @@ public partial class MainWindow
                 metadata.Where(d => !d.IsStage && (d.Kind is "main" or "kp"))
                     .ToDictionary(d => (long)d.Id, d => d.CompanyId)) { Owner = this };
             var legalCards = SqlServerAgreements.Read(_serverConn, doc.ObjectId);
-            var legalId = SqlServerAgreements.DocumentAgreementId(_serverConn, doc.Id);
-            var annexNumber = SqlServerAgreements.AnnexNumber(_serverConn, doc.Id);
+            // DocumentMatchesServer already confirmed this metadata at the dialog revision.
+            var legalId = doc.LegalIdentity?.AgreementId;
+            var annexNumber = doc.LegalIdentity?.AnnexNumber ?? "";
             dialog.ConfigureAgreements(legalCards, legalId, annexNumber);
             var original = new SqlServerWorkspace.ContractHeaderScope(revision, info, doc, tags, legalId, annexNumber);
             if (revision != SqlServerDatabase.Revision(_serverConn))
                 throw new InvalidOperationException("Данные изменились во время чтения договоров.");
-            if (dialog.ShowDialog() != true || dialog.Result is not { } value ||
-                !ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
+            // The modal dispatcher can navigate away and return to the same cached page.
+            var sourcePage = PageHost.Content;
+            var navigationGeneration = _estimateOpenGeneration;
+            var sourceConnection = _serverConn;
+            if (dialog.ShowDialog() != true || dialog.Result is not { } value || _startupClosed) return;
+            if (navigationGeneration != _estimateOpenGeneration ||
+                !ReferenceEquals(sourcePage, PageHost.Content) ||
+                !ReferenceEquals(sourceConnection, _serverConn))
+            {
+                StatusText.Text = "Рабочая вкладка изменилась. Откройте свойства документа заново.";
+                return;
+            }
+            if (!ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
                 !CanStartDocumentMutation(doc)) return;
 
             // Python: make_contract при выборе «КП» превращает документ в договор.

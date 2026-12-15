@@ -1,0 +1,165 @@
+using GmcSmeta.Core.Db;
+using static GmcSmeta.Core.Db.SqlServerProcurement;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ProcurementOwnedSheetInvoiceScopeTests
+{
+    private static OwnedSheetPlan Plan()
+    {
+        var row=new SheetRow(11,"System","Part","ea",1m,"","","","IN-11",null,null,"","");
+        var target=new SheetCandidate(11,"System","Part","ea",1m,false,null,"","","","",
+            null,null,"","");
+        return new(1,null!,[row],[new SheetDecision(2,11,"READY","")],[target],[],new string('A',64));
+    }
+
+    [Fact]
+    public void WholeSheetMustOnlyFillEmptyInvoicesForExplicitExistingPositions()
+    {
+        var plan=Plan();
+        Assert.Equal("IN-11",RequireOwnedInvoiceInputs(plan)[11]);
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            plan with { Rows=[plan.Rows[0] with { CostPrice=1m }] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            plan with { Rows=[plan.Rows[0] with { PositionId=null }] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            plan with { Targets=[plan.Targets[0] with { InvoiceRef="peer" }] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            plan with { Decisions=[plan.Decisions[0] with { State="UNCHANGED" }] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            plan with { Targets=[plan.Targets[0] with { Linked=true }] }));
+    }
+    [Fact]
+    public void ExplicitCandidateSelectionIsBoundedAndKeepsLinkedAndMissingGuards()
+    {
+        var plan=Plan();
+        var rows=plan.Rows;
+        var targets=plan.Targets;
+        Assert.Equal(new[]{11L},RequireInvoiceCandidateIds(rows,new HashSet<long>{11}));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(
+            [rows[0] with { PositionId=null }],new HashSet<long>{11}));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(rows,new HashSet<long>{12}));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(
+            [rows[0],rows[0]],new HashSet<long>{11,12}));
+        var large=Enumerable.Range(1,MaxOwnedSheetRows).Select(id=>rows[0] with { PositionId=id }).ToArray();
+        var allIds=large.Select(r=>r.PositionId!.Value).ToHashSet();
+        Assert.Equal(allIds.OrderBy(id=>id),RequireInvoiceCandidateIds(large,allIds));
+        var overflow=large.Append(rows[0] with { PositionId=MaxOwnedSheetRows+1 }).ToArray();
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireInvoiceCandidateIds(overflow,
+            overflow.Select(r=>r.PositionId!.Value).ToHashSet()));
+        var unrelated=targets[0] with { Id=12 };
+        Assert.Equal(PlanSheet(rows,targets,false).Single(),
+            PlanSheet(rows,[targets[0],unrelated],false).Single());
+        Assert.Equal("BLOCKED",PlanSheet(rows,[],false).Single().State);
+        Assert.Equal("BLOCKED",PlanSheet(rows,[targets[0] with { Linked=true }],false).Single().State);
+        Assert.Equal("BLOCKED",PlanSheet(rows,targets,true).Single().State);
+    }
+
+    [Fact]
+    public void ExplicitPreviewReadsOnlyDistinctPositiveIdsWithoutChangingPlannerDecisions()
+    {
+        var plan=Plan();
+        var row=plan.Rows[0];
+        var target=plan.Targets[0];
+        var unrelated=target with { Id=12 };
+        var missing=row with { PositionId=13 };
+        var input=new[]{missing,row,row};
+        Assert.Equal(new[]{11L,13L},ExplicitSheetPreviewIds(input));
+        Assert.Null(ExplicitSheetPreviewIds([row,row with { PositionId=null }]));
+        Assert.Null(ExplicitSheetPreviewIds([row with { PositionId=0 }]));
+        Assert.Null(ExplicitSheetPreviewIds([]));
+        var full=PlanSheet(input,[target,unrelated],false);
+        var targeted=PlanSheet(input,[target],false);
+        Assert.Equal(full,targeted);
+        Assert.All(targeted,d=>Assert.Equal("BLOCKED",d.State));
+        Assert.Equal(PlanSheet([row],[target,unrelated],false),PlanSheet([row],[target],false));
+        // Composite matching still sees the unrelated duplicate candidate.
+        Assert.Equal("BLOCKED",PlanSheet([row with { PositionId=null }],[target,unrelated],false).Single().State);
+    }
+
+    [Theory]
+    [InlineData(SqlProcurementFieldBatch.BulkThreshold - 1)]
+    [InlineData(SqlProcurementFieldBatch.BulkThreshold)]
+    [InlineData(SqlNoteWriteBaseline.MaxRefreshPositions)]
+    [InlineData(SqlNoteWriteBaseline.MaxRefreshPositions + 1)]
+    [InlineData(MaxOwnedSheetRows)]
+    [InlineData(MaxOwnedSheetRows + 1)]
+    public void InvoiceInputPlanningUsesSharedRowBoundButNeverDropsAnInvalidRow(int count)
+    {
+        var plan=Plan();
+        var rows=Enumerable.Range(1,count).Select(id=>plan.Rows[0] with { PositionId=id,InvoiceRef=$"IN-{id}" }).ToArray();
+        var targets=Enumerable.Range(1,count).Select(id=>plan.Targets[0] with { Id=id }).ToArray();
+        var decisions=PlanSheet(rows,targets,false);
+        Assert.All(decisions,d=>Assert.Equal("READY",d.State));
+        var large=plan with { Rows=rows,Targets=targets,Decisions=decisions };
+        if (count > MaxOwnedSheetRows)
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(large));
+            return;
+        }
+
+        // These are logical intake limits only; the transaction has a separate scope budget.
+        var inputs=RequireOwnedInvoiceInputs(large);
+        Assert.Equal(count,inputs.Count);
+        Assert.All(rows,row=>Assert.Equal(row.InvoiceRef,inputs[row.PositionId!.Value]));
+        var invalid=rows.ToArray();
+        invalid[^1]=invalid[^1] with { CostPrice=1m };
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(large with { Rows=invalid }));
+    }
+
+    [Fact]
+    public void InvoiceWritePreflightChecksActualScopeBeforeRepeatingFullSheetProof()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db",
+            "SqlServerProcurement.SheetInvoiceWrite.cs"));
+        var actualScope=source.IndexOf("SqlWriteScopeLocks.RequireDomainBudget(Scope)",StringComparison.Ordinal);
+        Assert.True(actualScope>=0);
+        var prepare=source[source.IndexOf("internal static Task<OwnedSheetInvoiceWrite> PrepareOwnedSheetInvoicesAsync(",
+            StringComparison.Ordinal)..source.IndexOf("private static void RequireInvoiceImportAdmitted(",StringComparison.Ordinal)];
+        var admission=prepare.IndexOf("RequireInvoiceImportAdmitted(conn,tx,ct);",StringComparison.Ordinal);
+        var originals=prepare.IndexOf("var originals=ReadInvoiceOriginals(",StringComparison.Ordinal);
+        var writer=prepare.IndexOf("SqlProcurementFieldCommand.CreateOwnedSchema32Group(",StringComparison.Ordinal);
+        var scope=prepare.IndexOf("var prepared=new OwnedSheetInvoiceWrite(",StringComparison.Ordinal);
+        var proof=prepare.IndexOf("var latest=CaptureOwnedSheetPlan(",StringComparison.Ordinal);
+        var compare=prepare.IndexOf("RequireSameInvoiceSheet(displayed,latest);",StringComparison.Ordinal);
+        var publish=prepare.IndexOf("return prepared;",StringComparison.Ordinal);
+        Assert.True(admission>=0 && originals>admission && writer>originals && scope>writer &&
+            proof>scope && compare>proof && publish>compare);
+    }
+
+    [Fact]
+    public void OwnedSheetTextBudgetCountsAllInputFieldsAndRemainsSharedForReadback()
+    {
+        var row=Plan().Rows[0] with { System="S",Name="N",Unit="U",Supplier="P",Stage="T",
+            OrderRef="O",InvoiceRef="I",Replacement="R",Note="Я" };
+        var budget=CreateOwnedSheetTextBudget([row,row]);
+        Assert.Equal(36L,budget.Bytes);
+        var longText=new string('x',SqlWriteBinaryCodec.MaxTextLength);
+        var wide=row with { Note=longText };
+        var rows=Enumerable.Repeat(wide,8).ToArray();
+        var full=CreateOwnedSheetTextBudget(rows);
+        var remainder=(SqlWriteBinaryCodec.MaxPayloadBytes-full.Bytes)/2;
+        full.Charge(remainder);
+        Assert.Equal((long)SqlWriteBinaryCodec.MaxPayloadBytes,full.Bytes);
+        Assert.Throws<SqlWriteDependencyException>(()=>full.Charge(1));
+        Assert.Throws<SqlWriteDependencyException>(()=>CreateOwnedSheetTextBudget(rows.Append(wide).ToArray()));
+        Assert.Throws<SqlWriteDependencyException>(()=>CreateOwnedSheetTextBudget([row with { Note=longText+"x" }]));
+        using var canceled=new CancellationTokenSource();
+        canceled.Cancel();
+        Assert.Throws<OperationCanceledException>(()=>CreateOwnedSheetTextBudget([row],canceled.Token));
+    }
+
+    [Fact]
+    public void WorkbookRowsAreOnlyForMessagesNotAtomicTargetOffsets()
+    {
+        var plan=Plan();
+        var annotated=plan with { Rows=[plan.Rows[0] with { SourceRow=12 }] };
+        Assert.Equal(12,annotated.Decisions[0].WorkbookRow(annotated.Rows));
+        Assert.Equal(2,plan.Decisions[0].WorkbookRow(plan.Rows));
+        Assert.Equal("IN-11",RequireOwnedInvoiceInputs(annotated)[11]);
+    }
+
+}

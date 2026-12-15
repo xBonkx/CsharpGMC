@@ -3,14 +3,14 @@ using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
 
-public enum SqlProcurementField { FactCost, Note, OrderRef, InvoiceRef, DueDate, Stage, Supplier, Replacement, Responsible, DirectToSite }
+public enum SqlProcurementField { FactCost, Note, OrderRef, InvoiceRef, DueDate, Stage, Supplier, Replacement, Responsible, DirectToSite, PaidDate }
 
 /// <summary>Existing-row procurement editing rules, including exact supplier and stage/source transitions.
 /// Creation, deletion, directory changes and movements remain separate domain operations.</summary>
 internal static class SqlProcurementFieldPolicy
 {
     internal static bool IsScreenDetail(SqlProcurementField field) =>
-        field is SqlProcurementField.Replacement or SqlProcurementField.Responsible or SqlProcurementField.DirectToSite;
+        field is SqlProcurementField.Replacement or SqlProcurementField.Responsible or SqlProcurementField.DirectToSite or SqlProcurementField.PaidDate;
 
     internal static string Column(SqlProcurementField field) => field switch
     {
@@ -19,6 +19,7 @@ internal static class SqlProcurementFieldPolicy
         SqlProcurementField.OrderRef => "order_ref",
         SqlProcurementField.InvoiceRef => "invoice_ref",
         SqlProcurementField.DueDate => "due_date",
+        SqlProcurementField.PaidDate => "paid_date",
         SqlProcurementField.Stage => "stage",
         SqlProcurementField.Supplier => "supplier_id",
         SqlProcurementField.Replacement => "replacement",
@@ -34,7 +35,7 @@ internal static class SqlProcurementFieldPolicy
         SqlProcurementField.Responsible => (SqlDbType.NVarChar, 128, "nvarchar(128)"),
         SqlProcurementField.DirectToSite => (SqlDbType.Bit, 0, "bit"),
         SqlProcurementField.OrderRef or SqlProcurementField.InvoiceRef => (SqlDbType.NVarChar, 128, "nvarchar(128)"),
-        SqlProcurementField.DueDate => (SqlDbType.Date, 0, "date"),
+        SqlProcurementField.DueDate or SqlProcurementField.PaidDate => (SqlDbType.Date, 0, "date"),
         SqlProcurementField.Stage => (SqlDbType.NVarChar, 16, "nvarchar(16)"),
         SqlProcurementField.Supplier => (SqlDbType.BigInt, 0, "bigint"),
         _ => throw new ArgumentOutOfRangeException(nameof(field))
@@ -68,6 +69,13 @@ internal static class SqlProcurementFieldPolicy
     internal static string Kind(SqlProcurementField field, bool history = false) =>
         "procurement_" + Column(field) + (history ? "_history" : "");
 
+    // The editor may normalize line endings, and Prepare trims user input.
+    // Neither normalization authorizes writing a field the user did not edit.
+    internal static bool HasChangedScreenInput(SqlProcurementField field, SqlWriteValue original,
+        string publishedInput, string input, DateTime inputDay) =>
+        !string.Equals(publishedInput, input, StringComparison.Ordinal) &&
+        !original.Equals(Prepare(field, input, inputDay));
+
     internal static SqlWriteValue Prepare(SqlProcurementField field, string input, DateTime inputDay)
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -80,6 +88,7 @@ internal static class SqlProcurementFieldPolicy
                     throw new ArgumentException("Недопустимая закупочная цена.", nameof(input));
                 return SqlWriteValue.From((double)cost);
             case SqlProcurementField.DueDate:
+            case SqlProcurementField.PaidDate:
                 if (!ProcurementDisplay.TryParseDue(input, inputDay, out var due))
                     throw new ArgumentException("Некорректная дата поставки.", nameof(input));
                 // SQL date has no CLR time zone or Kind. Freeze the day and

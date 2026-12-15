@@ -203,6 +203,13 @@ internal static class SqlSchema32FileChecks
         SqlServerAgreementFiles.PublishOwnedSchema32(cs,nonce,original.Original,input,Guid.NewGuid(),session,command=>
         {
             saved=command;
+            if(OperatingSystem.IsWindows())
+            {
+                var guarded=false;
+                try { using var other=File.OpenRead(command.Published.Path); }
+                catch(IOException) { guarded=true; }
+                Check(guarded,"PDF publication released the copied file before SQL registration.");
+            }
             return receipt=Applied(command.Intent,command);
         });
         Check(saved is not null && receipt is not null,"PDF publication did not submit.");
@@ -231,6 +238,52 @@ internal static class SqlSchema32FileChecks
             Check(rejectedPath is not null && !File.Exists(rejectedPath),"Rejected PDF copy was not cleaned.");
         }
         Check(History(fixture.Agreement).Files.Count==2 && File.Exists(selected.Path),"Duplicate changed PDF history.");
+        // A terminal reconciliation fence does not authorize file deletion.
+        // No real writer is dispatched for this synthetic result.
+        string? fencedPath=null;
+        try
+        {
+            SqlServerAgreementFiles.PublishOwnedSchema32(cs,nonce,History(fixture.Agreement).Original,input,
+                Guid.NewGuid(),peer,command=>
+                {
+                    fencedPath=command.Published.Path;
+                    return new(SqlWriteExecutionState.ConfirmedFenced);
+                });
+            throw new Exception("Fenced PDF was reported as registered.");
+        }
+        catch(SqlServerAgreementFiles.RegistrationFencedException)
+        {
+            Check(fencedPath is not null && File.Exists(fencedPath),"Fenced PDF copy deleted.");
+        }
+        Check(History(fixture.Agreement).Files.Count==2,"Fenced PDF changed history.");
+
+        // Even a contradictory negative result must keep the actual file.
+        // No real writer is dispatched for these synthetic outcomes.
+        foreach (var invalid in new SqlWriteExecutionResult?[]
+        {
+            null,
+            new(SqlWriteExecutionState.Rejected, receipt!.Receipt),
+            new(SqlWriteExecutionState.Rejected, alreadyRecorded:true),
+            new(SqlWriteExecutionState.ConfirmedFenced,errorType:"SyntheticContradiction")
+        })
+        {
+            string? retainedPath=null;
+            try
+            {
+                SqlServerAgreementFiles.PublishOwnedSchema32(cs,nonce,History(fixture.Agreement).Original,input,
+                    Guid.NewGuid(),peer,command=>
+                    {
+                        retainedPath=command.Published.Path;
+                        return invalid!;
+                    });
+                throw new Exception("Contradictory PDF outcome accepted.");
+            }
+            catch(SqlServerAgreementFiles.RegistrationUnconfirmedException)
+            {
+                Check(retainedPath is not null && File.Exists(retainedPath),"Contradictory outcome deleted PDF copy.");
+            }
+        }
+        Check(History(fixture.Agreement).Files.Count==2,"Synthetic outcome changed PDF history.");
         // Simulate lost ACK at the caller boundary, after a real committed transaction.
         SqlAgreementPdfRegisterCommand? lost=null;
         var peerHistory=History(fixture.OtherAgreement);

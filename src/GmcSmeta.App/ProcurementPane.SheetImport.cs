@@ -12,36 +12,24 @@ public partial class ProcurementPane
     /// <summary>Python import_sheet: bounded spreadsheet intake, preview and explicit confirmation.</summary>
     private async void ProcurementImportSheet_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is { } nonce)
+        {
+            await PreviewOwnedProcurementSheetAsync(nonce);
+            return;
+        }
         using var operation = TryBeginOperation();
         if (operation is null) return;
 
-        var chooser = new OpenFileDialog
-        {
-            Title = "Импорт контроля оборудования (только безопасное заполнение пустых полей)",
-            Filter = "Excel (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
-        };
-        if (chooser.ShowDialog(Window.GetWindow(this)) != true) return;
-
         try
         {
-            var sheets = await Task.Run(() =>
-            {
-                using var book = new XLWorkbook(chooser.FileName);
-                return book.Worksheets.Select(s => s.Name).ToArray();
-            });
-            if (sheets.Length == 0) throw new InvalidOperationException("В Excel нет листов.");
-            var chosenSheet = sheets.Length == 1 ? sheets[0] : PickSheet(sheets);
-            if (chosenSheet is null) return;
-            SetStatus("Предварительная проверка Excel без записи в SQL…");
-            var rows = await Task.Run(() => ParseSheet(chooser.FileName, chosenSheet));
-            if (rows.Count == 0) throw new InvalidOperationException("Не найдены строки закупок.");
-            if (rows.Count > 2500)
-                throw new InvalidOperationException("За один импорт допускается не более 2500 строк.");
+            var input = await ChooseProcurementSheetAsync(operation.IsCurrent);
+            if (input is null) return;
+            var (chosenSheet, rows) = input.Value;
             var preview = await Task.Run(() => SqlServerProcurement.PreviewSheet(
                 _connectionString, _contractId, rows));
             if (!await CheckPreviewRevisionAsync(operation, preview.Revision)) return;
             var errors = string.Join("\n", preview.Decisions.Where(x => x.State == "BLOCKED")
-                .Take(12).Select(x => $"Строка {x.RowNumber}: {x.Reason}"));
+                .Take(12).Select(x => $"Строка {x.WorkbookRow(rows)}: {x.Reason}"));
             var summary = $"Лист: {chosenSheet}\n" +
                 $"Готово к заполнению: {preview.Ready}\n" +
                 $"Без изменений: {preview.Unchanged}\n" +
@@ -97,6 +85,154 @@ public partial class ProcurementPane
 
     }
 
+    private bool _ownedSheetPreviewBusy;
+
+    private async Task<(string Sheet, List<SqlServerProcurement.SheetRow> Rows)?> ChooseProcurementSheetAsync(
+        Func<bool> isCurrent)
+    {
+        if (!isCurrent()) return null;
+        var chooser = new OpenFileDialog
+        {
+            Title = "Предпросмотр контроля оборудования из Excel",
+            Filter = "Excel (*.xlsx;*.xlsm)|*.xlsx;*.xlsm"
+        };
+        if (chooser.ShowDialog(Window.GetWindow(this)) != true || !isCurrent()) return null;
+        var path = chooser.FileName;
+        var sheets = await Task.Run(() =>
+        {
+            using var book = new XLWorkbook(path);
+            return book.Worksheets.Select(s => s.Name).ToArray();
+        });
+        if (!isCurrent()) return null;
+        if (sheets.Length == 0) throw new InvalidOperationException("В Excel нет листов.");
+        var sheet = sheets.Length == 1 ? sheets[0] : PickSheet(sheets);
+        if (sheet is null || !isCurrent()) return null;
+        SetStatus("Предварительная проверка Excel без записи в SQL…");
+        var rows = await Task.Run(() => ParseSheet(path, sheet));
+        if (!isCurrent()) return null;
+        if (rows.Count == 0) throw new InvalidOperationException("Не найдены строки закупок.");
+        if (rows.Count > SqlServerProcurement.MaxOwnedSheetRows)
+            throw new InvalidOperationException($"За один импорт допускается не более {SqlServerProcurement.MaxOwnedSheetRows} строк.");
+        return (sheet, rows);
+    }
+
+    private async Task PreviewOwnedProcurementSheetAsync(string nonce)
+    {
+        if (_ownedSheetPreviewBusy) return;
+        if (!ScopedBuyReportReady)
+        {
+            SetStatus("Сначала завершите ввод и обновите закупки.");
+            return;
+        }
+        var basis = _scopedBuySnapshot!;
+        var observed = _scopedBuyHistoryCursor!;
+        var visit = _controlExportVisibilityGeneration;
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var contract = _contractId;
+        bool IsCurrent() => ScopedBuyReportReady && visit == _controlExportVisibilityGeneration &&
+            attachment == _attachmentGeneration && generation == _reloadGeneration &&
+            contract == _contractId && ReferenceEquals(basis, _scopedBuySnapshot) &&
+            ReferenceEquals(observed, _scopedBuyHistoryCursor);
+        _ownedSheetPreviewBusy = true;
+        try
+        {
+            var input = await ChooseProcurementSheetAsync(IsCurrent);
+            if (input is null || !IsCurrent()) return;
+            var (sheet, rows) = input.Value;
+            var preview = await SqlServerProcurement.PreviewOwnedSheetAsync(
+                _connectionString, nonce, contract, rows, observed, default);
+            if (!IsCurrent() || !preview.Cursor.IsCompletedContinuationOf(observed)) return;
+            var blocked = preview.Decisions.Count(d => d.State == "BLOCKED");
+            var ready = preview.Decisions.Count(d => d.State == "READY");
+            var details = string.Join("\n",preview.Decisions.Where(d => d.State == "BLOCKED").Take(12)
+                .Select(d => $"Строка {d.WorkbookRow(rows)}: {d.Reason}"));
+            var summary = $"Лист: {sheet}\nГотово: {ready}\nЗаблокировано: {blocked}";
+            SqlServerProcurement.OwnedSheetInvoiceWrite? command = null;
+            string? why = null;
+            try
+            {
+                command = await SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(
+                    _connectionString, nonce, preview, Guid.NewGuid(), _scopedBuySession, Guid.NewGuid());
+            }
+            catch (SqlWriteDependencyException ex) { why = ex.Message; }
+            if (!IsCurrent()) return;
+            if (command is null)
+            {
+                MessageBox.Show(Window.GetWindow(this),
+                    summary + "\n\nТолько предпросмотр. " + why +
+                    (details.Length == 0 ? "" : "\n\n" + details) +
+                    (blocked > 12 ? "\n… остальные причины не показаны." : ""),
+                    "Предпросмотр импорта закупок", MessageBoxButton.OK, MessageBoxImage.Information);
+                if (IsCurrent()) SetStatus("Предпросмотр завершён. SQL не изменён.");
+                return;
+            }
+            if (!ConfirmOwnedInvoiceApply(sheet, preview) || !IsCurrent()) return;
+            if (!SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis))
+                SetStatus("Контекст закупок изменился. Импорт не отправлен.");
+        }
+        catch (Exception ex)
+        {
+            if (IsCurrent()) SetStatus("Предпросмотр импорта не выполнен: " + ex.Message);
+        }
+        finally { _ownedSheetPreviewBusy = false; }
+    }
+
+    private bool ConfirmOwnedInvoiceApply(string sheet, SqlServerProcurement.OwnedSheetPlan preview)
+    {
+        var owner=Window.GetWindow(this);
+        var dialog=new Window
+        {
+            Title="Импорт номеров счетов", Width=660, Height=440, MinWidth=420, MinHeight=280,
+            WindowStartupLocation=owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
+            ShowInTaskbar=false
+        };
+        if(owner is not null) dialog.Owner=owner;
+        var panel=new DockPanel { Margin=LayoutSpacing.Get("LayoutCompactDialogInset") };
+        var intro=new TextBlock
+        {
+            Text=$"Лист: {sheet}. Заполнить только пустые номера счетов одним пакетом? Другие поля не меняются.",
+            TextWrapping=TextWrapping.Wrap, Margin=LayoutSpacing.Get("LayoutCompactSectionGap")
+        };
+        DockPanel.SetDock(intro,Dock.Top);
+        panel.Children.Add(intro);
+        var cancel=ModalFormKeyboard.Cancel();
+        var apply=new Button { Content="Заполнить счета" };
+        apply.SetResourceReference(StyleProperty,"PythonToolbarPrimary");
+        apply.Click+=(_,_)=>dialog.DialogResult=true;
+        var footer=ModalFormKeyboard.Footer(apply,cancel);
+        DockPanel.SetDock(footer,Dock.Bottom);
+        panel.Children.Add(footer);
+        var review=new TextBox
+        {
+            Text=FormatOwnedInvoiceReview(preview), IsReadOnly=true, TextWrapping=TextWrapping.Wrap,
+            VerticalScrollBarVisibility=ScrollBarVisibility.Auto
+        };
+        panel.Children.Add(review);
+        dialog.Content=panel;
+        DynamicFormLayout.Apply(dialog);
+        ModalFormKeyboard.Configure(dialog,cancel,cancel,review,apply);
+        return dialog.ShowDialog()==true;
+    }
+
+    internal static string FormatOwnedInvoiceReview(SqlServerProcurement.OwnedSheetPlan preview)
+    {
+        var inputs=SqlServerProcurement.RequireOwnedInvoiceInputs(preview);
+        // Keep each workbook row on its own review line; show embedded
+        // controls and bidi markers explicitly rather than hiding/reordering text.
+        static string Visible(string value)=>string.Concat(value.Select(ch=>ch switch
+        {
+            '\\' => "\\\\",
+            '"' => "\\\"",
+            _ when char.IsControl(ch) || char.GetUnicodeCategory(ch) is UnicodeCategory.Format or
+                UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator =>
+                "\\u"+((int)ch).ToString("X4",CultureInfo.InvariantCulture),
+            _=>ch.ToString()
+        }));
+        return string.Join(Environment.NewLine,preview.Decisions.Select(d=>
+            $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: \"{Visible(inputs[d.PositionId!.Value])}\""));
+    }
+
     private static string? PickSheet(IReadOnlyList<string> sheets)
     {
         var owner = Application.Current?.Windows.OfType<Window>().FirstOrDefault(w => w.IsActive);
@@ -127,7 +263,11 @@ public partial class ProcurementPane
     private static List<SqlServerProcurement.SheetRow> ParseSheet(string path, string sheetName)
     {
         using var workbook = new XLWorkbook(path);
-        var sheet = workbook.Worksheet(sheetName);
+        return ParseProcurementSheet(workbook.Worksheet(sheetName));
+    }
+
+    internal static List<SqlServerProcurement.SheetRow> ParseProcurementSheet(IXLWorksheet sheet)
+    {
         var range = sheet.RangeUsed() ?? throw new FormatException("Пустой лист.");
         var columns = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var cell in range.Row(1).Cells())
@@ -156,8 +296,10 @@ public partial class ProcurementPane
         foreach (var required in new[] { "system", "name", "unit", "qty" })
             if (!columns.ContainsKey(required))
                 throw new FormatException($"Нет обязательной колонки «{required}».");
-        string Get(IXLRangeRow row, string key) =>
-            columns.TryGetValue(key, out var col) ? row.Cell(col).GetString().Trim() : "";
+        // Header columns are worksheet-absolute. IXLRangeRow.Cell indexes
+        // from the start of RangeUsed, which can be to the right of column A.
+        string Get(int row, string key) =>
+            columns.TryGetValue(key, out var col) ? sheet.Cell(row, col).GetString().Trim() : "";
         decimal ParseMoney(string text, string label, int rowNumber)
         {
             var clean = text.Replace(" ", "").Replace("\u00a0", "").Replace(',', '.');
@@ -168,23 +310,30 @@ public partial class ProcurementPane
         var result = new List<SqlServerProcurement.SheetRow>();
         foreach (var row in range.Rows().Skip(1))
         {
-            var name = Get(row, "name");
-            if (string.IsNullOrWhiteSpace(name)) continue;
-            var nr = row.RowNumber();
-            long? id = null;
-            var idText = Get(row, "id");
-            if (idText.Length > 0)
+            var nr = row.FirstCell().Address.RowNumber;
+            var name = Get(nr, "name");
+            if (string.IsNullOrWhiteSpace(name))
             {
-                if (!long.TryParse(idText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) || value <= 0)
-                    throw new FormatException($"Строка {nr}: неверный ID позиции.");
-                id = value;
+                // A gap is harmless; a partly populated input row is not.
+                // Never drop a position ID or invoice from a reviewed sheet.
+                if (columns.Values.Any(col =>
+                    sheet.Cell(nr, col).HasFormula ||
+                    !string.IsNullOrWhiteSpace(sheet.Cell(nr, col).GetString())))
+                    throw new FormatException($"Строка {nr}: отсутствует наименование позиции.");
+                continue;
             }
-            var qty = ParseMoney(Get(row, "qty"), "количество", nr);
+            // Reject the whole sheet before allocating or decoding an excess record.
+            // Blank gaps do not count as data rows; never return a truncated plan.
+            if (result.Count >= SqlServerProcurement.MaxOwnedSheetRows)
+                throw new FormatException($"Строка {nr}: за один импорт допускается не более {SqlServerProcurement.MaxOwnedSheetRows} строк.");
+            var id = columns.TryGetValue("id", out var idColumn)
+                ? ReadProcurementSheetPositionId(sheet.Cell(nr,idColumn),nr) : null;
+            var qty = ParseMoney(Get(nr, "qty"), "количество", nr);
             decimal? cost = null;
-            if (Get(row, "cost") is var rawCost && rawCost.Length > 0)
+            if (Get(nr, "cost") is var rawCost && rawCost.Length > 0)
                 cost = ParseMoney(rawCost, "цена", nr);
             DateTime? due = null;
-            var dateText = Get(row, "due");
+            var dateText = Get(nr, "due");
             if (dateText.Length > 0)
             {
                 if (!DateTime.TryParse(dateText, CultureInfo.GetCultureInfo("ru-RU"),
@@ -193,10 +342,36 @@ public partial class ProcurementPane
                 due = parsed.Date;
             }
             result.Add(new SqlServerProcurement.SheetRow(
-                id, Get(row, "system"), name, Get(row, "unit"), qty,
-                Get(row, "supplier"), Get(row, "stage"), Get(row, "order"),
-                Get(row, "invoice"), cost, due, Get(row, "replacement"), Get(row, "note")));
+                id, Get(nr, "system"), name, Get(nr, "unit"), qty,
+                Get(nr, "supplier"), Get(nr, "stage"), Get(nr, "order"),
+                Get(nr, "invoice"), cost, due, Get(nr, "replacement"), Get(nr, "note")) { SourceRow = nr });
         }
         return result;
     }
+    // Excel preserves only fifteen decimal digits for numeric cells. An
+    // adjacent large Int64 ID may already have rounded to this value before
+    // ClosedXML sees it; exact larger native IDs must be entered as text.
+    private static long? ReadProcurementSheetPositionId(IXLCell cell,int worksheetRow)
+    {
+        if(cell.HasFormula)
+            throw new FormatException($"Строка {worksheetRow}: ID позиции не может быть формулой.");
+        if(cell.DataType==XLDataType.Blank) return null;
+        if(cell.DataType==XLDataType.Number)
+        {
+            var number=cell.GetDouble();
+            if(double.IsFinite(number) && number>=1d && number<=999_999_999_999_999d &&
+                number==Math.Truncate(number))
+                return (long)number;
+            throw new FormatException($"Строка {worksheetRow}: введите точный ID целым числом до 15 цифр или текстом.");
+        }
+        if(cell.DataType==XLDataType.Text)
+        {
+            var text=cell.GetString().Trim();
+            if(text.Length==0) return null;
+            if(long.TryParse(text,NumberStyles.Integer,CultureInfo.InvariantCulture,out var id) && id>0)
+                return id;
+        }
+        throw new FormatException($"Строка {worksheetRow}: неверный ID позиции.");
+    }
+
 }

@@ -110,7 +110,9 @@ internal static class SqlFeedSnapshot
                     historyLost);
             }
         }
-        var cursor = CaptureSchema32ReadCursor(conn, tx, token, displayed);
+        var cursor = CaptureSchema32ReadCursor(conn, tx, token, displayed, out var minimum);
+        historyLost |= CannotRetainHistory(cursor, displayed, minimum) ||
+            CannotRetainHistory(cursor, probeCursor, minimum);
         return new(cursor, ReadEnabledSchema32Kinds(conn, tx, token), false, historyLost);
     }
 
@@ -128,8 +130,11 @@ internal static class SqlFeedSnapshot
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            enabled.Add(reader.GetString(0));
+            if (!enabled.Add(reader.GetString(0)))
+                throw new InvalidDataException("Duplicate enabled adapter kind.");
         }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected enabled adapter result.");
+        token.ThrowIfCancellationRequested();
         return enabled;
     }
 
@@ -154,27 +159,37 @@ internal static class SqlFeedSnapshot
     internal static SqlWriteFeedCursor CaptureSchema32ReadCursor(SqlConnection conn,SqlTransaction tx,
         CancellationToken token,SqlWriteFeedCursor? displayed=null)
     {
-        var current=SqlWriteNotificationFeed.CaptureCursor(conn,tx,token,requireCompleteGuardCoverage:true);
+        return CaptureSchema32ReadCursor(conn, tx, token, displayed, out _);
+    }
+
+    private static SqlWriteFeedCursor CaptureSchema32ReadCursor(SqlConnection conn, SqlTransaction tx,
+        CancellationToken token, SqlWriteFeedCursor? displayed, out long minimum)
+    {
+        var current=SqlWriteNotificationFeed.CaptureCursor(conn,tx,out minimum,token,requireCompleteGuardCoverage:true);
         if((displayed is not null && !current.IsCompletedContinuationOf(displayed)) ||
             !IsSchema32ReadAdmitted(conn,tx,token))
             throw new InvalidOperationException("S-01: недоступен согласованный снимок. Обновите данные.");
         return current;
     }
 
+    // A strict displayed cursor can still authorize a full read after retention
+    // cleanup. It cannot authorize carrying the old local history forward.
+    internal static bool CannotRetainHistory(SqlWriteFeedCursor current, SqlWriteFeedCursor? previous, long minimum) =>
+        previous is not null && (!current.IsCompletedContinuationOf(previous) || previous.Version < minimum);
+
     private static bool CheckSchema32Admission(SqlConnection conn, SqlTransaction tx,
         SqlPositionFeedFields fields, CancellationToken token)
     {
         RequireSnapshot(conn, tx);
-        var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
-        var parameters = kinds.Select((_,i) => "@known" + i).ToArray();
-        using var command = new SqlCommand("SELECT CASE WHEN (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
+        using var command = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
+        var manifest = SqlWriteProtocolAdmission.BindAdapterManifest(command,
+            SqlWriteProtocolAdmission.Fixture32Kinds.ToArray(), requireDisabled: false);
+        command.CommandText = "SELECT CASE WHEN (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
             ") AND (@needNote=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@note AND protocol_version=2 AND enabled=1))" +
             " AND (@needNumeric=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@numeric AND protocol_version=2 AND enabled=1))" +
             " AND (@needProcurement=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@procurement AND protocol_version=2 AND enabled=1))" +
             " AND (@needArticles=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@articles AND protocol_version=2 AND enabled=1))" +
-            " AND NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE enabled=1 AND (kind NOT IN (" +
-            string.Join(",",parameters) + ") OR protocol_version<>2))" +
-            " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
+            " AND " + manifest + " THEN 1 ELSE 0 END;";
         command.Parameters.Add("@note", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
         command.Parameters.Add("@numeric", SqlDbType.NVarChar, 64).Value = SqlPurchasePriceKeyCommand.FixtureKind;
         command.Parameters.Add("@needNote", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.Note) != 0;
@@ -183,10 +198,6 @@ internal static class SqlFeedSnapshot
         command.Parameters.Add("@articles", SqlDbType.NVarChar, 64).Value = SqlTotalsArticleCommand.FixtureKind;
         command.Parameters.Add("@needProcurement", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ProcurementAll) != 0;
         command.Parameters.Add("@needArticles", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ContractTotalsArticles) != 0;
-        // Use the installer/executor's closed list; unknown notifications
-        // still force the existing conservative rebootstrap.
-        for(var i=0;i<kinds.Length;i++)
-            command.Parameters.Add(parameters[i],SqlDbType.NVarChar,64).Value=kinds[i];
         using var cancellation = SqlReadCancellation.Register(command, token);
         return Equals(SqlReadCancellation.Scalar(command, token), 1);
     }

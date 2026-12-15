@@ -67,8 +67,8 @@ public sealed class SqlServerMetalLegacyImport
 
     private static string Revision(SqlConnection conn, SqlTransaction? tx)
     {
-        using var cmd = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=N'rev'", conn, tx);
-        return cmd.ExecuteScalar() as string ??
+        var revision = SqlWriteClientAdmission.ReadLegacyRevision(conn, transaction: tx);
+        return !string.IsNullOrWhiteSpace(revision) ? revision :
             throw new InvalidOperationException("Отсутствует meta.rev; миграция запрещена.");
     }
 

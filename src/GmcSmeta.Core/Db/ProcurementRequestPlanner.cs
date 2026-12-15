@@ -72,6 +72,26 @@ public static partial class ProcurementRequestPlanner
         return result;
     }
 
+    // The exported grouped rows are a print copy. Mark only the complete
+    // set of source rows for the supplier/options the user confirmed, never
+    // an arbitrary subset or duplicate ID supplied by the dialog.
+    internal static IReadOnlyList<SqlServerProcurement.BuyRow> RequireMarkedRequestRows(
+        ReportSnapshot snapshot, string supplier, bool onlyNew, IReadOnlyList<long> marked)
+    {
+        if(marked.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions ||
+            marked.Any(id=>id<=0) || marked.Distinct().Count()!=marked.Count)
+            throw new SqlWriteDependencyException("Отметка заявки требует полного допустимого пакета без повторных позиций.");
+        var ids=marked.ToHashSet();
+        var expected=CreateRows(snapshot.Rows,snapshot.Children,supplier,onlyNew,merge:false)
+            .SelectMany(row=>row.PositionIds).ToArray();
+        if(expected.Length!=marked.Count || !ids.SetEquals(expected))
+            throw new SqlWriteDependencyException("Состав сохранённой заявки не соответствует исходным строкам.");
+        var rows=snapshot.Rows.Where(row=>ids.Contains(row.PositionId)).ToArray();
+        if(rows.Length!=marked.Count)
+            throw new SqlWriteDependencyException("Не получены все уникальные исходные строки заявки.");
+        return rows;
+    }
+
     // Python print_shop_order: selected shop rows take precedence, including already
     // issued rows. With no selected shop rows use all queued/in-production shop rows.
     public static IReadOnlyList<SqlServerProcurement.BuyRow> SelectShopRows(

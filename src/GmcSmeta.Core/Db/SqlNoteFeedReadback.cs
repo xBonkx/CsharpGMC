@@ -156,6 +156,8 @@ public static class SqlNoteFeedReadback
     {
         token.ThrowIfCancellationRequested();
         if (page.RequiresResync) return new(SqlNoteFeedRefreshState.RequiresResync, [], page.Reason);
+        if (!page.HasValidContinuationFrom(ticket.Cursor))
+            return new(SqlNoteFeedRefreshState.RequiresResync, [], "InvalidFeedContinuation");
         if (ticket.View.IsTotalsArticles) return SqlTotalsArticleFeed.Plan(ticket, page, token);
         var targets = new Dictionary<long, SqlPositionFeedFields>();
         var procurements = new Dictionary<long, SqlPositionFeedFields>();
@@ -165,8 +167,8 @@ public static class SqlNoteFeedReadback
         foreach (var notification in page.Notifications)
         {
             token.ThrowIfCancellationRequested();
-            if (notification.ProtocolEpoch != ticket.Cursor.ProtocolEpoch)
-                return new(SqlNoteFeedRefreshState.RequiresResync, [], "NotificationEpochChanged");
+            if (!page.ContainsNotificationAfter(ticket.Cursor, notification))
+                return new(SqlNoteFeedRefreshState.RequiresResync, [], "InvalidNotificationWindow");
             foreach (var target in notification.Targets)
             {
                 if (SqlTrashForgetCommand.IsTrashOnlyTarget(target)) continue;

@@ -74,42 +74,102 @@ public static class SqlServerWorkspaceNavigation
         string connectionString, string? query, CancellationToken cancellationToken = default)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
+        using var conn = await SqlServerDatabase.OpenAsync(connectionString, cancellationToken).ConfigureAwait(false);
+        return await SearchOnConnectionAsync(conn, null, query, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static Task<(IReadOnlyList<SearchHit> Hits, SqlWriteFeedCursor Cursor)> SearchOwnedAsync(string connectionString, string nonce,
+        SqlWriteFeedCursor? displayed, string? query, CancellationToken token) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            return (SearchOnConnectionAsync(conn, tx, query, ct).GetAwaiter().GetResult(), cursor);
+        }, token);
+
+    private static async Task<IReadOnlyList<SearchHit>> SearchOnConnectionAsync(SqlConnection conn,
+        SqlTransaction? tx, string? query, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         var words = Words(query);
         var hits = new List<SearchHit>(240);
-        using var conn = await SqlServerDatabase.OpenAsync(connectionString, cancellationToken).ConfigureAwait(false);
-
-        using (var cmd = new SqlCommand(
-            "SELECT TOP (60) id,name,archived FROM dbo.objects WHERE " +
+        var objectSql = "SELECT TOP (60) id,name,archived FROM dbo.objects WHERE " +
             (words.Length == 0 ? "archived=0" : MatchSql(["name", "customer", "address"], words)) +
-            " ORDER BY archived,name,id", conn) { CommandTimeout = 15 })
-        {
-            AddWords(cmd, words);
-            using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                hits.Add(new SearchHit("object", Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), 0, 0,
-                    reader.GetString(1), SqlFlag.Read(reader, 2) ? "Архив" : ""));
-            }
-        }
+            " ORDER BY archived,name,id";
 
+        // Empty search and legacy connections retain the original independent
+        // object query. Owned nonempty searches use one consistent hit batch.
+        if (tx is null || words.Length == 0)
+            await ReadOne(objectSql, 15, ReadObjects).ConfigureAwait(false);
         if (words.Length == 0) return hits;
 
         // The independent legal card is searchable even before its first annex.
         // Legacy schemas never reference agreement tables or annex_number.
-        var legalEnabled = await AgreementSearchEnabledAsync(conn, cancellationToken).ConfigureAwait(false);
-        if (legalEnabled)
-            await ReadAgreementHitsAsync(conn, words, hits, cancellationToken).ConfigureAwait(false);
-
-        using (var cmd = new SqlCommand(
-            "SELECT TOP (60) c.id,c.object_id,c.kind,c.name,c.number,c.[date],o.name," +
+        var legalEnabled = await AgreementSearchEnabledAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+        var contractSql = "SELECT TOP (60) c.id,c.object_id,c.kind,c.name,c.number,c.[date],o.name," +
             (legalEnabled ? "COALESCE(c.annex_number,N'') " : "N'' ") +
             "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE " +
             MatchSql(legalEnabled ? ["c.name", "c.number", "c.[date]", "o.name", "c.annex_number"] :
                 ["c.name", "c.number", "c.[date]", "o.name"], words) +
-            " ORDER BY c.id DESC", conn) { CommandTimeout = 15 })
+            " ORDER BY c.id DESC";
+        var positionSql = "SELECT TOP (60) p.id,p.name,s.contract_id,c.object_id,s.name,c.name,o.name " +
+            "FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id " +
+            "JOIN dbo.contracts c ON c.id=s.contract_id JOIN dbo.objects o ON o.id=c.object_id " +
+            "WHERE NULLIF(LTRIM(RTRIM(p.name)),N'') IS NOT NULL AND " +
+            MatchSql(["p.name"], words) + " ORDER BY p.id DESC";
+
+        if (tx is not null)
         {
+            SqlFeedSnapshot.RequireSnapshot(conn, tx);
+            using var cmd = new SqlCommand(objectSql + ";" +
+                (legalEnabled ? AgreementSearchSql(words) + ";" : "") +
+                contractSql + ";" + positionSql + ";", conn, tx) { CommandTimeout = 20 };
             AddWords(cmd, words);
             using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            async Task Next()
+            {
+                if (!await reader.NextResultAsync(cancellationToken).ConfigureAwait(false))
+                    throw new InvalidOperationException("Неполный пакет поиска SQL Server.");
+            }
+            await ReadObjects(reader).ConfigureAwait(false);
+            if (legalEnabled)
+            {
+                await Next().ConfigureAwait(false);
+                await AppendAgreementHitsAsync(reader, hits, cancellationToken).ConfigureAwait(false);
+            }
+            await Next().ConfigureAwait(false);
+            await ReadContracts(reader).ConfigureAwait(false);
+            await Next().ConfigureAwait(false);
+            await ReadPositions(reader).ConfigureAwait(false);
+            if (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("Лишний результат пакета поиска SQL Server.");
+        }
+        else
+        {
+            if (legalEnabled)
+                await ReadAgreementHitsAsync(conn, tx, words, hits, cancellationToken).ConfigureAwait(false);
+            await ReadOne(contractSql, 15, ReadContracts).ConfigureAwait(false);
+            await ReadOne(positionSql, 20, ReadPositions).ConfigureAwait(false);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return hits;
+
+        async Task ReadOne(string sql, int timeout, Func<SqlDataReader, Task> read)
+        {
+            using var cmd = new SqlCommand(sql, conn, tx) { CommandTimeout = timeout };
+            AddWords(cmd, words);
+            using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await read(reader).ConfigureAwait(false);
+        }
+
+        async Task ReadObjects(SqlDataReader reader)
+        {
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                hits.Add(new SearchHit("object", Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), 0, 0,
+                    reader.GetString(1), SqlFlag.Read(reader, 2) ? "Архив" : ""));
+        }
+
+        async Task ReadContracts(SqlDataReader reader)
+        {
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 var kind = reader.IsDBNull(2) ? "" : reader.GetString(2);
@@ -123,45 +183,45 @@ public static class SqlServerWorkspaceNavigation
             }
         }
 
-        using (var cmd = new SqlCommand(
-            "SELECT TOP (60) p.id,p.name,s.contract_id,c.object_id,s.name,c.name,o.name " +
-            "FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id " +
-            "JOIN dbo.contracts c ON c.id=s.contract_id JOIN dbo.objects o ON o.id=c.object_id " +
-            "WHERE NULLIF(LTRIM(RTRIM(p.name)),N'') IS NOT NULL AND " +
-            MatchSql(["p.name"], words) + " ORDER BY p.id DESC", conn) { CommandTimeout = 20 })
+        async Task ReadPositions(SqlDataReader reader)
         {
-            AddWords(cmd, words);
-            using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 hits.Add(new SearchHit("position", Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture), Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture),
                     Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), reader.GetString(1),
                     reader.GetString(6) + " › " + reader.GetString(5) + " › " + reader.GetString(4)));
         }
-        return hits;
     }
 
-    private static async Task<bool> AgreementSearchEnabledAsync(SqlConnection conn, CancellationToken token)
+    private static async Task<bool> AgreementSearchEnabledAsync(SqlConnection conn, SqlTransaction? tx, CancellationToken token)
     {
         using var cmd = new SqlCommand("SELECT CASE WHEN OBJECT_ID(N'dbo.agreements',N'U') IS NOT NULL " +
             "AND COL_LENGTH(N'dbo.contracts',N'agreement_id') IS NOT NULL " +
-            "AND COL_LENGTH(N'dbo.contracts',N'annex_number') IS NOT NULL THEN 1 ELSE 0 END", conn)
+            "AND COL_LENGTH(N'dbo.contracts',N'annex_number') IS NOT NULL THEN 1 ELSE 0 END", conn, tx)
             { CommandTimeout = 15 };
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(token).ConfigureAwait(false),
             CultureInfo.InvariantCulture) == 1;
     }
 
-    private static async Task ReadAgreementHitsAsync(SqlConnection conn, string[] words,
+    private static string AgreementSearchSql(string[] words) =>
+        "SELECT TOP (60) a.id,a.object_id,a.number,CONVERT(nvarchar(10),a.agreement_date,104),a.subject,o.name " +
+        "FROM dbo.agreements a JOIN dbo.objects o ON o.id=a.object_id " +
+        "WHERE a.archived=0 AND o.archived=0 AND " +
+        MatchSql(["a.number", "CONVERT(nvarchar(10),a.agreement_date,104)", "a.subject",
+            "a.customer_full", "a.cust_org", "a.contractor_full", "o.name"], words) +
+        " ORDER BY a.id DESC";
+
+    private static async Task ReadAgreementHitsAsync(SqlConnection conn, SqlTransaction? tx, string[] words,
         List<SearchHit> hits, CancellationToken token)
     {
-        using var cmd = new SqlCommand(
-            "SELECT TOP (60) a.id,a.object_id,a.number,CONVERT(nvarchar(10),a.agreement_date,104),a.subject,o.name " +
-            "FROM dbo.agreements a JOIN dbo.objects o ON o.id=a.object_id " +
-            "WHERE a.archived=0 AND o.archived=0 AND " +
-            MatchSql(["a.number", "CONVERT(nvarchar(10),a.agreement_date,104)", "a.subject",
-                "a.customer_full", "a.cust_org", "a.contractor_full", "o.name"], words) +
-            " ORDER BY a.id DESC", conn) { CommandTimeout = 15 };
+        using var cmd = new SqlCommand(AgreementSearchSql(words), conn, tx) { CommandTimeout = 15 };
         AddWords(cmd, words);
         using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+        await AppendAgreementHitsAsync(reader, hits, token).ConfigureAwait(false);
+    }
+
+    private static async Task AppendAgreementHitsAsync(SqlDataReader reader, List<SearchHit> hits,
+        CancellationToken token)
+    {
         while (await reader.ReadAsync(token).ConfigureAwait(false))
         {
             string S(int i) => reader.IsDBNull(i) ? "" : reader.GetString(i);
@@ -189,9 +249,7 @@ public static class SqlServerWorkspaceNavigation
         using var conn = token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Open(connectionString);
-        string Revision() => token.CanBeCanceled
-            ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Revision(conn);
+        string Revision() => SqlReadCancellation.Revision(conn, token);
         var before = Revision();
         if (string.IsNullOrWhiteSpace(before) || (expectedRevision is not null && before != expectedRevision))
             throw new DBConcurrencyException("Смета или каталог изменились. Обновите данные и повторите поиск.");
@@ -202,11 +260,39 @@ public static class SqlServerWorkspaceNavigation
         return (rows, before);
     }
 
+    internal static Task<(IReadOnlyList<CatalogEntry> Rows,SqlWriteFeedCursor Cursor)> CatalogOwnedPageAsync(
+        string cs,string nonce,string? query,int skip,int take,SqlWriteFeedCursor? displayed,CancellationToken token)
+    {
+        if(skip<0 || take is <1 or >500) throw new ArgumentOutOfRangeException(nameof(take));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+            return (ReadCatalogPage(conn,query,skip,take,true,ct,tx),cursor);
+        },token);
+    }
+
+    internal static Task<IReadOnlyList<PriceHistoryEntry>> CatalogOwnedHistoryAsync(string cs,string nonce,
+        CatalogEntry displayed,SqlWriteFeedCursor cursor,CancellationToken token)
+    {
+        if(displayed.Id<=0) throw new ArgumentOutOfRangeException(nameof(displayed));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,cursor);
+            var current=ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id);
+            // The currently selected row is re-read by ID because the global
+            // protocol cursor alone does not witness catalog identity/usage.
+            if(current.Count!=1 || current[0]!=displayed)
+                throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
+            return ReadPriceHistory(conn,tx,displayed.Id,ct);
+        },token);
+    }
+
     // Resolve the stable catalog page before calculating its position-dependent
     // projections. Preserve both prices from the same latest priced position.
-    internal static string CatalogPageSql(string[] words, bool includeUsageCount) =>
+    internal static string CatalogPageSql(string[] words, bool includeUsageCount,bool exactItem=false) =>
         ";WITH catalog_page AS (SELECT c.id,c.name,c.unit FROM dbo.catalog_items c WHERE " +
         MatchSql(["c.name"], words) +
+        (exactItem ? " AND c.id=@catalog_id" : "") +
         " ORDER BY c.name,c.id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY) " +
         "SELECT c.id,c.name,c.unit,COALESCE(latest.price,0),COALESCE(latest.purchase_price,0)," +
         (includeUsageCount ? "(SELECT COUNT_BIG(*) FROM dbo.positions p WHERE p.catalog_item_id=c.id) " : "CAST(0 AS bigint) ") +
@@ -216,11 +302,12 @@ public static class SqlServerWorkspaceNavigation
         "ORDER BY c.name,c.id";
 
     private static IReadOnlyList<CatalogEntry> ReadCatalogPage(SqlConnection conn, string? query,
-        int skip, int take, bool includeUsageCount, CancellationToken token)
+        int skip, int take, bool includeUsageCount, CancellationToken token,SqlTransaction? tx=null,long? exactItem=null)
     {
         token.ThrowIfCancellationRequested();
         var words = Words(query);
-        using var cmd = new SqlCommand(CatalogPageSql(words, includeUsageCount), conn) { CommandTimeout = 30 };
+        using var cmd = new SqlCommand(CatalogPageSql(words, includeUsageCount,exactItem.HasValue), conn,tx) { CommandTimeout = 30 };
+        if(exactItem is long id) cmd.Parameters.Add("@catalog_id",SqlDbType.BigInt).Value=id;
         AddWords(cmd, words);
         cmd.Parameters.Add("@skip", SqlDbType.Int).Value = skip;
         cmd.Parameters.Add("@take", SqlDbType.Int).Value = take;
@@ -255,12 +342,20 @@ public static class SqlServerWorkspaceNavigation
         using var conn = token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Open(connectionString);
-        string Revision() => token.CanBeCanceled
-            ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
-            : SqlServerDatabase.Revision(conn);
+        string Revision() => SqlReadCancellation.Revision(conn, token);
         var before = Revision();
         if (string.IsNullOrWhiteSpace(before) || (expectedRevision is not null && before != expectedRevision))
             throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
+        var rows=ReadPriceHistory(conn,null,catalogId,token);
+        if (before != Revision())
+            throw new DBConcurrencyException("История цен изменилась. Обновите страницу.");
+        token.ThrowIfCancellationRequested();
+        return rows;
+    }
+
+    private static IReadOnlyList<PriceHistoryEntry> ReadPriceHistory(SqlConnection conn,SqlTransaction? tx,
+        long catalogId,CancellationToken token)
+    {
         using var cmd = new SqlCommand(
             "SELECT TOP (500) p.id,COALESCE(o.name,N'')," +
             "CONCAT(CASE c.kind WHEN N'main' THEN N'Договор' WHEN N'dop' THEN N'ДС' ELSE N'КП' END," +
@@ -270,7 +365,7 @@ public static class SqlServerWorkspaceNavigation
             "COALESCE(s.name,N''),p.qty,COALESCE(p.price,0),COALESCE(p.purchase_price,0) " +
             "FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id " +
             "JOIN dbo.contracts c ON c.id=s.contract_id JOIN dbo.objects o ON o.id=c.object_id " +
-            "WHERE p.catalog_item_id=@id ORDER BY p.id DESC", conn) { CommandTimeout = 30 };
+            "WHERE p.catalog_item_id=@id ORDER BY p.id DESC", conn,tx) { CommandTimeout = 30 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = catalogId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         var rows = new List<PriceHistoryEntry>();
@@ -286,9 +381,6 @@ public static class SqlServerWorkspaceNavigation
                 Convert.ToDecimal(r.GetValue(7), CultureInfo.InvariantCulture)));
         }
         token.ThrowIfCancellationRequested();
-        if (before != Revision())
-            throw new DBConcurrencyException("История цен изменилась. Обновите страницу.");
-        token.ThrowIfCancellationRequested();
         return rows;
     }
 
@@ -302,11 +394,11 @@ public static class SqlServerWorkspaceNavigation
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
-        var before = SqlServerDatabase.Revision(conn);
+        var before = SqlWriteClientAdmission.ReadLegacyRevision(conn);
         if (string.IsNullOrWhiteSpace(before))
             throw new DBConcurrencyException("Ревизия справочника отсутствует.");
         var rows = read(conn);
-        if (before != SqlServerDatabase.Revision(conn))
+        if (before != SqlWriteClientAdmission.ReadLegacyRevision(conn))
             throw new DBConcurrencyException("Справочник изменён другим сотрудником. Повторите загрузку.");
         return rows;
     }

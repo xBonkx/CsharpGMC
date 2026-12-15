@@ -122,8 +122,17 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("SqlTagUpdateCommand.Create(nonce",ui);
         Assert.Contains("queue.EnqueueScoped(prepared, _tagOrder.Reserve())",ui);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32",ui);
-        Assert.Contains("pending.Command.RequireReadback(fresh, result)",ui);
+        Assert.Contains("pending.Command.AssessReadback(fresh, result)",ui);
         Assert.Contains("_pendingTag is not null) { e.Cancel = true; return; }",ui);
+        Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this,",ui);
+        Assert.Contains("() => _pendingTag is not null || _operation.IsBusy && _readCancellation is null",ui);
+        var guard=Source("GmcSmeta.App/ReferenceWindowOperation.cs");
+        Assert.Contains("for (var owner = window.Owner; owner is not null; owner = owner.Owner)",guard);
+        Assert.Contains("owner.Closing += Guard;",guard);
+        Assert.Contains("foreach (var owner in owners) owner.Closing -= Guard;",guard);
+        Assert.Contains("window.Closed += Detach;",guard);
+        Assert.Contains("if (!pending()) return;",guard);
+        Assert.Contains("e.Cancel = true;",guard);
         Assert.Contains("SqlTagUpdateCommand.CreateNew(",ui);
         Assert.Contains("SqlTagUpdateCommand.CreateDelete(",ui);
         Assert.Contains("SqlTagUpdateCommand.CaptureDeleteOwnedSchema32Async",ui);
@@ -150,8 +159,13 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("SqlActLifecycleCommand.CreationMarker",scoped);
         Assert.Contains("SqlWriteEntity.Object",scoped);
         Assert.Contains("current != original",scoped);
-        Assert.True(ui.IndexOf("pending.Command.RequireReadback(fresh, result)",StringComparison.Ordinal) <
+        Assert.True(ui.IndexOf("pending.Command.AssessReadback(fresh, result)",StringComparison.Ordinal) <
             ui.IndexOf("PublishTagRows(fresh.Rows",StringComparison.Ordinal));
+        var settle=ui[ui.IndexOf("private async Task ResolveScopedTagAsync",StringComparison.Ordinal)..];
+        var publish=settle.IndexOf("PublishTagRows(fresh.Rows",StringComparison.Ordinal);
+        Assert.True(publish>=0 && settle.IndexOf("_pendingTag = null;",publish,StringComparison.Ordinal)>publish);
+        Assert.Contains("if(operation==Operation.Create && next.IsCompletedContinuationOf(cursor))",scoped);
+        Assert.Contains("if(!snapshot.Cursor.IsCompletedContinuationOf(cursor)) return (false,null);",scoped);
     }
 
     [Fact]
@@ -199,6 +213,33 @@ public sealed class ReferenceWriteSafetyTests
             original with { Row=row with { Documents=1 } },Guid.NewGuid(),Guid.NewGuid()));
         Assert.Throws<ArgumentException>(()=>SqlTagUpdateCommand.CreateDelete(nonce,
             original with { Objects=[new(10,"tag_a"),new(10,"tag_a")] },Guid.NewGuid(),Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void ConfirmedTagReadbackDistinguishesExactCurrentAndSupersededEvidence()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),5,2,1);
+        var next=new SqlWriteFeedCursor(cursor.ProtocolEpoch,6,2,1);
+        var row=new SqlServerWorkspaceNavigation.TagEntry(7,"tag_a","A","{}","old",0,0);
+        var update=SqlTagUpdateCommand.Create(nonce,cursor,row,row with { Note="after" },Guid.NewGuid(),Guid.NewGuid());
+        static SqlWriteExecutionResult Confirm(SqlTagUpdateCommand command)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var updated=row with { Note="after", Rules=(string)update.Intent.Changes.Single(c=>c.Target.Field=="rules").Desired.Value! };
+        var ack=Confirm(update);
+        Assert.Equal((true,(long?)7),update.AssessReadback(new(next,[updated]),ack));
+        Assert.Equal((false,(long?)null),update.AssessReadback(new(next,[updated with { Note="peer" }]),ack));
+        Assert.Equal((false,(long?)null),update.AssessReadback(new(next,[]),ack));
+        Assert.Equal((false,(long?)null),update.AssessReadback(new(new(Guid.NewGuid(),6,2,1),[updated]),ack));
+        var delete=SqlTagUpdateCommand.CreateDelete(nonce,new(cursor,row,[]),Guid.NewGuid(),Guid.NewGuid());
+        Assert.Equal((true,(long?)null),delete.AssessReadback(new(next,[]),Confirm(delete)));
+        Assert.Equal((false,(long?)null),delete.AssessReadback(new(next,[row]),Confirm(delete)));
+        Assert.Throws<InvalidOperationException>(()=>update.AssessReadback(new(next,[updated]),Confirm(delete)));
+        var create=SqlTagUpdateCommand.CreateNew(nonce,cursor,row with { Id=0,Key="" },Guid.NewGuid(),Guid.NewGuid());
+        var created=row with { Id=8,Key="tag_b", Rules=updated.Rules };
+        Assert.Equal((true,(long?)8),create.AssessReadback(new(next,[created],8),Confirm(create)));
+        Assert.Equal((false,(long?)null),create.AssessReadback(new(next,[created]),Confirm(create)));
+        Assert.Equal((false,(long?)null),create.AssessReadback(new(next,[created with { Note="peer" }],8),Confirm(create)));
     }
 
     [Fact]

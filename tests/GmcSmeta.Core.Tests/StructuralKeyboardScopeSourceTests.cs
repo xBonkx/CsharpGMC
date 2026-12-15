@@ -15,13 +15,31 @@ public sealed class StructuralKeyboardScopeSourceTests
     public void InsertAndBracketRoutesShareExactKeyboardGate()
     {
         var source = Source("EstimateView.Undo.cs");
-        Assert.Contains("if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;", source);
-        Assert.Contains("if (CanRunStructuralKeyboardCommand(positionInsert: false, allowEmptyRoot: false))", source);
-        Assert.Contains("AddRow_Click(sender, e);", source);
-        Assert.Contains("AddComponent_Click(sender, e);", source);
-        Assert.Contains("AddSection_Click(sender, e);", source);
-        Assert.Contains("AddSubsection_Click(sender, e);", source);
-        Assert.Contains("IndentSelectedAsync(key == Key.Oem6)", source);
+        var bracketAt=source.IndexOf("if (inTable && ctrl && (e.Key == Key.Oem6 || e.Key == Key.Oem4))",StringComparison.Ordinal);
+        var insertAt=source.IndexOf("if (inTable && key == Key.Insert)",StringComparison.Ordinal);
+        var altAt=source.IndexOf("if (inTable && modifiers == ModifierKeys.Alt)",insertAt,StringComparison.Ordinal);
+        Assert.True(bracketAt>=0 && insertAt>bracketAt && altAt>insertAt);
+        var bracket=source[bracketAt..insertAt];
+        Assert.Contains("if (_scopedReadNonce is not null",bracket);
+        Assert.Contains("? EstimateGrid.IsKeyboardFocusWithin && CanStartScopedIndent(EstimateGrid.SelectedItem as EditableEstimateRow, key == Key.Oem6)",bracket);
+        Assert.Contains(": CanRunStructuralKeyboardCommand(positionInsert: false, allowEmptyRoot: false))",bracket);
+        Assert.Contains("IndentSelectedAsync(key == Key.Oem6)",bracket);
+
+        var insert=source[insertAt..altAt];
+        var firstDispatch=insert.IndexOf("AddRow_Click(sender, e);",StringComparison.Ordinal);
+        Assert.True(firstDispatch>0);
+        var gate=insert[..firstDispatch];
+        Assert.Contains("if (_scopedReadNonce is not null)",gate);
+        Assert.Contains("ContextMenuTarget.KeyboardCell(EstimateGrid)",gate);
+        Assert.Contains("modifiers is not (ModifierKeys.None or ModifierKeys.Shift) || !cell.IsValid || cell.Item is not EditableEstimateRow anchor",gate);
+        Assert.Contains("!ReferenceEquals(EstimateGrid.SelectedItem, anchor)",gate);
+        Assert.Contains("!CanStartScopedPositionInsert(anchor,component:modifiers==ModifierKeys.Shift)) return;",gate);
+        Assert.Contains("else if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;",gate);
+        Assert.Contains("if (modifiers == ModifierKeys.None) { AddRow_Click(sender, e);",insert);
+        Assert.Contains("if (modifiers == ModifierKeys.Shift) { AddComponent_Click(sender, e);",insert);
+        Assert.Contains("if (ctrlShift) { AddSection_Click(sender, e);",insert);
+        Assert.Contains("if (modifiers == (ModifierKeys.Control | ModifierKeys.Alt))",insert);
+        Assert.Contains("AddSubsection_Click(sender, e);",insert);
     }
 
     [Fact]
@@ -80,4 +98,80 @@ public sealed class StructuralKeyboardScopeSourceTests
         Assert.Contains("!ReferenceEquals(EstimateGrid.SelectedItem, selected)", route);
         Assert.Contains("_serverRevision != revision", route);
     }
+    [Fact]
+    public void QueuedPositionInsertRechecksOwnerAndUsesPinnedSqlTarget()
+    {
+        var source = Source("EstimateView.Sections.cs");
+        var entry = source.IndexOf("private async Task AddPositionAsync", StringComparison.Ordinal);
+        Assert.True(entry >= 0);
+        var wait = source.IndexOf("await _writeLock.WaitReservedAsync(reservation);", entry, StringComparison.Ordinal);
+        Assert.True(wait > entry);
+        var guard = source.IndexOf("if (!ActiveEstimateWriter() || _contractId != contractId || _sqlConnectionString != connectionString ||", wait, StringComparison.Ordinal);
+        Assert.True(guard > wait);
+        var write = source.IndexOf("SqlServerDatabase.AddPosition(", guard, StringComparison.Ordinal);
+        Assert.True(write > guard);
+        Assert.Contains("var contractId = _contractId;", source[entry..wait]);
+        Assert.Contains("var connectionString = _sqlConnectionString;", source[entry..wait]);
+        Assert.Contains("baseline.ContractId != contractId", source[guard..write]);
+        Assert.Contains("connectionString, contractId, systemId, realAfterId, realParentId", source[write..]);
+    }
+
+    [Fact]
+    public void OwnedPositionFocusRequiresTheExactPublishedNativeRowAndOwner()
+    {
+        var route=Source("EstimateView.ScopedRootInsert.cs");
+        var focus=route[route.IndexOf("private void PrepareScopedInsertedPositionSelection",StringComparison.Ordinal)
+            ..route.IndexOf("private bool CanStartScopedPositionInsert",StringComparison.Ordinal)];
+        var setting=focus.IndexOf("_focusAfterReload=",StringComparison.Ordinal);
+        Assert.True(setting>0);
+        var guard=focus[..setting];
+        Assert.Contains("pending.Command.Intent.ClientSessionId!=_scopedSession",guard);
+        Assert.Contains("root.FixtureNonce!=_scopedReadNonce",guard);
+        Assert.Contains("loaded.Estimate is not { } displayed || displayed.ContractId!=_contractId",guard);
+        Assert.Contains("root.MatchesCreatedPositionProjection(displayed,createdId)",guard);
+        Assert.Contains("MatchesScopedStructuralChange(loaded,change)",guard);
+        Assert.Contains("_focusAfterReload=(int)createdId",focus);
+    }
+
+    [Fact]
+    public void OwnedPositionInsertBindsDisplayedVisitAndResolvesGeneratedHistoryBeforeDispatch()
+    {
+        var route=Source("EstimateView.ScopedRootInsert.cs");
+        Assert.Contains("_scopedPositionInsertOriginals is not { } originals",route);
+        Assert.Contains("!originals.TryGetValue(row.Source.SystemId,out var original)",route);
+        Assert.DoesNotContain("CaptureForDisplayedAsync",route);
+        var insert=route.IndexOf("private async Task InsertScopedPositionAsync",StringComparison.Ordinal);
+        var capture=route.IndexOf("var owner=_scopedSession;",insert,StringComparison.Ordinal);
+        var anchor=route.IndexOf("long? parent=component?source.ParentPositionId??row.Id:null;",capture,StringComparison.Ordinal);
+        var commit=route.IndexOf("GridEditInteraction.TryCommitEditor",anchor,StringComparison.Ordinal);
+        var guard=route.IndexOf("_scopedSession!=owner || _sqlConnectionString!=cs",commit,StringComparison.Ordinal);
+        var dispatch=route.IndexOf("SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner,after,parent)",guard,StringComparison.Ordinal);
+        Assert.True(insert>=0 && capture>insert && anchor>capture && commit>anchor && guard>commit && dispatch>guard);
+        Assert.Contains("!ReferenceEquals(originals,_scopedPositionInsertOriginals)",route[guard..dispatch]);
+        Assert.Contains("!ReferenceEquals(EstimateGrid.CurrentItem,row)",route[guard..dispatch]);
+        Assert.Contains("!CanStartScopedPositionInsert(row,component)",route[guard..dispatch]);
+        Assert.Contains("_scopedCursor?.IsCompletedContinuationOf(cursor)!=true",route[commit..dispatch]);
+        var workspace = new DirectoryInfo(AppContext.BaseDirectory);
+        while (workspace is not null && !File.Exists(Path.Combine(workspace.FullName, "src", "GmcSmeta.Core", "Db", "SqlRootPositionInsertCommand.cs")))
+            workspace = workspace.Parent;
+        Assert.NotNull(workspace);
+        var adapter=File.ReadAllText(Path.Combine(workspace!.FullName, "src", "GmcSmeta.Core", "Db", "SqlRootPositionInsertCommand.cs"));
+        Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(displayed)", adapter);
+        Assert.DoesNotContain("checkpoint.Cursor.Version!=displayed.Version", adapter);
+        Assert.Contains("!ReferenceEquals(cursor,_scopedCursor)",route);
+        Assert.Contains("original.Identity!=identity",route);
+        Assert.Contains("original.Name!=section.Source.Name",route);
+        Assert.DoesNotContain("SqlServerDatabase.AddPosition",route);
+        Assert.DoesNotContain("new ContractCellSaveQueue",route);
+        Assert.Contains("_scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) != true",route);
+        Assert.Contains("writeGuard: RootInsertReady",Source("EstimateView.TemporaryView.cs"));
+        Assert.Contains("await TryRunScopedRootHistoryAsync(undo, previous)",Source("EstimateView.ScopedDiscount.cs"));
+        var resolve=route.IndexOf("ResolveConfirmedNativeIdAsync",StringComparison.Ordinal);
+        var current=route.IndexOf("(undo?_scopedUndo:_scopedRedo)[^1]!=previous",StringComparison.Ordinal);
+        var submit=route.IndexOf("await SubmitScopedEstimateAsync",current,StringComparison.Ordinal);
+        Assert.True(resolve>=0 && current>resolve && submit>current);
+        Assert.Contains("root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id)",route);
+        Assert.Contains("root.CreateRedo(owner,previous.Result,Guid.NewGuid())",route);
+    }
+
 }

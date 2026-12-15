@@ -88,9 +88,8 @@ public static partial class SqlServerStages
             }
             else
             {
-                var scaled = StageAllocationCommandPolicy.ScaleChild(r.IsDBNull(8) ? 0d : r.GetDouble(8),
+                qty = StageAllocationCommandPolicy.ScaleChild(r.IsDBNull(8) ? 0d : r.GetDouble(8),
                     expected.Row.Qty, expected.Quantity);
-                qty = (double)Convert.ToDecimal(scaled, CultureInfo.InvariantCulture);
             }
             if (!SqlWriteValue.From(r.GetDouble(7)).Equals(SqlWriteValue.From(qty)) ||
                 r.IsDBNull(9) || r.GetString(9) != StageQtyFormulas(r.IsDBNull(10) ? null : r.GetString(10), null))

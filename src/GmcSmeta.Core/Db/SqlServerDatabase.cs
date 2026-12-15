@@ -95,11 +95,13 @@ public static partial class SqlServerDatabase
         }
     }
 
+    internal const string RevisionSql = "SELECT [value] FROM dbo.meta WHERE [key] = N'rev'";
+
     public static string Revision(DbConnection conn)
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT [value] FROM dbo.meta WHERE [key] = N'rev'";
-        return Convert.ToString(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) ?? "";
+        cmd.CommandText = SqlWriteClientAdmission.LegacyRevisionSql;
+        return SqlWriteClientAdmission.DecodeLegacyRevision(cmd.ExecuteScalar());
     }
 
     /// <summary>Read the same global revision, with cancellation of the SQL command.</summary>
@@ -109,10 +111,10 @@ public static partial class SqlServerDatabase
         token.ThrowIfCancellationRequested();
         using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
-        cmd.CommandText = "SELECT [value] FROM dbo.meta WHERE [key] = N'rev'";
+        cmd.CommandText = SqlWriteClientAdmission.LegacyRevisionSql;
         var value = await cmd.ExecuteScalarAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+        return SqlWriteClientAdmission.DecodeLegacyRevision(value);
     }
 
     /// <summary>Open a guarded SQL connection with cancellation through login and schema checks.</summary>
@@ -261,11 +263,9 @@ public static partial class SqlServerDatabase
         using var conn = Open(connectionString);
         using var transactionTiming = StartupTrace.Measure("save_cell_serializable_transaction");
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        using var revCmd = new SqlCommand(
-            "SELECT [value] FROM dbo.meta WITH (UPDLOCK, HOLDLOCK) WHERE [key] = N'rev'", conn, tx);
         string? currentRev;
         using (StartupTrace.Measure("save_cell_revision_lock"))
-            currentRev = Convert.ToString(revCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+            currentRev = LockRevision(conn, tx);
         if (currentRev is null)
             return SaveResult.Fail("Нет метки ревизии в SQL Server.", expectedRevision);
         var merged = !string.Equals(currentRev, expectedRevision, StringComparison.Ordinal);
@@ -764,136 +764,10 @@ public static partial class SqlServerDatabase
         CellWriteBaseline? before;
         try { before = RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision, currentRev, documentBaseline); }
         catch (DBConcurrencyException ex) { return InsertPositionResult.Fail(ex.Message, currentRev); }
-        if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
-            return InsertPositionResult.Fail("КП в архиве. Сначала верните его в работу.", currentRev);
-
-        long objectId;
-        string documentName;
-        using (var system = new SqlCommand(
-            createFirstSection
-                ? "SELECT c.locked,c.object_id,c.name FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
-                  "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id WHERE c.id=@contract " +
-                  "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 AND c.stage_of IS NULL"
-                : "SELECT c.locked, c.object_id, c.name FROM dbo.systems sy WITH (UPDLOCK, HOLDLOCK) " +
-            "JOIN dbo.contracts c WITH (UPDLOCK,HOLDLOCK) ON c.id = sy.contract_id " +
-            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
-            "WHERE sy.id = @system AND c.id = @contract AND ISNULL(o.archived,0)=0 " +
-            "AND ISNULL(c.stage_rest,0)=0", conn, tx))
-        {
-            system.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
-            system.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            using var reader = system.ExecuteReader();
-            if (!reader.Read())
-                return InsertPositionResult.Fail("Раздел больше не принадлежит этому документу.", currentRev);
-            if (Convert.ToBoolean(reader.GetValue(0), CultureInfo.InvariantCulture))
-                return InsertPositionResult.Fail("Подписанная смета заблокирована.", currentRev);
-            objectId = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
-            documentName = reader.IsDBNull(2) ? "" : reader.GetString(2);
-        }
-
-        if (createFirstSection)
-        {
-            // Verify the empty document under the same revision and transaction locks.
-            using (var exists = new SqlCommand(
-                "SELECT COUNT_BIG(*) FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) WHERE contract_id=@contract", conn, tx))
-            {
-                exists.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                if (SqlInteger.RequireInt64(exists.ExecuteScalar()) != 0)
-                    return InsertPositionResult.Fail("В документе уже есть раздел. Обнови смету.", currentRev);
-            }
-            const string firstSectionName = "Новый раздел";
-            using (var insertSection = new SqlCommand(
-                "INSERT INTO dbo.systems (contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src) " +
-                "OUTPUT INSERTED.id VALUES (@contract,@name,0,NULL,NULL,N'',N'',NULL)", conn, tx))
-            {
-                insertSection.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                insertSection.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = firstSectionName;
-                systemId = SqlInteger.RequireInt64(insertSection.ExecuteScalar());
-            }
-            using var sectionLog = new SqlCommand(
-                "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
-                "VALUES (@time,@user,N'system',@id,N'create',@details,@contract,@object)", conn, tx);
-            sectionLog.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
-            sectionLog.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-            sectionLog.Parameters.Add("@id", SqlDbType.BigInt).Value = systemId;
-            sectionLog.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = $"{documentName}: {firstSectionName}";
-            sectionLog.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            sectionLog.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-            sectionLog.ExecuteNonQuery();
-        }
-
-        var positions = new List<(long Id, long? Parent, int Order, bool OutOfKp)>();
-        using (var list = new SqlCommand(
-            "SELECT id, parent_id, [order], out_of_kp FROM dbo.positions WITH (UPDLOCK, HOLDLOCK) " +
-            "WHERE system_id = @system ORDER BY [order],id", conn, tx))
-        {
-            list.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
-            using var reader = list.ExecuteReader();
-            while (reader.Read())
-                positions.Add((Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
-                    reader.IsDBNull(1) ? null : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture),
-                    Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture),
-                    !reader.IsDBNull(3) && Convert.ToBoolean(reader.GetValue(3), CultureInfo.InvariantCulture)));
-        }
-
-        var nextOrder = positions.Count == 0 ? 0 : checked(positions[^1].Order + 1);
-        if (parentId is long parent)
-        {
-            var parentRow = positions.FindIndex(p => p.Id == parent);
-            if (parentRow < 0 || positions[parentRow].Parent is not null || positions[parentRow].OutOfKp)
-                return InsertPositionResult.Fail("Родительская позиция изменилась.", currentRev);
-            var last = positions.Where(p => p.Id == parent || p.Parent == parent).Last();
-            nextOrder = checked(last.Order + 1);
-        }
-        else if (afterId is long anchorId)
-        {
-            var anchorIndex = positions.FindIndex(p => p.Id == anchorId);
-            if (anchorIndex < 0)
-                return InsertPositionResult.Fail("Позиция вставки уже отсутствует.", currentRev);
-            var root = positions[anchorIndex].Parent ?? anchorId;
-            var last = positions.Where(p => p.Id == root || p.Parent == root).Last();
-            nextOrder = checked(last.Order + 1);
-        }
-
-        // Shift with one SQL statement instead of one UPDATE per existing position (important for 2500+ rows).
-        using (var shift = new SqlCommand(
-            "UPDATE dbo.positions SET [order] = [order] + 1 " +
-            "WHERE system_id = @system AND [order] >= @at", conn, tx))
-        {
-            shift.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
-            shift.Parameters.Add("@at", SqlDbType.Int).Value = nextOrder;
-            shift.ExecuteNonQuery();
-        }
-
-        long id;
-        using (var insert = new SqlCommand(
-            "INSERT INTO dbo.positions (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price," +
-            "purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual," +
-            "work_price,cost_note,cost_color,work_sell,work_cost) " +
-            "OUTPUT INSERTED.id " +
-            "VALUES (@system,@parent,NULL,N'',N'',N'',N'шт',1,0,NULL,N'',N'',NULL,@at,0,N''," +
-            "NULL,NULL,NULL,N'',N'',NULL,NULL)", conn, tx))
-        {
-            insert.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
-            insert.Parameters.Add("@parent", SqlDbType.BigInt).Value =
-                parentId is null ? DBNull.Value : (object)parentId.Value;
-            insert.Parameters.Add("@at", SqlDbType.Int).Value = nextOrder;
-            id = SqlInteger.RequireInt64(insert.ExecuteScalar());
-        }
-
-        using (var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
-            "VALUES (@time,@user,N'position',@id,N'create',@details,@contract,@object)", conn, tx))
-        {
-            log.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
-            log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-            log.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
-                $"{documentName}: добавлена {(parentId is null ? "позиция" : "комплектующая")}";
-            log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-            log.ExecuteNonQuery();
-        }
+        var inserted = ApplyAddPosition(conn, tx, contractId, systemId, afterId, parentId, createFirstSection);
+        if (inserted.Error is { } error)
+            return InsertPositionResult.Fail(error, currentRev);
+        var id = inserted.PositionId;
 
         var identity = $"{Environment.UserName}@{Environment.MachineName}#{Environment.ProcessId}";
         var newRev = $"{identity}|{Guid.NewGuid():N}|{DateTime.Now:HH:mm:ss}";
@@ -908,7 +782,6 @@ public static partial class SqlServerDatabase
         tx.Commit();
         return new InsertPositionResult(true, id, null, newRev) { WriteReceipt = receipt };
     }
-
     private static bool JsonEquivalent(string? oldJson, string normalized)
     {
         try

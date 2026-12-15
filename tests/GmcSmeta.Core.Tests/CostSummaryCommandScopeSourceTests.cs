@@ -2,13 +2,83 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class CostSummaryCommandScopeSourceTests
 {
-    private static string Source(string file)
+    private static string Source(string file, string project = "GmcSmeta.App")
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file)))
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", project, file)))
             root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", project, file));
+    }
+
+    [Fact]
+    public void EmbeddedOwnedSummaryUsesExactNativeNumericOriginalsAndFullSelectors()
+    {
+        var source = Source("EstimateView.CostSummary.cs");
+        var gate = source.IndexOf("private bool ScopedSummaryInputReady", StringComparison.Ordinal);
+        var allowed = source.IndexOf("private bool SummaryCellAllowed", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && allowed > gate);
+        var eligibility = source[gate..allowed];
+        Assert.Contains("SummarySnapshotReady", eligibility);
+        Assert.Contains("ScopedEstimateReady(estimate)", eligibility);
+        Assert.Contains("!_summaryProjection.IsPending && !_summarySearchProjection.IsPending", eligibility);
+        Assert.Contains("_summaryDeferredRows is null", eligibility);
+        Assert.Contains("originals.Numbers.TryGetValue((id, field)", eligibility);
+        Assert.Contains("number.Identity.ProtocolEpoch == summary.ProtocolEpoch", eligibility);
+        Assert.Contains("!_summaryMissingOn", eligibility);
+        Assert.Contains("_summarySelectedSystems.Count == 0", eligibility);
+        Assert.Contains("string.IsNullOrWhiteSpace(SummarySearch.Text)", eligibility);
+        Assert.Contains("SqlCostGroupMode.System", eligibility);
+        Assert.Contains("SqlCostGroupMode.Same", eligibility);
+        Assert.Contains("SqlCostGroupMode.Supplier", eligibility);
+        Assert.Contains("ScopedSummaryFullSameIds", eligibility);
+        Assert.Contains("SummaryRecs.Where(r => r.Supplier == supplier).Select(r => r.Id)", eligibility);
+        Assert.Contains("SummaryRecs.Where(r => r.SystemId == row.SystemId).Select(r => r.Id)", eligibility);
+        Assert.Contains("SummaryRecs.Where(row => keys.Contains(MaterialsMerge.IdentityKey(row.Name, row.Unit)))", eligibility);
+        Assert.Contains("row.MemberIds.Select(id => originals.Numbers[(id, field)])", eligibility);
+        Assert.DoesNotContain("return ScopedSummaryUnfiltered &&", eligibility);
+        Assert.Contains("CreateOwnedLogicalGroup", eligibility);
+        Assert.Contains("CreateOwnedSummaryTransportCost", eligibility);
+        Assert.Contains("original.TransportNote is not null", eligibility);
+        Assert.Contains("ScopedArticleAvailable(original, article)", eligibility);
+        Assert.Contains("ScopedSummaryHasNumber(id, \"work_cost\"", eligibility);
+        Assert.Contains("PrepareScopedSummaryMarkup(row.MemberIds", eligibility);
+        foreach (var column in new[] { "qty", "m_ucost", "m_uprice", "w_ucost", "w_usell" })
+            Assert.Contains(column, source[source.IndexOf("private static string? ScopedSummaryNumericField", StringComparison.Ordinal)..gate]);
+        var commit = source.IndexOf("internal void SummaryGrid_CellEditEnding", allowed, StringComparison.Ordinal);
+        var owned = source.IndexOf("if (_scopedReadNonce is not null)", commit, StringComparison.Ordinal);
+        var legacy = source.IndexOf("_ = SummaryCommitAsync(column, ids, text, _summaryRevision);", commit, StringComparison.Ordinal);
+        Assert.True(owned > commit && legacy > owned);
+        Assert.Contains("if (!SummaryCellAllowed(row, column))", source[commit..owned]);
+        Assert.Contains("PrepareScopedSummaryNumeric(row, column, text)", source[owned..legacy]);
+        Assert.Contains("PrepareScopedSummaryTransport(row, column, text)", source[owned..legacy]);
+        Assert.Contains("SubmitScopedCellAsync(prepared, ids", source[owned..legacy]);
+        Assert.Contains("return;", source[owned..legacy]);
+        var readback = Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("pending?.Adapter is SqlPurchasePriceKeyCommand planning", readback);
+        Assert.Contains("if (planning.HasMarkupCostDependency) field |= SqlPositionFeedFields.WorkCost;", readback);
+        Assert.Contains("number.MatchesOwnedReadback(pending.Receipt, cells.Numbers)", readback);
+        Assert.Contains("pending.Intent.Changes.Select(change => change.Target.Id)", readback);
+        Assert.Contains("includeTransportNote: transportReadback", readback);
+        Assert.Contains("change.After.Equals(articles.TransportNote)", readback);
+        var markup = source[source.IndexOf("private bool ScopedSummaryMarkupReady", StringComparison.Ordinal)..
+            source.IndexOf("private string? _summaryTransferredSystemsRevision", StringComparison.Ordinal)];
+        Assert.Contains("SqlCostGroupMode.SummaryAll", markup);
+        Assert.Contains("FromOwnedSummarySameSelection", markup);
+        Assert.Contains("fullGroupIds: ScopedSummaryFullSameIds(keys)", markup);
+        Assert.Contains("CreateOwnedLogicalMarkup", markup);
+        Assert.Contains("ReferenceEquals(originals, _scopedSummaryNumbers)", markup);
+        Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)", markup);
+        Assert.Contains("visit != _summaryFeedVisit", markup);
+        Assert.Contains("var owner = _scopedCursor;", markup);
+        Assert.Contains("var session = _scopedSession;", markup);
+        Assert.Contains("!ReferenceEquals(estimate, _estimate)", markup);
+        Assert.Contains("contractId != _contractId || connection != _sqlConnectionString || session != _scopedSession", markup);
+        Assert.Contains("!ReferenceEquals(owner, _scopedCursor)", markup);
+        Assert.Contains("!SummaryWriteReady || contractId != _contractId || connection != _sqlConnectionString", markup);
+        Assert.Contains("!ReferenceEquals(data, _costSummaryData) || load != _summaryLoadVersion || mode != _summaryMode", markup);
+        Assert.Contains("await SubmitScopedCellAsync(prepared, ids, caption, \"markup\", input)", markup);
+        Assert.Contains("await ApplyScopedSummaryMarkupAsync(ids, allRows)", markup);
     }
 
     [Fact]
@@ -69,6 +139,73 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("if (!SummarySnapshotReady || _summaryCellWorkerActive ||", transfer);
         Assert.Contains("Данные сводной изменились во время подтверждения", transfer);
         Assert.DoesNotContain("MessageBox.Show", transfer);
+        Assert.Contains("await ApplyScopedSummaryTransferAsync();", transfer);
+        var scoped = source[source.IndexOf("private async Task ApplyScopedSummaryTransferAsync()", StringComparison.Ordinal)..start];
+        Assert.Contains("ReferenceEquals(original, _scopedSummaryTransfer)", scoped);
+        Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)", scoped);
+        Assert.Contains("SummaryTransferConfirmDialog.Confirm", scoped);
+        Assert.Contains("SqlSystemSmrTransferCommand.CreateOwnedSchema32", scoped);
+        Assert.Contains("SubmitScopedCellAsync", scoped);
+        var readback = Source("EstimateView.ScopedStructure.cs");
+        Assert.Contains("pending.Adapter is SqlSystemSmrTransferCommand", readback);
+        Assert.Contains("current.Identity.SmrMode", readback);
+        // Direct system amount uses the same admitted adapter and readback
+        // but owns a single system, not the aggregate transfer or its mode.
+        Assert.Contains("directSystemId: smr.DirectSystemId", readback);
+        Assert.Contains("if (!smr.MatchesReadbackScope(current)) return null;", readback);
+        Assert.DoesNotContain("smr.DirectSystemId is not null && !smr.MatchesReadbackScope(current)", readback);
+        Assert.Contains("if (smr.DirectSystemId is null)", readback);
+        var directStart = readback.IndexOf("private async Task EditScopedSystemAmountAsync", StringComparison.Ordinal);
+        var directEnd = readback.IndexOf("private async Task RenameScopedSectionAsync", directStart, StringComparison.Ordinal);
+        Assert.True(directStart >= 0 && directEnd > directStart);
+        var direct = readback[directStart..directEnd];
+        var capture = direct.IndexOf("SqlSystemSmrTransferOriginal.Read", StringComparison.Ordinal);
+        var prompt = direct.IndexOf("prompt.ShowDialog()", StringComparison.Ordinal);
+        var submit = direct.IndexOf("SqlSystemSmrTransferCommand.CreateOwnedDirect", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && prompt > capture && submit > prompt);
+        Assert.Contains("!captured.Cursor.IsCompletedContinuationOf(context.Cursor)", direct);
+        Assert.Contains("entry.DirectParent != context.Row.Source.ParentSystemId", direct);
+        Assert.Contains("!ScopedSystemAmountReady(context)", direct[prompt..submit]);
+        var retainedInput = direct.IndexOf("input = prompt.Value.Trim()", StringComparison.Ordinal);
+        var revalidate = direct.IndexOf("!ScopedSystemAmountReady(context)", prompt, StringComparison.Ordinal);
+        Assert.True(retainedInput > prompt && revalidate > retainedInput && submit > revalidate);
+        Assert.Contains("_cellRecovery.BeginContract(context.Snapshot.ContractId", direct);
+        Assert.Contains("context.Row.Source.SystemId", direct);
+        Assert.Contains("ScheduleCellRecoveryReport()", direct);
+        Assert.Contains("SubmitScopedEstimateAsync", direct);
+        Assert.Contains("finally { _scopedSystemAmountPromptBusy = false; }", direct);
+        Assert.Contains("writeGuard: ScopedSystemSmrReady", Source("EstimateView.TemporaryView.cs"));
+        var history = Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("transfer.CreateInverse(_scopedSession, previous.Result, operation)", history);
+        var nativeRead = Source("Db/SqlSystemSmrTransfer.cs", "GmcSmeta.Core");
+        Assert.Contains("if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)\n            includeTransportNote = true;", nativeRead.Replace("\r\n", "\n"));
+        Assert.Contains("ReadCurrentResult(reader, contractId, token, schema32Fixture, includeTransportNote)", nativeRead);
+        var writer = Source("Db/SqlSystemSmrTransferCommand.cs", "GmcSmeta.Core");
+        var directWrite = writer[writer.IndexOf("private SqlWriteReceipt ApplyDirect", StringComparison.Ordinal)..];
+        var audit = directWrite.IndexOf("SqlSmrModeCommand.ApplyModeAndAudit", StringComparison.Ordinal);
+        var finalRead = directWrite.IndexOf("var final = SqlSystemSmrTransferOriginal.Read", StringComparison.Ordinal);
+        var noteProof = directWrite.IndexOf("!noteBefore.Equals(final.Identity.TransportNote)", StringComparison.Ordinal);
+        var receipt = directWrite.IndexOf("return new(intent, actual);", StringComparison.Ordinal);
+        Assert.True(audit >= 0 && finalRead > audit && noteProof > finalRead && receipt > noteProof);
+        Assert.Contains("current.Identity.TransportNote is not { } noteBefore", directWrite);
+        Assert.Contains("sy.parent_id,c.discount_percent", nativeRead);
+        Assert.Contains("ReadValue(reader, 4)", nativeRead);
+        Assert.Contains("entry.DirectDiscount is not { } discountBefore", directWrite);
+        var discountProof = directWrite.IndexOf("!discountBefore.Equals(final.Entries.Single().DirectDiscount)", StringComparison.Ordinal);
+        Assert.True(discountProof > finalRead && receipt > discountProof);
+        var sourceProof = writer[writer.IndexOf("internal bool SameSource", StringComparison.Ordinal)..
+            writer.IndexOf("public sealed class SqlSystemSmrTransferCommand", StringComparison.Ordinal)];
+        Assert.DoesNotContain("DirectDiscount", sourceProof);
+        Assert.Contains("sy.[order],sy.heading,sy.source_num", nativeRead);
+        Assert.Contains("new SystemMetadata(reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5)", nativeRead);
+        Assert.Contains("reader.IsDBNull(6) ? null : reader.GetString(6)", nativeRead);
+        Assert.Contains("reader.IsDBNull(7) ? null : reader.GetString(7)", nativeRead);
+        Assert.Contains("FROM dbo.systems sy WITH (UPDLOCK,HOLDLOCK) JOIN", nativeRead);
+        Assert.Contains("if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)\n            amountsSql = amountsSql.Replace", nativeRead.Replace("\r\n", "\n"));
+        Assert.Contains("entry.DirectSystemMetadata is not { } metadataBefore", directWrite);
+        var metadataProof = directWrite.IndexOf("!metadataBefore.Equals(final.Entries.Single().DirectSystemMetadata)", StringComparison.Ordinal);
+        Assert.True(metadataProof > finalRead && receipt > metadataProof);
+        Assert.DoesNotContain("DirectSystemMetadata", sourceProof);
     }
 
     [Fact]

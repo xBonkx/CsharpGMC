@@ -30,6 +30,7 @@ internal static class ProcurementFilterChecks
     {
         var output = Path.GetFullPath(outputDirectory ?? Path.Combine("outputs", "prc_vis_01"));
         if (writeEvidence) Directory.CreateDirectory(output);
+        ProcurementSheetImportPlacementChecks.Run();
 
         using var fixture = new Fixture("PRC-VIS-01");
         var pane = fixture.Pane;

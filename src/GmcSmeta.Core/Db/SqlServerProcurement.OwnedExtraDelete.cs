@@ -1,0 +1,328 @@
+using System.Data;
+using System.Globalization;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public static partial class SqlServerProcurement
+{
+    internal sealed record ExtraOrder(long SystemId, long PositionId, long? Order);
+    internal sealed record OwnedExtraDeletePreview(IReadOnlyList<ExtraDeleteDecision> Decisions, OwnedExtraDelete? Command);
+
+    // Reuse the displayed procurement projection and existing deletion policy.
+    // Freeze the exact destructive intent before opening the confirmation.
+    internal static Task<OwnedExtraDeletePreview> CaptureOwnedExtraDeleteAsync(string connection, string nonce,
+        ScopedBuySnapshot displayed, IReadOnlyList<long> positionIds, Guid operation, Guid session,
+        CancellationToken token = default)
+    {
+        var ids = positionIds.ToArray();
+        if (ids.Length is < 1 or > 2500 || ids.Any(id => id <= 0) ||
+            ids.Distinct().Count() != ids.Length || !displayed.WriteScope || !displayed.ProjectionAdmitted ||
+            displayed.Snapshot.Day != DateTime.Today)
+            throw new SqlWriteDependencyException("Требуется точный актуальный состав дополнительных закупок.");
+        var selected = ids.ToHashSet();
+        var before = displayed.Snapshot.Rows.Where(r => selected.Contains(r.PositionId)).ToDictionary(r => r.PositionId);
+        if (before.Count != ids.Length || before.Values.Any(r => !r.OutOfKp || r.ParentPositionId is not null || r.Work))
+            throw new SqlWriteDependencyException("Выберите корневые дополнительные закупки вне КП.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed.Cursor);
+            using (var admission = new SqlCommand(
+                "SELECT COUNT_BIG(*) FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1", conn, tx))
+            {
+                admission.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = OwnedExtraDelete.FixtureKind;
+                if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(admission, ct)) != 1)
+                    throw new SqlWriteDependencyException("Удаление дополнительных закупок ещё не допущено.");
+            }
+            var contract = displayed.ContractId;
+            var identity = ReadExtraDeleteOwner(conn, tx, contract, ct);
+            if (identity.ProtocolEpoch != cursor.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Изменилось поколение протокола закупок.");
+            foreach (var chunk in ids.Chunk(MaxIncrementalBuyRows))
+            {
+                using var cmd = new SqlCommand(BuyRowsQuery(chunk.Length, includeProcurementIdentity: true), conn, tx);
+                cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
+                for (var i = 0; i < chunk.Length; i++)
+                    cmd.Parameters.Add($"@pos{i}", SqlDbType.BigInt).Value = chunk[i];
+                using var cancellation = SqlReadCancellation.Register(cmd, ct);
+                using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
+                var rows = ReadBuyRows(reader, displayed.Snapshot.Day, ct);
+                if (rows.Count != chunk.Length || rows.Select(r => r.PositionId).Distinct().Count() != chunk.Length ||
+                    rows.Any(r => !before.TryGetValue(r.PositionId, out var original) ||
+                        !SameExtraPreview(original, r)) || reader.NextResult())
+                    throw new SqlWriteDependencyException("Строки изменились. Обновите закупки перед удалением.");
+            }
+            var plan = InspectExtras(conn, tx, contract, ids, ct).ToArray();
+            var decisions = Array.AsReadOnly(plan.Select(p => p.Decision).ToArray());
+            if (plan.Any(p => p.Decision.State != "READY"))
+                return new OwnedExtraDeletePreview(decisions, null);
+            RequireExtraDeleteNoCascades(conn, tx);
+            var proof = ReadExtraDeleteProof(conn, tx, contract, plan, ct);
+            var orders = ReadExtraOrders(conn, tx, contract, plan.Select(p => p.SystemId).Distinct().ToArray(), ct);
+            return new OwnedExtraDeletePreview(decisions,
+                new OwnedExtraDelete(nonce, cursor, identity, plan, proof, orders, operation, session));
+        }, token);
+    }
+
+    private static bool SameExtraPreview(BuyRow before, BuyRow current) =>
+        (before with { Flags = Array.Empty<string>() }) == (current with { Flags = Array.Empty<string>() }) &&
+        before.Flags.SequenceEqual(current.Flags, StringComparer.Ordinal);
+
+    private static SqlSectionIdentity ReadExtraDeleteOwner(SqlConnection conn, SqlTransaction tx, int contract,
+        CancellationToken token)
+    {
+        using var cmd = new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        var identity = SqlSectionIdentity.ReadOwned(reader, contract, token);
+        if (identity.StageOf is not null || reader.NextResult())
+            throw new SqlWriteDependencyException("Удаление связанных строк этапа требует отдельного атомарного маршрута.");
+        return identity;
+    }
+
+    // Later readback is not a new structural admission. Check the same
+    // legal owner without rescanning the entire position/section graph or
+    // requiring the agreement row_version/lock state to remain unchanged.
+    private static bool ExtraReadbackOwnerMatches(SqlConnection conn, SqlTransaction tx,
+        SqlSectionIdentity expected, CancellationToken token)
+    {
+        using var cmd = new SqlCommand("SELECT " + SqlSectionOrderOriginal.OwnedIdentityColumns + " " +
+            SqlSectionOrderOriginal.OwnedIdentityFrom, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = expected.ContractId;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!reader.Read())
+        {
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected extra owner result.");
+            return false;
+        }
+        var actual = SqlSectionIdentity.ReadOwnedRow(reader, expected.ContractId, 0);
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous extra owner result.");
+        return (actual with { AgreementVersion = expected.AgreementVersion, Locked = expected.Locked,
+            Number = expected.Number, BaseNumber = expected.BaseNumber }) == expected;
+    }
+
+    internal static Task<ScopedBuySnapshot> ReadOwnedExtraDeletionAsync(string cs, string nonce,
+        int contract, OwnedExtraDelete command, SqlWriteExecutionResult result, CancellationToken token = default,
+        SqlWriteFeedCursor? displayed = null)
+    {
+        SqlWriteReceipt.RequireConfirmed(command.Intent.ClientSessionId, command.Intent, result);
+        if (command.Intent.Changes.Single(c => c.Target.Entity == SqlWriteEntity.Contract).Target.Id != contract ||
+            command.FixtureNonce != nonce)
+            throw new SqlWriteDependencyException("Квитанция относится к другому договору.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            var snapshot = CaptureOwnedBuySnapshot(conn, tx, contract, ct, displayed);
+            return snapshot with { ConfirmedExtraDeletion =
+                (command.Intent.OperationId, command.CaptureConfirmedAbsence(conn, tx, snapshot.Cursor, result, ct)) };
+        }, token);
+    }
+
+    private static void RequireExtraDeleteNoCascades(SqlConnection conn, SqlTransaction tx)
+    {
+        using var cmd = new SqlCommand(
+            "SELECT COUNT_BIG(*) FROM sys.foreign_keys WHERE referenced_object_id IN " +
+            "(OBJECT_ID(N'dbo.positions'),OBJECT_ID(N'dbo.procurement')) AND delete_referential_action<>0", conn, tx);
+        if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 0)
+            throw new SqlWriteDependencyException("Каскадное удаление не допущено.");
+    }
+
+    private static string ExtraIdList(IEnumerable<long> values)
+    {
+        var ids = values.Distinct().OrderBy(id => id).ToArray();
+        if (ids.Length is < 1 or > 2500 || ids.Any(id => id <= 0))
+            throw new SqlWriteDependencyException("Некорректный состав удаления.");
+        return string.Join(",", ids.Select(id => id.ToString(CultureInfo.InvariantCulture)));
+    }
+
+    // Only selected native rows, including nulls, original text and exact
+    // floating-point values; no full document snapshot retained.
+    private static string ReadExtraDeleteProof(SqlConnection conn, SqlTransaction tx, int contract,
+        IReadOnlyList<ExtraInspection> plan, CancellationToken token)
+    {
+        var ids = ExtraIdList(plan.Select(p => p.Decision.PositionId));
+        using var cmd = new SqlCommand(
+            "SELECT p.* FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "WHERE sy.contract_id=@id AND p.id IN (" + ids + ") ORDER BY p.id; " +
+            "SELECT pr.* FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id " +
+            "JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@id AND p.id IN (" + ids +
+            ") ORDER BY pr.id;", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return SqlWriteFingerprint.ComputeEvidence(writer =>
+        {
+            SqlWriteBinaryCodec.Text(writer, "extra-deletion-v1");
+            void EncodeRows(long expected, bool positions)
+            {
+                writer.Write(reader.FieldCount);
+                for (var i = 0; i < reader.FieldCount; i++)
+                    SqlWriteBinaryCodec.Text(writer, reader.GetName(i));
+                long count = 0;
+                while (reader.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (++count > expected || positions && !reader.IsDBNull(reader.GetOrdinal("stage_src")))
+                        throw new SqlWriteDependencyException("Изменились состав или связь дополнительной строки.");
+                    writer.Write(true);
+                    for (var i = 0; i < reader.FieldCount; i++)
+                    {
+                        var value = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                        writer.Write(value is byte[]);
+                        if (value is byte[] bytes) { writer.Write(bytes.Length); writer.Write(bytes); }
+                        else SqlWriteBinaryCodec.Scalar(writer, SqlWriteValue.From(value));
+                    }
+                }
+                writer.Write(false);
+                if (count != expected) throw new SqlWriteDependencyException("Изменился исходный состав удаления.");
+            }
+            EncodeRows(plan.Count, true);
+            if (!reader.NextResult()) throw new InvalidDataException("Нет исходных закупочных строк.");
+            EncodeRows(plan.Sum(p => p.ProcurementCount), false);
+            if (reader.NextResult()) throw new InvalidDataException("Неоднозначный исходный состав.");
+        });
+    }
+
+    private static ExtraOrder[] ReadExtraOrders(SqlConnection conn, SqlTransaction tx, int contract,
+        long[] systems, CancellationToken token)
+    {
+        var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH(UPDLOCK,HOLDLOCK)";
+        using var cmd = new SqlCommand("SELECT p.system_id,p.id,p.[order] FROM dbo.positions p" + hint +
+            " JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@id AND p.system_id IN (" +
+            ExtraIdList(systems) + ") ORDER BY p.system_id,p.[order],p.id", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var rows = new List<ExtraOrder>();
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (rows.Count >= SqlWriteBinaryCodec.MaxItems)
+                throw new SqlWriteDependencyException("Состав порядка превышает допустимый размер атомарного пакета.");
+            rows.Add(new(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1),
+                reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader, 2)));
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Неоднозначный порядок закупок.");
+        return rows.ToArray();
+    }
+
+    private static string ExtraOrderProof(IEnumerable<ExtraOrder> orders) =>
+        SqlWriteFingerprint.ComputeEvidence(writer =>
+        {
+            foreach (var row in orders)
+            {
+                writer.Write(row.SystemId);
+                writer.Write(row.PositionId);
+                writer.Write(row.Order.HasValue);
+                if (row.Order is long order) writer.Write(order);
+            }
+        });
+
+    internal sealed class OwnedExtraDelete : ISqlWriteAdapter
+    {
+        internal const string FixtureKind = "fixture32_procurement_extra_delete";
+        internal string FixtureNonce { get; }
+        internal SqlWriteIntent Intent { get; }
+        public string Kind => FixtureKind;
+        private readonly SqlWriteFeedCursor cursor;
+        private readonly SqlSectionIdentity identity;
+        private readonly ExtraInspection[] plan;
+        private readonly string proof;
+        private readonly ExtraOrder[] originalOrders, expectedOrders;
+        private readonly long[] ids, systems;
+
+        internal OwnedExtraDelete(string nonce, SqlWriteFeedCursor cursor, SqlSectionIdentity identity,
+            ExtraInspection[] plan, string proof, ExtraOrder[] orders, Guid operation, Guid session)
+        {
+            if (!Guid.TryParseExact(nonce, "N", out _) || cursor.IsPartial ||
+                identity.ProtocolEpoch != cursor.ProtocolEpoch || identity.StageOf is not null ||
+                identity.Locked || !identity.Schema32Fixture || plan.Length is < 1 or > 2500 ||
+                proof.Length != 64 || !proof.All(Uri.IsHexDigit) ||
+                plan.Any(p => p.Decision.State != "READY" || p.SystemId <= 0 || p.ProcurementCount is < 0 or > 1))
+                throw new SqlWriteDependencyException("Не подтверждён исходный состав удаления.");
+            FixtureNonce = nonce;
+            this.cursor = cursor;
+            this.identity = identity;
+            this.plan = plan.ToArray();
+            this.proof = proof;
+            originalOrders = orders.ToArray();
+            ids = this.plan.Select(p => p.Decision.PositionId).OrderBy(id => id).ToArray();
+            systems = this.plan.Select(p => p.SystemId).Distinct().OrderBy(id => id).ToArray();
+            var selected = ids.ToHashSet();
+            var byId = originalOrders.ToDictionary(r => r.PositionId);
+            if (ids.Length != selected.Count || ids.Any(id => id <= 0) ||
+                originalOrders.Any(r => r.PositionId <= 0 || r.SystemId <= 0) ||
+                !originalOrders.SequenceEqual(originalOrders.OrderBy(r => r.SystemId).ThenBy(r => r.Order).ThenBy(r => r.PositionId)) ||
+                this.plan.Any(p => !byId.TryGetValue(p.Decision.PositionId, out var row) || row.SystemId != p.SystemId) ||
+                !systems.ToHashSet().SetEquals(originalOrders.Select(r => r.SystemId)))
+                throw new SqlWriteDependencyException("Исходный порядок не соответствует удалению.");
+            expectedOrders = originalOrders.Where(r => !selected.Contains(r.PositionId))
+                .GroupBy(r => r.SystemId).SelectMany(g => g.Select((r, i) => r with { Order = (long)i })).ToArray();
+            var changes = ids.Select(id => new SqlWriteChange(new(SqlWriteEntity.Position, id, "extra_delete"),
+                    SqlWriteValue.From(proof), SqlWriteValue.From(null)))
+                .Append(new SqlWriteChange(new(SqlWriteEntity.Contract, identity.ContractId, "extra_delete_order"),
+                    SqlWriteValue.From(ExtraOrderProof(originalOrders)), SqlWriteValue.From(ExtraOrderProof(expectedOrders))));
+            Intent = new(operation, session, Kind, changes, identity.Dependencies(),
+                atomicGroupId: operation, protocolEpoch: cursor.ProtocolEpoch);
+        }
+
+        private void RequireIntent(SqlWriteIntent intent)
+        {
+            if (intent.RequestFingerprint != Intent.RequestFingerprint)
+                throw new SqlWriteDependencyException("Требуется исходное намерение удаления.");
+        }
+
+        public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+        {
+            RequireIntent(intent);
+            // Renumbering and membership deletion are document-structural;
+            // this fence is local to the affected contract, not the database.
+            return new(identity.IdentityScopes().Append(new SqlWriteScopeRequest(
+                new(SqlWriteEntity.Contract, identity.ContractId, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive)));
+        }
+
+        public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
+
+        public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+        {
+            RequireIntent(intent);
+            var contract = checked((int)identity.ContractId);
+            RequireExtraDeleteNoCascades(conn, tx);
+            if (ReadExtraDeleteOwner(conn, tx, contract, default) != identity ||
+                !InspectExtras(conn, tx, contract, plan.Select(p => p.Decision.PositionId).ToArray()).SequenceEqual(plan) ||
+                ReadExtraDeleteProof(conn, tx, contract, plan, default) != proof ||
+                !ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(originalOrders))
+                throw new SqlWriteDependencyException("Исходные строки, связи или порядок изменились. Удаление отменено целиком.");
+            ApplyExtraDeletion(conn, tx, contract, plan);
+            if (!ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(expectedOrders) ||
+                ReadExtraDeleteOwner(conn, tx, contract, default) != identity)
+                throw new InvalidDataException("Не подтверждён фактический порядок или владелец после удаления.");
+            return new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        }
+
+        internal bool CaptureConfirmedAbsence(SqlConnection conn, SqlTransaction tx, SqlWriteFeedCursor next,
+            SqlWriteExecutionResult result, CancellationToken token)
+        {
+            SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
+            return next.IsCompletedContinuationOf(cursor) && ExtraReadbackOwnerMatches(conn, tx, identity, token) &&
+                ExtraDeletionAbsent(conn, tx, ids, token);
+        }
+
+        internal bool MatchesReadback(ScopedBuySnapshot current, Guid owner, SqlWriteExecutionResult result)
+        {
+            SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+            if (current.ContractId != identity.ContractId || !current.Cursor.IsCompletedContinuationOf(cursor) ||
+                current.ConfirmedExtraDeletion is not { NativeAbsent: true } evidence ||
+                evidence.OperationId != Intent.OperationId)
+                return false;
+            var deleted = ids.ToHashSet();
+            var affected = systems.ToHashSet();
+            if (current.Snapshot.Rows.Any(r => deleted.Contains(r.PositionId))) return false;
+            var orders = current.Snapshot.Rows.Where(r => affected.Contains(r.SystemId))
+                .Select(r => new ExtraOrder(r.SystemId, r.PositionId, r.PositionOrder))
+                .OrderBy(r => r.SystemId).ThenBy(r => r.Order).ThenBy(r => r.PositionId);
+            return orders.SequenceEqual(expectedOrders);
+        }
+    }
+}

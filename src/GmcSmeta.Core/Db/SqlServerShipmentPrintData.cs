@@ -33,7 +33,27 @@ public static class SqlServerShipmentPrintData
         throw new InvalidOperationException("Ведомость изменилась во время экспорта. Повторите выгрузку.");
     }
 
-    private static Snapshot ReadCore(SqlConnection conn, long objectId, long shipmentId)
+    internal static Snapshot ReadOwnedOnWorker(string connectionString, string nonce, long objectId,
+        SqlServerShipments.ShipmentInfo expected, SqlWriteFeedCursor displayed, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        if (objectId <= 0 || expected.Id <= 0 || displayed.IsPartial)
+            throw new ArgumentException("Exact shipment and complete cursor required.");
+        return SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var snapshot = ReadCore(conn, objectId, expected.Id, tx, ct);
+            if (snapshot.Number != expected.Number || snapshot.Date.Date != expected.Date.Date ||
+                snapshot.Recipient != expected.Recipient || snapshot.IssuedBy != expected.IssuedBy ||
+                snapshot.Note != expected.Note || snapshot.Fixed != expected.Fixed ||
+                snapshot.Lines.Count != expected.Lines)
+                throw new SqlWriteDependencyException("Ведомость изменилась. Обновите её перед выгрузкой.");
+            return snapshot;
+        }, token);
+    }
+
+    private static Snapshot ReadCore(SqlConnection conn, long objectId, long shipmentId,
+        SqlTransaction? transaction = null, CancellationToken token = default)
     {
         if (objectId <= 0 || shipmentId <= 0)
             throw new ArgumentOutOfRangeException(nameof(shipmentId));
@@ -49,17 +69,19 @@ public static class SqlServerShipmentPrintData
             "JOIN dbo.contracts c ON c.id=sy.contract_id " +
             "WHERE sl.shipment_id=@shipment AND c.object_id=@object " +
             "ORDER BY c.id,sy.[order],sy.id,p.[order],p.id,sl.id; " +
-            "SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE shipment_id=@shipment;", conn);
+            "SELECT COUNT_BIG(*) FROM dbo.shipment_lines WHERE shipment_id=@shipment;", conn, transaction);
         cmd.Parameters.Add("@shipment", SqlDbType.BigInt).Value = shipmentId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-        using var reader = cmd.ExecuteReader();
-        return ReadSnapshot(reader);
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadSnapshot(reader, token);
     }
 
     // Same three independent result sets and revision fence; one data command.
     // The unfiltered count deliberately detects invalid or foreign-object links.
-    internal static Snapshot ReadSnapshot(IDataReader reader)
+    internal static Snapshot ReadSnapshot(IDataReader reader, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (!reader.Read()) throw new InvalidOperationException("Ведомость объекта не найдена.");
         var number = reader.IsDBNull(0) ? "" : reader.GetString(0);
         var date = reader.IsDBNull(1) ? DateTime.MinValue : reader.GetDateTime(1);
@@ -74,6 +96,7 @@ public static class SqlServerShipmentPrintData
         var lines = new List<Line>();
         while (reader.Read())
         {
+            token.ThrowIfCancellationRequested();
             var kind = reader.IsDBNull(0) ? "" : reader.GetString(0);
             var docNumber = reader.GetString(1);
             var docName = reader.GetString(2);
@@ -94,6 +117,7 @@ public static class SqlServerShipmentPrintData
         if (!reader.NextResult() || !reader.Read() ||
             SqlInteger.ReadInt64(reader, 0) != lines.Count || reader.Read() || reader.NextResult())
             throw new InvalidOperationException("Ведомость содержит строки вне объекта или повреждённые ссылки. Экспорт отменён.");
+        token.ThrowIfCancellationRequested();
         return new Snapshot(number, date, objectName, recipient, issuedBy, note, fixedDocument, lines);
     }
 }

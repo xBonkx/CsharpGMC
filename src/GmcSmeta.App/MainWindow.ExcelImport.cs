@@ -24,8 +24,13 @@ public partial class MainWindow
         }
         var modeAtStart = CurrentMode;
         var connection = _sqlConnectionString;
-        bool ContextCurrent() => SqlWritesEnabled && connection == _sqlConnectionString &&
-            modeAtStart == CurrentMode && (preferred is null || _objects.Any(obj => Equals(obj, preferred)));
+        var server = _serverConn;
+        var page = PageHost.Content;
+        var visit = _estimateOpenGeneration;
+        bool ContextCurrent() => !_startupClosed && SqlWritesEnabled && connection == _sqlConnectionString &&
+            ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content) &&
+            visit == _estimateOpenGeneration && modeAtStart == CurrentMode &&
+            (preferred is null || _objects.Any(obj => Equals(obj, preferred)));
         var fileDialog = new Microsoft.Win32.OpenFileDialog
         {
             Title = "Импорт КП и смет из Excel",
@@ -34,16 +39,8 @@ public partial class MainWindow
         };
         if (fileDialog.ShowDialog(this) != true || !ContextCurrent()) return;
 
-        // Capture exactly the bytes the reader is going to parse.
+        // The digest belongs to the same locked file handle as the parsed rows.
         string parsedFingerprint;
-        try { parsedFingerprint = SqlServerExcelExistingUpdate.FileFingerprint(fileDialog.FileName); }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, ex.Message, "Не удалось прочитать Excel",
-                MessageBoxButton.OK, MessageBoxImage.Error);
-            return;
-        }
-
         ExcelImportResult result;
         using (var cancel = new CancellationTokenSource())
         {
@@ -51,7 +48,8 @@ public partial class MainWindow
             loading.Show();
             try
             {
-                result = await Task.Run(() => ExcelWorkbookReader.Read(fileDialog.FileName, cancel.Token), cancel.Token);
+                (parsedFingerprint, result) = await Task.Run(
+                    () => ExcelWorkbookReader.ReadWithFingerprint(fileDialog.FileName, cancel.Token), cancel.Token);
             }
             catch (OperationCanceledException)
             {
@@ -66,6 +64,7 @@ public partial class MainWindow
             }
             finally { loading.Close(); }
         }
+        if (!ContextCurrent()) return;
         if (result.Blocks.Count == 0)
         {
             MessageBox.Show(this, "В книге не найдено таблиц КП.\n" + string.Join("\n", result.Notes),
@@ -146,9 +145,12 @@ public partial class MainWindow
         progress.Show();
         try
         {
+            if (!ContextCurrent()) return;
             var saved = await Task.Run(() => SqlServerExcelImport.Import(
                 connection, target, name, fileDialog.FileName, selections,
                 revision, writeCancellation.Token), writeCancellation.Token);
+            // A confirmed import is not permission to retarget a newer shell visit.
+            if (!ContextCurrent()) return;
             ReloadAndSelect(checked((int)saved.ObjectId));
             StatusText.Text = $"Загружено документов: {saved.ContractIds.Count}, строк: " +
                 selections.Sum(s => s.Block.PositionCount) + ".";

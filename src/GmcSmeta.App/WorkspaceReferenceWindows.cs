@@ -485,6 +485,9 @@ public sealed class TagsWindow : Window
             }
             Show(tag);
         };
+        if (_scopedNonce is not null)
+            ReferenceWindowOperation.ProtectOwnerCloseWhile(this,
+                () => _pendingTag is not null || _operation.IsBusy && _readCancellation is null);
         Closing += (_, e) =>
         {
             if (_pendingTag is not null) { e.Cancel = true; return; }
@@ -577,7 +580,7 @@ public sealed class TagsWindow : Window
             _tags.FirstOrDefault();
         _loading = false;
         if (_list.SelectedItem is SqlServerWorkspaceNavigation.TagEntry selected) Show(selected);
-        else New();
+        else ResetTagDraft();
         UpdateScopedControls();
     }
 
@@ -618,13 +621,18 @@ public sealed class TagsWindow : Window
                 Title, MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+        ResetTagDraft();
+        _name.Focus();
+    }
+
+    private void ResetTagDraft()
+    {
         _loading = true; _list.SelectedIndex = -1;
         _editingId = 0; _name.Clear(); _note.Clear();
         foreach (var checkbox in _rules.Values) checkbox.IsChecked = false;
         _usage.Text = "Новый тег: сохраните, чтобы назначить его объекту или документу.";
         _dirty = false; _loading = false;
         UpdateScopedControls();
-        _name.Focus();
     }
 
     private async Task SaveAsync()
@@ -711,11 +719,19 @@ public sealed class TagsWindow : Window
         // only the read, never submits the command again.
         _pendingTag = pending with { Confirmed = result };
         var fresh = await pending.Command.CaptureReadbackAsync(_connectionString,result);
-        var selected = pending.Command.RequireReadback(fresh, result);
+        var readback = pending.Command.AssessReadback(fresh, result);
+        // Keep the confirmed intent until the current list is actually
+        // published. A read or UI failure must retry only this readback.
+        _scopedBasis = null;
+        _editingId = readback.SelectedId ?? 0;
+        try { PublishTagRows(fresh.Rows, "", readback.SelectedId); }
+        catch { _loading = false; throw; }
         _scopedBasis = fresh;
         _pendingTag = null;
-        _editingId = selected ?? 0;
-        PublishTagRows(fresh.Rows, "", selected);
+        UpdateScopedControls();
+        if (!readback.Matches)
+            MessageBox.Show(this, "Запись тега подтверждена SQL, но текущие данные или история изменились. Показан актуальный список; не повторяйте операцию.",
+                Title, MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private bool RequireRevision()

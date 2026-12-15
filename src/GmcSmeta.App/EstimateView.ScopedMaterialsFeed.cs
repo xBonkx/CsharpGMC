@@ -1,0 +1,204 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private int _materialsFeedVisit;
+    private SqlWriteFeedCursor? _materialsFeedBasis;
+    private SqlWriteFeedCursor? _materialsFeedObserved;
+    private IReadOnlySet<string>? _materialsFeedKinds;
+
+    private SqlTotalsArticleOriginal? _scopedMaterialsArticles;
+    private ScopedMaterialsSupplierBasis? _scopedMaterialsSupplier;
+    private sealed record ScopedMaterialsSnapshot(SqlWriteFeedCursor Cursor, CostMaterialsData Data, ScopedCells? Cells,
+        SqlTotalsArticleOriginal? Articles, IReadOnlySet<string> EnabledKinds, ScopedMaterialsSupplierBasis? Suppliers);
+
+    private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
+        string nonce, int contract, string kind, SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds,
+        CancellationToken token, bool stageGroupHint = false)
+    {
+        var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token,
+            captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind));
+        SqlTotalsArticleOriginal? articles = null;
+        try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
+            includeTransportNote: true, stageGroupHint: stageGroupHint); }
+        catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
+        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token), articles, enabledKinds,
+            ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token));
+    }
+
+    private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
+        string localRevision)
+    {
+        var visit = _materialsFeedVisit;
+        var load = _materialsLoadVersion;
+        var document = _estimate;
+        var owner = _scopedCursor;
+        var displayed = _scopedMaterialsCursor;
+        var observed = _materialsFeedObserved;
+        bool PublicationCurrent() => !_detached && _visibleEstimateMode == "materials" &&
+            _materialsFeedVisit == visit && _materialsLoadVersion == load &&
+            localRevision == _serverRevision &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
+            ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
+            ReferenceEquals(scoped.Data, _materialsData);
+
+        // A refresh may raise synchronous WPF presentation/selection events.
+        // Neither the old nor the new SQL originals may authorize edits until
+        // the authoritative rows and the current filter have been published.
+        _materialsRevision = "";
+        _materialsData = scoped.Data;
+        _materialsPreparedProjection = prepared;
+        try
+        {
+            MaterialsPrepareCache();
+            MaterialsRebuild(preserveRows: true);
+            if (!PublicationCurrent()) return;
+            PublishScopedMaterialsEvidence(scoped);
+            _materialsRevision = localRevision;
+        }
+        catch (Exception ex)
+        {
+            if (!PublicationCurrent()) return;
+            // Keep the last observed journal identity for the next explicit
+            // reload, but do not admit writes against a partially bound view.
+            _scopedMaterialsCells = null;
+            _scopedMaterialsSupplier = null;
+            _scopedMaterialsArticles = null;
+            _scopedMaterialsCursor = null;
+            SetStatus("Материалы: ошибка публикации данных — " + ex.Message, true);
+            throw;
+        }
+    }
+
+    private void PublishScopedMaterialsEvidence(ScopedMaterialsSnapshot scoped)
+    {
+        _materialsCellBaseline = null;
+        _materialsCellBaselineRevision = "";
+        _scopedMaterialsCells = scoped.Cells;
+        _scopedMaterialsSupplier = scoped.Suppliers;
+        _scopedMaterialsArticles = scoped.Articles;
+        _scopedMaterialsCursor = scoped.Cursor;
+        _materialsFeedBasis = scoped.Cursor;
+        _materialsFeedObserved = scoped.Cursor;
+        _materialsFeedKinds = scoped.EnabledKinds;
+    }
+
+    private bool CanPollScopedMaterials() =>
+        _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
+        MaterialsPanel.IsVisible && _visibleEstimateMode == "materials" &&
+        Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
+        !_reloadTimer.IsEnabled && CanTransferDocument && !_serverConflict &&
+        !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
+        !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
+        _costTabSavingMode is null && _materialsData is not null && _materialsRevision.Length != 0 &&
+        _materialsRevision == _serverRevision && !HasGridEdit(MaterialsGrid) &&
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
+        !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
+
+    private async Task PollScopedMaterialsAsync()
+    {
+        if (!CanPollScopedMaterials() || _scopedMaterialsCursor is not { IsPartial: false } displayed ||
+            _scopedCursor is not { IsPartial: false } owner || _scopedReadNonce is not { } nonce ||
+            !displayed.IsCompletedContinuationOf(owner) || _materialsData is not { } previous)
+            return;
+        using var cancellation = new CancellationTokenSource();
+        BeginScopedEstimatePoll(MaterialsPanel, cancellation);
+        var token = cancellation.Token;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        var kind = _doc.Kind;
+        var stageGroupHint = _doc.IsStage || _estimate?.MoneyFromStages == true;
+        var version = _materialsLoadVersion;
+        var visit = _materialsFeedVisit;
+        var revision = _materialsRevision;
+        var options = CaptureMaterialsProjectionOptions();
+        // Only a fully published, settled display may skip its rebuild.
+        var published = options.Mode == "kp" && options.Sort == "kp"
+            ? _materialsKpContract == contract && ReferenceEquals(_materialsKpPublished, previous)
+            : _materialsOrderedPublished is { } ordered && ordered.Contract == contract &&
+                ordered.Mode == options.Mode && ordered.Sort == options.Sort &&
+                ordered.OrderVersion == options.OrderVersion && ReferenceEquals(ordered.Data, previous) &&
+                ReferenceEquals(ordered.Rows, _materialsBuilt);
+        var observed = _materialsFeedObserved;
+        var sameBasis = ReferenceEquals(displayed, _materialsFeedBasis);
+        var probeCursor = sameBasis ? observed ?? displayed : displayed;
+        var probeKinds = sameBasis ? _materialsFeedKinds : null;
+        bool Current() => !token.IsCancellationRequested && CanPollScopedMaterials() &&
+            _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
+            _materialsLoadVersion == version && _materialsFeedVisit == visit && _materialsRevision == revision &&
+            ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(owner, _scopedCursor) &&
+            ReferenceEquals(previous, _materialsData) && ReferenceEquals(observed, _materialsFeedObserved);
+        try
+        {
+            var result = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+            {
+                var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                    probeCursor: probeCursor, probeKinds: probeKinds);
+                var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
+                    checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)
+                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint.Cursor, checkpoint.EnabledKinds, ct, stageGroupHint) : null;
+                return (Checkpoint: checkpoint, Snapshot: snapshot);
+            }, token);
+            if (!Current()) return;
+            if (!result.Checkpoint.Cursor.IsCompletedContinuationOf(owner) ||
+                !result.Checkpoint.Cursor.IsCompletedContinuationOf(probeCursor))
+            {
+                _materialsRevision = "";
+                _scopedMaterialsCells = null;
+                _scopedMaterialsSupplier = null;
+                _scopedMaterialsArticles = null;
+                _scopedMaterialsCursor = null;
+                SetStatus("Изменилось поколение S-01. Повторно откройте документ для обновления материалов.", true);
+                return;
+            }
+            if (result.Snapshot is { } snapshot)
+            {
+                var prepared = await Task.Run(() =>
+                    published && MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token) is not null
+                        ? null : PrepareMaterialsProjection(snapshot.Data, options, token), token);
+                if (!Current() || _materialsMode != options.Mode || _materialsSort != options.Sort || options.OrderVersion != _materialsOrderVersion) return;
+                if (prepared is null)
+                {
+                    // SQL proved every display field equal. Keep the existing
+                    // immutable data and live rows, but never reuse write originals.
+                    PublishScopedMaterialsEvidence(snapshot);
+                    _materialsRevision = revision;
+                }
+                else PublishScopedMaterialsSnapshot(snapshot, prepared, revision);
+                // The snapshot path either published once or was superseded
+                // during binding. Do not write its checkpoint a second time.
+                return;
+            }
+            if (!result.Checkpoint.Unchanged) return;
+            _materialsFeedBasis = _scopedMaterialsCursor;
+            _materialsFeedObserved = result.Checkpoint.Cursor;
+            _materialsFeedKinds = result.Checkpoint.EnabledKinds;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!Current()) return;
+            // Do not keep an editable baseline after a failed verification.
+            // F5 or the next explicit tab load performs the admitted full read.
+            _materialsRevision = "";
+            _scopedMaterialsCells = null;
+            _scopedMaterialsSupplier = null;
+            _scopedMaterialsArticles = null;
+            _scopedMaterialsCursor = null;
+            SetStatus("Материалы: не удалось проверить изменения. Обновите документ — " + ex.Message, true);
+            UpdateUndoButtons();
+        }
+        finally
+        {
+            EndScopedEstimatePoll(cancellation);
+        }
+    }
+}

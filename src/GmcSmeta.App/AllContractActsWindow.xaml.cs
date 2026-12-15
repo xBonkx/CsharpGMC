@@ -93,8 +93,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     internal Func<bool>? CanNavigate { get; set; }
     internal Func<bool>? CanMutate { get; set; }
     internal bool IsBusy => _loading || IsMutating;
-    internal bool IsMutating => _mutating || _pendingScopedGroup is not null;
-    private bool CanUseTree => !_closed && !_loading && !IsMutating &&
+    internal bool IsMutating => _mutating || HasUnsettledScopedGroup;
+    internal bool OwnedNavigationOnly { private get; set; }
+    private bool CanUseTree => !_closed && !_loading && !IsMutating && _confirmedGroupReadback is null &&
         _scope is not null && CanNavigate?.Invoke() == true;
 
     public AllContractActsWindow(string connectionString, int contractId, string title)
@@ -182,7 +183,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             _forceRefreshRequested |= force;
             return;
         }
-        force |= _forceRefreshRequested;
+        force |= _forceRefreshRequested || _confirmedGroupReadback is not null;
         _forceRefreshRequested = false;
 
         _refreshRequested = false;
@@ -263,7 +264,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 if (cachedScope is not null && !string.IsNullOrWhiteSpace(cachedScope.Revision))
                 {
                     using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
-                    var observed = SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
+                    var observed = await SqlWriteClientAdmission.ReadLegacyRevisionAsync(conn, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     if (KsReadRevisionPolicy.IsStable(cachedScope.Revision, observed))
 
@@ -289,7 +290,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             }
             _scope = scope;
 
-            _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable;
+            _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable && !OwnedNavigationOnly;
             _scopedOverviewFeedCursor=cursor; _scopedOverviewFeedKinds=kinds;
             var acts = scope.Acts;
             _acts = acts;
@@ -297,9 +298,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             _rowViews = views!;
             _visibleGroups = null;
             PublishTreeRows();
-            OverviewStatus.Text = acts.Count == 0
+            OverviewStatus.Text = CompleteConfirmedGroupReadback(basis,cursor) ?? (acts.Count == 0
                 ? "Актов по договору и ДС пока нет."
-                : $"{acts.Count} КС-2 · {_groups.Count} КС-3 по договору и ДС";
+                : $"{acts.Count} КС-2 · {_groups.Count} КС-3 по договору и ДС");
             completed = true;
         }
         catch (Exception) when (token.IsCancellationRequested)
@@ -326,7 +327,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 _groupSelected = false;
                 _markedIds.Clear();
                 PublishTreeRows();
-                OverviewStatus.Text = "Ошибка чтения актов: " + ex.Message;
+                OverviewStatus.Text = (_confirmedGroupReadback is not null
+                    ? "Запись КС-3 подтверждена SQL. Обновите список, не повторяйте операцию: "
+                    : "Ошибка чтения актов: ") + ex.Message;
                 completed = false;
             }
         }
@@ -434,15 +437,20 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             ? $"Объединить ({selected.Length})"
             : "Объединить КС-2…";
         MergePreviewButton.Visibility = selected.Length >= 2 ? Visibility.Visible : Visibility.Collapsed;
-        TreePanel.IsEnabled = !_loading && !IsMutating;
-        RecoverGroupButton.Visibility=_pendingScopedGroup is not null ? Visibility.Visible : Visibility.Collapsed;
-        RecoverGroupButton.IsEnabled=_pendingScopedGroup is not null && !_loading && !_mutating;
+        TreePanel.IsEnabled = !_loading && !IsMutating && _confirmedGroupReadback is null;
+        RecoverGroupButton.Visibility=HasUnsettledScopedGroup ? Visibility.Visible : Visibility.Collapsed;
+        RecoverGroupButton.IsEnabled=HasUnsettledScopedGroup && !_loading && !_mutating;
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void OpenSelected(SqlServerActs.ActInfo act)
     {
         if (!CanUseTree || _scope is null || !_visibleRows.ContainsKey(act.Id)) return;
+        if (_scopedNonce is not null)
+        {
+            _ = TryOpenOwnedAct(act);
+            return; // never use the legacy ActRequested in an owned context
+        }
         if (ActRequested is not { } open) return;
         try
         {
@@ -472,6 +480,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 if(memberActId.HasValue && member is null) return false;
                 report=KsGroupReportWindow.CreateOwnedSchema32(_connectionString,nonce,cursor,
                     sourceDocumentId??_contractId,key,member:member);
+                report.OpenOwnedReadOnlyAct = (requested, lines) => TryOpenOwnedAct(requested, cursor, key, lines);
             }
             else report = new KsGroupReportWindow(_connectionString, sourceDocumentId ?? _contractId, key, _scope.Revision,
                 memberActId: memberActId);

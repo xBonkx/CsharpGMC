@@ -13,6 +13,32 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length==1 && args[0]=="--r66-pair-controller-self-check")
+            return SqlR66PairedController.SelfCheck();
+        if (args.Length==1 && args[0]=="--r66-observation-self-check")
+            return SqlR66NoteObservation.SelfCheck();
+        const string pairedFlag="--r66-paired-note-observation";
+        if(args.Contains(pairedFlag,StringComparer.Ordinal))
+        {
+            if(args.Length!=2 || args[1]!=pairedFlag ||
+                args[0] is not ("--sql-concurrency-baseline" or "--sql-concurrency-schema32-note-writer"))
+            {
+                Console.Error.WriteLine("R66 paired note requires exactly one supported owned baseline mode.");
+                return 1;
+            }
+            return SqlConcurrencyBaselineChecks.Run(schema32Writer:args[0]=="--sql-concurrency-schema32-note-writer",
+                observePairedNote:true);
+        }
+        if (args.Contains(SqlR66NoteObservation.Flag,StringComparer.Ordinal))
+        {
+            if (!SqlR66NoteObservation.IsSupportedOptIn(args))
+            {
+                Console.Error.WriteLine("R66 note observation requires exactly one supported owned baseline mode.");
+                return 1;
+            }
+            return SqlConcurrencyBaselineChecks.Run(schema32Writer: args[0]=="--sql-concurrency-schema32-note-writer",
+                observeSingleNote:true);
+        }
         if (args.Length == 1 && args[0] == "--sql-concurrency-peer-write")
             return SqlSeparateProcessChecks.RunChild();
         if (args.Length == 1 && args[0] == "--sql-concurrency-legacy-batch-probe")

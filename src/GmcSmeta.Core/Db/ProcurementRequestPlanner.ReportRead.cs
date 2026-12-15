@@ -1,5 +1,7 @@
 using System.Data;
+using System.Collections.Immutable;
 using System.Globalization;
+using System.Text;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -11,7 +13,13 @@ public static partial class ProcurementRequestPlanner
     public sealed record ReportSnapshot(DocumentInfo Document,
         IReadOnlyList<SqlServerProcurement.BuyRow> Rows,
         IReadOnlySet<long> Children, string Number,
-        IReadOnlyDictionary<long, string> IssueDates, string Revision);
+        IReadOnlyDictionary<long, string> IssueDates, string Revision)
+    {
+        internal OwnedRequestOriginals? RequestBasis { get; init; }
+    }
+
+    internal sealed record OwnedRequestOriginals(int ContractId, SqlWriteFeedCursor Cursor,
+        IReadOnlyDictionary<(long PositionId, SqlProcurementField Field), SqlProcurementFieldOriginal> Originals);
 
     private const string IssueDatesQuery =
         "SELECT m.position_id,m.qty,m.[date] FROM dbo.movements m " +
@@ -70,25 +78,73 @@ public static partial class ProcurementRequestPlanner
         return report;
     }
 
-    // Only read-only reports use this entry; supplier request creation still
-    // needs its own scoped writer. Empty Revision never authorizes legacy DML.
+    // Reports are read-only, including the supplier Excel preview.
+    // Its separate order-status mutation uses the original native proof.
+    // Empty Revision never authorizes legacy DML.
     internal static ReportSnapshot ReadOwnedReportOnWorker(string connectionString, string nonce,
-        int contractId, ReportKind kind, SqlWriteFeedCursor displayed, CancellationToken token = default)
+        int contractId, ReportKind kind, SqlWriteFeedCursor displayed, CancellationToken token = default,
+        bool captureRequestOriginals = false)
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
-        if (kind is not (ReportKind.Control or ReportKind.Shop) || displayed.IsPartial)
+        if (kind is not (ReportKind.Control or ReportKind.Shop or ReportKind.Supplier) || displayed.IsPartial)
             throw new ArgumentException("A read-only report and complete displayed cursor are required.");
+        if (captureRequestOriginals && kind != ReportKind.Supplier)
+            throw new ArgumentException("Only a supplier request has markable originals.");
         token.ThrowIfCancellationRequested();
         var day = DateTime.Today;
-        var query = ReportQuery(kind);
+        var query = kind == ReportKind.Supplier
+            ? DocumentInfoQuery + ";\n" + SqlServerProcurement.BuyRowsQuery(0,
+                includeProcurementIdentity:true,includeRequestEvidence:true) + ";\n" + RequestNumberQuery
+            : ReportQuery(kind);
         var report = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
         {
-            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            return ReadReportProjection(conn, tx, contractId, kind, query, day, ct, "");
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            if (!captureRequestOriginals)
+                return ReadReportProjection(conn, tx, contractId, kind, query, day, ct, "");
+            var snapshot = ReadReportProjection(conn, tx, contractId, kind, query, day, ct, "");
+            return snapshot with { RequestBasis = CaptureRequestBasis(conn, tx, contractId, cursor, snapshot, ct) };
         }, token);
         if (DateTime.Today != day)
             throw new InvalidOperationException("Дата изменилась во время подготовки отчёта. Повторите выгрузку.");
         return report;
+    }
+
+    // Materials has no procurement editor originals. Capture only the two
+    // relevant fields before showing the Excel dialog, in the same Snapshot.
+    // Large/unsupported groups remain printable without a markable baseline.
+    private static OwnedRequestOriginals CaptureRequestBasis(SqlConnection conn, SqlTransaction tx,
+        int contractId, SqlWriteFeedCursor cursor, ReportSnapshot report, CancellationToken token)
+    {
+        const SqlPositionFeedFields fields = SqlPositionFeedFields.OrderRef | SqlPositionFeedFields.Supplier;
+        var originals = ImmutableDictionary.CreateBuilder<(long, SqlProcurementField), SqlProcurementFieldOriginal>();
+        if (report.Rows.Count <= SqlFeedSnapshot.MaxLargeRows &&
+            SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token))
+        {
+            var ids = RequestCandidateIds(report);
+            var budget = new SqlFeedProjectionBudget();
+            foreach (var batch in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                foreach (var original in SqlProcurementFeedProjection.CaptureEligibleOwned(
+                    conn, tx, contractId, batch, token, budget, fields))
+                    if (original.ContractId != contractId || original.ProtocolEpoch != cursor.ProtocolEpoch ||
+                        !originals.TryAdd((original.PositionId, original.Field), original))
+                        throw new SqlWriteDependencyException("Некорректные исходные данные заявки.");
+        }
+        token.ThrowIfCancellationRequested();
+        return new(contractId, cursor, originals.ToImmutable());
+    }
+
+    internal static long[] RequestCandidateIds(ReportSnapshot report)
+    {
+        // Count every row that the existing planner can select, even if a
+        // later identity check refuses that row. Never shrink an oversized group.
+        var candidates = report.Rows.Where(r => !r.Work && !r.OutOfKp &&
+            !report.Children.Contains(r.PositionId) && !string.IsNullOrWhiteSpace(r.Supplier));
+        return candidates.GroupBy(r => r.Supplier!, StringComparer.Ordinal).SelectMany(group =>
+            group.Count() <= SqlProcurementFieldCommand.MaxOwnedPositions ? group :
+                group.Count(r => r.Status == "none") <= SqlProcurementFieldCommand.MaxOwnedPositions
+                    ? group.Where(r => r.Status == "none") : Enumerable.Empty<SqlServerProcurement.BuyRow>())
+            .Where(r => r.PositionId > 0 && r.ProcurementId is > 0 && r.Qty > 0)
+            .Select(r => r.PositionId).Distinct().ToArray();
     }
 
     private static ReportSnapshot ReadReportProjection(SqlConnection conn, SqlTransaction? transaction,
@@ -134,18 +190,30 @@ public static partial class ProcurementRequestPlanner
     public static IReadOnlyDictionary<long, string> ReadIssueDates(IDataReader reader, CancellationToken token = default)
     {
         var ru = CultureInfo.GetCultureInfo("ru-RU");
-        var issues = new Dictionary<long, List<string>>();
+        var issues = new Dictionary<long, StringBuilder>();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
             var id = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
             var qty = Convert.ToDecimal(reader.GetValue(1), CultureInfo.InvariantCulture);
-            var date = reader.IsDBNull(2) ? "б/д" : reader.GetDateTime(2).ToString("dd.MM.yy", ru);
             if (!issues.TryGetValue(id, out var parts))
-                issues[id] = parts = new List<string>();
-            parts.Add(qty.ToString("0.######", ru) + " (" + date + ")");
+                issues[id] = parts = new StringBuilder();
+            else
+                parts.Append(", ");
+            parts.Append(ru, $"{qty:0.######} (");
+            if (reader.IsDBNull(2))
+                parts.Append("б/д");
+            else
+                parts.Append(ru, $"{reader.GetDateTime(2):dd.MM.yy}");
+            parts.Append(')');
         }
         token.ThrowIfCancellationRequested();
-        return issues.ToDictionary(kv => kv.Key, kv => string.Join(", ", kv.Value));
+        var result = new Dictionary<long, string>(issues.Count);
+        foreach (var (id, parts) in issues)
+        {
+            token.ThrowIfCancellationRequested();
+            result.Add(id, parts.ToString());
+        }
+        return result;
     }
 }

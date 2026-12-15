@@ -72,9 +72,7 @@ public sealed partial class SqlServerPeopleAccess
     }
     private static void CheckRevision(SqlConnection conn, SqlTransaction tx, string expected)
     {
-        using var cmd = Command(conn, tx,
-            "SELECT [value] FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'");
-        var rev = Convert.ToString(cmd.ExecuteScalar()) ?? "";
+        var rev = SqlServerDatabase.LockRevision(conn, tx) ?? "";
         if (!IsSameReadRevision(expected, rev))
             throw new DBConcurrencyException("Нет актуальной ревизии или данные изменились в другом окне. Обновите справочник перед сохранением.");
     }
@@ -413,7 +411,10 @@ public sealed partial class SqlServerPeopleAccess
     private static void Bulk(SqlConnection conn, SqlTransaction tx, string table, DataTable data)
     {
         if (data.Rows.Count == 0) return;
-        using var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.CheckConstraints, tx)
+        // This is a direct business-table bulk import, not a temp-table stage.
+        // Never skip an installed write guard (including on privileged legacy
+        // sessions). Keep the existing transaction and constraint checks.
+        using var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.CheckConstraints | SqlBulkCopyOptions.FireTriggers, tx)
         {
             DestinationTableName = table, BatchSize = 500, BulkCopyTimeout = 120
         };

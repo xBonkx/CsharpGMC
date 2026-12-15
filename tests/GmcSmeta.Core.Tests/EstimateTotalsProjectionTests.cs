@@ -22,6 +22,29 @@ public sealed class EstimateTotalsProjectionTests
         Assert.Equal(30m, preview.Vat);
         Assert.Equal(162m, preview.Total);
         Assert.Equal(20m, snapshot.Lines[1].Sell);
+        Assert.Equal((80m, 150m), preview.ArticleSubtotals());
+
+        // Synthetic decimal precision boundary: the two half-kopeck
+        // non-position articles must be combined before adding the large
+        // derived material subtotal, exactly as CostSummaryAmounts does.
+        const decimal large = 100000000000000000000000000m;
+        var boundary = snapshot with
+        {
+            Lines = [
+                new("mat", "Материалы", large, 100m, false, false),
+                new("smr", "СМР", 0m, 10m, false, false),
+                new("pnr", "ПНР", 0.005m, 7m, true, true),
+                new("trans", "Транспорт", 0.005m, 5m, true, true),
+                new("consumables", "Расходные", null, null, true, false),
+                new("other", "Прочие", null, null, true, false),
+                new("reserve", "Резерв", null, null, true, false)
+            ]
+        };
+        var canonical = new CostSummaryAmounts(large, 100m, 0m, 10m, 0.010m, 12m, 100m, 10m);
+        Assert.Equal(large + 0.01m, boundary.ArticleSubtotals().Cost);
+        Assert.Equal((canonical.TotalCost, canonical.DocumentSell), boundary.ArticleSubtotals());
+        Assert.Equal((large, 122m), boundary.PreviewLine("pnr", "cost", null)
+            .PreviewLine("trans", "cost", null).ArticleSubtotals());
     }
 
     [Theory]
@@ -104,18 +127,9 @@ public sealed class EstimateTotalsProjectionTests
             [new(20, 2m, 1.005m, 0.125m, false, false)], 1);
         var observed = Totals.CalculateOne(rules, contract, systems,
             [new(20, 7m, 2.015m, 0.55m, false, false)], 1);
-        var lines = new[] {
-            new CostTotalsLine("mat", "Материалы", 80m, original.Materials, false, false),
-            new CostTotalsLine("smr", "СМР", 90m, original.Smr, false, mode == "sum"),
-            new CostTotalsLine("pnr", "ПНР", 2m, 7m, true, true),
-            new CostTotalsLine("trans", "Транспорт", 3m, 5m, true, true),
-            new CostTotalsLine("consumables", "Расходные", 4m, null, true, false),
-            new CostTotalsLine("other", "Прочие", null, null, true, false),
-            new CostTotalsLine("reserve", "Резерв", 6m, null, true, false)
-        };
-        var before = new CostTotalsData(lines, 1, vatTop, original.VatRate,
-            SqlServerCostTotals.DisplayVat(original, vatTop), original.Total, false, mode == "sum")
-            { DiscountPercent = original.DiscountPercent };
+        var before = SqlServerCostTotals.ProjectTotals(
+            new CostSummaryAmounts(80m, 0m, 90m, 0m, 15m, 12m, original.Materials, original.Smr),
+            original, 1, vatTop, false, mode == "sum", 2m, 7m, 3m, 5m, 4m, 0m, 6m);
         var amounts = new CostSummaryAmounts(123.456m, 17m, 234.567m, 40m, 15m, 12m,
             observed.Materials, observed.Smr);
         Assert.True(SqlFinancialArticleSnapshot.SameClientContext(original, observed));
@@ -125,8 +139,13 @@ public sealed class EstimateTotalsProjectionTests
         var next = SqlServerCostTotals.ApplyFinancialAmounts(before, amounts, observed, 0);
         Assert.Equal(observed.Materials, next.Lines[0].Sell);
         Assert.Equal(observed.Smr, next.Lines[1].Sell);
-        Assert.Equal(123.46m, next.Lines[0].Cost);
-        Assert.Equal(234.57m, next.Lines[1].Cost);
+        Assert.Equal(amounts.MaterialCost, next.Lines[0].Cost);
+        Assert.Equal(amounts.WorkCost, next.Lines[1].Cost);
+        Assert.Equal(amounts.TotalCost, next.Lines.Sum(line => line.Cost ?? 0m));
+        // A separate round of each derived article would turn 373.023 into
+        // 373.03, while Summary displays the unrounded sum as 373.02.
+        Assert.Equal("373,02", Money.Format(amounts.TotalCost));
+        Assert.Equal(Money.Format(amounts.TotalCost), Money.Format(next.Lines.Sum(line => line.Cost ?? 0m)));
         Assert.Equal(observed.Total, next.Total);
         Assert.Equal(vatTop ? decimal.Round(observed.Vat, 2) : 0m, next.Vat);
         Assert.Equal(observed.DiscountPercent, next.DiscountPercent);
@@ -134,6 +153,94 @@ public sealed class EstimateTotalsProjectionTests
         Assert.Equal(before.SmrEditable, next.SmrEditable);
         Assert.Equal(0, next.NoCost);
         Assert.Same(next, SqlServerCostTotals.ApplyFinancialAmounts(next, amounts, observed, 0));
+        var countOnly = SqlServerCostTotals.ApplyFinancialAmounts(next, amounts, observed, 1);
+        Assert.Same(next.Lines, countOnly.Lines);
+        Assert.Equal(1, countOnly.NoCost);
+        var materialOnly = SqlServerCostTotals.ApplyFinancialAmounts(next,
+            amounts with { MaterialCost = amounts.MaterialCost + 1m }, observed, 0);
+        Assert.NotSame(next.Lines, materialOnly.Lines);
+        Assert.NotSame(next.Lines[0], materialOnly.Lines[0]);
+        Assert.Same(next.Lines[1], materialOnly.Lines[1]);
+        Assert.Equal(next.Lines[0].Cost + 1m, materialOnly.Lines[0].Cost);
+        for (var i = 2; i < next.Lines.Count; i++)
+            Assert.Same(next.Lines[i], materialOnly.Lines[i]);
+
+        // Mixed actual/plan prices (including an actual zero), correction,
+        // components and fractional common costs must use the same subtotal
+        // in Summary and Totals. Preserve the canonical document sale rather
+        // than substituting the position-based retail subtotal.
+        CostSummaryRow Raw(long id, decimal qty, decimal? fact, decimal? plan, decimal workCost,
+            decimal workSell, decimal componentCost) =>
+            new(id, 20, "Позиция " + id, "шт", qty, "", componentCost, 0m, 0m, 0m,
+                false, false, false, false, SqlServerCostSummary.EffectiveUnitCost(fact, plan),
+                2.015m, workCost, workSell, fact.HasValue, plan, componentCost != 0m, false,
+                FactPrice: fact) { ComponentCost = componentCost };
+        var mixedRows = SqlServerCostSummary.FinalizeRows([
+            Raw(1, 1m, 0m, 123.456m, 1.005m, 4m, 0.01m),
+            Raw(2, 2m, 20.125m, 999m, 2.125m, 3m, 0m),
+            Raw(3, -2m, null, 5.555m, 0.005m, 2m, 0m)]);
+        var mixedDocument = Totals.CalculateOne(rules, contract, systems,
+            mixedRows.Select(r => new TotalsPosition(20, r.Qty, r.UPrice, r.UWsell ?? 0m, false, false)).ToArray(), 3);
+        var extras = new List<(string Name, decimal Cost, decimal Sell, string Kind)>
+        {
+            ("Куплено вне КП", 0.006m, 0m, "mat"),
+            ("Прочие затраты на монтаж", 0.006m, 0m, "works"),
+        };
+        var notes = new List<string>();
+        CostArticleProjection.Append(extras, notes, 2m, 7m, 3m, 5m, 4m, null, 6m);
+        var mixed = new CostSummaryData([(20L, "Система", false)], mixedRows, extras, notes, mixedDocument.Smr)
+            { DocumentTotals = mixedDocument };
+        var mixedAmounts = mixed.Amounts;
+        Assert.Equal(0m, mixedRows[0].UCost);
+        Assert.Equal(20.125m, mixedRows[1].UCost);
+        Assert.Equal(5.555m, mixedRows[2].UCost);
+        Assert.Equal(29.156m, mixedAmounts.MaterialCost);
+        Assert.Equal(5.246m, mixedAmounts.WorkCost);
+        Assert.Equal(49.402m, mixedAmounts.TotalCost);
+        var projected = SqlServerCostTotals.ApplyFinancialAmounts(before, mixedAmounts, mixedDocument, 0);
+        // Compare with the real full-reader projection, not a second hand-built
+        // seven-line model. Also cover main/dop and the form-specific rounding
+        // rules with fractional articles and explicit NULL/zero display policy.
+        var full = SqlServerCostTotals.ProjectTotals(mixedAmounts, mixedDocument, 0,
+            vatTop, false, mode == "sum", 2m, 7m, 3m, 5m, 4m, 0m, 6m);
+        Assert.Equal(full.Lines.ToArray(), projected.Lines.ToArray());
+        Assert.Equal(full.Total, projected.Total);
+        Assert.Equal(full.Vat, projected.Vat);
+        Assert.Equal(full.DiscountPercent, projected.DiscountPercent);
+        Assert.Null(full.Lines.Single(l => l.Key == "other").Cost);
+        Assert.Equal(mixedAmounts.TotalCost, full.Lines.Sum(line => line.Cost ?? 0m));
+        Assert.Equal((mixedAmounts.TotalCost, mixedAmounts.DocumentSell), full.ArticleSubtotals());
+        Assert.Equal(full.ArticleSubtotals(), projected.ArticleSubtotals());
+        Assert.Equal(mixedDocument.Net, full.Lines.Sum(line => line.Sell ?? 0m));
+        Assert.Equal(mixedAmounts.TotalCost, projected.Lines.Sum(line => line.Cost ?? 0m));
+        Assert.Equal(mixedAmounts.DocumentSell, projected.Lines.Sum(line => line.Sell ?? 0m));
+        Assert.Equal(mixedDocument.Total, projected.Total);
+        Assert.Equal("49,40", Money.Format(projected.Lines.Sum(line => line.Cost ?? 0m)));
+        var grid = CostSummaryPresentation.Build(mixed);
+        var total = Assert.Single(grid.Where(row => row.IsTotal));
+        Assert.Equal(mixedAmounts.TotalCost, total.TotalCost);
+        Assert.Equal(mixedAmounts.PositionSell, total.TotalSell);
+        Assert.DoesNotContain(CostSummaryPresentation.Filter(grid, 20, null, false), row => row.IsTotal);
+        Assert.Equal(mixedAmounts.TotalCost, total.TotalCost);
+
+        foreach (var kind in new[] { "main", "dop" })
+        {
+            var legalDocument = Totals.CalculateOne(rules, contract with { Kind = kind }, systems,
+                mixedRows.Select(r => new TotalsPosition(20, r.Qty, r.UPrice, r.UWsell ?? 0m, false, false)).ToArray(), 3);
+            var legal = mixed with { DocumentTotals = legalDocument, SmrContract = legalDocument.Smr };
+            var legalAmounts = legal.Amounts;
+            var legalFull = SqlServerCostTotals.ProjectTotals(legalAmounts, legalDocument, 0,
+                vatTop, true, false, 2m, 7m, 3m, 5m, 4m, 0m, 6m);
+            Assert.Equal(legalAmounts.TotalCost, legalFull.Lines.Sum(line => line.Cost ?? 0m));
+            Assert.Equal((legalAmounts.TotalCost, legalAmounts.DocumentSell), legalFull.ArticleSubtotals());
+            Assert.Equal(legalAmounts.DocumentSell, legalFull.Lines.Sum(line => line.Sell ?? 0m));
+            Assert.Equal(legalDocument.Net, legalAmounts.DocumentSell);
+            Assert.Equal(legalDocument.Total, legalFull.Total);
+            Assert.Equal(legalAmounts.Margin,
+                legalFull.Lines.Sum(line => line.Sell ?? 0m) - legalFull.Lines.Sum(line => line.Cost ?? 0m));
+            Assert.All(legalFull.Lines, line => Assert.False(line.SellEditable));
+            Assert.True(legalFull.Lines.Single(line => line.Key == "trans").CostEditable);
+        }
     }
 
 }

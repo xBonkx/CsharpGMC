@@ -1,4 +1,5 @@
 using System.Windows;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -7,6 +8,9 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    private static bool MatchesScopedStructuralChange(EstimateLoad loaded,SqlWriteAppliedChange change) =>
+        loaded.StructuralReadback is { } native && native.TryGetValue(change.Target,out var value) && change.After.Equals(value);
+
     // Do not open the legacy writer or enable unsupported structural actions.
     // The existing real-selection and document-order rules apply to both routes.
     private bool ScopedStructureReady(EstimateDocument snapshot, IReadOnlyList<EditableEstimateRow> selection, bool reorder)
@@ -14,8 +18,14 @@ public partial class EstimateView
         if (!ScopedStructureContextReady(snapshot, allowInlineOrder: reorder &&
                 selection.Count > 0 && !selection[0].IsSystem) ||
             !CommandSelectionCurrent(selection, allowAreaSummary: reorder)) return false;
-        if (!reorder) return selection.Count == 1 && selection[0].IsSystem;
-        if (selection.Count == 0) return false;
+        if (selection.Count == 1 && selection[0].IsSystem)
+        {
+            if (_scopedCursor is not { IsPartial: false } ||
+                _scopedFeedKinds?.Contains(reorder ? SqlSectionOrderCommand.FixtureKind :
+                    SqlSectionRenameCommand.FixtureKind) != true) return false;
+            return !reorder || ScopedOrderViewReady;
+        }
+        if (!reorder || selection.Count == 0) return false;
         return ScopedOrderViewReady &&
             (selection.Count == 1 || selection.All(row => !row.IsSystem &&
                 row.Source.SystemId == selection[0].Source.SystemId));
@@ -43,39 +53,159 @@ public partial class EstimateView
         !_flatTemporaryView && !_noPriceTemporaryView &&
         string.IsNullOrWhiteSpace(EstimateSearch.Text);
 
+    private bool ScopedSubsectionReparentReady => !_inlineStagesOn && _estimate?.MoneyFromStages == false &&
+        _scopedStructureIdentity is { } identity && SqlSectionOrderCommand.SupportsReparentOwner(identity);
+
+    // A modal picker/prompt and CommitEdit can run dispatcher callbacks.
+    // Keep the original owner, journal generation and exact selected row.
+    private sealed record ScopedSectionContext(EstimateDocument Snapshot, EditableEstimateRow Row,
+        SqlSectionIdentity Identity, SqlWriteFeedCursor Cursor, string Nonce, Guid Owner, string Connection);
+
+    private ScopedSectionContext? CaptureScopedSectionContext(EstimateDocument snapshot, EditableEstimateRow row) =>
+        row.IsSystem && ReferenceEquals(snapshot, _estimate) &&
+        _scopedStructureIdentity is { } identity && _scopedCursor is { IsPartial: false } cursor &&
+        _scopedReadNonce is { } nonce
+            ? new(snapshot, row, identity, cursor, nonce, _scopedSession, _sqlConnectionString) : null;
+
+    private bool ScopedSectionOwnerCurrent(ScopedSectionContext context) =>
+        context.Nonce == _scopedReadNonce && context.Owner == _scopedSession &&
+        context.Connection == _sqlConnectionString && context.Identity == _scopedStructureIdentity &&
+        _scopedCursor?.IsCompletedContinuationOf(context.Cursor) == true &&
+        ReferenceEquals(context.Snapshot, _estimate) && ReferenceEquals(context.Row, EstimateGrid.SelectedItem) &&
+        ReferenceEquals(context.Row, EstimateGrid.CurrentItem);
+
+    private bool ScopedSectionContextCurrent(ScopedSectionContext context, bool reorder) =>
+        ScopedSectionOwnerCurrent(context) &&
+        ScopedStructureReady(context.Snapshot, [context.Row], reorder);
+
+    private bool ScopedSystemAmountReady(ScopedSectionContext context) =>
+        ScopedSectionOwnerCurrent(context) && ScopedStructureContextReady(context.Snapshot) &&
+        CommandSelectionCurrent([context.Row]) && !context.Snapshot.MoneyFromStages &&
+        context.Snapshot.SmrMode == "systems" && _scopedCursor is { IsPartial: false } &&
+        context.Identity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null } &&
+        _scopedFeedKinds?.Contains(SqlSystemSmrTransferCommand.FixtureKind) == true;
+
+    private bool _scopedSystemAmountPromptBusy;
+
+    private async Task EditScopedSystemAmountAsync(ScopedSectionContext context)
+    {
+        if (_scopedSystemAmountPromptBusy || !GridEditInteraction.TryCommitEditor(EstimateGrid) ||
+            !ScopedSystemAmountReady(context)) return;
+        _scopedSystemAmountPromptBusy = true;
+        string? input = null;
+        var caption = $"СМР системы #{context.Row.Source.SystemId}";
+        try
+        {
+            // Capture the exact native value before the input dialog opens.
+            // The prompt displays this original; no position aggregate or
+            // late recapture after accepting input can replace it.
+            var system = context.Row.Source.SystemId;
+            var captured = await SqlFeedSnapshot.RunOwnedSchema32Async(context.Connection, context.Nonce,
+                (conn, tx, token) =>
+                {
+                    var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token);
+                    var original = SqlSystemSmrTransferOriginal.Read(conn, tx, context.Snapshot.ContractId, token,
+                        schema32Fixture: true, directSystemId: system);
+                    return (Cursor: cursor, Original: original);
+                }, default);
+            if (!ScopedSystemAmountReady(context) ||
+                !captured.Cursor.IsCompletedContinuationOf(context.Cursor) ||
+                captured.Original.ProtocolEpoch != captured.Cursor.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Выделение или смета изменились.");
+            var entry = captured.Original.Entries.Single();
+            if (entry.Id != system || entry.DirectParent != context.Row.Source.ParentSystemId ||
+                !string.Equals(entry.DirectName?.Value as string ?? "", context.Row.Source.Name, StringComparison.Ordinal))
+                throw new SqlWriteDependencyException("Система изменилась. Обновите смету.");
+            var shown = entry.Original.Value is double value
+                ? value.ToString("R", System.Globalization.CultureInfo.InvariantCulture) : "";
+            var prompt = new PromptDialog("СМР системы", "Сумма только этой системы, ₽", shown)
+                { Owner = Window.GetWindow(this) };
+            if (prompt.ShowDialog() != true || prompt.Value == shown) return;
+            input = prompt.Value.Trim();
+            if (!ScopedSystemAmountReady(context))
+                throw new SqlWriteDependencyException("Выделение или смета изменились.");
+            var amount = input.Length == 0 ? (decimal?)null : NumberText.Parse(input);
+            if (input.Length != 0 && amount is null)
+                throw new ArgumentException("Введите допустимую сумму СМР.");
+            var command = SqlSystemSmrTransferCommand.CreateOwnedDirect(context.Nonce, captured.Original,
+                Guid.NewGuid(), context.Owner, amount);
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                caption, "smr_amount", input);
+        }
+        catch (Exception ex)
+        {
+            if (input is not null)
+            {
+                _cellRecovery.RecordFailure(_cellRecovery.BeginContract(context.Snapshot.ContractId,
+                    "smr_amount", input, caption), false, ex.Message);
+                ScheduleCellRecoveryReport();
+            }
+            SetStatus(ex.Message, true);
+        }
+        finally { _scopedSystemAmountPromptBusy = false; }
+    }
+
     private async Task RenameScopedSectionAsync()
     {
-        if (_estimate is not { } snapshot || !GridEditInteraction.TryCommitEditor(EstimateGrid) ||
+        if (_estimate is not { } snapshot ||
             EstimateGrid.SelectedItem is not EditableEstimateRow { IsSystem: true } row ||
-            !ScopedStructureReady(snapshot, new[] { row }, reorder: false)) return;
-        var nonce = _scopedReadNonce!;
+            CaptureScopedSectionContext(snapshot, row) is not { } context ||
+            !GridEditInteraction.TryCommitEditor(EstimateGrid) || !ScopedSectionContextCurrent(context, reorder: false))
+            return;
         var source = row.Source;
         try
         {
             // Keep the original tied to the displayed Snapshot across the modal input.
-            var original = SqlSectionRenameOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot, source.SystemId);
-            if (!ScopedStructureReady(snapshot, new[] { row }, reorder: false) ||
+            var original = SqlSectionRenameOriginal.FromDisplayed(context.Identity, snapshot, source.SystemId);
+            if (!ScopedSectionContextCurrent(context, reorder: false) ||
                 original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
                 original.Name != source.Name || original.ParentId != source.ParentSystemId)
                 throw new SqlWriteDependencyException("Раздел изменился. Обновите смету.");
             var prompt = new PromptDialog("Переименовать раздел", "Наименование раздела", original.Name)
                 { Owner = Window.GetWindow(this) };
-            if (prompt.ShowDialog() != true || prompt.Value.Trim() == original.Name) return;
-            if (!ScopedStructureReady(snapshot, new[] { row }, reorder: false))
+            if (prompt.ShowDialog() != true || prompt.RawValue == original.Name || prompt.Value == original.Name) return;
+            if (!ScopedSectionContextCurrent(context, reorder: false))
                 throw new SqlWriteDependencyException("Выделение или смета изменились.");
-            var command = SqlSectionRenameCommand.CreateOwnedSchema32(nonce, original,
-                Guid.NewGuid(), _scopedSession, prompt.Value);
+            var command = SqlSectionRenameCommand.CreateOwnedSchema32(context.Nonce, original,
+                Guid.NewGuid(), context.Owner, prompt.Value);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                 "Переименование раздела", "name", prompt.Value);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }
 
+    // Keep this kind-specific gate separate from the shared structure guard:
+    // indent and cross-system transfer have their own admitted adapter kinds.
+    private bool ScopedPositionOrderAdmitted =>
+        _scopedCursor is { IsPartial: false } &&
+        _scopedFeedKinds?.Contains(SqlPositionOrderCommand.FixtureKind) == true;
+
+    private ScopedDragBasis? CaptureScopedPositionOrderBasis(EstimateDocument snapshot,
+        EditableEstimateRow[] selection) =>
+        selection.Length > 0 && selection.All(row => !row.IsSystem) &&
+        ReferenceEquals(snapshot, _estimate) && ScopedPositionOrderAdmitted &&
+        _scopedStructureIdentity is { } identity && _scopedCursor is { } cursor &&
+        _scopedReadNonce is { } nonce
+            ? new(snapshot, cursor, identity, nonce, _scopedSession, _sqlConnectionString, selection) : null;
+
+    private bool ScopedPositionOrderBasisCurrent(ScopedDragBasis basis) =>
+        ScopedPositionOrderAdmitted && basis.Nonce == _scopedReadNonce &&
+        basis.Owner == _scopedSession && basis.Connection == _sqlConnectionString &&
+        basis.Identity == _scopedStructureIdentity &&
+        _scopedCursor?.IsCompletedContinuationOf(basis.Cursor) == true &&
+        ReferenceEquals(basis.Snapshot, _estimate) &&
+        ScopedStructureReady(basis.Snapshot, basis.Selection, reorder: true);
+
     private async Task MoveScopedSelectionAsync(int direction)
     {
-        if (_estimate is not { } snapshot || !GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
+        if (_estimate is not { } snapshot) return;
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-        if (!ScopedStructureReady(snapshot, selection, reorder: true)) return;
+        var section = selection.Length == 1 && selection[0].IsSystem;
+        var context = section ? CaptureScopedSectionContext(snapshot, selection[0]) : null;
+        var positionBasis = section ? null : CaptureScopedPositionOrderBasis(snapshot, selection);
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid) ||
+            (section ? context is null || !ScopedSectionContextCurrent(context, reorder: true)
+                     : positionBasis is null || !ScopedPositionOrderBasisCurrent(positionBasis))) return;
         var step = EstimateMovePreview.TryPlanArrowStep(snapshot, selection.Select(r => r.Source).ToArray(), direction);
         if (step is null) return;
         await ApplyScopedOrderAsync(snapshot, selection, step.Preview);
@@ -84,7 +214,8 @@ public partial class EstimateView
     private async Task MoveScopedSectionToAnchorAsync()
     {
         if (_estimate is not { } snapshot || EstimateGrid.SelectedItem is not EditableEstimateRow { IsSystem: true } row ||
-            !ScopedStructureReady(snapshot, new[] { row }, reorder: true)) return;
+            CaptureScopedSectionContext(snapshot, row) is not { } context ||
+            !ScopedSectionContextCurrent(context, reorder: true)) return;
         var sections = snapshot.Rows.Where(r => r.IsSystem)
             .Select(r => new EstimateDragPlan.Section(r.SystemId, r.ParentSystemId, r.SortKey, r.Name)).ToArray();
         var choices = EstimateDragPlan.SectionJumpChoices(sections, row.Source.SystemId);
@@ -93,7 +224,7 @@ public partial class EstimateView
             "Переместить раздел…", "Выберите место среди разделов того же уровня.")
             { Owner = Window.GetWindow(this) };
         if (picker.ShowDialog() != true || picker.SelectedSectionId is not long choice ||
-            !ScopedStructureReady(snapshot, new[] { row }, reorder: true)) return;
+            !ScopedSectionContextCurrent(context, reorder: true)) return;
         var after = choice == 0 ? (long?)null : choice;
         if (!choices.Any(c => c.AfterId == after)) return;
         var preview = EstimateMovePreview.TryCreateSection(snapshot, row.Source.SystemId, row.ParentSystemId,
@@ -115,12 +246,31 @@ public partial class EstimateView
                 if (original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
                     !SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries, Sections(snapshot)))
                     throw new SqlWriteDependencyException("Порядок разделов изменился. Обновите смету.");
-                var command = SqlSectionOrderCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(),
-                    _scopedSession, Guid.NewGuid(), Sections(preview).Select(x => x.Id));
+                var parents = Sections(preview).ToDictionary(x => x.Id, x => x.ParentId);
+                var changedParents = original.Entries.Where(e => parents.GetValueOrDefault(e.Id) != e.ParentId).ToArray();
+                SqlSectionOrderCommand command;
+                if (changedParents.Length == 0)
+                    command = SqlSectionOrderCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(),
+                        _scopedSession, Guid.NewGuid(), Sections(preview).Select(x => x.Id));
+                else
+                {
+                    if (!ScopedSubsectionReparentReady || changedParents.Length != 1 ||
+                        changedParents[0].Id != row.Source.SystemId ||
+                        parents[row.Source.SystemId] is not long parent)
+                        throw new SqlWriteDependencyException("Перенос подраздела недоступен в текущем контексте S-01.");
+                    var siblings = Sections(preview).Where(e => e.ParentId == parent).Select(e => e.Id).ToArray();
+                    var at = Array.IndexOf(siblings, (long)row.Source.SystemId);
+                    if (at < 0) throw new SqlWriteDependencyException("Целевой подраздел отсутствует.");
+                    command = SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(nonce, original,
+                        Guid.NewGuid(), _scopedSession, Guid.NewGuid(), row.Source.SystemId, parent,
+                        at == 0 ? null : siblings[at - 1]);
+                }
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
             else
             {
+                if (!ScopedPositionOrderAdmitted)
+                    throw new SqlWriteDependencyException("Перестановка позиций недоступна в текущем режиме S-01.");
                 var systemId = row.Source.SystemId;
                 // Only reorder inside the same system; no ownership changes.
                 // Compare membership outside the selected system as well.
@@ -152,35 +302,77 @@ public partial class EstimateView
     // Raw order values must not be inferred from the flattened WPF SortKey.
     private static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadScopedStructureReceipt(
         SqlConnection conn, SqlTransaction tx, int contractId, SqlWritePreparedCommand pending, CancellationToken ct,
-        out (long ObjectId, long? DocumentId)? restoredIdentity)
+        out (long ObjectId, long? DocumentId)? restoredIdentity,out long? createdPosition)
     {
         restoredIdentity = null;
+        createdPosition = null;
         try
         {
             var lifecycle = SqlServerTrash.ReadScopedLifecycleReceipt(conn, tx, pending.Adapter, ct, out restoredIdentity);
             if (lifecycle is not null) return lifecycle;
             if (IsScopedStageCommand(pending.Adapter))
                 return ReadScopedStageReceipt(conn, tx, contractId, pending, ct);
-            if (pending.Adapter is SqlSectionRenameCommand)
+            if (pending.Adapter is SqlSystemSmrTransferCommand smr)
+            {
+                var current = SqlSystemSmrTransferOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true,
+                    directSystemId: smr.DirectSystemId);
+                // Aggregate transfer and direct edit both require the original source scope.
+                if (!smr.MatchesReadbackScope(current)) return null;
+                var actual = current.Entries.ToDictionary(entry =>
+                    new SqlWriteTarget(SqlWriteEntity.System, entry.Id, "smr_amount"), entry => entry.Original);
+                if (smr.DirectSystemId is null)
+                    actual.Add(new(SqlWriteEntity.Contract, contractId, "smr_mode"), current.Identity.SmrMode);
+                return actual;
+            }
+            if (pending.Adapter is SqlSectionRenameCommand rename)
             {
                 var target = pending.Intent.Changes.Single().Target;
-                var original = SqlSectionRenameOriginal.Read(conn, tx, contractId, target.Id, ct, schema32Fixture: true);
-                return new Dictionary<SqlWriteTarget, SqlWriteValue> { [target] = SqlWriteValue.From(original.Name) };
+                var current = SqlSectionRenameOriginal.Read(conn, tx, contractId, target.Id, ct, schema32Fixture: true);
+                if (!rename.MatchesReadbackScope(current)) return null;
+                return new Dictionary<SqlWriteTarget, SqlWriteValue> { [target] = SqlWriteValue.From(current.Name) };
             }
-            if (pending.Adapter is SqlSectionOrderCommand)
-                return Orders(SqlSectionOrderOriginal.Read(conn, tx, contractId, ct).Entries, SqlWriteEntity.System);
-            if (pending.Adapter is SqlPositionOrderCommand)
+            if (pending.Adapter is SqlSectionOrderCommand sections)
+            {
+                var current = SqlSectionOrderOriginal.Read(conn, tx, contractId, ct);
+                if (!sections.MatchesReadbackScope(current)) return null;
+                var entries = current.Entries;
+                var actual = entries.ToDictionary(e => new SqlWriteTarget(SqlWriteEntity.System, e.Id, "order"),
+                    e => SqlWriteValue.From(e.Order));
+                foreach (var entry in entries)
+                    actual.Add(new(SqlWriteEntity.System, entry.Id, "parent_id"), SqlWriteValue.From(entry.ParentId));
+                return actual;
+            }
+            if (pending.Adapter is SqlRootPositionInsertCommand root)
+            {
+                var values=root.ReadReceiptValues(conn, tx, ct,out var id);
+                if(!root.RemovesRoot) createdPosition=id;
+                return values;
+            }
+            if (pending.Adapter is SqlProcurementFieldCommand procurement)
+                return procurement.ReadRequestReceiptValues(conn, tx, contractId, ct);
+            if (pending.Adapter is SqlPositionTransferCommand transfer)
+                return transfer.ReadReceiptValues(conn, tx, ct);
+            if (pending.Adapter is SqlExcelAppendCommand excel)
+                return excel.ReadReceiptValues(conn, tx, ct);
+            if (pending.Adapter is SqlPositionOrderCommand or SqlPositionIndentCommand)
             {
                 var system = pending.Intent.Expectations.Where(e => e.Target.Entity == SqlWriteEntity.Position &&
                     e.Target.Field == "system_id").Select(e => Convert.ToInt64(e.Expected.Value)).Distinct().Single();
-                return Orders(SqlPositionOrderOriginal.Read(conn, tx, contractId, system, ct).Entries, SqlWriteEntity.Position);
+                var current = SqlPositionOrderOriginal.Read(conn, tx, contractId, system, ct);
+                if (pending.Adapter is SqlPositionOrderCommand order && !order.MatchesReadbackScope(current) ||
+                    pending.Adapter is SqlPositionIndentCommand indent && !indent.MatchesReadbackScope(current))
+                    return null;
+                var entries = current.Entries;
+                var actual = entries.ToDictionary(e => new SqlWriteTarget(SqlWriteEntity.Position, e.Id, "order"),
+                    e => SqlWriteValue.From(e.Order));
+                if (pending.Adapter is SqlPositionIndentCommand)
+                    foreach (var entry in entries)
+                        actual.Add(new(SqlWriteEntity.Position, entry.Id, "parent_id"), SqlWriteValue.From(entry.ParentId));
+                return actual;
             }
         }
         catch (SqlWriteDependencyException) { /* changed membership cannot confirm readback */ }
         return null;
 
-        static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Orders(
-            IReadOnlyList<SqlSectionOrderOriginal.Entry> entries, SqlWriteEntity entity) =>
-            entries.ToDictionary(e => new SqlWriteTarget(entity, e.Id, "order"), e => SqlWriteValue.From(e.Order));
     }
 }

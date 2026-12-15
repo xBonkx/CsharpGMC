@@ -39,21 +39,39 @@ internal static class SqlPurchasePriceWriteSql
             throw new ArgumentException("Exact bounded numeric group required.");
         var field = edits[0].Original.Field;
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
+        var componentNumeric = edits.Any(e => e.Original.Identity.ComponentNumeric);
+        if (componentNumeric && (!logicalKey || field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice)))
+            throw new SqlWriteDependencyException("Component numeric proof requires owned logical quantities or purchase prices.");
         if (intent.Changes.Count != edits.Count * (hasFormula ? 2 : 1))
             throw new ArgumentException("Exact numeric evidence required.");
         if (edits.Any(e => e.Original.Field != field) || !logicalKey && field != SqlPositionNumericField.PurchasePrice)
             throw new ArgumentException("One whitelisted numeric field per physical group required.");
         var column = SqlPositionNumericPolicy.Column(field);
+        var markup = edits[0].Original.MarkupCost is not null;
+        if (edits.Any(edit => (edit.Original.MarkupCost is not null) != markup) ||
+            markup && field != SqlPositionNumericField.WorkSell)
+            throw new ArgumentException("Exact homogeneous markup cost evidence required.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
             "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";
+        if (markup) exactBefore += " AND (p.work_cost=r.bc OR (p.work_cost IS NULL AND r.bc IS NULL))";
+        // Match the exact membership policy used by logical-key validation.
+        // Raw purchase-price candidates intentionally retain their narrower legacy contract.
+        var requireInEstimate = !hasFormula || intent.Expectations.Any(e =>
+            e.Target.Entity == SqlWriteEntity.Position && e.Target.Field == "out_of_kp" &&
+            Equals(e.Expected.Value, false));
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
-        var sql = new StringBuilder("""
+        var sql = new StringBuilder($"""
             SET NOCOUNT ON;
             DECLARE @requested TABLE(id bigint PRIMARY KEY,bp float,ap float,bf nvarchar(max),af nvarchar(max),
-              changed bit NOT NULL,contract_id bigint,object_id bigint,details nvarchar(max));
-            DECLARE @actual TABLE(id bigint PRIMARY KEY,bp float,ap float,bf nvarchar(max),af nvarchar(max));
-            INSERT @requested(id,bp,ap,bf,af,changed,contract_id,object_id,details) VALUES
+              changed bit NOT NULL,details nvarchar(max),{SqlPlainPositionWriteIdentity.Shape}
             """);
+        if (markup) sql.Append(",bc float");
+        sql.AppendLine(");");
+        sql.AppendLine("DECLARE @actual TABLE(id bigint PRIMARY KEY,bp float,bf nvarchar(max));");
+        sql.Append("INSERT @requested(id,bp,ap,bf,af,changed,details,")
+            .Append(SqlPlainPositionWriteIdentity.Columns);
+        if (markup) sql.Append(",bc");
+        sql.Append(") VALUES ");
         var changedCount = 0;
         for (var index = 0; index < edits.Count; index++)
         {
@@ -84,21 +102,25 @@ internal static class SqlPurchasePriceWriteSql
             if (changed)
             {
                 changedCount++;
-                sql.Append("@contract").Append(suffix).Append(",@object").Append(suffix)
-                    .Append(",@details").Append(suffix).Append(')');
-                cmd.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = original.ContractId;
-                cmd.Parameters.Add("@object" + suffix, SqlDbType.BigInt).Value = original.Identity.ObjectId;
+                sql.Append("@details").Append(suffix);
                 cmd.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value = edit.Details;
             }
-            else sql.Append("NULL,NULL,NULL)");
+            else sql.Append("NULL");
+            SqlPlainPositionWriteIdentity.AppendValues(sql, cmd, original.Identity, suffix);
+            if (markup)
+            {
+                sql.Append(",@bc").Append(suffix);
+                cmd.Parameters.Add("@bc" + suffix, SqlDbType.Float).Value = original.MarkupCost!.Value ?? DBNull.Value;
+            }
+            sql.Append(')');
         }
         sql.AppendLine(";");
         if (changedCount > 0)
         {
             sql.Append("UPDATE p SET [").Append(column).Append("]=r.ap")
                 .Append(hasFormula ? ",formulas=r.af " : " ")
-                .Append("OUTPUT inserted.id,deleted.[").Append(column).Append("],inserted.[").Append(column)
-                .Append(hasFormula ? "],deleted.formulas,inserted.formulas INTO @actual " : "],NULL,NULL INTO @actual ")
+                .Append("OUTPUT inserted.id,deleted.[").Append(column)
+                .Append(hasFormula ? "],deleted.formulas INTO @actual " : "],NULL INTO @actual ")
                 .Append("FROM dbo.positions p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND ")
                 .Append(exactBefore).AppendLine(";");
             sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded numeric target changed',1;");
@@ -106,8 +128,8 @@ internal static class SqlPurchasePriceWriteSql
         }
         if (changedCount < edits.Count)
         {
-            sql.Append("INSERT @actual SELECT p.id,p.[").Append(column).Append("],p.[").Append(column)
-                .Append(hasFormula ? "],p.formulas,p.formulas FROM dbo.positions p " : "],NULL,NULL FROM dbo.positions p ")
+            sql.Append("INSERT @actual SELECT p.id,p.[").Append(column)
+                .Append(hasFormula ? "],p.formulas FROM dbo.positions p " : "],NULL FROM dbo.positions p ")
                 .Append("JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND ").Append(exactBefore).AppendLine(";");
         }
         sql.AppendLine("IF (SELECT COUNT(*) FROM @actual)<>@expected_count THROW 51007,'Guarded numeric target changed',1;");
@@ -123,12 +145,41 @@ internal static class SqlPurchasePriceWriteSql
                 IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded numeric audit incomplete',1;
                 """);
         }
-        sql.AppendLine("SELECT id,bp,ap,bf,af FROM @actual ORDER BY id;");
+        // The exact deleted price/map come from OUTPUT. Read the persisted
+        // price and complete physical map only after all business/audit triggers.
+        // A missing row or any changed formula key fails the existing receipt
+        // validation, so no false acknowledgement or inverse can be recorded.
+        sql.Append("SELECT a.id,a.bp,p.[").Append(column).Append("],a.bf,")
+            .Append(hasFormula ? "p.formulas" : "CAST(NULL AS nvarchar(max))");
+        if (markup) sql.Append(",p.work_cost");
+        // Manual area is valid only on a nonsummary row. OUTPUT and the
+        // identity join cannot establish that extra_json still has that role.
+        if (field == SqlPositionNumericField.ManualArea) sql.Append(",p.extra_json");
+        if (componentNumeric)
+        {
+            sql.Append(",p.extra_json");
+            if (field == SqlPositionNumericField.Quantity)
+                sql.Append(',').Append(SqlPlainPositionRead.ComponentParentExtra);
+        }
+        // A displayed price-like group requires an unsigned contract even
+        // for purchase prices (ordinary individual purchase edits do not).
+        // Reuse the intent's exact permission in the same post-audit SELECT.
+        var requireUnsigned = SqlPositionNumericPolicy.RequiresUnsigned(field) ||
+            intent.Expectations.Any(e => e.Target.Entity == SqlWriteEntity.Contract &&
+                e.Target.Field == "locked" && Equals(e.Expected.Value, false));
+        sql.Append(" FROM @actual a ").Append(SqlPlainPositionWriteIdentity.FinalJoin(requireInEstimate,
+            requireUnsigned, edits[0].Original.Identity.Schema32Fixture));
+        if (field == SqlPositionNumericField.ManualArea)
+            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.ManualAreaReceiptEligibility);
+        else if (componentNumeric)
+            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.CostTextReceiptEligibility);
+        sql.AppendLine(" ORDER BY a.id;");
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
+        var witness = new SqlNativeValueWitness();
+        var areaBudget = field == SqlPositionNumericField.ManualArea || componentNumeric ? new SqlFeedProjectionBudget() : null;
         return new SqlWriteReceipt(intent, Actual());
 
-        SqlWriteValue Value(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
         IEnumerable<SqlWriteAppliedChange> Actual()
         {
             var index = 0;
@@ -138,15 +189,22 @@ internal static class SqlPurchasePriceWriteSql
                 if (index >= edits.Count || edits[index].Original.PositionId != id)
                     throw new InvalidDataException("Unexpected numeric row or order.");
                 var edit = edits[index++];
-                var beforePrice = Value(1);
-                var afterPrice = Value(2);
-                var beforeMap = Value(3);
-                var afterMap = Value(4);
+                var beforePrice = edit.Price.Expected;
+                var afterPrice = edit.Price.Desired;
+                var beforeMap = edit.Formulas.Expected;
+                var afterMap = edit.Formulas.Desired;
                 // Even logical receipts require exact physical SQL evidence, including
                 // the other formula keys which must survive this atomic mutation.
-                if (!beforePrice.Equals(edit.Price.Expected) || !afterPrice.Equals(edit.Price.Desired) ||
-                    !beforeMap.Equals(edit.Formulas.Expected) || !afterMap.Equals(edit.Formulas.Desired))
+                if (!witness.Matches(reader, 1, beforePrice) || !witness.Matches(reader, 2, afterPrice) ||
+                    !witness.Matches(reader, 3, beforeMap) || !witness.Matches(reader, 4, afterMap) ||
+                    markup && !witness.Matches(reader, 5, edit.Original.MarkupCost!))
                     throw new InvalidDataException("Physical numeric evidence mismatch.");
+                if (areaBudget is not null &&
+                    (field == SqlPositionNumericField.ManualArea || edit.Original.Identity.ComponentNumeric) &&
+                    (!SqlPurchasePriceOriginal.IsPlainManualArea(reader, 5, areaBudget) ||
+                     edit.Original.Identity.ComponentNumeric && field == SqlPositionNumericField.Quantity &&
+                     !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 6, areaBudget)))
+                    throw new InvalidDataException("Area row or component parent became a summary.");
                 if (hasFormula)
                 {
                     if (logicalKey)

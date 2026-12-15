@@ -12,6 +12,40 @@ public sealed class NavigationMutationFenceSourceTests
     }
 
     [Fact]
+    public void FreshLegacyNavigationReadsRecheckAdmissionAfterOpening()
+    {
+        var nav = Source("MainWindow.Navigation.cs");
+        var first = nav.IndexOf("using var read = SqlServerDatabase.OpenAsync(connection, token)", StringComparison.Ordinal);
+        Assert.True(first >= 0);
+        var second = nav.IndexOf("using var read = SqlServerDatabase.OpenAsync(connection, token)", first + 1, StringComparison.Ordinal);
+        Assert.True(second > first);
+        foreach (var open in new[] { first, second })
+        {
+            var project = nav.IndexOf("Workspace.ReadConsistentNavigation(read, token)", open, StringComparison.Ordinal);
+            Assert.True(project > open);
+            Assert.DoesNotContain("RequireLegacyWorkspace(read, token)", nav[open..project]);
+        }
+        Assert.Contains("await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, RequireScopedShellCursor())", nav);
+        Assert.Contains("await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, displayed)", nav);
+        Assert.Equal(2, nav.Split("await Workspace.ReadOwnedNavigationAsync(", StringSplitOptions.None).Length - 1);
+        // Both whole-navigation publications must validate the exact SQL snapshot
+        // against the current shell, not just the nonce captured before await.
+        var publications = nav.Split("if (nonce is not null) RetainScopedNavigationCursor(loaded.Cursor);", StringSplitOptions.None);
+        Assert.Equal(3, publications.Length);
+        Assert.Contains("ApplyNavigationData(loaded.Objects, loaded.Documents)", publications[1]);
+        Assert.Contains("ApplyNavigationData(loaded.Objects, loaded.Documents)", publications[2]);
+        var sql = Source("MainWindow.SqlServer.cs");
+        Assert.Contains("if (_ownedShellBindingInvalid) return null;", sql);
+        Assert.Contains("if (current.IsPartial) return null;", sql);
+        Assert.Contains("return _ownedShellCursor = current;", sql);
+        Assert.Contains("_ownedShellBindingInvalid = true;", sql);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(RequireScopedShellCursor())", sql);
+        var page = Source("MainWindow.xaml.cs");
+        Assert.True(page.IndexOf("RetainScopedShellBinding();", StringComparison.Ordinal) <
+            page.IndexOf("PageHost.Content = page;", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ObjectDialogsKeepPreConfirmationRevisionAndSafeDefault()
     {
         var code = Source("MainWindow.xaml.cs");

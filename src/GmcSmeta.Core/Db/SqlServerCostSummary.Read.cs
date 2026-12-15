@@ -60,27 +60,45 @@ public static partial class SqlServerCostSummary
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
         decimal? Dec(int i) => r.IsDBNull(i)
             ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
+        var name = Text(2);
+        var plan = Dec(6);
+        var fact = Dec(11);
+        var rawWorkCost = r.IsDBNull(7) ? null : r.GetValue(7);
+        // Keep both the displayed Money value and the writer's native conversion
+        // from one read of the same column.
+        var workCost = rawWorkCost is null ? null : (decimal?)Money.FromDouble(Convert.ToDouble(rawWorkCost, CultureInfo.InvariantCulture));
+        var markupCost = rawWorkCost is null ? null : (decimal?)Convert.ToDecimal(rawWorkCost, CultureInfo.InvariantCulture);
         return new CostSummaryRow(
             Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture),
             Convert.ToInt64(r.GetValue(1), CultureInfo.InvariantCulture),
-            Text(2), Text(3),
+            name, Text(3),
             r.IsDBNull(4) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture)),
             Text(12),
             0m, 0m, 0m, 0m,
             false, false, false, false,
-            EffectiveUnitCost(Dec(11), Dec(6)),
+            EffectiveUnitCost(fact, plan),
             r.IsDBNull(5) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(5), CultureInfo.InvariantCulture)),
-            Dec(7), Dec(8),
-            !r.IsDBNull(11),
-            r.IsDBNull(6) ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(6), CultureInfo.InvariantCulture)),
+            workCost, Dec(8),
+            fact.HasValue,
+            plan,
             false,
-            EstimateStatistics.IsWorkName(Text(2)), Text(14), Text(15),
-            Dec(11));
+            EstimateStatistics.IsWorkName(name), Text(14), Text(15),
+            fact) { MarkupCostOverride = markupCost == workCost ? null : markupCost };
     }
 
     private static CostSummaryRow FoldSummaryComponent(CostSummaryRow owner, decimal qty, decimal cost) =>
         owner with { MCost = decimal.Round(owner.MCost + qty * cost, 2),
             ComponentCost = decimal.Round(owner.MCost + qty * cost, 2), Kids = true };
+
+    internal static void FinalizePrivateSummaryRows(List<CostSummaryRow> rows, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            rows[i] = FinalizeRow(rows[i]);
+        }
+    }
 
     public static CostSummaryData Summary(SqlConnection conn, int contractId) =>
         Summary(conn, contractId, out _, out _);
@@ -125,6 +143,8 @@ public static partial class SqlServerCostSummary
         }
 
         var rows = new List<CostSummaryRow>();
+        // Build the exact unique root index during the existing reader pass.
+        var rowIndex = new Dictionary<long, int>();
         Next();
         {
             while (r.Read())
@@ -137,14 +157,14 @@ public static partial class SqlServerCostSummary
                     if (id <= 0 || !financialProcurements.TryAdd(id, row.Id))
                         throw new SqlWriteDependencyException("Ambiguous financial procurement identity.");
                 }
+                // Add (not assignment) preserves rejection of ambiguous root IDs.
+                rowIndex.Add(row.Id, rows.Count);
                 rows.Add(row);
             }
         }
 
         // Комплектующие: их закуп прибавляется к своей строке; вне КП — в «Куплено вне КП».
-        // Lookup by position ID avoids O(positions × components) scans for large estimates.
-        var rowIndex = rows.Select((row, index) => (row.Id, index))
-            .ToDictionary(entry => entry.Id, entry => entry.index);
+        // The root lookup avoids a second full pass and O(positions × components) scans.
         decimal outCost = 0m;
         Next();
         {
@@ -167,14 +187,6 @@ public static partial class SqlServerCostSummary
                 rows[index] = FoldSummaryComponent(owner, qty, cost.Value);
             }
         }
-
-        // Pure projection: assigning to List<T>[i] during foreach invalidates its enumerator.
-        // Child component costs have already been folded into their parent's MCost.
-        // FinalizeRows already materializes the financial projection.
-        token.ThrowIfCancellationRequested();
-        IReadOnlyList<CostSummaryRow> finalized;
-        using (StartupTrace.Measure("cost_summary_financial_projection"))
-            finalized = FinalizeRows(rows);
 
         var extra = new List<(string, decimal, decimal, string)>();
         using var smrTiming = StartupTrace.Measure("cost_smr_expense_projection");
@@ -215,13 +227,19 @@ public static partial class SqlServerCostSummary
         r.Close();
         readTiming?.Dispose();
         token.ThrowIfCancellationRequested();
+        // This list has not been published or shared. Replace its entries by
+        // index, retaining the public pure projection for borrowed collections.
+        // Consume and close the reader before the CPU-only finalization.
+        using (StartupTrace.Measure("cost_summary_financial_projection"))
+            FinalizePrivateSummaryRows(rows, token);
+        token.ThrowIfCancellationRequested();
         rules = new TagRules();
         using var totalsTiming = StartupTrace.Measure("cost_summary_contract_totals");
         documentTotals = contractId > 0
             ? Totals.ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out rules, rehearsalSchema: rehearsalSchema, token: token, transaction: transaction, clientCapture: clientCapture).SingleOrDefault()
             : null;
         token.ThrowIfCancellationRequested();
-        return new CostSummaryData(systems, finalized, extra, notes, documentTotals?.Smr ?? 0m)
+        return new CostSummaryData(systems, rows, extra, notes, documentTotals?.Smr ?? 0m)
             { SystemParents = systemParents, Origin = CostSummaryOrigin.From(conn, contractId), DocumentTotals = documentTotals };
     }
 }

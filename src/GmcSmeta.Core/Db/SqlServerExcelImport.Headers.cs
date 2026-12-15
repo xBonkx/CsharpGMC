@@ -1,0 +1,161 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public static partial class SqlServerExcelImport
+{
+    private sealed record ImportedHeader(ExcelImportChoice Choice, long ObjectId, string SourceFile,
+        long? CompanyId, decimal CompanyVat, string SmrMode, int Order)
+    {
+        internal long Id { get; init; }
+        internal long? AgreementId { get; init; }
+    }
+
+    private static long ReadCreatedIdentity(SqlCommand command)
+    {
+        using var reader = command.ExecuteReader();
+        if (reader.FieldCount != 1 || !reader.Read() || reader.IsDBNull(0))
+            throw new DBConcurrencyException("Не получен ID созданного объекта Excel.");
+        var id = SqlInteger.ReadInt64(reader, 0);
+        if (id <= 0 || reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("Неоднозначный ID созданного объекта Excel.");
+        return id;
+    }
+
+    private static void BindHeader(SqlCommand command, ImportedHeader header)
+    {
+        var choice = header.Choice;
+        var objectId = header.ObjectId;
+        var sourceFile = header.SourceFile;
+        var companyId = header.CompanyId;
+        var companyVat = header.CompanyVat;
+        var smrMode = header.SmrMode;
+        var order = header.Order;
+        var b = choice.Block;
+        command.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
+        command.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = choice.Kind;
+        command.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = choice.Name.Trim();
+        command.Parameters.Add("@number", SqlDbType.NVarChar, 64).Value = choice.Number.Trim();
+        command.Parameters.Add("@date", SqlDbType.NVarChar, 32).Value = choice.Date.Trim();
+        command.Parameters.Add("@vat", SqlDbType.Float).Value = (double)(b.Form == "dns" ? b.VatRate : companyVat);
+        command.Parameters.Add("@smr", SqlDbType.Float).Value = (double)(b.Smr ?? 0m);
+        command.Parameters.Add("@transport", SqlDbType.Float).Value = (double)(b.Transport ?? 0m);
+        command.Parameters.Add("@declmat", SqlDbType.Float).Value = b.DeclaredMaterial is decimal mat ? (double)mat : DBNull.Value;
+        command.Parameters.Add("@decltotal", SqlDbType.Float).Value = b.DeclaredTotal is decimal total ? (double)total : DBNull.Value;
+        command.Parameters.Add("@source", SqlDbType.NVarChar, 500).Value = sourceFile;
+        command.Parameters.Add("@sheet", SqlDbType.NVarChar, 255).Value = b.Sheet;
+        command.Parameters.Add("@order", SqlDbType.Int).Value = order;
+        command.Parameters.Add("@company", SqlDbType.BigInt).Value = companyId is long co ? co : DBNull.Value;
+        command.Parameters.Add("@base", SqlDbType.BigInt).Value = choice.BaseContractId is long parent ? parent : DBNull.Value;
+        command.Parameters.Add("@mode", SqlDbType.NVarChar, 8).Value = smrMode;
+        command.Parameters.Add("@phase", SqlDbType.NVarChar, 24).Value = choice.Kind == "kp" ? "volumes" : "";
+        command.Parameters.Add("@form", SqlDbType.NVarChar, 32).Value = b.Form;
+        command.Parameters.Add("@pnr", SqlDbType.Float).Value = (double)(b.Pnr ?? 0m);
+    }
+
+    private static long InsertContract(SqlConnection conn, SqlTransaction tx, ImportedHeader header)
+    {
+        using var command = new SqlCommand(
+                @"DECLARE @made TABLE(id bigint NOT NULL PRIMARY KEY); INSERT dbo.contracts
+                  (object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,
+                   transport_amount,declared_material,declared_total,source_file,source_sheet,
+                   [order],created_at,company_id,base_contract_id,smr_mode,smr_percent,note,
+                   kp_phase,stage_rest,form,m2_mode,pnr_amount,transport_note,locked,locked_by)
+                  OUTPUT INSERTED.id INTO @made
+                  VALUES (@obj,@kind,@name,N'',@number,@date,@vat,@smr,
+                          @transport,@declmat,@decltotal,@source,@sheet,@order,SYSDATETIME(),
+                          @company,@base,@mode,0,N'',@phase,0,@form,N'',@pnr,N'',0,N''); SELECT id FROM @made;", conn, tx);
+        BindHeader(command, header);
+        return ReadCreatedIdentity(command);
+    }
+
+    // OUTPUT establishes a generated identity, not its final native values.
+    // The same expected parameters drive INSERT and this post-DML comparison.
+    private static void VerifyContract(SqlConnection conn, SqlTransaction tx, ImportedHeader header, bool legalSchema)
+    {
+        if (legalSchema && (header.Choice.Kind is "main" or "dop") != header.AgreementId.HasValue)
+            throw new DBConcurrencyException("Нет точного юридического основания импортированного документа.");
+        using var command = new SqlCommand("""
+            IF NOT EXISTS (
+                SELECT 1 FROM dbo.contracts c WHERE c.id=@id
+                  AND c.stage_no IS NULL AND c.stage_sum IS NULL AND c.locked_at IS NULL
+                  AND c.transport_cost IS NULL AND c.pnr_cost IS NULL AND c.consumables_cost IS NULL
+                  AND c.other_cost IS NULL AND c.reserve_cost IS NULL
+                  AND NOT EXISTS (
+                    SELECT c.object_id,c.company_id,c.base_contract_id,c.[order],c.vat_rate,c.smr_amount,
+                           c.transport_amount,c.pnr_amount,c.declared_material,c.declared_total,
+                           c.smr_percent,c.locked,c.stage_rest,c.stage_of,
+                           DATALENGTH(c.ks_site_part),DATALENGTH(c.note),DATALENGTH(c.transport_note),DATALENGTH(c.locked_by),
+                           CONVERT(varbinary(max),CONVERT(nvarchar(max),c.kind)),DATALENGTH(CONVERT(nvarchar(max),c.kind)),
+                       CONVERT(varbinary(max),CONVERT(nvarchar(max),c.name)),DATALENGTH(CONVERT(nvarchar(max),c.name)),
+                       CONVERT(varbinary(max),CONVERT(nvarchar(max),c.number)),DATALENGTH(CONVERT(nvarchar(max),c.number)),
+                       CONVERT(varbinary(max),CONVERT(nvarchar(max),c.[date])),DATALENGTH(CONVERT(nvarchar(max),c.[date])),
+                       CONVERT(varbinary(max),CONVERT(nvarchar(max),c.source_file)),DATALENGTH(CONVERT(nvarchar(max),c.source_file)),
+                       CONVERT(varbinary(max),CONVERT(nvarchar(max),c.source_sheet)),DATALENGTH(CONVERT(nvarchar(max),c.source_sheet)),
+                       CONVERT(varbinary(max),CONVERT(nvarchar(max),c.smr_mode)),DATALENGTH(CONVERT(nvarchar(max),c.smr_mode)),
+                       CONVERT(varbinary(max),CONVERT(nvarchar(max),c.kp_phase)),DATALENGTH(CONVERT(nvarchar(max),c.kp_phase)),
+                       CONVERT(varbinary(max),CONVERT(nvarchar(max),c.form)),DATALENGTH(CONVERT(nvarchar(max),c.form)),
+                       CONVERT(varbinary(max),CONVERT(nvarchar(max),c.m2_mode)),DATALENGTH(CONVERT(nvarchar(max),c.m2_mode))
+                    EXCEPT
+                    SELECT @obj,@company,@base,@order,@vat,@smr,@transport,@pnr,@declmat,@decltotal,
+                           0,0,0,NULL,0,0,0,0,
+                           CONVERT(varbinary(max),@kind),DATALENGTH(@kind),
+                       CONVERT(varbinary(max),@name),DATALENGTH(@name),
+                       CONVERT(varbinary(max),@number),DATALENGTH(@number),
+                       CONVERT(varbinary(max),@date),DATALENGTH(@date),
+                       CONVERT(varbinary(max),@source),DATALENGTH(@source),
+                       CONVERT(varbinary(max),@sheet),DATALENGTH(@sheet),
+                       CONVERT(varbinary(max),@mode),DATALENGTH(@mode),
+                       CONVERT(varbinary(max),@phase),DATALENGTH(@phase),
+                       CONVERT(varbinary(max),@form),DATALENGTH(@form),
+                       CONVERT(varbinary(max),@finalMode),DATALENGTH(@finalMode)
+                  )
+            ) THROW 51007,'Excel document header differs from the submitted values',1;
+            """ + (legalSchema ? """
+            IF NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@id
+                AND (agreement_id=@agreement OR (agreement_id IS NULL AND @agreement IS NULL)))
+                THROW 51007,'Excel legal document link differs from its selected identity',1;
+            """ : ""), conn, tx);
+        BindHeader(command, header);
+        command.Parameters.Add("@id", SqlDbType.BigInt).Value = header.Id;
+        command.Parameters.Add("@finalMode", SqlDbType.NVarChar, 8).Value = header.Choice.M2Mode;
+        if (legalSchema)
+            command.Parameters.Add("@agreement", SqlDbType.BigInt).Value = header.AgreementId is long id ? id : DBNull.Value;
+        command.ExecuteNonQuery();
+    }
+
+    private static void VerifyObject(SqlConnection conn, SqlTransaction tx, long objectId, string? newName, int? newDocumentCount)
+    {
+        // Existing object's fields belong to the user/other writers and are
+        // not compared against the defaults of a newly imported object.
+        using var command = new SqlCommand("""
+            IF NOT EXISTS(SELECT 1 FROM dbo.objects WHERE id=@id AND archived=0)
+                THROW 51007,'Excel target object disappeared or is archived',1;
+            """ + (newName is null ? "" : """
+            IF NOT EXISTS(SELECT 1 FROM dbo.objects WHERE id=@id
+                AND CONVERT(varbinary(max),CONVERT(nvarchar(max),name))=CONVERT(varbinary(max),@name)
+                AND DATALENGTH(CONVERT(nvarchar(max),name))=DATALENGTH(@name)
+                AND archived_on IS NULL
+                AND DATALENGTH(customer)=0 AND DATALENGTH(address)=0 AND DATALENGTH(folder)=0
+                AND DATALENGTH(note)=0 AND DATALENGTH(customer_full)=0 AND DATALENGTH(site_full)=0
+                AND DATALENGTH(cust_org)=0 AND DATALENGTH(cust_post)=0 AND DATALENGTH(cust_name)=0
+                AND DATALENGTH(second_role)=0 AND DATALENGTH(second_org)=0
+                AND DATALENGTH(second_post)=0 AND DATALENGTH(second_name)=0
+                AND DATALENGTH(form)=0 AND DATALENGTH(works_start)=0
+                AND CONVERT(varbinary(max),CONVERT(nvarchar(max),work_title))=
+                    CONVERT(varbinary(max),N'Монтаж системы вентиляции')
+                AND DATALENGTH(CONVERT(nvarchar(max),work_title))=DATALENGTH(N'Монтаж системы вентиляции'))
+                THROW 51007,'New Excel object differs from the submitted identity',1;
+            IF (SELECT COUNT_BIG(*) FROM dbo.contracts WHERE object_id=@id)<>@documents
+                THROW 51007,'Unexpected document in newly imported Excel object',1;
+            """), conn, tx);
+        command.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
+        if (newName is not null)
+        {
+            command.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = newName;
+            command.Parameters.Add("@documents", SqlDbType.Int).Value = newDocumentCount!.Value;
+        }
+        command.ExecuteNonQuery();
+    }
+}

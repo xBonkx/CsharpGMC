@@ -47,21 +47,43 @@ public static class SqlServerSpecUpdate
         return new SpecSqlPreview(rev, diff, doc.Blocker);
     }
 
-    public static IReadOnlyList<SpecSqlHistory> ReadHistory(string connectionString, long contractId)
+    public static IReadOnlyList<SpecSqlHistory> ReadHistory(string connectionString, long contractId,
+        CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         using var conn = SqlServerDatabase.Open(connectionString);
+        return ReadHistoryInSnapshot(conn, null, contractId, token);
+    }
+
+    internal static Task<IReadOnlyList<SpecSqlHistory>> ReadOwnedHistoryAsync(string connectionString, string nonce,
+        long contractId, SqlWriteFeedCursor displayed, CancellationToken token) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            return ReadHistoryInSnapshot(conn, tx, contractId, ct);
+        }, token);
+
+    private static IReadOnlyList<SpecSqlHistory> ReadHistoryInSnapshot(SqlConnection conn, SqlTransaction? tx,
+        long contractId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand(
             @"SELECT id,created_at,[user],[file],title,total_before,total_after,data
-              FROM dbo.spec_revisions WHERE contract_id=@id ORDER BY id DESC", conn);
+              FROM dbo.spec_revisions WHERE contract_id=@id ORDER BY id DESC", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         var result = new List<SpecSqlHistory>();
-        using var r = cmd.ExecuteReader();
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         while (r.Read())
+        {
+            token.ThrowIfCancellationRequested();
             result.Add(new SpecSqlHistory(
                 SqlInteger.ReadInt64(r, 0),
                 Convert.ToDateTime(r.GetValue(1), CultureInfo.InvariantCulture),
                 Text(r, 2), Text(r, 3), Text(r, 4), Decimal(r, 5),
                 Decimal(r, 6), Text(r, 7)));
+        }
+        token.ThrowIfCancellationRequested();
         return result;
     }
 
@@ -78,7 +100,7 @@ public static class SqlServerSpecUpdate
             "WHERE contract_id=@id ORDER BY id DESC", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var registration = SqlReadCancellation.Register(cmd, token);
-        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         var found = r.Read();
         token.ThrowIfCancellationRequested();
         if (!found) return null;
@@ -156,12 +178,18 @@ public static class SqlServerSpecUpdate
         foreach (var change in chosen.Where(x => x.Kind == "sys_add"))
             EnsureSystem(change.System);
 
-        // Capture source prices before any row is deleted; Python carries a
-        // price across systems instead of silently zeroing it on a move.
-        var sourcePrices = snapshot.Positions.Where(p => p.FromSpecification)
-            .GroupBy(p => (SpecUpdatePlan.ItemKey(p.SourceName, p.Unit),
-                System: SpecUpdatePlan.Normalize(snapshot.Systems.Single(s => s.Id == p.SystemId).Name)))
-            .ToDictionary(g => g.Key, g => g.First());
+        // The shared plan has already resolved the unique source group.
+        // Carry prices from that exact physical root, not a second name
+        // lookup which might select an excluded component or a manual row.
+        var moveSourceIds = chosen.Where(c => c.Kind == "move_in")
+            .Select(c => c.MatchingIds.Count > 0 ? c.MatchingIds[0] :
+                throw new DBConcurrencyException("Нет исходной позиции переноса."))
+            .ToHashSet();
+        var sourcePrices = snapshot.Positions
+            .Where(p => moveSourceIds.Contains(p.Id) && p.FromSpecification && p.ParentId is null && !p.OutOfKp)
+            .ToDictionary(p => p.Id);
+        if (sourcePrices.Count != moveSourceIds.Count)
+            throw new DBConcurrencyException("Исходные позиции переноса изменились.");
 
         // 2. Qty changes preserve manually entered name, price and procurement.
         foreach (var change in chosen.Where(x => x.Kind == "qty"))
@@ -234,10 +262,11 @@ public static class SqlServerSpecUpdate
             var price = 0m;
             decimal? purchase = null;
             var note = "";
-            if (change.Kind == "move_in" &&
-                sourcePrices.TryGetValue((SpecUpdatePlan.ItemKey(change.Name, change.Unit),
-                    SpecUpdatePlan.Normalize(change.OldSystem)), out var source))
+            if (change.Kind == "move_in")
             {
+                if (change.MatchingIds.Count == 0 ||
+                    !sourcePrices.TryGetValue(change.MatchingIds[0], out var source))
+                    throw new DBConcurrencyException("Исходная позиция переноса изменилась.");
                 price = source.Price;
                 purchase = source.PurchasePrice;
                 note = source.Note;

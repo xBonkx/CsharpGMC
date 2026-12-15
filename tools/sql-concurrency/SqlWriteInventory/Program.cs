@@ -18,6 +18,7 @@ var files = new[] { "src", "tools", ".github" }.SelectMany(dir => Walk(Path.Comb
     .Concat(Directory.EnumerateFiles(root).Where(f => IsScriptExtension(Path.GetExtension(f).ToLowerInvariant())))
     .Order(StringComparer.Ordinal).ToArray();
 var methods = new List<MethodInventory>();
+var callOwners = new List<CallOwner>();
 var diagnostics = new List<FileDiagnostic>();
 var scripts = new List<object>();
 var csharpFiles = 0;
@@ -32,6 +33,7 @@ foreach (var file in files)
         csharpFiles++;
         var result = Inventory.Analyze(relative, File.ReadAllText(file));
         methods.AddRange(result.Methods);
+        callOwners.AddRange(result.CallOwners);
         diagnostics.AddRange(result.Diagnostics);
     }
     else if (IsScriptExtension(extension))
@@ -45,6 +47,7 @@ foreach (var file in files)
             scripts.Add(new { File = relative, Lines = sites, Status = "manual-review-required" });
     }
 }
+var transitive = Inventory.FindTransitiveCandidates(methods, callOwners);
 var output = Path.GetFullPath(args[1]);
 var report = new
 {
@@ -53,7 +56,8 @@ var report = new
     Limitations = new[]
     {
         "Syntax-only candidates; generic APIs and SQL-like literals may be false positives.",
-        "No helper call graph, SQL parsing, dynamic/reflection resolution or external client discovery.",
+        "TransitiveCallCandidates is a review-only syntactic path to direct SQL/CLI evidence; not symbol binding, runtime reachability or an exhaustive call graph.",
+        "No semantic overload/receiver resolution, local-function graph, method-group/delegate, SQL parsing, dynamic/reflection or external client discovery.",
         "DirectTables is a lower bound, not a read/write dependency set; aliases/dynamic identifiers require review.",
         "Category is a path hint, not proof of reachability or a disabled entry point.",
         "Script matching is line-based; multiline commands, indirect launches and scripts outside the stated scope require manual review.",
@@ -61,6 +65,7 @@ var report = new
     },
     CSharpFiles = csharpFiles,
     Methods = methods.OrderBy(m => m.File, StringComparer.Ordinal).ThenBy(m => m.Line).ToArray(),
+    TransitiveCallCandidates = transitive,
     Diagnostics = diagnostics,
     ScriptCandidates = scripts
 };
@@ -74,7 +79,7 @@ csv.AddRange(report.Methods.Select(m => string.Join(",", new[]
     string.Join(";", m.Evidence.Select(e => $"{e.Line}:{e.Kind}:{e.Name}"))
 }.Select(value => "\"" + value.Replace("\"", "\"\"") + "\""))));
 File.WriteAllText(Path.ChangeExtension(output, ".csv"), string.Join("\n", csv) + "\n");
-Console.WriteLine($"C# files={csharpFiles}; candidate owners={methods.Count}; files with candidates={methods.Select(m => m.File).Distinct().Count()}; diagnostics={diagnostics.Count}; script candidates={scripts.Count}");
+Console.WriteLine($"C# files={csharpFiles}; candidate owners={methods.Count}; files with candidates={methods.Select(m => m.File).Distinct().Count()}; diagnostics={diagnostics.Count}; script candidates={scripts.Count}; transitive review candidates={transitive.Length}");
 return diagnostics.Any(d => d.Kind != "DisabledPreprocessorText") ? 1 : 0;
 
 static bool IsScriptExtension(string extension) => extension is

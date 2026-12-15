@@ -67,6 +67,28 @@ public sealed class ProcurementInlineEditScopeSourceTests
     }
 
     [Fact]
+    public void OwnedInlineUsesDisplayedInputAndNativeOriginalBeforeLegacyComparison()
+    {
+        var source = Source();
+        Assert.Contains("scopedOriginal is null ? original.Trim() : original", source);
+        Assert.Contains("\"cost_price\" => row.CostPrice", source);
+        Assert.Contains("\"due_date\" => row.DueDate", source);
+        Assert.Contains("TextBox box => box.Text,", source);
+        var start = source.IndexOf("private void BuyGrid_CellEditEnding", StringComparison.Ordinal);
+        var scoped = source.IndexOf("if (_scopedBuyNonce is not null)", start, StringComparison.Ordinal);
+        var legacy = source.IndexOf("var unchanged = field switch", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && scoped > start && legacy > scoped);
+        var owned = source[scoped..legacy];
+        Assert.Contains("!ReferenceEquals(exact, current)", owned);
+        Assert.Contains("HasChangedScreenInput(exact.Field, exact.Value,", owned);
+        Assert.Contains("original.Text, rawInput, _snapshotDay", owned);
+        Assert.Contains("original.Text.ReplaceLineEndings", owned);
+        Assert.Contains("TrySubmitScopedBuyCell(exact, rawInput)", owned);
+        Assert.DoesNotContain("original.Cost", owned);
+        Assert.DoesNotContain("TryEnqueueBuyCell", owned);
+    }
+
+    [Fact]
     public void AutomaticStageChangeUsesOriginalStageNotMutableBinding()
     {
         Assert.Contains("cost, due, original.Stage", Source());

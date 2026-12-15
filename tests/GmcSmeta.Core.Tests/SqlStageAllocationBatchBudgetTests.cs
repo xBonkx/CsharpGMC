@@ -1,0 +1,411 @@
+using System.Data;
+using System.Xml.Linq;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlStageAllocationBatchBudgetTests
+{
+    [Fact]
+    public void RemovalProofRequiresExactSingleResult()
+    {
+        static DataTable Proof(string name = "gmc_stage_proof", Type? type = null, params object[] values)
+        {
+            var table = new DataTable();
+            table.Columns.Add(name, type ?? typeof(int));
+            foreach (var value in values) table.Rows.Add(value);
+            return table;
+        }
+
+        using var success = Proof(values: [1]);
+        using var rejected = Proof(values: [0]);
+        using (var reader = success.CreateDataReader())
+            Assert.True(SqlServerStages.ReadScopedAllocationProof(reader));
+        using (var reader = rejected.CreateDataReader())
+            Assert.False(SqlServerStages.ReadScopedAllocationProof(reader));
+
+        foreach (var table in new[]
+        {
+            Proof("unrelated", values: [1]), Proof(type: typeof(long), values: [1L]),
+            Proof(), Proof(values: [DBNull.Value]), Proof(values: [2]),
+            Proof(values: [1, 1])
+        })
+        {
+            using (table)
+            using (var reader = table.CreateDataReader())
+                Assert.Throws<InvalidDataException>(() => SqlServerStages.ReadScopedAllocationProof(reader));
+        }
+
+        using var trailing = new DataTableReader([success, rejected]);
+        Assert.Throws<InvalidDataException>(() => SqlServerStages.ReadScopedAllocationProof(trailing));
+    }
+
+    [Fact]
+    public void BudgetReservesEverySeparateDependencyAndCountsBothNativeFields()
+    {
+        const int dependencies=2; // source row + full group
+        var max=SqlWriteBinaryCodec.MaxItems;
+        var admitted=SqlStageAllocationCommand.AddAllocationTargets(0,(max-dependencies)/2,dependencies);
+        Assert.Equal(max-dependencies,admitted);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlStageAllocationCommand.AddAllocationTargets(admitted,1,dependencies));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlStageAllocationCommand.AddAllocationTargets(0,int.MaxValue,dependencies));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlStageAllocationCommand.AddAllocationTargets(0,1,max));
+    }
+
+    [Fact]
+    public void PutRemainingOnExistingAllocationBindsBothSectionEdgesButNotDerivedMoney()
+    {
+        const long full = 1, stage = 2, source = 3, sourceSection = 4, targetSection = 5;
+        var epoch = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        var group = new SqlStageCreationCommand.Original(epoch, full, 1, null, "КП", "header",
+            [new(stage, 1, false, false, "Этап", false)], false, null);
+        var parent = new SqlStageAllocationCommand.Node(source, null, null, sourceSection, null,
+            SqlWriteValue.From(10d), SqlWriteValue.From(""), "copy", null);
+        var allocated = parent with { Id = 6, SourceId = source, SystemId = targetSection, SourceSystem = sourceSection,
+            Quantity = SqlWriteValue.From(4d) };
+        var row = new SqlStageAllocationCommand.Row(source, [parent],
+            new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>> { [stage] = [allocated] },
+            [new(stage, allocated.Id, allocated.Quantity)]);
+
+        string Fingerprint(long? fromParent, long? toParent, string sourceDigest, string targetDigest)
+        {
+            var original = new SqlStageAllocationCommand.Original(group, [stage], [row], false,
+                new Dictionary<(long, long), SqlStageAllocationCommand.Section>
+                {
+                    [(full, sourceSection)] = new(sourceSection, fromParent, sourceDigest),
+                    [(stage, sourceSection)] = new(targetSection, toParent, targetDigest)
+                });
+            return SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original,
+                StageBatchPlanner.Action.PutRemaining, stage, operation, session)!.Intent.RequestFingerprint;
+        }
+
+        // A whole newly created path is owned; an existing ancestor is not.
+        const long ancestor = 20, targetAncestor = 21;
+        var sourceLeaf = new SqlStageAllocationCommand.Section(sourceSection, ancestor, "leaf")
+            { MetadataDigest = "source leaf", CopyDigest = "leaf" };
+        var sourceRoot = new SqlStageAllocationCommand.Section(ancestor, null, "root")
+            { MetadataDigest = "source root", CopyDigest = "root" };
+        var targetLeaf = new SqlStageAllocationCommand.Section(targetSection, targetAncestor, "target leaf")
+            { MetadataDigest = "target leaf", CopyDigest = "leaf", EmptySourceNumber = true, Smr = 3d };
+        var targetRoot = new SqlStageAllocationCommand.Section(targetAncestor, null, "target root")
+            { MetadataDigest = "target root", CopyDigest = "root", EmptySourceNumber = true };
+        var paths = new Dictionary<(long, long), SqlStageAllocationCommand.Section>
+        {
+            [(full, sourceSection)] = sourceLeaf, [(full, ancestor)] = sourceRoot
+        };
+        var beforePath = new SqlStageAllocationCommand.Original(group, [stage], [row], false, paths);
+        var afterPath = beforePath with
+        {
+            Sections = new Dictionary<(long, long), SqlStageAllocationCommand.Section>(paths)
+            {
+                [(stage, sourceSection)] = targetLeaf, [(stage, ancestor)] = targetRoot
+            }
+        };
+        var pathInput = new SqlStageAllocationCommand.Input(stage, source, 10m, Inline: false);
+        var prune = SqlStageAllocationCommand.PlanOwnedSectionUndo(beforePath, afterPath, [pathInput, pathInput]);
+        Assert.Equal(new[] { targetSection, targetAncestor }, prune.Select(s => s.Section.Id));
+        Assert.Equal(new[] { 1, 0 }, prune.Select(s => s.Depth));
+        Assert.Empty(SqlStageAllocationCommand.PlanOwnedSectionUndo(afterPath, beforePath, [pathInput]));
+        var retainedAncestor = beforePath with
+        {
+            Sections = new Dictionary<(long, long), SqlStageAllocationCommand.Section>(paths)
+                { [(stage, ancestor)] = targetRoot }
+        };
+        Assert.Equal(targetSection, Assert.Single(SqlStageAllocationCommand.PlanOwnedSectionUndo(
+            retainedAncestor, afterPath, [pathInput])).Section.Id);
+        var changed = new Dictionary<(long, long), SqlStageAllocationCommand.Section>(afterPath.Sections)
+        {
+            [(stage, sourceSection)] = targetLeaf with { CopyDigest = "customized" }
+        };
+        Assert.Throws<InvalidOperationException>(() => SqlStageAllocationCommand.PlanOwnedSectionUndo(
+            beforePath, afterPath with { Sections = changed }, [pathInput]));
+        changed[(stage, sourceSection)] = targetLeaf with { ParentId = 99 };
+        Assert.Throws<InvalidOperationException>(() => SqlStageAllocationCommand.PlanOwnedSectionUndo(
+            afterPath, afterPath with { Sections = changed }, [pathInput]));
+        changed[(stage, sourceSection)] = targetLeaf with { Digest = "derived money", Smr = 7d };
+        Assert.Empty(SqlStageAllocationCommand.PlanOwnedSectionUndo(
+            afterPath, afterPath with { Sections = changed }, [pathInput]));
+
+        var noAllocation = row with
+        {
+            Destinations = new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>(),
+            Allocations = []
+        };
+        string CreationFingerprint(SqlStageAllocationCommand.Section ancestorCopy)
+        {
+            var graph = retainedAncestor with
+            {
+                Rows = [noAllocation],
+                Sections = new Dictionary<(long, long), SqlStageAllocationCommand.Section>(retainedAncestor.Sections)
+                    { [(stage, ancestor)] = ancestorCopy }
+            };
+            return SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, graph,
+                StageBatchPlanner.Action.PutRemaining, stage, operation, session)!.Intent.RequestFingerprint;
+        }
+        var creation = CreationFingerprint(targetRoot);
+        Assert.NotEqual(creation, CreationFingerprint(targetRoot with { Id = 99 }));
+        Assert.Equal(creation, CreationFingerprint(targetRoot with { Smr = 8d, Digest = "derived money" }));
+
+        var baseline = Fingerprint(20, 21, "before", "before");
+        Assert.NotEqual(baseline, Fingerprint(22, 21, "before", "before"));
+        Assert.NotEqual(baseline, Fingerprint(20, 22, "before", "before"));
+        Assert.Equal(baseline, Fingerprint(20, 21, "after", "after"));
+
+        var input = new SqlStageAllocationCommand.Input(stage, source, 10m, Inline: false);
+        var replacement = row with
+        {
+            Destinations = new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>
+                { [stage] = [allocated with { Id = 99 }] }
+        };
+        var moved = row with
+        {
+            Destinations = new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>
+                { [stage] = [allocated with { SystemId = 99 }] }
+        };
+        var absentRow = row with
+        {
+            Destinations = new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>(),
+            Allocations = []
+        };
+        Assert.True(SqlStageAllocationCommand.MatchesReceiptIdentity(row, row, input, row));
+        Assert.False(SqlStageAllocationCommand.MatchesReceiptIdentity(row, replacement, input, row));
+        Assert.False(SqlStageAllocationCommand.MatchesReceiptIdentity(row, moved, input, row));
+        Assert.False(SqlStageAllocationCommand.MatchesReceiptIdentity(row, replacement, input, null));
+        Assert.True(SqlStageAllocationCommand.MatchesReceiptIdentity(absentRow, row, input, null));
+        Assert.False(SqlStageAllocationCommand.MatchesReceiptIdentity(row, absentRow, input, null));
+        Assert.True(SqlStageAllocationCommand.MatchesReceiptIdentity(row, absentRow, input with { Quantity = 0m }, null));
+        Assert.False(SqlStageAllocationCommand.MatchesReceiptIdentity(row, replacement, input with { Quantity = 0m }, null));
+
+        // A recovered receipt does not carry a transaction-local postimage.
+        // An existing destination's known physical ID is still mandatory,
+        // and a logical absence cannot be proved by a live row with NULLs.
+        var readbackBasis = new SqlStageAllocationCommand.Original(group, [stage], [row], false,
+            new Dictionary<(long, long), SqlStageAllocationCommand.Section>
+            {
+                [(full, sourceSection)] = new(sourceSection, null, "source"),
+                [(stage, sourceSection)] = new(targetSection, null, "target")
+            });
+        SqlStageAllocationCommand Prepare(SqlStageAllocationCommand.Original basis, decimal quantity) =>
+            SqlStageAllocationCommand.CreateOwnedSchema32(nonce, basis,
+                [new(stage, source, quantity)], Guid.NewGuid(), session);
+        static SqlWriteReceipt Receipt(SqlStageAllocationCommand command) =>
+            new(command.Intent, command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var journalOnly = Prepare(readbackBasis, 6m);
+        var receipt = Receipt(journalOnly);
+        var proof = journalOnly.DescribeSingleCellReadback(receipt);
+        var saved = allocated with
+        {
+            Quantity = receipt.Changes.Single(c => c.Target.Field == "stage_2_qty").After,
+            Formulas = receipt.Changes.Single(c => c.Target.Field == "stage_2_formulas").After
+        };
+        SqlStageAllocationCommand.Original Observe(SqlStageAllocationCommand.Node node) =>
+            readbackBasis with { Rows = [row with
+            {
+                Destinations = new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>> { [stage] = [node] }
+            }] };
+        Assert.True(proof.Matches(Observe(saved)));
+        Assert.False(proof.Matches(Observe(saved), requireNativeIdentity: true));
+        Assert.False(proof.Matches(Observe(saved with { Id = 99 })));
+        Assert.False(proof.Matches(Observe(saved) with { Group = group with { Epoch = Guid.NewGuid() } }));
+        Assert.False(proof.Matches(Observe(saved) with { Group = group with { FullId = 99 } }));
+        Assert.False(proof.Matches(Observe(saved) with { Group = group with { ObjectId = 99 } }));
+        Assert.False(proof.Matches(Observe(saved) with { Group = group with { AgreementId = 99 } }));
+        Assert.False(proof.Matches(Observe(saved) with { TargetStages = [] }));
+        Assert.False(proof.Matches(Observe(saved with { Quantity = SqlWriteValue.From(7d) })));
+        Assert.Throws<InvalidOperationException>(() => journalOnly.DescribeSingleCellReadback(Receipt(Prepare(readbackBasis, 6m))));
+
+        var create = Prepare(readbackBasis with { Rows = [absentRow] }, 6m);
+        var createReceipt = Receipt(create);
+        var createProof = create.DescribeSingleCellReadback(createReceipt);
+        var created = saved with { Id = 99,
+            Quantity = createReceipt.Changes.Single(c => c.Target.Field == "stage_2_qty").After,
+            Formulas = createReceipt.Changes.Single(c => c.Target.Field == "stage_2_formulas").After };
+        Assert.True(createProof.Matches(Observe(created)));
+        Assert.False(createProof.Matches(Observe(created), requireNativeIdentity: true));
+
+        var removal = Prepare(readbackBasis, 0m);
+        var removalProof = removal.DescribeSingleCellReadback(Receipt(removal));
+        Assert.True(removalProof.Matches(readbackBasis with { Rows = [absentRow] }));
+        Assert.False(removalProof.Matches(Observe(allocated with
+            { Quantity = SqlWriteValue.From(null), Formulas = SqlWriteValue.From(null) })));
+
+
+        // A structural transfer must also preserve physical sections; a
+        // new mapping is allowed, and only inline removal may prune it.
+        (long?, long?, long?, long?) existing = (sourceSection, 20, targetSection, 21);
+        (long?, long?, long?, long?) absent = (sourceSection, 20, null, null);
+        (long?, long?, long?, long?) replaced = (sourceSection, 20, 22, 21);
+        (long?, long?, long?, long?) movedSource = (sourceSection, 22, targetSection, 21);
+        (long?, long?, long?, long?) movedTarget = (sourceSection, 20, targetSection, 22);
+        Assert.True(SqlStageAllocationCommand.PreservesSectionEdges(existing, existing, false, false));
+        Assert.True(SqlStageAllocationCommand.PreservesSectionEdges(absent, existing, false, false));
+        Assert.False(SqlStageAllocationCommand.PreservesSectionEdges(absent, absent, false, false));
+        Assert.True(SqlStageAllocationCommand.PreservesSectionEdges(existing, existing, true, false));
+        Assert.False(SqlStageAllocationCommand.PreservesSectionEdges(existing, absent, true, false));
+        Assert.True(SqlStageAllocationCommand.PreservesSectionEdges(existing, absent, true, true));
+        Assert.False(SqlStageAllocationCommand.PreservesSectionEdges(existing, replaced, true, true));
+        Assert.False(SqlStageAllocationCommand.PreservesSectionEdges(existing, movedSource, true, true));
+        Assert.False(SqlStageAllocationCommand.PreservesSectionEdges(existing, movedTarget, false, false));
+
+        // Selected roots form one exact intent, including the native children
+        // of a newly allocated root and the existing destination of another.
+        var second = parent with { Id = 7, Quantity = SqlWriteValue.From(6d) };
+        var component = parent with { Id = 8, ParentId = second.Id, Quantity = SqlWriteValue.From(3d) };
+        SqlWriteIntent Selected(SqlStageAllocationCommand.Node child)
+        {
+            var another = new SqlStageAllocationCommand.Row(second.Id, [second, child],
+                new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>(), []);
+            var original = new SqlStageAllocationCommand.Original(group, [stage], [row, another], false,
+                new Dictionary<(long, long), SqlStageAllocationCommand.Section>
+                {
+                    [(full, sourceSection)] = new(sourceSection, 20, "before"),
+                    [(stage, sourceSection)] = new(targetSection, 21, "before")
+                });
+            return SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original,
+                StageBatchPlanner.Action.PutRemaining, stage, operation, session)!.Intent;
+        }
+        var batch = Selected(component);
+        Assert.Equal(6, batch.Changes.Count);
+        Assert.Equal(9, batch.Expectations.Count);
+        var quantities = batch.Changes.Where(c => c.Target.Field == "stage_2_qty").ToDictionary(c => c.Target.Id);
+        Assert.Equal(SqlWriteValue.From(4d), quantities[source].Expected);
+        Assert.Equal(SqlWriteValue.From(10d), quantities[source].Desired);
+        Assert.Equal(SqlWriteValue.From(null), quantities[second.Id].Expected);
+        Assert.Equal(SqlWriteValue.From(6d), quantities[second.Id].Desired);
+        Assert.Equal(SqlWriteValue.From(null), quantities[component.Id].Expected);
+        Assert.Equal(SqlWriteValue.From(3d), quantities[component.Id].Desired);
+        Assert.NotEqual(batch.RequestFingerprint, Selected(component with
+            { Formulas = SqlWriteValue.From("{\"qty\":\"=1+2\"}") }).RequestFingerprint);
+    }
+
+    [Fact]
+    public void FullPlannerBoundWithComponentsProducesOneExactIntent()
+    {
+        const long full = 1, stage = 2, sourceSection = 4, targetSection = 5;
+        var count = StageBatchPlanner.MaxPositions;
+        var group = new SqlStageCreationCommand.Original(Guid.NewGuid(), full, 1, null, "КП", "header",
+            [new(stage, 1, false, false, "Этап", false)], false, null);
+        var rows = Enumerable.Range(0, count).Select(i =>
+        {
+            long id = 100L + i * 4L;
+            var root = new SqlStageAllocationCommand.Node(id, null, null, sourceSection, null,
+                SqlWriteValue.From(10d), SqlWriteValue.From(""), "copy", null);
+            var child = root with { Id = id + 1, ParentId = id, Quantity = SqlWriteValue.From(5d) };
+            var target = root with { Id = id + 2, SourceId = id, SystemId = targetSection,
+                SourceSystem = sourceSection, Quantity = SqlWriteValue.From(4d) };
+            var targetChild = child with { Id = id + 3, ParentId = target.Id, SourceId = child.Id,
+                SystemId = targetSection, SourceSystem = sourceSection, Quantity = SqlWriteValue.From(2d) };
+            return new SqlStageAllocationCommand.Row(id, [root, child],
+                new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>
+                {
+                    [stage] = [target, targetChild]
+                }, [new(stage, target.Id, target.Quantity)]);
+        }).ToArray();
+        var original = new SqlStageAllocationCommand.Original(group, [stage], rows, true,
+            new Dictionary<(long, long), SqlStageAllocationCommand.Section>
+            {
+                [(full, sourceSection)] = new(sourceSection, null, "source"),
+                [(stage, sourceSection)] = new(targetSection, null, "target")
+            });
+        var command = SqlStageAllocationCommand.CreateBatchOwnedSchema32(Guid.NewGuid().ToString("N"),
+            original, StageBatchPlanner.Action.PutRemaining, stage, Guid.NewGuid(), Guid.NewGuid());
+        Assert.NotNull(command);
+        var intent = command!.Intent;
+        Assert.Equal(4 * count, intent.Changes.Count);
+        Assert.Equal(5 * count + 1, intent.Expectations.Count);
+        Assert.InRange(intent.EncodedPayloadBytes, 1, SqlWriteBinaryCodec.MaxPayloadBytes);
+        var lastChild = rows[^1].Source[1].Id;
+        var finalQuantity = Assert.Single(intent.Changes.Where(c =>
+            c.Target.Id == lastChild && c.Target.Field == "stage_2_qty"));
+        Assert.Equal(SqlWriteValue.From(2d), finalQuantity.Expected);
+        Assert.Equal(SqlWriteValue.From(5d), finalQuantity.Desired);
+
+        // Both existing removal routes must also support the full planner bound
+        // in one intent. No per-root commits or inferred physical IDs.
+        var clearIntent = SqlStageAllocationCommand.CreateClearOwnedSchema32(Guid.NewGuid().ToString("N"),
+            original, stage, Guid.NewGuid(), Guid.NewGuid())!.Intent;
+        var returnIntent = SqlStageAllocationCommand.CreateBatchOwnedSchema32(Guid.NewGuid().ToString("N"),
+            original, StageBatchPlanner.Action.ReturnSelected, null, Guid.NewGuid(), Guid.NewGuid())!.Intent;
+        Assert.Equal(4 * count, clearIntent.Changes.Count);
+        Assert.Equal(clearIntent.Changes, returnIntent.Changes);
+        Assert.All(clearIntent.Changes, change => Assert.Equal(SqlWriteValue.From(null), change.Desired));
+        Assert.InRange(clearIntent.EncodedPayloadBytes, 1, SqlWriteBinaryCodec.MaxPayloadBytes);
+        Assert.InRange(returnIntent.EncodedPayloadBytes, 1, SqlWriteBinaryCodec.MaxPayloadBytes);
+
+        // Clear membership includes independent positions and empty sections;
+        // equal row counts do not prove that the correct rows survived.
+        var retained = new SqlStageAllocationCommand.ClearPosition(1, targetSection, null, null, true);
+        var section = new SqlStageAllocationCommand.ClearSection(targetSection, null, sourceSection);
+        var emptySection = new SqlStageAllocationCommand.ClearSection(99, targetSection, null);
+        var physical = rows.SelectMany(r => r.Destination(stage)).Select(n =>
+            new SqlStageAllocationCommand.ClearPosition(n.Id, n.SystemId, n.ParentId, n.SourceId, false)).ToArray();
+        var removedIds = physical.Select(p => p.Id).ToArray();
+        var beforeClear = new SqlStageAllocationCommand.ClearMembership([retained, .. physical], [section, emptySection]);
+        var afterClear = new SqlStageAllocationCommand.ClearMembership([retained], [section, emptySection]);
+        Assert.True(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { Id = 2 }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { System = 99 }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { Source = 20 }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { OutOfKp = false }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Sections = [section] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Sections = [section, emptySection with { Parent = null }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear,
+            [.. removedIds.Skip(1), 999999L]));
+
+        var deletions = rows.Select(r => new SqlStageAllocationCommand.Edit(r,
+            new(stage, r.Id, 0m, Inline: false))).ToArray();
+        using var removal = new SqlCommand();
+        Assert.True(SqlServerStages.BindScopedAllocationRemoval(removal, deletions));
+        Assert.Equal(3, removal.Parameters.Count);
+        Assert.Equal(SqlDbType.Xml, removal.Parameters["@allocationRows"].SqlDbType);
+        Assert.Equal(2 * count, Assert.IsType<int>(removal.Parameters["@expected"].Value));
+        Assert.Equal(count, Assert.IsType<int>(removal.Parameters["@children"].Value));
+        var elements = XElement.Parse(Assert.IsType<string>(removal.Parameters["@allocationRows"].Value))
+            .Elements("r").ToArray();
+        Assert.Equal(2 * count, elements.Length);
+        Assert.Equal(2 * count, elements.Select(e => (long)e.Attribute("id")!).Distinct().Count());
+        Assert.Equal(rows[^1].Destination(stage)[1].Id, (long)elements[^1].Attribute("id")!);
+        Assert.Equal(rows[^1].Destination(stage)[0].Id, (long)elements[^1].Attribute("parent")!);
+        Assert.Equal(lastChild, (long)elements[^1].Attribute("source")!);
+        Assert.Equal(sourceSection, (long)elements[^1].Attribute("sourceSystem")!);
+
+        // Inline zero/tolerance and mixed inverse removal share the very
+        // same exact physical deletion binder. Positive inputs and a bulk
+        // quantity at the inline-only threshold must not reach deletion.
+        var inline = deletions[0] with { Input = deletions[0].Input with { Inline = true, Quantity = 0.000001m } };
+        using var inlineRemoval = new SqlCommand();
+        Assert.True(SqlServerStages.BindScopedAllocationRemoval(inlineRemoval, [inline]));
+        Assert.Equal(2, Assert.IsType<int>(inlineRemoval.Parameters["@expected"].Value));
+        Assert.Equal(1, Assert.IsType<int>(inlineRemoval.Parameters["@children"].Value));
+        Assert.Equal(elements.Take(2).Select(e => (long)e.Attribute("id")!),
+            XElement.Parse(Assert.IsType<string>(inlineRemoval.Parameters["@allocationRows"].Value))
+                .Elements("r").Select(e => (long)e.Attribute("id")!));
+        foreach (var notRemoved in new[]
+        {
+            inline with { Input = inline.Input with { Quantity = 0.000002m } },
+            inline with { Input = inline.Input with { Inline = false } }
+        })
+        {
+            using var invalidQuantity = new SqlCommand();
+            Assert.Throws<SqlWriteDependencyException>(() =>
+                SqlServerStages.BindScopedAllocationRemoval(invalidQuantity, [notRemoved]));
+            Assert.Empty(invalidQuantity.Parameters);
+        }
+
+        using var invalid = new SqlCommand();
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlServerStages.BindScopedAllocationRemoval(invalid, [deletions[0], deletions[0]]));
+        Assert.Empty(invalid.Parameters);
+    }
+}

@@ -29,7 +29,28 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Edit", method);
         var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
         Assert.Contains("SqlActExtraCommand=>ScopedExtraCanSubmit", scoped);
+        Assert.Contains("SqlActExtraCommand { IsDeletion:true }=>ScopedExtraDeleteCanSubmit",scoped);
+        Assert.Contains("var extras=extraDeletion && (graph is not null",scoped);
+        Assert.Contains("SelectedPositionStates(rows).Where(row=>row.LineQty!=0m)",scoped);
+        Assert.Contains("KsBatchQuantities.Clear(SelectedPositionStates(selection)).SequenceEqual(edits)",scoped);
+        Assert.Contains("var scopedStates=SelectedPositionStates(scopedSelection)",code);
+        Assert.Contains("if(extraIds.Count!=0)",code);
+        Assert.Contains("linkedDeletionTarget.HasValue?ScopedExtraDeleteCanSubmit:ScopedExtraCanSubmit",scoped);
+        Assert.Contains("CanExtraDelete()",code);
+        Assert.Contains("DeleteScopedExtraAsync(hit,menuTarget,CanExtraDelete)",code);
+        Assert.Contains("captureFormulaEffects:true",code);
+        Assert.Contains("SqlActExtraCommand.SetQuantity(scopedTarget.ScopedNonce!",code);
         Assert.Contains("SqlActExtraCommand { IsStructural:true }", scoped);
+        Assert.Contains("SqlActQuantityCommand { IsStructural:true }", scoped);
+        Assert.Contains("SqlActQuantityCommand.CaptureForExtraSheetAsync", scoped);
+        Assert.Contains("!ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph)",scoped);
+        var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("RequireDisplayedGraph(displayedGraph,current);",quantity);
+        Assert.Contains("!displayed.OtherLines.SequenceEqual(current.OtherLines)",quantity);
+        Assert.Contains("SqlActQuantityCommand.RequireDisplayedExtraLines(displayedGraph,sheet,basis)",scoped);
+        Assert.Contains("extra.NativeLine==line",quantity);
+        Assert.Contains("ordinary.HistoricalWorkPrice??",quantity);
+        Assert.Contains("SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph", scoped);
         Assert.Contains("extra.ReadConfirmedCreatedIdAsync", scoped);
         Assert.Contains("SqlActExtraCommand extra => PrepareInverse(extra.CreateInverse", scoped);
         Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Add",
@@ -52,6 +73,23 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("WHERE p.system_id=@system ORDER BY p.id", code);
         Assert.Contains("WHERE al.act_id=@act ORDER BY al.position_id,al.id", code);
         Assert.Contains("AND l.act_id<>@act ORDER BY l.id", code);
+        var graph=Read("GmcSmeta.Core/Db/SqlActExtraCommand.FormulaDeletion.cs");
+        Assert.Contains("InlineFormulaEvidenceRows=128",graph);
+        Assert.Contains("MaxFormulaDeletionRows=EstimateDragPlan.MaxPositions",graph);
+        Assert.Contains("DECLARE @formulaIds TABLE",graph);
+        Assert.Contains("SqlDbType.Xml",graph);
+        Assert.Contains("IF @@ROWCOUNT<>@formulaCount",graph);
+        Assert.Contains("SELECT pos FROM @formulaIds WHERE extra=1",graph);
+        var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("MaxFormulaRows = EstimateDragPlan.MaxPositions",quantity);
+        Assert.Contains("fullFormulaScope ? Array.Empty<string>()",quantity);
+        Assert.Contains("wholeContractScope=original.FullFormulaScope",quantity);
+        Assert.Equal(6,graph.Split("TOP(@maxOriginalRowsPlusOne)").Length-1);
+        Assert.Contains("lines.Count is <1 or >MaxFormulaDeletionRows",graph);
+        Assert.Contains("after.ExistingLineIds.SequenceEqual",graph);
+        Assert.Contains("after.ProtectedLinks!=Evidence.ProtectedLinks",graph);
+        Assert.Contains("if(++count>MaxOriginalRows",code);
+        Assert.Contains("dependentUpdates is {Count:>0}",code);
     }
 
     [Fact]

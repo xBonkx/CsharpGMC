@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Windows;
 using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Demo;
 
 namespace GmcSmeta.App;
@@ -13,6 +14,8 @@ internal static class StartupEntryPoint
     public static int Main()
     {
         var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if (SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(args))
+            return OwnedWorkspaceStartupProbe.Run(args);
         var demo = DemoMode.IsRequested(args);
         var smoke = DemoMode.IsSmokeRequested(args);
         try

@@ -89,6 +89,143 @@ internal static partial class Program
         Check(Count(connection, $"SELECT COUNT_BIG(*) FROM dbo.movements WHERE id={originalId} AND qty=3.5") == 1,
             "Movement edit was not persisted");
 
+        // Fault injection in the disposable fixture: the statement succeeds,
+        // but the final row differs. No prefix, audit or revision may survive.
+        var faultRevision = Revision(connection);
+        var faultMoves = Count(connection, "SELECT COUNT_BIG(*) FROM dbo.movements");
+        var faultAudit = Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log");
+        const string targetNameProof =
+            "SELECT CONVERT(varchar(max),CONVERT(varbinary(max),name),2) FROM dbo.positions WHERE id=2";
+        var faultTargetName = Scalar(connection, targetNameProof);
+        Execute(connection, """
+            CREATE TRIGGER dbo.qa_movement_insert_mismatch ON dbo.movements AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE m SET note=N'tampered'
+                FROM dbo.movements m JOIN inserted i ON i.id=m.id
+                WHERE i.position_id=2 AND i.doc=N'QA-FAULT-INSERT';
+                UPDATE p SET name=p.name+N' '
+                FROM dbo.positions p JOIN inserted i ON i.position_id=p.id
+                WHERE i.position_id=2 AND i.doc=N'QA-FAULT-TARGET';
+            END;
+            """);
+        try
+        {
+            foreach (var faultDoc in new[] { "QA-FAULT-INSERT", "QA-FAULT-TARGET" })
+            {
+                var refused = false;
+                try
+                {
+                    var result = SqlServerProcurement.AddMovements(connection, 1, batch, "in",
+                        null, faultDoc, "", faultRevision);
+                    refused = !result.Saved;
+                }
+                catch (SqlException ex) when (ex.Number == 51007 &&
+                    ex.Message.Contains("Independent movement batch readback mismatch", StringComparison.Ordinal))
+                { refused = true; }
+                Check(refused && Revision(connection) == faultRevision &&
+                    Count(connection, "SELECT COUNT_BIG(*) FROM dbo.movements") == faultMoves &&
+                    Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log") == faultAudit &&
+                    Equals(faultTargetName, Scalar(connection, targetNameProof)),
+                    "Movement insert after-image failure left a committed prefix, target change or audit");
+            }
+        }
+        finally { Execute(connection, "DROP TRIGGER dbo.qa_movement_insert_mismatch"); }
+
+        Execute(connection, """
+            CREATE TRIGGER dbo.qa_movement_edit_mismatch ON dbo.movements AFTER UPDATE AS
+            BEGIN
+                SET NOCOUNT ON;
+                IF EXISTS(SELECT 1 FROM inserted WHERE doc=N'QA-FAULT-EDIT' AND [user]<>N'tampered')
+                    UPDATE m SET [user]=N'tampered'
+                    FROM dbo.movements m JOIN inserted i ON i.id=m.id
+                    WHERE i.doc=N'QA-FAULT-EDIT' AND i.[user]<>N'tampered';
+                UPDATE m SET created_at=CONVERT(datetime2,'20000101',112)
+                FROM dbo.movements m JOIN inserted i ON i.id=m.id
+                WHERE i.doc=N'QA-FAULT-CREATED' AND
+                      (i.created_at IS NULL OR i.created_at<>CONVERT(datetime2,'20000101',112));
+            END;
+            """);
+        var originalMovement = SqlServerProcurement.MovementsForPosition(connection, 1, 1).Single(m => m.Id == originalId);
+        var createdAtProof = $"SELECT created_at FROM dbo.movements WHERE id={originalId}";
+        var originalCreatedAt = Scalar(connection, createdAtProof);
+        try
+        {
+            foreach (var faultDoc in new[] { "QA-FAULT-EDIT", "QA-FAULT-CREATED" })
+            {
+                var refused = false;
+                try
+                {
+                    var result = SqlServerProcurement.EditMovement(connection, 1, 1, originalId,
+                        4m, null, faultDoc, "", faultRevision);
+                    refused = !result.Saved;
+                }
+                catch (DBConcurrencyException ex) when (ex.Message.Contains("SQL не подтвердил точное изменение движения.", StringComparison.Ordinal))
+                { refused = true; }
+                Check(refused && Revision(connection) == faultRevision &&
+                    SqlServerProcurement.MovementsForPosition(connection, 1, 1).Single(m => m.Id == originalId) == originalMovement &&
+                    Equals(originalCreatedAt, Scalar(connection, createdAtProof)) &&
+                    Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log") == faultAudit,
+                    "Movement edit changed original fields or audit despite mismatched readback");
+            }
+        }
+        finally { Execute(connection, "DROP TRIGGER dbo.qa_movement_edit_mismatch"); }
+
+        Execute(connection, """
+            CREATE TRIGGER dbo.qa_movement_delete_mismatch ON dbo.movements INSTEAD OF DELETE AS
+            BEGIN
+                SET NOCOUNT ON;
+                RETURN;
+            END;
+            """);
+        try
+        {
+            var refused = false;
+            try
+            {
+                var result = SqlServerProcurement.DeleteMovement(connection, 1, 1, originalId, faultRevision);
+                refused = !result.Saved;
+            }
+            catch (DBConcurrencyException ex) when (ex.Message.Contains("SQL не подтвердил удаление движения.", StringComparison.Ordinal))
+            { refused = true; }
+            Check(refused && Revision(connection) == faultRevision &&
+                SqlServerProcurement.MovementsForPosition(connection, 1, 1).Single(m => m.Id == originalId) == originalMovement &&
+                Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log") == faultAudit,
+                "Movement delete falsely acknowledged a retained row or wrote audit");
+        }
+        finally { Execute(connection, "DROP TRIGGER dbo.qa_movement_delete_mismatch"); }
+
+        const string deleteOwnerProof =
+            "SELECT CONVERT(varchar(max),CONVERT(varbinary(max),name),2) FROM dbo.positions WHERE id=1";
+        var originalDeleteOwner = Scalar(connection, deleteOwnerProof);
+        Execute(connection, """
+            CREATE TRIGGER dbo.qa_movement_delete_owner ON dbo.movements AFTER DELETE AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE p SET name=p.name+N' '
+                FROM dbo.positions p JOIN deleted d ON d.position_id=p.id
+                WHERE d.position_id=1;
+            END;
+            """);
+        try
+        {
+            var refused = false;
+            try
+            {
+                var result = SqlServerProcurement.DeleteMovement(connection, 1, 1, originalId, faultRevision);
+                refused = !result.Saved;
+            }
+            catch (DBConcurrencyException ex) when (ex.Message.Contains("SQL не подтвердил удаление движения.", StringComparison.Ordinal))
+            { refused = true; }
+            Check(refused && Revision(connection) == faultRevision &&
+                SqlServerProcurement.MovementsForPosition(connection, 1, 1).Single(m => m.Id == originalId) == originalMovement &&
+                Equals(originalDeleteOwner, Scalar(connection, deleteOwnerProof)) &&
+                Equals(originalCreatedAt, Scalar(connection, createdAtProof)) &&
+                Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log") == faultAudit,
+                "Movement deletion committed with changed owner or audit");
+        }
+        finally { Execute(connection, "DROP TRIGGER dbo.qa_movement_delete_owner"); }
+
         var shipment = SqlServerProcurement.IssueViaListBatch(connection, 1,
             new[]
             {

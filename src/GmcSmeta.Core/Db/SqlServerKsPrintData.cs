@@ -16,7 +16,15 @@ public static partial class SqlServerKsPrintData
 {
     public sealed record Line(long ActId, string Section, string Name, string Unit,
         string PositionNumber, decimal Quantity, decimal Price, decimal WorkPrice,
-        bool OutsideKp, string Basis = "", string WorkCode = "", long SystemId = 0);
+        bool OutsideKp, string Basis = "", string WorkCode = "", long SystemId = 0)
+    {
+        internal LineWitness? Witness { get; init; }
+    }
+
+    // Financial display conversion can hide a change to the original FLOAT
+    // or a replaced physical line. Retain the identity in the existing row.
+    internal readonly record struct LineWitness(long PositionId, long ActLineId,
+        long? QuantityBits, long? PriceBits, long? WorkPriceBits, string? Formula);
 
     public sealed record Section(long Id,long ContractId,string Name);
     public sealed record PrintSection(string Name,IReadOnlyList<Line> Lines,decimal Smr,decimal Transport);
@@ -52,12 +60,12 @@ public static partial class SqlServerKsPrintData
         using var conn = SqlReadCancellation.Open(connectionString, token);
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var before = SqlReadCancellation.Revision(conn, token);
+            var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
             if (expectedRevision is not null && (string.IsNullOrWhiteSpace(before) || before != expectedRevision))
                 throw new InvalidOperationException("КС изменились. Обновите акт перед выгрузкой.");
             var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
             var package = ReadGroupCore(conn,contractId,scope,groupKey,token);
-            if (!string.IsNullOrWhiteSpace(before) && before == SqlReadCancellation.Revision(conn, token))
+            if (!string.IsNullOrWhiteSpace(before) && before == SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
                 return package;
         }
         throw new InvalidOperationException("КС изменились во время подготовки экспорта. Повторите выгрузку.");
@@ -69,12 +77,12 @@ public static partial class SqlServerKsPrintData
         if (string.IsNullOrWhiteSpace(expectedRevision))
             throw new InvalidOperationException("Обновите список КС перед объединением.");
         using var conn = SqlReadCancellation.Open(connectionString, token);
-        var before = SqlReadCancellation.Revision(conn, token);
+        var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
         if (before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите список.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
         var package=ReadGroupCore(conn,contractId,scope,groupKey,token,selectedActIds:selectedActIds);
-        if (before != SqlReadCancellation.Revision(conn, token))
+        if (before != SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки объединения.");
         return package;
     }
@@ -82,12 +90,12 @@ public static partial class SqlServerKsPrintData
     public static Package ReadSingle(string connectionString, long contractId, long actId, string expectedRevision, CancellationToken token = default)
     {
         using var conn = SqlReadCancellation.Open(connectionString, token);
-        var before = SqlReadCancellation.Revision(conn, token);
+        var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
         if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите акт перед выгрузкой.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
         var package = ReadSingleCore(conn, contractId, actId, scope, token);
-        if (before != SqlReadCancellation.Revision(conn, token))
+        if (before != SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки экспорта. Обновите акт.");
         return package;
     }
@@ -98,12 +106,12 @@ public static partial class SqlServerKsPrintData
         CancellationToken token = default, bool forceGroup = false)
     {
         using var conn = SqlReadCancellation.Open(connectionString, token);
-        var before = SqlReadCancellation.Revision(conn, token);
+        var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
         if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите акт.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
         var package = ReadForActCore(conn, contractId, actId, scope, token, forceGroup);
-        if (before != SqlReadCancellation.Revision(conn, token))
+        if (before != SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки экспорта.");
         return package;
     }
@@ -114,12 +122,12 @@ public static partial class SqlServerKsPrintData
         string expectedRevision, CancellationToken token = default)
     {
         using var conn = SqlReadCancellation.Open(connectionString, token);
-        var before = SqlReadCancellation.Revision(conn, token);
+        var before = SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
         if (string.IsNullOrWhiteSpace(before) || before != expectedRevision)
             throw new InvalidOperationException("КС изменились. Обновите акт перед выгрузкой.");
         var scope = SqlServerKsContractScope.Read(conn, contractId, token: token);
         var packages = ReadAllCore(conn, contractId, scope, token);
-        if (before != SqlReadCancellation.Revision(conn, token))
+        if (before != SqlWriteClientAdmission.ReadLegacyRevision(conn, token))
             throw new InvalidOperationException("КС изменились во время подготовки экспорта. Обновите акт.");
         return packages;
     }
@@ -176,10 +184,11 @@ public static partial class SqlServerKsPrintData
     // The displayed act identity/date are required to keep the chosen file
     // name and target meaningful; all export amounts come from this snapshot.
     internal static Task<Package> ReadOwnedActAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
-        long contractId,long actId,string number,DateTime date,bool single,CancellationToken token=default,bool forceGroup=false) =>
+        long contractId,long actId,string number,DateTime date,bool single,CancellationToken token=default,bool forceGroup=false,
+        string? expectedGroup=null) =>
         ReadOwnedAsync(cs,nonce,displayed,contractId,actId,number,date,(conn,tx,scope,ct)=>
             single ? ReadSingleCore(conn,contractId,actId,scope,ct,tx) :
-                ReadForActCore(conn,contractId,actId,scope,ct,forceGroup,tx),token);
+                ReadForActCore(conn,contractId,actId,scope,ct,forceGroup,tx),token,expectedGroup);
 
     internal static Task<IReadOnlyList<Package>> ReadOwnedAllAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
         long contractId,long actId,string number,DateTime date,CancellationToken token=default) =>
@@ -189,7 +198,7 @@ public static partial class SqlServerKsPrintData
     private static Task<T> ReadOwnedAsync<T>(string cs,string nonce,SqlWriteFeedCursor displayed,
         long contractId,long actId,string number,DateTime date,
         Func<SqlConnection,SqlTransaction,SqlServerKsContractScope.Scope,CancellationToken,T> read,
-        CancellationToken token)
+        CancellationToken token,string? expectedGroup=null)
     {
         ArgumentNullException.ThrowIfNull(displayed);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -199,6 +208,9 @@ public static partial class SqlServerKsPrintData
             var act=scope.Acts.SingleOrDefault(a=>a.Id==actId && a.ContractId==contractId);
             if(act is null || act.Number!=number || act.Date!=date)
                 throw new InvalidOperationException("Акт изменился. Обновите КС перед выгрузкой.");
+            if(expectedGroup is not null &&
+                !string.Equals(KsWorkspaceProjection.GroupKey(act),expectedGroup,StringComparison.Ordinal))
+                throw new InvalidOperationException("КС-2 перенесена в другую КС-3. Обновите список актов.");
             return read(conn,tx,scope,ct);
         },token);
     }
@@ -283,100 +295,7 @@ public static partial class SqlServerKsPrintData
         if (docIds.Any(id => !scopeIds.Contains(id)))
             throw new InvalidOperationException("Акты не относятся к выбранному договору.");
         var ids = selectedActs.Select(a => a.Id).ToList();
-        var parameters = ids.Select((id, i) => "@act" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
-        var lines = new List<Line>();
-        var sections = new List<Section>();
-        var docParameters = string.Join(",", docIds.Select((_, i) => "@doc" + i));
-        var sectionQuery = "SELECT id,contract_id,name FROM dbo.systems WHERE contract_id IN (" +
-            docParameters + ") ORDER BY contract_id,[order],id";
-        var lineQuery =
-            "SELECT al.act_id,sy.name,p.name,p.unit,p.num,al.qty,al.price,al.work_price,p.out_of_kp,p.basis,p.extra_json,sy.id " +
-            "FROM dbo.act_lines al " +
-            "JOIN dbo.acts a ON a.id=al.act_id " +
-            "JOIN dbo.positions p ON p.id=al.position_id " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE al.act_id IN (" + string.Join(",",parameters) + ") " +
-            "AND sy.contract_id=a.contract_id AND a.contract_id IN (" +
-            docParameters + ") " +
-            "ORDER BY a.id,sy.[order],sy.id,p.[order],p.id";
-        // Same rows, scope and ordering; one fewer command on the owned
-        // read-only Snapshot path. Legacy retains separate executions.
-        var batched = transaction?.IsolationLevel == IsolationLevel.Snapshot;
-        using (var command = new SqlCommand(batched ? lineQuery + "; " + sectionQuery : lineQuery,
-            conn, transaction))
-        {
-            for (var i=0;i<ids.Count;i++)
-                command.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = ids[i];
-            for (var i=0;i<docIds.Length;i++)
-                command.Parameters.Add("@doc"+i,SqlDbType.BigInt).Value = docIds[i];
-            using var registration = SqlReadCancellation.Register(command, token);
-            using var r = SqlReadCancellation.ExecuteReader(command, token);
-            string S(int i) => r.IsDBNull(i) ? "" :
-                Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
-            decimal D(int i) => r.IsDBNull(i) ? 0m :
-                Money.FromDouble(Convert.ToDouble(r.GetValue(i),CultureInfo.InvariantCulture));
-            while(r.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                var basis=S(9);
-                var workCode=basis;
-                if(string.IsNullOrWhiteSpace(workCode))
-                {
-                    var extra = S(10);
-                    if (!string.IsNullOrWhiteSpace(extra))
-                    {
-                        try
-                        {
-                            using var json=JsonDocument.Parse(extra);
-                            if(json.RootElement.ValueKind==JsonValueKind.Object &&
-                               json.RootElement.TryGetProperty("B",out var code) &&
-                               code.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
-                                workCode=code.ToString();
-                        }
-                        catch(JsonException) { /* The original basis remains usable. */ }
-                    }
-                }
-                lines.Add(new Line(
-                    Convert.ToInt64(r.GetValue(0),CultureInfo.InvariantCulture),
-                    S(1),S(2),S(3),S(4),D(5),D(6),D(7),
-                    !r.IsDBNull(8) && Convert.ToBoolean(r.GetValue(8),CultureInfo.InvariantCulture),
-                    basis,workCode,Convert.ToInt64(r.GetValue(11),CultureInfo.InvariantCulture)));
-            }
-            token.ThrowIfCancellationRequested();
-            if (batched)
-            {
-                var hasSections = r.NextResult();
-                token.ThrowIfCancellationRequested();
-                if (!hasSections)
-                    throw new InvalidDataException("Не получены разделы КС.");
-                ReadSections(r);
-                var hasMore = r.NextResult();
-                token.ThrowIfCancellationRequested();
-                if (hasMore)
-                    throw new InvalidDataException("Получен лишний набор разделов КС.");
-            }
-        }
-
-        if (!batched)
-        {
-            using var cmd = new SqlCommand(sectionQuery, conn, transaction);
-            for (var i = 0; i < docIds.Length; i++)
-                cmd.Parameters.Add("@doc" + i, SqlDbType.BigInt).Value = docIds[i];
-            using var registration = SqlReadCancellation.Register(cmd, token);
-            using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-            ReadSections(reader);
-        }
-
-        void ReadSections(DbDataReader reader)
-        {
-            while (reader.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                sections.Add(new(Convert.ToInt64(reader.GetValue(0)), Convert.ToInt64(reader.GetValue(1)),
-                    reader.IsDBNull(2) ? "" : reader.GetString(2)));
-            }
-            token.ThrowIfCancellationRequested();
-        }
+        var (lines, sections) = ReadPrintRows(conn, ids, docIds, true, token, transaction);
         var legalSources = new Dictionary<long, KsLegalRequisites.Agreement>();
         if (SqlServerAgreements.Enabled(conn, transaction, token))
         {
@@ -403,7 +322,143 @@ public static partial class SqlServerKsPrintData
             requisites = cards[legalId].Print with { SitePart = requisites.SitePart };
         }
         token.ThrowIfCancellationRequested();
-        return new Package(scope,report,requisites,lines.AsReadOnly(),contractors)
-            {Sections=sections.AsReadOnly(), LegalAgreements=legalSources};
+        return new Package(scope,report,requisites,lines,contractors)
+            {Sections=sections, LegalAgreements=legalSources};
     }
+    // The report-to-editor admission rereads just the selected act's print
+    // rows. Use the same projection, ordering and conversions as the report,
+    // without rereading legal cards, contractors or unrelated act sections.
+    internal static void RequireLinkedReportLines(SqlConnection conn, SqlTransaction tx,
+        long contractId, long actId, IReadOnlyList<Line> expected, CancellationToken token)
+    {
+        if (tx.IsolationLevel != IsolationLevel.Snapshot || contractId <= 0 || actId <= 0)
+            throw new SqlWriteDependencyException("Недоступен точный снимок строк КС-2.");
+        var (actual, _) = ReadPrintRows(conn, new[] { actId }, new[] { contractId }, false, token, tx);
+        if (!SameLinkedReportLines(actId, expected, actual))
+            throw new SqlWriteDependencyException("Строки КС-2 изменились после открытия КС-3. Откройте КС-3 заново.");
+    }
+
+    internal static bool SameLinkedReportLines(long actId, IReadOnlyList<Line> expected,
+        IReadOnlyList<Line> actual)
+    {
+        if (actId <= 0 || expected.Count != actual.Count) return false;
+        for (var i = 0; i < expected.Count; i++)
+            if (expected[i].ActId != actId ||
+                expected[i].Witness is not { PositionId: > 0, ActLineId: > 0 } ||
+                expected[i] != actual[i])
+                return false;
+        return true;
+    }
+
+    private static (IReadOnlyList<Line> Lines, IReadOnlyList<Section> Sections) ReadPrintRows(
+        SqlConnection conn, IReadOnlyList<long> ids, long[] docIds, bool readSections,
+        CancellationToken token, SqlTransaction? transaction)
+    {
+        var parameters = ids.Select((id, i) => "@act" + i.ToString(CultureInfo.InvariantCulture)).ToArray();
+        var lines = new List<Line>();
+        var sections = new List<Section>();
+        var docParameters = string.Join(",", docIds.Select((_, i) => "@doc" + i));
+        var sectionQuery = "SELECT id,contract_id,name FROM dbo.systems WHERE contract_id IN (" +
+            docParameters + ") ORDER BY contract_id,[order],id";
+        var lineQuery =
+            "SELECT al.act_id,sy.name,p.name,p.unit,p.num,al.qty,al.price,al.work_price,p.out_of_kp,p.basis,p.extra_json,sy.id,p.id,al.id,al.qty_formula " +
+            "FROM dbo.act_lines al " +
+            "JOIN dbo.acts a ON a.id=al.act_id " +
+            "JOIN dbo.positions p ON p.id=al.position_id " +
+            "JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "WHERE al.act_id IN (" + string.Join(",",parameters) + ") " +
+            "AND sy.contract_id=a.contract_id AND a.contract_id IN (" +
+            docParameters + ") " +
+            "ORDER BY a.id,sy.[order],sy.id,p.[order],p.id,al.id";
+        // Same rows, scope and ordering; one fewer command on the owned
+        // read-only Snapshot path. Legacy retains separate executions.
+        var batched = readSections && transaction?.IsolationLevel == IsolationLevel.Snapshot;
+        using (var command = new SqlCommand(batched ? lineQuery + "; " + sectionQuery : lineQuery,
+            conn, transaction))
+        {
+            for (var i=0;i<ids.Count;i++)
+                command.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = ids[i];
+            for (var i=0;i<docIds.Length;i++)
+                command.Parameters.Add("@doc"+i,SqlDbType.BigInt).Value = docIds[i];
+            using var registration = SqlReadCancellation.Register(command, token);
+            using var r = SqlReadCancellation.ExecuteReader(command, token);
+            string S(int i) => r.IsDBNull(i) ? "" :
+                Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
+            double? Native(int i) => r.IsDBNull(i) ? null :
+                Convert.ToDouble(r.GetValue(i),CultureInfo.InvariantCulture);
+            static long? Bits(double? value) => value.HasValue
+                ? BitConverter.DoubleToInt64Bits(value.Value) : null;
+            while(r.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var basis=S(9);
+                var workCode=basis;
+                if(string.IsNullOrWhiteSpace(workCode))
+                {
+                    var extra = S(10);
+                    if (!string.IsNullOrWhiteSpace(extra))
+                    {
+                        try
+                        {
+                            using var json=JsonDocument.Parse(extra);
+                            if(json.RootElement.ValueKind==JsonValueKind.Object &&
+                               json.RootElement.TryGetProperty("B",out var code) &&
+                               code.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+                                workCode=code.ToString();
+                        }
+                        catch(JsonException) { /* The original basis remains usable. */ }
+                    }
+                }
+                var qty=Native(5);
+                var price=Native(6);
+                var work=Native(7);
+                lines.Add(new Line(
+                    Convert.ToInt64(r.GetValue(0),CultureInfo.InvariantCulture),
+                    S(1),S(2),S(3),S(4),Money.FromDouble(qty.GetValueOrDefault()),
+                    Money.FromDouble(price.GetValueOrDefault()),Money.FromDouble(work.GetValueOrDefault()),
+                    !r.IsDBNull(8) && Convert.ToBoolean(r.GetValue(8),CultureInfo.InvariantCulture),
+                    basis,workCode,Convert.ToInt64(r.GetValue(11),CultureInfo.InvariantCulture))
+                {
+                    Witness = new LineWitness(SqlInteger.ReadInt64(r,12),SqlInteger.ReadInt64(r,13),
+                        Bits(qty),Bits(price),Bits(work),r.IsDBNull(14) ? null : S(14))
+                });
+            }
+            token.ThrowIfCancellationRequested();
+            if (batched)
+            {
+                var hasSections = r.NextResult();
+                token.ThrowIfCancellationRequested();
+                if (!hasSections)
+                    throw new InvalidDataException("Не получены разделы КС.");
+                ReadSections(r);
+                var hasMore = r.NextResult();
+                token.ThrowIfCancellationRequested();
+                if (hasMore)
+                    throw new InvalidDataException("Получен лишний набор разделов КС.");
+            }
+        }
+
+        if (readSections && !batched)
+        {
+            using var cmd = new SqlCommand(sectionQuery, conn, transaction);
+            for (var i = 0; i < docIds.Length; i++)
+                cmd.Parameters.Add("@doc" + i, SqlDbType.BigInt).Value = docIds[i];
+            using var registration = SqlReadCancellation.Register(cmd, token);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+            ReadSections(reader);
+        }
+
+        void ReadSections(DbDataReader reader)
+        {
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                sections.Add(new(Convert.ToInt64(reader.GetValue(0)), Convert.ToInt64(reader.GetValue(1)),
+                    reader.IsDBNull(2) ? "" : reader.GetString(2)));
+            }
+            token.ThrowIfCancellationRequested();
+        }
+        return (lines.AsReadOnly(), sections.AsReadOnly());
+    }
+
 }

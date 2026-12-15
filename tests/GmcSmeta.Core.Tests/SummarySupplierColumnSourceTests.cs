@@ -27,7 +27,7 @@ public sealed class SummarySupplierColumnSourceTests
     {
         var source = Source("EstimateView.CostSummary.cs");
         Assert.Contains("row.MemberIds.Any(id => id <= 0)", source);
-        Assert.Contains("private bool SummaryWriteReady => _visibleEstimateMode == \"summary\"", source);
+        Assert.Contains("private bool SummaryWriteReady => _scopedReadNonce is null && _visibleEstimateMode == \"summary\"", source);
         Assert.Contains("_visibleEstimateMode != \"summary\" || !ActiveEstimateWriter()", source);
         var start = source.IndexOf("private Task SummaryCommitAsync", StringComparison.Ordinal);
         var stop = source.IndexOf("// ------------------------------------------------------------------ markup", start, StringComparison.Ordinal);

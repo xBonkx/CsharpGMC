@@ -68,12 +68,28 @@ public sealed class EagerWorkspaceStartupSourceTests
         var main = Read("MainWindow.xaml.cs");
         var start = main.IndexOf("private StartupData ReadStartupData(", StringComparison.Ordinal);
         var owned = main.IndexOf("WorkspaceStartupPolicy.ReadOwned(connection, () =>", start, StringComparison.Ordinal);
-        var admission = main.IndexOf("SqlWriteClientAdmission.RequireLegacyWorkspace(connection, token)", owned, StringComparison.Ordinal);
-        var navigation = main.IndexOf("Workspace.ReadConsistentNavigation(connection, token)", admission, StringComparison.Ordinal);
-        Assert.True(start >= 0 && owned > start && admission > owned && navigation > admission);
+        var navigation = main.IndexOf("Workspace.ReadConsistentNavigation(connection, token)", owned, StringComparison.Ordinal);
+        Assert.True(start >= 0 && owned > start && navigation > owned);
+        Assert.DoesNotContain("RequireLegacyWorkspace(connection, token)", main);
         var smoke = Read("App.xaml.cs");
         var check = smoke.IndexOf("SqlWriteClientAdmission.RequireLegacyWorkspace(conn)", StringComparison.Ordinal);
         Assert.True(check >= 0 && smoke.IndexOf("new EstimateView(conn, doc, cs)", check, StringComparison.Ordinal) > check);
+    }
+
+    [Fact]
+    public void FirstDocumentLoadReadmitsItsOwnLegacyConnectionBeforeRevision()
+    {
+        var estimate = Read("EstimateView.xaml.cs");
+        Assert.Contains("_ = ReloadDocumentAsync();", estimate);
+        var capture = estimate.IndexOf("var initialEstimateLoad = _estimate is null;", StringComparison.Ordinal);
+        Assert.True(capture >= 0);
+        var scoped = estimate.IndexOf("return await ReadOwnedEstimateSnapshotAsync(scopedNonce", capture, StringComparison.Ordinal);
+        Assert.True(scoped > capture);
+        var open = estimate.IndexOf("using var read = opened;", scoped, StringComparison.Ordinal);
+        Assert.True(open > scoped);
+        var revision = estimate.IndexOf("SqlServerDatabase.RevisionAsync(read, token", open, StringComparison.Ordinal);
+        Assert.True(revision > open);
+        Assert.DoesNotContain("RequireLegacyWorkspace(read, token)", estimate[open..revision]);
     }
 
     private static string Read(string name)

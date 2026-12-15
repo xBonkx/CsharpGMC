@@ -55,12 +55,13 @@ public static partial class SqlServerDatabase
         var assignments = contract.HasStages
             ? plan.Assignments.Where(x => x.SystemId == targetSystemId).ToArray()
             : plan.Assignments.ToArray();
+        var originalSystems = positions.ToDictionary(p => p.Id, p => p.SystemId);
 
         // Single temp table of assignments, batched below SQL Server's 2100
         // parameter limit. Checking ALL assignments also detects data loss
         // in the pure planner; the final update must affect every row.
         using (var cmd = new SqlCommand(
-            "CREATE TABLE #drag_positions (id BIGINT PRIMARY KEY, sy BIGINT NOT NULL, ord INT NOT NULL)",
+            "CREATE TABLE #drag_positions (id BIGINT PRIMARY KEY, sy BIGINT NOT NULL, ord INT NOT NULL, old_system BIGINT NOT NULL)",
             conn, tx))
             cmd.ExecuteNonQuery();
         for (var offset = 0; offset < assignments.Length; offset += 200)
@@ -70,12 +71,13 @@ public static partial class SqlServerDatabase
             var placeholders = new List<string>(batch.Length);
             for (var i = 0; i < batch.Length; i++)
             {
-                placeholders.Add($"(@id{i},@sy{i},@o{i})");
+                placeholders.Add($"(@id{i},@sy{i},@o{i},@old{i})");
                 fill.Parameters.Add($"@id{i}", SqlDbType.BigInt).Value = batch[i].Id;
                 fill.Parameters.Add($"@sy{i}", SqlDbType.BigInt).Value = batch[i].SystemId;
                 fill.Parameters.Add($"@o{i}", SqlDbType.Int).Value = batch[i].Order;
+                fill.Parameters.Add($"@old{i}", SqlDbType.BigInt).Value = originalSystems[batch[i].Id];
             }
-            fill.CommandText = "INSERT INTO #drag_positions(id,sy,ord) VALUES " +
+            fill.CommandText = "INSERT INTO #drag_positions(id,sy,ord,old_system) VALUES " +
                 string.Join(",", placeholders);
             fill.ExecuteNonQuery();
         }
@@ -83,21 +85,8 @@ public static partial class SqlServerDatabase
         // Reordering in the same system doesn't alter amounts and is allowed
         // even if acts exist; moving between systems can affect system-based
         // SMR and issued documents, so any linked position blocks the move.
-        using (var references = new SqlCommand(
-            @"SELECT TOP (1) p.id FROM dbo.positions p
-              JOIN #drag_positions d ON d.id=p.id
-              WHERE p.system_id<>d.sy AND (
-                EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=p.id) OR
-                EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id) OR
-                EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id) OR
-                EXISTS(SELECT 1 FROM dbo.shipment_lines s WHERE s.position_id=p.id))",
-            conn, tx))
-        {
-            if (references.ExecuteScalar() is not null)
-                return SaveResult.Fail(
-                    "Перенос между системами затрагивает КС, закупку или выдачу. " +
-                    "Данные не изменены.", revision);
-        }
+        if (SqlPositionTransferGuard.LegacyHasProtectedLinks(conn, tx, contractId))
+            return SaveResult.Fail("Перенос между системами затрагивает этапы, КС, закупку или выдачу. Данные не изменены.", revision);
 
         using (var update = new SqlCommand(
             contract.HasStages
@@ -119,6 +108,8 @@ public static partial class SqlServerDatabase
             (afterPositionId is long after ? $"после позиции {after}" : "в начало");
         LogPositionChanges(conn, tx, contractId, contract.ObjectId, "move",
             plan.MovedRoots.Select(id => (id, details)));
+        if (SqlPositionTransferGuard.LegacyHasProtectedLinks(conn, tx, contractId))
+            return SaveResult.Fail("Связи позиций изменились при переносе. Изменения отменены.", revision);
         var next = BumpPositionRevision(conn, tx);
         var receipt = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, next, before);
         tx.Commit();
@@ -179,18 +170,9 @@ public static partial class SqlServerDatabase
         // as the position-move transaction does for a changed system_id.
         if (asSubsection && EstimateDragPlan.ReparentsSection(sections, plan, draggedId))
         {
-            using var links = new SqlCommand(
-                @"SELECT TOP (1) p.id FROM dbo.positions p WITH (HOLDLOCK)
-                  WHERE p.system_id=@subsection AND (
-                    EXISTS (SELECT 1 FROM dbo.act_lines a WHERE a.position_id=p.id) OR
-                    EXISTS (SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id) OR
-                    EXISTS (SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id) OR
-                    EXISTS (SELECT 1 FROM dbo.shipment_lines s WHERE s.position_id=p.id))",
-                conn, tx);
-            links.Parameters.Add("@subsection", SqlDbType.BigInt).Value = draggedId;
-            if (links.ExecuteScalar() is not null)
+            if (SqlSectionReparentGuard.HasProtectedLinks(conn, tx, contractId, draggedId))
                 return SaveResult.Fail(
-                    "Подраздел содержит позиции с КС, закупками или выдачами. " +
+                    "Подраздел связан с этапами, КС, закупками или выдачами. " +
                     "Перенос между системами отменён, данные не изменены.", revision);
         }
 
@@ -244,6 +226,9 @@ public static partial class SqlServerDatabase
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = contract.ObjectId;
             log.ExecuteNonQuery();
         }
+        if (asSubsection && EstimateDragPlan.ReparentsSection(sections, plan, draggedId) &&
+            SqlSectionReparentGuard.HasProtectedLinks(conn, tx, contractId, draggedId))
+            return SaveResult.Fail("Связи подраздела изменились при переносе. Изменения отменены.", revision);
         var next = BumpPositionRevision(conn, tx);
         var receipt = DocumentWriteReceipt(conn, tx, checked((int)contractId), expectedRevision, revision, next, before);
         tx.Commit();

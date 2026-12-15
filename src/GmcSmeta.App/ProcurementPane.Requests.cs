@@ -9,6 +9,11 @@ public partial class ProcurementPane
 {
     private async void ProcurementSupplierRequest_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is not null)
+        {
+            await OpenScopedSupplierRequestAsync();
+            return;
+        }
         using var operation = TryBeginOperation();
         if (operation is null) return;
         SetStatus("Подготовка заявки поставщику…");
@@ -69,8 +74,71 @@ public partial class ProcurementPane
 
     }
 
+    private async Task OpenScopedSupplierRequestAsync()
+    {
+        if (_controlExportBusy || !ScopedBuyReportReady ||
+            _scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis ||
+            _scopedBuyHistoryCursor is not { } observed) return;
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var visit = _controlExportVisibilityGeneration;
+        var preferred = (GridSelectionScope.Primary(BuyGrid) as ProcurementPreviewRow)?.Supplier ?? "";
+        bool IsCurrent() => ScopedBuyReportReady && attachment == _attachmentGeneration &&
+            generation == _reloadGeneration && visit == _controlExportVisibilityGeneration &&
+            ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor);
+        _controlExportBusy = true;
+        var fileSaved = false;
+        try
+        {
+            SetStatus("Подготовка заявки поставщику…");
+            var snapshot = await Task.Run(() => ProcurementRequestPlanner.ReadOwnedReportOnWorker(
+                _connectionString, nonce, _contractId, ProcurementRequestPlanner.ReportKind.Supplier, observed));
+            if (!IsCurrent()) return;
+            var dialog = new ProcurementRequestDialog(snapshot.Document, snapshot.Rows, snapshot.Children,
+                snapshot.Number, preferred)
+            {
+                Owner = Window.GetWindow(this),
+                PrepareMarking = (supplier, onlyNew, marked, number) =>
+                {
+                    if (!IsCurrent())
+                        throw new SqlWriteDependencyException("Изменился контекст закупок.");
+                    var rows = ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot, supplier, onlyNew, marked);
+                    var command = SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce, basis, rows,
+                        Guid.NewGuid(), _scopedBuySession, Guid.NewGuid(), number);
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                }
+            };
+            if (dialog.ShowDialog() != true || !dialog.FileSaved) return;
+            fileSaved = true;
+            if (dialog.MarkedIds.Count == 0)
+            {
+                if (IsCurrent()) SetStatus("Заявка Excel сохранена без изменения статусов закупок.");
+                return;
+            }
+            if (!IsCurrent())
+            {
+                if (IsLoaded && IsVisible) SetStatus("Excel сохранён, но статусы не изменены: контекст закупок изменился.");
+                return;
+            }
+            if (dialog.PreparedMarking is not { } prepared ||
+                !SubmitScopedBuyPrepared(prepared, basis))
+                SetStatus("Excel сохранён, но статусы не изменены: контекст закупок изменился.");
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded && IsVisible)
+                SetStatus((fileSaved ? "Excel сохранён, но отметка не отправлена: " : "Ошибка заявки: ") + ex.Message);
+        }
+        finally { _controlExportBusy = false; }
+    }
+
     private async void ProcurementToShop_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is not null)
+        {
+            OpenScopedBuyShop(GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray());
+            return;
+        }
         using var operation = TryBeginOperation();
         if (operation is null) return;
 
@@ -104,8 +172,93 @@ public partial class ProcurementPane
 
     }
 
+    private static readonly SqlProcurementField[] ScopedOrderFields =
+        [SqlProcurementField.OrderRef, SqlProcurementField.Supplier, SqlProcurementField.InvoiceRef, SqlProcurementField.PaidDate];
+
+    private bool TryGetScopedOrderOriginals(ProcurementPreviewRow[] selected,
+        out Dictionary<SqlProcurementField, SqlProcurementFieldOriginal[]> originals)
+    {
+        originals = new();
+        foreach (var field in ScopedOrderFields)
+        {
+            if (!TryGetScopedBulkField(selected, field, out var exact)) return false;
+            originals.Add(field, exact);
+        }
+        return true;
+    }
+
+    private bool IsScopedOrderCurrent(SqlServerProcurement.ScopedBuySnapshot basis,
+        ProcurementPreviewRow[] selected, Dictionary<SqlProcurementField, SqlProcurementFieldOriginal[]> originals,
+        int attachment, int generation, long selectionVersion) =>
+        ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+        generation == _reloadGeneration && selectionVersion == _scopedBuySelectionVersion &&
+        TryGetScopedOrderOriginals(selected, out var current) &&
+        originals.All(p => p.Value.SequenceEqual(current[p.Key]));
+
+    private void SubmitScopedOrder(SqlServerProcurement.ScopedBuySnapshot basis,
+        Dictionary<SqlProcurementField, SqlProcurementFieldOriginal[]> originals,
+        string? supplierInput, string? stage, string? orderRef, string? invoice,
+        DateTime? paid, bool clearPaid, string? source)
+    {
+        SqlSupplierChoice? supplier = null;
+        if (supplierInput is not null && !SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, supplierInput, out supplier))
+            throw new InvalidOperationException("Выберите существующего однозначного поставщика.");
+        var command = SqlMixedCellWriteCommand.CreateOwnedOrder(_scopedBuyNonce!, Guid.NewGuid(),
+            _scopedBuySession, Guid.NewGuid(), originals, supplierInput is not null, supplier,
+            stage, orderRef, invoice, paid, clearPaid, source, _snapshotDay);
+        if (command is null || command.Intent.Changes.All(c => c.Expected.Equals(c.Desired)))
+        { SetStatus("Нет изменений."); return; }
+        if (!SubmitScopedBuyPrepared(command, basis)) SetStatus("Контекст закупок изменился.");
+    }
+
+    private void OpenScopedBuyShop(ProcurementPreviewRow[] selected)
+    {
+        if (_scopedBuySnapshot is not { } basis || !TryGetScopedOrderOriginals(selected, out var originals))
+        { SetStatus("Для заявки в цех требуется точный снимок всех выбранных строк закупки."); return; }
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var selectionVersion = _scopedBuySelectionVersion;
+        var prompt = new PromptDialog("Заявка в цех",
+            $"Отдать в цех {selected.Length} позиций. Номер заявки (можно пусто):", "", allowDefault: false)
+        { Owner = Window.GetWindow(this) };
+        if (prompt.ShowDialog() != true) return;
+        if (!IsScopedOrderCurrent(basis, selected, originals, attachment, generation, selectionVersion))
+        { SetStatus("Выбор или данные изменились. Повторите заявку в цех."); return; }
+        try
+        {
+            var reference = prompt.Value.Trim();
+            SubmitScopedOrder(basis, originals, SqlServerProcurement.ShopSupplier, "shop_queued",
+                reference.Length == 0 ? null : $"цех {reference}", null, null, false, null);
+        }
+        catch (Exception ex) { SetStatus("Заявка в цех не отправлена: " + ex.Message); }
+    }
+
+    private void OpenScopedBuyOrder(ProcurementPreviewRow[] selected)
+    {
+        if (_scopedBuySnapshot is not { } basis || !TryGetScopedOrderOriginals(selected, out var originals))
+        { SetStatus("Для заказа / оплаты требуется точный снимок всех выбранных строк закупки."); return; }
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var selectionVersion = _scopedBuySelectionVersion;
+        var dialog = new ProcurementOrderDialog(selected, ScopedSupplierNames(basis)) { Owner = Window.GetWindow(this) };
+        if (dialog.ShowDialog() != true) return;
+        if (!IsScopedOrderCurrent(basis, selected, originals, attachment, generation, selectionVersion))
+        { SetStatus("Выбор или данные изменились. Повторите заказ / оплату."); return; }
+        try
+        {
+            SubmitScopedOrder(basis, originals, dialog.Supplier, dialog.Stage, dialog.OrderRef,
+                dialog.InvoiceRef, dialog.PaidDate, dialog.ClearPaidDate, dialog.Source);
+        }
+        catch (Exception ex) { SetStatus("Заказ / оплата не отправлены: " + ex.Message); }
+    }
+
     private async void ProcurementOrder_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is not null)
+        {
+            OpenScopedBuyOrder(GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray());
+            return;
+        }
         using var operation = TryBeginOperation();
         if (operation is null) return;
 

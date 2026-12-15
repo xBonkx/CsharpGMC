@@ -20,6 +20,15 @@ public sealed class PriceLikeMenuSourceTests
         Assert.Contains("PriceLikeBatchPlan.Preview(snapshot.PositionsInOrder, selected.Id)", source);
         Assert.Contains("preview.ClientCount > 0", source);
         Assert.Contains("preview.PurchaseCount > 0", source);
+        Assert.Contains("var priceNonce = _scopedReadNonce;", source);
+        Assert.Contains("var priceCursor = _scopedCursor;", source);
+        Assert.Contains("var priceOriginals = _scopedCells;", source);
+        Assert.Contains("priceNonce == _scopedReadNonce", source);
+        Assert.Contains("priceNonce is null ? CanWrite() && revision == _serverRevision", source);
+        Assert.Contains("ReferenceEquals(priceCursor, _scopedCursor)", source);
+        Assert.Contains("ReferenceEquals(priceOriginals, _scopedCells)", source);
+        Assert.Contains("writeGuard: () => PriceReady(\"price\")", source);
+        Assert.Contains("writeGuard: () => PriceReady(\"purchase_price\")", source);
         Assert.Contains("revision != _serverRevision", source);
         Assert.Contains("SavePriceLikeAsync(selected.Id, \"price\", preview.ExpectedPlan(\"price\"), SelectionCurrent)", source);
         Assert.Contains("SavePriceLikeAsync(selected.Id, \"purchase_price\", preview.ExpectedPlan(\"purchase_price\"), SelectionCurrent)", source);

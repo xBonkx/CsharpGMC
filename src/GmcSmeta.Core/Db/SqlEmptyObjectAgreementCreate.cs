@@ -1,0 +1,72 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+// New isolated legal card only, no copies, associations, or historical files.
+// This has no fixture/production registration: an owned caller must persist
+// the generated receipt/operation witness before acknowledging success.
+internal static class SqlEmptyObjectAgreementCreate
+{
+    internal sealed record Created(long Id,long ObjectId,string NativeDigest);
+    internal static SqlWriteScopePlan Scope(long objectId)=>new([
+        new(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+        new(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)]);
+
+    internal static long Apply(SqlConnection conn,SqlTransaction tx,long objectId,SqlServerAgreements.Values raw)
+    {
+        if(raw.Id!=0 || raw.ObjectId!=objectId || raw.Print.ObjectId!=objectId || objectId<=0 ||
+            !string.IsNullOrEmpty(raw.Print.SitePart))
+            throw new SqlWriteDependencyException("Юридический договор должен быть новым и принадлежать выбранному объекту.");
+        using(var guard=new SqlCommand("""
+            SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.objects WITH (UPDLOCK,HOLDLOCK)
+                WHERE id=@object AND archived=0)
+                AND NOT EXISTS(SELECT 1 FROM dbo.agreements WITH (UPDLOCK,HOLDLOCK) WHERE object_id=@object)
+                AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH (HOLDLOCK) WHERE object_id=@object)
+                THEN 1 ELSE 0 END;
+            """,conn,tx))
+        {
+            guard.Parameters.Add("@object",SqlDbType.BigInt).Value=objectId;
+            if(Convert.ToInt32(guard.ExecuteScalar())!=1)
+                throw new SqlWriteDependencyException("В объекте уже есть документы или юридическая история.");
+        }
+        var v=SqlServerAgreements.Validate(raw);
+        return SqlServerAgreements.Save(conn,tx,v,captureWithTrigger:true);
+    }
+
+    internal static string CreatedProofSql(bool requireEmptyObject) => $$"""
+            SELECT a.id,a.object_id,a.archived,a.number,a.agreement_date,a.company_id,a.subject,a.works_start,a.works_end,
+              a.customer_address,a.contractor_full,a.contractor_post,a.contractor_name,a.customer_full,
+              a.cust_org,a.cust_post,a.cust_name,a.second_role,a.second_org,a.second_post,a.second_name,a.work_title,
+              CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts WHERE agreement_id=a.id)
+                  {{(requireEmptyObject?"OR EXISTS(SELECT 1 FROM dbo.contracts WHERE object_id=@object) ":"")}}OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links WHERE agreement_id=a.id)
+                  OR EXISTS(SELECT 1 FROM dbo.agreement_files WHERE agreement_id=a.id) THEN 1 ELSE 0 END
+            FROM dbo.agreements a WHERE a.object_id=@object ORDER BY a.id;
+            """;
+
+    internal static Created VerifyCreated(SqlConnection conn,SqlTransaction tx,long objectId,long id,
+        SqlServerAgreements.Values v,bool requireEmptyObject=false)
+    {
+        using var proof=new SqlCommand(CreatedProofSql(requireEmptyObject),conn,tx);
+        proof.Parameters.Add("@object",SqlDbType.BigInt).Value=objectId;
+        using var row=proof.ExecuteReader();
+        if(id<=0 || !row.Read() || SqlInteger.ReadInt64(row,0)!=id || SqlInteger.ReadInt64(row,1)!=objectId ||
+            SqlFlag.Read(row,2) || row.GetInt32(22)!=0)
+            throw new DBConcurrencyException("Созданный юридический договор не подтверждён.");
+        var actual=Enumerable.Range(3,19).Select(i=>SqlWriteValue.From(row.IsDBNull(i)?null:row.GetValue(i))).ToArray();
+        if(row.Read() || !actual.SequenceEqual(NativeValues(v)))
+            throw new DBConcurrencyException("Записанные реквизиты или состав юридических договоров изменились.");
+        return new(id,objectId,SqlActSignatureCommand.Digest(actual.Select(x=>x.Value).ToArray()));
+    }
+
+    internal static IReadOnlyList<SqlWriteValue> NativeValues(SqlServerAgreements.Values v)
+    {
+        var p=v.Print;
+        object?[] values=[v.Number,SqlServerAgreements.Date(v.Date),v.CompanyId,v.Subject,
+            SqlServerAgreements.Date(p.WorksStart),SqlServerAgreements.Date(v.WorksEnd),
+            v.CustomerAddress,v.ContractorFull,v.ContractorPosition,v.ContractorName,p.CustomerFull,
+            p.CustomerOrganization,p.CustomerPosition,p.CustomerName,p.SecondRole,p.SecondOrganization,
+            p.SecondPosition,p.SecondName,p.WorkTitle];
+        return values.Select(SqlWriteValue.From).ToArray();
+    }
+}

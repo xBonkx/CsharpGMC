@@ -1,0 +1,223 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private int _summaryFeedVisit;
+
+    private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers,
+        SqlTotalsArticleOriginal? Articles, SqlSystemSmrTransferOriginal? Transfer);
+
+    private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
+        string nonce, int contract, bool locked, SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds, CancellationToken token)
+    {
+        var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out _, token,
+            transaction: tx, rehearsalSchema: 32);
+        if (document is null || document.Id != contract)
+            throw new SqlWriteDependencyException("Документ сводной недоступен.");
+        // Only fields actually editable on this tab. The same Snapshot
+        // supplies exact native values, including NULL, and the financial view.
+        var fields = SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost;
+        if (!locked) fields |= SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkSell;
+        var numbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
+            ? ReadScopedCellsForIds(conn, tx, nonce, contract,
+                summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), fields, token,
+                expectedEpoch: cursor.ProtocolEpoch, maxRows: EstimateDragPlan.MaxPositions)
+            : null;
+        var articlesAdmitted = enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind);
+        SqlSystemSmrTransferOriginal? transfer = null;
+        if (!locked && enabledKinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))
+            try { transfer = SqlSystemSmrTransferOriginal.Read(conn, tx, contract, token,
+                schema32Fixture: true, includeTransportNote: articlesAdmitted); }
+            catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
+            { /* unsafe transfer remains unavailable */ }
+        // Both adapters use the same exact contract identity row. Reuse the
+        // transfer capture when possible, rather than reading that row twice.
+        SqlTotalsArticleOriginal? articles = articlesAdmitted ? transfer?.Identity : null;
+        if (articlesAdmitted && articles is null)
+            try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, document.Kind, token,
+                includeTransportNote: true); }
+            catch (SqlWriteDependencyException) { /* unsupported document remains read-only */ }
+        if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch ||
+            transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
+            throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
+        return new(summary, numbers, articles, transfer);
+    }
+
+    private void PublishLoadedSummary(CostSummaryData data, PreparedSummaryProjection prepared, string revision,
+        CellWriteBaseline? baseline, SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner,
+        OwnedSummarySnapshot? owned = null, IReadOnlySet<string>? kinds = null)
+    {
+        using var bind = StartupTrace.Measure("embedded_summary_bind");
+        var visit = _summaryFeedVisit;
+        var load = _summaryLoadVersion;
+        var document = _estimate;
+        var observed = _summaryFeedObserved;
+        bool PublicationCurrent() => owner is null ||
+            !_detached && _visibleEstimateMode == "summary" &&
+            _summaryFeedVisit == visit && _summaryLoadVersion == load &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
+            ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData);
+
+        // Do not admit edits during synchronous row/selection notifications.
+        _summaryRevision = "";
+        _costSummaryData = data;
+        _summaryPreparedProjection = prepared;
+        _summaryMissingIndex = prepared.Missing;
+        _summaryLabels = prepared.Input.Labels;
+        _summarySearchIndex = prepared.Input.Index;
+        _summaryIndexedData = data;
+        try
+        {
+            if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
+            if (!PublicationCurrent()) return;
+            SummaryFillSystemFilter();
+            if (!PublicationCurrent()) return;
+            SummaryRebuild();
+            // WPF can synchronously switch or invalidate the view during binding.
+            if (!PublicationCurrent()) return;
+            PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);
+            observed = cursor;
+            _summaryRevision = revision;
+            SummaryUpdateTransferButton();
+        }
+        catch (Exception ex) when (owner is not null)
+        {
+            if (!PublicationCurrent()) return;
+            RevokeScopedSummaryRead();
+            SetStatus("Сводная: ошибка публикации данных — " + ex.Message, true);
+            throw;
+        }
+    }
+
+    private void PublishSummaryEvidence(string revision, CellWriteBaseline? baseline,
+        SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner, OwnedSummarySnapshot? owned,
+        IReadOnlySet<string>? kinds)
+    {
+        _summaryCellBaseline = baseline;
+        _summaryCellBaselineRevision = owner is null ? revision : "";
+        _scopedSummaryCursor = cursor;
+        _scopedSummaryOwner = owner;
+        _scopedSummaryNumbers = owned?.Numbers;
+        _scopedSummaryArticles = owned?.Articles;
+        _scopedSummaryTransfer = owned?.Transfer;
+        _summaryFeedBasis = _summaryFeedObserved = cursor;
+        _summaryFeedKinds = kinds;
+    }
+
+    private void RevokeScopedSummaryRead()
+    {
+        _summaryRevision = "";
+        _scopedSummaryCursor = _scopedSummaryOwner = null;
+        _scopedSummaryNumbers = null;
+        _scopedSummaryArticles = null;
+        _scopedSummaryTransfer = null;
+        // The last observed journal identity is retained for the next full read.
+        SummaryUpdateTransferButton();
+        UpdateUndoButtons();
+    }
+
+    private bool CanPollScopedSummary() =>
+        _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
+        SummaryPanel.IsVisible && _visibleEstimateMode == "summary" &&
+        Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
+        !_reloadTimer.IsEnabled && CanTransferDocument && SummarySnapshotReady &&
+        !_summarySearchProjection.IsPending && !_summaryProjection.IsPending &&
+        !_summaryCellWorkerActive && _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) &&
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
+        !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
+
+    private async Task PollScopedSummaryAsync()
+    {
+        if (!CanPollScopedSummary() || _scopedSummaryCursor is not { IsPartial: false } displayed ||
+            _scopedCursor is not { IsPartial: false } owner || _scopedReadNonce is not { } nonce ||
+            !displayed.IsCompletedContinuationOf(owner) || _costSummaryData is not { } previous)
+            return;
+        using var cancellation = new CancellationTokenSource();
+        BeginScopedEstimatePoll(SummaryPanel, cancellation);
+        var token = cancellation.Token;
+        var connection = _sqlConnectionString;
+        var version = _summaryLoadVersion;
+        var contract = _contractId;
+        var locked = _estimate?.Locked != false;
+        var visit = _summaryFeedVisit;
+        var revision = _summaryRevision;
+        var options = CaptureSummaryProjectionOptions();
+        var cache = CaptureSummaryPreparationCache();
+        var published = ReferenceEquals(_summaryIndexedData, previous) &&
+            ReferenceEquals(_summaryPublishedAmounts?.Data, previous);
+        var retained = _summaryFeedObserved;
+        bool OwnerCurrent() => !token.IsCancellationRequested && CanPollScopedSummary() &&
+            _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
+            ReferenceEquals(owner, _scopedCursor);
+        bool OriginalCurrent() => OwnerCurrent() && _summaryLoadVersion == version &&
+            _summaryFeedVisit == visit && _summaryRevision == revision &&
+            ReferenceEquals(displayed, _scopedSummaryCursor) && ReferenceEquals(previous, _costSummaryData) &&
+            ReferenceEquals(retained, _summaryFeedObserved);
+        try
+        {
+            var sameBasis = ReferenceEquals(_summaryFeedBasis, displayed);
+            var observed = sameBasis ? retained ?? displayed : displayed;
+            var kinds = sameBasis ? _summaryFeedKinds : null;
+            var result = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+            {
+                var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                    probeCursor: observed, probeKinds: kinds);
+                var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
+                    checkpoint.Cursor.IsCompletedContinuationOf(observed)
+                    ? ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint.Cursor, checkpoint.EnabledKinds, ct) : null;
+                return (Checkpoint: checkpoint, Snapshot: snapshot);
+            }, token);
+            if (!OriginalCurrent()) return;
+            if (!result.Checkpoint.Cursor.IsCompletedContinuationOf(owner) ||
+                !result.Checkpoint.Cursor.IsCompletedContinuationOf(observed))
+            {
+                RevokeScopedSummaryRead();
+                SetStatus("Изменилось поколение S-01. Повторно откройте документ для обновления сводной.", true);
+                return;
+            }
+            if (result.Snapshot is { } snapshot)
+            {
+                var data = snapshot.Data;
+                var prepared = await Task.Run(() =>
+                    published && SqlServerCostSummary.TryReuseEqualReadback(previous, data, token) is not null
+                        ? null : PrepareSummaryProjection(data, options, token, cache), token);
+                if (!OriginalCurrent() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
+                if (prepared is null)
+                {
+                    // The entire display, origin and totals match. Retain the
+                    // settled grid but publish the actual new feed evidence.
+                    PublishSummaryEvidence(revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds);
+                    _summaryRevision = revision;
+                    SummaryUpdateTransferButton();
+                }
+                else PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds);
+                // The snapshot path either published its own complete evidence
+                // or was superseded while binding. Never overwrite either here.
+                return;
+            }
+            if (!result.Checkpoint.Unchanged) return;
+            _summaryFeedBasis = _scopedSummaryCursor;
+            _summaryFeedObserved = result.Checkpoint.Cursor;
+            _summaryFeedKinds = result.Checkpoint.EnabledKinds;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!OriginalCurrent()) return;
+            RevokeScopedSummaryRead();
+            SetStatus("Сводная: не удалось проверить изменения. Обновите документ — " + ex.Message, true);
+        }
+        finally
+        {
+            EndScopedEstimatePoll(cancellation);
+        }
+    }
+}

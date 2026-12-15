@@ -41,17 +41,20 @@ public partial class PeopleView : UserControl
     internal string Title => IsAccess ? "Список на допуск" : "Люди и автомобили";
     private Window OwnerWindow => Window.GetWindow(this) ?? throw new InvalidOperationException("Справочник не открыт.");
     internal event Action? CloseRequested;
+    private readonly Func<bool>? _legacyAdmission;
+    private bool LegacyAdmissionCurrent => _legacyAdmission?.Invoke() ?? true;
     internal bool CanRestart => !_operationBusy && !_inlinePending && !_loading &&
         !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
 
     private static bool HasTextEditor(DataGrid grid) =>
         grid.CurrentCell.IsValid && grid.CurrentCell.Column.GetCellContent(grid.CurrentCell.Item) is TextBox;
 
-    public PeopleView(string connectionString, long? objectId = null)
+    public PeopleView(string connectionString, long? objectId = null, Func<bool>? legacyAdmission = null)
     {
         _loading = true;
         InitializeComponent();
         _objectId = objectId;
+        _legacyAdmission = legacyAdmission;
         TitleText.Text = Title;
         SubtitleText.Text = IsAccess ?
             "Отметьте людей и автомобили для выбранного объекта. История каждого объекта независима." :
@@ -83,6 +86,7 @@ public partial class PeopleView : UserControl
     internal bool TryLeave()
     {
         if (_operationBusy || _inlinePending) return false;
+        if (!LegacyAdmissionCurrent) return !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
         return _loading || (CommitChecks() && !_inlinePending);
     }
 
@@ -145,7 +149,7 @@ public partial class PeopleView : UserControl
 
     private async Task RunAsync(Func<Task> action)
     {
-        if (_closed || _loading || _operationBusy) return;
+        if (_closed || _loading || _operationBusy || !LegacyAdmissionCurrent) return;
         if (_inlinePending) return;
         if (string.IsNullOrWhiteSpace(_revision))
         {
@@ -157,7 +161,7 @@ public partial class PeopleView : UserControl
             HintText.Text = "Завершите редактирование списка.";
             return;
         }
-        if (_inlinePending) return; // Cell commit may have queued a directory write.
+        if (_inlinePending || !LegacyAdmissionCurrent) return; // Cell commit may have queued a directory write.
         RememberChecks();
         _operationBusy = true;
         var content = (UIElement)Content;

@@ -35,15 +35,26 @@ public sealed class ProcurementShipmentAcceptanceTests
         InOrder(source, "c.object_id=@object", "SELECT COUNT_BIG(*) FROM dbo.shipment_lines",
             "SqlInteger.ReadInt64(reader, 0) != lines.Count", "return new Snapshot");
         Assert.Equal(1, source.Split("new SqlCommand(", StringSplitOptions.None).Length - 1);
-        Assert.Equal(1, source.Split("cmd.ExecuteReader()", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, source.Split("SqlReadCancellation.ExecuteReader(cmd, token)", StringSplitOptions.None).Length - 1);
         Assert.Contains("reader.NextResult()", source);
         var ui = Read("GmcSmeta.App/ShipmentsPane.xaml.cs");
         var xlsx = Slice(ui, "private async void Export_Click(", "private async void ExportPdf_Click(");
         var pdf = ui[ui.IndexOf("private async void ExportPdf_Click(", StringComparison.Ordinal)..];
-        InOrder(xlsx, "var revision = _revision;", "ContractDocumentSave.XlsxAsync",
-            "SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision)", "ShipmentExcelForms.Create(snapshot)");
-        InOrder(pdf, "var revision = _revision;", "ContractDocumentSave.PdfAsync",
+        Assert.Contains("await ExportShipmentAsync(pdf: false)", xlsx);
+        Assert.Contains("await ExportShipmentAsync(pdf: true)", pdf);
+        var shared = ui[ui.IndexOf("private async Task ExportShipmentAsync", StringComparison.Ordinal)..];
+        InOrder(shared, "var revision = _revision;", "var displayed = _objectSnapshot?.Cursor;",
+            "SqlServerShipmentPrintData.ReadOwnedOnWorker", "RequireLegacyWorkspace(conn)",
             "SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision)");
+        Assert.Contains("ShipmentExcelForms.Create(ReadPrint())", shared);
+        Assert.Contains("ShipmentPdfForms.Create(ReadPrint())", shared);
+        Assert.Contains("attachment == _attachmentGeneration", shared);
+        var owned = Slice(source, "internal static Snapshot ReadOwnedOnWorker", "private static Snapshot ReadCore");
+        Assert.Contains("RunOwnedSchema32OnWorker", owned);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", owned);
+        Assert.Contains("ReadCore(conn, objectId, expected.Id, tx, ct)", owned);
+        Assert.Contains("snapshot.Lines.Count != expected.Lines", owned);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", owned);
     }
 
     [Fact]

@@ -135,20 +135,53 @@ public partial class ShipmentsPane : UserControl
         _shipmentGroups.Record((group.ContractId, group.SystemId), expander.IsExpanded);
     }
 
-    public ShipmentsPane(string connectionString, int objectId, string objectName)
+    private readonly Func<bool>? _legacyAdmission;
+    private readonly string? _scopedNonce;
+    private readonly Func<bool>? _scopedAdmission;
+    private bool LegacyAdmissionCurrent => _scopedNonce is null && (_legacyAdmission?.Invoke() ?? true);
+    private bool ReadAdmissionCurrent => _scopedNonce is null ? LegacyAdmissionCurrent : _scopedAdmission?.Invoke() == true;
+    private bool HasPublishedShipment => _scopedNonce is null ? _revision.Length > 0 : _objectSnapshot?.Cursor is { IsPartial: false };
+
+    public ShipmentsPane(string connectionString, int objectId, string objectName,
+        Func<bool>? legacyAdmission = null, string? scopedNonce = null, Func<bool>? scopedAdmission = null,
+        SqlWriteFeedCursor? displayed = null)
     {
+        _scopedShipmentCursor = displayed;
+        if (scopedNonce is not null)
+        {
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce);
+            ArgumentNullException.ThrowIfNull(scopedAdmission);
+            if (displayed is not { IsPartial: false })
+                throw new SqlWriteDependencyException("Нет полного исходного снимка выдачи S-01.");
+        }
         _connectionString = connectionString;
         _objectId = objectId;
+        _legacyAdmission = legacyAdmission;
+        _scopedNonce = scopedNonce;
+        _scopedAdmission = scopedAdmission;
         InitializeComponent();
         CaptionText.Text = $"Выдача на объект: {objectName}";
-        Loaded += (_, _) => ResumeShipmentReadIfNeeded();
+        Loaded += (_, _) =>
+        {
+            ResumeShipmentReadIfNeeded();
+            StartScopedShipmentTimer();
+        };
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible) ResumeShipmentReadIfNeeded();
-            else CancelOrdinaryShipmentRead();
+            if (IsVisible)
+            {
+                ResumeShipmentReadIfNeeded();
+                StartScopedShipmentTimer();
+            }
+            else
+            {
+                StopScopedShipmentTimer();
+                CancelOrdinaryShipmentRead();
+            }
         };
         Unloaded += (_, _) =>
         {
+            StopScopedShipmentTimer();
             ++_attachmentGeneration;
             CancelOrdinaryShipmentRead();
             ++_loadGeneration;
@@ -164,10 +197,10 @@ public partial class ShipmentsPane : UserControl
 
     // Revision belongs to the displayed snapshot, never refresh it just before a write.
     private string ServerRevision() => _revision;
-    private bool CanStartWrite => IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
+    private bool CanStartWrite => LegacyAdmissionCurrent && IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
         !_needsReloadAfterAttach && !string.IsNullOrEmpty(_revision) && _snapshotCanWrite;
-    private bool CanStartRead => IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
-        !_needsReloadAfterAttach && !string.IsNullOrEmpty(_revision);
+    private bool CanStartRead => ReadAdmissionCurrent && IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
+        !_needsReloadAfterAttach && HasPublishedShipment;
     internal bool HasCacheActivity => _quantityBusy || _building || HasHeaderDraft() ||
         GridEditInteraction.HasPendingEdit(LinesGrid);
 
@@ -282,7 +315,8 @@ public partial class ShipmentsPane : UserControl
         if (gridState is not null) RestoreGridState(gridState);
         UpdateSummary(snapshot.LineCount, snapshot.Counts);
         UpdateShipmentSteps(current);
-        FooterText.Text = !_snapshotCanWrite ? "Объект или база доступны только для чтения." : IsEditingFixed
+        FooterText.Text = _scopedNonce is not null ? "Просмотр ведомости S-01. Изменение выдачи ещё не подключено." :
+            !_snapshotCanWrite ? "Объект или база доступны только для чтения." : IsEditingFixed
             ? "Изменяете выданную ведомость — правки сразу проводятся в закупках."
             : current.Fixed
             ? "Ведомость выдана. Нажмите «Изменить» для правок или снимите отметку для отмены выдачи."
@@ -343,13 +377,13 @@ public partial class ShipmentsPane : UserControl
 
     private async Task<bool> TryApplyChangedRowsAsync(IReadOnlyList<long> positionIds, string committedRevision)
     {
-        if (!IsLoaded || _needsReloadAfterAttach || positionIds.Count == 0 || positionIds.Count > SqlServerShipments.MaxIncrementalRows ||
+        if (!LegacyAdmissionCurrent || !IsLoaded || _needsReloadAfterAttach || positionIds.Count == 0 || positionIds.Count > SqlServerShipments.MaxIncrementalRows ||
             Current is not { } current || LinesGrid.ItemsSource is not ListCollectionView { IsEditingItem: false })
             return false;
         var attachment = _attachmentGeneration;
         var changes = await Task.Run(() => SqlServerShipments.ReadChangedRows(
             _connectionString, _objectId, current.Id, positionIds, committedRevision));
-        if (!IsLoaded || attachment != _attachmentGeneration || changes is null || Current?.Id != current.Id ||
+        if (!LegacyAdmissionCurrent || !IsLoaded || attachment != _attachmentGeneration || changes is null || Current?.Id != current.Id ||
             (changes.Shipment with { Lines = current.Lines }) != current) return false;
 
         // Full readback/clear invalidates the index. Delta readback only
@@ -804,7 +838,7 @@ public partial class ShipmentsPane : UserControl
         var attachment = _attachmentGeneration;
         var load = _loadGeneration;
         var editingFixed = _editingFixedId;
-        bool CurrentTarget() => IsLoaded && IsVisible && _quantityBusy && !_building && !_needsReloadAfterAttach &&
+        bool CurrentTarget() => LegacyAdmissionCurrent && IsLoaded && IsVisible && _quantityBusy && !_building && !_needsReloadAfterAttach &&
             attachment == _attachmentGeneration && load == _loadGeneration &&
             _shipmentId == captured.Id && Equals(Current, captured) &&
             _editingFixedId == editingFixed && _revision == revision && _snapshotCanWrite &&
@@ -842,7 +876,7 @@ public partial class ShipmentsPane : UserControl
             if (defer)
             {
                 await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
-                if (!IsLoaded || attachment != _attachmentGeneration) return;
+                if (!LegacyAdmissionCurrent || !IsLoaded || attachment != _attachmentGeneration) return;
                 if (!LinesGrid.CommitEdit(DataGridEditingUnit.Row, true))
                 {
                     reload = false;
@@ -850,7 +884,7 @@ public partial class ShipmentsPane : UserControl
                     return;
                 }
             }
-            if (!IsLoaded || !IsVisible || attachment != _attachmentGeneration) return;
+            if (!LegacyAdmissionCurrent || !IsLoaded || !IsVisible || attachment != _attachmentGeneration) return;
             IsEnabled = false;
             SetStatus("Сохранение…");
             var outcome = await operation();
@@ -901,7 +935,7 @@ public partial class ShipmentsPane : UserControl
             {
                 _building = false;
                 _quantityBusy = false;
-                IsEnabled = true;
+                IsEnabled = LegacyAdmissionCurrent;
                 // A reattach during the mandatory readback could not start a
                 // clean read while the operation owned the pane.
                 if (attachment != _attachmentGeneration) ResumeShipmentReadIfNeeded();
@@ -917,34 +951,50 @@ public partial class ShipmentsPane : UserControl
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
         if (!CanStartRead || !RequireSavedHeader()) return;
-        var current = Current;
-        if (current is null) return;
-        var revision = _revision;
-        var name = "Ведомость № " + current.Number + " — " +
-            CaptionText.Text.Replace("Выдача на объект: ", "");
-        var saved = await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), name, () =>
-        {
-            using var conn = SqlServerDatabase.Open(_connectionString);
-            var snapshot = SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision);
-            return ShipmentExcelForms.Create(snapshot);
-        });
-        if (saved) MarkShipmentExported(current.Id);
+        await ExportShipmentAsync(pdf: false);
     }
 
     private async void ExportPdf_Click(object sender, RoutedEventArgs e)
     {
         if (!CanStartRead || !RequireSavedHeader()) return;
-        var current = Current;
-        if (current is null) return;
+        await ExportShipmentAsync(pdf: true);
+    }
+
+    private bool _shipmentExportBusy;
+    private async Task ExportShipmentAsync(bool pdf)
+    {
+        if (_shipmentExportBusy || Current is not { } current) return;
         var revision = _revision;
+        var nonce = _scopedNonce;
+        var displayed = _objectSnapshot?.Cursor;
+        if (nonce is not null && displayed is not { IsPartial: false }) return;
+        var attachment = _attachmentGeneration;
+        var load = _loadGeneration;
         var name = "Ведомость № " + current.Number + " — " +
             CaptionText.Text.Replace("Выдача на объект: ", "");
-        var saved = await ContractDocumentSave.PdfAsync(Window.GetWindow(this), name, () =>
+        SqlServerShipmentPrintData.Snapshot ReadPrint()
         {
+            if (nonce is not null)
+                return SqlServerShipmentPrintData.ReadOwnedOnWorker(_connectionString, nonce, _objectId, current, displayed!);
             using var conn = SqlServerDatabase.Open(_connectionString);
-            return ShipmentPdfForms.Create(SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision));
-        });
-        if (saved) MarkShipmentExported(current.Id);
+            SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
+            return SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision);
+        }
+
+        _shipmentExportBusy = true;
+        _scopedShipmentPoll?.Cancel();
+        try
+        {
+            var saved = pdf
+                ? await ContractDocumentSave.PdfAsync(Window.GetWindow(this), name,
+                    () => ShipmentPdfForms.Create(ReadPrint()))
+                : await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), name,
+                    () => ShipmentExcelForms.Create(ReadPrint()));
+            if (saved && ReadAdmissionCurrent && IsLoaded && IsVisible && attachment == _attachmentGeneration &&
+                load == _loadGeneration && Equals(Current, current))
+                MarkShipmentExported(current.Id);
+        }
+        finally { _shipmentExportBusy = false; }
     }
 
 }

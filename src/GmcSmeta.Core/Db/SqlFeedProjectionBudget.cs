@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -16,7 +17,7 @@ internal sealed class SqlFeedProjectionBudget
         Bytes += characters * 2;
     }
 
-    internal void Charge(SqlDataReader reader, int ordinal)
+    internal void Charge(IDataRecord reader, int ordinal)
     {
         if (!reader.IsDBNull(ordinal)) Charge(reader.GetChars(ordinal, 0, null, 0, 0));
     }

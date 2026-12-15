@@ -20,6 +20,11 @@ public partial class MainWindow
         return true;
     }
 
+    private bool CanOpenOwnedObjectLegalCard(ObjectRow target) =>
+        ScopedShellNonce is not null && CurrentMode == NavigationMode.Contracts && !target.Archived &&
+        !_startupClosed && !_objectCardTransitionPending && ReferenceEquals(PageHost.Content,ObjectPage) &&
+        _selectedObject?.Id == target.Id && _displayedObjectId == target.Id;
+
     private void OpenAgreementCard(ObjectRow target, long? legalId = null)
     {
         if (_sqlConnectionString is not { } connection || target.Archived) return;
@@ -28,7 +33,7 @@ public partial class MainWindow
         if (route.Nonce is { } nonce)
         {
             if (!_objects.Any(current => Equals(current, target))) return;
-            AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId);
+            AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId, route.Cursor);
             return;
         }
         if (!SqlWritesEnabled) return;
@@ -36,7 +41,12 @@ public partial class MainWindow
         EndPageRename();
         _selectedObject = target;
         _openDocumentId = null;
-        var page = new AgreementCardView(connection, target.Id, legalId);
+        var mode = CurrentMode;
+        AgreementCardView? page = null;
+        page = new AgreementCardView(connection, target.Id, legalId, legacyAdmission: () =>
+            !_startupClosed && SqlWritesEnabled && _sqlConnectionString == connection &&
+            CurrentMode == mode && ReferenceEquals(PageHost.Content, page) &&
+            _selectedObject?.Id == target.Id && _objects.Any(o => o.Id == target.Id && !o.Archived));
         page.BackRequested += () =>
         {
             if (ReferenceEquals(PageHost.Content, page)) ReloadAndSelect(target.Id);

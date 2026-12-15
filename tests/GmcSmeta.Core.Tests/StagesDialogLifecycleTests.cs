@@ -62,7 +62,7 @@ public sealed class StagesDialogLifecycleTests
     public void InlineColumnsAreVisibleAndAppendedAfterCoherentDocumentLoad()
     {
         var code = Source("GmcSmeta.App/EstimateView.InlineStages.cs");
-        Assert.Contains("if (!_isKp || _inlineStagesOn || _estimate is null || _detached) return;", code);
+        Assert.Contains("if (!_isKp || _inlineStagesOn || _estimate is null || _detached || _scopedCellBurst is not null) return;", code);
         Assert.Contains("data.Revision != _serverRevision", code);
         Assert.Contains("i <= data.Stages.Count", code);
         Assert.Contains("Visibility = Visibility.Visible", code);
@@ -202,7 +202,16 @@ public sealed class StagesDialogLifecycleTests
         Assert.Contains("revisionBefore != await SqlServerDatabase.RevisionAsync(conn, token)", code);
         var sql = Source("GmcSmeta.Core/Domain/Totals.cs");
         Assert.Contains("ids.Chunk(ContractReadScope.BatchSize)", sql);
-        Assert.Contains("ReadSqlBatch(conn, new ContractReadScope(batch), out _, token: token)", sql);
+        Assert.Contains("ReadSqlBatch(conn, new ContractReadScope(batch), out var rules, token: token,", sql);
+        Assert.Contains("transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot", sql);
+        Assert.Contains("if (reuseRules) snapshotRules = rules;", sql);
+        Assert.Contains("knownSnapshotRules: snapshotRules", sql);
+        Assert.Contains("knownSnapshotRules is null ? \"SELECT [key], rules FROM tags;\" : \"\"", sql);
+        Assert.Contains("if (knownSnapshotRules is null) Next();", sql);
+        var finance = Source("GmcSmeta.Core/Domain/Finance.cs");
+        Assert.Contains("transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot", finance);
+        Assert.Contains("knownSnapshotRules: snapshotRules", finance);
+        Assert.Contains("if (reuseRules) snapshotRules = rules;", finance);
     }
 
     [Fact]
@@ -265,7 +274,10 @@ public sealed class StagesDialogLifecycleTests
     public void DistributionCancellationReachesSqlCommandsAndDialogProjection()
     {
         var sql = Source("GmcSmeta.Core/Db/SqlServerStages.cs");
-        Assert.Contains("ReadStagesOf(conn, fullId, true, null, token)", sql);
+        Assert.Contains("ReadStageDistributionCore(conn, fullId, null, token)", sql);
+        Assert.Contains("ReadStagesOf(conn, fullId, true, transaction, token)", sql);
+        Assert.Contains("ReadStageTableRows(conn, fullId, selected, transaction, token,", sql);
+        Assert.Contains("ReadStageHeaders(r, snapshotHeaders, token);", sql);
         Assert.Contains("SqlReadCancellation.Register(cmd, token)", sql);
         Assert.Contains("SqlReadCancellation.ExecuteReader(cmd, token)", sql);
         Assert.Contains("SqlReadCancellation.Register(read, token)", sql);

@@ -51,6 +51,7 @@ public sealed class ActExactMutationTargetTests
         Assert.Contains("sy.contract_id<>a.contract_id", guard);
         Assert.Contains("p.parent_id IS NOT NULL", guard);
         Assert.Contains("GROUP BY a.id,al.position_id HAVING COUNT_BIG(*)>1", guard);
-        Assert.Contains("SaveResult.Fail", guard);
+        Assert.Contains("if(SqlInteger.RequireInt32(integrity.ExecuteScalar())!=1)",guard);
+        Assert.Contains("return \"В черновиках КС есть некорректные позиции.", guard);
     }
 }

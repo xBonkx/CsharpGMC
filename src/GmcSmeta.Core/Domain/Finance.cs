@@ -124,20 +124,32 @@ public static partial class FinanceReader
     /// <summary>Read only selected SQL Server documents, in bounded batches.</summary>
     public static IReadOnlyDictionary<int, ContractFinance> ReadSelected(
         Microsoft.Data.SqlClient.SqlConnection conn, IEnumerable<int> contractIds,
-        out IReadOnlyList<ContractTotals> contractTotals, CancellationToken token = default)
+        out IReadOnlyList<ContractTotals> contractTotals, CancellationToken token = default) =>
+        ReadSelected(conn, contractIds, out contractTotals, token, null, null);
+
+    internal static IReadOnlyDictionary<int, ContractFinance> ReadSelected(
+        Microsoft.Data.SqlClient.SqlConnection conn, IEnumerable<int> contractIds,
+        out IReadOnlyList<ContractTotals> contractTotals, CancellationToken token,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction, int? rehearsalSchema)
     {
         token.ThrowIfCancellationRequested();
+        if (transaction is not null && (!ReferenceEquals(transaction.Connection, conn) || rehearsalSchema is null))
+            throw new InvalidOperationException("Transaction-bound finance requires an explicitly validated schema.");
         var ids = contractIds.Distinct().OrderBy(id => id).ToArray();
         if (ids.Any(id => id <= 0)) throw new ArgumentOutOfRangeException(nameof(contractIds));
         var result = new Dictionary<int, ContractFinance>();
         var totals = new List<ContractTotals>();
+        TagRules? snapshotRules = null;
+        var reuseRules = transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot;
         foreach (var batch in ids.Chunk(ContractReadScope.BatchSize))
         {
             token.ThrowIfCancellationRequested();
             var scope = new ContractReadScope(batch);
-            var batchTotals = Totals.ReadSqlBatch(conn, scope, out var rules, token: token);
+            var batchTotals = Totals.ReadSqlBatch(conn, scope, out var rules, token: token,
+                transaction: transaction, rehearsalSchema: rehearsalSchema, knownSnapshotRules: snapshotRules);
+            if (reuseRules) snapshotRules = rules;
             totals.AddRange(batchTotals);
-            foreach (var pair in ReadFinance(conn, batchTotals, rules, scope, token))
+            foreach (var pair in ReadFinance(conn, batchTotals, rules, scope, token, transaction, rehearsalSchema))
                 result.Add(pair.Key, pair.Value);
         }
         token.ThrowIfCancellationRequested();

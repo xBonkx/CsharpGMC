@@ -79,6 +79,30 @@ public sealed class CostSummaryPreviewTests
     }
 
     [Fact]
+    public void MixedMarkupUsesPersistedPrecisionAndLeavesUnrelatedAmountsAlone()
+    {
+        var data = Data();
+        var root = data.Rows[0];
+        var precise = root with { UWcost = 2.675m, MarkupCostOverride = 2.6750001m };
+        var free = root with { Id = 2, UWcost = null };
+        var other = root with { Id = 3 };
+        data = data with { Rows = [precise, free, other] };
+
+        var next = SqlServerCostSummary.PreviewSmrMarkup(data, new HashSet<long> { 1, 2 }, 0m);
+
+        Assert.Equal(2.68m, next.Rows[0].UWsell);
+        Assert.Equal(precise.MCost, next.Rows[0].MCost);
+        Assert.Equal(precise.MSell, next.Rows[0].MSell);
+        Assert.Same(free, next.Rows[1]);
+        Assert.Same(other, next.Rows[2]);
+        Assert.Same(data.Extra, next.Extra);
+
+        var edited = SqlServerCostSummary.PreviewCell(data, [1L], "w_ucost", "4");
+        var markup = SqlServerCostSummary.PreviewSmrMarkup(edited, new HashSet<long> { 1 }, 50m);
+        Assert.Equal(6m, markup.Rows[0].UWsell);
+    }
+
+    [Fact]
     public void RepeatedLargeSummaryEditsUseLatestValuesAndAllMatchingIds()
     {
         var data = Data();

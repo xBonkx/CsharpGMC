@@ -16,7 +16,11 @@ public partial class MainWindow
     private bool _navigationRefreshInProgress;
     private CancellationTokenSource? _navigationRefreshCancellation;
 
-    private void CancelNavigationRefresh() => _navigationRefreshCancellation?.Cancel();
+    private void CancelNavigationRefresh()
+    {
+        _navigationRefreshCancellation?.Cancel();
+        _ownedTreeWorkspaceRead?.Cancel();
+    }
     private long _navigationDataGeneration;
 
     internal void InitializeWorkspaceNavigation()
@@ -55,8 +59,17 @@ public partial class MainWindow
                 else StatusText.Text = "Сначала выберите карточку";
             }, "Building"));
             top.Items.Add(Item("Себестоимость и маржа (сводка)", ShowHome, "Building"));
-            top.Items.Add(Item("Справочник номенклатуры…", () =>
-                new CatalogWindow(_sqlConnectionString!) { Owner = this }.ShowDialog(), "Book", writes: true));
+            var catalog=Item("Справочник номенклатуры…", () =>
+            {
+                var nonce=ScopedShellNonce;
+                if(_sqlConnectionString is not { } connection || (nonce is null && !SqlWritesEnabled)) return;
+                bool Current()=>!_startupClosed && connection==_sqlConnectionString &&
+                    nonce==ScopedShellNonce && (nonce is not null || SqlWritesEnabled);
+                new CatalogWindow(connection,nonce,Current,nonce is null ? null : RequireScopedShellCursor()) { Owner=this }.ShowDialog();
+            },"Book",local: true);
+            catalog.IsEnabled=SqlWritesEnabled || ScopedShellNonce is not null;
+            top.Items.Add(catalog);
+            top.SubmenuOpened+=(_,_)=>catalog.IsEnabled=SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(Item("Наши организации…", () =>
                 new CompanyWindow(_sqlConnectionString!) { Owner = this }.ShowDialog(), "File", writes: true));
             top.Items.Add(Item("Теги заказчиков (правила)…", () =>
@@ -227,14 +240,26 @@ public partial class MainWindow
     private async void OpenGlobalSearch()
     {
         if (_sqlConnectionString is not { } connection) return;
+        var route = CaptureDocumentFileRoute(connection);
+        if (route is null) return;
         var navigation = _estimateOpenGeneration;
+        var mode = CurrentMode;
+        var host = PageHost.Content;
+        var displayed = route.Cursor;
         bool Current() => WorkspaceNavigationPolicy.CanContinueCommand(navigation, _estimateOpenGeneration,
-            connection, _sqlConnectionString, _startupClosed, _ready);
-        var dialog = new GlobalSearchWindow(connection) { Owner = this };
+            connection, _sqlConnectionString, _startupClosed, _ready) &&
+            DocumentFileRouteCurrent(route) &&
+            (route.Nonce is null || mode == CurrentMode && ReferenceEquals(PageHost.Content, host) &&
+                (displayed is null || ScopedShellCursor is { } current &&
+                    current.IsCompletedContinuationOf(displayed)));
+        if (!Current()) return;
+        var dialog = new GlobalSearchWindow(connection, route.Nonce, displayed,
+            Current) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.SelectedResult is not { } hit || !Current()) return;
+        if (route.Nonce is not null && dialog.SearchCursor is null) return;
         if (hit.ObjectId is < 1 or > int.MaxValue) return;
 
-        if (hit.Kind == "object")
+        if (hit.Kind == "object" && route.Nonce is null)
         {
             ReloadAndSelect((int)hit.ObjectId);
             return;
@@ -242,7 +267,7 @@ public partial class MainWindow
         try
         {
             StatusText.Text = "Обновление списка объектов и документов…";
-            await ReloadNavigationDataAsync();
+            await ReloadNavigationDataAsync(Current, dialog.SearchCursor);
         }
         catch (Exception ex)
         {
@@ -251,10 +276,18 @@ public partial class MainWindow
             return;
         }
         if (!Current()) return;
+        if (hit.Kind == "object")
+        {
+            var target = _objects.FirstOrDefault(o => o.Id == hit.ObjectId);
+            if (target is not null) SelectObjectFromNavigation(target);
+            else StatusText.Text = "Объект больше недоступен";
+            return;
+        }
         if (hit.Kind == "agreement")
         {
             var target = _objects.FirstOrDefault(o => o.Id == hit.ObjectId && !o.Archived);
-            if (target is null || hit.AgreementId is not long legalId || legalId <= 0 || !SqlWritesEnabled)
+            if (target is null || hit.AgreementId is not long legalId || legalId <= 0 ||
+                (route.Nonce is null && !SqlWritesEnabled))
             {
                 StatusText.Text = "Договор больше недоступен для открытия реквизитов";
                 return;
@@ -280,9 +313,11 @@ public partial class MainWindow
     private async void RefreshWorkspaceNavigation()
     {
         if (_shellTrashBusy) return;
-        if (_shellTrashPending is not null && ScopedShellNonce is { } recoveryNonce)
+        if (_shellTrashPending is not null)
         {
-            await OpenOwnedShellTrashAsync(recoveryNonce);
+            if (ScopedShellNonce is { } recoveryNonce)
+                await OpenOwnedShellTrashAsync(recoveryNonce);
+            else StatusText.Text = "Сначала вернитесь к исходному подключению S-01 и сверьте операцию корзины.";
             return;
         }
         if (!_ready || _startupClosed || _navigationRefreshInProgress ||
@@ -311,8 +346,8 @@ public partial class MainWindow
         StatusText.Text = loading;
         try
         {
-            var loaded = nonce is not null
-                ? await Workspace.ReadOwnedNavigationAsync(connection, nonce, token)
+            (List<ObjectRow> Objects, List<DocRow> Documents, SqlWriteFeedCursor? Cursor) loaded = nonce is not null
+                ? await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, RequireScopedShellCursor())
                 : await Task.Run(() =>
             {
                 StartupTrace.Mark("main_navigation_refresh_begin");
@@ -321,7 +356,7 @@ public partial class MainWindow
                 timing?.Dispose();
                 var result = Workspace.ReadConsistentNavigation(read, token);
                 StartupTrace.Mark("main_navigation_refresh_end");
-                return result;
+                return (result.Objects, result.Documents, Cursor: (SqlWriteFeedCursor?)null);
             }, token);
 
             if (!IsCurrent())
@@ -348,6 +383,7 @@ public partial class MainWindow
                 return;
             }
 
+            if (nonce is not null) RetainScopedNavigationCursor(loaded.Cursor);
             var changed = ApplyNavigationData(loaded.Objects, loaded.Documents);
             if (PageHost.Content is EstimateView estimate &&
                 _docs.FirstOrDefault(d => d.Id == _openDocumentId) is { } doc &&
@@ -405,7 +441,7 @@ public partial class MainWindow
     // manual F5, on a worker thread with its own SQL connection. The heavy
     // totals and metadata batch never executes on the UI thread; the
     // navigation generation still invalidates a stale manual F5 snapshot.
-    private async Task ReloadNavigationDataAsync()
+    private async Task ReloadNavigationDataAsync(Func<bool>? contextCurrent = null, SqlWriteFeedCursor? displayed = null)
     {
         var generation = ++_navigationDataGeneration;
         CancelNavigationRefresh();
@@ -414,17 +450,26 @@ public partial class MainWindow
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         var nonce = ScopedShellNonce;
-        var loaded = nonce is not null
-            ? await Workspace.ReadOwnedNavigationAsync(connection, nonce, token)
+        if (nonce is not null)
+        {
+            var shell = RequireScopedShellCursor();
+            if (displayed is null || shell.IsCompletedContinuationOf(displayed)) displayed = shell;
+            else if (!displayed.IsCompletedContinuationOf(shell))
+                throw new SqlWriteDependencyException("Изменилось поколение протокола навигации S-01.");
+        }
+        (List<ObjectRow> Objects, List<DocRow> Documents, SqlWriteFeedCursor? Cursor) loaded = nonce is not null
+            ? await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, displayed)
             : await Task.Run(() =>
             {
                 using var read = SqlServerDatabase.OpenAsync(connection, token).GetAwaiter().GetResult();
-                return Workspace.ReadConsistentNavigation(read, token);
+                var result = Workspace.ReadConsistentNavigation(read, token);
+                return (result.Objects, result.Documents, Cursor: (SqlWriteFeedCursor?)null);
             }, token).ConfigureAwait(true);
         if (_startupClosed) return;
-        if (nonce != ScopedShellNonce || !WorkspaceNavigationPolicy.CanPublishData(generation, _navigationDataGeneration,
+        if (contextCurrent?.Invoke() == false || nonce != ScopedShellNonce || !WorkspaceNavigationPolicy.CanPublishData(generation, _navigationDataGeneration,
                 connection, _sqlConnectionString, _startupClosed))
             throw new OperationCanceledException("Обновление списка устарело. Повторите F5.");
+        if (nonce is not null) RetainScopedNavigationCursor(loaded.Cursor);
         ApplyNavigationData(loaded.Objects, loaded.Documents);
     }
 

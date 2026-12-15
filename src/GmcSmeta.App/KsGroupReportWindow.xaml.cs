@@ -22,6 +22,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly long? _memberActId;
     private readonly Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? _scopedRead;
     internal bool IsScopedReadOnly => _scopedRead is not null;
+    internal Func<SqlServerActs.ActInfo, IReadOnlyList<SqlServerKsPrintData.Line>, bool>? OpenOwnedReadOnlyAct { get; set; }
     private string DraftPrefix => _selectedActIds is null ? "" : "Черновик · ";
     private SqlServerKsPrintData.Package? _package;
     private bool _exportInProgress;
@@ -45,12 +46,15 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         long contractId,string key,IReadOnlyList<long>? selectedActIds=null,SqlServerActs.ActInfo? member=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
-        if(member is not null && (selectedActIds is not null || member.ContractId!=contractId))
+        ArgumentNullException.ThrowIfNull(cursor);
+        if(cursor.IsPartial || contractId<=0 || string.IsNullOrWhiteSpace(key) ||
+            member is not null && (selectedActIds is not null || member.ContractId!=contractId ||
+                !string.Equals(KsWorkspaceProjection.GroupKey(member),key,StringComparison.Ordinal)))
             throw new ArgumentException("Exact scoped group target required.");
         var selected=selectedActIds?.ToArray();
         return new(cs,contractId,key,null,selected,member?.Id,token=>member is not null
             ? SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,cursor,contractId,member.Id,
-                member.Number,member.Date,single:false,token:token,forceGroup:true)
+                member.Number,member.Date,single:false,token:token,forceGroup:true,expectedGroup:key)
             : SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,cursor,contractId,key,selected,token));
     }
 
@@ -216,7 +220,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private void ActGrid_DoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left || _closed || _exportInProgress ||
-            IsScopedReadOnly || !IsSavedGroup || _package is not { } package ||
+            !IsSavedGroup || _package is not { } package ||
             e.OriginalSource is not DependencyObject source) return;
         // A double-click on the header, scrollbar or empty space must not
         // open the previously selected act. Resolve the actual clicked cell.
@@ -226,6 +230,13 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             act.Id != clicked.Id || act.ContractId != clicked.ContractId ||
             !package.Report.Acts.Any(a => a.Id == clicked.Id && a.ContractId == clicked.ContractId))
             return;
+        if (IsScopedReadOnly)
+        {
+            e.Handled = true;
+            if (OpenOwnedReadOnlyAct?.Invoke(act, package.LinesFor(act.Id)) != true && !_closed)
+                StatusText.Text = "Не удалось открыть выбранную КС-2. Откройте КС-3 заново из актуального списка.";
+            return; // no legacy navigation or mutations from an owned report
+        }
         e.Handled = true;
         ActRequested?.Invoke(this, act);
     }

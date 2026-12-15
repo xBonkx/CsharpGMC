@@ -67,7 +67,7 @@ public static class MaterialsProjection
     {
         token.ThrowIfCancellationRequested();
         var top = new List<CostMaterialsPosition>();
-        var byId = new Dictionary<long, CostMaterialsPosition>();
+        var byId = new Dictionary<long, CostMaterialsPosition>(rows.Count);
         var topIndices = new Dictionary<long, int>();
         foreach (var row in rows)
         {
@@ -130,7 +130,7 @@ public static class MaterialsProjection
     public static Dictionary<long, string> SystemLabels(
         IEnumerable<(long Id, string Name, bool IsSub, long? ParentId)> systems)
     {
-        var list = systems.ToList();
+        var list = systems as IReadOnlyList<(long Id, string Name, bool IsSub, long? ParentId)> ?? systems.ToList();
         var names = list.ToDictionary(s => s.Id, s => s.Name);
         return list.ToDictionary(s => s.Id, s => s.IsSub && s.ParentId is long pid && names.TryGetValue(pid, out var name)
             ? name + " > " + s.Name : s.Name);
@@ -138,9 +138,34 @@ public static class MaterialsProjection
 
     public sealed record SupplierGroup(string Supplier, List<CostMaterialsPosition> Members, decimal Cost);
 
-    public static IEnumerable<SupplierGroup> SupplierGroups(IEnumerable<CostMaterialsPosition> top) =>
-        top.GroupBy(p => p.Supplier)
+    public static IEnumerable<SupplierGroup> SupplierGroups(IEnumerable<CostMaterialsPosition> top)
+    {
+        foreach (var g in GroupLists(top, static p => p.Supplier)
             .OrderBy(g => g.Key == "" ? 1 : 0)
-            .ThenBy(g => g.Key.ToLowerInvariant(), StringComparer.Ordinal)
-            .Select(g => new SupplierGroup(g.Key, g.ToList(), g.Sum(p => (p.UnitCost ?? 0m) * p.Qty)));
+            .ThenBy(g => g.Key.ToLowerInvariant(), StringComparer.Ordinal))
+            yield return new SupplierGroup(g.Key, g.Members, g.Members.Sum(p => (p.UnitCost ?? 0m) * p.Qty));
+    }
+
+    // Both material grouping modes need indexable final member lists. Build
+    // them directly, preserving first encounter without relying on Dictionary
+    // enumeration order or copying every LINQ Lookup group.
+    internal static List<(TKey Key, List<CostMaterialsPosition> Members)> GroupLists<TKey>(
+        IEnumerable<CostMaterialsPosition> positions, Func<CostMaterialsPosition, TKey> keySelector)
+        where TKey : notnull
+    {
+        var byKey = new Dictionary<TKey, List<CostMaterialsPosition>>();
+        var groups = new List<(TKey, List<CostMaterialsPosition>)>();
+        foreach (var position in positions)
+        {
+            var key = keySelector(position);
+            if (!byKey.TryGetValue(key, out var members))
+            {
+                members = new List<CostMaterialsPosition>();
+                byKey.Add(key, members);
+                groups.Add((key, members));
+            }
+            members.Add(position);
+        }
+        return groups;
+    }
 }

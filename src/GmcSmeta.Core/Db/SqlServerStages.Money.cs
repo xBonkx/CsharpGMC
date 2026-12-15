@@ -26,7 +26,7 @@ public static partial class SqlServerStages
             Amount.Value is double value ? Money.FromDouble(value) : 0m);
     }
 
-    private static decimal Amount(SqlDataReader reader, int field) =>
+    private static decimal Amount(System.Data.Common.DbDataReader reader, int field) =>
         reader.IsDBNull(field) ? 0m :
         Money.FromDouble(Convert.ToDouble(reader.GetValue(field), CultureInfo.InvariantCulture));
 
@@ -64,9 +64,16 @@ public static partial class SqlServerStages
         string name, mode;
         decimal smr, transport, smrPercent;
         decimal? target;
+        bool? signedInSnapshot = null;
+        var snapshot = tx.IsolationLevel == IsolationLevel.Snapshot;
+        // The same parent and sibling version is already guaranteed by
+        // Snapshot. Fold the sibling existence check into the header read.
+        // Leave the legacy ReadCommitted and mutation routes unchanged.
         using (var read = new SqlCommand(
-            "SELECT stage_of,stage_rest,locked,name,smr_mode,smr_amount,transport_amount,stage_sum,smr_percent " +
-            "FROM dbo.contracts WHERE id=@stage", conn, tx))
+            "SELECT stage_of,stage_rest,locked,name,smr_mode,smr_amount,transport_amount,stage_sum,smr_percent" +
+            (snapshot ? ",CASE WHEN EXISTS (SELECT 1 FROM dbo.contracts sibling WHERE sibling.stage_of=s.stage_of " +
+                "AND ISNULL(sibling.stage_rest,0)=0 AND sibling.stage_sum IS NOT NULL) THEN 1 ELSE 0 END" : "") +
+            " FROM dbo.contracts s WHERE id=@stage", conn, tx))
         {
             read.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
             using var cancellation = SqlReadCancellation.Register(read, token);
@@ -82,7 +89,10 @@ public static partial class SqlServerStages
             transport = Amount(r, 6);
             target = r.IsDBNull(7) ? null : Amount(r, 7);
             smrPercent = Amount(r, 8);
+            if (snapshot) signedInSnapshot = r.GetInt32(9) == 1;
+            if (r.Read() || r.NextResult()) throw new InvalidDataException("Неоднозначные реквизиты этапа.");
         }
+        token.ThrowIfCancellationRequested();
         var materials = MaterialsOf(conn, tx, stageId);
         if (mode == "percent")
             smr = Money.Round2(materials * smrPercent / 100m);
@@ -91,7 +101,7 @@ public static partial class SqlServerStages
             smr = ReadStageSmrMany(conn, tx, [(stageId, mode)])[stageId];
             if (mode == "pos") smr = Money.Round2(smr);
         }
-        var signed = HasSignedStage(conn, tx, fullId);
+        var signed = signedInSnapshot ?? HasSignedStage(conn, tx, fullId);
         token.ThrowIfCancellationRequested();
         return new StageMoneyInfo(stageId, fullId, name, mode,
             smr, transport, materials, target, signed, rest, locked);
@@ -240,7 +250,7 @@ public static partial class SqlServerStages
     // desired values plus canonical parent money afterwards.
     internal static IReadOnlyList<ParentMoneyPart>? RestoreStageMoneyCore(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, SqlStageTargetCommand.StageMoney wanted,
-        IReadOnlyDictionary<long, SqlWriteValue>? systems)
+        IReadOnlyDictionary<long, SqlWriteValue>? systems, bool restorePercent = false)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
         if (!HasSignedStage(conn, tx, fullId) || wanted.Id != stageId ||
@@ -249,10 +259,12 @@ public static partial class SqlServerStages
         if (systems is not null)
             WriteNativeStageSystemAmounts(conn, tx, stageId, systems.Select(entry =>
                 new KeyValuePair<long, double?>(entry.Key, (double?)entry.Value.Value)));
-        using var update = new SqlCommand("""
-            UPDATE dbo.contracts SET smr_mode=@mode,smr_amount=@smr,transport_amount=@tr
-            WHERE id=@id AND stage_of=@full AND stage_sum IS NULL AND locked=0 AND stage_rest=0;
-            """, conn, tx);
+        using var update = new SqlCommand(
+            "UPDATE dbo.contracts SET smr_mode=@mode,smr_amount=@smr,transport_amount=@tr" +
+            (restorePercent ? ",smr_percent=@percent" : "") +
+            " WHERE id=@id AND stage_of=@full AND stage_sum IS NULL AND locked=0 AND stage_rest=0;", conn, tx);
+        if (restorePercent)
+            update.Parameters.Add("@percent", SqlDbType.Float).Value = wanted.Percent.Value ?? DBNull.Value;
         update.Parameters.Add("@mode", SqlDbType.NVarChar, 16).Value = wanted.Mode.Value!;
         update.Parameters.Add("@smr", SqlDbType.Float).Value = wanted.Smr.Value ?? DBNull.Value;
         update.Parameters.Add("@tr", SqlDbType.Float).Value = wanted.Transport.Value ?? DBNull.Value;

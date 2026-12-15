@@ -111,6 +111,18 @@ public sealed class SqlServerCostSummaryProjectionTests
         Assert.Equal(15m, result[1].WCost);
         Assert.Equal(30m, result[1].WSell);
         Assert.Equal(100m, result[1].MarkupPct);
+
+        var privateRows = new List<CostSummaryRow>(source);
+        SqlServerCostSummary.FinalizePrivateSummaryRows(privateRows, CancellationToken.None);
+        Assert.Equal(result.ToArray(), privateRows.ToArray());
+        Assert.Equal(70m, source[0].MCost);
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var cancelledRows = new List<CostSummaryRow>(source);
+        Assert.Throws<OperationCanceledException>(() =>
+            SqlServerCostSummary.FinalizePrivateSummaryRows(cancelledRows, cancellation.Token));
+        Assert.Equal(source.ToArray(), cancelledRows.ToArray());
     }
 
     // Both columns remain independent for every position name.
@@ -206,6 +218,24 @@ public sealed class SqlServerCostSummaryProjectionTests
         Assert.Equal(154.31m, SqlServerCostOperations.PriceFromFactor(123.45m, 1.25m));
         Assert.Equal(154m, SqlServerCostOperations.PriceFromFactor(123.45m, 1.25m, wholeRubles: true));
         Assert.Equal(40m, SqlServerCostOperations.CostFromRetail(50m, 1.25m));
+
+        // The material batch and its preview share this policy. Actual zero
+        // is not an absent fact; reverse markup writes plan, not actual.
+        decimal? Target(decimal retail, decimal? plan, decimal? fact,
+            bool fromCost = true, bool onlyEmpty = false, bool whole = false) =>
+            SqlServerCostOperations.MaterialMarkupTarget(retail, plan, fact,
+                1.25m, fromCost, onlyEmpty, whole);
+        Assert.Equal(0m, Target(50m, 40m, 0m));
+        Assert.Equal(25m, Target(50m, 40m, 20m));
+        Assert.Equal(50m, Target(50m, 40m, null));
+        Assert.Null(Target(50m, null, null));
+        Assert.Null(Target(50m, 40m, 20m, onlyEmpty: true));
+        Assert.Equal(25m, Target(0m, 40m, 20m, onlyEmpty: true));
+        Assert.Equal(154m, Target(0m, null, 123.45m, whole: true));
+        Assert.Equal(40m, Target(50m, null, 20m, fromCost: false, onlyEmpty: true, whole: true));
+        Assert.Null(Target(50m, 0m, 20m, fromCost: false, onlyEmpty: true));
+        Assert.Equal(40m, Target(50m, 0m, 20m, fromCost: false));
+        Assert.Null(Target(0m, null, 20m, fromCost: false));
         Assert.Equal(4.20m, SqlServerCostOperations.TransportFromSuppliers(
             new[] { 120.10m, 89.90m }, 2m));
     }

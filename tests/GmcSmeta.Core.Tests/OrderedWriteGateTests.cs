@@ -65,6 +65,31 @@ public sealed class OrderedWriteGateTests
     }
 
     [Fact]
+    public async Task ReversedReservationsRejectOlderAndKeepOtherDocumentIndependent()
+    {
+        var gate = new OrderedWriteGate();
+        using var older = gate.Reserve();
+        using var newer = gate.Reserve();
+        static ContractCellSaveQueue Queue() => new(async (edit, ticket) =>
+        {
+            await ticket!.WaitQueuedAsync();
+            return ContractCellSaveQueue.Receipt.Success("rev-" + edit.PositionId);
+        });
+        var queue = Queue();
+        var accepted = queue.Enqueue(new(2, "note", "newer"), newer);
+        using var independentTicket = new OrderedWriteGate().Reserve();
+        var independent = Queue();
+        Assert.True((await independent.Enqueue(new(3, "note", "other document"), independentTicket)
+            .WaitAsync(TimeSpan.FromSeconds(5))).Saved);
+        var refused = queue.Enqueue(new(1, "note", "older"), older);
+        Assert.False((await refused.WaitAsync(TimeSpan.FromSeconds(5))).Saved);
+        Assert.True((await accepted.WaitAsync(TimeSpan.FromSeconds(5))).Saved);
+        Assert.True(queue.Blocked);
+        Assert.False(independent.Blocked);
+        await queue.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task DiscardedTicketDoesNotOpenNextUntilPredecessorEnds()
     {
         var gate = new OrderedWriteGate();

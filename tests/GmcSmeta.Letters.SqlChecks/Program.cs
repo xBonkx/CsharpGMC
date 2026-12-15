@@ -97,6 +97,30 @@ internal static class Program
         {
             var connection = CreatePilot(builder, firstName);
             createdFirst = true;
+            // Deliberately partial protocol in a newly provisioned disposable CI database.
+            using (var probe = new SqlConnection(connection))
+            {
+                probe.Open();
+                using (var create = new SqlCommand("CREATE TABLE dbo.gmc_write_operations(probe_id int NOT NULL);", probe))
+                    create.ExecuteNonQuery();
+                try
+                {
+                    var blocked = false;
+                    try { _ = new SqlServerLetters(connection); }
+                    catch (SqlException ex) when (ex.Number == 51006) { blocked = true; }
+                    Check(blocked, "a partial protocol footprint must block runtime letter DDL");
+                    using var untouched = new SqlCommand(
+                        "SELECT CASE WHEN OBJECT_ID(N'dbo.gmc_letters',N'U') IS NULL THEN 1 ELSE 0 END;", probe);
+                    Check(Convert.ToInt32(untouched.ExecuteScalar(), CultureInfo.InvariantCulture) == 1,
+                        "letter DDL ran against a partial protocol");
+                }
+                finally
+                {
+                    using var remove = new SqlCommand("DROP TABLE dbo.gmc_write_operations;", probe);
+                    remove.ExecuteNonQuery();
+                }
+            }
+            passed++;
             var sql = new SqlServerLetters(connection);
             _ = new SqlServerLetters(connection); // repeated migration must be safe
             Check(sql.List().Count == 0, "new schema is not empty");
@@ -141,8 +165,22 @@ internal static class Program
             var duplicate = sql.Get(all[2].Id);
             duplicate.NumberAuto = false;
             duplicate.Number = "мой-123";
-            Expect<InvalidOperationException>(() => sql.Save(duplicate), "duplicate manual number");
-            Check(sql.Get(duplicate.Id).Number != duplicate.Number, "duplicate transaction did not roll back");
+            duplicate.Date = manual.Date;
+            var duplicateRevision = duplicate.Revision;
+            var duplicateReleases = duplicate.Releases.ToArray();
+            var rejectedRelease = new LetterRelease($"exports/{duplicate.Id:N}/rejected",
+                LettersRules.Fingerprint(duplicate), false, new string('b', 64));
+            var duplicateRejectedBySql = false;
+            try { sql.Save(duplicate, rejectedRelease); }
+            catch (InvalidOperationException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
+            { duplicateRejectedBySql = true; }
+            Check(duplicateRejectedBySql, "duplicate must fail at SQL after release staging");
+            var persistedDuplicate = sql.Get(duplicate.Id);
+            Check(persistedDuplicate.Number != duplicate.Number &&
+                  persistedDuplicate.Revision == duplicateRevision &&
+                  persistedDuplicate.Releases.SequenceEqual(duplicateReleases), "duplicate transaction did not roll back");
+            Check(duplicate.Revision == duplicateRevision && duplicate.Releases.SequenceEqual(duplicateReleases),
+                "rejected release leaked transaction-only metadata into the editor");
             passed++;
 
             var auto = sql.Get(all[3].Id);
@@ -151,6 +189,29 @@ internal static class Program
             sql.Save(auto);
             Check(auto.Number.StartsWith(date.ToString("dd.MM-", CultureInfo.InvariantCulture), StringComparison.Ordinal),
                 "date change did not allocate a new daily number");
+            passed++;
+
+            // Advisory preview must not wait on another writer's year lock.
+            // No rows are locked by the holder; actual Save retains its exclusive gate.
+            using (var holder = new SqlConnection(connection))
+            {
+                holder.Open();
+                using var hold = holder.BeginTransaction();
+                try
+                {
+                    using var acquire = new SqlCommand(
+                        "DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=@name,@LockMode='Exclusive'," +
+                        "@LockOwner='Transaction',@LockTimeout=0; SELECT @r;", holder, hold);
+                    acquire.Parameters.AddWithValue("@name", "GMC.Letters.Number." + date.Year);
+                    Check(Convert.ToInt32(acquire.ExecuteScalar(), CultureInfo.InvariantCulture) >= 0,
+                        "second client did not obtain numbering lock");
+                    var suggested = Task.Run(() => sql.SuggestNumber(auto.Date, auto.Id))
+                        .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                    Check(suggested.StartsWith(date.ToString("dd.MM-", CultureInfo.InvariantCulture), StringComparison.Ordinal),
+                        "number preview failed without reserving the year");
+                }
+                finally { hold.Rollback(); }
+            }
             passed++;
 
             var releaseDocument = sql.Get(primary.Id);
@@ -164,8 +225,42 @@ internal static class Program
             forged.Sent = new LetterSending { Date = forged.Date, Channel = "ЭДО", Destination = "Заказчик", Release = relPath };
             Expect<InvalidOperationException>(() => sql.Save(forged), "direct Save must not bypass release fingerprint");
             Check(sql.Get(primary.Id).Sent is null, "invalid send must not reach DB");
+            var revisionBeforeSend = releaseDocument.Revision;
+            using (var probe = new SqlConnection(connection))
+            {
+                probe.Open();
+                using (var install = new SqlCommand("""
+                    CREATE TRIGGER dbo.test_letter_sending_after_insert ON dbo.gmc_letter_sending AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE s SET destination=s.destination + N' '
+                        FROM dbo.gmc_letter_sending s INNER JOIN inserted i ON i.letter_id=s.letter_id;
+                    END
+                    """, probe))
+                    install.ExecuteNonQuery();
+                try
+                {
+                    Expect<DBConcurrencyException>(
+                        () => sql.MarkSent(releaseDocument, releaseDocument.Date, "ЭДО", "Заказчик", relPath),
+                        "sending must roll back when a trigger alters even one trailing code unit");
+                    Check(releaseDocument.Sent is null && releaseDocument.Revision == revisionBeforeSend &&
+                        sql.Get(primary.Id).Sent is null && sql.Get(primary.Id).Revision == revisionBeforeSend &&
+                        sql.ReadHistory(primary.Id).All(h => h.Revision <= revisionBeforeSend),
+                        "sending rollback must preserve the editor state, SQL revision and history");
+                    using var read = new SqlCommand(
+                        "SELECT COUNT(*) FROM dbo.gmc_letter_sending WHERE letter_id=@id", probe);
+                    read.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = primary.Id;
+                    Check((int)read.ExecuteScalar()! == 0, "sending row survived rollback");
+                }
+                finally
+                {
+                    using var remove = new SqlCommand("DROP TRIGGER dbo.test_letter_sending_after_insert", probe);
+                    remove.ExecuteNonQuery();
+                }
+            }
             sql.MarkSent(releaseDocument, releaseDocument.Date, "ЭДО", "Заказчик", relPath);
-            Check(sql.Get(primary.Id).Status == "Отправлено", "sending status was not committed");
+            Check(sql.Get(primary.Id).Status == "Отправлено" && releaseDocument.Sent?.Release == relPath &&
+                releaseDocument.Revision == revisionBeforeSend + 1, "sending status was not committed and published");
             passed++;
 
             var sent = sql.Get(primary.Id);
@@ -185,12 +280,86 @@ internal static class Program
                 "history snapshots were not preserved");
             passed++;
 
+            // The archive backup must pair document revisions and history.
+            // First exercise the default legacy database (Snapshot is not enabled).
+            var legacyCapture = SqlServerLettersBackup.Capture(connection);
+            Check(legacyCapture.Letters.Count == sql.List().Count &&
+                  legacyCapture.History.Count == SqlServerLettersBackup.ExportHistory(connection).Count &&
+                  legacyCapture.Letters.All(d => legacyCapture.History.Where(h => h.LetterId == d.Id)
+                      .Max(h => h.Revision) == d.Revision),
+                "legacy backup returned inconsistent letter/history revisions");
+            passed++;
+
+            // Enable Snapshot ONLY on this disposable CI-owned database.
+            using (var setup = new SqlConnection(connection))
+            {
+                setup.Open();
+                using var enable = new SqlCommand($"ALTER DATABASE [{firstName}] SET ALLOW_SNAPSHOT_ISOLATION ON", setup);
+                enable.ExecuteNonQuery();
+            }
+            SqlServerLettersBackup.ArchiveSnapshot captured;
+            using (var writer = new SqlConnection(connection))
+            {
+                writer.Open();
+                using var pending = writer.BeginTransaction();
+                try
+                {
+                    using var update = new SqlCommand(
+                        "UPDATE dbo.gmc_letters SET revision=revision+1 WHERE id=@id", writer, pending);
+                    update.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = primary.Id;
+                    Check(update.ExecuteNonQuery() == 1, "backup probe did not hold the letter row");
+                    captured = Task.Run(() => SqlServerLettersBackup.Capture(connection))
+                        .WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                    Check(captured.Letters.Single(d => d.Id == primary.Id).Revision ==
+                          legacyCapture.Letters.Single(d => d.Id == primary.Id).Revision,
+                        "snapshot backup waited for or exposed an uncommitted writer");
+                }
+                finally { pending.Rollback(); }
+            }
+            Check(captured.Letters.All(d => captured.History.Where(h => h.LetterId == d.Id)
+                      .Max(h => h.Revision) == d.Revision),
+                "snapshot backup mixed letter/history revisions");
+            passed++;
+
             var restoreConnection = CreatePilot(builder, secondName);
             createdSecond = true;
-            var archive = sql.List();
-            var historyEntries = SqlServerLettersBackup.ExportHistory(connection);
-            var releases = new[] { new SqlServerLettersBackup.ReleaseRecord(primary.Id, relPath,
-                snapshot, new string('a', 64), false) };
+            var archive = captured.Letters;
+            var historyEntries = captured.History;
+            var releases = captured.Releases;
+            Check(releases.Count == 1 && releases.Single() ==
+                  new SqlServerLettersBackup.ReleaseRecord(primary.Id, relPath, snapshot, new string('a', 64), false),
+                "backup lost exact SQL release receipt");
+            // The archive is already installed. Exercise direct write calls, not
+            // the missing-schema installer, against a partial protocol footprint.
+            var emptyRestore = new SqlServerLetters(restoreConnection);
+            Check(emptyRestore.List().Count == 0, "archive fixture was not installed empty");
+            using (var probe = new SqlConnection(restoreConnection))
+            {
+                probe.Open();
+                using (var create = new SqlCommand("CREATE TABLE dbo.gmc_write_operations(probe_id int NOT NULL);", probe))
+                    create.ExecuteNonQuery();
+                try
+                {
+                    void RequireProtocolRejection(Action mutate)
+                    {
+                        try { mutate(); }
+                        catch (InvalidOperationException error) when (
+                            error.Message.Contains("неполную установку", StringComparison.Ordinal)) { return; }
+                        throw new InvalidOperationException("The ready archive writer skipped legacy protocol admission.");
+                    }
+                    var attempted = new LetterDocument { Subject = "Partial protocol must refuse this draft" };
+                    RequireProtocolRejection(() => emptyRestore.Save(attempted));
+                    RequireProtocolRejection(() => SqlServerLettersBackup.Restore(
+                        restoreConnection, archive, historyEntries, releases));
+                    Check(emptyRestore.List().Count == 0, "denied writes changed the ready archive");
+                }
+                finally
+                {
+                    using var remove = new SqlCommand("DROP TABLE dbo.gmc_write_operations;", probe);
+                    remove.ExecuteNonQuery();
+                }
+            }
+            passed++;
             SqlServerLettersBackup.Restore(restoreConnection, archive, historyEntries, releases);
             var restored = new SqlServerLetters(restoreConnection);
             Check(restored.List().Count == archive.Count &&

@@ -15,7 +15,7 @@ public sealed class TotalsPublishedBaselineSourceTests
     {
         var code=Source("EstimateView.CostTotals.cs");
         var expected=code.IndexOf("var expected = _serverRevision;",StringComparison.Ordinal);
-        var capture=code.IndexOf("var publishedBaseline = CapturePublishedCostBaseline(expected, false);",expected,StringComparison.Ordinal);
+        var capture=code.IndexOf("var publishedBaseline = nonce is null ? CapturePublishedCostBaseline(expected, false) : null;",expected,StringComparison.Ordinal);
         var loading=code.IndexOf("_totalsLoading = true;",capture,StringComparison.Ordinal);
         var worker=code.IndexOf("var result = await Task.Run(",loading,StringComparison.Ordinal);
         var observed=code.IndexOf("var observed = await SqlServerDatabase.RevisionAsync(conn, token)",worker,StringComparison.Ordinal);

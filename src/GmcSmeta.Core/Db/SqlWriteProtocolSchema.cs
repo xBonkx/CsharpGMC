@@ -21,10 +21,21 @@ public static class SqlWriteProtocolSchema
           kind nvarchar(64) NOT NULL PRIMARY KEY, protocol_version int NOT NULL, enabled bit NOT NULL);
         """;
 
-    public const string ActiveTrackingPredicate = "EXISTS(SELECT 1 FROM dbo.gmc_write_protocol tracking_p " +
+    // Same minimum as the reviewed schema installer. Recheck inside the
+    // existing admission batch: a restored fixture or changed compatibility
+    // level must not inherit the previous client's admission.
+    internal const string RuntimeEnvironmentPredicate =
+        "ISNULL(TRY_CONVERT(int,SERVERPROPERTY('ProductMajorVersion')),0)>=13 AND " +
+        "EXISTS(SELECT 1 FROM sys.databases d WHERE d.database_id=DB_ID() " +
+        "AND d.compatibility_level>=130 AND d.snapshot_isolation_state=1 AND d.is_read_only=0)";
+
+    public const string ActiveTrackingPredicate = "(" + RuntimeEnvironmentPredicate +
+        " AND EXISTS(SELECT 1 FROM dbo.gmc_write_protocol tracking_p " +
         "JOIN sys.change_tracking_tables tracking_ct ON tracking_ct.object_id=tracking_p.journal_table_object_id " +
         "AND tracking_ct.begin_version=tracking_p.journal_tracking_begin_version " +
-        "WHERE tracking_p.id=1 AND tracking_p.journal_table_object_id=OBJECT_ID(N'dbo.gmc_write_operations'))";
+        "WHERE tracking_p.id=1 AND tracking_p.protocol_version=2 " +
+        "AND tracking_p.epoch<>CONVERT(uniqueidentifier,N'00000000-0000-0000-0000-000000000000') " +
+        "AND tracking_p.journal_table_object_id=OBJECT_ID(N'dbo.gmc_write_operations')))";
 
     public const string ProtectedTablePredicate = "(" + BusinessTablePredicate +
         " OR (t.is_ms_shipped=0 AND SCHEMA_NAME(t.schema_id)=N'dbo' AND t.name=N'gmc_write_operations'))";

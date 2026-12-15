@@ -58,11 +58,12 @@ public sealed class SqlWriteReceipt
 
     internal static bool IsConfirmed(Guid ownerSession, SqlWriteIntent intent, SqlWriteExecutionResult result) =>
         ownerSession != Guid.Empty && ownerSession == intent.ClientSessionId &&
-        result.State == SqlWriteExecutionState.ConfirmedApplied && result.Receipt is { } receipt &&
+        result.State == SqlWriteExecutionState.ConfirmedApplied && result.HasConsistentEvidence &&
+        result.Receipt is { } receipt &&
         receipt.OperationId == intent.OperationId && receipt.ClientSessionId == ownerSession &&
         receipt.RequestFingerprint == intent.RequestFingerprint && receipt.Changes.Count == intent.Changes.Count;
 
-    private static int FindTarget(SqlWriteIntent intent, SqlWriteTarget target)
+    internal static int FindTarget(SqlWriteIntent intent, SqlWriteTarget target)
     {
         var low = 0;
         var high = intent.Changes.Count - 1;
@@ -90,7 +91,7 @@ internal static class SqlWriteReceiptCodec
     internal static byte[] Encode(SqlWriteReceipt receipt)
     {
         if (receipt.Changes.Count > MaxChanges) throw new InvalidOperationException("Receipt target limit exceeded.");
-        var size = 72; // v1 header
+        var size = SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch: false);
         foreach (var change in receipt.Changes)
         {
             size = SqlWriteBinaryCodec.AddPayloadSize(size, SqlWriteBinaryCodec.TargetSize(change.Target));
@@ -101,10 +102,8 @@ internal static class SqlWriteReceiptCodec
         using var buffer = new MemoryStream(payload, writable: true);
         using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
         {
-            writer.Write(Version);
-            writer.Write(receipt.OperationId.ToByteArray());
-            writer.Write(receipt.ClientSessionId.ToByteArray());
-            writer.Write(Convert.FromHexString(receipt.RequestFingerprint));
+            SqlWriteBinaryCodec.WriteJournalIdentity(writer, Version,
+                receipt.OperationId, receipt.ClientSessionId, null, receipt.RequestFingerprint);
             writer.Write(receipt.Changes.Count);
             foreach (var change in receipt.Changes)
             {
@@ -122,19 +121,25 @@ internal static class SqlWriteReceiptCodec
         if (payload.Length > MaxPayloadBytes) throw new InvalidDataException("Receipt payload budget exceeded.");
         using var buffer = new MemoryStream(payload, writable: false);
         using var reader = new BinaryReader(buffer);
-        if (reader.ReadInt32() != Version || new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != intent.OperationId ||
-            new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != intent.ClientSessionId ||
-            Convert.ToHexString(SqlWriteBinaryCodec.Bytes(reader, 32)) != intent.RequestFingerprint)
+        if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, Version,
+            intent.OperationId, intent.ClientSessionId, null, intent.RequestFingerprint))
             throw new InvalidDataException("Receipt identity/version mismatch.");
-        var count = reader.ReadInt32();
-        if (count < 1 || count > MaxChanges || count != intent.Changes.Count)
-            throw new InvalidDataException("Receipt target count mismatch.");
+        // Each entry includes a target and two scalar tags, even when both values are null.
+        var count = SqlWriteBinaryCodec.ReadJournalCount(reader, SqlWriteBinaryCodec.MinTargetSize + 2, intent.Changes.Count);
         return new SqlWriteReceipt(intent, ReadChanges());
 
         IEnumerable<SqlWriteAppliedChange> ReadChanges()
         {
             for (var index = 0; index < count; index++)
-                yield return new(SqlWriteBinaryCodec.Target(reader), SqlWriteBinaryCodec.Scalar(reader), SqlWriteBinaryCodec.Scalar(reader));
+            {
+                var target = SqlWriteBinaryCodec.Target(reader);
+                var matched = intent.Changes[index].Target == target ? index : SqlWriteReceipt.FindTarget(intent, target);
+                if (matched < 0)
+                    throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+                var expected = intent.Changes[matched];
+                yield return new(expected.Target, SqlWriteBinaryCodec.ReceiptScalar(reader, expected.Expected),
+                    SqlWriteBinaryCodec.ReceiptScalar(reader, expected.Desired));
+            }
             if (buffer.Position != buffer.Length) throw new InvalidDataException("Unexpected trailing receipt data.");
         }
     }

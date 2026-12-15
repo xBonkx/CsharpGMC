@@ -70,11 +70,14 @@ public static partial class Totals
             throw new ArgumentOutOfRangeException(nameof(contractIds));
         if (ids.Length == 0) return Array.Empty<ContractTotals>();
         var result = new List<ContractTotals>(ids.Length);
+        TagRules? snapshotRules = null;
+        var reuseRules = transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot;
         foreach (var batch in ids.Chunk(ContractReadScope.BatchSize))
         {
             token.ThrowIfCancellationRequested();
-            result.AddRange(ReadSqlBatch(conn, new ContractReadScope(batch), out _, token: token,
-                transaction: transaction, rehearsalSchema: rehearsalSchema));
+            result.AddRange(ReadSqlBatch(conn, new ContractReadScope(batch), out var rules, token: token,
+                transaction: transaction, rehearsalSchema: rehearsalSchema, knownSnapshotRules: snapshotRules));
+            if (reuseRules) snapshotRules = rules;
         }
         token.ThrowIfCancellationRequested();
         return result;
@@ -82,18 +85,23 @@ public static partial class Totals
 
     internal static IReadOnlyList<ContractTotals> ReadSqlBatch(DbConnection conn,
         ContractReadScope? scope, out TagRules rules, int? rehearsalSchema = null,
-        CancellationToken token = default, DbTransaction? transaction = null, ClientCapture? clientCapture = null)
+        CancellationToken token = default, DbTransaction? transaction = null, ClientCapture? clientCapture = null,
+        TagRules? knownSnapshotRules = null)
     {
         token.ThrowIfCancellationRequested();
         if (transaction is not null && (!ReferenceEquals(transaction.Connection, conn) || rehearsalSchema is null))
             throw new InvalidOperationException("Transaction-bound totals require an explicitly validated schema.");
+        // Only a prior read in this same read-only Snapshot may supply rules.
+        // READ COMMITTED (including RCSI) and legacy fences keep their own SELECT.
+        if (knownSnapshotRules is not null && transaction?.IsolationLevel != System.Data.IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Reused tag rules require the same Snapshot transaction.");
         var schema31 = rehearsalSchema is int version ? version >= 29 : SqlSchemaCompatibility.HasPreviewColumns(conn);
         string Where(string column) => scope is null ? "" : " WHERE " + scope.Predicate(column);
         string And(string column) => scope is null ? "" : " AND " + scope.Predicate(column);
 
         using var cmd = conn.CreateCommand();
         if (transaction is not null) cmd.Transaction = transaction;
-        cmd.CommandText = "SELECT [key], rules FROM tags;" +
+        cmd.CommandText = (knownSnapshotRules is null ? "SELECT [key], rules FROM tags;" : "") +
             "SELECT id, kind, form, vat_rate, smr_mode, smr_amount, smr_percent, transport_amount, pnr_amount" +
             (schema31 ? ", discount_percent " : " ") +
             "FROM contracts" + Where("id") + " ORDER BY id;" +
@@ -107,7 +115,6 @@ public static partial class Totals
         scope?.Bind(cmd);
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-        rules = TagRules.Read(r);
         void Next()
         {
             token.ThrowIfCancellationRequested();
@@ -115,7 +122,8 @@ public static partial class Totals
             token.ThrowIfCancellationRequested();
             if (!hasNext) throw new InvalidOperationException("Неполный пакет итогов SQL Server.");
         }
-        Next();
+        rules = knownSnapshotRules ?? TagRules.Read(r);
+        if (knownSnapshotRules is null) Next();
         var contracts = ReadContractRows(r, schema31);
         if (clientCapture is not null && contracts.Count != 1)
             throw new InvalidOperationException("Exact client capture requires one contract.");

@@ -27,7 +27,10 @@ public sealed class ShipmentStepPolicyTests
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         var code = File.ReadAllText(Path.Combine(app, "ShipmentsPane.xaml.cs"));
-        Assert.Equal(2, code.Split("if (saved) MarkShipmentExported(current.Id);").Length - 1);
+        Assert.Contains("await ExportShipmentAsync(pdf: false)", code);
+        Assert.Contains("await ExportShipmentAsync(pdf: true)", code);
+        Assert.Equal(1, code.Split("MarkShipmentExported(current.Id);").Length - 1);
+        Assert.Contains("if (saved && ReadAdmissionCurrent && IsLoaded && IsVisible", code);
         Assert.Contains("UpdateShipmentSteps(changes.Shipment);", code);
         Assert.Contains("UpdateShipmentSteps(current);", code);
         Assert.Contains("UpdateShipmentSteps(null);", code);

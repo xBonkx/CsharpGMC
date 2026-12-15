@@ -29,7 +29,9 @@ public sealed class SqlSectionRenameOriginal
             document.NativeSectionSources is not { } sources || !sources.TryGetValue(systemId,out var stageSource))
             throw new SqlWriteDependencyException("Exact displayed section original is unavailable.");
         var row = document.Rows.SingleOrDefault(r => r.IsSystem && r.SystemId == systemId);
-        if (row is null || row.Name.Length is < 1 or > 255)
+        // The reviewed native column is NOT NULL, but historical empty names are legal.
+        // Forward input still requires a nonempty name; an own inverse must restore the exact original.
+        if (row is null || row.Name.Length > 255)
             throw new SqlWriteDependencyException("Exact displayed section name is unavailable.");
         return new(identity, systemId, row.ParentSystemId, order.Value, row.Name,stageSource);
     }
@@ -74,7 +76,7 @@ public sealed class SqlSectionRenameOriginal
         var order = SqlInteger.ReadInt32(reader, 1);
         var name = reader.GetString(2);
         var stageSource=reader.IsDBNull(3)?(long?)null:SqlInteger.ReadInt64(reader,3);
-        if (name.Length is < 1 or > 255 || reader.Read() || reader.NextResult())
+        if (name.Length > 255 || reader.Read() || reader.NextResult())
             throw new SqlWriteDependencyException("Exact reversible section name unavailable.");
         token.ThrowIfCancellationRequested();
         return new(identity, systemId, parent, order, name,stageSource);
@@ -171,6 +173,11 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
         return new(original.WithName((string)Intent.Changes[0].Desired.Value!), inverse, FixtureNonce);
     }
 
+    // After COMMIT the name alone does not prove that the same structural
+    // owner/parent/order still exists. Keep the receipt valid but refuse
+    // publication/history if a peer superseded the native dependency scope.
+    internal bool MatchesReadbackScope(SqlSectionRenameOriginal current) => original.SameScope(current);
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         ArgumentNullException.ThrowIfNull(intent);
@@ -200,6 +207,7 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
             UPDATE dbo.systems SET name=@next
                 OUTPUT deleted.name,inserted.name INTO @actual
                 WHERE id=@system AND contract_id=@contract
+                  AND DATALENGTH(name)=DATALENGTH(@old)
                   AND CONVERT(varbinary(max),name)=CONVERT(varbinary(max),@old)
                   AND ([order]=@order) AND (parent_id=@parent OR (parent_id IS NULL AND @parent IS NULL))
                   AND (stage_sys_src=@source OR (stage_sys_src IS NULL AND @source IS NULL));
@@ -220,10 +228,19 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
         cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
         cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = $"«{current.Name}» → «{change.Desired.Value}»; op={intent.OperationId:N}";
-        using var reader = cmd.ExecuteReader();
-        if (!reader.Read()) throw new InvalidDataException("Missing section rename receipt.");
-        var actual = new SqlWriteAppliedChange(change.Target, SqlWriteValue.From(reader.GetString(0)), SqlWriteValue.From(reader.GetString(1)));
-        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous section rename receipt.");
-        return new(intent, [actual]);
+        SqlWriteValue before;
+        using (var reader = cmd.ExecuteReader())
+        {
+            if (!reader.Read()) throw new InvalidDataException("Missing section rename receipt.");
+            before = SqlWriteValue.From(reader.GetString(0));
+            if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous section rename receipt.");
+        }
+        // OUTPUT inserted precedes AFTER triggers, including the audit's.
+        // Reuse the exact original reader while still in the transaction.
+        var confirmed = SqlSectionRenameOriginal.Read(conn, tx, original.ContractId, original.SystemId,
+            schema32Fixture: FixtureNonce is not null);
+        if (!original.SameScope(confirmed) || !change.Desired.Equals(SqlWriteValue.From(confirmed.Name)))
+            throw new SqlWriteDependencyException("Exact section rename readback failed.");
+        return new(intent, [new(change.Target, before, SqlWriteValue.From(confirmed.Name))]);
     }
 }

@@ -37,7 +37,10 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("!ReferenceEquals(_loadCancellation, cancellation)", source);
         Assert.Contains("_result = null;", source);
         Assert.Contains("ExportButton.IsEnabled = false;", source);
-        Assert.Contains("ExportButton.IsEnabled = !_exportBusy;", source);
+        Assert.Contains("ExportButton.IsEnabled = !_exportBusy && _result is not null;", source);
+        Assert.Contains("_displayedPair = (a.Id, b.Id);", source);
+        Assert.Contains("_scopedSelectionCurrent?.Invoke(pair.A, pair.B) == true", source);
+        Assert.Contains("if (!RequireCurrentDisplayedScope() || _display is not { } display) return;", source);
         Assert.Contains("if (!_initializing && _result is not null) ShowResult();", source);
         Assert.Contains("CompareDisplayProjection.Build(result, token)", source);
         Assert.Contains("_display = null;", source);
@@ -55,7 +58,7 @@ public sealed class CompareReadLifecycleTests
         var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCompare.cs"));
         Assert.Contains("var revision = Revision();", sql);
         Assert.Contains("if (revision != Revision())", sql);
-        Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", sql);
+        Assert.Contains("string Revision() => SqlReadCancellation.Revision(conn, token);", sql);
         var scoped = sql[sql.IndexOf("internal static CompareResult CompareOwnedSchema32", StringComparison.Ordinal)..];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
@@ -67,7 +70,7 @@ public sealed class CompareReadLifecycleTests
             scoped.IndexOf("DocumentCompare.CompareDocuments", StringComparison.Ordinal));
         var shell = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.SqlServer.cs"));
         Assert.Contains("var route = CaptureDocumentFileRoute(connection);", shell);
-        Assert.Contains("route.ScopedOwner?.ScopedCursor, route.Nonce is null ? null : SelectionCurrent", shell);
+        Assert.Contains("route.Cursor, route.Nonce is null ? null : SelectionCurrent", shell);
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "CompareDialog.xaml.cs"));
         Assert.Contains("await _readGate.WaitAsync(token)", ui);
         Assert.Contains("finally { _readGate.Release(); }", ui);
@@ -83,12 +86,12 @@ public sealed class CompareReadLifecycleTests
         var ui = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "CompareDialog.xaml.cs"));
         var stage = ui.IndexOf("await Task.Run(() => ExportFilePublication.Stage", StringComparison.Ordinal);
         Assert.True(stage >= 0);
-        var guard = ui.IndexOf("!ReferenceEquals(res, _result)) return;", stage, StringComparison.Ordinal);
+        var guard = ui.IndexOf("!RequireCurrentDisplayedScope()) return;", stage, StringComparison.Ordinal);
         var publish = ui.IndexOf("await Task.Run(() => prepared.Publish());", stage, StringComparison.Ordinal);
         Assert.True(guard > stage && publish > guard);
         Assert.Contains("_exportCancellation?.Cancel();", ui);
         Assert.Contains("sheet.Range(5, 6, row - 1, 10)", ui);
-        Assert.Contains("ExportButton.IsEnabled = _result is not null;", ui);
+        Assert.Contains("ExportButton.IsEnabled = _result is not null && RequireCurrentDisplayedScope();", ui);
         var fence = ui.IndexOf("_publishingExport = true;", guard, StringComparison.Ordinal);
         Assert.True(fence > guard && fence < publish);
         Assert.Contains("ComboA.IsEnabled = ComboB.IsEnabled = SwapButton.IsEnabled = false;", ui);

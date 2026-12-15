@@ -60,10 +60,13 @@ internal static class PilotDirectorMovementCases
         Move(kp, "in", 7); Move(kp, "back_supplier", 2); Due(kp);
         var stage = Contract(obj, "kp", "QA-MOVE-STAGE");
         _ = Position(System(stage), "Stage KP", 1, 99999);
-        PilotRunner.Execute(conn, "UPDATE dbo.contracts SET [order]=10 WHERE id=@old;" +
+        // Equal order must select the greater eligible ID, not a later stage
+        // or a higher-order document from another mode.
+        PilotRunner.Execute(conn, "UPDATE dbo.contracts SET [order]=20 WHERE id=@old;" +
             "UPDATE dbo.contracts SET [order]=20 WHERE id=@latest;" +
-            "UPDATE dbo.contracts SET [order]=30,stage_of=@latest WHERE id=@stage",
-            ("@old", old), ("@latest", latest), ("@stage", stage));
+            "UPDATE dbo.contracts SET [order]=30,stage_of=@latest WHERE id=@stage;" +
+            "UPDATE dbo.contracts SET [order]=40 WHERE id=@ds",
+            ("@old", old), ("@latest", latest), ("@stage", stage), ("@ds", ds));
         var archived = Object("Director movement archived QA");
         _ = Position(System(Contract(archived, "kp", "QA-MOVE-ARCH")), "Archived", 1, 100);
         PilotRunner.Execute(conn, "UPDATE dbo.objects SET archived=1 WHERE id=@id", ("@id", archived));

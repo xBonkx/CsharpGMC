@@ -16,10 +16,120 @@ public sealed class SqlWriteClientAdmissionTests
             Assert.Contains(name, SqlWriteClientAdmission.ProtocolFootprintSql);
         Assert.Contains(SqlWriteProtocolAdmission.MetadataVisiblePredicate, SqlWriteClientAdmission.ProtocolFootprintSql);
         Assert.Contains("THEN 0 ELSE -1 END", SqlWriteClientAdmission.ProtocolFootprintSql);
+        Assert.Contains("sys.database_permissions denied JOIN sys.user_token tok", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
+        Assert.Contains("denied.state=N'D'", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
+        Assert.Contains("denied.permission_name IN (N'VIEW DEFINITION',N'CONTROL')", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
         Assert.Contains("VIEW DEFINITION", Assert.Throws<InvalidOperationException>(() =>
             SqlWriteClientAdmission.RequireLegacyFootprint(-1)).Message);
         Assert.Contains("неполную установку", Assert.Throws<InvalidOperationException>(() =>
             SqlWriteClientAdmission.RequireLegacyFootprint(1)).Message);
+    }
+
+    [Fact]
+    public void PublicRevisionReadersCannotBypassLegacyAdmission()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var relative = Path.Combine("src", "GmcSmeta.Core", "Db", "SqlServerDatabase.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var sync = source.IndexOf("public static string Revision(DbConnection conn)", StringComparison.Ordinal);
+        Assert.True(sync >= 0);
+        var asyncRead = source.IndexOf("public static async Task<string> RevisionAsync(", sync, StringComparison.Ordinal);
+        Assert.True(asyncRead > sync);
+        var end = source.IndexOf("public static async Task<SqlConnection> OpenAsync(", asyncRead, StringComparison.Ordinal);
+        Assert.True(end > asyncRead);
+        var synchronous = source[sync..asyncRead];
+        var asynchronous = source[asyncRead..end];
+        foreach (var reader in new[] { synchronous, asynchronous })
+        {
+            Assert.Contains("cmd.CommandText = SqlWriteClientAdmission.LegacyRevisionSql;", reader);
+            Assert.Contains("SqlWriteClientAdmission.DecodeLegacyRevision(", reader);
+            Assert.DoesNotContain("cmd.CommandText = RevisionSql;", reader);
+        }
+        Assert.Contains("cmd.Transaction = transaction;", asynchronous);
+        Assert.Contains("ExecuteScalarAsync(token).ConfigureAwait(false)", asynchronous);
+        using var closed = new SqlConnection();
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            SqlServerDatabase.RevisionAsync(closed, new CancellationToken(true)).GetAwaiter().GetResult());
+    }
+
+    [Fact]
+    public void LegacyWriterLocksTheProtocolBeforeReadingGlobalRevision()
+    {
+        var sql = SqlWriteClientAdmission.LegacyLockedRevisionSql;
+        var acquire = sql.IndexOf("sys.sp_getapplock", StringComparison.Ordinal);
+        var failure = sql.IndexOf("IF @lockResult<0 THROW", StringComparison.Ordinal);
+        var visibility = sql.IndexOf(SqlWriteProtocolAdmission.MetadataVisiblePredicate, StringComparison.Ordinal);
+        var legacy = sql.IndexOf("IF @footprint=0 BEGIN SELECT", StringComparison.Ordinal);
+        var locked = sql.IndexOf("WITH (UPDLOCK,HOLDLOCK)", StringComparison.Ordinal);
+        Assert.True(acquire >= 0 && failure > acquire && visibility > failure && legacy > visibility && locked > legacy);
+        Assert.Contains("@Resource=@protocol,@LockMode=N'Shared',@LockOwner=N'Transaction',@LockTimeout=0", sql);
+        Assert.Contains("ELSE SELECT @footprint", sql);
+        var independent = SqlWriteClientAdmission.LegacyLockedFootprintSql;
+        Assert.StartsWith(sql[..sql.IndexOf("DECLARE @footprint", StringComparison.Ordinal)], independent);
+        Assert.EndsWith(SqlWriteClientAdmission.ProtocolFootprintSql, independent);
+        Assert.DoesNotContain("dbo.meta", independent);
+        foreach (var route in new[] {
+            ("SqlServerPositions.cs", "SqlWriteClientAdmission.LockLegacyRevision(conn, tx)"),
+            ("SqlServerDatabase.cs", "currentRev = LockRevision(conn, tx);"),
+            ("SqlServerWorkspace.cs", "var actual = SqlServerDatabase.LockRevision(conn, tx);"),
+            ("SqlServerWorkspace.ContractTransfer.cs", "var revision=SqlServerDatabase.LockRevision(conn,tx);"),
+            ("SqlServerPeopleAccess.cs", "var rev = SqlServerDatabase.LockRevision(conn, tx) ??") })
+        {
+            DirectoryInfo? root = new(AppContext.BaseDirectory);
+            var path = Path.Combine("src", "GmcSmeta.Core", "Db", route.Item1);
+            while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+            Assert.NotNull(root);
+            var source = File.ReadAllText(Path.Combine(root!.FullName, path));
+            Assert.Contains(route.Item2, source);
+            Assert.DoesNotContain("FROM dbo.meta WITH (UPDLOCK,HOLDLOCK) WHERE [key]=N'rev'", source);
+            Assert.DoesNotContain("FROM dbo.meta WITH (UPDLOCK, HOLDLOCK) WHERE [key] = N'rev'", source);
+        }
+    }
+
+    [Fact]
+    public void DirectBusinessBulkImportFiresGuardsAndExcelBulkStagesOnly()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var db = Path.Combine("src", "GmcSmeta.Core", "Db");
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, db))) root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, db, name));
+        var people = Read("SqlServerPeopleAccess.cs");
+        Assert.Contains("SqlBulkCopyOptions.CheckConstraints | SqlBulkCopyOptions.FireTriggers", people);
+        Assert.Contains("Bulk(conn, tx, \"dbo.people\", addPeople);", people);
+        Assert.Contains("Bulk(conn, tx, \"dbo.cars\", addCars);", people);
+        var excel = Read("SqlServerExcelExistingUpdate.cs");
+        var gate = excel.IndexOf("destination is not (\"#excel_changes\" or \"#excel_new\" or \"#excel_undo_qty\" or \"#excel_area_moves\")", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && excel.IndexOf("new SqlBulkCopy", gate, StringComparison.Ordinal) > gate);
+        Assert.Contains("BulkCopy(conn, tx, \"#excel_undo_qty\", table)", Read("SqlServerExcelExistingUpdate.Undo.cs"));
+        Assert.Contains("BulkCopy(conn, tx, \"#excel_area_moves\", moves)", Read("SqlServerExcelExistingUpdate.AreaAdditions.cs"));
+    }
+
+    [Fact]
+    public void IndependentTechnicalWritersAndRuntimeSchemaInstallersUseCommonAdmission()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var db = Path.Combine("src", "GmcSmeta.Core", "Db");
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, db))) root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, db, name));
+        foreach (var (file, transactionCount, gateCount) in new[] {
+            ("SqlServerPto.cs", 6, 6), ("SqlServerPtoBackup.cs", 2, 1),
+            ("SqlServerPassports.cs", 4, 4), ("SqlServerMetalWarehouse.cs", 1, 1),
+            ("SqlServerLettersBackup.cs", 2, 1) })
+        {
+            var source = Read(file);
+            Assert.Equal(transactionCount, source.Split("BeginTransaction(", StringSplitOptions.None).Length - 1);
+            Assert.Equal(gateCount, source.Split("SqlWriteClientAdmission.RequireLegacyWriteAdmission(", StringSplitOptions.None).Length - 1);
+        }
+        var pto = Read("SqlServerPto.cs");
+        Assert.Contains("if(expectedSourceRevision is null)\n            SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn,tx);", pto.Replace("\r\n", "\n"));
+        Assert.Contains("SqlServerDatabase.LockRevision(conn,tx)", pto);
+        Assert.Contains("ReadLegacyRevision(conn, transaction: tx)", Read("SqlServerMetalLegacyImport.cs"));
+        Assert.Contains("ReadLegacyRevision(conn, token, tx)", Read("SqlServerMetalWarehouse.Reads.cs"));
+        Assert.DoesNotContain("SELECT [value] FROM dbo.meta WHERE [key]=N'rev'", Read("SqlServerMetalWarehouse.Reads.cs"));
     }
 
     [Theory]
@@ -85,6 +195,11 @@ public sealed class SqlWriteClientAdmissionTests
         SqlWriteProtocolAdmission.AppendEnter(cmd, intent);
         Assert.Contains("@key=N'GMC.SqlWrite.Kind',@value=@kind", cmd.CommandText);
         Assert.Contains(SqlWriteProtocolAdmission.MetadataVisiblePredicate, SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate);
+        Assert.Contains("(SELECT COUNT_BIG(*) FROM dbo.gmc_write_guard_manifest)=", SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate);
+        Assert.Contains(SqlWriteProtocolSchema.RuntimeEnvironmentPredicate, SqlWriteProtocolSchema.ActiveTrackingPredicate);
+        Assert.Contains("ProductMajorVersion", SqlWriteProtocolSchema.RuntimeEnvironmentPredicate);
+        Assert.Contains("compatibility_level>=130", SqlWriteProtocolSchema.RuntimeEnvironmentPredicate);
+        Assert.Contains("snapshot_isolation_state=1 AND d.is_read_only=0", SqlWriteProtocolSchema.RuntimeEnvironmentPredicate);
         Assert.Contains(SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate, cmd.CommandText);
         Assert.True(cmd.CommandText.IndexOf("HAS_PERMS_BY_NAME", StringComparison.Ordinal) <
             cmd.CommandText.IndexOf("sp_set_session_context", StringComparison.Ordinal));
@@ -97,5 +212,134 @@ public sealed class SqlWriteClientAdmissionTests
         var nonce = Guid.NewGuid().ToString("N");
         Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolFixtureInstaller.InstallOwnedFixture(cs, nonce));
         Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolFreeze.FreezeOwnedFixture(cs, nonce, Guid.NewGuid()));
+    }
+
+    [Theory]
+    [InlineData("--s01-owned-startup-check", true)]
+    [InlineData("--S01-OWNED-STARTUP-CHECK", true)]
+    [InlineData("--s01-owned-startup-check=value", false)]
+    [InlineData("--s01-owned-startup-chek", false)]
+    [InlineData("--s01-owned", false)]
+    [InlineData("--s01", false)]
+    [InlineData("--s01-ownd", false)]
+    [InlineData("--S01-future-mode", false)]
+    [InlineData(" --s01-owned-startup-check", false)]
+    [InlineData("\t--S01-future-mode", false)]
+    public void OwnedStartupIntentNeverFallsThroughOnMalformedSelector(string selector, bool valid)
+    {
+        const string nonce = "90abcdef1234567890abcdef12345678";
+        const string epochText = "00000000000000000000000000000001";
+        Assert.True(SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested([selector]));
+        Assert.False(SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(["--demo", "--smoke-test"]));
+        Assert.Equal(valid, SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce, epochText], out var parsedNonce, out var epoch));
+        Assert.Equal(valid ? nonce : null, parsedNonce);
+        Assert.Equal(valid ? Guid.ParseExact(epochText, "N") : Guid.Empty, epoch);
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            ["--demo", selector, nonce, epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce, epochText, "--demo"], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce, Guid.Empty.ToString("N")], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, "not-a-nonce", epochText], out _, out _));
+        Assert.True(SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(["--demo", selector]));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, Guid.Empty.ToString("N"), epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce.ToUpperInvariant(), epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, " " + nonce, epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce, epochText + " "], out _, out _));
+    }
+
+    [Fact]
+    public void StartupAdmissionRequiresExplicitOwnedTargetAndNonemptyEpoch()
+    {
+        const string nonce = "90abcdef1234567890abcdef12345678";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_90abcdef1234;Integrated Security=True;";
+        var epoch = Guid.NewGuid();
+        SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.Legacy, null, null);
+        SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, epoch);
+        foreach (var protocol in new[] { SqlWorkspaceStartupProtocol.Legacy, (SqlWorkspaceStartupProtocol)99 })
+            Assert.Throws<InvalidOperationException>(() =>
+                SqlWorkspaceStartupAdmission.RequireTarget(cs, protocol, nonce, epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, null));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, Guid.Empty));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, null, epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs.Replace("Integrated Security=True", "Integrated Security=False"),
+                SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs + "Failover Partner=other;", SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs.Replace(nonce[..12], "000000000000"),
+                SqlWorkspaceStartupProtocol.OwnedSchema32, Guid.Empty.ToString("N"), epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs.Replace(nonce[..12], nonce[..12].ToUpperInvariant()),
+                SqlWorkspaceStartupProtocol.OwnedSchema32, nonce.ToUpperInvariant(), epoch));
+        SqlWorkspaceStartupAdmission.RequireEpoch(epoch, epoch);
+        Assert.Throws<InvalidOperationException>(() => SqlWorkspaceStartupAdmission.RequireEpoch(epoch, Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => SqlWorkspaceStartupAdmission.RequireEpoch(Guid.Empty, Guid.Empty));
+    }
+
+    [Theory]
+    [InlineData("Failover Partner=other;")]
+    [InlineData("fAiLoVeR pArTnEr=other;")]
+    public void OwnedSnapshotReconnectRejectsAlternateServerBeforeTransport(string option)
+    {
+        const string nonce = "90abcdef1234567890abcdef12345678";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_90abcdef1234;Integrated Security=True;";
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs + option, nonce));
+    }
+
+    [Theory]
+    [InlineData("90abcdef1234567890ABCDEF12345678", "90abcdef1234")]
+    [InlineData("90abcdef1234567890abcdef12345678 ", "90abcdef1234")]
+    [InlineData("00000000000000000000000000000000", "000000000000")]
+    public void OwnedReconnectRequiresTheSameCanonicalNonceAsStartupBeforeTransport(string nonce, string catalogSuffix)
+    {
+        // Keep the catalog prefix exact: this rejection must come from the full
+        // nonce identity, not from an incidental mismatch of the catalog name.
+        var cs = $@"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_{catalogSuffix};Integrated Security=True;";
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce));
+    }
+
+    [Fact]
+    public void OwnedStartupRejectsIneligibleAndCancelledRequestsBeforeAnySqlOrProjection()
+    {
+        var projected = false;
+        int Read(SqlConnection _, SqlTransaction __, SqlWriteFeedCursor ___, CancellationToken ____)
+        {
+            projected = true;
+            return 0;
+        }
+        const string cs = "Server=localhost;Database=GmcSmetaProd;Integrated Security=True";
+        var nonce = Guid.NewGuid().ToString("N");
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            _ = SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(cs, nonce, Guid.NewGuid(), Read, default);
+        });
+        Assert.Throws<OperationCanceledException>(() =>
+        {
+            _ = SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(cs, nonce, Guid.NewGuid(), Read, new CancellationToken(true));
+        });
+        Assert.False(projected);
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            _ = GmcSmeta.Core.Domain.Workspace.ReadOwnedStartupNavigationAsync(cs, nonce, Guid.NewGuid(), default);
+        });
+        Assert.Throws<OperationCanceledException>(() =>
+        {
+            _ = GmcSmeta.Core.Domain.Workspace.ReadOwnedStartupNavigationAsync(cs, nonce, Guid.NewGuid(), new CancellationToken(true));
+        });
     }
 }

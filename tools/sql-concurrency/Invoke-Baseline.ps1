@@ -1,10 +1,28 @@
 [CmdletBinding()]
-param([switch]$ProtocolProbe, [switch]$LegacyBatchProbe, [switch]$ProcurementBatchProbe, [switch]$Schema32Review, [switch]$Schema32NoteWriter, [switch]$WithWpf)
+param([switch]$ProtocolProbe, [switch]$LegacyBatchProbe, [switch]$ProcurementBatchProbe, [switch]$Schema32Review, [switch]$Schema32NoteWriter, [switch]$WithWpf, [switch]$R66SingleNoteObservation, [switch]$R66PairedNoteObservation)
 if (([int]$ProtocolProbe.IsPresent + [int]$LegacyBatchProbe.IsPresent + [int]$ProcurementBatchProbe.IsPresent + [int]$Schema32Review.IsPresent + [int]$Schema32NoteWriter.IsPresent) -gt 1) { throw "Choose one bounded probe mode" }
 if ($WithWpf -and -not ($ProtocolProbe -or $Schema32NoteWriter)) { throw "WithWpf requires ProtocolProbe or Schema32NoteWriter" }
+if ($R66SingleNoteObservation -and $R66PairedNoteObservation) { throw "Choose only one R66 mode" }
+if (($R66SingleNoteObservation -or $R66PairedNoteObservation) -and ($ProtocolProbe -or $LegacyBatchProbe -or $ProcurementBatchProbe -or $Schema32Review -or $WithWpf)) { throw "R66 observation requires plain baseline or Schema32NoteWriter without WPF" }
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$taskRun = Join-Path $taskRoot ('artifacts/sql-concurrency/baseline-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
+$taskStamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
+function Get-R66CleanSourceCommit {
+    $commitLines = @(& git -C $taskRoot rev-parse HEAD)
+    if ($LASTEXITCODE -ne 0 -or $commitLines.Count -ne 1 -or $commitLines[0] -notmatch '^[0-9a-f]{40}$') {
+        throw 'R66 requires an exact source commit'
+    }
+    # Root build inputs (including untracked global.json/Directory.Build.props)
+    # can change dotnet/MSBuild outside src and tests.
+    $changes = @(& git -C $taskRoot status --porcelain --untracked-files=normal)
+    if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 0) { throw 'R66 requires a clean source checkout before measuring' }
+    return $commitLines[0]
+}
+if ($R66PairedNoteObservation) {
+    $taskSha = Get-R66CleanSourceCommit
+    $taskStamp += '-pair-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+}
+$taskRun = Join-Path $taskRoot ('artifacts/sql-concurrency/baseline-' + $taskStamp)
 New-Item -ItemType Directory -Path $taskRun | Out-Null
 $taskLocalDb = Get-Command SqlLocalDB.exe -ErrorAction Stop
 $taskInstance = 'GmcSqlConcur_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -14,7 +32,7 @@ $taskPreviousOut = $env:GMC_SQL_CONCUR_OUT
 $taskPreviousSha = $env:GMC_SQL_CONCUR_SHA
 $taskPreviousPilotReport = $env:GMC_PILOT_E2E_REPORT_DIR
 $taskPreviousWpfExe = $env:GMC_S1_WPF_CHECK_EXE
-$taskMayHaveWpfChild = ($ProtocolProbe.IsPresent -or $Schema32NoteWriter.IsPresent) -and ($WithWpf.IsPresent -or -not [string]::IsNullOrWhiteSpace($taskPreviousWpfExe))
+$taskMayHaveWpfChild = -not $R66PairedNoteObservation.IsPresent -and ($ProtocolProbe.IsPresent -or $Schema32NoteWriter.IsPresent) -and ($WithWpf.IsPresent -or -not [string]::IsNullOrWhiteSpace($taskPreviousWpfExe))
 $taskRunnerSucceeded = $false
 try {
     if ($WithWpf) {
@@ -27,8 +45,18 @@ try {
         throw 'Explicit built App.Checks executable required before creating LocalDB'
     }
     $taskProject = if ($ProcurementBatchProbe) { 'GmcSmeta.Procurement.SqlChecks' } else { 'GmcSmeta.Pilot.E2E' }
-    & dotnet build (Join-Path $taskRoot ('tests/' + $taskProject + '/' + $taskProject + '.csproj')) --nologo -v quiet
-    if ($LASTEXITCODE -ne 0) { throw 'Baseline harness build failed' }
+    if ($R66PairedNoteObservation) { Push-Location -LiteralPath $taskRoot }
+    try {
+        # SDK selection for the paired build is relative to the pinned checkout.
+        & dotnet build (Join-Path $taskRoot ('tests/' + $taskProject + '/' + $taskProject + '.csproj')) --nologo -v quiet
+        $taskBuildExit = $LASTEXITCODE
+    } finally {
+        if ($R66PairedNoteObservation) { Pop-Location }
+    }
+    if ($taskBuildExit -ne 0) { throw 'Baseline harness build failed' }
+    if ($R66PairedNoteObservation -and ((Get-R66CleanSourceCommit) -ne $taskSha)) {
+        throw 'R66 checkout changed while building; no LocalDB fixture was created'
+    }
     & $taskLocalDb.Source create $taskInstance
     if ($LASTEXITCODE -ne 0) { throw 'Dedicated LocalDB creation failed' }
     $taskState.Created = $true
@@ -36,10 +64,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Dedicated LocalDB start failed' }
     $env:GMC_SQL_CONCUR_ADMIN = "Data Source=(localdb)\$taskInstance;Initial Catalog=master;Integrated Security=True;Encrypt=False"
     $env:GMC_SQL_CONCUR_OUT = $taskRun
-    $env:GMC_SQL_CONCUR_SHA = (& git -C $taskRoot rev-parse HEAD).Trim()
+    $env:GMC_SQL_CONCUR_SHA = if ($R66PairedNoteObservation) { $taskSha } else { (& git -C $taskRoot rev-parse HEAD).Trim() }
     $env:GMC_PILOT_E2E_REPORT_DIR = $taskRun
     $taskMode = if ($ProcurementBatchProbe) { '--retained-s1' } elseif ($LegacyBatchProbe) { '--sql-concurrency-legacy-batch-probe' } elseif ($ProtocolProbe) { '--sql-concurrency-protocol-probe' } elseif ($Schema32Review) { '--sql-concurrency-schema32-review' } elseif ($Schema32NoteWriter) { '--sql-concurrency-schema32-note-writer' } else { '--sql-concurrency-baseline' }
-    & dotnet (Join-Path $taskRoot ('tests/' + $taskProject + '/bin/Debug/net10.0/' + $taskProject + '.dll')) $taskMode
+    $taskArgs = @($taskMode)
+    if ($R66SingleNoteObservation) { $taskArgs += '--r66-single-note-observation' }
+    if ($R66PairedNoteObservation) { $taskArgs += '--r66-paired-note-observation' }
+    & dotnet (Join-Path $taskRoot ('tests/' + $taskProject + '/bin/Debug/net10.0/' + $taskProject + '.dll')) @taskArgs
     if ($LASTEXITCODE -ne 0) { throw ('Baseline failed; evidence and database retained: ' + $taskRun) }
     $taskRunnerSucceeded = $true
 } finally {

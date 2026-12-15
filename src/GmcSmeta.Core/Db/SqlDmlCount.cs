@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -6,6 +7,9 @@ namespace GmcSmeta.Core.Db;
 /// <summary>Exact affected-row proof for one caller-owned DML statement, independent of session NOCOUNT.</summary>
 internal static class SqlDmlCount
 {
+    private const string CountColumn = "gmc_affected_rows";
+    private const string CountSuffix = "; SELECT CONVERT(int,@@ROWCOUNT) AS " + CountColumn + ";";
+
     // Each command must end in the DML whose exact count is required, with no result sets.
     // Earlier setup (including a conditional insert) is allowed, but its count is not evidence.
     // No transaction, scheduling or retries are owned by this bounded provider batch.
@@ -25,18 +29,14 @@ internal static class SqlDmlCount
         {
             for (var index = 0; index < commands.Count; index++)
             {
-                commands[index].CommandText = originals[index] + "; SELECT CONVERT(int,@@ROWCOUNT) AS gmc_affected_rows;";
+                commands[index].CommandText = originals[index] + CountSuffix;
                 batch.BatchCommands.Add(commands[index]);
             }
             using var reader = batch.ExecuteReader();
             var counts = new int[commands.Count];
             for (var index = 0; index < counts.Length; index++)
             {
-                if (reader.FieldCount != 1 || reader.GetName(0) != "gmc_affected_rows" || !reader.Read())
-                    throw new InvalidDataException("Missing exact DML batch count.");
-                counts[index] = reader.GetInt32(0);
-                if (reader.Read() || reader.NextResult() != (index + 1 < counts.Length))
-                    throw new InvalidDataException("Unexpected DML batch result.");
+                counts[index] = ReadCount(reader, index + 1 < counts.Length);
             }
             return counts; // NextResult=false also proves no late provider error was discarded.
         }
@@ -46,15 +46,35 @@ internal static class SqlDmlCount
         }
     }
 
-    internal static int Execute(SqlCommand command)
+    internal static int Execute(SqlCommand command, string postconditionSql = "")
     {
         ArgumentNullException.ThrowIfNull(command);
         if (command.CommandType != CommandType.Text || command.Transaction is null ||
             !ReferenceEquals(command.Transaction.Connection, command.Connection))
             throw new InvalidOperationException("A single DML statement in the caller's active transaction is required.");
         var original = command.CommandText;
-        command.CommandText = original + "; SELECT CONVERT(int,@@ROWCOUNT);";
-        try { return SqlInteger.RequireInt32(command.ExecuteScalar()); }
+        // Optional trusted read-only verification can THROW after the count.
+        // It must not emit a result set; the same reader drains its outcome.
+        command.CommandText = original + CountSuffix + postconditionSql;
+        try
+        {
+            using var reader = command.ExecuteReader();
+            return ReadCount(reader, expectNextResult: false);
+        }
         finally { command.CommandText = original; }
+    }
+
+    // Consume every expected result, including the final NextResult=false.
+    // ExecuteScalar or reader disposal alone can discard unexpected results or
+    // late provider errors and falsely certify a caller-owned transaction.
+    private static int ReadCount(DbDataReader reader, bool expectNextResult)
+    {
+        if (reader.FieldCount != 1 || reader.GetName(0) != CountColumn ||
+            reader.GetFieldType(0) != typeof(int) || !reader.Read() || reader.IsDBNull(0))
+            throw new InvalidDataException("Missing exact DML count.");
+        var count = reader.GetInt32(0);
+        if (count < 0 || reader.Read() || reader.NextResult() != expectNextResult)
+            throw new InvalidDataException("Unexpected DML count result.");
+        return count;
     }
 }

@@ -109,6 +109,7 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE name=N'IX_gmc_passport_exports_obj
     {
         using var conn = Open();
         using var tx = conn.BeginTransaction();
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
         Lock(conn, tx, "GMC.Passports.Schema");
         using var cmd = new SqlCommand(Schema, conn, tx) { CommandTimeout = 40 };
         cmd.ExecuteNonQuery();
@@ -194,6 +195,7 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE name=N'IX_gmc_passport_exports_obj
         }
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
         Lock(conn, tx, "GMC.Passports.Object." + objectId);
         CheckObject(conn, tx, objectId);
         var updated = new List<(VentPassport Passport, long Revision)>();
@@ -290,6 +292,7 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE name=N'IX_gmc_passport_exports_obj
     {
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
         Lock(conn, tx, "GMC.Passports.Object." + objectId);
         CheckObject(conn, tx, objectId);
         using (var cmd = new SqlCommand(
@@ -336,6 +339,7 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE name=N'IX_gmc_passport_exports_obj
             throw new ArgumentException("Некорректные контрольные данные PDF.");
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
         Lock(conn, tx, "GMC.Passports.Object." + objectId);
         CheckObject(conn, tx, objectId);
         using (var check = new SqlCommand(

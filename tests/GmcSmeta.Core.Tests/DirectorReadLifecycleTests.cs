@@ -25,6 +25,8 @@ public sealed class DirectorReadLifecycleTests
         cancellation.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() =>
             SqlServerDirector.ReadIfChanged("", "kp", "", null, cancellation.Token));
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            SqlServerDirector.ReadOwned("", "", "kp", null, cancellation.Token));
     }
 
     [Fact]
@@ -37,6 +39,15 @@ public sealed class DirectorReadLifecycleTests
         var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "DirectorView.xaml.cs"));
         Assert.Contains("_snapshots.GetValueOrDefault(mode)", code);
         Assert.Contains("_snapshots.Clear();", code);
+        Assert.Contains("SqlServerDirector.ReadOwned(connectionString, nonce, mode, displayed, token,", code);
+        Assert.Contains("cached?.Cursor, cached?.EnabledKinds, cached?.Day", code);
+        Assert.Contains("_ownedPollTimer?.Stop();", code);
+        Assert.Contains("_readCancellation is null && CanPublishOwnedPoll()", code);
+        Assert.Contains("if (poll && !CanPublishOwnedPoll()) return;", code);
+        Assert.Contains("if (poll && ReferenceEquals(cached?.Rows, data.Rows))", code);
+        Assert.Contains("if (snapshot.ReusePublished)", code);
+        Assert.Contains("_snapshots[mode] = data;", code);
+        Assert.Contains("_ownedCursor = data.Cursor", code);
         Assert.Contains("await _readGate.WaitAsync(token);", code);
         Assert.Contains("if (entered) _readGate.Release();", code);
         Assert.Contains("if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;", code);
@@ -67,13 +78,23 @@ public sealed class DirectorReadLifecycleTests
 
     [Theory]
     [InlineData("Db/SqlServerDirector.cs", "SqlServerDatabase.OpenAsync(connectionString, token)")]
-    [InlineData("Db/SqlServerDirector.cs", "SqlServerDatabase.RevisionAsync(conn, token)")]
-    [InlineData("Db/SqlServerDirector.cs", "SqlServerAgreements.Enabled(conn, token: token)")]
+    [InlineData("Db/SqlServerDirector.cs", "string Revision() => SqlReadCancellation.Revision(conn, token);")]
+    [InlineData("Db/SqlServerDirector.cs", "SqlServerAgreements.Enabled(conn, transaction, token)")]
     [InlineData("Db/SqlServerDirector.cs", "SqlReadCancellation.ExecuteReader(read, token)")]
     [InlineData("Db/SqlServerDirector.cs", "out var totals, token")]
     [InlineData("Db/SqlServerAgreements.cs", "cmd.ExecuteScalarAsync(token)")]
-    [InlineData("Domain/Finance.cs", "Totals.ReadSqlBatch(conn, scope, out var rules, token: token)")]
-    [InlineData("Domain/Finance.cs", "ReadFinance(conn, batchTotals, rules, scope, token)")]
+    [InlineData("Domain/Finance.cs", "Totals.ReadSqlBatch(conn, scope, out var rules, token: token,")]
+    [InlineData("Domain/Finance.cs", "ReadFinance(conn, batchTotals, rules, scope, token, transaction, rehearsalSchema)")]
+    [InlineData("Db/SqlServerDirector.cs", "SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,")]
+    [InlineData("Db/SqlServerDirector.cs", "probeCursor: cachedDay == day ? cachedCursor : null")]
+    [InlineData("Db/SqlServerDirector.cs", "checkpoint.Cursor.IsPartial ||")]
+    [InlineData("Db/SqlServerDirector.cs", "!checkpoint.Cursor.IsCompletedContinuationOf(displayed)")]
+    [InlineData("Db/SqlServerDirector.cs", "(c.kind=N'kp' OR c.kind IS NULL) AND c.stage_of IS NULL")]
+    [InlineData("Db/SqlServerDirector.cs", "c.kind IN (N'main',N'dop')")]
+    [InlineData("Db/SqlServerDirector.cs", "if (kpOnly) list.Clear();")]
+    [InlineData("Db/SqlServerDirector.cs", "reuse ? Array.Empty<DirectorRow>() : ReadRows(conn, mode, day, ct, tx)")]
+    [InlineData("Db/SqlServerDirector.cs", "read.Transaction = transaction;")]
+    [InlineData("Domain/Finance.cs", "transaction: transaction, rehearsalSchema: rehearsalSchema")]
     [InlineData("Domain/Finance.cs", "SqlReadCancellation.ExecuteReader(cmd, token)")]
     [InlineData("Domain/Finance.cs", "ReadActAmounts(r, headers, token)")]
     [InlineData("Domain/Finance.Acts.cs", "token.ThrowIfCancellationRequested();")]

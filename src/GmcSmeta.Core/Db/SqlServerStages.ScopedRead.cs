@@ -18,7 +18,7 @@ public static partial class SqlServerStages
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            var name = ReadDistributionParent(conn, tx, fullId, ct);
+            var (name, problem) = ReadDistributionParent(conn, tx, fullId, ct);
             var (stages, rows, rest) = ReadStageDistributionCore(conn, fullId, tx, ct);
             var ids = stages.Select(stage => checked((int)stage.Id));
             if (rest is not null) ids = ids.Append(checked((int)rest.Id));
@@ -26,18 +26,17 @@ public static partial class SqlServerStages
             var totals = Totals.ReadSelected(conn, selected, ct, tx, rehearsalSchema: 32);
             if (!totals.Select(t => t.Id).OrderBy(id => id).SequenceEqual(selected.OrderBy(id => id)))
                 throw new SqlWriteDependencyException("Не получены итоги всех этапов и остатка.");
-            var problem = FullMutationProblem(conn, tx, fullId, ct);
             return new ScopedDistribution(fullId, name, cursor, stages.AsReadOnly(), rows.AsReadOnly(),
                 rest, totals, problem);
         }, token);
 
-    private static string ReadDistributionParent(SqlConnection conn, SqlTransaction tx, long fullId,
+    private static (string Name, string? Problem) ReadDistributionParent(SqlConnection conn, SqlTransaction tx, long fullId,
         CancellationToken token)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (fullId <= 0) throw new ArgumentOutOfRangeException(nameof(fullId));
         using var cmd = new SqlCommand("""
-            SELECT f.name FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
+            SELECT f.kind,f.stage_of,f.locked,o.archived,f.name FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
             WHERE f.id=@full AND f.kind=N'kp' AND f.stage_of IS NULL AND f.stage_rest=0
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=f.id AND
                   (s.object_id<>f.object_id OR s.object_id IS NULL OR s.kind<>N'kp' OR s.kind IS NULL
@@ -49,12 +48,13 @@ public static partial class SqlServerStages
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        if (!reader.Read() || reader.IsDBNull(0))
+        if (!reader.Read() || reader.IsDBNull(4))
             throw new SqlWriteDependencyException("Нет полного КП или состав этапов не согласован.");
-        var name = reader.GetString(0);
+        var name = reader.GetString(4);
+        var problem = FullMutationProblemFromRow(reader);
         if (reader.Read() || reader.NextResult())
             throw new SqlWriteDependencyException("Неоднозначное полное КП.");
         token.ThrowIfCancellationRequested();
-        return name;
+        return (name, problem);
     }
 }

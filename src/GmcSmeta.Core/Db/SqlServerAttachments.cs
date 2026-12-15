@@ -26,19 +26,61 @@ public static class SqlServerAttachments
             return new ScopedSnapshot(contractId, context.ObjectId, context.Folder, context.Archived, entries, cursor);
         }, token);
 
+    internal static Task PreflightRegistrationOwnedSchema32Async(string cs, string nonce,
+        ScopedSnapshot original, bool signed) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, original.Cursor);
+            using var cmd = new SqlCommand(ContextSql("") + (signed ? "; " + SignedPrimaryIdsSql("") : ""), conn, tx);
+            cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = original.ContractId;
+            using var registration = SqlReadCancellation.Register(cmd, ct);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
+            if (!reader.Read())
+                throw new SqlWriteDependencyException("Документ вложений не найден.");
+            var context = ReadContextRow(reader);
+            if (context.Archived || context.ObjectId != original.ObjectId ||
+                !string.Equals(context.Folder, original.Folder, StringComparison.Ordinal))
+                throw new SqlWriteDependencyException("Карточка, владелец или папка вложений изменились.");
+            if (signed)
+            {
+                if (!reader.NextResult())
+                    throw new InvalidDataException("Нет списка основных PDF в ответе SQL.");
+                RequireSignedPrimaryIds(reader, SignedPrimaryIds(original));
+            }
+            ct.ThrowIfCancellationRequested();
+            return true;
+        }, CancellationToken.None);
+
+    internal static IEnumerable<long> SignedPrimaryIds(ScopedSnapshot original) =>
+        original.Entries.Where(row => row.Role == "signed_contract" && row.IsPrimary)
+            .Select(row => row.Id).OrderBy(id => id);
+
+    internal static string SignedPrimaryIdsSql(string hint) =>
+        "SELECT id FROM dbo.attachments" + hint +
+        " WHERE contract_id=@c AND role=N'signed_contract' AND is_primary=1 ORDER BY id";
+
+    internal static void RequireSignedPrimaryIds(DbDataReader reader, IEnumerable<long> expectedIds)
+    {
+        foreach (var expectedId in expectedIds)
+            if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != expectedId)
+                throw new SqlWriteDependencyException("Основной PDF изменился.");
+        if (reader.Read() || reader.NextResult())
+            throw new SqlWriteDependencyException("Основной PDF изменился.");
+    }
+
     // Narrow, read-only projection used before launching a selected file.
     // Direct signed-open rechecks the signed set; a selected row reads only its ID.
     // No transaction spans external filesystem I/O.
     internal static Task<ScopedSnapshot> CaptureOpenSelectionOwnedSchema32Async(string cs, string nonce,
         long contractId, ScopedSnapshot? original, long? entryId, bool signedOnly,
-        CancellationToken token = default)
+        CancellationToken token = default, SqlWriteFeedCursor? displayed = null)
     {
         if (contractId <= 0 || entryId is <= 0 || (entryId is null && !signedOnly) ||
             (original is not null && original.ContractId != contractId))
             throw new ArgumentException("Некорректная область открытия вложения.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, original?.Cursor);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, original?.Cursor ?? displayed);
             var (context, entries) = ReadProjection(conn, tx, contractId, ct, entryId, signedOnly);
             if (original is not null && original.ObjectId != context.ObjectId)
                 throw new SqlWriteDependencyException("Владелец документа изменился.");

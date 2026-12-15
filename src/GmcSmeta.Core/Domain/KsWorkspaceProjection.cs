@@ -129,6 +129,12 @@ public static class KsWorkspaceProjection
 
     public static IReadOnlyList<Ks3Group> Build(IReadOnlyList<SqlServerActs.ActInfo> source)
     {
+        // Native act IDs are unique across the entire legal scope, not per group.
+        // Reject corrupt membership before any overview or report sums it.
+        var actIds = new HashSet<long>(source.Count);
+        foreach (var act in source)
+            if (!actIds.Add(act.Id))
+                throw new InvalidOperationException("Акт КС-2 повторяется в составе договора. Обновите список актов.");
         return source.GroupBy(GroupKey)
             .Select(g => new Ks3Group(g.Key, g.Count(), g.Sum(a => a.Total),
                 g.All(a => a.Signed), OrderedActs(g.Key, g)))

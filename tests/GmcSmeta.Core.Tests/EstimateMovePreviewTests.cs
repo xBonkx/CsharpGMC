@@ -1,3 +1,4 @@
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
@@ -32,6 +33,30 @@ public sealed class EstimateMovePreviewTests
             pos.Select(r => new TotalsPosition(r.SystemId, r.Qty, r.Price, 0m, r.OutOfKp, r.IsSub)).ToArray(), pos.Length);
         return new EstimateDocument(1, "", "", "", "", "qa", 22m, false, false, "", 2,
             pos.Length, rows, pos, totals) { PrintManualNumbering = manual };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SameSectionMoveKeepsOutsideRowsWithTheirNativeRoot(bool manual)
+    {
+        var baseline = Document(manual, extraComponents: true);
+        var number = 1;
+        var rows = baseline.Rows.Select(r =>
+        {
+            var row = r.Id is 3 or 21 ? r with { OutOfKp = true } : r;
+            return manual ? row : row with { Num = row.IsSub || row.OutOfKp ? "" : (number++).ToString() };
+        }).ToArray();
+        var doc = baseline with { Rows = rows, PositionsInOrder = rows.Where(r => !r.IsSystem).ToArray() };
+        var preview = Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreate(doc, new long[] { 2 }, 7, null));
+        var entries = doc.PositionsInOrder.Where(r => r.SystemId == 7)
+            .Select(r => new SqlSectionOrderOriginal.Entry(r.Id, r.ParentPositionId, r.SortKey, Outside: r.OutOfKp)).ToArray();
+        var order = preview.PositionsInOrder.Where(r => r.SystemId == 7).Select(r => (long)r.Id).ToArray();
+        Assert.Equal(new long[] { 2, 20, 21, 22, 1, 3 }, order);
+        SqlPositionOrderCommand.RequireComponentOrder(entries, order);
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlPositionOrderCommand.RequireComponentOrder(entries, new long[] { 2, 20, 3, 21, 22, 1 }));
+        Assert.All(preview.PositionsInOrder.Where(r => r.Id is 3 or 21), r => Assert.True(r.OutOfKp));
     }
 
     [Theory]

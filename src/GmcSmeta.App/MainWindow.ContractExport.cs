@@ -19,13 +19,13 @@ public partial class MainWindow
     private static KpSnapshot LoadKpPrintData(string connectionString, int contractId, string? expectedRevision)
     {
         using var conn = SqlServerDatabase.Open(connectionString);
-        var startRevision = SqlServerDatabase.Revision(conn);
+        var startRevision = SqlWriteClientAdmission.ReadLegacyRevision(conn);
         if (string.IsNullOrWhiteSpace(startRevision))
             throw new InvalidOperationException("Не удалось прочитать ревизию SQL Server.");
         if (expectedRevision is not null && startRevision != expectedRevision)
             throw new InvalidOperationException("Смета изменилась. Обновите документ перед экспортом.");
         var snapshot = ReadKpPrintProjection(conn, contractId, null, default);
-        if (startRevision != SqlServerDatabase.Revision(conn))
+        if (startRevision != SqlWriteClientAdmission.ReadLegacyRevision(conn))
             throw new InvalidOperationException("Данные документа изменились во время выгрузки. Повторите экспорт.");
         return snapshot;
     }
@@ -119,7 +119,7 @@ public partial class MainWindow
         var route = CaptureDocumentFileRoute(connectionString);
         if (route is null || !DocumentFileRouteCurrent(route)) return;
         var nonce = route.Nonce;
-        var displayed = route.ScopedOwner?.ScopedCursor;
+        var displayed = route.Cursor;
         // Python kp_export._default_file: object-based name, number and date.
         var prefix = doc.Kind switch
         {

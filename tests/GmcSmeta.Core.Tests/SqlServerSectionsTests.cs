@@ -43,6 +43,148 @@ public sealed class SqlServerSectionsTests
         Assert.NotNull(result.Error);
     }
 
+    [Theory]
+    [InlineData(false, null, null, "", 5)]
+    [InlineData(false, 40L, null, "", 3)]
+    [InlineData(false, 10L, null, "", 3)]
+    [InlineData(true, 10L, 10L, "A", 3)]
+    [InlineData(true, 40L, 10L, "A", 2)]
+    [InlineData(true, 50L, 10L, "A", 3)]
+    [InlineData(true, 20L, 20L, "B", 5)]
+    public void SectionInsertPreservesRootAndSiblingOrder(bool subsection, long? anchor,
+        long? expectedParent, string expectedParentName, int expectedIndex)
+    {
+        SqlServerDatabase.SectionEntry[] source =
+        [
+            new(40, 10, 0, "A1"), new(10, null, 1, "A"), new(20, null, 1, "B"),
+            new(30, 20, 2, "B1"), new(50, 10, 2, "A2")
+        ];
+        Assert.True(SqlServerDatabase.TryPlanSectionInsertion(source, subsection, anchor, out var plan, out var error), error);
+        Assert.NotNull(plan);
+        Assert.Equal(expectedParent, plan.ParentId);
+        Assert.Equal(expectedParentName, plan.ParentName);
+        Assert.Equal<long>([10, 40, 50, 20, 30], plan.ExistingRows.Select(row => row.Id));
+        Assert.Equal<long?>([null, 10, 10, null, 20], plan.ExistingRows.Select(row => row.ParentId));
+        Assert.Equal(expectedIndex, plan.InsertionIndex);
+    }
+
+    [Fact]
+    public void SectionInsertAllowsTheFirstRootAndRejectsMissingAnchor()
+    {
+        Assert.True(SqlServerDatabase.TryPlanSectionInsertion([], false, null, out var first, out var error), error);
+        Assert.NotNull(first);
+        Assert.Null(first.ParentId);
+        Assert.Empty(first.ExistingRows);
+        Assert.Equal(0, first.InsertionIndex);
+        Assert.False(SqlServerDatabase.TryPlanSectionInsertion([], true, 99, out var missing, out error));
+        Assert.Null(missing);
+        Assert.Contains("отсутствует", error);
+        Assert.False(SqlServerDatabase.TryPlanSectionInsertion([new(1, null, 0, "A")], false, 99, out missing, out error));
+        Assert.Null(missing);
+        Assert.Contains("отсутствует", error);
+    }
+
+    [Fact]
+    public void SectionInsertRejectsMalformedGraphsBeforeReturningAnyPlan()
+    {
+        SqlServerDatabase.SectionEntry[][] invalid =
+        [
+            [new(1, 23, 0, "Orphan")],
+            [new(1, 1, 0, "Self-parent")],
+            [new(1, 2, 0, "Cycle"), new(2, 1, 1, "Cycle")],
+            [new(1, null, 0, "Root"), new(2, 1, 1, "Child"), new(3, 2, 2, "Grandchild")],
+            [new(1, null, 0, "Root"), new(1, 1, 1, "Duplicate")],
+            [new(0, null, 0, "Invalid ID")],
+            [new(2, null, 0, "B"), new(1, null, 0, "A")]
+        ];
+        foreach (var source in invalid)
+        {
+            Assert.False(SqlServerDatabase.TryPlanSectionInsertion(source, false, null, out var plan, out var error));
+            Assert.Null(plan);
+            Assert.Contains("Некорректная структура", error);
+        }
+    }
+
+    [Fact]
+    public void SectionInsertPreservesTheExactSlotInALargeInterleavedTree()
+    {
+        const int roots = 10_000;
+        var source = Enumerable.Range(1, roots).Select(i => new SqlServerDatabase.SectionEntry(i, null, 0, "Root"))
+            .Concat(Enumerable.Range(1, roots).Select(i => new SqlServerDatabase.SectionEntry(i + roots, i, 1, "Child")))
+            .ToArray();
+        Assert.True(SqlServerDatabase.TryPlanSectionInsertion(source, true, roots * 2 - 1, out var plan, out var error), error);
+        Assert.NotNull(plan);
+        Assert.Equal(roots * 2, plan.ExistingRows.Count);
+        Assert.Equal(roots - 1L, plan.ParentId);
+        Assert.Equal(roots * 2 - 2, plan.InsertionIndex);
+        Assert.Equal(roots * 2 - 1L, plan.ExistingRows[plan.InsertionIndex - 1].Id);
+        Assert.Equal((long)roots, plan.ExistingRows[plan.InsertionIndex].Id);
+    }
+
+    [Fact]
+    public void AddSectionPlansExactOrderBeforeInsertingAnyRow()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerSections.cs"));
+        var route = sql[sql.IndexOf("public static InsertSectionResult AddSection(", StringComparison.Ordinal)..
+            sql.IndexOf("public static SaveResult RenameSection(", StringComparison.Ordinal)];
+        var plan = route.IndexOf("TryPlanSectionInsertion(original, subsection, anchorSystemId", StringComparison.Ordinal);
+        Assert.True(plan >= 0);
+        Assert.True(plan < route.IndexOf("InsertSectionInTransaction(conn, tx, contractId, cleanName, plan)", StringComparison.Ordinal));
+        Assert.DoesNotContain("groups.FirstOrDefault", route);
+    }
+
+    [Fact]
+    public void SectionInsertUsesTransactionOwnedKernelAndChecksFinalNativeRows()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerSections.cs"));
+        var legacy = sql.IndexOf("public static InsertSectionResult AddSection(", StringComparison.Ordinal);
+        var kernel = sql.IndexOf("internal static SectionInsertionEvidence InsertSectionInTransaction(", StringComparison.Ordinal);
+        var rename = sql.IndexOf("public static SaveResult RenameSection(", StringComparison.Ordinal);
+        Assert.True(0 <= legacy && legacy < kernel && kernel < rename);
+        var wrapper = sql[legacy..kernel];
+        Assert.Contains("InsertSectionInTransaction(conn, tx, contractId, cleanName, plan)", wrapper);
+        Assert.Contains("RequireDocumentBaseline(conn, tx", wrapper);
+        Assert.Contains("KpArchiveExistsForContractSql", wrapper);
+        Assert.Contains("INSERT INTO dbo.change_log", wrapper);
+        Assert.Contains("SqlDmlCount.Execute(log)", wrapper);
+        var terminal = wrapper.IndexOf("VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted)", StringComparison.Ordinal);
+        Assert.True(terminal > wrapper.IndexOf("SqlDmlCount.Execute(update)", StringComparison.Ordinal));
+        Assert.True(terminal < wrapper.IndexOf("DocumentWriteReceipt(conn, tx", StringComparison.Ordinal));
+        Assert.Contains("DocumentWriteReceipt(conn, tx", wrapper);
+        Assert.Contains("tx.Commit()", wrapper);
+        Assert.DoesNotContain("INSERT INTO dbo.systems", wrapper);
+        var dml = sql[kernel..rename];
+        Assert.Contains("ReferenceEquals(tx.Connection, conn)", dml);
+        Assert.Contains("OUTPUT INSERTED.id INTO @created", dml);
+        Assert.Contains("reader.NextResult()", dml);
+        Assert.Contains("SqlDmlCount.Execute(renumber, VerifyInsertedSectionSql)", dml);
+        Assert.Contains("sy.[order]<>o.ord", dml);
+        Assert.Contains("parent_id BIGINT NULL", dml);
+        Assert.Contains("sy.parent_id<>o.parent_id", dml);
+        Assert.Contains("sy.parent_id IS NULL AND o.parent_id IS NOT NULL", dml);
+        Assert.Contains("sy.parent_id IS NOT NULL AND o.parent_id IS NULL", dml);
+        Assert.Contains("sy.id=@id", dml);
+        Assert.Contains("CONVERT(varbinary(max),CONVERT(nvarchar(max),sy.name))", dml);
+        Assert.Contains("sy.parent_id IS NULL AND @parent IS NULL", dml);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(reader.GetDouble(4))", sql);
+        Assert.Contains("ReadNativeSectionEntry(r)", wrapper);
+        Assert.Contains("actual.Native != expectedNative", sql);
+        Assert.Contains("actual.Order != order", sql);
+        Assert.Contains("inserted.OrderedRows.Count != original.Count + 1", sql);
+        Assert.Contains("c.object_id=@object AND c.locked=0", sql);
+        Assert.Contains("WHERE p.system_id=@id", sql);
+        Assert.Contains("WHERE linked.parent_id=@id", sql);
+        Assert.Contains("WHERE linked.stage_sys_src=@id", sql);
+        Assert.DoesNotContain("Commit(", dml);
+        Assert.DoesNotContain("meta.rev", dml);
+    }
+
     [Fact]
     public void SectionWritersUseOriginalDocumentAndOwnTransactionReceipt()
     {
@@ -52,7 +194,8 @@ public sealed class SqlServerSectionsTests
         var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerSections.cs"))
             .Replace("\r\n", "\n");
         Assert.Equal(2, sql.Split("RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision, currentRev, documentBaseline)").Length - 1);
-        Assert.Equal(2, sql.Split("SqlServerWorkspace.KpArchiveExistsForContractSql").Length - 1);
+        // AddSection admission and terminal readback, plus RenameSection admission.
+        Assert.Equal(3, sql.Split("SqlServerWorkspace.KpArchiveExistsForContractSql").Length - 1);
         Assert.Equal(2, sql.Split("var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);\n        tx.Commit();").Length - 1);
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Sections.cs"));
         Assert.Contains("name, subsection, anchorId, revision, baseline", ui);
@@ -72,7 +215,13 @@ public sealed class SqlServerSectionsTests
         {
             var source = File.ReadAllText(Path.Combine(db, name));
             Assert.Contains("RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision", source);
-            Assert.Contains("IsKpArchived(conn, tx, contractId)", source);
+            var archiveGuardSource = source;
+            if (name == "SqlServerDatabase.cs")
+            {
+                Assert.Contains("ApplyAddPosition(conn, tx, contractId, systemId, afterId, parentId, createFirstSection)", source);
+                archiveGuardSource = File.ReadAllText(Path.Combine(db, "SqlServerPositions.Insert.cs"));
+            }
+            Assert.Contains("IsKpArchived(conn, tx, contractId)", archiveGuardSource);
             Assert.Contains("var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision", source);
         }
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Sections.cs"));

@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 /// <summary>Owned synthetic structural and SAFE SMR rehearsals. No ordinary
@@ -114,6 +115,42 @@ internal static class SqlSchema32StructuralChecks
         Applied(same.Intent,same);
         var snap=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
         var gate=new SqlNoteFeedPublicationGate(snap.View,snap.Cursor);
+        // Fault injection stays inside an admitted owned transaction and
+        // is rolled back, including trigger DDL. Keep the aggregate unchanged
+        // in one case to prove exact root evidence, not just totals.
+        foreach(var faultKind in new[]{"mode","formula","article"})
+        {
+            var faultBasis=Mode();
+            var faultMode=SetMode(faultBasis,"pos");
+            var prepared=SqlWriteExecutor.Prepare(faultMode.Intent,faultMode);
+            using(var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var fault=faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn,fault,nonce);
+                var prior=SqlWritePreparation.Read(faultConn,fault,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(prior.State==SqlWriteJournalState.NotRecorded,"SAFE mode fault requires fresh intent.");
+                var mutation=faultKind switch
+                {
+                    "mode" => "UPDATE c SET smr_mode=N'sum' FROM dbo.contracts c JOIN inserted i ON i.contract_id=c.id WHERE i.entity=N'contract';",
+                    "formula" => "UPDATE p SET formulas=CASE WHEN DATALENGTH(p.formulas)=6 AND p.formulas=N'{ }' THEN N'{}' ELSE N'{ }' END FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id JOIN inserted i ON i.contract_id=sy.contract_id WHERE i.entity=N'contract' AND p.parent_id IS NULL AND p.out_of_kp=0;",
+                    _ => "UPDATE c SET other_cost=CASE WHEN c.other_cost=999 THEN 998 ELSE 999 END FROM dbo.contracts c JOIN inserted i ON i.contract_id=c.id WHERE i.entity=N'contract';"
+                };
+                using var trigger=new SqlCommand("CREATE TRIGGER dbo.s1_fixture_safe_mode_after_audit ON dbo.change_log AFTER INSERT AS BEGIN SET NOCOUNT ON; "+mutation+" END;",faultConn,fault);
+                trigger.ExecuteNonQuery();
+                var refused=false;
+                try { _=faultMode.Apply(faultConn,fault,faultMode.Intent); }
+                catch(SqlWriteDependencyException ex) when(ex.Message=="SAFE SMR verification changed native mode or protected financial evidence.")
+                { refused=true; }
+                finally { fault.Rollback(); }
+                Check(refused,"SAFE mode accepted post-audit "+faultKind+" mutation.");
+            }
+            var restored=Mode();
+            Check(faultBasis.SameEvidence(restored) &&
+                SqlTotalsArticlePolicy.Articles.All(a=>faultBasis.Identity.Value(a).Equals(restored.Identity.Value(a))),
+                "Faulted SAFE mode retained business changes.");
+        }
+        Pass("s1_schema32_safe_mode_rejects_post_audit_native_financial_drift");
         var ack=Applied(mode.Intent,mode);
         Check(Mode().Snapshot.CurrentMode=="pos" && ack.Receipt?.Changes.Count==1,"SAFE mode did not persist.");
         var refresh=Await(snap.ReadNextOwnedSchema32Async(cs,nonce,gate.TryBegin()!));
@@ -143,6 +180,38 @@ internal static class SqlSchema32StructuralChecks
         var transferBasis=Transfer();
         transfer=Move(transferBasis);
         Check(transferBasis.Systems==1 && transferBasis.Total==25m,"Unexpected transfer source.");
+        // Audit triggers run after the system UPDATE and mode OUTPUT. They
+        // must not be able to create a successful but false transfer receipt.
+        var transferFault=Move(transferBasis);
+        var transferPrepared=SqlWriteExecutor.Prepare(transferFault.Intent,transferFault);
+        using(var transferConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=transferConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(transferConn,fault,nonce);
+            var prior=SqlWritePreparation.Read(transferConn,fault,transferPrepared.ExecutionScope,transferPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Transfer fault requires fresh intent.");
+            using var trigger=new SqlCommand("""
+                CREATE TRIGGER dbo.s1_fixture_transfer_after_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE sy SET smr_amount=999 FROM dbo.systems sy
+                    WHERE sy.smr_amount=25 AND EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=sy.contract_id AND i.entity=N'contract');
+                END;
+                """,transferConn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=transferFault.Apply(transferConn,fault,transferFault.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="SMR transfer verification changed a selected system amount.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"SMR transfer accepted post-audit changed system amount.");
+        }
+        var restoredTransfer=Transfer();
+        Check(restoredTransfer.Identity.SmrMode.Equals(transferBasis.Identity.SmrMode) &&
+            restoredTransfer.Entries.Select(entry=>entry.Original).SequenceEqual(transferBasis.Entries.Select(entry=>entry.Original)),
+            "Faulted transfer changed mode or system amount.");
+        Pass("s1_schema32_system_smr_transfer_rejects_post_audit_amount");
         snap=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
         gate=new SqlNoteFeedPublicationGate(snap.View,snap.Cursor);
         var transferAck=Applied(transfer.Intent,transfer);
@@ -154,6 +223,193 @@ internal static class SqlSchema32StructuralChecks
         Check(refresh.Next is null && refresh.Readback.State==SqlNoteFeedRefreshState.RequiresResync && gate.Reject(refresh.Readback),
             "Transfer must invalidate financial context.");
         gate.Close();
+        // Manual system amounts use the same admitted adapter and native
+        // scalar DML, including an unpriced system not selected by transfer.
+        // Fixture setup/cleanup remains under the owned protocol guard.
+        long unpricedSystem;
+        using(var setup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=setup.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(setup,tx,SqlSystemSmrTransferCommand.FixtureKind,contract);
+            using var insert=new SqlCommand("""
+                SET NOCOUNT ON;
+                DECLARE @actual TABLE(id bigint PRIMARY KEY);
+                INSERT dbo.systems(contract_id,name,[order],smr_amount,heading,source_num)
+                    OUTPUT inserted.id INTO @actual VALUES(@doc,N'S1 direct unpriced system',999,NULL,N'',N'');
+                SELECT id FROM @actual;
+                """,setup,tx);
+            insert.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            unpricedSystem=Convert.ToInt64(insert.ExecuteScalar());
+            tx.Commit();
+        }
+        var pricedSystem=transferBasis.Entries.Single().Id;
+        SqlSystemSmrTransferOriginal Direct(long id)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlSystemSmrTransferOriginal.Read(conn,tx,contract,ct,
+                schema32Fixture:true,directSystemId:id),default));
+        SqlSystemSmrTransferCommand DirectEdit(SqlSystemSmrTransferOriginal original,decimal? value,Guid owner)=>
+            SqlSystemSmrTransferCommand.CreateOwnedDirect(nonce,original,Guid.NewGuid(),owner,value);
+        var pricedOriginal=Direct(pricedSystem);
+        var unpricedOriginal=Direct(unpricedSystem);
+        Check(pricedOriginal.Entries.Single().Original.Equals(SqlWriteValue.From(25d)) &&
+            unpricedOriginal.Entries.Single().Original.Value is null &&
+            Transfer().Entries.All(entry=>entry.Id!=unpricedSystem),
+            "Direct original lost native amount or unpriced system.");
+        var directEdit=DirectEdit(pricedOriginal,31.25m,session);
+        var peerEdit=DirectEdit(unpricedOriginal,7.5m,peer);
+        Check(directEdit.Intent.Changes.Count==1 &&
+            directEdit.Intent.Changes.Single().Target==new SqlWriteTarget(SqlWriteEntity.System,pricedSystem,"smr_amount") &&
+            !directEdit.PrepareScope(directEdit.Intent).ConflictsWith(peerEdit.PrepareScope(peerEdit.Intent)) &&
+            !directEdit.PrepareScope(directEdit.Intent).ConflictsWith(same.PrepareScope(same.Intent)),
+            "Direct system scopes are not independent or own a mode write.");
+        var staleDirect=DirectEdit(pricedOriginal,55m,peer);
+        var directSnapshot=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
+        var directGate=new SqlNoteFeedPublicationGate(directSnapshot.View,directSnapshot.Cursor);
+        var directAck=Applied(directEdit.Intent,directEdit);
+        var peerAck=Applied(peerEdit.Intent,peerEdit);
+        Check(directAck.Receipt?.Changes.Count==1 &&
+            Execute(staleDirect.Intent,staleDirect).State==SqlWriteExecutionState.Rejected &&
+            Direct(pricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(31.25d)) &&
+            Direct(unpricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(7.5d)),
+            "Direct system CAS or independent unpriced write failed.");
+        var directRefresh=Await(directSnapshot.ReadNextOwnedSchema32Async(cs,nonce,directGate.TryBegin()!));
+        Check(directRefresh.Next is null && directRefresh.Readback.State==SqlNoteFeedRefreshState.RequiresResync &&
+            directGate.Reject(directRefresh.Readback),"System-only notification did not invalidate financial context.");
+        directGate.Close();
+        current=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
+        Check(current.Summary.DocumentTotals?.Smr==38.75m &&
+            Transfer().Identity.SmrMode.Equals(SqlWriteValue.From("systems")),
+            "Direct amounts did not feed canonical system totals.");
+        var directUndo=directEdit.CreateInverse(session,directAck,Guid.NewGuid());
+        var directUndone=Applied(directUndo.Intent,directUndo);
+        Check(Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original) &&
+            Direct(unpricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(7.5d)),
+            "Direct Undo changed peer system amount.");
+        var directRedo=directUndo.CreateInverse(session,directUndone,Guid.NewGuid());
+        var directRedone=Applied(directRedo.Intent,directRedo);
+        var directRestore=directRedo.CreateInverse(session,directRedone,Guid.NewGuid());
+        Applied(directRestore.Intent,directRestore);
+        var peerUndo=peerEdit.CreateInverse(peer,peerAck,Guid.NewGuid());
+        Applied(peerUndo.Intent,peerUndo);
+        Check(Direct(unpricedSystem).Entries.Single().Original.Value is null &&
+            Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original),
+            "Direct history did not restore native NULL/float.");
+        // Clear is SQL NULL, not zero. A peer can independently replace it;
+        // the original owner's stale inverse must never overwrite that peer.
+        var directClear=DirectEdit(Direct(pricedSystem),null,session);
+        var directCleared=Applied(directClear.Intent,directClear);
+        Check(directCleared.Receipt is { } clearReceipt &&
+            clearReceipt.Changes.Single().After.Value is null &&
+            Direct(pricedSystem).Entries.Single().Original.Value is null,
+            "Direct clear did not preserve SQL NULL.");
+        var directZero=DirectEdit(Direct(pricedSystem),0m,peer);
+        var directZeroed=Applied(directZero.Intent,directZero);
+        Check(directZeroed.Receipt is { } zeroReceipt &&
+            zeroReceipt.Changes.Single().Before.Value is null &&
+            zeroReceipt.Changes.Single().After.Equals(SqlWriteValue.From(0d)) &&
+            Direct(pricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(0d)),
+            "Direct zero was not distinguished from SQL NULL.");
+        var staleClearUndo=directClear.CreateInverse(session,directCleared,Guid.NewGuid());
+        Check(Execute(staleClearUndo.Intent,staleClearUndo).State==SqlWriteExecutionState.Rejected &&
+            Direct(pricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(0d)),
+            "Direct stale inverse overwrote the peer amount.");
+        var directZeroNoOp=DirectEdit(Direct(pricedSystem),0m,session);
+        var directZeroNoOpAck=Applied(directZeroNoOp.Intent,directZeroNoOp);
+        Check(directZeroNoOpAck.Receipt is { } noOpReceipt &&
+            noOpReceipt.Changes.Single().Before.Equals(noOpReceipt.Changes.Single().After),
+            "Direct zero no-op changed the native amount.");
+        var directZeroUndo=directZero.CreateInverse(peer,directZeroed,Guid.NewGuid());
+        Applied(directZeroUndo.Intent,directZeroUndo);
+        var directClearUndo=directClear.CreateInverse(session,directCleared,Guid.NewGuid());
+        Applied(directClearUndo.Intent,directClearUndo);
+        Check(Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original) &&
+            Direct(unpricedSystem).Entries.Single().Original.Value is null &&
+            Transfer().Identity.SmrMode.Equals(SqlWriteValue.From("systems")),
+            "Direct clear/zero inverses changed another system or mode.");
+        // A discount committed after the displayed snapshot is independent
+        // of a direct system amount. Neither the write nor its inverse owns it.
+        var beforePeerDiscount=Direct(pricedSystem);
+        var originalDiscount=beforePeerDiscount.Entries.Single().DirectDiscount ??
+            throw new InvalidDataException("Missing direct discount witness.");
+        var peerDiscount=SqlWriteValue.From(originalDiscount.Value is double rate && rate==17d ? 18d : 17d);
+        void SetFixtureDiscount(SqlWriteValue value)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            AdmitFixtureDrift(conn,tx,SqlSystemSmrTransferCommand.FixtureKind,contract);
+            using var cmd=new SqlCommand("UPDATE dbo.contracts SET discount_percent=@discount WHERE id=@doc;",conn,tx);
+            cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            cmd.Parameters.Add("@discount",SqlDbType.Float).Value=value.Value??DBNull.Value;
+            Check(cmd.ExecuteNonQuery()==1,"Direct discount fixture drift failed.");
+            tx.Commit();
+        }
+        var independentDirect=DirectEdit(beforePeerDiscount,43m,session);
+        SetFixtureDiscount(peerDiscount);
+        try
+        {
+            var independentAck=Applied(independentDirect.Intent,independentDirect);
+            var independentAfter=Direct(pricedSystem).Entries.Single();
+            Check(independentAfter.Original.Equals(SqlWriteValue.From(43d)) &&
+                peerDiscount.Equals(independentAfter.DirectDiscount),"Direct write replaced independent discount.");
+            var independentUndo=independentDirect.CreateInverse(session,independentAck,Guid.NewGuid());
+            Applied(independentUndo.Intent,independentUndo);
+            var independentRestored=Direct(pricedSystem).Entries.Single();
+            Check(independentRestored.Original.Equals(beforePeerDiscount.Entries.Single().Original) &&
+                peerDiscount.Equals(independentRestored.DirectDiscount),"Direct inverse replaced independent discount.");
+        }
+        finally { SetFixtureDiscount(originalDiscount); }
+        // Audit fault must not manufacture a correct receipt before triggers.
+        var discountBeforeFault=Direct(pricedSystem).Entries.Single().DirectDiscount;
+        foreach(var corruptDiscount in new[]{false,true})
+        {
+            var directFault=DirectEdit(Direct(pricedSystem),42m,session);
+            var directPrepared=SqlWriteExecutor.Prepare(directFault.Intent,directFault);
+            using(var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var fault=faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn,fault,nonce);
+                var prior=SqlWritePreparation.Read(faultConn,fault,directPrepared.ExecutionScope,directPrepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(prior.State==SqlWriteJournalState.NotRecorded,"Direct amount fault requires fresh intent.");
+                using var trigger=new SqlCommand(corruptDiscount ? """
+                    CREATE TRIGGER dbo.s1_fixture_direct_system_after_audit ON dbo.change_log AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE c SET discount_percent=CASE WHEN c.discount_percent=17 THEN 18 ELSE 17 END
+                        FROM dbo.contracts c
+                        WHERE EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=c.id AND i.entity=N'contract');
+                    END;
+                    """ : """
+                    CREATE TRIGGER dbo.s1_fixture_direct_system_after_audit ON dbo.change_log AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE sy SET smr_amount=999 FROM dbo.systems sy
+                        WHERE sy.smr_amount=42 AND EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=sy.contract_id AND i.entity=N'contract');
+                    END;
+                    """,faultConn,fault);
+                trigger.ExecuteNonQuery();
+                var refused=false;
+                try { _=directFault.Apply(faultConn,fault,directFault.Intent); }
+                catch(SqlWriteDependencyException ex) when(ex.Message=="Direct system amount verification changed identity, amount or unrelated articles.")
+                { refused=true; }
+                finally { fault.Rollback(); }
+                Check(refused,corruptDiscount ? "Direct system accepted post-audit changed discount." :
+                    "Direct system accepted post-audit changed amount.");
+            }
+            var afterFault=Direct(pricedSystem).Entries.Single();
+            Check(afterFault.Original.Equals(pricedOriginal.Entries.Single().Original) &&
+                discountBeforeFault is not null && discountBeforeFault.Equals(afterFault.DirectDiscount),
+                "Faulted direct edit modified the original or discount.");
+        }
+        using(var cleanup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=cleanup.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(cleanup,tx,SqlSystemSmrTransferCommand.FixtureKind,contract);
+            using var delete=new SqlCommand("DELETE dbo.systems WHERE id=@system AND contract_id=@doc AND smr_amount IS NULL;",cleanup,tx);
+            delete.Parameters.Add("@system",SqlDbType.BigInt).Value=unpricedSystem;
+            delete.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            Check(delete.ExecuteNonQuery()==1,"Direct system fixture cleanup failed.");
+            tx.Commit();
+        }
         var transferUndo=transfer.CreateInverse(session,transferAck,Guid.NewGuid());
         var transferUndone=Applied(transferUndo.Intent,transferUndo);
         var transferRedo=transferUndo.CreateInverse(session,transferUndone,Guid.NewGuid());
@@ -208,6 +464,28 @@ internal static class SqlSchema32StructuralChecks
             distribution.Totals.Single(t=>t.Id==stages[0].Stage).Materials==4m &&
             distribution.Totals.Single(t=>t.Id==stages[3].Stage).Materials==10m,
             "Scoped distribution lost allocations, remainder or canonical totals.");
+        var ownedMoneyCards=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            stages.Select(stage=>SqlServerStages.ReadStageMoneyCore(conn,tx,stage.Stage,ct)).ToArray(),default));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            // The owned fixture has no concurrent writer at this point.
+            // Compare the unchanged separate-reader route against Snapshot batching.
+            var separate=SqlServerStages.ReadStageDistributionCore(conn,stages[0].Full,tx,default);
+            Check(separate.Stages.SequenceEqual(distribution.Stages) && separate.Remaining==distribution.Remaining &&
+                separate.Rows.Count==distribution.Rows.Count &&
+                separate.Rows.Zip(distribution.Rows).All(pair=>
+                    pair.First.PerStage.SequenceEqual(pair.Second.PerStage) &&
+                    pair.First.StageFormulas.SequenceEqual(pair.Second.StageFormulas) &&
+                    (pair.First with { PerStage=pair.Second.PerStage,StageFormulas=pair.Second.StageFormulas })==pair.Second),
+                "Batched stage distribution changed membership, formulas, order or allocation.");
+            Check(stages.Select(stage=>SqlServerStages.ReadStageMoneyCore(conn,tx,stage.Stage))
+                .SequenceEqual(ownedMoneyCards),
+                "Snapshot stage money header changed sibling-signature state or financial presentation.");
+            tx.Commit();
+        }
+        Pass("s1_schema32_stage_distribution_snapshot_batch_parity");
         SqlStageRenameCommand.Original Stage(int index)=>Await(SqlStageRenameCommand.CaptureOwnedSchema32Async(
             cs,nonce,stages[index].Full,stages[index].Stage));
         SqlStageRenameCommand StageRename(int index,string name,Guid owner)=>SqlStageRenameCommand.CreateOwnedSchema32(
@@ -248,16 +526,102 @@ internal static class SqlSchema32StructuralChecks
         var stageUndone=Applied(stageUndo.Intent,stageUndo);
         Check(Stage(0).Name==stageBasis.Name && Stage(1).Name=="S1 stage parent — Second renamed","Stage inverse restored foreign name.");
         var stageRedo=stageUndo.CreateInverse(session,stageUndone,Guid.NewGuid());
-        Applied(stageRedo.Intent,stageRedo);
+        var stageRedone=Applied(stageRedo.Intent,stageRedo);
+        // Only the owner of the actual receipt can invert a stage rename.
+        try
+        {
+            _=stageRedo.CreateInverse(peer,stageRedone,Guid.NewGuid());
+            throw new Exception("Peer accepted own-stage rename receipt.");
+        }
+        catch(InvalidOperationException) { }
+        var delayedRenameUndo=stageRedo.CreateInverse(session,stageRedone,Guid.NewGuid());
+        var historyPeerStageRename=StageRename(0,"Peer renamed",peer);
+        var historyPeerStageRenameAck=Applied(historyPeerStageRename.Intent,historyPeerStageRename);
+        Check(Execute(delayedRenameUndo.Intent,delayedRenameUndo).State==SqlWriteExecutionState.Rejected &&
+            Stage(0).Name=="S1 stage parent — Peer renamed" &&
+            Stage(1).Name=="S1 stage parent — Second renamed",
+            "Stale stage rename inverse overwrote the peer's name.");
+        var historyPeerStageRenameUndo=historyPeerStageRename.CreateInverse(peer,historyPeerStageRenameAck,Guid.NewGuid());
+        Applied(historyPeerStageRenameUndo.Intent,historyPeerStageRenameUndo);
+        Check(Stage(0).Name=="S1 stage parent — First renamed",
+            "Peer rename inverse did not preserve the previous own rename.");
         foreach(var index in new[]{2,3})
         {
             try { _=Stage(index); throw new Exception("Locked or automatic rest rename admitted."); }
             catch(SqlWriteDependencyException) { }
         }
         Pass("s1_schema32_stage_rename_exact_inverse_sibling_scope_and_guard");
+        var nativeStage=Stage(0);
+        var nativePeer=Stage(1);
+        var nativeRename=StageRename(0,"physical rename proof",session);
+        var nativePrepared=SqlWriteExecutor.Prepare(nativeRename.Intent,nativeRename);
+        void ProbeNativeRename(Action<SqlConnection,SqlTransaction> probe)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,nativePrepared.ExecutionScope,nativePrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Stage fault required exact admitted operation.");
+            try { probe(conn,fault); }
+            finally { fault.Rollback(); }
+            Check(Stage(0)==nativeStage && Stage(1)==nativePeer,"Stage fault leaked changes.");
+        }
+        ProbeNativeRename((conn,fault)=>
+        {
+            // Exercise the real UPDATE predicate after the original has gone
+            // stale, without relying on process timing or app-level checks.
+            using var bump=new SqlCommand("UPDATE dbo.contracts SET name=name+N' ' WHERE id=@id;",conn,fault);
+            bump.Parameters.Add("@id",SqlDbType.BigInt).Value=nativeStage.StageId;
+            Check(bump.ExecuteNonQuery()==1,"Missing stage for exact name CAS.");
+            try
+            {
+                SqlServerStages.WriteStageName(conn,fault,nativeStage.FullId,nativeStage.StageId,
+                    "must not overwrite",expectedName:nativeStage.Name);
+                throw new InvalidOperationException("SQL name CAS ignored a trailing space.");
+            }
+            catch(DBConcurrencyException ex) when(ex.Message=="Этап изменил принадлежность или исходное название.") { }
+            var inside=SqlStageRenameCommand.Read(conn,fault,nativeStage.FullId,nativeStage.StageId);
+            Check(inside.Name==nativeStage.Name+" ","Exact SQL CAS overwrote the new original.");
+        });
+        ProbeNativeRename((conn,fault)=>
+        {
+            var stageId=nativeStage.StageId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_stage_rename_parent_fault ON dbo.contracts AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                    IF NOT UPDATE(name) RETURN;
+                    UPDATE f SET name=N'Injected parent rename'
+                    FROM dbo.contracts f JOIN inserted i ON i.stage_of=f.id WHERE i.id={stageId};
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            nativeRename.Validate(conn,fault,nativePrepared.Intent);
+            try
+            {
+                _=nativeRename.Apply(conn,fault,nativePrepared.Intent);
+                throw new InvalidOperationException("Stage receipt ignored parent name changed by trigger.");
+            }
+            catch(InvalidDataException ex) when(ex.Message=="Переименование этапа не подтверждено.") { }
+        });
+        Pass("s1_schema32_stage_rename_native_cas_and_post_dml_parent_readback");
         var delayedStage=StageRename(1,"delayed stage",session);
         // First signed target must preview the same parent amounts as legacy
         // SyncParentMoney, without actually assigning it in the read transaction.
+        var beforeAllocation=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,stages[0].Stage,"kp",ct,
+                stageGroupHint:true),default));
+        Check(beforeAllocation.StageGroup && !beforeAllocation.StageGroupAllocated,
+            "Unallocated stage acquired independent money mode.");
+        try
+        {
+            _=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,beforeAllocation,Guid.NewGuid(),session,
+                new Dictionary<SqlTotalsArticle,decimal?>{[SqlTotalsArticle.PnrAmount]=11m});
+            throw new Exception("Proportional stage PNR admitted as independent.");
+        }
+        catch(SqlWriteDependencyException) { }
         var targetBasis=StageTargetBasis(0);
         Check(targetBasis.Money.Mode.Equals(SqlWriteValue.From("percent")) &&
             targetBasis.ParentSmr==100m && targetBasis.ParentTransport==14m,"Incorrect prospective stage parent money.");
@@ -265,6 +629,12 @@ internal static class SqlSchema32StructuralChecks
         var emptyAck=Applied(emptyTarget.Intent,emptyTarget);
         Check(emptyAck.Receipt?.Changes.Count==1 && StageTargetBasis(0).Money.Mode.Equals(SqlWriteValue.From("percent")),
             "NULL target unexpectedly recalculated unsigned parent.");
+        try
+        {
+            _=emptyTarget.CreateInverse(session,emptyAck,Guid.NewGuid());
+            throw new Exception("Unchanged stage target became a history step.");
+        }
+        catch(InvalidOperationException) { }
         var assignTarget=StageTarget(0,123m,session);
         var staleTarget=StageTarget(1,456m,peer);
         Check(assignTarget.PrepareScope(assignTarget.Intent).ConflictsWith(delayedStage.PrepareScope(delayedStage.Intent)) &&
@@ -279,6 +649,12 @@ internal static class SqlSchema32StructuralChecks
             "Stage target and parent money not confirmed atomically.");
         Check(Execute(staleTarget.Intent,staleTarget).State==SqlWriteExecutionState.Rejected,
             "Stale stage-group target accepted.");
+        try
+        {
+            _=assignTarget.CreateInverse(session,targetAck,Guid.NewGuid());
+            throw new Exception("Signed stage target became a reversible cell edit.");
+        }
+        catch(InvalidOperationException) { }
         try { _=StageTargetBasis(0); throw new Exception("Signed stage target editable."); }
         catch(SqlWriteDependencyException) { }
         try { _=Stage(0); throw new Exception("Signed stage name editable."); }
@@ -306,6 +682,159 @@ internal static class SqlSchema32StructuralChecks
             dialogBasis.Money.Transport==3m && dialogBasis.Money.Materials==6m &&
             dialogBasis.Systems.Count==1 && dialogBasis.Systems[0].Name=="S1 stage system",
             "Stage dialog did not use the exact scoped money snapshot.");
+        // Direct internal articles belong to individual documents, not the
+        // parent client-money aggregate. Use the existing stage group after
+        // the first allocated target and retain signed internal cost policy.
+        SqlTotalsArticleOriginal StageArticles(long id)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,id,"kp",ct,
+                includeTransportNote:true,stageGroupHint:true),default));
+        SqlTotalsArticleCommand StageExpense(SqlTotalsArticleOriginal basis,SqlTotalsArticle article,decimal? value,Guid owner)=>
+            SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),owner,
+                new Dictionary<SqlTotalsArticle,decimal?>{[article]=value});
+        var stageCostBasis=StageArticles(stages[1].Stage);
+        var fullCostBasis=StageArticles(stages[1].Full);
+        var signedCostBasis=StageArticles(stages[2].Stage);
+        Check(stageCostBasis.StageGroup && fullCostBasis.StageGroup &&
+            stageCostBasis.LegalOwner?.StageOf==stages[1].Full &&
+            fullCostBasis.LegalOwner?.StageOf is null &&
+            signedCostBasis.Locked.Value is true,"Stage direct expense ownership or signature policy is not exact.");
+        try { _=StageArticles(stages[3].Stage); throw new Exception("Automatic rest cost editor admitted."); }
+        catch(SqlWriteDependencyException) { }
+        var allocatedTargetBasis=StageArticles(stages[0].Stage);
+        Check(stageCostBasis.StageGroupAllocated && fullCostBasis.StageGroupAllocated &&
+            allocatedTargetBasis.StageHasTarget && !stageCostBasis.StageHasTarget,"Missing exact stage allocation flags.");
+        foreach(var blockedArticleBasis in new[]{stageCostBasis,fullCostBasis,signedCostBasis,allocatedTargetBasis})
+        foreach(var article in SqlTotalsArticlePolicy.Articles.Where(a=>SqlTotalsArticlePolicy.IsClient(a) &&
+            (a!=SqlTotalsArticle.PnrAmount || blockedArticleBasis.Locked.Value is true || blockedArticleBasis.StageHasTarget)))
+        {
+            try { _=StageExpense(blockedArticleBasis,article,100m,session); throw new Exception("Stage derived client article admitted as independent scalar."); }
+            catch(SqlWriteDependencyException) { }
+        }
+        var stageCost=StageExpense(stageCostBasis,SqlTotalsArticle.PnrCost,42.5m,session);
+        var fullCost=StageExpense(fullCostBasis,SqlTotalsArticle.PnrCost,17.5m,peer);
+        var signedCost=StageExpense(signedCostBasis,SqlTotalsArticle.ReserveCost,23m,peer);
+        Check(!stageCost.PrepareScope(stageCost.Intent).ConflictsWith(fullCost.PrepareScope(fullCost.Intent)) &&
+            !stageCost.PrepareScope(stageCost.Intent).ConflictsWith(signedCost.PrepareScope(signedCost.Intent)),
+            "Independent stage expenses acquired an exclusive group scope.");
+        var fullCostAck=Applied(fullCost.Intent,fullCost);
+        var signedCostAck=Applied(signedCost.Intent,signedCost);
+        var stageCostAck=Applied(stageCost.Intent,stageCost);
+        Check(StageArticles(stages[1].Stage).Value(SqlTotalsArticle.PnrCost).Equals(SqlWriteValue.From(42.5d)) &&
+            StageArticles(stages[1].Full).Value(SqlTotalsArticle.PnrCost).Equals(SqlWriteValue.From(17.5d)) &&
+            StageArticles(stages[2].Stage).Value(SqlTotalsArticle.ReserveCost).Equals(SqlWriteValue.From(23d)) &&
+            StageMoneyBasis().Digest==dialogBasis.Original.Digest,
+            "Stage expense changed another document or a derived client-money aggregate.");
+        var stageCostUndo=stageCost.CreateInverse(session,stageCostAck,Guid.NewGuid());
+        var stageCostUndoAck=Applied(stageCostUndo.Intent,stageCostUndo);
+        Check(StageArticles(stages[1].Stage).Value(SqlTotalsArticle.PnrCost).Equals(stageCostBasis.Value(SqlTotalsArticle.PnrCost)) &&
+            StageArticles(stages[1].Full).Value(SqlTotalsArticle.PnrCost).Equals(SqlWriteValue.From(17.5d)),
+            "Stage expense inverse overwrote the parent's expense.");
+        var stageCostRedo=stageCostUndo.CreateInverse(session,stageCostUndoAck,Guid.NewGuid());
+        var stageCostRedoAck=Applied(stageCostRedo.Intent,stageCostRedo);
+        var stageCostReset=stageCostRedo.CreateInverse(session,stageCostRedoAck,Guid.NewGuid());
+        Applied(stageCostReset.Intent,stageCostReset);
+        var fullCostReset=fullCost.CreateInverse(peer,fullCostAck,Guid.NewGuid());
+        Applied(fullCostReset.Intent,fullCostReset);
+        var signedCostReset=signedCost.CreateInverse(peer,signedCostAck,Guid.NewGuid());
+        Applied(signedCostReset.Intent,signedCostReset);
+        Check(StageArticles(stages[1].Stage).Value(SqlTotalsArticle.PnrCost).Equals(stageCostBasis.Value(SqlTotalsArticle.PnrCost)) &&
+            StageArticles(stages[1].Full).Value(SqlTotalsArticle.PnrCost).Equals(fullCostBasis.Value(SqlTotalsArticle.PnrCost)) &&
+            StageArticles(stages[2].Stage).Value(SqlTotalsArticle.ReserveCost).Equals(signedCostBasis.Value(SqlTotalsArticle.ReserveCost)) &&
+            StageMoneyBasis().Digest==dialogBasis.Original.Digest,"Stage expense history did not restore native values.");
+        // After the first target the existing proportional refresh no longer
+        // rewrites PNR, and the parent aggregate sums only SMR/transport.
+        var stagePnr=StageExpense(StageArticles(stages[1].Stage),SqlTotalsArticle.PnrAmount,45m,session);
+        var fullPnr=StageExpense(StageArticles(stages[1].Full),SqlTotalsArticle.PnrAmount,19m,peer);
+        Check(!stagePnr.PrepareScope(stagePnr.Intent).ConflictsWith(fullPnr.PrepareScope(fullPnr.Intent)),
+            "Independent PNR fields in allocated stage group have conflicting scopes.");
+        var fullPnrAck=Applied(fullPnr.Intent,fullPnr);
+        var stagePnrAck=Applied(stagePnr.Intent,stagePnr);
+        var afterPnr=StageMoneyBasis();
+        Check(StageArticles(stages[1].Stage).Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(45d)) &&
+            StageArticles(stages[1].Full).Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(19d)) &&
+            afterPnr.Money.Smr.Equals(dialogBasis.Original.Money.Smr) &&
+            afterPnr.Money.Transport.Equals(dialogBasis.Original.Money.Transport),
+            "Independent PNR altered parent aggregate or sibling amount.");
+        var stagePnrReset=stagePnr.CreateInverse(session,stagePnrAck,Guid.NewGuid());
+        Applied(stagePnrReset.Intent,stagePnrReset);
+        Check(StageArticles(stages[1].Full).Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(19d)),
+            "Stage PNR history touched parent PNR.");
+        var fullPnrReset=fullPnr.CreateInverse(peer,fullPnrAck,Guid.NewGuid());
+        Applied(fullPnrReset.Intent,fullPnrReset);
+        Check(StageArticles(stages[1].Stage).Value(SqlTotalsArticle.PnrAmount).Equals(stageCostBasis.Value(SqlTotalsArticle.PnrAmount)) &&
+            StageArticles(stages[1].Full).Value(SqlTotalsArticle.PnrAmount).Equals(fullCostBasis.Value(SqlTotalsArticle.PnrAmount)) &&
+            StageMoneyBasis().Digest==dialogBasis.Original.Digest,"Independent PNR history did not restore native evidence.");
+        // Header/Totals single-article input must not round the other
+        // native amount or change SMR mode. The same stage group receipt
+        // proves the parent and preserves the exact own inverse.
+        var directStageBasis=StageArticles(stages[1].Stage);
+        SqlStageTargetCommand DirectStage(SqlTotalsArticleOriginal shown, SqlTotalsArticle article, decimal? value)=>
+            SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce,StageMoneyBasis(),shown,
+                article,value,Guid.NewGuid(),session);
+        Check(directStageBasis.CanUseStageMoneyArticle(SqlTotalsArticle.SmrAmount) &&
+            directStageBasis.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount) &&
+            !fullCostBasis.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount) &&
+            !allocatedTargetBasis.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount),
+            "Direct stage aggregate article capability is not local to an editable allocated stage.");
+        var directSmr=DirectStage(directStageBasis,SqlTotalsArticle.SmrAmount,43.123456m);
+        var directSmrAck=Applied(directSmr.Intent,directSmr);
+        var afterDirectSmr=StageArticles(stages[1].Stage);
+        Check(afterDirectSmr.Value(SqlTotalsArticle.SmrAmount).Equals(SqlWriteValue.From(43.123456d)) &&
+            afterDirectSmr.Value(SqlTotalsArticle.TransportAmount).Equals(directStageBasis.Value(SqlTotalsArticle.TransportAmount)) &&
+            afterDirectSmr.SmrMode.Equals(directStageBasis.SmrMode),
+            "Single SMR input rounded another article or changed mode.");
+        try
+        {
+            _=DirectStage(directStageBasis,SqlTotalsArticle.TransportAmount,7m);
+            throw new Exception("Stale displayed stage money accepted.");
+        }
+        catch(SqlWriteDependencyException) { }
+        var directTransport=DirectStage(afterDirectSmr,SqlTotalsArticle.TransportAmount,null);
+        var directTransportAck=Applied(directTransport.Intent,directTransport);
+        var directAfter=StageArticles(stages[1].Stage);
+        var directParent=StageMoneyBasis();
+        Check(directAfter.Value(SqlTotalsArticle.TransportAmount).Value is null &&
+            directAfter.Value(SqlTotalsArticle.SmrAmount).Equals(afterDirectSmr.Value(SqlTotalsArticle.SmrAmount)) &&
+            directParent.Money.Smr.Equals(SqlWriteValue.From((double)directParent.ParentSmr)) &&
+            directParent.Money.Transport.Equals(SqlWriteValue.From((double)directParent.ParentTransport)),
+            "Direct nullable transport or parent totals not confirmed.");
+        var directReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>directTransport.ReadReceiptValues(conn,tx,ct),default));
+        Check(directTransportAck.Receipt!.Changes.All(c=>directReadback.TryGetValue(c.Target,out var v)&&v.Equals(c.After)),
+            "Direct stage receipt failed exact parent readback.");
+        Check(directParent.Money.Stages.All(s=>s.Mode.Value is "sum"),
+            "Missing sum-only stage readback fixture.");
+        using(var sumConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var sumDrift=sumConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(sumConn,sumDrift,SqlStageTargetCommand.FixtureKind,stages[1].Full);
+            using var change=new SqlCommand("UPDATE dbo.contracts SET pnr_amount=ISNULL(pnr_amount,0)+10 WHERE id=@rest;",sumConn,sumDrift);
+            change.Parameters.Add("@rest",SqlDbType.BigInt).Value=stages[3].Stage;
+            Check(SqlDmlCount.Execute(change)==1,"Missing independent stage article fixture.");
+            var independentReadback=directTransport.ReadReceiptValues(sumConn,sumDrift,default);
+            Check(directTransportAck.Receipt!.Changes.All(c=>independentReadback[c.Target].Equals(c.After)),
+                "Independent sibling PNR invalidated the stage money receipt.");
+            change.CommandText="UPDATE dbo.contracts SET smr_amount=ISNULL(smr_amount,0)+10 WHERE id=@rest;";
+            Check(SqlDmlCount.Execute(change)==1,"Missing sum-only sibling drift fixture.");
+            try
+            {
+                _=directTransport.ReadReceiptValues(sumConn,sumDrift,default);
+                throw new InvalidOperationException("Sum-only readback accepted stale derived parent money.");
+            }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Денежные итоги полного КП не совпадают с расчётом этапов.") { }
+            finally { sumDrift.Rollback(); }
+        }
+        Check(StageMoneyBasis().Digest==directParent.Digest,"Rollback-only sum drift escaped its transaction.");
+        var directTransportUndo=directTransport.CreateInverse(session,directTransportAck,Guid.NewGuid());
+        var directTransportUndoAck=Applied(directTransportUndo.Intent,directTransportUndo);
+        var directTransportRedo=directTransportUndo.CreateInverse(session,directTransportUndoAck,Guid.NewGuid());
+        var directTransportRedoAck=Applied(directTransportRedo.Intent,directTransportRedo);
+        var directTransportReset=directTransportRedo.CreateInverse(session,directTransportRedoAck,Guid.NewGuid());
+        Applied(directTransportReset.Intent,directTransportReset);
+        var directSmrReset=directSmr.CreateInverse(session,directSmrAck,Guid.NewGuid());
+        Applied(directSmrReset.Intent,directSmrReset);
+        Check(StageMoneyBasis().Digest==dialogBasis.Original.Digest,
+            "Direct stage article history did not restore the original group.");
         var explicitBasis=dialogBasis.Original;
         var explicitMoney=SqlStageTargetCommand.CreateMoneyOwnedSchema32(nonce,explicitBasis,41.25m,8.75m,null,Guid.NewGuid(),session);
         var staleMoney=SetStageMoney(99m,99m,peer);
@@ -538,6 +1067,13 @@ internal static class SqlSchema32StructuralChecks
             using var cmd=new SqlCommand("SELECT id FROM dbo.contracts WHERE name=N'S1 creation parent'",conn,tx);
             return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
         },default));
+        var emptyStageDistribution=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(emptyStageDistribution.Stages.Count==0 && emptyStageDistribution.Remaining is null &&
+            emptyStageDistribution.Totals.Count==0 && emptyStageDistribution.Rows.Single().Qty==10m &&
+            emptyStageDistribution.Rows.Single().Rest==10m &&
+            emptyStageDistribution.Rows.Single().PerStage.Length==0 &&
+            emptyStageDistribution.Rows.Single().StageFormulas.Count==0,
+            "Empty stage batch lost full KP roots or fabricated a remainder document.");
         // Repeated external directory references must survive deletion and
         // restoration without losing the root/component source relationships.
         long creationCatalog;
@@ -633,6 +1169,16 @@ internal static class SqlSchema32StructuralChecks
         }
         var allocate=Allocation(3m,"=1+2",session);
         var staleAllocation=Allocation(4m,null,peer);
+        var displayed=createdDistribution.Cursor;
+        var broken=new SqlWriteFeedCursor(displayed.ProtocolEpoch,displayed.Version,
+            displayed.TrackingStartVersion,displayed.JournalTableObjectId==int.MaxValue ? 1 : displayed.JournalTableObjectId+1);
+        try
+        {
+            _=Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(cs,nonce,creationParent,createdId,
+                [allocationSource],displayed:broken));
+            throw new InvalidOperationException("Stage capture accepted a replaced journal in the same epoch.");
+        }
+        catch(InvalidOperationException ex) when(ex.Message=="S-01: недоступен согласованный снимок. Обновите данные.") { }
         Check(!allocate.PrepareScope(allocate.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
             "Stage allocation scope is not parent-local.");
         var allocated=Applied(allocate.Intent,allocate);
@@ -645,6 +1191,71 @@ internal static class SqlSchema32StructuralChecks
             "Allocation, components, formula or derived money not confirmed.");
         Check(Execute(staleAllocation.Intent,staleAllocation).State==SqlWriteExecutionState.Rejected,
             "Stale stage allocation applied.");
+
+        // A note on the full KP is the existing scalar business operation.
+        // Allocation holds an exclusive state fence for the full document;
+        // it must not copy a racing source note into stage/rest.
+        var linkedOriginal=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            [(creationParent,allocationSource)],estimateNoteOnly:true).Single();
+        var linkedEdit=SqlSchema32NoteCommand.Create(nonce,linkedOriginal,Guid.NewGuid(),peer,"S1 linked source note");
+        Check(allocate.PrepareScope(allocate.Intent).ConflictsWith(linkedEdit.PrepareScope(linkedEdit.Intent)),
+            "Stage allocation and source note lacked a shared transaction fence.");
+        string LinkedStageNotes()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT (SELECT p.id,p.note FROM dbo.positions p
+                    JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id IN(@stage,@rest)
+                    ORDER BY p.id FOR JSON PATH, INCLUDE_NULL_VALUES);
+                """,conn,tx);
+            cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=createdId;
+            cmd.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+            return (string)SqlReadCancellation.Scalar(cmd,ct)!;
+        },default));
+        var linkedBefore=LinkedStageNotes();
+        var linkedAck=Applied(linkedEdit.Intent,linkedEdit);
+        Check(LinkedStageNotes()==linkedBefore &&
+            Equals(SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+                [(creationParent,allocationSource)],estimateNoteOnly:true).Single().OriginalNote.Value,"S1 linked source note"),
+            "Source note changed stage/rest or was not confirmed.");
+        var linkedInverse=linkedEdit.CreateInverse(peer,linkedAck,Guid.NewGuid());
+        Applied(linkedInverse.Intent,linkedInverse);
+        Check(LinkedStageNotes()==linkedBefore &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+                [(creationParent,allocationSource)],estimateNoteOnly:true).Single().OriginalNote.Equals(linkedOriginal.OriginalNote),
+            "Source note inverse changed stage/rest or lost native evidence.");
+        Pass("s1_schema32_estimate_note_stage_source_fence_and_history");
+
+        // A direct stage edit owns that physical row, not its source or
+        // computed remainder; allocation's state fence must still conflict.
+        var directStageRow=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@stage AND p.stage_src=@source AND p.parent_id IS NULL;
+                """,conn,tx);
+            cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=createdId;
+            cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=allocationSource;
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
+        },default));
+        SqlNoteWriteBaseline DirectStageNote() =>
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(createdId,directStageRow)],estimateNoteOnly:true).Single();
+        var directStageOriginal=DirectStageNote();
+        Check(directStageOriginal.NoteOwner?.StageOf==creationParent &&
+            directStageOriginal.StageSourceId==allocationSource,"Missing exact stage/source note identity.");
+        var directStageWrite=SqlSchema32NoteCommand.Create(nonce,directStageOriginal,Guid.NewGuid(),session,"S1 direct stage note");
+        Check(allocate.PrepareScope(allocate.Intent).ConflictsWith(directStageWrite.PrepareScope(directStageWrite.Intent)),
+            "Direct stage note does not share the allocation fence.");
+        var directStageAck=Applied(directStageWrite.Intent,directStageWrite);
+        Check(Equals(DirectStageNote().OriginalNote.Value,"S1 direct stage note") &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(creationParent,allocationSource)],
+                estimateNoteOnly:true).Single().OriginalNote.Equals(linkedOriginal.OriginalNote),
+            "Direct stage note overwrote its source.");
+        var directStageUndo=directStageWrite.CreateInverse(session,directStageAck,Guid.NewGuid());
+        Applied(directStageUndo.Intent,directStageUndo);
+        Check(LinkedStageNotes()==linkedBefore && DirectStageNote().OriginalNote.Equals(directStageOriginal.OriginalNote),
+            "Direct stage note inverse failed to restore exact values.");
+        Pass("s1_schema32_estimate_note_direct_stage_owner_and_inverse");
         SqlStageTargetCommand Proportional(Guid owner)=>SqlStageTargetCommand.CreateMoneyOwnedSchema32(
             nonce,Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,creationParent,createdId)),
             999m,999m,null,Guid.NewGuid(),owner);
@@ -674,22 +1285,24 @@ internal static class SqlSchema32StructuralChecks
             "Unsigned proportional refresh used manual values or changed parent.");
         Pass("s1_schema32_stage_unsigned_proportional_exact_receipt");
         // Owned fixture only: simulate a drifted derived component whose
-        // parent quantity remains correct. A formula-only edit must repair
+        // parent quantity remains correct. The one-ULP drift is invisible
+        // at displayed precision. A formula-only edit must repair
         // it in the same transaction, without a second allocation writer.
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
             using var drift=new SqlCommand("""
-                UPDATE p SET qty=999 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                UPDATE p SET qty=@qty FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE sy.contract_id=@rest AND p.parent_id IS NOT NULL AND p.name=N'S1 creation component'
                 """,conn,tx);
+            drift.Parameters.Add("@qty",SqlDbType.Float).Value=Math.BitIncrement(2.8d);
             drift.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
             Check(drift.ExecuteNonQuery()==1,"Missing owned rest component.");
             tx.Commit();
         }
-        var formulaOnly=Allocation(3m,"=2+1",session);
-        Applied(formulaOnly.Intent,formulaOnly);
+        var repairRestComponent=Allocation(3m,"=2+1",session);
+        Applied(repairRestComponent.Intent,repairRestComponent);
         var repaired=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             using var cmd=new SqlCommand("""
@@ -700,14 +1313,222 @@ internal static class SqlSchema32StructuralChecks
             return SqlReadCancellation.Scalar(cmd,ct);
         },default));
         Check(Equals(repaired,2.8d),"Existing rest component was not repaired when root quantity stayed unchanged.");
+        // A derived root that differs by one native ULP must also be repaired,
+        // even though its decimal/display quantity still equals the expected rest.
+        (long Id,double Qty) ReadRestRoot()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT p.id,p.qty FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@rest AND p.parent_id IS NULL AND p.name=N'S1 creation source'
+                """,conn,tx);
+            cmd.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+            using var read=SqlReadCancellation.ExecuteReader(cmd,ct);
+            if(!read.Read()) throw new InvalidDataException("Missing derived rest root.");
+            var value=(SqlInteger.ReadInt64(read,0),read.GetDouble(1));
+            if(read.Read() || read.NextResult()) throw new InvalidDataException("Ambiguous derived rest root.");
+            return value;
+        },default));
+        var restRootBefore=ReadRestRoot();
+        Check(restRootBefore.Qty==7d,"Unexpected rest root fixture quantity.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var drift=new SqlCommand("UPDATE dbo.positions SET qty=@qty WHERE id=@id",conn,tx);
+            drift.Parameters.Add("@qty",SqlDbType.Float).Value=Math.BitIncrement(restRootBefore.Qty);
+            drift.Parameters.Add("@id",SqlDbType.BigInt).Value=restRootBefore.Id;
+            Check(drift.ExecuteNonQuery()==1,"Missing owned rest root.");
+            tx.Commit();
+        }
+        Check(ReadRestRoot().Qty==Math.BitIncrement(restRootBefore.Qty),"Root drift fixture did not persist.");
+        var repairRestRoot=Allocation(3m,"=1+2",session);
+        Applied(repairRestRoot.Intent,repairRestRoot);
+        Check(ReadRestRoot()==restRootBefore,
+            "Hidden native rest quantity drift was not repaired in place.");
+        Pass("s1_schema32_stage_existing_rest_exact_root_and_component_refresh");
+        // Malformed derived formulas must reject even if all displayed quantities
+        // were already correct. Use an owned-fixture drift, never a business bypass.
+        string? ReplaceRestFormula(string? value)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var patch=new SqlCommand("""
+                DECLARE @old TABLE(formulas nvarchar(max) NULL);
+                UPDATE p SET formulas=@f OUTPUT DELETED.formulas INTO @old
+                FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@rest AND p.parent_id IS NOT NULL AND p.name=N'S1 creation component';
+                IF (SELECT COUNT(*) FROM @old)<>1 THROW 51000,N'Expected one synthetic rest child',1;
+                SELECT formulas FROM @old;
+                """,conn,tx);
+            patch.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+            patch.Parameters.Add("@f",SqlDbType.NVarChar,-1).Value=(object?)value??DBNull.Value;
+            var old=patch.ExecuteScalar() as string;
+            tx.Commit();
+            return old;
+        }
+        string AllocationRollbackEvidence()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var snapshot=new SqlCommand("""
+                SELECT (SELECT c.id,c.smr_amount,c.transport_amount,c.pnr_amount
+                    FROM dbo.contracts c WHERE c.id IN(@full,@stage,@rest)
+                    ORDER BY c.id FOR JSON PATH, INCLUDE_NULL_VALUES) AS amounts,
+                    (SELECT p.id,p.qty,p.formulas,p.parent_id,p.stage_src
+                    FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id IN(@full,@stage,@rest)
+                    ORDER BY p.id FOR JSON PATH, INCLUDE_NULL_VALUES) AS positions,
+                    (SELECT COUNT_BIG(*) FROM dbo.change_log
+                    WHERE contract_id IN(@full,@stage,@rest)) AS audits;
+                """,conn,tx);
+            snapshot.Parameters.Add("@full",SqlDbType.BigInt).Value=creationParent;
+            snapshot.Parameters.Add("@stage",SqlDbType.BigInt).Value=createdId;
+            snapshot.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+            using var read=SqlReadCancellation.ExecuteReader(snapshot,ct);
+            if(!read.Read()) throw new InvalidDataException("Missing owned rollback evidence.");
+            return read.GetString(0)+"\n"+read.GetString(1)+"\n"+read.GetInt64(2).ToString(
+                System.Globalization.CultureInfo.InvariantCulture);
+        },default));
+        var preservedRestFormula=ReplaceRestFormula("{");
+        try
+        {
+            // Same quantity skips SetQtyCore for the rest: proves the new verifier.
+            ExpectMalformedRollback(3m,"=3+0",nameof(InvalidDataException));
+            // Changed quantity also reaches the old strict child normalizer:
+            // stage quantities/money are already being refreshed in this transaction.
+            ExpectMalformedRollback(4m,"=2+2",nameof(InvalidOperationException));
+
+            void ExpectMalformedRollback(decimal qty,string formula,string errorType)
+            {
+                var rejectedAllocation=Allocation(qty,formula,session);
+                var expectedRollback=AllocationRollbackEvidence();
+                var rejected=Execute(rejectedAllocation.Intent,rejectedAllocation);
+                Check(rejected.State==SqlWriteExecutionState.Rejected &&
+                    rejected.ErrorType==errorType && rejected.Receipt is null &&
+                    expectedRollback==AllocationRollbackEvidence(),
+                    "Malformed derived formula did not roll back allocation, money and audit together.");
+                Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,rejectedAllocation.Intent).State==
+                    SqlWriteExecutionState.ConfirmedFenced &&
+                    expectedRollback==AllocationRollbackEvidence(),
+                    "Rejected allocation left an applied receipt or replayed DML.");
+            }
+        }
+        finally { ReplaceRestFormula(preservedRestFormula); }
+        Pass("s1_schema32_stage_bad_rest_formula_rolls_back_amounts_and_receipt");
+
+        // A signed component is also a commitment of its root. A native
+        // change by a single displayed unit used to bypass the epsilon guard.
+        var tinyBasis=Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(
+            cs,nonce,creationParent,createdId,[allocationSource]));
+        var tinyRoot=tinyBasis.Rows.Single().Destination(createdId)[0];
+        var tinyChild=tinyBasis.Rows.Single().Destination(createdId)[1];
+        var tinyEdit=Allocation(3.000001m,null,session);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var seed=new SqlCommand("""
+                INSERT dbo.acts(contract_id) VALUES(@stage);
+                DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.act_lines(act_id,position_id,qty) VALUES(@act,@child,1);
+                UPDATE dbo.acts SET signed=1 WHERE id=@act;
+                """,conn,tx);
+            seed.Parameters.Add("@stage",SqlDbType.BigInt).Value=createdId;
+            seed.Parameters.Add("@child",SqlDbType.BigInt).Value=tinyChild.Id;
+            seed.ExecuteNonQuery();
+            var refused=false;
+            try
+            {
+                _=tinyEdit.Apply(conn,tx,tinyEdit.Intent);
+            }
+            catch(InvalidOperationException ex) when(ex.Message.Contains("подписанном КС-2",StringComparison.Ordinal))
+            {
+                refused=true;
+            }
+            finally { tx.Rollback(); }
+            Check(refused,"One-unit native allocation change bypassed the signed component guard.");
+        }
+
+        tinyEdit=Allocation(3.000001m,null,session);
+        var tinyAck=Applied(tinyEdit.Intent,tinyEdit);
+        var tinyAfter=Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(
+            cs,nonce,creationParent,createdId,[allocationSource])).Rows.Single().Destination(createdId);
+        Check(tinyAfter[0].Id==tinyRoot.Id && tinyAfter[0].DisplayQuantity==3.000001m &&
+            tinyAfter[1].Id==tinyChild.Id && tinyAfter[1].Quantity.Equals(tinyChild.Quantity),
+            "One-unit edit did not preserve the exact root/component identities and scaled component.");
+        var undoTiny=tinyEdit.CreateInverse(session,tinyAck,Guid.NewGuid());
+        Applied(undoTiny.Intent,undoTiny);
+        var formulaOnly=Allocation(3m,"=6/2",session);
+        var formulaOnlyAck=Applied(formulaOnly.Intent,formulaOnly);
+        var formulaOnlyAfter=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(formulaOnlyAfter.Rows.Single().PerStage.Single()==3m &&
+            formulaOnlyAfter.Rows.Single().StageFormulas.Single()=="=6/2" &&
+            formulaOnlyAck.Receipt!.Changes.Where(x=>x.Target.Field.EndsWith("_qty",StringComparison.Ordinal))
+                .All(x=>x.Before.Equals(x.After)), "Same-quantity formula change altered native quantities.");
+        var undoFormulaOnly=formulaOnly.CreateInverse(session,formulaOnlyAck,Guid.NewGuid());
+        Applied(undoFormulaOnly.Intent,undoFormulaOnly);
+        Check(Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+            .Rows.Single().StageFormulas.Single()=="=1+2", "Exact formula-only inverse lost original text.");
+        Pass("s1_schema32_stage_single_native_unit_commitment_and_formula_only_inverse");
+
         var editAllocation=Allocation(5m,"=2+3",session);
         var editAck=Applied(editAllocation.Intent,editAllocation);
+        var staleInverse=editAllocation.CreateInverse(session,editAck,Guid.NewGuid());
+        var foreignAllocation=Allocation(4m,"=2+2",peer);
+        var foreignAllocationAck=Applied(foreignAllocation.Intent,foreignAllocation);
+        Check(Execute(staleInverse.Intent,staleInverse).State==SqlWriteExecutionState.Rejected,
+            "Own stage inverse overwrote the peer's quantity/formula.");
+        var foreignStage=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(foreignStage.Rows.Single().PerStage.Single()==4m &&
+            foreignStage.Rows.Single().StageFormulas.Single()=="=2+2" &&
+            foreignStage.Rows.Single().Rest==6m,"Rejected inverse changed the peer allocation or remainder.");
+        var foreignAllocationUndo=foreignAllocation.CreateInverse(peer,foreignAllocationAck,Guid.NewGuid());
+        Applied(foreignAllocationUndo.Intent,foreignAllocationUndo);
+
+        // A confirmed peer note on the physical destination is not a
+        // quantity/formula dependency of an in-place inverse. Preserve it.
+        var peerHistoryNote=SqlSchema32NoteCommand.Create(nonce,DirectStageNote(),
+            Guid.NewGuid(),peer,"S1 peer note during allocation history");
+        var peerHistoryNoteAck=Applied(peerHistoryNote.Intent,peerHistoryNote);
         var inverseAllocation=editAllocation.CreateInverse(session,editAck,Guid.NewGuid());
         var inverseAck=Applied(inverseAllocation.Intent,inverseAllocation);
-        Check(Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent)).Rows.Single().PerStage.Single()==3m,
-            "Own stage allocation inverse did not restore the value.");
+        var ownUndone=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(ownUndone.Rows.Single().PerStage.Single()==3m &&
+            ownUndone.Rows.Single().StageFormulas.Single()=="=1+2" &&
+            ownUndone.Rows.Single().Rest==7m &&
+            Equals(DirectStageNote().OriginalNote.Value,"S1 peer note during allocation history"),
+            "Own stage inverse lost its original formula or overwrote an independent peer note.");
         var redoAllocation=inverseAllocation.CreateInverse(session,inverseAck,Guid.NewGuid());
         Applied(redoAllocation.Intent,redoAllocation);
+        var ownRedone=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(ownRedone.Rows.Single().PerStage.Single()==5m &&
+            ownRedone.Rows.Single().StageFormulas.Single()=="=2+3" &&
+            ownRedone.Rows.Single().Rest==5m &&
+            Equals(DirectStageNote().OriginalNote.Value,"S1 peer note during allocation history"),
+            "Own stage redo overwrote the peer note or failed to restore exact allocation.");
+        var peerHistoryNoteUndo=peerHistoryNote.CreateInverse(peer,peerHistoryNoteAck,Guid.NewGuid());
+        Applied(peerHistoryNoteUndo.Intent,peerHistoryNoteUndo);
+        Check(DirectStageNote().OriginalNote.Equals(directStageOriginal.OriginalNote),
+            "Peer note inverse failed to restore its own exact original.");
+        // Clear only the quantity formula, not its positive allocation or components.
+        var formulaBefore=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        var clearFormula=Allocation(5m,null,session);
+        var clearFormulaAck=Applied(clearFormula.Intent,clearFormula);
+        var formulaCleared=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(formulaCleared.Rows.Single().PerStage.Single()==5m &&
+            formulaCleared.Rows.Single().StageFormulas.Single()=="" &&
+            formulaCleared.Rows.Single().Rest==formulaBefore.Rows.Single().Rest &&
+            clearFormulaAck.Receipt?.Changes.Count==4 &&
+            clearFormulaAck.Receipt.Changes.Where(x=>x.Target.Field.EndsWith("_qty",StringComparison.Ordinal))
+                .All(x=>x.Before.Equals(x.After)), "Formula clear changed allocation or failed to clear formula.");
+        var undoClearFormula=clearFormula.CreateInverse(session,clearFormulaAck,Guid.NewGuid());
+        var undoClearAck=Applied(undoClearFormula.Intent,undoClearFormula);
+        Check(Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+            .Rows.Single().StageFormulas.Single()=="=2+3","Formula clear inverse did not restore formula.");
+        var redoClearFormula=undoClearFormula.CreateInverse(session,undoClearAck,Guid.NewGuid());
+        Applied(redoClearFormula.Intent,redoClearFormula);
+        Check(Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+            .Rows.Single().StageFormulas.Single()=="","Formula clear redo did not clear formula.");
+        Pass("s1_schema32_stage_formula_clear_preserves_quantity_and_own_history");
         long unrelatedSystem;
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -740,6 +1561,30 @@ internal static class SqlSchema32StructuralChecks
         Check(clearAck.Receipt?.Changes.Count==4 && cleared.Rows.Single().PerStage.Single()==0m &&
             cleared.Rows.Single().Rest==10m && cleared.Totals.Single(t=>t.Id==restId).Smr==100m,
             "Allocation clear did not synchronize the remainder.");
+        // Direct inline deletion has its own confirmed structural inverse;
+        // it must recreate only the canonical allocation, not resurrect IDs.
+        var undoInlineClear=clearAllocation.CreateInverse(session,clearAck,Guid.NewGuid());
+        var undoInlineClearAck=Applied(undoInlineClear.Intent,undoInlineClear);
+        var restoredInline=Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(
+            cs,nonce,creationParent,createdId,[allocationSource])).Rows.Single().Destination(createdId);
+        Check(restoredInline.Count==2 && restoredInline[0].DisplayQuantity==5m &&
+            restoredInline[0].Id!=directStageRow &&
+            restoredInline[1].DisplayQuantity==2m,
+            "Inline deletion inverse did not recreate the exact ordinary allocation/component.");
+        var redoInlineClear=undoInlineClear.CreateInverse(session,undoInlineClearAck,Guid.NewGuid());
+        Applied(redoInlineClear.Intent,redoInlineClear);
+        var afterInlineRedo=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(afterInlineRedo.Rows.Single().PerStage.Single()==0m &&
+            afterInlineRedo.Rows.Single().Rest==10m &&
+            afterInlineRedo.Totals.Single(t=>t.Id==restId).Smr==100m,
+            "Inline deletion redo did not restore the exact remainder.");
+        var peerSectionAfterHistory=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT smr_amount FROM dbo.systems WHERE id=@id",conn,tx);
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=unrelatedSystem;
+            return SqlReadCancellation.Scalar(cmd,ct);
+        },default));
+        Check(Equals(peerSectionAfterHistory,42d),"Inline deletion inverse/redo changed the independent peer section.");
         Pass("s1_schema32_stage_allocation_components_formula_own_inverse_and_rest");
         var secondStage=CreateStage(false,peer);
         var secondAck=Applied(secondStage.Intent,secondStage);
@@ -749,11 +1594,51 @@ internal static class SqlSchema32StructuralChecks
         var leftCell=left.DescribeSingleCellReadback(leftAck.Receipt!);
         SqlStageAllocationCommand.Original Selection(long[] targets)=>Await(
             SqlStageAllocationCommand.CaptureOwnedSelectionAsync(cs,nonce,creationParent,targets,[allocationSource]));
-        var put=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,Selection([secondId]),
+        var putBasis=Selection([secondId]);
+        var sourceSystemForPut=putBasis.Rows.Single().Source[0].SystemId;
+        Check(putBasis.SectionFor(secondId,sourceSystemForPut) is null,
+            "Expected absent target section before transfer.");
+        var put=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,putBasis,
             StageBatchPlanner.Action.PutRemaining,secondId,Guid.NewGuid(),peer)
             ?? throw new InvalidOperationException("Missing positive remaining batch.");
         var putAck=Applied(put.Intent,put);
-        var rightCell=put.DescribeSingleCellReadback(putAck.Receipt!);
+        var createdPath=Selection([secondId]);
+        var ownedSystem=createdPath.SectionFor(secondId,sourceSystemForPut)?.Id
+            ?? throw new InvalidOperationException("Missing newly allocated section.");
+        var undoPut=put.CreateInverse(peer,putAck,Guid.NewGuid());
+        // A peer independent row in the new section must block structural
+        // undo, even though its selected allocation quantities are unchanged.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var seed=new SqlCommand("INSERT dbo.positions(system_id,name,qty,price) VALUES(@system,N'peer independent row',1,1);",conn,tx);
+            seed.Parameters.Add("@system",SqlDbType.BigInt).Value=ownedSystem;
+            seed.ExecuteNonQuery();
+            var refused=false;
+            try { _=undoPut.Apply(conn,tx,undoPut.Intent); }
+            catch(SqlException ex) when(ex.Number==51007 &&
+                ex.Message.Contains("Owned section contains peer rows or links",StringComparison.Ordinal))
+            { refused=true; }
+            finally { tx.Rollback(); }
+            Check(refused,"Section inverse removed a section containing a peer row.");
+        }
+        // Rebuild the inverse after the isolated, explicitly rolled-back fault.
+        undoPut=put.CreateInverse(peer,putAck,Guid.NewGuid());
+        var undoPutAck=Applied(undoPut.Intent,undoPut);
+        Check(Selection([secondId]).SectionFor(secondId,sourceSystemForPut) is null &&
+            Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+                .Rows.Single().PerStage.SequenceEqual(new[]{3m,0m}),
+            "Undo of positive transfer left its own new section or changed the peer allocation.");
+        var redoPut=undoPut.CreateInverse(peer,undoPutAck,Guid.NewGuid());
+        var redoPutAck=Applied(redoPut.Intent,redoPut);
+        Check(Selection([secondId]).SectionFor(secondId,sourceSystemForPut) is { } recreated &&
+            recreated.Id!=ownedSystem &&
+            Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+                .Rows.Single().PerStage.SequenceEqual(new[]{3m,7m}),
+            "Redo did not create an exact new section and restore the allocation.");
+        Pass("s1_schema32_stage_transfer_own_section_undo_redo_and_peer_protection");
+        var rightCell=redoPut.DescribeSingleCellReadback(redoPutAck.Receipt!);
         bool VerifyCells(params SqlStageAllocationCommand.ReadbackCell[] cells)=>Await(
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
                 (conn,tx,ct)=>SqlStageAllocationCommand.VerifyReadbackCells(conn,tx,creationParent,cells,ct),default));
@@ -776,6 +1661,47 @@ internal static class SqlSchema32StructuralChecks
             fullAllocation.Rows.Single().Rest==0m,"Batch transfer did not use remaining quantity.");
         // A bulk return retains existing sections. Its exact own inverse may
         // recreate ordinary copies with new IDs, without restoring a snapshot.
+        var removalBasis=Selection([]);
+        var physicalIds=removalBasis.Rows.SelectMany(r=>r.Destinations.Values)
+            .SelectMany(nodes=>nodes).Select(n=>n.Id).OrderBy(id=>id).ToArray();
+        // A protected dependency on the last stage/component must block the
+        // entire two-stage return, before any earlier root can be removed.
+        var protectedId=removalBasis.Rows.Single().Destination(secondId).Last().Id;
+        var blockedReturn=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,removalBasis,
+            StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),session)
+            ?? throw new InvalidOperationException("Missing protected return batch.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var seed=new SqlCommand("INSERT dbo.procurement(position_id,cost_price,note) VALUES(@id,7,N'peer protected allocation');",conn,tx);
+            seed.Parameters.Add("@id",SqlDbType.BigInt).Value=protectedId;
+            seed.ExecuteNonQuery();
+            var refused=false;
+            try { _=blockedReturn.Apply(conn,tx,blockedReturn.Intent); }
+            catch(SqlException ex) when(ex.Number==51007 && ex.Message.Contains("Stage deletion has dependent data",StringComparison.Ordinal))
+            { refused=true; }
+            finally { tx.Rollback(); }
+            Check(refused,"Bulk stage return admitted protected auxiliary data.");
+        }
+        Check(Selection([]).Rows.SelectMany(r=>r.Destinations.Values).SelectMany(nodes=>nodes)
+            .Select(n=>n.Id).OrderBy(id=>id).SequenceEqual(physicalIds),
+            "Rejected bulk return changed the original physical allocation graph.");
+
+        // Logical absence of a stage link is not physical deletion.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var detach=new SqlCommand("UPDATE dbo.positions SET stage_src=NULL WHERE id=@id",conn,tx);
+            detach.Parameters.Add("@id",SqlDbType.BigInt).Value=protectedId;
+            Check(detach.ExecuteNonQuery()==1,"Missing synthetic allocation component.");
+            var refused=false;
+            try { SqlServerStages.VerifyScopedRemovedAllocationRows(conn,tx,[protectedId]); }
+            catch(SqlWriteDependencyException) { refused=true; }
+            finally { tx.Rollback(); }
+            Check(refused,"Physical readback accepted a detached but surviving stage component.");
+        }
         var returning=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,Selection([]),
             StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),session)
             ?? throw new InvalidOperationException("Missing multi-stage return batch.");
@@ -783,8 +1709,11 @@ internal static class SqlSchema32StructuralChecks
             StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),peer)
             ?? throw new InvalidOperationException("Missing stale return batch.");
         var returnAck=Applied(returning.Intent,returning);
-        var returnReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
-            (conn,tx,ct)=>returning.ReadReceiptValues(conn,tx,ct),default));
+        var returnReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            SqlServerStages.VerifyScopedRemovedAllocationRows(conn,tx,physicalIds,ct);
+            return returning.ReadReceiptValues(conn,tx,ct);
+        },default));
         Check(returnAck.Receipt!.Changes.All(c=>returnReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)),
             "Native stage batch readback differs from confirmed receipt.");
         var returned=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
@@ -816,6 +1745,84 @@ internal static class SqlSchema32StructuralChecks
             Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
                 .Rows.Single().PerStage.SequenceEqual(new[]{0m,0m}),
             "Whole-stage clear did not preserve the linked-allocation boundary.");
+        // Real SQL bulk fixture, without a calculated remainder document:
+        // isolate the large delete/receipt from the separate rest-clone cost.
+        // Everything, including seed, DML and audit, rolls back in this tx.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            const int largeRoots=2500;
+            try
+            {
+                using var seed=new SqlCommand("""
+                    INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,
+                        smr_amount,transport_amount,source_file,source_sheet,[order],created_at,
+                        company_id,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                        pnr_amount,transport_note,locked,locked_by)
+                    SELECT object_id,N'kp',N'S1 large allocation return',N'',N'',N'',vat_rate,
+                        0,0,N'',N'',0,SYSUTCDATETIME(),company_id,N'sum',0,N'',N'',0,form,m2_mode,0,N'',0,N''
+                    FROM dbo.contracts WHERE id=@full;
+                    DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                    INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@doc,N'S1 large source',0,N'',N'');
+                    DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                    WITH seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<@roots)
+                    INSERT dbo.positions(system_id,name,qty,price,[order])
+                    SELECT @sys,N'S1 bulk root',10,1,2*n FROM seq OPTION(MAXRECURSION 0);
+                    INSERT dbo.positions(system_id,parent_id,name,qty,price,[order])
+                    SELECT @sys,id,N'S1 bulk component',5,1,[order]+1 FROM dbo.positions
+                    WHERE system_id=@sys AND parent_id IS NULL;
+                    SELECT @doc,@sys;
+                    """,conn,tx);
+                seed.Parameters.Add("@full",SqlDbType.BigInt).Value=creationParent;
+                seed.Parameters.Add("@roots",SqlDbType.Int).Value=largeRoots;
+                long doc,sourceSystem;
+                using(var reader=seed.ExecuteReader())
+                {
+                    Check(reader.Read(),"Missing bulk source fixture.");
+                    doc=SqlInteger.ReadInt64(reader,0);sourceSystem=SqlInteger.ReadInt64(reader,1);
+                    Check(!reader.Read()&&!reader.NextResult(),"Ambiguous bulk source fixture.");
+                }
+                var largeStage=SqlServerStages.ApplyCreateStage(conn,tx,doc);
+                using(var allocate=new SqlCommand("""
+                    INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                    SELECT @stage,name,[order],heading,N'',id FROM dbo.systems WHERE id=@system;
+                    DECLARE @target bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                    INSERT dbo.positions(system_id,stage_src,name,qty,price,[order])
+                    SELECT @target,id,name,4,price,[order] FROM dbo.positions
+                    WHERE system_id=@system AND parent_id IS NULL;
+                    INSERT dbo.positions(system_id,parent_id,stage_src,name,qty,price,[order])
+                    SELECT @target,d.id,c.id,c.name,2,c.price,c.[order] FROM dbo.positions c
+                    JOIN dbo.positions d ON d.system_id=@target AND d.stage_src=c.parent_id
+                    WHERE c.system_id=@system AND c.parent_id IS NOT NULL;
+                    """,conn,tx))
+                {
+                    allocate.Parameters.Add("@stage",SqlDbType.BigInt).Value=largeStage;
+                    allocate.Parameters.Add("@system",SqlDbType.BigInt).Value=sourceSystem;
+                    allocate.ExecuteNonQuery();
+                }
+                var largeBasis=SqlStageAllocationCommand.Read(conn,tx,doc,[largeStage],null);
+                Check(largeBasis.Rows.Count==largeRoots && largeBasis.Rows.All(r=>
+                    r.Source.Count==2 && r.Destination(largeStage).Count==2),
+                    "Missing native bulk root/component fixture.");
+                var largeClear=SqlStageAllocationCommand.CreateClearOwnedSchema32(
+                    nonce,largeBasis,largeStage,Guid.NewGuid(),session)
+                    ?? throw new InvalidOperationException("Missing large clear command.");
+                var largeReceipt=largeClear.Apply(conn,tx,largeClear.Intent);
+                var largeReadback=largeClear.ReadReceiptValues(conn,tx,default);
+                var largeDistribution=SqlServerStages.ReadStageDistributionCore(conn,doc,tx,default);
+                Check(largeReceipt.Changes.Count==4*largeRoots && largeReceipt.Changes.All(c=>
+                    largeReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)) &&
+                    largeDistribution.Rows.Count==largeRoots &&
+                    largeDistribution.Rows.All(r=>r.PerStage.Single()==0m && r.Rest==10m),
+                    "Large clear lost a root, component, receipt or derived remainder.");
+                Check(SqlStageAllocationCommand.Read(conn,tx,doc,[largeStage],null).Sections.Count==2,
+                    "Bulk clear removed a section that must survive.");
+            }
+            finally { tx.Rollback(); }
+        }
+        Pass("s1_schema32_stage_large_atomic_clear_exact_receipt");
         // A populated stage must be removed with its exact restorable trash
         // snapshot, while all derived remainder quantities return atomically.
         var deleteAllocation=SqlStageAllocationCommand.CreateOwnedSchema32(nonce,
@@ -1387,6 +2394,20 @@ internal static class SqlSchema32StructuralChecks
         },default));
         Check(stageNav.RestoredDocumentId==restoredLegalStage && stageNav.Documents.Single(d=>d.Id==restoredLegalStage).StageOf==legalParent,
             "Restored legal stage missing from authoritative navigation.");
+        var stageEntry=Await(Workspace.ReadOwnedDocumentLinkMetadataAsync(cs,nonce,stageNav.Object.Id,
+            checked((int)restoredLegalStage),stageNav.Cursor,checked((int)legalParent)));
+        Check(stageEntry.Object==stageNav.Object && stageEntry.Document?.StageOf==legalParent &&
+            stageEntry.FullDocument?.Id==legalParent &&
+            stageEntry.FullDocument.ObjectId==stageNav.Object.Id &&
+            stageEntry.Cursor.IsCompletedContinuationOf(stageNav.Cursor),
+            "Owned tree entry lost exact restored legal stage/parent membership.");
+        var parentEntry=Await(Workspace.ReadOwnedDocumentLinkMetadataAsync(cs,nonce,stageNav.Object.Id,
+            checked((int)legalParent),stageEntry.Cursor,checked((int)legalParent)));
+        Check(parentEntry.Document is not null && ReferenceEquals(parentEntry.Document,parentEntry.FullDocument),
+            "Full KP tree entry did not reuse its own metadata.");
+        var wrongParent=Await(Workspace.ReadOwnedDocumentLinkMetadataAsync(cs,nonce,stageNav.Object.Id,
+            checked((int)restoredLegalStage),stageEntry.Cursor,checked((int)restoredLegalStage)));
+        Check(wrongParent.FullDocument is null,"Owned tree entry accepted a stage as the full KP.");
         var legalRestoredDistribution=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,legalParent));
         var legalStageLinks=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
@@ -1420,7 +2441,7 @@ internal static class SqlSchema32StructuralChecks
         var signedSiblingId=Await(signedSibling.ReadConfirmedCreatedIdAsync(cs,session,
             Applied(signedSibling.Intent,signedSibling)));
         var lifecycleStage=restoredLegalStage;
-        foreach(var mode in new[]{ "percent", "pos", "systems" })
+        foreach(var lifecycleMode in new[]{ "percent", "pos", "systems" })
         {
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
             using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -1440,7 +2461,7 @@ internal static class SqlSchema32StructuralChecks
                 cmd.Parameters.Add("@rest",SqlDbType.BigInt).Value=legalRest;
                 cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=lifecycleStage;
                 cmd.Parameters.Add("@full",SqlDbType.BigInt).Value=legalParent;
-                cmd.Parameters.Add("@mode",SqlDbType.NVarChar,16).Value=mode;
+                cmd.Parameters.Add("@mode",SqlDbType.NVarChar,16).Value=lifecycleMode;
                 cmd.ExecuteNonQuery();
                 tx.Commit();
             }
@@ -1450,10 +2471,10 @@ internal static class SqlSchema32StructuralChecks
             var calculatedValues=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
                 (conn,tx,ct)=>calculatedDelete.ReadReceiptValues(conn,tx,ct),default));
             var parentSmr=new SqlWriteTarget(SqlWriteEntity.Contract,legalParent,"smr_amount");
-            var expectedDeleted=mode switch { "percent"=>13d, "pos"=>51d, _=>20d };
+            var expectedDeleted=lifecycleMode switch { "percent"=>13d, "pos"=>51d, _=>20d };
             Check(calculatedAck.Receipt!.Changes.All(c=>calculatedValues[c.Target].Equals(c.After)) &&
                 calculatedValues[parentSmr].Equals(SqlWriteValue.From(expectedDeleted)),
-                "Calculated remainder deletion failed exact parent money receipt: "+mode);
+                "Calculated remainder deletion failed exact parent money receipt: "+lifecycleMode);
             var calculatedTrash=Await(SqlServerTrash.ReadOwnedStageEntriesAsync(cs,nonce,legalParent,epoch)).Single();
             var calculatedRestore=SqlStageRestoreCommand.CreateOwnedSchema32(nonce,
                 Await(SqlStageRestoreCommand.CaptureOwnedEntryAsync(cs,nonce,calculatedTrash,legalParent,epoch)),Guid.NewGuid(),peer);
@@ -1461,12 +2482,105 @@ internal static class SqlSchema32StructuralChecks
             var calculatedRestored=Await(calculatedRestore.ReadConfirmedRestoredIdAsync(cs,peer,calculatedRestoreAck));
             var calculatedRestoreValues=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
                 (conn,tx,ct)=>calculatedRestore.ReadReceiptValues(conn,tx,ct),default));
-            var expectedRestored=mode switch { "percent"=>13.6d, "pos"=>54d, _=>32d };
+            var expectedRestored=lifecycleMode switch { "percent"=>13.6d, "pos"=>54d, _=>32d };
             Check(calculatedRestored!=lifecycleStage &&
                 calculatedRestoreAck.Receipt!.Changes.All(c=>calculatedRestoreValues[c.Target].Equals(c.After)) &&
                 calculatedRestoreValues[parentSmr].Equals(SqlWriteValue.From(expectedRestored)) &&
                 Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,legalParent)).Rows.Single().PerStage.Sum()==3m,
-                "Calculated remainder restoration failed exact parent money or quantity receipt: "+mode);
+                "Calculated remainder restoration failed exact parent money or quantity receipt: "+lifecycleMode);
+            // The restored stage already has a canonical parent aggregate
+            // in each calculated mode. Reuse it to check direct article
+            // input without introducing another fixture or money formula.
+            var calcStage=StageArticles(calculatedRestored);
+            var calcGroup=Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored));
+            var calcArticle=lifecycleMode=="percent" ? SqlTotalsArticle.SmrPercent : SqlTotalsArticle.TransportAmount;
+            var calcAmount=lifecycleMode=="percent" ? 33.333333m : 7.123456m;
+            Check(calcStage.CanUseStageMoneyArticle(calcArticle) &&
+                !calcStage.CanUseStageMoneyArticle(SqlTotalsArticle.SmrAmount),
+                "Calculated stage direct input acquired an invalid mode capability.");
+            var calcEdit=SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce,calcGroup,calcStage,
+                calcArticle,calcAmount,Guid.NewGuid(),session);
+            var calcEditAck=Applied(calcEdit.Intent,calcEdit);
+            var calcAfter=StageArticles(calculatedRestored);
+            var calcParent=Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored));
+            Check(calcAfter.Value(calcArticle).Equals(SqlWriteValue.From((double)calcAmount)) &&
+                calcAfter.SmrMode.Equals(calcStage.SmrMode) &&
+                calcAfter.Value(SqlTotalsArticle.SmrAmount).Equals(calcStage.Value(SqlTotalsArticle.SmrAmount)) &&
+                calcParent.Money.Smr.Equals(SqlWriteValue.From((double)calcParent.ParentSmr)) &&
+                calcParent.Money.Transport.Equals(SqlWriteValue.From((double)calcParent.ParentTransport)),
+                "Calculated stage article changed mode/native SMR or left a stale parent.");
+            var calcReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>calcEdit.ReadReceiptValues(conn,tx,ct),default));
+            Check(calcEditAck.Receipt!.Changes.All(c=>calcReadback.TryGetValue(c.Target,out var v)&&v.Equals(c.After)),
+                "Calculated stage article failed authoritative receipt readback.");
+            // Receipt fields alone can still match if a later malformed write
+            // changes a sibling's calculated contribution without its parent.
+            // Keep the synthetic drift inside a rollback-only owned transaction.
+            using(var driftConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var drift=driftConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                AdmitFixtureDrift(driftConn,drift,SqlStageTargetCommand.FixtureKind,legalParent);
+                var sql=lifecycleMode=="systems"
+                    ? "UPDATE dbo.systems SET smr_amount=ISNULL(smr_amount,0)+10 WHERE contract_id=@rest;"
+                    : "UPDATE p SET qty=ISNULL(p.qty,0)+10 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@rest AND p.parent_id IS NULL;";
+                using var change=new SqlCommand(sql,driftConn,drift);
+                change.Parameters.Add("@rest",SqlDbType.BigInt).Value=legalRest;
+                Check(SqlDmlCount.Execute(change)>0,"Missing calculated sibling drift fixture.");
+                try
+                {
+                    _=calcEdit.ReadReceiptValues(driftConn,drift,default);
+                    throw new InvalidOperationException("Receipt readback accepted stale derived parent money.");
+                }
+                catch(SqlWriteDependencyException ex) when(ex.Message=="Денежные итоги полного КП не совпадают с расчётом этапов.") { }
+                finally { drift.Rollback(); }
+            }
+            Check(Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored)).Digest==calcParent.Digest,
+                "Rollback-only readback drift escaped its transaction.");
+            var calcUndo=calcEdit.CreateInverse(session,calcEditAck,Guid.NewGuid());
+            Applied(calcUndo.Intent,calcUndo);
+            Check(Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored)).Digest==calcGroup.Digest,
+                "Calculated stage article inverse lost exact mode or percent.");
+            // The parent UPDATE happens after the first canonical calculation.
+            // A trigger can invalidate a different calculated stage without
+            // changing any header or the edited stage's system list.
+            var faultEdit=SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce,calcGroup,calcStage,
+                calcArticle,calcAmount,Guid.NewGuid(),session);
+            var faultPrepared=SqlWriteExecutor.Prepare(faultEdit.Intent,faultEdit);
+            using(var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var fault=faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn,fault,nonce);
+                var prior=SqlWritePreparation.Read(faultConn,fault,faultPrepared.ExecutionScope,faultPrepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(prior.State==SqlWriteJournalState.NotRecorded,"Stage money fault required admitted operation.");
+                var parentId=legalParent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var restId=legalRest.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var mutation=lifecycleMode=="systems"
+                    ? $"UPDATE dbo.systems SET smr_amount=ISNULL(smr_amount,0)+10 WHERE contract_id={restId};"
+                    : $"UPDATE p SET qty=ISNULL(p.qty,0)+10 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id={restId} AND p.parent_id IS NULL;";
+                using var trigger=new SqlCommand($"""
+                    CREATE TRIGGER dbo.s1_fixture_stage_parent_money_fault ON dbo.contracts AFTER UPDATE AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF NOT UPDATE(smr_amount) RETURN;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE id={parentId})
+                        BEGIN
+                            {mutation}
+                        END;
+                    END;
+                    """,faultConn,fault);
+                trigger.ExecuteNonQuery();
+                try
+                {
+                    faultEdit.Validate(faultConn,fault,faultPrepared.Intent);
+                    _=faultEdit.Apply(faultConn,fault,faultPrepared.Intent);
+                    throw new InvalidOperationException("Parent stage money receipt ignored a changed calculated sibling.");
+                }
+                catch(InvalidDataException ex) when(ex.Message=="Зависимые суммы этапов изменились после пересчёта полного КП.") { }
+                finally { fault.Rollback(); }
+            }
+            Check(Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored)).Digest==calcGroup.Digest,
+                "Rejected parent stage money fault leaked changes.");
             lifecycleStage=calculatedRestored;
         }
         Pass("s1_schema32_signed_sibling_calculated_rest_stage_delete_restore");

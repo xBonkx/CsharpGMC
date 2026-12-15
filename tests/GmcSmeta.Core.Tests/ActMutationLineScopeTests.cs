@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Db;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class ActMutationLineScopeTests
@@ -52,8 +54,91 @@ public sealed class ActMutationLineScopeTests
         Assert.NotNull(root);
         var scoped = File.ReadAllText(Path.Combine(root!.FullName, scopedPath));
         Assert.Contains("SqlServerActs.InvalidActLinesPredicate", scoped);
+        Assert.Contains("AND DATALENGTH(c.form)=0", scoped);
+        Assert.DoesNotContain("AND c.form=N''", scoped);
         Assert.DoesNotContain("SqlServerActs.ActLinesMatchContract(", scoped);
         Assert.Contains("c.id=@cid", scoped);
         Assert.Contains("cmd.Parameters.Add(\"@cid\",SqlDbType.BigInt).Value=contractId", scoped);
     }
+    [Fact]
+    public void DirectChargeAcknowledgementRechecksMainAndLinkedNativeAmountsAfterTriggers()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlActChargeCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var apply = source.IndexOf("internal static IReadOnlyList<SqlWriteAppliedChange> ApplySelected(", StringComparison.Ordinal);
+        Assert.True(apply >= 0);
+        var evidence = source[apply..];
+        var original = evidence.IndexOf("var current=SqlActChargeOriginal.ReadGroup", StringComparison.Ordinal);
+        var output = evidence.IndexOf("OUTPUT", StringComparison.Ordinal);
+        var reread = evidence.IndexOf("var persisted=SqlActChargeOriginal.ReadGroup", StringComparison.Ordinal);
+        var result = evidence.LastIndexOf("return actual;", StringComparison.Ordinal);
+        Assert.True(original >= 0 && output > original && reread > output && result > reread);
+        Assert.Contains("reader.Close();", evidence[output..reread]);
+        Assert.Contains("row.Value.Equals(receipt.After)", evidence[reread..result]);
+        Assert.Contains("row.Value.Equals(requested.Desired)", evidence[reread..result]);
+        Assert.Contains("captureUnselected:true", evidence[reread..result]);
+        Assert.DoesNotContain("if(linked)", evidence[output..result]);
+        Assert.Contains("deleted.[{SqlActChargeOriginal.Column(field)}]", evidence[output..reread]);
+        Assert.Contains("persisted[0].UnselectedAmounts.SequenceEqual(untouched)", evidence[reread..result]);
+
+        // Direct special forms reuse the existing quantity graph fence and
+        // exact streaming historical witness only for real transaction writes.
+        var count = evidence.IndexOf("captureNativeLineCount:allowSpecialForms", StringComparison.Ordinal);
+        var noOp = evidence.IndexOf("if(changed.Count==0) return actual;", StringComparison.Ordinal);
+        var nativeBefore = evidence.IndexOf("SqlActLifecycleCommand.ReadNativeDeletionLines", StringComparison.Ordinal);
+        var nativeAfter = evidence.LastIndexOf("SqlActLifecycleCommand.ReadNativeDeletionLines", StringComparison.Ordinal);
+        Assert.True(count > original && noOp > count && nativeBefore > noOp && nativeBefore < output &&
+            nativeAfter > reread && nativeAfter < result);
+        Assert.Contains("if(nativeLines is not null && nativeLines!=", evidence[reread..result]);
+        Assert.Contains("SqlWriteScopeRole.Aggregate,\"quantity_graph\"),SqlWriteLockMode.Exclusive", source);
+        Assert.Contains("originals[0].Identity.SpecialForm is null ? Array.Empty<SqlWriteScopeRequest>()", source);
+        Assert.Contains("if(captureNativeLineCount)", source);
+        Assert.Contains("COUNT_BIG(*) FROM dbo.act_lines l WHERE l.act_id=a.id", source);
+        Assert.Contains("financial+6+unselected.Length+(allowSpecialForms?5:0)", source);
+        Assert.Contains("result[i].NativeLineCount", source);
+    }
+
+    [Fact]
+    public void DirectSpecialChargePinsExactTagRulesAndFinancialInputs()
+    {
+        var tag=SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","{\"vat_top\":true}",20d,true);
+        var date=new DateTime(2026,12,15);
+        var basis=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"version","MAIN","dns",
+            "A-1",date,date,date,"sum","main",null,"",null,false,SpecialForm:tag);
+        Assert.True(basis.SameNative(basis with {}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {Id=8}}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {Rules="{}"}}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {VatRateBits=BitConverter.DoubleToInt64Bits(21d)}}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {RowsExact=false}}));
+        var fence=new SqlWriteScopeRequest(new(SqlWriteEntity.Tag,7,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared);
+        Assert.Contains(fence,SqlActChargeCommand.SharedScopeRequests(basis,10));
+        Assert.DoesNotContain(fence,SqlActChargeCommand.SharedScopeRequests(basis with {Form="",SpecialForm=null},10));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"DNS","{}",20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns ",7,"dns ","{}",20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","[]",20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","{",20d,true));
+        // The editor treats any true occurrence as enabled, but financial
+        // reports read the last property. Such a form is not an exact basis.
+        const string ambiguous="{\"vat_top\":true,\"vat_top\":false}";
+        Assert.False(GmcSmeta.Core.Domain.KsFinancialPolicy.HasRule(ambiguous,"vat_top"));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns",ambiguous,20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("r4",8,"r4",
+            "{\"round_rows\":false,\"round_rows\":true}",20d,false));
+        Assert.Equal("{\"vat_top\":true,\"round_rows\":false}",
+            SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns",
+                "{\"vat_top\":true,\"round_rows\":false}",20d,true).Rules);
+
+        // Native NVARCHAR budgets count UTF-16 code units, including spaces,
+        // not characters after trimming or supplementary-character folding.
+        const string unicodeRules="{\"note\":\"\uD83D\uDE00\"}";
+        var boundary=unicodeRules+new string(' ',SqlWriteBinaryCodec.MaxTextLength-unicodeRules.Length);
+        Assert.Same(boundary,SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns",boundary,20d,true).Rules);
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns",boundary+" ",20d,true));
+    }
+
 }

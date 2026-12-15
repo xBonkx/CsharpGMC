@@ -31,6 +31,38 @@ public sealed class SqlWriteUndoStepTests
         Assert.NotEqual(source.RequestFingerprint, inverse.RequestFingerprint);
         var redo = SqlWriteUndoStep.FromConfirmed(source.ClientSessionId, inverse, Confirm(inverse)).CreateInverse(Guid.NewGuid(), "note_history");
         Assert.Equal(source.Changes, redo.Changes);
+
+        // A multi-target inverse keeps exact native predecessors, including
+        // unchanged members of a changed atomic group and read-only guards
+        // on either side of the canonical target ordering.
+        var note = new SqlWriteTarget(SqlWriteEntity.Position, 3, "note");
+        var number = new SqlWriteTarget(SqlWriteEntity.Position, 3, "purchase_price");
+        var unchanged = new SqlWriteTarget(SqlWriteEntity.Position, 4, "note");
+        var parent = new SqlWriteTarget(SqlWriteEntity.Position, 3, "parent_id");
+        var owner = new SqlWriteTarget(SqlWriteEntity.Contract, 2, "locked");
+        var trailing = new SqlWriteTarget(SqlWriteEntity.Position, 9, "unit");
+        var group = new SqlWriteIntent(Guid.NewGuid(), source.ClientSessionId, "mixed",
+            [new(unchanged, SqlWriteValue.From("  "), SqlWriteValue.From("  ")),
+             new(number, SqlWriteValue.From(null), SqlWriteValue.From(12.3456789012345d)),
+             new(note, SqlWriteValue.From(""), SqlWriteValue.From("  \u0410\r\n"))],
+            [new(trailing, SqlWriteValue.From("шт")), new(parent, SqlWriteValue.From(null)),
+             new(owner, SqlWriteValue.From(false)), new(unchanged, SqlWriteValue.From("  "))],
+            Guid.NewGuid(), source.ProtocolEpoch);
+        var groupInverse = SqlWriteUndoStep.FromConfirmed(group.ClientSessionId, group, Confirm(group))
+            .CreateInverse(Guid.NewGuid(), "mixed_history");
+        Assert.Equal(group.Changes.Select(x => new SqlWriteChange(x.Target, x.Desired, x.Expected)),
+            groupInverse.Changes);
+        var written = group.Changes.Select(x => x.Target).ToHashSet();
+        Assert.Equal(group.Expectations.Where(x => !written.Contains(x.Target)),
+            groupInverse.Expectations.Where(x => !written.Contains(x.Target)));
+        Assert.Equal(group.Changes.Select(x => new SqlWriteExpectation(x.Target, x.Desired)),
+            groupInverse.Expectations.Where(x => written.Contains(x.Target)));
+        Assert.Equal(group.AtomicGroupId, groupInverse.AtomicGroupId);
+        Assert.Equal(group.ProtocolEpoch, groupInverse.ProtocolEpoch);
+        var groupRedo = SqlWriteUndoStep.FromConfirmed(group.ClientSessionId, groupInverse, Confirm(groupInverse))
+            .CreateInverse(Guid.NewGuid(), "mixed_history");
+        Assert.Equal(group.Changes, groupRedo.Changes);
+        Assert.Equal(group.Expectations, groupRedo.Expectations);
     }
 
     [Theory]

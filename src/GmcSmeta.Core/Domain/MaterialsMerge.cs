@@ -13,8 +13,11 @@ public static class MaterialsMerge
     public static (string Name, string Unit) IdentityKey(string? name, string? unit) =>
         ((name ?? "").Trim().ToLowerInvariant(), (unit ?? "").Trim().ToLowerInvariant());
 
-    public static IEnumerable<List<CostMaterialsPosition>> Groups(IEnumerable<CostMaterialsPosition> positions) =>
-        positions.GroupBy(p => IdentityKey(p.Name, p.Unit)).Select(g => g.ToList());
+    public static IEnumerable<List<CostMaterialsPosition>> Groups(IEnumerable<CostMaterialsPosition> positions)
+    {
+        foreach (var group in MaterialsProjection.GroupLists(positions, static p => IdentityKey(p.Name, p.Unit)))
+            yield return group.Members;
+    }
 
     public static Summary Summarize(IEnumerable<CostMaterialsPosition> positions)
     {

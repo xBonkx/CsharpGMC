@@ -40,6 +40,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // The entire physical JSON column still serializes its short read/patch/write.
         // This is a physical lock, NOT an expected whole-map value in the intent.
         scope = new(originals.SelectMany(o => SqlPlainPositionRead.IdentityScopes(o.Identity))
+            .Concat(originals.Where(o => o.Identity.ComponentNumeric).SelectMany(o =>
+                new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership }.Select(role =>
+                    new SqlWriteScopeRequest(new(SqlWriteEntity.Position, o.Identity.ParentId!.Value, role), SqlWriteLockMode.Shared))))
             .Concat(SqlPositionNumericPolicy.HasFormula(field) ? originals.Select(o => SqlPlainPositionRead.FieldScope(
                 Target(o, "formulas"), SqlWriteLockMode.Exclusive)) : [])
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
@@ -51,9 +54,15 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         {
             var o = originals[i];
             var (_, price) = Changes(i);
-            static string Display(SqlWriteValue v) => v.Value is null ? "" :
-                Convert.ToDecimal(v.Value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
-            details[i] = $"{o.Identity.ContractName} / {o.Identity.SystemName} / {o.Identity.Name.Value}: {SqlPositionNumericPolicy.Column(Field)}: «{Display(price.Expected)}» → «{Display(price.Desired)}»";
+            // Manual area is geometric SQL FLOAT, not money. Its historical value
+            // may predate the current input limit or decimal precision. Audit text
+            // must not prevent clearing it or restoring it from an exact receipt.
+            static string Display(SqlPositionNumericField field, SqlWriteValue v) =>
+                field == SqlPositionNumericField.ManualArea
+                    ? SqlScopedNumericCell.DisplayEvidence(v, null)
+                    : v.Value is null ? "" :
+                        Convert.ToDecimal(v.Value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+            details[i] = $"{o.Identity.ContractName} / {o.Identity.SystemName} / {o.Identity.Name.Value}: {SqlPositionNumericPolicy.Column(Field)}: «{Display(Field, price.Expected)}» → «{Display(Field, price.Desired)}»";
         }
     }
 
@@ -145,6 +154,32 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             operation, session, inputs, atomicGroupId, displayGroup: displayGroup, requireInEstimate: requireInEstimate);
     }
 
+    // The displayed owner already holds both native planning values from
+    // one Snapshot. Reuse the same markup calculator, exact dependencies,
+    // physical writer and inverse as the reviewed schema28 path.
+    internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalMarkup(string nonce,
+        IReadOnlyList<(SqlScopedNumericCell Sell, SqlScopedNumericCell Cost)> rows,
+        Guid operation, Guid session, decimal percent, Guid atomicGroupId,
+        SqlCostGroupOriginal? displayGroup = null)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        SqlPositionNumericPolicy.RequireMarkupPercent(percent);
+        if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty ||
+            rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            rows.Any(row => row.Sell is null || row.Cost is null ||
+                row.Sell.Field != SqlPositionNumericField.WorkSell || row.Cost.Field != SqlPositionNumericField.WorkCost ||
+                !row.Sell.Identity.Schema32Fixture || !SqlPlainPositionRead.SameIdentity(row.Sell.Identity, row.Cost.Identity)) ||
+            rows.Select(row => row.Sell.PositionId).Distinct().Count() != rows.Count ||
+            rows.Select(row => row.Sell.ContractId).Distinct().Count() != 1 ||
+            rows.Select(row => row.Sell.Identity.ProtocolEpoch).Distinct().Count() != 1)
+            throw new ArgumentException("Exact bounded displayed work sell/cost pairs required.");
+        displayGroup?.RequireOwnedTargets(rows.Select(row => row.Sell).ToArray());
+        var basis = rows.OrderBy(row => row.Sell.PositionId)
+            .Select(row => new Basis(row.Sell.Identity, row.Sell.Value, row.Sell.FormulaEvidence, row.Cost.Value)).ToArray();
+        return Build(basis, SqlPositionNumericField.WorkSell, operation, session, null,
+            atomicGroupId, displayGroup, percent, nonce, requireInEstimate: true);
+    }
+
     // Copy only differing prices. The source and already-equal rows remain
     // exact no-op witnesses (including formula keys) in the same receipt.
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalPriceLike(string nonce,
@@ -168,7 +203,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Displayed source price or identical rows changed.");
         var input = plan.Price!.Value.ToString(CultureInfo.InvariantCulture);
         return BuildOwnedLogical(nonce, rows, operation, session, plan.TargetIds.ToDictionary(id => id, _ => input),
-            atomicGroupId, displayGroup: group, keepUnspecified: true);
+            atomicGroupId, displayGroup: group, keepUnspecified: true, requireInEstimate: true);
     }
 
     // A single logical cell may be part of an explicitly atomic mixed group.
@@ -186,7 +221,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
             throw new InvalidOperationException("Exact owned logical original and group identity required.");
         ArgumentNullException.ThrowIfNull(inputs);
-        if (rows.Length < (group is null || mixedPart ? 1 : 2) ||
+        if (rows.Length < (group is null || mixedPart || displayGroup?.IsOwnedSummary == true ? 1 : 2) ||
             rows.Length > (group is null ? 1 : SqlPurchasePriceWriteCommand.MaxPositions) ||
             rows.Any(o => o is null || !o.Identity.Schema32Fixture) ||
             rows.Select(o => o.PositionId).Distinct().Count() != rows.Length ||
@@ -209,6 +244,40 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
+    internal long[] ComponentPositionIds => originals.Where(o => o.Identity.ComponentNumeric)
+        .Select(o => o.Identity.PositionId).ToArray();
+    internal bool HasMarkupCostDependency => markup;
+
+    // A native readback must still describe the same physical position,
+    // not merely a coincidentally equal scalar on a renamed/moved row.
+    // The supplied cells are from the owner's one authoritative Snapshot.
+    internal bool MatchesOwnedReadback(SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> numbers)
+    {
+        if (FixtureNonce is null || receipt.OperationId != Intent.OperationId ||
+            receipt.ClientSessionId != Intent.ClientSessionId ||
+            receipt.RequestFingerprint != Intent.RequestFingerprint ||
+            receipt.Changes.Count != Intent.Changes.Count) return false;
+        var column = SqlPositionNumericPolicy.Column(Field);
+        var hasFormula = SqlPositionNumericPolicy.HasFormula(Field);
+        for (var i = 0; i < originals.Length; i++)
+        {
+            var original = originals[i];
+            var id = original.Identity.PositionId;
+            var price = receipt.Changes[hasFormula ? i * 2 + 1 : i];
+            if (!numbers.TryGetValue((id, column), out var actual) || actual.Field != Field ||
+                !SqlPlainPositionRead.SameIdentity(original.Identity, actual.Identity) ||
+                !price.After.Equals(actual.Value) ||
+                hasFormula && !receipt.Changes[i * 2].After.Equals(actual.FormulaEvidence))
+                return false;
+            if (markup && (!numbers.TryGetValue((id, "work_cost"), out var cost) ||
+                cost.Field != SqlPositionNumericField.WorkCost ||
+                !SqlPlainPositionRead.SameIdentity(original.Identity, cost.Identity) ||
+                !original.MarkupCost!.Equals(cost.Value)))
+                return false;
+        }
+        return true;
+    }
 
     internal SqlScopedNumericCell AdvanceOwnedLogical(Guid ownerSession, SqlWriteExecutionResult result)
     {
@@ -253,6 +322,10 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
         SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false, bool requireInEstimate = false)
     {
+        if (originals.Any(o => o.Identity.ComponentNumeric) &&
+            (fixtureNonce is null || displayGroup is not null && field != SqlPositionNumericField.PurchasePrice))
+            throw new SqlWriteDependencyException("Component numeric writes require owned material scope.");
+        requireInEstimate |= originals.Any(o => o.Identity.ComponentNumeric);
         var column = SqlPositionNumericPolicy.Column(field);
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
         var stride = hasFormula ? 2 : 1;
@@ -379,7 +452,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         displayGroup?.RequireCurrent(connection, transaction);
         var targets = originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray();
         var current = FixtureNonce is not null
-            ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field, requireInEstimate: RequiresInEstimate)
+            ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field,
+                requireInEstimate: RequiresInEstimate, includeMarkupCost: markup,
+                includeComponents: originals.Any(o => o.Identity.ComponentNumeric))
             : SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction, targets, Field, includeMarkupCost: markup);
         var column = SqlPositionNumericPolicy.Column(Field);
         var edits = new SqlPurchasePricePhysicalEdit[originals.Length];

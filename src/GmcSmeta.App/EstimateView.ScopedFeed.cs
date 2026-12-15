@@ -12,8 +12,12 @@ public partial class EstimateView
     // immutable displayed baseline referenced by menus, receipts and FIFO.
     private SqlWriteFeedCursor? _scopedFeedCursor;
     private IReadOnlySet<string>? _scopedFeedKinds;
+    private SqlWriteFeedCursor? _summaryFeedBasis;
+    private SqlWriteFeedCursor? _summaryFeedObserved;
+    private IReadOnlySet<string>? _summaryFeedKinds;
     private DispatcherTimer? _scopedEstimatePollTimer;
     private CancellationTokenSource? _scopedEstimatePollCancellation;
+    private FrameworkElement? _scopedEstimatePollOwner;
 
     private void InitializeScopedEstimateFeed()
     {
@@ -26,11 +30,30 @@ public partial class EstimateView
         Loaded += (_, _) => UpdateScopedEstimatePolling();
         Unloaded += (_, _) => StopScopedEstimatePolling();
         EstimateTablePanel.IsVisibleChanged += (_, _) => UpdateScopedEstimatePolling();
+        SummaryPanel.IsVisibleChanged += (_, _) =>
+        {
+            ++_summaryFeedVisit;
+            UpdateScopedEstimatePolling();
+        };
+        MaterialsPanel.IsVisibleChanged += (_, _) =>
+        {
+            ++_materialsFeedVisit;
+            UpdateScopedEstimatePolling();
+        };
+        TotalsPanel.IsVisibleChanged += (_, _) =>
+        {
+            ++_totalsFeedVisit;
+            UpdateScopedEstimatePolling();
+        };
     }
 
     private void UpdateScopedEstimatePolling()
     {
-        if (IsLoaded && IsVisible && EstimateTablePanel.IsVisible)
+        // A foreground tab replacement may leave the timer running.
+        // Retire only the previous feed owner, not current foreground loads.
+        if (_scopedEstimatePollOwner is { IsVisible: false })
+            _scopedEstimatePollCancellation?.Cancel();
+        if (IsLoaded && IsVisible && (EstimateTablePanel.IsVisible || SummaryPanel.IsVisible || MaterialsPanel.IsVisible || TotalsPanel.IsVisible))
             _scopedEstimatePollTimer?.Start();
         else StopScopedEstimatePolling();
     }
@@ -41,13 +64,29 @@ public partial class EstimateView
         _scopedEstimatePollCancellation?.Cancel();
     }
 
+    private void BeginScopedEstimatePoll(FrameworkElement owner, CancellationTokenSource cancellation)
+    {
+        _scopedEstimatePollOwner = owner;
+        _scopedEstimatePollCancellation = cancellation;
+    }
+
+    private void EndScopedEstimatePoll(CancellationTokenSource cancellation)
+    {
+        if (!ReferenceEquals(_scopedEstimatePollCancellation, cancellation)) return;
+        _scopedEstimatePollCancellation = null;
+        _scopedEstimatePollOwner = null;
+    }
+
     private bool CanPollScopedEstimate() => CanTransferDocument && ScopedEstimateFeedContextCurrent();
 
     // Also used during reload: CanTransferDocument is false while this read owns the gate.
     private bool ScopedEstimateFeedContextCurrent() =>
         _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
-        EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" &&
+        (!_inlineStagesOn || (!_inlineStagesLoading && !_inlineStageCommandBusy &&
+            _stageEditSession is null && !_stageReadbackRequired)) &&
         Window.GetWindow(this) is { IsActive: true } && !_serverConflict &&
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
         !_reloadTimer.IsEnabled && !_reloadAfterAttach &&
         !_searchPending && !_estimateSearchRequest.IsPending &&
         !DraftDeleteConfirmationOpen && _stageCellConfirmation is null &&
@@ -57,30 +96,60 @@ public partial class EstimateView
 
     private async void PollScopedEstimateAsync(object? sender, EventArgs e)
     {
-        if (_scopedEstimatePollCancellation is not null || !CanPollScopedEstimate()) return;
+        if (_scopedEstimatePollCancellation is not null) return;
+        if (_visibleEstimateMode == "summary")
+        {
+            await PollScopedSummaryAsync();
+            return;
+        }
+        if (_visibleEstimateMode == "materials")
+        {
+            await PollScopedMaterialsAsync();
+            return;
+        }
+        if (_visibleEstimateMode == "totals")
+        {
+            await PollScopedTotalsAsync();
+            return;
+        }
+        if (!CanPollScopedEstimate() || _scopedReadNonce is not { } nonce ||
+            _estimate is not { } document || _scopedCursor is not { IsPartial: false } displayed) return;
         using var cancellation = new CancellationTokenSource();
-        _scopedEstimatePollCancellation = cancellation;
+        BeginScopedEstimatePoll(EstimateTablePanel, cancellation);
         var token = cancellation.Token;
-        var document = _estimate;
-        var displayed = _scopedCursor;
         var observed = _scopedFeedCursor;
+        var owner = _scopedSession;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
         var publishedRevision = _publishedEstimateRevision;
+        var stagesOn = _inlineStagesOn;
+        var stageVersion = _inlineStagesVersion;
+        var stages = _inlineStagesData;
         bool Current() => !token.IsCancellationRequested && CanPollScopedEstimate() &&
-            ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
-            ReferenceEquals(observed, _scopedFeedCursor) && _publishedEstimateRevision == publishedRevision;
+            _scopedReadNonce == nonce && _scopedSession == owner && _sqlConnectionString == connection &&
+            _contractId == contract && ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
+            ReferenceEquals(observed, _scopedFeedCursor) && _publishedEstimateRevision == publishedRevision &&
+            stagesOn == _inlineStagesOn && stageVersion == _inlineStagesVersion &&
+            ReferenceEquals(stages, _inlineStagesData);
         try
         {
-            var canReuse = CanReusePublishedEstimate(publishedRevision);
+            var stageSnapshotSettled = !stagesOn ||
+                (stages is not null && stages.Revision == publishedRevision &&
+                    stages.ScopedCursor?.IsCompletedContinuationOf(displayed) == true);
+            var canReuse = stageSnapshotSettled && CanReusePublishedEstimate(publishedRevision, allowInlineStages: stagesOn);
             // Both the complete feed and the fallback projection are read
             // under the same owned Snapshot, while the editor remains usable.
-            var loaded = await ReadOwnedEstimateSnapshotAsync(_scopedReadNonce!, token,
-                canReuse ? observed ?? displayed : null, canReuse ? _scopedFeedKinds : null, publishedRevision);
+            var loaded = await ReadOwnedEstimateSnapshotAsync(nonce, token,
+                canReuse ? observed ?? displayed : null, canReuse ? _scopedFeedKinds : null, publishedRevision,
+                requiredDisplayed: displayed, requiredObserved: observed);
             if (!Current()) return;
+            if (loaded.ScopedCursor is not { IsPartial: false } cursor ||
+                !cursor.IsCompletedContinuationOf(displayed) ||
+                (observed is not null && !cursor.IsCompletedContinuationOf(observed)))
+                throw new SqlWriteDependencyException("Изменилось поколение истории S-01.");
             if (loaded.Estimate is null)
             {
-                if (loaded.ScopedCursor is not null &&
-                    loaded.ScopedCursor.IsCompletedContinuationOf(observed ?? displayed))
-                    _scopedFeedCursor = loaded.ScopedCursor;
+                _scopedFeedCursor = cursor;
                 return;
             }
             // No second SQL read. Existing reload generation and publication
@@ -96,8 +165,7 @@ public partial class EstimateView
         }
         finally
         {
-            if (ReferenceEquals(_scopedEstimatePollCancellation, cancellation))
-                _scopedEstimatePollCancellation = null;
+            EndScopedEstimatePoll(cancellation);
         }
     }
 }

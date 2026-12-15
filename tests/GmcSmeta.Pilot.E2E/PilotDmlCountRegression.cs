@@ -20,6 +20,54 @@ internal static class PilotDmlCountRegression
                 "Exact batch counts depend on NOCOUNT or replaced caller command text");
             tx.Rollback();
         }
+        // Single statements use exactly the same strict result contract as batches.
+        using (var tx = conn.BeginTransaction())
+        {
+            for (var index = 0; index < text.Length; index++)
+            {
+                using var command = new Microsoft.Data.SqlClient.SqlCommand(text[index], conn, tx);
+                PilotRunner.Check(SqlDmlCount.Execute(command) == (index == 1 ? 0 : 1) &&
+                    command.CommandText == text[index], "Single exact count depends on NOCOUNT or changes caller text");
+            }
+            tx.Rollback();
+        }
+        foreach (var invalid in new[]
+        {
+            "SELECT 1; UPDATE #s1_counts SET v=99 WHERE id=99",
+            "UPDATE #s1_counts SET v=11 WHERE id=1; SELECT 1 AS gmc_affected_rows",
+            "SELECT 1 AS gmc_affected_rows UNION ALL SELECT 1; UPDATE #s1_counts SET v=11 WHERE id=1",
+            "SELECT CAST(1 AS bigint) AS gmc_affected_rows; UPDATE #s1_counts SET v=11 WHERE id=1",
+            "SELECT CAST(NULL AS int) AS gmc_affected_rows; UPDATE #s1_counts SET v=11 WHERE id=1"
+        })
+        {
+            foreach (var batched in new[] { false, true })
+            {
+                using var tx = conn.BeginTransaction();
+                using var command = new Microsoft.Data.SqlClient.SqlCommand(invalid, conn, tx);
+                var batchCommand = new Microsoft.Data.SqlClient.SqlBatchCommand(invalid);
+                var rejected = false;
+                try
+                {
+                    if (batched) SqlDmlCount.ExecuteBatch(conn, tx, [batchCommand]);
+                    else SqlDmlCount.Execute(command);
+                }
+                catch (InvalidDataException) { rejected = true; }
+                PilotRunner.Check(rejected && command.CommandText == invalid && batchCommand.CommandText == invalid,
+                    "Unexpected result was accepted as exact DML count or caller text was not restored");
+                tx.Rollback();
+            }
+        }
+        const string lateError = "UPDATE #s1_counts SET v=11 WHERE id=1; SELECT 1 AS gmc_affected_rows; THROW 51073,'S1 synthetic late error',1";
+        using (var tx = conn.BeginTransaction())
+        {
+            using var command = new Microsoft.Data.SqlClient.SqlCommand(lateError, conn, tx);
+            var rejected = false;
+            try { SqlDmlCount.Execute(command); }
+            catch (Microsoft.Data.SqlClient.SqlException error) when (error.Number == 51073) { rejected = true; }
+            PilotRunner.Check(rejected && command.CommandText == lateError,
+                "Late single-command error was discarded or command text was not restored");
+            tx.Rollback();
+        }
         var failure = new[]
         {
             new Microsoft.Data.SqlClient.SqlBatchCommand("UPDATE #s1_counts SET v=11 WHERE id=1"),

@@ -118,6 +118,7 @@
   <DockPanel Grid.Row="2" Margin="0,12,0,0">
    <Button x:Name="SaveButton" DockPanel.Dock="Right" Content="Сохранить реквизиты" Style="{StaticResource PrimaryButton}" IsEnabled="False" ContentTemplate="{StaticResource IconLabelCheck}" Click="Save_Click" Margin="12,0,0,0"/>
    <Button x:Name="RecoverPdfButton" DockPanel.Dock="Right" Content="Сверить запись PDF…" Style="{StaticResource PythonToolbarButton}" Visibility="Collapsed" Click="RecoverPdf_Click" Margin="12,0,0,0"/>
+   <Button x:Name="RecoverLegalCreateButton" DockPanel.Dock="Right" Content="Сверить создание…" Style="{StaticResource PythonToolbarButton}" Visibility="Collapsed" Click="RecoverLegalCreate_Click" Margin="12,0,0,0"/>
    <TextBlock x:Name="StatusText" Foreground="{StaticResource UiMutedTextBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
   </DockPanel>
  </Grid>

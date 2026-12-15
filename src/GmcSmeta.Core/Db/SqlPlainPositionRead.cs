@@ -24,12 +24,17 @@ internal static class SqlPlainPositionRead
 
     // One ownership/eligibility predicate for the current original reader
     // and the read-only schema32 candidate review. No schema32 writer enabled.
-    private const string PlainEligibility = """
+    private const string ActiveKpArchive =
+        "AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)";
+    private const string NoAgreementMapping =
+        "AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)";
+    private const string PlainOwnerEligibility = """
           AND c.kind=N'kp' AND c.stage_of IS NULL AND c.base_contract_id IS NULL
           AND c.company_id IS NULL AND c.form IN (N'',N'kp')
           {{lockPredicate}} AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
+        """ + " " + ActiveKpArchive;
+    private const string PlainPositionEligibility = """
           AND p.parent_id IS NULL AND p.stage_src IS NULL
-          AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
           AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
@@ -37,36 +42,146 @@ internal static class SqlPlainPositionRead
           AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)
         """;
+    private const string PlainEligibility = PlainOwnerEligibility + " " + PlainPositionEligibility;
 
-
-    private const string Schema32NoteEligibility = "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") " + """
-        AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0
-        AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)
+    // Internal formatting is independent of root quantity/price calculations.
+    // Admit only an exact direct child of an ordinary root in the same system;
+    // all existing absence checks on the target and document remain in force.
+    private const string PlainComponentOwner = """
+          (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions cp
+              WHERE cp.id=p.parent_id AND cp.system_id=p.system_id
+                AND cp.parent_id IS NULL AND cp.stage_src IS NULL AND ISNULL(cp.out_of_kp,0)=0
+                AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=cp.id)))
         """;
+    private static readonly string CostTextPositionEligibility = PlainPositionEligibility.Replace(
+        "p.parent_id IS NULL", PlainComponentOwner, StringComparison.Ordinal);
+
+    // Recheck the same eligibility after the audit/UPDATE triggers, including
+    // the parent edge; final identity comparison alone cannot prove its owner.
+    internal static readonly string CostTextReceiptEligibility = CostTextPositionEligibility + " " +
+        ActiveKpArchive + " " + NoAgreementMapping;
+
+    // KP color is a scalar presentation field, not a component calculation
+    // or a procurement edit. Admit ordinary roots with valid direct children
+    // and existing procurement rows without changing the Material note policy.
+    private static readonly string EstimateColorPositionEligibility = CostTextPositionEligibility
+        .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)",
+            """
+            AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id OR
+              (ch.parent_id=p.id AND (p.parent_id IS NOT NULL OR ch.system_id<>p.system_id OR ch.stage_src IS NOT NULL)))
+            """, StringComparison.Ordinal)
+        .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)", "", StringComparison.Ordinal);
+    internal static readonly string EstimateColorReceiptEligibility = EstimateColorPositionEligibility + " " +
+        ActiveKpArchive + " " + NoAgreementMapping;
+
+    // Numeric components reuse the direct-child owner predicate but not a
+    // cost-text original. No linked/derived or procurement target is admitted.
+    internal const string ComponentParentExtra =
+        "(SELECT cp.extra_json FROM dbo.positions cp WHERE cp.id=p.parent_id)";
+
+    // Recheck the same absence predicates after area DML and audit triggers.
+    // The final identity join already proves owner IDs, membership and lock state.
+    internal const string ManualAreaReceiptEligibility = PlainPositionEligibility + " " +
+        ActiveKpArchive + " " + NoAgreementMapping;
+
+
+    // Customer notes are scalar even on legal documents and stages.
+    // Reuse the exact owner/group predicate, not the structural writer's
+    // graph-wide scans or its exclusive contract fence.
+    private const string EstimateNotePositionEligibility = """
+          AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0
+          AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions np
+              WHERE np.id=p.parent_id AND np.system_id=p.system_id
+                AND np.parent_id IS NULL AND ISNULL(np.out_of_kp,0)=0))
+          AND (p.stage_src IS NULL OR (c.stage_of IS NOT NULL AND EXISTS(
+              SELECT 1 FROM dbo.positions src JOIN dbo.systems ss ON ss.id=src.system_id
+              WHERE src.id=p.stage_src AND ss.contract_id=c.stage_of
+                AND sy.stage_sys_src=ss.id AND src.stage_src IS NULL AND ISNULL(src.out_of_kp,0)=0
+                AND ((p.parent_id IS NULL AND src.parent_id IS NULL) OR EXISTS(
+                    SELECT 1 FROM dbo.positions np WHERE np.id=p.parent_id
+                        AND np.stage_src=src.parent_id AND src.parent_id IS NOT NULL)))))
+          AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+              WHERE al.position_id=p.id AND a.contract_id<>c.id)
+        """;
+    private static readonly string EstimateNoteFrom = SqlSectionOrderOriginal.OwnedIdentityFrom
+        .Replace("FROM dbo.contracts c", """
+            FROM {{noteFrom}} JOIN dbo.contracts c ON c.id=requested.contract_id
+            JOIN dbo.systems sy ON sy.contract_id=c.id
+            JOIN dbo.positions p ON p.system_id=sy.id AND p.id=requested.position_id
+            """, StringComparison.Ordinal)
+        .Replace("c.id=@id", "c.id=requested.contract_id", StringComparison.Ordinal);
+
+    private const int EstimateNoteOwnerOrdinal = 13;
+    internal const int EstimateNoteBeforeOrdinal = EstimateNoteOwnerOrdinal + 15;
+
+    private static string EstimateNoteSql(string targets, string evidence = "") =>
+        "SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.note,c.name,sy.name,c.form," +
+        "requested.ordinal,p.parent_id,p.stage_src," + SqlSectionOrderOriginal.OwnedIdentityColumns + evidence +
+        " " + EstimateNoteFrom.Replace("{{noteFrom}}", targets, StringComparison.Ordinal) +
+        " " + EstimateNotePositionEligibility + " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
+        ") ORDER BY requested.ordinal;";
+
+    // Final readback is the very same query, in the mutation batch. The
+    // deleted value comes from @actual, the owner and note from persisted SQL.
+    internal static string EstimateNoteReceiptSql() => EstimateNoteSql(
+        "(SELECT q.contract_id,q.id AS position_id,0 AS ordinal,a.before_value FROM @requested q JOIN @actual a ON a.id=q.id) requested",
+        ",requested.before_value");
+
+    internal static SqlNoteWriteBaseline ReadEstimateNoteOriginal(SqlDataReader reader, long contractId,
+        long positionId, SqlFeedProjectionBudget budget)
+    {
+        budget.ChargeIdentity(reader);
+        budget.Charge(reader, 6);
+        var owner = SqlSectionIdentity.ReadOwnedRow(reader, contractId, EstimateNoteOwnerOrdinal, budget);
+        return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
+            parentOrdinal: 11, estimateNoteOnly: true, noteOwner: owner,
+            stageSourceId: reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader, 12));
+    }
+
+    private const string Schema32NoteEligibility = "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") " +
+        "AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 " + NoAgreementMapping;
 
     // Only the separately admitted synthetic schema32 note adapter calls this.
     // Reuse the same result layout, plain ownership predicates and bounded SQL
     // batch. The caller has already checked exact owned fixture provenance.
     internal static IReadOnlyList<SqlNoteWriteBaseline> ReadSchema32Notes(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
-        SqlFeedProjectionBudget? budget = null, string field = "note")
+        SqlFeedProjectionBudget? budget = null, string field = "note",
+        bool estimateNoteOnly = false, bool allowIneligible = false, bool requireUnsignedColor = false)
     {
         field = SqlNoteWriteBaseline.RequireTextField(field, schema32Fixture: true);
+        var costText = field is "cost_note" or "cost_color";
+        if (requireUnsignedColor && field != "cost_color")
+            throw new ArgumentException("Unsigned color policy requires cost_color.");
+        if ((estimateNoteOnly && field != "note") ||
+            (allowIneligible && ((!estimateNoteOnly && !costText) || tx.IsolationLevel != IsolationLevel.Snapshot)))
+            throw new ArgumentException("Only displayed owned note or cost-text Snapshots may omit ineligible targets.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         if (!ReferenceEquals(tx.Connection, conn) ||
             tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
             targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
             throw new InvalidOperationException("Active bounded schema32 fixture read required.");
+        if ((estimateNoteOnly || costText) && (targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
+            targets.Select(t => t.PositionId).Distinct().Count() != targets.Count))
+            throw new ArgumentException("Exact distinct displayed note targets required.", nameof(targets));
+        var textBudget = budget ?? new SqlFeedProjectionBudget();
+        if (estimateNoteOnly)
+            return ReadCore(conn, tx, targets,
+                EstimateNoteSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal)"),
+                (reader, contractId, positionId) => ReadEstimateNoteOriginal(reader, contractId, positionId, textBudget),
+                null, token, allowIneligible: allowIneligible);
         // Basis eligibility depends on the current form rule. The scoped
         // tag writer can update it independently of the position lock.
         // Retain only the matching rule/range through write commit; ordinary
         // Snapshot reads must keep their nonblocking versioned semantics.
         var tagHint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
+        if (costText)
+            return ReadCore(conn, tx, targets, CostTextSql(field, requireUnsignedColor: requireUnsignedColor),
+                (reader, contractId, positionId) => ReadCostTextOriginal(reader, contractId, positionId, field, textBudget),
+                null, token, allowIneligible: allowIneligible);
         var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
             .Replace("{{extra}}", field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
-            .Replace("{{lockPredicate}}", field is "cost_note" or "cost_color"
-                ? "AND ISNULL(p.out_of_kp,0)=0" : "AND c.locked=0");
-        var textBudget = budget ?? new SqlFeedProjectionBudget();
+            .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0 AND c.locked=0");
         return ReadCore(conn, tx, targets, template,
             (reader, contractId, positionId) =>
             {
@@ -76,6 +191,76 @@ internal static class SqlPlainPositionRead
                     throw new SqlWriteDependencyException("У этой формы сметы нет колонки «Обоснование».");
                 return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true, field: field);
             }, null, token);
+    }
+
+    private static string CostTextSql(string field, bool includeColor = false, bool requireUnsignedColor = false) => WithSchema32Eligibility(CandidateSql)
+        .Replace(PlainPositionEligibility,
+            requireUnsignedColor ? EstimateColorPositionEligibility : CostTextPositionEligibility, StringComparison.Ordinal)
+        .Replace("{{value}}", "p.[" + field + "]", StringComparison.Ordinal)
+        .Replace("{{extra}}", includeColor ? ",p.parent_id,p.cost_color" : ",p.parent_id", StringComparison.Ordinal)
+        .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" +
+            (requireUnsignedColor ? " AND c.locked=0" : ""), StringComparison.Ordinal);
+
+    // Component originals from the displayed Snapshot, with both cost
+    // columns in one bounded query and one shared text budget. The caller
+    // owns fixture provenance and the feed cursor for this transaction.
+    internal static IReadOnlyList<(SqlNoteWriteBaseline Note, SqlNoteWriteBaseline Color)> ReadSchema32CostTexts(
+        SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
+        CancellationToken token, SqlFeedProjectionBudget budget) =>
+        ReadSchema32ComponentValues(conn, tx, targets, token, budget, includeQuantity: false, includeNumeric: false)
+            .Select(pair => (pair.Note, pair.Color)).ToArray();
+
+    internal sealed record ComponentValues(SqlNoteWriteBaseline Note, SqlNoteWriteBaseline Color,
+        IReadOnlyList<SqlPurchasePriceOriginal> Numbers);
+
+    // One bounded result for the material component text and numeric cells.
+    // The parent JSON is used only to preserve legacy RefreshAreaParent:
+    // quantity on an area-summary child still needs the dependent writer.
+    internal static IReadOnlyList<ComponentValues> ReadSchema32ComponentValues(
+        SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
+        CancellationToken token, SqlFeedProjectionBudget budget, bool includeQuantity, bool includeNumeric = true)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot ||
+            targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
+            targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
+            throw new ArgumentException("Exact bounded owned component Snapshot required.");
+        var sql = CostTextSql("cost_note", includeColor: true);
+        if (includeNumeric)
+            sql = sql.Replace(",p.parent_id,p.cost_color", ",p.parent_id,p.cost_color,p.purchase_price," +
+                (includeQuantity ? "p.qty" : "CAST(NULL AS float)") + ",p.formulas," +
+                (includeQuantity ? ComponentParentExtra : "CAST(NULL AS nvarchar(max))") +
+                ",p.extra_json,c.locked", StringComparison.Ordinal);
+        return ReadCore(conn, tx, targets, sql, (reader, contractId, positionId) =>
+        {
+            var note = ReadCostTextOriginal(reader, contractId, positionId, "cost_note", budget);
+            budget.Charge(reader, 12);
+            var color = note.WithProjectedText(reader, "cost_color", 12);
+            if (!includeNumeric || note.ParentId is null ||
+                !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 17, budget)) return new ComponentValues(note, color, []);
+            budget.Charge(reader, 15);
+            var identity = new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
+                valueOrdinal: 6, parentOrdinal: 11, componentNumeric: true);
+
+            var map = SqlWriteValue.From(reader.IsDBNull(15) ? null : reader.GetString(15));
+            var purchase = new SqlPurchasePriceOriginal(identity,
+                SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetDouble(13)), map, SqlPositionNumericField.PurchasePrice);
+            return new ComponentValues(note, color, includeQuantity && !SqlFlag.Read(reader, 18) &&
+                SqlPurchasePriceOriginal.IsPlainManualArea(reader, 16, budget)
+                ? [purchase, new(identity, SqlWriteValue.From(reader.IsDBNull(14) ? null : reader.GetDouble(14)),
+                    map, SqlPositionNumericField.Quantity)]
+                : [purchase]);
+        }, null, token, allowIneligible: true);
+    }
+
+    private static SqlNoteWriteBaseline ReadCostTextOriginal(SqlDataReader reader, long contractId,
+        long positionId, string field, SqlFeedProjectionBudget budget)
+    {
+        budget.ChargeIdentity(reader);
+        budget.Charge(reader, 6);
+        return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
+            field: field, parentOrdinal: 11);
     }
 
     internal static bool BasisAllowed(SqlDataReader reader, int rulesOrdinal, SqlFeedProjectionBudget budget)
@@ -92,35 +277,43 @@ internal static class SqlPlainPositionRead
         IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
         bool allowSignedPurchase = false)
     {
-        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
-        if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+        if (targets.Count is < 1 or > GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions ||
             targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
             throw new ArgumentException("Exact bounded review target set required.", nameof(targets));
-        token.ThrowIfCancellationRequested();
-        using var command = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 30 };
-        command.CommandText = """
-            SELECT requested.ordinal,p.id FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal)
-            JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
-            JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
-            WHERE c.id=requested.contract_id
-            """ + " " + Schema32NoteEligibility + " " + PlainEligibility.Replace("{{lockPredicate}}", allowSignedPurchase ? "AND ISNULL(p.out_of_kp,0)=0" : "AND c.locked=0") + " ORDER BY requested.ordinal;";
-        command.CommandText = command.CommandText.Replace("{{targets}}", BindTargets(command, targets, null));
-        using var cancel = SqlReadCancellation.Register(command, token);
-        using var reader = command.ExecuteReader();
+        // Large UI selections belong to one displayed Snapshot. Do not reuse
+        // provenance across multiple READ COMMITTED statements.
+        if (targets.Count > SqlNoteWriteBaseline.MaxRefreshPositions && tx.IsolationLevel != IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Large eligibility review requires one Snapshot.");
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
         var eligible = new List<long>();
-        var previous = -1;
-        while (reader.Read())
+        foreach (var chunk in targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
         {
             token.ThrowIfCancellationRequested();
-            var ordinal = reader.GetInt32(0);
-            var id = SqlInteger.ReadInt64(reader, 1);
-            if (ordinal <= previous || ordinal >= targets.Count || id != targets[ordinal].PositionId)
-                throw new InvalidDataException("Ambiguous review target result.");
-            previous = ordinal;
-            eligible.Add(id);
+            using var command = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 30 };
+            command.CommandText = """
+                SELECT requested.ordinal,p.id FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal)
+                JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+                JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
+                WHERE c.id=requested.contract_id
+                """ + " " + Schema32NoteEligibility + " " + PlainEligibility.Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" + (allowSignedPurchase ? "" : " AND c.locked=0")) + " ORDER BY requested.ordinal;";
+            command.CommandText = command.CommandText.Replace("{{targets}}", BindTargets(command, chunk, null));
+            using var cancel = SqlReadCancellation.Register(command, token);
+            using var reader = command.ExecuteReader();
+            var previous = -1;
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var ordinal = reader.GetInt32(0);
+                var id = SqlInteger.ReadInt64(reader, 1);
+                if (ordinal <= previous || ordinal >= chunk.Length || id != chunk[ordinal].PositionId)
+                    throw new InvalidDataException("Ambiguous review target result.");
+                previous = ordinal;
+                eligible.Add(id);
+            }
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected review result.");
         }
-        if (reader.NextResult()) throw new InvalidDataException("Unexpected review result.");
+        token.ThrowIfCancellationRequested();
         return eligible.AsReadOnly();
     }
 
@@ -128,12 +321,15 @@ internal static class SqlPlainPositionRead
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPlainPositionField field,
         Func<SqlDataReader, long, long, T> project,
         SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false,
-        bool schema32Fixture = false, bool requireInEstimate = false)
+        bool schema32Fixture = false, bool requireInEstimate = false, bool includeComponents = false)
     {
+        if (includeComponents && (!schema32Fixture || field != SqlPlainPositionField.Numeric ||
+            numericField is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice)))
+            throw new ArgumentException("Only owned quantity/purchase component originals are supported.");
         if (numericField == SqlPositionNumericField.ManualArea && !schema32Fixture)
             throw new ArgumentException("Manual area requires the reviewed owned schema32 route.");
-        if (schema32Fixture && (field != SqlPlainPositionField.Numeric || includeMarkupCost))
-            throw new ArgumentException("Only direct fixture32 numeric fields are admitted.");
+        if (schema32Fixture && field != SqlPlainPositionField.Numeric)
+            throw new ArgumentException("Only reviewed fixture32 numeric fields are admitted.");
         if (includeMarkupCost && (field != SqlPlainPositionField.Numeric || numericField != SqlPositionNumericField.WorkSell))
             throw new ArgumentException("Markup cost is only read with work sell.");
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
@@ -152,13 +348,18 @@ internal static class SqlPlainPositionRead
                 .Replace("{{extra}}", ",p.[" + SqlPositionNumericPolicy.Column(numericField) + "]," +
                     (SqlPositionNumericPolicy.HasFormula(numericField) ? "p.formulas" : "CAST(NULL AS nvarchar(max))") +
                     (includeMarkupCost ? ",p.work_cost" : "") +
-                    (numericField == SqlPositionNumericField.ManualArea ? ",p.extra_json" : ""))
+                    (numericField == SqlPositionNumericField.ManualArea ? ",p.extra_json" : "") +
+                    (includeComponents ? ",p.parent_id," +
+                        (numericField == SqlPositionNumericField.Quantity ? ComponentParentExtra : "CAST(NULL AS nvarchar(max))") +
+                        ",p.extra_json" : ""))
                 .Replace("{{lockPredicate}}", (SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0 " : "") +
-                    (SqlPositionNumericPolicy.HasFormula(numericField) && !requireInEstimate ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
+                    (SqlPositionNumericPolicy.HasFormula(numericField) && !requireInEstimate && !includeComponents ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
             _ => throw new ArgumentOutOfRangeException(nameof(field))
         };
         if (schema32Fixture)
             template = WithSchema32Eligibility(template);
+        if (includeComponents)
+            template = template.Replace(PlainPositionEligibility, CostTextPositionEligibility, StringComparison.Ordinal);
         return ReadCore(conn, tx, targets, template, project, null);
     }
 
@@ -193,7 +394,7 @@ internal static class SqlPlainPositionRead
                 (SqlProcurementFieldPolicy.CompanionColumn(field) is string companion ? "pr.[" + companion + "]" : "CAST(NULL AS nvarchar(16))") +
                 (field == SqlProcurementField.Supplier ? ",(SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id)" :
                     schema32Fixture ? ",CAST(NULL AS nvarchar(255))" : "") +
-                (schema32Fixture ? ProcurementOwnerColumns : ""))
+                (schema32Fixture ? ProcurementOwnerColumns + ProcurementBaseColumns : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         return ReadCore(conn, tx, targets, template, project, null);
     }
@@ -216,17 +417,52 @@ internal static class SqlPlainPositionRead
               AND parent.parent_id IS NULL AND parent.stage_src IS NULL))
         AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id
             AND (child.system_id<>p.system_id OR p.parent_id IS NOT NULL))
-        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=p.id)
+        -- Existing source procurement is independent of stage quantities.
+        -- Require every copy to be a genuine child of this full document,
+        -- with the same system and root/component source mapping.
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked
+            WHERE linked.stage_src=p.id AND NOT EXISTS(
+                SELECT 1 FROM dbo.systems dest JOIN dbo.contracts d ON d.id=dest.contract_id
+                WHERE dest.id=linked.system_id AND dest.stage_sys_src=p.system_id
+                  AND ((sy.parent_id IS NULL AND dest.parent_id IS NULL) OR EXISTS(
+                      SELECT 1 FROM dbo.systems root
+                      WHERE root.id=dest.parent_id AND root.contract_id=d.id
+                        AND root.stage_sys_src=sy.parent_id))
+                  AND d.stage_of=c.id AND d.object_id=c.object_id AND d.kind=N'kp'
+                  AND d.base_contract_id IS NULL AND DATALENGTH(d.annex_number)=0
+                  AND (d.company_id=c.company_id OR (d.company_id IS NULL AND c.company_id IS NULL))
+                  AND (d.agreement_id=c.agreement_id OR (d.agreement_id IS NULL AND EXISTS(
+                      SELECT 1 FROM dbo.agreement_migration_links ml
+                      WHERE ml.document_id=c.id AND ml.agreement_id=c.agreement_id)))
+                  AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                      WHERE ml.document_id=d.id AND (d.agreement_id IS NULL OR ml.agreement_id<>d.agreement_id))
+                  AND ISNULL(linked.out_of_kp,0)=0 AND ISNULL(p.out_of_kp,0)=0
+                  AND ((p.parent_id IS NULL AND linked.parent_id IS NULL) OR EXISTS(
+                      SELECT 1 FROM dbo.positions parent
+                      WHERE parent.id=linked.parent_id AND parent.system_id=linked.system_id
+                        AND parent.stage_src=p.parent_id AND parent.parent_id IS NULL))))
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked JOIN dbo.systems dest ON dest.id=linked.system_id
+            WHERE linked.stage_src=p.id GROUP BY dest.contract_id HAVING COUNT(*)>1)
         AND g.id IS NOT NULL AND g.object_id=c.object_id AND g.archived=0
-        AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
-        AND DATALENGTH(c.number)>0 AND c.form IS NOT NULL AND c.annex_number IS NOT NULL
-        AND ((c.kind=N'main' AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number)=0)
-          OR (c.kind=N'dop' AND b.kind=N'main' AND b.object_id=c.object_id
-              AND b.agreement_id=g.id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
-              AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number)=0
-              AND (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL))))
-        AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
-            AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id))
+        AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL)
+            OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                WHERE ml.document_id=c.id AND ml.agreement_id=g.id))
+        -- AGR10 explicitly preserves multiple applications and blank old
+        -- numbers. Never infer an agreement or a missing DS base by number.
+        AND c.number IS NOT NULL AND c.form IS NOT NULL AND c.annex_number IS NOT NULL
+        AND ((c.kind=N'main' AND c.base_contract_id IS NULL)
+          OR (c.kind=N'dop' AND (
+              (c.base_contract_id IS NULL AND EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                  WHERE ml.document_id=c.id AND ml.agreement_id=g.id))
+              OR (b.object_id=c.object_id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
+                  AND b.stage_rest=0 AND b.number IS NOT NULL AND b.annex_number IS NOT NULL
+                  AND ((b.kind=N'main' AND b.agreement_id=g.id AND
+                        (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL)
+                         OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                             WHERE ml.document_id=b.id AND ml.agreement_id=g.id)))
+                    OR (b.kind=N'kp' AND (b.agreement_id IS NULL OR b.agreement_id=g.id)
+                        AND EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                            WHERE ml.document_id=c.id AND ml.agreement_id=g.id)))))))
         AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
             WHERE ml.document_id IN(c.id,b.id) AND ml.agreement_id<>g.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
@@ -238,6 +474,10 @@ internal static class SqlPlainPositionRead
 
     private const string ProcurementOwnerColumns = ",c.kind,c.company_id,c.agreement_id," +
         "c.base_contract_id,c.annex_number,CONVERT(varchar(16),g.row_version,2),c.number,b.number,p.parent_id,p.out_of_kp";
+
+    // Keep the existing owner/detail ordinals stable. The native base
+    // columns follow the optional screen fields in both readers.
+    private const string ProcurementBaseColumns = ",b.kind,b.agreement_id,b.company_id";
 
     private static readonly string OwnedProcurementTemplate = WithProcurementRow(CandidateSql
         .Replace(PlainEligibility, "AND ((1=1 " + PlainEligibility +
@@ -281,7 +521,8 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 8388608)<>0 THEN pr.replacement END
                 ,CASE WHEN (requested.mask & 16777216)<>0 THEN pr.responsible END
                 ,CASE WHEN (requested.mask & 33554432)<>0 THEN pr.direct_to_site END
-                """ : ""))
+                ,CASE WHEN (requested.mask & 67108864)<>0 THEN pr.paid_date END
+                """ : "") + (schema32Fixture ? ProcurementBaseColumns : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token, allowIneligible);
@@ -320,7 +561,8 @@ internal static class SqlPlainPositionRead
             .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
                 "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)" +
                 (includeEstimateFields ? " AND c.locked=0" : "") +
-                (includeEstimateFields || includeCostNote ? " AND ISNULL(p.out_of_kp,0)=0" : ""));
+                (includeEstimateFields || includeCostNote ? " AND ISNULL(p.out_of_kp,0)=0" :
+                    schema32Fixture ? " AND ((requested.mask & 1)=0 OR ISNULL(p.out_of_kp,0)=0)" : ""));
         if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token);
@@ -347,11 +589,11 @@ internal static class SqlPlainPositionRead
                 token.ThrowIfCancellationRequested();
                 var ordinal = reader.GetInt32(10);
                 if (ordinal <= previous || ordinal >= targets.Count)
-                    throw new InvalidDataException("Ambiguous or unexpected eligible procurement original.");
+                    throw new InvalidDataException("Ambiguous or unexpected eligible position original.");
                 previous = ordinal;
                 eligible.Add(project(reader, targets[ordinal].ContractId, targets[ordinal].PositionId));
             }
-            if (reader.NextResult()) throw new InvalidDataException("Unexpected eligible procurement result.");
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected eligible position result.");
             token.ThrowIfCancellationRequested();
             return eligible.AsReadOnly();
         }
@@ -402,10 +644,14 @@ internal static class SqlPlainPositionRead
     }
 
     internal static bool SameIdentity(SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
-        now.Schema32Fixture == before.Schema32Fixture &&
+        now.Schema32Fixture == before.Schema32Fixture && now.EstimateNoteOnly == before.EstimateNoteOnly &&
+        now.ComponentNumeric == before.ComponentNumeric &&
+        now.ParentId == before.ParentId && now.StageSourceId == before.StageSourceId &&
+        Equals(now.NoteOwner, before.NoteOwner) &&
         now.ProtocolEpoch == before.ProtocolEpoch && now.SystemId == before.SystemId && now.ObjectId == before.ObjectId &&
         now.ContractId == before.ContractId && now.PositionId == before.PositionId &&
-        now.Name.Equals(before.Name) && now.Unit.Equals(before.Unit) &&
+        (before.Field == "name" || now.Name.Equals(before.Name)) &&
+        (before.Field == "unit" || now.Unit.Equals(before.Unit)) &&
         now.CatalogId.Equals(before.CatalogId) && now.Form.Equals(before.Form);
 
     internal static IEnumerable<SqlWriteScopeRequest> IdentityScopes(SqlNoteWriteBaseline original) => [

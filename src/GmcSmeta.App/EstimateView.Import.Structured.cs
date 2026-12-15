@@ -10,23 +10,46 @@ namespace GmcSmeta.App;
 /// <summary>Non-destructive, full-structure Excel append from the already-open KP.</summary>
 public partial class EstimateView
 {
-    private async Task ImportStructuredExcelFile(string sourcePath, string revision, CellWriteBaseline? baseline)
+    private bool CanStartScopedExcelAppend(EstimateDocument snapshot) =>
+        _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } cursor &&
+        _scopedFeedKinds?.Contains(SqlExcelAppendCommand.FixtureKind) == true &&
+        _scopedExcelAppendOriginal is { } original && original.Identity == _scopedStructureIdentity &&
+        original.Identity.ProtocolEpoch == cursor.ProtocolEpoch &&
+        ScopedStructureContextReady(snapshot) && ScopedOrderViewReady;
+
+    private async Task ImportStructuredExcelFile(string sourcePath, string revision, CellWriteBaseline? baseline,
+        Func<bool> routeIdentityCurrent)
     {
-        if (_estimate is not { } snapshot || !CanAppendImport(revision))
+        if (!routeIdentityCurrent() || _estimate is not { } snapshot)
         { SetStatus("Обнови КП перед импортом.", true); return; }
-        if (baseline is null || baseline.ContractId != _contractId)
+        var nonce = _scopedReadNonce;
+        var cursor = _scopedCursor;
+        var original = _scopedExcelAppendOriginal;
+        var owner = _scopedSession;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        bool Current() => routeIdentityCurrent() && ReferenceEquals(snapshot, _estimate) && revision == _serverRevision &&
+            (nonce is null ? _scopedReadNonce is null && CanAppendImport(revision) :
+                _scopedReadNonce == nonce && ReferenceEquals(cursor, _scopedCursor) &&
+                ReferenceEquals(original, _scopedExcelAppendOriginal) && _scopedSession == owner &&
+                CanStartScopedExcelAppend(snapshot));
+        if (!Current()) { SetStatus("Обнови КП перед импортом.", true); return; }
+        if (nonce is null && (baseline is null || baseline.ContractId != contract))
         { SetStatus("Дождись сверки сметы с SQL Server.", true); return; }
         ExcelImportResult parsed;
+        string parsedFingerprint;
         try
         {
             SetStatus("Чтение структуры книги Excel…", false);
-            parsed = await Task.Run(() => ExcelWorkbookReader.Read(sourcePath, CancellationToken.None));
+            (parsedFingerprint, parsed) = await Task.Run(
+                () => ExcelWorkbookReader.ReadWithFingerprint(sourcePath, CancellationToken.None));
         }
         catch (Exception ex)
         {
             SetStatus("Не удалось прочитать Excel: " + ex.Message, true);
             return;
         }
+        if (!Current()) { SetStatus("КП изменилось во время чтения файла.", true); return; }
         if (parsed.Blocks.Count == 0)
         {
             MessageBox.Show(Window.GetWindow(this),
@@ -38,7 +61,7 @@ public partial class EstimateView
         if (dialog.ShowDialog() != true) return;
         var blocks = dialog.SelectedBlocks;
         if (blocks.Count == 0) return;
-        if (!CanAppendImport(revision) || !ReferenceEquals(snapshot, _estimate))
+        if (!Current())
         {
             SetStatus("Данные или состояние окна изменились. Повтори импорт после обновления КП.", true);
             return;
@@ -56,9 +79,30 @@ public partial class EstimateView
                 "СМР при импорте", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
-        if (!CanAppendImport(revision) || !ReferenceEquals(snapshot, _estimate))
+        if (!Current())
         {
             SetStatus("КП изменилось после подтверждения. Повтори импорт.", true);
+            return;
+        }
+        if (nonce is not null)
+        {
+            try
+            {
+                SetStatus("Проверка выбранного файла Excel…", false);
+                var command = await Task.Run(() =>
+                {
+                    if (SqlServerExcelExistingUpdate.FileFingerprint(sourcePath, CancellationToken.None) != parsedFingerprint)
+                        throw new SqlWriteDependencyException("Файл Excel изменился после предпросмотра.");
+                    return SqlExcelAppendCommand.CreateOwnedSchema32(nonce, original!, sourcePath,
+                        blocks, Guid.NewGuid(), owner);
+                });
+                if (!Current())
+                    throw new SqlWriteDependencyException("Исходная смета изменилась до записи Excel.");
+                // Common FIFO owns dispatch and COMMIT reconciliation.
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                    "Добавление Excel", "excel_append_operation", Path.GetFileName(sourcePath));
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); }
             return;
         }
         _reloadTimer.Stop();
@@ -91,12 +135,19 @@ public partial class EstimateView
         var receiptReceived = false;
         try
         {
-            if (!CommandWriteCurrent(snapshot, revision))
+            var currentFingerprint = await Task.Run(
+                () => SqlServerExcelExistingUpdate.FileFingerprint(sourcePath, cancelWrite.Token), cancelWrite.Token);
+            if (currentFingerprint != parsedFingerprint)
+            {
+                SetStatus("Файл Excel изменился после предпросмотра. Импорт отменён.", true);
+                return;
+            }
+            if (!routeIdentityCurrent() || !CommandWriteCurrent(snapshot, revision))
                 throw new InvalidOperationException("КП изменилось до записи импорта.");
             SetStatus($"Импорт {blocks.Sum(b => b.PositionCount)} строк Excel в новые разделы…", false);
             dispatched = true;
             var saved = await Task.Run(() => SqlServerExcelAppend.Append(
-                _sqlConnectionString, _contractId, sourcePath, blocks, revision, cancelWrite.Token, baseline));
+                connection, contract, sourcePath, blocks, revision, cancelWrite.Token, baseline));
             receiptReceived = true;
             if (!saved.Saved)
             {
@@ -113,7 +164,8 @@ public partial class EstimateView
         }
         catch (OperationCanceledException)
         {
-            _saveError = "Импорт отменён пользователем. Транзакция SQL откатилась.";
+            _saveError = dispatched ? "Импорт отменён пользователем. Транзакция SQL откатилась."
+                : "Импорт отменён до отправки в SQL Server.";
             SetStatus(_saveError, false);
         }
         catch (Exception ex)

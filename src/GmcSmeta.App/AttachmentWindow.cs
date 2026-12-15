@@ -43,17 +43,22 @@ public sealed class AttachmentWindow : Window
     private bool _loading;
     private bool _closed;
     private bool _allowCloseDuringRead;
+    private bool _ownerRevoked;
+    private long? _openedObjectId;
     private CancellationTokenSource? _readCancellation;
     private CancellationTokenSource? _openCancellation;
+    private long _selectionGeneration;
     // Accessed only from the owning WPF dispatcher; one direct-open request per window.
     private static readonly HashSet<Window> DirectOpenOwners = new();
     private readonly string? _scopedNonce;
+    private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
     private SqlServerAttachments.ScopedSnapshot? _scopedBasis;
     private readonly Guid _writeSession = Guid.NewGuid();
     private readonly OrderedWriteGate _writeOrder = new();
     private sealed record PendingAttachmentWrite(SqlWritePreparedCommand Command, SqlServerAttachments.NewFile[] Files,
-        SqlWriteFeedCursor Cursor, SqlWriteExecutionResult? Result = null);
+        AttachmentReadbackOwner Owner, SqlWriteExecutionResult? Result = null);
     private PendingAttachmentWrite? _pendingWrite;
+    private sealed class AttachmentFencedCopiesRetainedException(string message) : InvalidOperationException(message) { }
     private string _revision = "";
     private string _objectFolder = "";
     private bool _archived = true;
@@ -62,7 +67,7 @@ public sealed class AttachmentWindow : Window
         !_archived && SqlSchemaCompatibility.IsWritablePilot(new SqlConnectionStringBuilder(_connectionString).InitialCatalog,
             new SqlConnectionStringBuilder(_connectionString).DataSource);
     private bool CanWrite => _scopedNonce is null ? CanWriteLegacy :
-        !_closed && !_loading && !_archived && _scopedBasis is not null && _pendingWrite is null;
+        !_closed && !_ownerRevoked && !_loading && !_archived && _scopedBasis is not null && _pendingWrite is null;
     private IReadOnlyList<AttachmentRow> _rows = Array.Empty<AttachmentRow>();
     private readonly DataGrid _grid = new()
     {
@@ -76,11 +81,13 @@ public sealed class AttachmentWindow : Window
         : this(connectionString, contractId, contractTitle, signedOnly, null) { }
 
     internal AttachmentWindow(string connectionString, long contractId, string contractTitle, bool signedOnly,
-        string? ownedSchema32Nonce)
+        string? ownedSchema32Nonce, long? expectedObjectId = null, SqlWriteFeedCursor? displayed = null)
     {
         if (ownedSchema32Nonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
         _scopedNonce = ownedSchema32Nonce;
+        _scopedLaunchCursor = displayed;
+        _openedObjectId = expectedObjectId;
         _connectionString = connectionString;
         _contractId = contractId;
         _signedOnly = signedOnly;
@@ -133,8 +140,11 @@ public sealed class AttachmentWindow : Window
             var existing = new Button { Content = "Из прикреплённых…", Padding = LayoutSpacing.Get("LayoutCompactAttachmentPadding"), Margin = LayoutSpacing.Get("LayoutHeaderActionGap") };
             existing.Click += async (_, _) =>
             {
-                if (_loading || _pendingWrite is not null) return;
-                new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce) { Owner = this }.ShowDialog();
+                if (_ownerRevoked || _loading || _pendingWrite is not null ||
+                    (_scopedNonce is not null && _openedObjectId is null)) return;
+                new AttachmentWindow(_connectionString, _contractId, Title, false, _scopedNonce, _openedObjectId,
+                    _scopedBasis?.Cursor ?? _scopedLaunchCursor)
+                    { Owner = this }.ShowDialog();
                 await ReloadAsync(allowClose: true);
             };
             footer.Children.Add(existing);
@@ -188,7 +198,8 @@ public sealed class AttachmentWindow : Window
         DockPanel.SetDock(roleBar, Dock.Top); root.Children.Add(roleBar);
         _grid.SelectionChanged += (_, _) =>
         {
-            // Even A → B → A invalidates an in-flight file-open request.
+            // Even A → B → A invalidates a delayed menu, confirmation, or file-open request.
+            _selectionGeneration++;
             _openCancellation?.Cancel();
             UpdateCommands();
         };
@@ -197,6 +208,9 @@ public sealed class AttachmentWindow : Window
         DockPanel.SetDock(_grid, Dock.Top);
         root.Children.Add(_grid);
 
+        if (_scopedNonce is not null)
+            ReferenceWindowOperation.ProtectOwnerCloseWhile(this,
+                () => _pendingWrite is not null || _loading && !_allowCloseDuringRead);
         Loaded += async (_, _) => await ReloadAsync(allowClose: true);
         Closing += (_, e) =>
         {
@@ -218,7 +232,7 @@ public sealed class AttachmentWindow : Window
 
     private async Task ReloadAsync(bool allowClose = false)
     {
-        if (_closed || _readCancellation is not null) return;
+        if (_closed || _ownerRevoked || _readCancellation is not null) return;
         var pending = _pendingWrite;
         if (pending is { Result: null })
         {
@@ -244,7 +258,7 @@ public sealed class AttachmentWindow : Window
             var snapshot = await Task.Run(async () =>
             {
                 SqlServerAttachments.ScopedSnapshot? scoped = _scopedNonce is { } nonce
-                    ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token)
+                    ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)
                     : null;
                 var data = scoped is null ? SqlServerAttachments.Read(_connectionString, _contractId, token) : null;
                 var entries = scoped?.Entries ?? data!.Entries;
@@ -260,8 +274,36 @@ public sealed class AttachmentWindow : Window
             if (_closed || token.IsCancellationRequested) return;
             // A confirmed old receipt cannot certify a different journal
             // generation, but it must not prevent a fresh standalone list.
-            var pendingContinuation = pending is null ||
-                snapshot.Scoped?.Cursor.IsCompletedContinuationOf(pending.Cursor) == true;
+            var relation = AttachmentReadbackOwner.Relation.SameHistory;
+            if (pending is not null)
+            {
+                var current = snapshot.Scoped ?? throw new InvalidOperationException("Нет полного снимка вложений.");
+                relation = pending.Owner.Classify(current.ContractId, current.ObjectId, current.Cursor);
+                if (relation == AttachmentReadbackOwner.Relation.OtherOwner)
+                {
+                    // SQL already confirmed the old intent. Do not publish a
+                    // replacement object into the still-open original window.
+                    SqlWriteReceipt.RequireConfirmed(_writeSession, pending.Command.Intent, pending.Result!);
+                    RevokeAttachmentOwner();
+                    _pendingWrite = null;
+                    MessageBox.Show(this, "Запись подтверждена для прежнего объекта. Закройте окно и откройте нужный объект заново. Повторная запись не выполнялась." +
+                        RetainedAttachmentPaths(pending), Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+            }
+            if (snapshot.Scoped is { } scopedOwner)
+            {
+                if (scopedOwner.ContractId != _contractId ||
+                    (_openedObjectId is long expected && expected != scopedOwner.ObjectId))
+                {
+                    RevokeAttachmentOwner();
+                    MessageBox.Show(this, "Владелец списка изменился. Откройте нужный объект заново.",
+                        Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                _openedObjectId ??= scopedOwner.ObjectId;
+            }
+            var pendingContinuation = relation == AttachmentReadbackOwner.Relation.SameHistory;
             var matches = pending is null || pendingContinuation && RequirePendingReadback(pending, snapshot.Scoped!);
             var selectionContinuation = _scopedNonce is null ||
                 snapshot.Scoped?.Cursor.IsCompletedContinuationOf(previousCursor) == true;
@@ -276,11 +318,11 @@ public sealed class AttachmentWindow : Window
             if (pending?.Result is not null) _pendingWrite = null;
             if (!pendingContinuation)
                 MessageBox.Show(this, "Операция подтверждена в прежней истории SQL. Загружен текущий список; не повторяйте запись автоматически." +
-                    (pending!.Files.Length == 0 ? "" : "\nКопии не удалялись:\n" +
-                        string.Join("\n", pending.Files.Select(file => file.Path))),
+                    RetainedAttachmentPaths(pending!),
                     Title, MessageBoxButton.OK, MessageBoxImage.Warning);
             else if (!matches)
-                MessageBox.Show(this, "Запись подтверждена журналом SQL. Список уже отличается от результата записи; показано текущее состояние. Повторная запись не выполнялась.",
+                MessageBox.Show(this, "Запись подтверждена журналом SQL. Список уже отличается от результата записи; показано текущее состояние. Повторная запись не выполнялась." +
+                    RetainedAttachmentPaths(pending!),
                     Title, MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
@@ -301,6 +343,14 @@ public sealed class AttachmentWindow : Window
         }
     }
 
+    private void RevokeAttachmentOwner()
+    {
+        _ownerRevoked = true;
+        _scopedBasis = null;
+        _rows = Array.Empty<AttachmentRow>();
+        _grid.ItemsSource = _rows;
+    }
+
     private static AttachmentRow ToRow(SqlServerAttachments.Entry item) => new()
     {
         Id = item.Id, Name = item.Name, Path = item.Path, Size = item.Size, AddedBy = item.AddedBy,
@@ -308,7 +358,7 @@ public sealed class AttachmentWindow : Window
     };
 
     internal static async Task OpenSignedAsync(Window owner, string connectionString, long contractId,
-        string title, Func<bool> validTarget, string? ownedSchema32Nonce = null)
+        string title, Func<bool> validTarget, string? ownedSchema32Nonce = null, SqlWriteFeedCursor? displayed = null)
     {
         if (!owner.IsLoaded || !validTarget() || !DirectOpenOwners.Add(owner)) return;
         using var cancellation = new CancellationTokenSource();
@@ -318,16 +368,16 @@ public sealed class AttachmentWindow : Window
         bool CanPublish() => !token.IsCancellationRequested && owner.IsLoaded && validTarget();
         try
         {
-            var row = await Task.Run(async () =>
+            var selection = await Task.Run(async () =>
             {
                 var original = ownedSchema32Nonce is { } nonce
                     ? await SqlServerAttachments.CaptureOpenSelectionOwnedSchema32Async(connectionString, nonce,
-                        contractId, null, null, true, token)
+                        contractId, null, null, true, token, displayed)
                     : null;
                 var entries = original?.Entries ?? SqlServerAttachments.Read(connectionString, contractId, token).Entries;
                 var id = SignedPdfSelection.DirectId(entries.Select(entry =>
                     new SignedPdfSelection.Entry(entry.Id, entry.Role, entry.IsPrimary)));
-                if (id is null) return null;
+                if (id is null) return (Row: (AttachmentRow?)null, ObjectId: original?.ObjectId, Cursor: original?.Cursor);
                 var expected = entries.Single(entry => entry.Id == id);
                 var selected = ToRow(expected);
                 ValidateOpenFile(selected, signedOnly: true);
@@ -342,12 +392,13 @@ public sealed class AttachmentWindow : Window
                         throw new SqlWriteDependencyException("Основной PDF изменился. Откройте список заново.");
                     RequireSameOpenEntry(expected, fresh.Entries);
                 }
-                return selected;
+                return (Row: (AttachmentRow?)selected, ObjectId: original?.ObjectId, Cursor: original?.Cursor);
             }, token);
             if (!CanPublish()) return;
-            if (row is null)
+            if (selection.Row is not { } row)
             {
-                new AttachmentWindow(connectionString, contractId, title, signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce)
+                new AttachmentWindow(connectionString, contractId, title, signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce,
+                    expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed)
                     { Owner = owner }.ShowDialog();
                 return;
             }
@@ -389,6 +440,12 @@ public sealed class AttachmentWindow : Window
         using var process = Process.Start(new ProcessStartInfo(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path)) { UseShellExecute = true });
     }
 
+    private AttachmentSelectionStamp CaptureSelectionStamp() =>
+        new(_selectionGeneration, _rows, _scopedBasis, _revision);
+
+    private bool SelectionIsCurrent(AttachmentSelectionStamp stamp) =>
+        !_closed && stamp.Matches(CaptureSelectionStamp());
+
     private void AttachmentMenu_Opening(object sender, ContextMenuEventArgs e)
     {
         e.Handled = true;
@@ -397,15 +454,16 @@ public sealed class AttachmentWindow : Window
             Placement = e.CursorLeft < 0 && e.CursorTop < 0
                 ? System.Windows.Controls.Primitives.PlacementMode.Bottom
                 : System.Windows.Controls.Primitives.PlacementMode.MousePoint };
+        var selected = CaptureSelectionStamp();
         var open = ContextMenuIcons.Create("Открыть файл", "Open", _grid.SelectedItems.Count == 1);
         open.Click += async (_, _) =>
         {
-            if (_rows.Contains(row) && ReferenceEquals(_grid.SelectedItem, row)) await OpenSelectedAsync();
+            if (SelectionIsCurrent(selected) && ReferenceEquals(_grid.SelectedItem, row)) await OpenSelectedAsync();
         };
         menu.Items.Add(open);
         var revision = _revision;
         var singlePdf = _grid.SelectedItems.Count == 1 && Path.GetExtension(row.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
-        bool SameSelection() => CanWrite && revision == _revision && _rows.Contains(row) &&
+        bool SameSelection() => CanWrite && SelectionIsCurrent(selected) &&
             _grid.SelectedItems.Count == 1 && ReferenceEquals(_grid.SelectedItem, row);
         void RoleAction(string label, string glyph, bool signed, bool primary, bool enabled)
         {
@@ -424,7 +482,7 @@ public sealed class AttachmentWindow : Window
             var delete = ContextMenuIcons.Create("Удалить из списка…", "Trash", CanWrite, danger: true);
             delete.Click += (_, _) =>
             {
-                if (CanWrite && revision == _revision && _grid.SelectedItems.OfType<AttachmentRow>().Select(item => item.Id).OrderBy(id => id).SequenceEqual(ids))
+                if (CanWrite && SelectionIsCurrent(selected) && _grid.SelectedItems.OfType<AttachmentRow>().Select(item => item.Id).OrderBy(id => id).SequenceEqual(ids))
                     DeleteSelected();
             };
             menu.Items.Add(delete);
@@ -437,8 +495,26 @@ public sealed class AttachmentWindow : Window
         if (!Path.IsPathFullyQualified(path) || !File.Exists(path) ||
             !Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Выберите существующий PDF с доступным абсолютным путём.");
-        using var pdf = PdfReader.Open(path, PdfDocumentOpenMode.Import);
+        using var input = File.OpenRead(path);
+        using var pdf = PdfReader.Open(input, PdfDocumentOpenMode.Import);
         if (pdf.PageCount == 0) throw new InvalidDataException("PDF не содержит страниц.");
+    }
+
+    // Keep a read-only sharing fence on the published file until SQL returns.
+    // The parser owns a separate reader; disposing it cannot release this fence.
+    private static FileStream OpenAttachmentGuard(string path, bool pdf)
+    {
+        var guard = File.OpenRead(path);
+        try
+        {
+            if (pdf) ValidatePdf(path);
+            return guard;
+        }
+        catch
+        {
+            guard.Dispose();
+            throw;
+        }
     }
 
     private async Task ChangeRoleAsync(AttachmentRow row, bool signed, bool primary, string revision)
@@ -451,7 +527,9 @@ public sealed class AttachmentWindow : Window
         {
             await Task.Run(async () =>
             {
-                if (signed) ValidatePdf(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path));
+                using var fileGuard = signed
+                    ? OpenAttachmentGuard(GmcSmeta.Core.Demo.DemoMode.ProfilePath(row.Path), pdf: true)
+                    : null;
                 if (_scopedNonce is null)
                     SqlServerAttachments.SetSigned(_connectionString, _contractId, row.Id, row.Path, signed, primary, revision);
                 else
@@ -489,13 +567,8 @@ public sealed class AttachmentWindow : Window
                 if (_scopedNonce is { } nonce)
                 {
                     if (original is null) throw new InvalidOperationException("Нет исходного снимка вложений.");
-                    var confirmed = await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId,
-                        displayed: original.Cursor);
-                    if (confirmed.Archived || confirmed.ObjectId != original.ObjectId ||
-                        confirmed.Cursor.ProtocolEpoch != original.Cursor.ProtocolEpoch ||
-                        !string.Equals(confirmed.Folder, original.Folder, StringComparison.Ordinal) ||
-                        (_signedOnly && !PrimaryIds(confirmed).SequenceEqual(PrimaryIds(original))))
-                        throw new InvalidOperationException("Карточка, папка или основной PDF изменились. Обновите список.");
+                    await SqlServerAttachments.PreflightRegistrationOwnedSchema32Async(
+                        _connectionString, nonce, original, _signedOnly);
                 }
                 else
                 {
@@ -511,6 +584,10 @@ public sealed class AttachmentWindow : Window
                 GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
                 var files = new List<SqlServerAttachments.NewFile>();
                 var ownedPaths = new List<string>();
+                var publishedGuards = new List<(string Path, IDisposable Guard)>(selected.Length);
+                bool retainCopies = false;
+                Exception? failure = null;
+                string? unconfirmedPath = null;
                 try
                 {
                     foreach (var src in selected)
@@ -522,48 +599,54 @@ public sealed class AttachmentWindow : Window
                         var temp = dst + ".copying";
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
+                        long copiedSize;
                         using (var input = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read))
-                        using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         {
-                            // Only a successfully created path belongs to this copy attempt.
+                            // On a network error CreateNew may have an uncertain outcome.
+                            // The candidate is never added to ownedPaths without a handle.
+                            unconfirmedPath = temp;
+                            using var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                             ownedPaths.Add(temp);
+                            unconfirmedPath = null;
                             input.CopyTo(output);
                             output.Flush(flushToDisk: true);
+                            copiedSize = output.Length;
                         }
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(temp);
                         GmcSmeta.Core.Demo.DemoMode.ProfilePath(dst);
+                        // A failed remote rename is not proof that dst was not created.
+                        // Never delete an unconfirmed destination (including a collision).
+                        unconfirmedPath = dst;
                         File.Move(temp, dst);
                         ownedPaths.Remove(temp);
                         ownedPaths.Add(dst);
-                        if (_signedOnly) ValidatePdf(dst);
-                        files.Add(new SqlServerAttachments.NewFile(name, dst, new FileInfo(dst).Length));
+                        unconfirmedPath = null;
+                        var guard = OpenAttachmentGuard(dst, _signedOnly);
+                        publishedGuards.Add((dst, guard));
+                        if (guard.Length != copiedSize)
+                            throw new IOException("Размер опубликованного вложения изменился: " + dst);
+                        files.Add(new SqlServerAttachments.NewFile(name, dst, copiedSize));
                     }
                     if (_scopedNonce is null)
                         SqlServerAttachments.Register(_connectionString, _contractId, files, _signedOnly, revision);
                     else
                         await RegisterScopedAsync(original!, files);
+                    retainCopies = true;
                 }
-                catch (Exception error) when (error is not SqlServerAttachments.RegistrationUnconfirmedException)
+                catch (Exception error)
                 {
-                    // SQL never attempted COMMIT, or copying/validation failed before registration.
-                    // Never remove a colliding destination or an unowned temporary file.
-                    var cleanupErrors = new List<Exception>();
-                    foreach (var path in ownedPaths)
-                    {
-                        try { File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path)); }
-                        catch (Exception cleanup)
-                        {
-                            cleanupErrors.Add(new IOException("Не удалось удалить незарегистрированную копию: " + path, cleanup));
-                        }
-                    }
-                    if (cleanupErrors.Count != 0)
-                    {
-                        cleanupErrors.Insert(0, error);
-                        throw new IOException("Добавление отменено, но очистка копий не завершена:\n" +
-                            string.Join("\n", cleanupErrors.Select(item => item.Message)), new AggregateException(cleanupErrors));
-                    }
-                    throw;
+                    retainCopies = error is SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException;
+                    failure = unconfirmedPath is null ? error : new IOException(
+                        "Файловая операция не подтверждена. Путь не удалялся; проверьте его состояние: " +
+                        unconfirmedPath + "\n" + error.Message, error);
                 }
+                finally
+                {
+                    failure = AttachmentFileRecovery.FinishCopies(publishedGuards, ownedPaths, retainCopies, failure,
+                        path => File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path)));
+                }
+                if (failure is not null)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             });
         }
         catch (Exception ex)
@@ -572,10 +655,6 @@ public sealed class AttachmentWindow : Window
         }
         finally { await ReloadAsync(); }
     }
-
-    private static IEnumerable<long> PrimaryIds(SqlServerAttachments.ScopedSnapshot snapshot) =>
-        snapshot.Entries.Where(row => row.Role == "signed_contract" && row.IsPrimary)
-            .Select(row => row.Id).OrderBy(id => id);
 
     // Called on the existing background file worker; the window's mutation
     // gate remains held until journal resolution and authoritative reload.
@@ -601,7 +680,8 @@ public sealed class AttachmentWindow : Window
         var prepared = SqlWriteExecutor.Prepare(intent, adapter);
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_writeSession, original.Cursor.ProtocolEpoch,
             c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString, c))));
-        var pending = new PendingAttachmentWrite(prepared, files.ToArray(), original.Cursor);
+        var pending = new PendingAttachmentWrite(prepared, files.ToArray(),
+            new(original.ContractId, original.ObjectId, original.Cursor));
         _pendingWrite = pending;
         try
         {
@@ -614,15 +694,27 @@ public sealed class AttachmentWindow : Window
                 _pendingWrite = null; // fresh FIFO refused dispatch
                 throw new InvalidOperationException(ack.Error ?? "Регистрация не отправлена.");
             }
-            if (ack.UnknownCommit || result is null || result.State == SqlWriteExecutionState.Unconfirmed)
+            var queriedJournal = ack.UnknownCommit || result is null || result.State == SqlWriteExecutionState.Unconfirmed;
+            if (queriedJournal)
                 result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, intent));
+            if (result is null)
+                throw new InvalidOperationException("Исход записи вложений не подтверждён.");
             if (SqlWriteReceipt.IsConfirmed(_writeSession, intent, result))
             {
                 _pendingWrite = pending with { Result = result };
                 return;
             }
-            if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
-                _pendingWrite = null;
+            switch (AttachmentFileRecovery.Disposition(result, queriedJournal))
+            {
+                case AttachmentFileRecovery.Result.BeforeCommitRejected:
+                    _pendingWrite = null;
+                    break;
+                case AttachmentFileRecovery.Result.FencedKeepCopies:
+                    _pendingWrite = null;
+                    if (pending.Files.Length != 0)
+                        throw new AttachmentFencedCopiesRetainedException("Запись не выполнена." + RetainedAttachmentPaths(pending));
+                    break;
+            }
             throw new InvalidOperationException(ack.Error ?? "Регистрация не подтверждена.");
         }
         catch (Exception error) when (_pendingWrite is not null)
@@ -633,6 +725,10 @@ public sealed class AttachmentWindow : Window
             throw new InvalidOperationException("Исход записи вложений не подтверждён. Используйте «Сверить запись…».", error);
         }
     }
+
+    private static string RetainedAttachmentPaths(PendingAttachmentWrite pending) =>
+        pending.Files.Length == 0 ? "" : "\nКопии не удалялись:\n" +
+            string.Join("\n", pending.Files.Select(file => file.Path));
 
     private static bool RequirePendingReadback(PendingAttachmentWrite pending, SqlServerAttachments.ScopedSnapshot current)
     {
@@ -656,7 +752,8 @@ public sealed class AttachmentWindow : Window
                 SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
             if (SqlWriteReceipt.IsConfirmed(_writeSession, pending.Command.Intent, result))
                 _pendingWrite = pending with { Result = result };
-            else if (result.State == SqlWriteExecutionState.ConfirmedFenced)
+            else if (AttachmentFileRecovery.Disposition(result, queriedJournal: true) ==
+                AttachmentFileRecovery.Result.FencedKeepCopies)
             {
                 _pendingWrite = null;
                 // Do not delete files after a delayed recovery: other users may
@@ -722,9 +819,10 @@ public sealed class AttachmentWindow : Window
         var original = _scopedBasis;
         var revision = _revision;
         var ids = _grid.SelectedItems.OfType<AttachmentRow>().Select(row => row.Id).OrderBy(id => id).ToArray();
+        var selected = CaptureSelectionStamp();
         if (MessageBox.Show(this, $"Удалить из списка {ids.Length} вложений? Файлы останутся на диске.",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
-            !CanWrite || !ReferenceEquals(original, _scopedBasis) || revision != _revision ||
+            !CanWrite || !SelectionIsCurrent(selected) ||
             !_grid.SelectedItems.OfType<AttachmentRow>().Select(row => row.Id).OrderBy(id => id).SequenceEqual(ids)) return;
         _loading = true;
         UpdateCommands();

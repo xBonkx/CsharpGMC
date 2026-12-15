@@ -13,7 +13,7 @@ public partial class MainWindow
         if (!SqlWritesEnabled || _sqlConnectionString is not { } connection || _startupClosed) return;
         if (_peopleWorkspace is null)
         {
-            var view = new PeopleView(connection);
+            var view = new PeopleView(connection, legacyAdmission: () => SqlWritesEnabled);
             view.CloseRequested += ClosePeopleWorkspace;
             _peopleWorkspace = view;
             PeopleWorkspaceHost.Content = view;
@@ -42,7 +42,9 @@ public partial class MainWindow
             try { AuxWorkspaceTabs.SelectedItem = DocumentsWorkspaceTab; }
             finally { _restoringWorkspaceTab = false; }
             StatusText.Text = "Справочник людей и автомобилей пока недоступен в этом режиме.";
-            showPeople = false;
+            DocumentsWorkspaceSurface.Visibility = Visibility.Visible;
+            PeopleWorkspaceHost.Visibility = Visibility.Collapsed;
+            return;
         }
         if (!showPeople && PeopleWorkspaceHost.Visibility == Visibility.Visible &&
             _peopleWorkspace is { } view && !view.TryLeave())

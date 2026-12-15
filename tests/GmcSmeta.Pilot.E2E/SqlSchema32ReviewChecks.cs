@@ -68,6 +68,9 @@ internal static class SqlSchema32ReviewChecks
         if (before.Environment.Schema != "28" || before.Environment.ProtocolFootprint ||
             !before.Blockers.Any(b => b.Contains("schema32", StringComparison.Ordinal)))
             throw new InvalidOperationException("Expected unmodified schema28 fixture.");
+        if (before.Environment.RuntimeDatabasePrivilegesRestricted != false ||
+            !before.Blockers.Any(b => b.StartsWith("Restricted runtime database privileges not established", StringComparison.Ordinal)))
+            throw new InvalidOperationException("Fixture administrator must not be reported as a restricted runtime writer.");
         Pass("s1_schema_review_schema28_does_not_claim_schema32");
         using var conn = SqlServerDatabase.Open(cs);
         SqlWriteSchemaReview.Report shape;

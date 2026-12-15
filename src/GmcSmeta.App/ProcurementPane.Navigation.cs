@@ -84,7 +84,7 @@ public partial class ProcurementPane
         originals = [];
         if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
             _scopedBuySnapshot is not { } basis ||
-            selected.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions ||
+            selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             !CurrentBuyingSelection(selected)) return false;
         var found = new SqlProcurementFieldOriginal[selected.Length];
         for (var i = 0; i < selected.Length; i++)
@@ -97,19 +97,39 @@ public partial class ProcurementPane
         return true;
     }
 
-    private bool PopulateScopedBulkStatusMenu(ContextMenu menu, ProcurementPreviewRow[] selection)
+    private bool PopulateScopedBulkStatusMenu(ContextMenu menu, ProcurementPreviewRow[] selection,
+        bool includeSupplier = false)
     {
         if (_scopedBuySnapshot is not { } basis) return false;
         var hasStage = TryGetScopedBulkField(selection, SqlProcurementField.Stage, out var stages);
         var hasDue = TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates);
-        if (!hasStage && !hasDue) return false;
+        var hasOrder = TryGetScopedOrderOriginals(selection, out _);
+        SqlProcurementFieldOriginal[] suppliers = [];
+        var hasSupplier = includeSupplier && TryGetScopedSupplierSelection(selection, out suppliers);
+        if (!hasStage && !hasDue && !hasOrder && !hasSupplier) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
+        var selectionVersion = _scopedBuySelectionVersion;
+
+        bool IsCurrentContext() => ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+            generation == _reloadGeneration &&
+            selectionVersion == _scopedBuySelectionVersion;
 
         bool IsCurrent(SqlProcurementField field, SqlProcurementFieldOriginal[] originals) =>
-            ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
-            generation == _reloadGeneration && TryGetScopedBulkField(selection, field, out var current) &&
+            IsCurrentContext() && TryGetScopedBulkField(selection, field, out var current) &&
             originals.SequenceEqual(current);
+
+        if (includeSupplier)
+        {
+            MenuAction(menu, "Поставщик для выделенных…", (_, _) =>
+            {
+                if (IsCurrentContext() && TryGetScopedSupplierSelection(selection, out var current) &&
+                    suppliers.SequenceEqual(current))
+                    AssignScopedBuySupplier(selection);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "Building", enabled: hasSupplier);
+            menu.Items.Add(new Separator());
+        }
 
         void Submit(SqlProcurementField field, SqlProcurementFieldOriginal[] originals, string input)
         {
@@ -142,6 +162,18 @@ public partial class ProcurementPane
             if (prompt.ShowDialog() == true)
                 Submit(SqlProcurementField.DueDate, dates, prompt.Value);
         }, "History", enabled: hasDue);
+        MenuAction(menu, "Заказ / оплата…", (_, _) =>
+        {
+            if (IsCurrentContext() && CurrentBuyingSelection(selection))
+                OpenScopedBuyOrder(selection);
+            else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+        }, "File", shortcut: "F4", enabled: hasOrder);
+        MenuAction(menu, "Отдать в цех…", (_, _) =>
+        {
+            if (IsCurrentContext() && CurrentBuyingSelection(selection))
+                OpenScopedBuyShop(selection);
+            else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+        }, "Settings", enabled: hasOrder);
         return true;
     }
 
@@ -267,27 +299,118 @@ public partial class ProcurementPane
                 action(s, args);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         };
-        MenuAction(menu, "Докупили (нет в смете)…", Guard(ProcurementAddExtra_Click), "Plus",
-            enabled: canWrite && (selected.Length == 0 || ids.Count == 1));
-        MenuAction(menu, "Изменить докупленное…", Guard(ProcurementEditExtra_Click), "Edit", enabled: canWrite && singleExtra);
-        MenuAction(menu, "Удалить докупленное…", Guard(ProcurementDeleteExtra_Click), "Trash", danger: true,
-            enabled: canWrite && extraSelected);
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Докупили (нет в смете)…", Guard(ProcurementAddExtra_Click), "Plus",
+                enabled: canWrite && (selected.Length == 0 || ids.Count == 1));
+        else
+        {
+            var createBasis = _scopedBuySnapshot;
+            var createSelection = _scopedBuySelectionVersion;
+            MenuAction(menu, "Докупили (нет в смете)…", async (_, _) =>
+            {
+                if (ReferenceEquals(createBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && createSelection == _scopedBuySelectionVersion &&
+                    CanAddScopedExtra(selected))
+                    await AddScopedExtraAsync(selected);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "Plus", enabled: CanAddScopedExtra(selected));
+        }
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Изменить докупленное…", Guard(ProcurementEditExtra_Click), "Edit", enabled: canWrite && singleExtra);
+        else
+        {
+            var editBasis = _scopedBuySnapshot;
+            var editSelection = _scopedBuySelectionVersion;
+            MenuAction(menu, "Изменить докупленное…", async (_, _) =>
+            {
+                if (ReferenceEquals(editBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && editSelection == _scopedBuySelectionVersion &&
+                    CanEditScopedExtra(selected))
+                    await EditScopedExtraAsync(selected);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "Edit", enabled: CanEditScopedExtra(selected));
+        }
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Удалить докупленное…", Guard(ProcurementDeleteExtra_Click), "Trash", danger: true,
+                enabled: canWrite && extraSelected);
+        else
+        {
+            var deleteBasis = _scopedBuySnapshot;
+            var deleteSelection = _scopedBuySelectionVersion;
+            MenuAction(menu, "Удалить докупленное…", async (_, _) =>
+            {
+                if (ReferenceEquals(deleteBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && deleteSelection == _scopedBuySelectionVersion &&
+                    CanDeleteScopedExtras(selected))
+                    await DeleteScopedExtrasAsync(selected);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "Trash", danger: true, enabled: CanDeleteScopedExtras(selected));
+        }
         MenuAction(menu, "Допсоглашение из докупленного…", Guard(ProcurementExtraDop_Click), "FilePlus",
             enabled: canWrite && _allRows.Any(row => row.OutOfKp && !row.IsSub));
-        MenuAction(menu, "Отдать в цех…", Guard(ProcurementToShop_Click), "Settings", enabled: canWrite && ids.Count > 0);
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Отдать в цех…", Guard(ProcurementToShop_Click), "Settings", enabled: canWrite && ids.Count > 0);
+        else
+        {
+            var shopBasis = _scopedBuySnapshot;
+            MenuAction(menu, "Отдать в цех…", (_, _) =>
+            {
+                if (ReferenceEquals(shopBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && CurrentBuyingSelection(selected))
+                    OpenScopedBuyShop(selected);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "Settings", enabled: TryGetScopedOrderOriginals(selected, out _));
+        }
         MenuAction(menu, "Заявка в цех (печать)…", ProcurementShopOrder_Click, "File",
             enabled: !_controlExportBusy && (_scopedBuyNonce is null || ScopedBuyReportReady));
         menu.Items.Add(new Separator());
-        MenuAction(menu, "Заказ / оплата…", Guard(ProcurementOrder_Click), "File", shortcut: "F4", enabled: canWrite && ids.Count > 0);
-        MenuAction(menu, "Загрузить контроль оборудования из Excel…", Guard(ImportPlan_Click), "Upload", enabled: canWrite);
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Заказ / оплата…", Guard(ProcurementOrder_Click), "File", shortcut: "F4", enabled: canWrite && ids.Count > 0);
+        else
+        {
+            var basis = _scopedBuySnapshot;
+            MenuAction(menu, "Заказ / оплата…", (_, _) =>
+            {
+                if (ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && CurrentBuyingSelection(selected))
+                    OpenScopedBuyOrder(selected);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "File", shortcut: "F4", enabled: TryGetScopedOrderOriginals(selected, out _));
+        }
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Загрузить контроль оборудования из Excel…", Guard(ImportPlan_Click), "Upload", enabled: canWrite);
+        else
+            MenuAction(menu, "Предпросмотр импорта контроля из Excel…", ImportPlan_Click, "Upload",
+                enabled: !_ownedSheetPreviewBusy && ScopedBuyReportReady);
         MenuAction(menu, "Сохранить в Excel / PDF…", ProcurementExport_Click, "Download",
             enabled: !_controlExportBusy && (_scopedBuyNonce is null || ScopedBuyReportReady));
         MenuAction(menu, _pendingScopedBuy is null ? "Обновить" : "Сверить запись закупок", ProcurementRefresh_Click, "Refresh");
         if (_scopedBuyNonce is not null)
         {
-            MenuAction(menu, "Номер счёта…", (_, _) => EditScopedBuyInvoice(), enabled: CanEditScopedBuyInvoice());
-            MenuAction(menu, "Отменить мою правку закупок", (_, _) => RunScopedBuyHistory(true), enabled: CanScopedBuyHistory(true));
-            MenuAction(menu, "Повторить мою правку закупок", (_, _) => RunScopedBuyHistory(false), enabled: CanScopedBuyHistory(false));
+            var invoiceBasis = _scopedBuySnapshot;
+            var invoiceSelection = _scopedBuySelectionVersion;
+            MenuAction(menu, "Номер счёта…", (_, _) =>
+            {
+                if (ReferenceEquals(invoiceBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && invoiceSelection == _scopedBuySelectionVersion &&
+                    CurrentBuyingSelection(selected) && CanEditScopedBuyInvoice())
+                    EditScopedBuyInvoice();
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, enabled: CanEditScopedBuyInvoice());
+            var undoStep = ScopedBuyHistoryTop(true);
+            var redoStep = ScopedBuyHistoryTop(false);
+            MenuAction(menu, "Отменить мою правку закупок", (_, _) =>
+            {
+                if (attachment == _attachmentGeneration && generation == _reloadGeneration)
+                    RunScopedBuyHistory(true, undoStep);
+                else SetStatus("История закупок изменилась. Откройте меню заново.");
+            }, enabled: CanScopedBuyHistory(true));
+            MenuAction(menu, "Повторить мою правку закупок", (_, _) =>
+            {
+                if (attachment == _attachmentGeneration && generation == _reloadGeneration)
+                    RunScopedBuyHistory(false, redoStep);
+                else SetStatus("История закупок изменилась. Откройте меню заново.");
+            }, enabled: CanScopedBuyHistory(false));
         }
         menu.Items.Add(new Separator());
         MenuChoice(menu, "Только незакрытые", _openOnly, () => { _openOnly = !_openOnly; RequestBuyFilter(); });

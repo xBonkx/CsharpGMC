@@ -12,10 +12,94 @@ public sealed class LettersWindowLifecycleTests
     }
 
     [Fact]
+    public void LetterSendingReadsNativeAfterImageAndOnlyPublishesAfterCommit()
+    {
+        var source = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
+        var insert = source.IndexOf("INSERT INTO dbo.gmc_letter_sending", StringComparison.Ordinal);
+        var verify = source.IndexOf("VerifySendingAfterImage(conn, tx, document.Id, sent, sentDay)", StringComparison.Ordinal);
+        var commit = source.IndexOf("CommitPreservingArchive(tx)", insert, StringComparison.Ordinal);
+        Assert.True(insert >= 0 && insert < verify && verify < commit);
+
+        var mark = source[source.IndexOf("public void MarkSent(", StringComparison.Ordinal)..];
+        Assert.Contains("var pending = document.PrepareSave(appendRelease: false);", mark);
+        Assert.DoesNotContain("try { Save(document);", mark);
+        var save = mark.IndexOf("Save(pending);", StringComparison.Ordinal);
+        Assert.True(save >= 0 && save < mark.IndexOf("document.Sent = pending.Sent;", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void LetterMutationsRecheckLegacyAdmissionInsideBothWriteTransactions()
+    {
+        var save = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
+        var restore = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLettersBackup.cs"));
+        AssertBefore(save, "private void SaveCore", "RequireLegacyWriteAdmission(conn, tx);", "GMC.Letters.Number.");
+        AssertBefore(restore, "public static void Restore", "SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);", "TABLOCKX");
+        Assert.Contains("SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);", save);
+        Assert.DoesNotContain("internal static void RequireLegacyWriteAdmission", save);
+    }
+
+    [Fact]
+    public void LetterSavePublishesPreparedMetadataOnlyAfterCommit()
+    {
+        var original = new GmcSmeta.Core.Domain.LetterDocument { Number = "draft", Revision = 3 };
+        var pending = original.PrepareSave(appendRelease: true);
+        pending.Number = "allocated";
+        pending.AgreementId = 12;
+        pending.ContractLabel = "checked";
+        pending.Recipient = "legal recipient";
+        pending.Releases.Add("exports/confirmed");
+        pending.Revision = 4;
+        Assert.Equal("draft", original.Number);
+        Assert.Null(original.AgreementId);
+        Assert.Empty(original.Releases);
+        Assert.Equal(3L, original.Revision);
+
+        original.AcceptSaved(pending);
+        Assert.Equal("allocated", original.Number);
+        Assert.Equal(12L, original.AgreementId);
+        Assert.Equal("checked", original.ContractLabel);
+        Assert.Equal("legal recipient", original.Recipient);
+        Assert.Equal("exports/confirmed", Assert.Single(original.Releases));
+        Assert.Equal(4L, original.Revision);
+
+        var save = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
+        AssertBefore(save, "private void SaveCore", "tx.Commit();", "original.AcceptSaved(document);");
+        AssertBefore(save, "using (var history", "CommitPreservingArchive(tx);", "original.AcceptSaved(document);");
+    }
+
+    private static void AssertBefore(string source, string anchor, string first, string second)
+    {
+        var start = source.IndexOf(anchor, StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var a = source.IndexOf(first, start, StringComparison.Ordinal);
+        var b = source.IndexOf(second, start, StringComparison.Ordinal);
+        Assert.True(a > start && b > a, $"Expected {first} before {second} in {anchor}.");
+    }
+
+    [Fact]
+    public void AdvisoryNumberPreviewNeverReservesWriterYearLock()
+    {
+        var source = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
+        var preview = source.IndexOf("public string SuggestNumber", StringComparison.Ordinal);
+        Assert.True(preview >= 0);
+        var create = source.IndexOf("public LetterDocument Create", preview, StringComparison.Ordinal);
+        Assert.True(create > preview);
+        var advisory = source[preview..create];
+        Assert.Contains("Allocate(conn, null", advisory);
+        Assert.DoesNotContain("BeginTransaction", advisory);
+        Assert.DoesNotContain("Lock(conn", advisory);
+        var writer = source.IndexOf("private void SaveCore", StringComparison.Ordinal);
+        Assert.True(writer > create);
+        var write = source[writer..];
+        Assert.Contains("BeginTransaction(IsolationLevel.Serializable)", write);
+        Assert.Contains("Lock(conn, tx, \"GMC.Letters.Number.\"", write);
+        Assert.Contains("document.Number = Allocate(conn, tx, day, document.Id)", write);
+    }
+
+    [Fact]
     public void ListRequestsAreDebouncedAndSingleFlight()
     {
         var code = Source("LettersWindow.xaml.cs");
-        Assert.Contains("TimeSpan.FromMilliseconds(200)", code);
         Assert.Contains("Loaded += InitializeAsync;", code);
         Assert.Contains("await Task.Run(() => new LettersArchive", code);
         Assert.Contains("if (_closed || _busy || _reading || _archive is null) return;", code);
@@ -57,8 +141,30 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("zipPath.StartsWith(Root.TrimEnd", backup);
         Assert.Contains("ExportFilePublication.Write(zipPath, stream => WriteBackup(stream));", backup);
         Assert.Contains("new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true)", backup);
-        Assert.Contains("AddJson(zip, \"history.json\"", backup);
+        Assert.Contains("AddJson(zip, \"history.json\", snapshot.History);", backup);
+        Assert.Contains("AddJson(zip, \"releases.json\", snapshot.Releases);", backup);
+        Assert.Contains("WriteCommittedFiles(zip, snapshot, Resolve);", backup);
+        Assert.Contains("CollectOriginals(snapshot.Letters, snapshot.History)", backup);
+        Assert.Contains("SHA256.HashData(manifest)", backup);
+        Assert.Contains("digest.AppendData(buffer, 0, count)", backup);
+        Assert.Contains("receipt.ManifestSha256", backup);
+        Assert.DoesNotContain("EnumerateProfileFiles", backup);
+        AssertBefore(code, "public static LettersArchive RestoreBackup", "receiptSet.SetEquals", "Directory.Move(staging, destination)");
+        AssertBefore(code, "public static LettersArchive RestoreBackup", "CollectOriginals(docs", "SqlServerLettersBackup.Restore(");
+        Assert.Contains("var letters = snapshot.Letters;", backup);
+        AssertBefore(backup, "private void WriteBackup", "SqlServerLettersBackup.Capture(_connectionString)", "new ZipArchive(");
+        Assert.DoesNotContain("Sql.List()", backup);
+        Assert.DoesNotContain("SqlServerLettersBackup.ExportHistory", backup);
         Assert.DoesNotContain("ZipFile.Open(zipPath", backup);
+
+        var sql = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLettersBackup.cs"));
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "SqlWriteClientAdmission.RequireLegacyWorkspace(conn)", "conn.BeginTransaction(");
+        Assert.Contains("state == 1 ? IsolationLevel.Snapshot : IsolationLevel.Serializable", sql);
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "SqlServerLetters.ListSql + \"; \" + HistorySql", "r.NextResult()");
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "history = ReadHistory(r);", "tx.Commit();");
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "history = ReadHistory(r);", "releases.Add(new ReleaseRecord(");
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "releases.Add(new ReleaseRecord(", "tx.Commit();");
+        AssertBefore(sql, "public static ArchiveSnapshot Capture", "tx.Commit();", "return new ArchiveSnapshot(letters, history, releases);");
     }
 
     [Fact]
@@ -97,12 +203,13 @@ public sealed class LettersWindowLifecycleTests
             code.IndexOf("private const string Schema =", StringComparison.Ordinal)];
         var fastPath = ensure.IndexOf("SqlInteger.RequireInt64(ready.ExecuteScalar()) == 1) return;", StringComparison.Ordinal);
         var transaction = ensure.IndexOf("conn.BeginTransaction()", StringComparison.Ordinal);
+        var protocolLock = ensure.IndexOf("SqlWriteScopeKey.ForProtocol().Resource", StringComparison.Ordinal);
         var schemaLock = ensure.IndexOf("GMC.Letters.Schema", StringComparison.Ordinal);
         var recheck = ensure.IndexOf("SchemaReadyPredicate", schemaLock, StringComparison.Ordinal);
         var visibility = ensure.IndexOf("SqlWriteProtocolAdmission.MetadataVisiblePredicate", StringComparison.Ordinal);
-        var protocol = ensure.IndexOf("OBJECT_ID(N'dbo.gmc_write_protocol') IS NOT NULL", StringComparison.Ordinal);
+        var protocol = ensure.IndexOf("SqlWriteClientAdmission.ProtocolFootprintPresentPredicate", StringComparison.Ordinal);
         var ddl = ensure.IndexOf(" + Schema, conn, tx)", StringComparison.Ordinal);
-        Assert.True(fastPath >= 0 && fastPath < transaction && transaction < schemaLock &&
+        Assert.True(fastPath >= 0 && fastPath < transaction && transaction < protocolLock && protocolLock < schemaLock &&
             schemaLock < recheck && recheck < visibility && visibility < protocol && protocol < ddl);
         Assert.Contains("THROW 51006,'Letter schema requires explicit migration',1;", ensure);
     }

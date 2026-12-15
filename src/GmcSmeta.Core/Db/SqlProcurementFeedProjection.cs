@@ -18,7 +18,8 @@ internal static class SqlProcurementFeedProjection
         (SqlPositionFeedFields.Supplier, SqlProcurementField.Supplier, 20, 19),
         (SqlPositionFeedFields.ProcurementReplacement, SqlProcurementField.Replacement, 32, -1),
         (SqlPositionFeedFields.ProcurementResponsible, SqlProcurementField.Responsible, 33, -1),
-        (SqlPositionFeedFields.ProcurementDirectToSite, SqlProcurementField.DirectToSite, 34, -1)
+        (SqlPositionFeedFields.ProcurementDirectToSite, SqlProcurementField.DirectToSite, 34, -1),
+        (SqlPositionFeedFields.ProcurementPaidDate, SqlProcurementField.PaidDate, 35, -1)
     ];
 
     internal static IReadOnlyList<SqlPositionFeedFields> FieldGroups { get; } =
@@ -48,6 +49,7 @@ internal static class SqlProcurementFeedProjection
         "order_ref" => SqlPositionFeedFields.OrderRef,
         "invoice_ref" => SqlPositionFeedFields.InvoiceRef,
         "due_date" => SqlPositionFeedFields.DueDate,
+        "paid_date" => SqlPositionFeedFields.ProcurementPaidDate,
         "stage" => SqlPositionFeedFields.ProcurementStage | SqlPositionFeedFields.OrderRef,
         "source" => SqlPositionFeedFields.ProcurementStage | SqlPositionFeedFields.Supplier,
         "supplier_id" => SqlPositionFeedFields.Supplier,
@@ -75,8 +77,9 @@ internal static class SqlProcurementFeedProjection
     // eligibility remain in the display, but never acquire a write original.
     // Feed refresh/CAS must continue to require every requested original.
     internal static IReadOnlyList<SqlProcurementFieldOriginal> CaptureEligibleOwned(SqlConnection conn, SqlTransaction tx,
-        long contractId, IReadOnlyList<long> positionIds, CancellationToken token, SqlFeedProjectionBudget budget) =>
-        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, SqlPositionFeedFields.ProcurementScreen)).ToArray(),
+        long contractId, IReadOnlyList<long> positionIds, CancellationToken token, SqlFeedProjectionBudget budget,
+        SqlPositionFeedFields fields = SqlPositionFeedFields.ProcurementScreen) =>
+        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(),
             null, token, budget, schema32Fixture: true, allowIneligible: true);
 
     private static IReadOnlyList<SqlProcurementFieldOriginal> ReadCore(SqlConnection conn, SqlTransaction tx,
@@ -114,6 +117,7 @@ internal static class SqlProcurementFeedProjection
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
             var owner = schema32Fixture ? SqlProcurementFieldOriginal.ReadLegalOwner(reader, identity, 22, textBudget) : null;
             var (parent, outside) = SqlProcurementFieldOriginal.ReadLegalPosition(reader, 30, owner);
+            var baseOwner = SqlProcurementFieldOriginal.ReadLegalBase(reader, allowIneligible ? 36 : 32, owner, textBudget);
             SqlWriteValue? stage = null, source = null;
             SqlWriteValue Value(int ordinal) => ordinal switch
             {
@@ -125,7 +129,7 @@ internal static class SqlProcurementFeedProjection
             foreach (var (group, field, ordinal, companion) in Fields)
                 if ((fields & group) != 0)
                     originals.Add(new(identity, id, field, Value(ordinal), companion < 0 ? null : Value(companion),
-                        field == SqlProcurementField.Supplier && !reader.IsDBNull(21) ? reader.GetString(21) : null, owner, parent, outside));
+                        field == SqlProcurementField.Supplier && !reader.IsDBNull(21) ? reader.GetString(21) : null, owner, parent, outside, baseOwner));
             return true;
         }
     }

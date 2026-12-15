@@ -20,7 +20,32 @@ internal static class SqlWriteAdmissionChecks
         if (!refusedPartial) throw new Exception("Legacy workspace admitted partial protocol footprint.");
         Pass("s1_legacy_workspace_refuses_partial_journal_footprint");
 
-        var beforeRevision = SqlServerDatabase.Revision(conn);
+        // A protocol test may inspect the retained marker as evidence, not as
+        // admission to a legacy business path. The preceding journal already
+        // makes ordinary revision readers ineligible.
+        string ReadRetainedRevision()
+        {
+            using var query = new SqlCommand(SqlServerDatabase.RevisionSql, conn);
+            return query.ExecuteScalar() as string
+                ?? throw new InvalidOperationException("Missing retained fixture revision.");
+        }
+        void RequireLegacyReadRefused()
+        {
+            foreach (var read in new Func<string>[]
+            {
+                () => SqlServerDatabase.Revision(conn),
+                () => SqlServerDatabase.RevisionAsync(conn, default).GetAwaiter().GetResult()
+            })
+            {
+                var refused = false;
+                try { _ = read(); }
+                catch (InvalidOperationException ex) when (ex.Message.Contains("протокол S-1", StringComparison.Ordinal))
+                { refused = true; }
+                if (!refused) throw new InvalidOperationException("Legacy revision reader admitted protocol footprint.");
+            }
+        }
+        RequireLegacyReadRefused();
+        var beforeRevision = ReadRetainedRevision();
         var beforeNote = ReadScalar(row, "note");
         // An unknown enabled business trigger must refuse installation before
         // metadata/guards are created. Test-only trigger on the owned fixture.
@@ -45,7 +70,8 @@ internal static class SqlWriteAdmissionChecks
         var epoch = SqlWriteProtocolFixtureInstaller.InstallOwnedFixture(cs, nonce);
         using (var verify = new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE enabled=1", conn))
             if (!Equals(verify.ExecuteScalar(), 0)) throw new Exception("Installer enabled a business adapter.");
-        if (SqlServerDatabase.Revision(conn) != beforeRevision || !ReadScalar(row, "note").Equals(beforeNote))
+        RequireLegacyReadRefused();
+        if (ReadRetainedRevision() != beforeRevision || !ReadScalar(row, "note").Equals(beforeNote))
             throw new Exception("Additive installer altered fixture business data or legacy revision.");
         Pass("s1_additive_install_keeps_adapters_disabled_and_business_original_unchanged");
         // Explicit owned-fixture-only probe admission, outside the installer.
@@ -89,6 +115,23 @@ internal static class SqlWriteAdmissionChecks
         if (reconciled.State != SqlWriteExecutionState.ConfirmedApplied || !reconciled.AlreadyRecorded)
             throw new InvalidOperationException("Executor reconciliation lost committed receipt.");
         Pass("executor_duplicate_and_reconciliation_do_not_reapply");
+        // Even a committed operation can temporarily be inaccessible to its
+        // duplicate request. Rollback of that request cannot reject the original.
+        using (var hold = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn, hold, new([
+                new(SqlWriteScopeKey.ForOperation(intent.OperationId), SqlWriteLockMode.Exclusive)]), 0);
+            var blocked = SqlWriteExecutor.Execute(cs, intent, adapter);
+            if (blocked.State != SqlWriteExecutionState.Unconfirmed || blocked.Receipt is not null ||
+                blocked.ErrorType != nameof(SqlWriteScopeLockException) || adapter.ApplyCount != 1)
+                throw new InvalidOperationException("Operation-lock timeout falsely rejected or reapplied a committed write.");
+            hold.Rollback();
+        }
+        var afterTimeout = SqlWriteExecutor.Reconcile(cs, intent);
+        if (afterTimeout.State != SqlWriteExecutionState.ConfirmedApplied || !afterTimeout.AlreadyRecorded ||
+            adapter.ApplyCount != 1 || !ReadScalar(row, "note").Equals(SqlWriteValue.From("executor note")))
+            throw new InvalidOperationException("Committed receipt could not be recovered after operation-lock timeout.");
+        Pass("executor_operation_lock_timeout_preserves_unknown_prior_outcome_without_replay");
         using (var disableAdapter = new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=0 WHERE kind=N'note_probe'", conn))
             disableAdapter.ExecuteNonQuery();
         try
@@ -116,12 +159,17 @@ internal static class SqlWriteAdmissionChecks
         // A matching terminal row with an unreadable receipt is not a failed
         // new write. The original outcome remains unknown even after rollback
         // of the current lookup. Synthetic evidence only on this owned fixture.
-        foreach (var corruptVersion in new[] { false, true })
+        foreach (var corruption in new[] { "receipt", "version", "notification" })
         {
             var corrupt = Intent("executor note", "malformed durable evidence");
-            var payload = SqlWriteReceiptCodec.Encode(new SqlWriteReceipt(corrupt,
-                corrupt.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
-            if (!corruptVersion) payload = payload[..^1];
+            var actual = new SqlWriteReceipt(corrupt,
+                corrupt.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+            var payload = SqlWriteReceiptCodec.Encode(actual);
+            var notification = SqlWriteNotificationCodec.Encode(actual, corrupt.ProtocolEpoch);
+            if (corruption == "receipt") payload = payload[..^1];
+            // Same-length damage to the terminal notification must also block
+            // replay/confirmation even though its receipt is perfectly valid.
+            if (corruption == "notification") notification[^1] ^= 1;
             using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
             {
                 SqlWriteScopeLocks.Acquire(conn, tx, new([
@@ -129,13 +177,14 @@ internal static class SqlWriteAdmissionChecks
                 using var insert = new SqlCommand("""
                     INSERT dbo.gmc_write_operations
                       (operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification)
-                    VALUES(@id,@session,@hash,@version,1,@payload,0x01);
+                    VALUES(@id,@session,@hash,@version,1,@payload,@notification);
                     """, conn, tx);
                 insert.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = corrupt.OperationId;
                 insert.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = corrupt.ClientSessionId;
                 insert.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(corrupt.RequestFingerprint);
-                insert.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version + (corruptVersion ? 1 : 0);
+                insert.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version + (corruption == "version" ? 1 : 0);
                 insert.Parameters.Add("@payload", SqlDbType.VarBinary, -1).Value = payload;
+                insert.Parameters.Add("@notification", SqlDbType.VarBinary, -1).Value = notification;
                 insert.ExecuteNonQuery();
                 tx.Commit();
             }
@@ -162,19 +211,102 @@ internal static class SqlWriteAdmissionChecks
         }
         Pass("executor_reconcile_fences_never_started_attempt");
 
-        var oldRevision = SqlServerDatabase.Revision(conn);
+        // Test the shared terminal writer itself, after admission, rather
+        // than the earlier rejection of unreviewed triggers. Rollback-only
+        // in this owned fixture; both an applied receipt and a fence must
+        // refuse wrong persisted bytes even when INSERT appears successful.
+        foreach (var fence in new[] { false, true })
+        {
+            var faultIntent = Intent("executor note", "terminal fault must rollback");
+            var faultAdapter = new NoteProbeAdapter(document);
+            var prepared = SqlWriteExecutor.Prepare(faultIntent, faultAdapter);
+            var faultPlan = fence ? new SqlWriteScopePlan([
+                new(SqlWriteScopeKey.ForOperation(faultIntent.OperationId), SqlWriteLockMode.Exclusive),
+                new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared)]) : prepared.ExecutionScope;
+            using (var faultConn = new SqlConnection(cs))
+            {
+                faultConn.Open();
+                using var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted);
+                try
+                {
+                    var prior = SqlWritePreparation.Read(faultConn, faultTx, faultPlan, faultIntent, admitMissing: !fence);
+                    if (prior.State != SqlWriteJournalState.NotRecorded)
+                        throw new InvalidOperationException("Terminal fault probe requires absent evidence.");
+                    SqlWriteReceipt? receipt = null;
+                    if (!fence)
+                    {
+                        faultAdapter.Validate(faultConn, faultTx, faultIntent);
+                        receipt = faultAdapter.Apply(faultConn, faultTx, faultIntent);
+                    }
+                    using var trigger = new SqlCommand("""
+                        CREATE TRIGGER dbo.s1_fixture_terminal_collateral ON dbo.gmc_write_operations INSTEAD OF INSERT AS
+                        BEGIN
+                          SET NOCOUNT ON;
+                          INSERT dbo.gmc_write_operations(operation_id,client_session_id,request_hash,
+                              receipt_version,outcome,receipt,notification)
+                          SELECT operation_id,client_session_id,request_hash,receipt_version,1,0x01,0x02 FROM inserted;
+                        END;
+                        """, faultConn, faultTx);
+                    trigger.ExecuteNonQuery();
+                    var refused = false;
+                    try
+                    {
+                        if (fence) _ = SqlWriteReceiptStore.FenceKnownMissing(faultConn, faultTx, faultIntent);
+                        else SqlWriteReceiptStore.Record(faultConn, faultTx, faultIntent, receipt!);
+                    }
+                    catch (SqlException ex) when (ex.Number == 51009) { refused = true; }
+                    if (!refused) throw new InvalidOperationException("Wrong persisted terminal payload was accepted.");
+                }
+                finally
+                {
+                    if (faultTx.Connection is not null) faultTx.Rollback();
+                    SqlWriteProtocolAdmission.Clear(faultConn);
+                }
+            }
+            if (!ReadScalar(row, "note").Equals(SqlWriteValue.From("executor note")) ||
+                SqlWriteExecutor.Reconcile(cs, faultIntent).State != SqlWriteExecutionState.ConfirmedFenced ||
+                SqlWriteExecutor.Execute(cs, faultIntent, faultAdapter).State != SqlWriteExecutionState.ConfirmedFenced ||
+                faultAdapter.ApplyCount != (fence ? 0 : 1))
+                throw new InvalidOperationException("Terminal verification rollback lost data, fence or replay protection.");
+        }
+        Pass("executor_terminal_insert_verifies_exact_persisted_receipt_and_fence");
+
+        var oldRevision = ReadRetainedRevision();
+        var legacyRefused = false;
         try
         {
-            SqlServerDatabase.SaveCell(cs, row, "note", "legacy overwrite", oldRevision, document);
-            throw new InvalidOperationException("Legacy global revision writer bypassed SQL protocol guards.");
+            _ = SqlServerDatabase.SaveCell(cs, row, "note", "legacy overwrite", oldRevision, document);
         }
-        catch (SqlException ex) when (ex.Number == 51005) { }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("протокол S-1", StringComparison.Ordinal))
+        { legacyRefused = true; }
+        if (!legacyRefused)
+            throw new InvalidOperationException("Legacy global revision writer bypassed the client admission guard.");
+        // Simulate an older binary which never calls the new client gate:
+        // the database trigger must still reject actual business DML.
+        using (var raw = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            var rawRefused = false;
+            try
+            {
+                using var bypass = new SqlCommand("UPDATE dbo.positions SET note=N'legacy overwrite' WHERE id=@id", conn, raw);
+                bypass.Parameters.Add("@id", SqlDbType.BigInt).Value = row;
+                bypass.ExecuteNonQuery();
+            }
+            catch (SqlException ex) when (ex.Number == 51005) { rawRefused = true; }
+            finally
+            {
+                if (raw.Connection is not null) raw.Rollback();
+            }
+            if (!rawRefused) throw new InvalidOperationException("Unadmitted raw business DML bypassed the SQL trigger.");
+        }
         using (var verify = new SqlCommand("SELECT note FROM dbo.positions WHERE id=@id", conn))
         {
             verify.Parameters.Add("@id", SqlDbType.BigInt).Value = row;
             if (!Equals(verify.ExecuteScalar(), "executor note")) throw new InvalidOperationException("Legacy rejection did not preserve data.");
         }
         Pass("legacy_writer_rejected_without_overwriting_new_data");
+        CheckRestrictedLegacyDmlAndBulk(conn, nonce);
+        Pass("legacy_restricted_principal_cannot_bypass_guards_with_insert_update_delete_or_bulk");
         var rejected = SqlWriteExecutor.Execute(cs, Intent("executor note", "wrong epoch", Guid.NewGuid()), adapter);
         if (rejected.State != SqlWriteExecutionState.Rejected || adapter.ApplyCount != 1)
             throw new InvalidOperationException("Wrong epoch reached the domain adapter.");
@@ -316,6 +448,126 @@ internal static class SqlWriteAdmissionChecks
                 throw new InvalidOperationException("Independent SQL values were not preserved.");
             Pass(name);
         }
+    }
+
+    // The trigger is a protocol fence, not a privilege boundary. Exercise
+    // a non-owner business writer on the same disposable owned fixture,
+    // with real INSERT/UPDATE/DELETE grants but no ALTER or CONTROL.
+    private static void CheckRestrictedLegacyDmlAndBulk(SqlConnection conn, string nonce)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(conn.ConnectionString, nonce);
+        using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+            tx.Rollback();
+        }
+
+        const string user = "s1_legacy_bulk_probe";
+        var key = "s1probe_" + Guid.NewGuid().ToString("N")[..16];
+        void Execute(string sql)
+        {
+            using var command = new SqlCommand(sql, conn) { CommandTimeout = 5 };
+            command.ExecuteNonQuery();
+        }
+        void Refuse(Action<SqlTransaction> attempt, params int[] expectedErrors)
+        {
+            using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            var refused = false;
+            try { attempt(tx); }
+            catch (SqlException ex) when (ex.Errors.Cast<SqlError>().Any(error => expectedErrors.Contains(error.Number)))
+            { refused = true; }
+            finally { if (tx.Connection is not null) tx.Rollback(); }
+            if (!refused) throw new InvalidOperationException("Restricted legacy DML unexpectedly reached a protected table.");
+        }
+        void Direct(string sql, params int[] expectedErrors) => Refuse(tx =>
+        {
+            using var command = new SqlCommand(sql, conn, tx) { CommandTimeout = 5 };
+            command.Parameters.Add("@key", SqlDbType.NVarChar, 32).Value = key;
+            command.ExecuteNonQuery();
+        }, expectedErrors);
+        void Bulk(SqlBulkCopyOptions options, params int[] expectedErrors) => Refuse(tx =>
+        {
+            using var table = new DataTable();
+            table.Columns.Add("key", typeof(string));
+            table.Rows.Add(key);
+            using var copy = new SqlBulkCopy(conn, options, tx)
+            {
+                DestinationTableName = "dbo.tags", BatchSize = 1, BulkCopyTimeout = 5
+            };
+            copy.ColumnMappings.Add("key", "key");
+            copy.WriteToServer(table);
+        }, expectedErrors);
+
+        bool RestrictedDatabaseRights()
+        {
+            using var command = new SqlCommand("SELECT CASE WHEN " +
+                SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate + " THEN 1 ELSE 0 END;", conn);
+            return Equals(command.ExecuteScalar(), 1);
+        }
+        void CheckProbeRights(bool expected)
+        {
+            Execute("EXECUTE AS USER = '" + user + "';");
+            try
+            {
+                if (RestrictedDatabaseRights() != expected)
+                    throw new InvalidOperationException("Runtime database privilege review did not classify effective rights.");
+            }
+            finally { Execute("REVERT;"); }
+        }
+
+        if (RestrictedDatabaseRights())
+            throw new InvalidOperationException("Fixture owner was incorrectly described as a restricted runtime principal.");
+        Execute("CREATE USER [" + user + "] WITHOUT LOGIN;");
+        try
+        {
+            Execute("GRANT SELECT, INSERT, UPDATE, DELETE ON OBJECT::dbo.tags TO [" + user + "];");
+            CheckProbeRights(false); // Metadata is not visible yet.
+            Execute("GRANT VIEW DEFINITION TO [" + user + "];");
+            CheckProbeRights(true);
+            Execute("ALTER ROLE [db_datawriter] ADD MEMBER [" + user + "];");
+            CheckProbeRights(false);
+            Execute("ALTER ROLE [db_datawriter] DROP MEMBER [" + user + "];");
+            CheckProbeRights(true);
+            Execute("GRANT ALTER ON OBJECT::dbo.tags TO [" + user + "];");
+            CheckProbeRights(false);
+            Execute("REVOKE ALTER ON OBJECT::dbo.tags FROM [" + user + "];");
+            CheckProbeRights(true);
+            Execute("GRANT UPDATE ON OBJECT::dbo.gmc_write_adapters (enabled) TO [" + user + "];");
+            CheckProbeRights(false);
+            Execute("REVOKE UPDATE ON OBJECT::dbo.gmc_write_adapters (enabled) FROM [" + user + "];");
+            CheckProbeRights(true);
+            Execute("EXECUTE AS USER = '" + user + "';");
+            try
+            {
+                using (var rights = new SqlCommand("""
+                    SELECT CASE WHEN HAS_PERMS_BY_NAME(N'dbo.tags',N'OBJECT',N'INSERT')=1
+                        AND HAS_PERMS_BY_NAME(N'dbo.tags',N'OBJECT',N'UPDATE')=1
+                        AND HAS_PERMS_BY_NAME(N'dbo.tags',N'OBJECT',N'DELETE')=1
+                        AND HAS_PERMS_BY_NAME(N'dbo.tags',N'OBJECT',N'ALTER')=0
+                        AND HAS_PERMS_BY_NAME(N'dbo.tags',N'OBJECT',N'CONTROL')=0
+                        THEN 1 ELSE 0 END;
+                    """, conn))
+                    if (!Equals(rights.ExecuteScalar(), 1))
+                        throw new InvalidOperationException("Probe principal does not have the intended restricted DML permissions.");
+
+                // Even statements affecting zero rows invoke the statement-level
+                // guard. A valid insert tests actual rows without relying on FK errors.
+                Direct("INSERT dbo.tags([key]) VALUES(@key);", 51005);
+                Direct("UPDATE dbo.tags SET note=N'legacy' WHERE [key]=@key;", 51005);
+                Direct("DELETE dbo.tags WHERE [key]=@key;", 51005);
+                // Old SqlBulkCopy skipped triggers; SQL Server must require
+                // ALTER TABLE for that option. FireTriggers must reach the guard.
+                Bulk(SqlBulkCopyOptions.CheckConstraints, 5301, 5304);
+                Bulk(SqlBulkCopyOptions.CheckConstraints | SqlBulkCopyOptions.FireTriggers, 51005);
+            }
+            finally { Execute("REVERT;"); }
+
+            using var verify = new SqlCommand("SELECT COUNT(*) FROM dbo.tags WHERE [key]=@key", conn);
+            verify.Parameters.Add("@key", SqlDbType.NVarChar, 32).Value = key;
+            if (!Equals(verify.ExecuteScalar(), 0))
+                throw new InvalidOperationException("Restricted legacy attempt left business data.");
+        }
+        finally { Execute("DROP USER [" + user + "];"); }
     }
 
     internal sealed class HeldProbeAdapter(ISqlWriteAdapter inner, ManualResetEventSlim entered, ManualResetEventSlim release) : ISqlWriteAdapter

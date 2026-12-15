@@ -38,6 +38,26 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
+    public void OwnedSpecHistoryUsesCurrentOwnerAndOneSnapshotWithoutLegacyFallback()
+    {
+        var entry = Source("GmcSmeta.App", "EstimateView.SpecUpdate.cs");
+        Assert.Contains("ReferenceEquals(document, _doc)", entry);
+        Assert.Contains("ReferenceEquals(displayed, _scopedCursor)", entry);
+        Assert.Contains("Unloaded += detached;", entry);
+        var selected = entry.IndexOf("? await SqlServerSpecUpdate.ReadOwnedHistoryAsync", StringComparison.Ordinal);
+        var legacy = entry.IndexOf(": await Task.Run(() => SqlServerSpecUpdate.ReadHistory", selected, StringComparison.Ordinal);
+        var check = entry.IndexOf("if (!Current()) return;", legacy, StringComparison.Ordinal);
+        var show = entry.IndexOf("new SpecUpdateHistoryWindow", check, StringComparison.Ordinal);
+        Assert.True(selected >= 0 && legacy > selected && check > legacy && show > check);
+        var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerSpecUpdate.cs"));
+        var scoped = sql.IndexOf("internal static Task<IReadOnlyList<SpecSqlHistory>> ReadOwnedHistoryAsync", StringComparison.Ordinal);
+        var core = sql.IndexOf("private static IReadOnlyList<SpecSqlHistory> ReadHistoryInSnapshot", scoped, StringComparison.Ordinal);
+        Assert.Contains("RunOwnedSchema32Async", sql[scoped..core]);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", sql[scoped..core]);
+        Assert.DoesNotContain("SqlServerDatabase.Open", sql[scoped..core]);
+    }
+
+    [Fact]
     public void ApprovedOrdinaryTargetAllowedWithoutBroadeningSqlPolicy()
     {
         Assert.True(GmcSmeta.Core.Db.SqlSchemaCompatibility.IsWritablePilot(
@@ -115,6 +135,12 @@ public sealed class SpecificationUpdateEntrySourceTests
         var undo = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.Undo.cs"));
         Assert.Contains("WHERE q.position_id=e.id AND ", undo);
         Assert.Contains("ProtectedProcurement", undo);
+        Assert.Contains("DATALENGTH(ISNULL(p.extra_json,N''))<>DATALENGTH(", sql);
+        Assert.Contains("CONVERT(varbinary(max),ISNULL(p.extra_json,N''))<>CONVERT(varbinary(max),", sql);
+        Assert.Contains("ExistingMetadataDiffers(\"e.old_extra\")", sql);
+        Assert.Contains("ExistingMetadataDiffers(\"e.applied_extra\")", undo);
+        Assert.DoesNotContain("ISNULL(p.extra_json,N'')<>e.old_extra", sql);
+        Assert.DoesNotContain("ISNULL(p.extra_json,N'')<>e.applied_extra", undo);
         Assert.Contains("WHEN NOT MATCHED THEN INSERT", sql);
         Assert.DoesNotContain("DELETE FROM dbo.positions", sql);
         Assert.DoesNotContain("INSERT dbo.procurement", sql);

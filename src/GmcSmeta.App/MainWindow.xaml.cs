@@ -80,6 +80,7 @@ public partial class MainWindow : Window
         StartupTrace.Mark("main_shell_setup_begin");
         Closing += (_, e) => { if (_peopleWorkspace is { } view && !view.TryLeave()) e.Cancel = true; };
         Closing += GuardShellTrashClose;
+        Closing += GuardOwnedObjectHeaderClose;
         Title = WindowTitle + " — C#" +
             (GmcSmeta.Core.Demo.DemoMode.Active ? " · ТЕСТОВЫЙ РЕЖИМ" : "");
         _navigationSearchTimer = GridSearchDebounce.Create(ApplyNavigationFilter,
@@ -137,7 +138,6 @@ public partial class MainWindow : Window
             timing?.Dispose();
             StartupTrace.Mark("main_sql_open_end");
             if (_startupClosed) throw new OperationCanceledException();
-            SqlWriteClientAdmission.RequireLegacyWorkspace(connection, token);
             StartupTrace.Mark("main_navigation_read_begin");
             var (objects, documents) = Workspace.ReadConsistentNavigation(connection, token);
             token.ThrowIfCancellationRequested();
@@ -392,9 +392,9 @@ public partial class MainWindow : Window
         else ShowEmptyPage();
     }
 
-    private DirectorView CreateDirectorView()
+    private DirectorView CreateDirectorView(string? nonce, SqlWriteFeedCursor? displayed)
     {
-        var view = new DirectorView(_sqlConnectionString!);
+        var view = new DirectorView(_sqlConnectionString!, nonce, displayed);
         view.ObjectOpenRequested += id =>
         {
             var obj = _objects.FirstOrDefault(o => o.Id == id);
@@ -406,9 +406,22 @@ public partial class MainWindow : Window
     private void ShowHome()
     {
         if (_serverConn is null) return;
+        var nonce = ScopedShellNonce;
+        if (nonce is not null && PageHost.Content is EstimateView editing && !editing.CanTransferDocument)
+        {
+            StatusText.Text = "Завершите текущие правки и сверку перед переходом.";
+            return;
+        }
+        var displayed = nonce is null ? null : ScopedShellCursor;
+        if (nonce is not null && displayed is null)
+        {
+            StatusText.Text = "Не удалось подтвердить поколение журнала S-01. Требуется сверка.";
+            return;
+        }
         ActivateDocumentsWorkspace();
         if (NavigationTree.SelectedItem is TreeViewItem node) node.IsSelected = false;
-        _directorView ??= CreateDirectorView();
+        if (_directorView is null || _directorView.OwnedNonce != nonce)
+            _directorView = CreateDirectorView(nonce, displayed);
         ResetPageSelection();
         ShowPage(_directorView);
         StatusText.Text = "Сводка по объектам · SQL Server";
@@ -458,6 +471,11 @@ public partial class MainWindow : Window
     }
     private void EditObjectProperties(int? id)
     {
+        if (ScopedShellNonce is { } nonce)
+        {
+            if (id is int objectId) _=OpenOwnedObjectHeaderAsync(objectId,nonce);
+            return; // owned shell never falls back to the legacy object writer
+        }
         try
         {
             EditSqlServerObjectProperties(id);
@@ -473,7 +491,13 @@ public partial class MainWindow : Window
 
     private void ObjectNewContract_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedObject is { } obj) NewContractFlow(obj.Id);
+        if (_selectedObject is not { } obj) return;
+        if (ScopedShellNonce is not null)
+        {
+            if (CanOpenOwnedObjectLegalCard(obj)) OpenAgreementCard(obj);
+            return; // the scoped contract action never creates a legacy estimate
+        }
+        NewContractFlow(obj.Id);
     }
 
     /// <summary>
@@ -712,10 +736,20 @@ public partial class MainWindow : Window
 
     private void BeginPageRename()
     {
-        if (_selectedObject is not { } obj || obj.Archived || CurrentMode == NavigationMode.Archive ||
-            CaptureObjectMutation(obj) is not { } target) return;
+        if (_selectedObject is not { } obj || obj.Archived || CurrentMode == NavigationMode.Archive) return;
+        if (ScopedShellNonce is { } nonce)
+        {
+            _ = RenameOwnedObjectAsync(obj,nonce,page:true);
+            return;
+        }
+        if (CaptureObjectMutation(obj) is not { } target) return;
         _pageRenameTarget = (obj, target.Connection, target.Revision, target.Mode);
-        ObjectRenameBox.Text = obj.Name;
+        ShowPageRenameEditor(obj.Name);
+    }
+
+    private void ShowPageRenameEditor(string name)
+    {
+        ObjectRenameBox.Text = name;
         ObjectTitle.Visibility = ObjectRenameButton.Visibility = Visibility.Collapsed;
         ObjectRenameBox.Visibility = Visibility.Visible;
         ObjectRenameBox.Focus();
@@ -725,6 +759,7 @@ public partial class MainWindow : Window
     private void EndPageRename()
     {
         _pageRenameTarget = null;
+        _ownedPageRenameDraft = null;
         if (ObjectRenameBox.Visibility != Visibility.Visible) return;
         ObjectRenameBox.Visibility = Visibility.Collapsed;
         ObjectTitle.Visibility = ObjectRenameButton.Visibility = Visibility.Visible;
@@ -749,8 +784,14 @@ public partial class MainWindow : Window
     {
         if (ObjectRenameBox.Visibility != Visibility.Visible) return;
         var target = _pageRenameTarget;
+        var owned = _ownedPageRenameDraft;
         var name = ObjectRenameBox.Text.Trim();
         EndPageRename();
+        if (owned is not null)
+        {
+            _ = SaveOwnedPageRenameAsync(owned,name);
+            return;
+        }
         if (target is not { } captured || _selectedObject?.Id != captured.Object.Id ||
             !ObjectMutationCurrent(captured.Object, (captured.Connection, captured.Revision, captured.Mode))) return;
         if (name.Length > 0 && name != captured.Object.Name)
@@ -773,7 +814,7 @@ public partial class MainWindow : Window
     }
 
     private sealed record DocumentFileRoute(string Connection, EstimateView? ScopedOwner, string? Nonce,
-        long NavigationGeneration);
+        long NavigationGeneration, SqlWriteFeedCursor? Cursor);
 
     private DocumentFileRoute? CaptureDocumentFileRoute(string connection)
     {
@@ -781,15 +822,18 @@ public partial class MainWindow : Window
         // An explicitly admitted shell retains its protocol after leaving an
         // estimate. Object cards and the tree must not reopen legacy windows.
         var nonce = ScopedShellNonce;
+        var cursor = nonce is null ? null : ScopedShellCursor;
+        if (nonce is not null && cursor is null) return null;
         if (nonce is not null && PageHost.Content is EstimateView owner)
             return owner.CanOpenOwnedFiles(connection, nonce)
-                ? new(connection, owner, nonce, _estimateOpenGeneration) : null;
-        return new(connection, null, nonce, _estimateOpenGeneration);
+                ? new(connection, owner, nonce, _estimateOpenGeneration, cursor) : null;
+        return new(connection, null, nonce, _estimateOpenGeneration, cursor);
     }
 
     private bool DocumentFileRouteCurrent(DocumentFileRoute route) =>
         !_startupClosed && route.Connection == _sqlConnectionString &&
         route.NavigationGeneration == _estimateOpenGeneration && route.Nonce == ScopedShellNonce &&
+        (route.Nonce is null || ScopedShellCursor?.IsCompletedContinuationOf(route.Cursor) == true) &&
         (route.ScopedOwner is { } owner
             ? ReferenceEquals(PageHost.Content, owner) && owner.CanOpenOwnedFiles(route.Connection, route.Nonce!)
             : route.Nonce is null || PageHost.Content is not EstimateView);
@@ -808,14 +852,15 @@ public partial class MainWindow : Window
             signed.Click += async (_, _) =>
             {
                 if (route is not null && ValidTarget())
-                    await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget, route.Nonce);
+                    await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget, route.Nonce, route.Cursor);
             };
             menu.Items.Add(signed);
             var select = new MenuItem { Header = "Добавить / выбрать PDF документа…", IsEnabled = route is not null };
             select.Click += (_, _) =>
             {
                 if (route is not null && ValidTarget())
-                    new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce)
+                    new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce,
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
                         { Owner = this }.ShowDialog();
             };
             menu.Items.Add(select);
@@ -825,7 +870,8 @@ public partial class MainWindow : Window
         attachments.Click += (_, _) =>
         {
             if (route is not null && ValidTarget())
-                new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce)
+                new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce,
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
                     { Owner = this }.ShowDialog();
         };
         menu.Items.Add(attachments);
@@ -898,7 +944,7 @@ public partial class MainWindow : Window
         {
             var mode = CurrentMode;
             await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, () =>
-                DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc), route.Nonce);
+                DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc), route.Nonce, route.Cursor);
         }
     }
 
@@ -915,7 +961,8 @@ public partial class MainWindow : Window
         select.Click += (_, _) =>
         {
             if (button.IsLoaded && DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc))
-                new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce)
+                new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce,
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
                     { Owner = this }.ShowDialog();
         };
         menu.Items.Add(select);
@@ -927,7 +974,8 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (CardFileTarget(sender) is { } doc && _sqlConnectionString is { } connection &&
             CaptureDocumentFileRoute(connection) is { } route && DocumentFileRouteCurrent(route))
-            new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce)
+            new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce,
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
                 { Owner = this }.ShowDialog();
     }
 
@@ -1061,6 +1109,11 @@ public partial class MainWindow : Window
 
     private void RenameObject(ObjectRow? target)
     {
+        if (ScopedShellNonce is { } nonce)
+        {
+            if(target is not null) _ = RenameOwnedObjectAsync(target,nonce,page:false);
+            return;
+        }
         if (!SqlWritesEnabled || target is null ||
             _objects.FirstOrDefault(obj => obj.Id == target.Id && !obj.Archived) is not { } obj) return;
         if (CaptureObjectMutation(obj) is not { } captured) return;
@@ -1096,8 +1149,9 @@ public partial class MainWindow : Window
         var menu = new ContextMenu();
         var menuMode = CurrentMode;
         var menuConnection = _sqlConnectionString;
+        var menuNonce = ScopedShellNonce;
         bool MenuCurrent() => !_startupClosed && _serverConn is not null &&
-            CurrentMode == menuMode && menuConnection == _sqlConnectionString;
+            CurrentMode == menuMode && menuConnection == _sqlConnectionString && menuNonce==ScopedShellNonce;
         bool CanWriteMenu() => MenuCurrent() && SqlWritesEnabled;
         // A folder/document menu is scoped to the clicked node. Creating an
         // unrelated object belongs to the blank area/year menu or main toolbar.
@@ -1114,12 +1168,15 @@ public partial class MainWindow : Window
         {
             // Bind each command to the node under the cursor, never CommandObject()
             // or the previously opened object card.
-            void AddObjectCommand(string title, Action<ObjectRow> action, string glyph, bool enabled = true, string shortcut = "", bool danger = false)
+            void AddObjectCommand(string title, Action<ObjectRow> action, string glyph, bool enabled = true, string shortcut = "", bool danger = false,
+                bool ownedHeader = false)
             {
-                var item = ContextMenuIcons.Create(title, glyph, enabled && SqlWritesEnabled, shortcut, danger);
+                bool CanUseCommand()=>CanWriteMenu() || ownedHeader && MenuCurrent() && ScopedShellNonce is not null &&
+                    menuMode!=NavigationMode.Archive;
+                var item = ContextMenuIcons.Create(title, glyph, enabled && CanUseCommand(), shortcut, danger);
                 item.Click += (_, _) =>
                 {
-                    if (!CanWriteMenu() || !enabled ||
+                    if (!CanUseCommand() || !enabled ||
                         !_objectNodes.TryGetValue(selected.Id, out var currentNode) ||
                         !ReferenceEquals(currentNode, target) ||
                         _objects.FirstOrDefault(obj => obj.Id == selected.Id) is not { } fresh ||
@@ -1140,8 +1197,18 @@ public partial class MainWindow : Window
             AddObjectCommand(CurrentMode == NavigationMode.Kp ? "Новое КП…" : "Добавить документ…", obj => NewContractFlow(obj.Id), "FilePlus", !selected.Archived);
             AddObjectCommand("Импорт КП в эту папку…", obj => _ = ImportExcelForObjectAsync(obj.Id), "Upload", !selected.Archived);
             menu.Items.Add(new Separator());
-            AddObjectCommand("Переименовать", RenameObject, "Edit", !selected.Archived, "F2");
-            AddObjectCommand("Свойства объекта…", obj => EditObjectProperties(obj.Id), "Edit", !selected.Archived);
+            AddObjectCommand("Переименовать", RenameObject, "Edit", !selected.Archived, "F2", ownedHeader:true);
+            AddObjectCommand("Свойства объекта…", obj => EditObjectProperties(obj.Id), "Edit", !selected.Archived,
+                ownedHeader:menuMode==NavigationMode.Kp);
+            if (menuNonce is { } historyNonce)
+            {
+                if (GetOwnedObjectHeaderHistory(selected,historyNonce,undo:true) is { } undoHeader)
+                    AddObjectCommand("Отменить изменение объекта", obj =>
+                        _=RunOwnedObjectHeaderHistoryAsync(obj,historyNonce,undoHeader,undo:true), "Undo", ownedHeader:true);
+                if (GetOwnedObjectHeaderHistory(selected,historyNonce,undo:false) is { } redoHeader)
+                    AddObjectCommand("Вернуть изменение объекта", obj =>
+                        _=RunOwnedObjectHeaderHistoryAsync(obj,historyNonce,redoHeader,undo:false), "Redo", ownedHeader:true);
+            }
             if (menuMode == NavigationMode.Contracts)
             {
                 AddObjectCommand("Список людей на допуск…", obj =>
@@ -1208,8 +1275,13 @@ public partial class MainWindow : Window
                 menu.Items.Add(copy);
                 if (!compactKp)
                 {
-                    var stages = ContextMenuIcons.Create("Этапы (разбивка)…", "Stage", activeWrite);
-                    stages.Click += (_, _) => RunDocumentWrite(() => OpenStages(doc));
+                    var scopedStages = ScopedShellNonce is not null && parent is { Archived: false };
+                    var stages = ContextMenuIcons.Create("Этапы (разбивка)…", "Stage", activeWrite || scopedStages);
+                    stages.Click += (_, _) =>
+                    {
+                        if (scopedStages) RunDocumentCommand(() => OpenStages(doc));
+                        else RunDocumentWrite(() => OpenStages(doc));
+                    };
                     menu.Items.Add(stages);
                 }
             }
@@ -1268,6 +1340,20 @@ public partial class MainWindow : Window
                 acts.Click += (_, _) => RunDocumentWrite(() => OpenActs(doc));
                 menu.Items.Add(acts);
             }
+            else if (ScopedShellNonce is not null && parent is { Archived: false } &&
+                doc.Kind is ("main" or "dop") && !doc.IsStage && !doc.StageRest)
+            {
+                menu.Items.Add(new Separator());
+                var procurement = ContextMenuIcons.Create("Закупки (контроль оборудования)…", "List");
+                procurement.Click += (_, _) => RunDocumentCommand(() => OpenProcurement(doc));
+                menu.Items.Add(procurement);
+                var shipping = ContextMenuIcons.Create("Выдача на объект…", "Upload");
+                shipping.Click += (_, _) => RunDocumentCommand(() => OpenShipments(doc));
+                menu.Items.Add(shipping);
+                var acts = ContextMenuIcons.Create("КС-2 (акты)…", "File");
+                acts.Click += (_, _) => RunDocumentCommand(() => OpenActs(doc));
+                menu.Items.Add(acts);
+            }
             menu.Items.Add(new Separator());
             if (!doc.IsKpArchived) AddDocumentFileMenu(menu, doc, ValidDocumentTarget);
             var link = ContextMenuIcons.Create("Создать ссылку .gmcs…", "FilePlus");
@@ -1323,9 +1409,11 @@ public partial class MainWindow : Window
     private void OpenTrash()
     {
         if (_shellTrashBusy) return;
-        if (_shellTrashPending is not null && ScopedShellNonce is { } recoveryNonce)
+        if (_shellTrashPending is not null)
         {
-            _ = OpenOwnedShellTrashAsync(recoveryNonce);
+            if (ScopedShellNonce is { } recoveryNonce)
+                _ = OpenOwnedShellTrashAsync(recoveryNonce);
+            else StatusText.Text = "Сначала вернитесь к исходному подключению S-01 и сверьте операцию корзины.";
             return;
         }
         if (PageHost.Content is EstimateView { ScopedNonce: not null } scoped)
@@ -1379,7 +1467,7 @@ public partial class MainWindow : Window
             bool ContextCurrent() => DocumentFileRouteCurrent(route) &&
                 (contractId is null || target is not null && DocumentLocallyCurrent(target));
             if (route.Nonce is not null && !ContextCurrent()) return;
-            new HistoryWindow(connection, contractId, route.Nonce, route.ScopedOwner?.ScopedCursor,
+            new HistoryWindow(connection, contractId, route.Nonce, route.Cursor,
                 route.Nonce is null ? null : ContextCurrent) { Owner = this }.ShowDialog();
         }
         catch (Exception ex)

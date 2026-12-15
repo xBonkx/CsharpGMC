@@ -22,24 +22,40 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         IReadOnlyList<SqlNoteWriteBaseline>? NoteOriginals = null);
 
     private readonly Part[] parts;
+    private readonly long? orderContractId;
     private readonly SqlWriteScopePlan scope;
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
     internal IReadOnlyList<string> RequiredKinds { get; }
 
     private SqlMixedCellWriteCommand(Part[] parts, Guid operationId, Guid session,
-        Guid epoch, Guid groupId, bool history, string? fixtureNonce = null)
+        Guid epoch, Guid groupId, bool history, string? fixtureNonce = null, long? orderContractId = null)
     {
         FixtureNonce = fixtureNonce;
         if (parts.Length < 2)
             throw new ArgumentException("Use the existing single-field group for a homogeneous operation.");
         this.parts = parts;
+        this.orderContractId = orderContractId;
         var plans = parts.Select(p => p.Adapter.PrepareScope(p.Intent)).ToArray();
+        var conflictPlans = plans;
+        if (orderContractId is long contract)
+        {
+            // All four reviewed order parts own disjoint SQL fields. Supplier
+            // assignment needs the exclusive contract membership fence; the
+            // other parts need the same shared fence. Coalesce only that lock
+            // for this explicit dialog group, not arbitrary mixed edits.
+            if (fixtureNonce is null || parts.Any(p => p.Adapter is not SqlProcurementFieldCommand c ||
+                c.ContractId != contract || c.Field is not (SqlProcurementField.OrderRef or
+                    SqlProcurementField.Supplier or SqlProcurementField.InvoiceRef or SqlProcurementField.PaidDate)))
+                throw new ArgumentException("Exact owned order parts required.");
+            var membership = new SqlWriteScopeKey(SqlWriteEntity.Contract, contract, SqlWriteScopeRole.Membership);
+            conflictPlans = plans.Select(p => new SqlWriteScopePlan(p.Requests.Where(r => r.Key != membership))).ToArray();
+        }
         // Physical formula-map locks and companion-field dependencies count as
         // overlap here. Do not treat them as independent inside one transaction.
         for (var i = 0; i < plans.Length; i++)
             for (var j = 0; j < i; j++)
-                if (plans[i].ConflictsWith(plans[j]))
+                if (conflictPlans[i].ConflictsWith(conflictPlans[j]))
                     throw new ArgumentException("Mixed cell groups must have disjoint write/dependency scopes.");
         scope = new(plans.SelectMany(p => p.Requests));
         RequiredKinds = Array.AsReadOnly(parts.Select(p => p.Intent.Kind).Distinct(StringComparer.Ordinal)
@@ -65,6 +81,60 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         return CreateCore(operationId, session, atomicGroupId, notes, numbers, procurements, inputDay, nonce);
     }
 
+    // Reuse the scalar native field/companion writers and their exact inverse.
+    // OrderRef owns stage; Supplier owns source; invoice and payment DATE are
+    // independent. One outer intent/receipt, one SQL transaction, no fallback.
+    internal static SqlWritePreparedCommand? CreateOwnedOrder(string nonce, Guid operation, Guid session,
+        Guid group, IReadOnlyDictionary<SqlProcurementField, SqlProcurementFieldOriginal[]> originals,
+        bool setSupplier, SqlSupplierChoice? supplier, string? chosenStage, string? orderRef,
+        string? invoice, DateTime? paid, bool clearPaid, string? source, DateTime day)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _) || operation == Guid.Empty || session == Guid.Empty ||
+            group == Guid.Empty || source is not (null or "shop" or "buy") || paid is not null && clearPaid ||
+            !setSupplier && supplier is not null)
+            throw new ArgumentException("Invalid owned order input.");
+        var fields = new[] { SqlProcurementField.OrderRef, SqlProcurementField.Supplier,
+            SqlProcurementField.InvoiceRef, SqlProcurementField.PaidDate };
+        if (originals.Count != fields.Length || fields.Any(f => !originals.TryGetValue(f, out var r) ||
+            r.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
+            r.Any(o => o is null || !o.Identity.Schema32Fixture || o.Field != f)))
+            throw new ArgumentException("Exact displayed order fields required.");
+        var first = originals[SqlProcurementField.OrderRef];
+        var contract = first[0].ContractId;
+        var epoch = first[0].ProtocolEpoch;
+        var ids = first.Select(o => (o.PositionId, o.ProcurementId)).OrderBy(o => o.PositionId).ToArray();
+        if (ids.Select(o => o.PositionId).Distinct().Count() != ids.Length ||
+            ids.Select(o => o.ProcurementId).Distinct().Count() != ids.Length ||
+            fields.Any(f => originals[f].Any(o => o.ContractId != contract || o.ProtocolEpoch != epoch) ||
+                !originals[f].Select(o => (o.PositionId, o.ProcurementId)).OrderBy(o => o.PositionId).SequenceEqual(ids)))
+            throw new ArgumentException("Order fields do not describe the same displayed selection.");
+
+        var stage = paid is not null && chosenStage is null or "" or "ordered" or "invoice" ? "paid" : chosenStage;
+        var parts = new List<Part>(4);
+        void Add(SqlProcurementFieldCommand command) => parts.Add(new(command.Intent, command));
+        if (stage is not null || orderRef is not null)
+            Add(SqlProcurementFieldCommand.CreateOwnedOrderPart(nonce, originals[SqlProcurementField.OrderRef],
+                operation, session, group, SqlProcurementField.OrderRef, orderRef, stage, false, null, null));
+        if (setSupplier || source is not null || stage is "shop_queued" or "shop_work")
+            Add(SqlProcurementFieldCommand.CreateOwnedOrderPart(nonce, originals[SqlProcurementField.Supplier],
+                operation, session, group, SqlProcurementField.Supplier, null, stage, setSupplier, supplier, source));
+        void AddScalar(SqlProcurementField field, string input)
+        {
+            var selected = originals[field];
+            Add(SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce, selected, operation, session,
+                selected.ToDictionary(o => o.PositionId, _ => input), day, group));
+        }
+        if (invoice is not null) AddScalar(SqlProcurementField.InvoiceRef, invoice);
+        if (paid is not null || clearPaid)
+            AddScalar(SqlProcurementField.PaidDate, clearPaid ? "" :
+                paid!.Value.ToString("dd.MM.yyyy", System.Globalization.CultureInfo.InvariantCulture));
+        if (parts.Count == 0) return null;
+        if (parts.Count == 1) return SqlWriteExecutor.Prepare(parts[0].Intent, parts[0].Adapter);
+        var command = new SqlMixedCellWriteCommand(parts.ToArray(), operation, session, epoch, group,
+            history: false, fixtureNonce: nonce, orderContractId: contract);
+        return SqlWriteExecutor.Prepare(command.Intent, command);
+    }
+
     private static SqlMixedCellWriteCommand CreateCore(Guid operationId, Guid session, Guid atomicGroupId,
         IEnumerable<NoteEdit>? notes, IEnumerable<NumericEdit>? numbers,
         IEnumerable<ProcurementEdit>? procurements, DateTime? inputDay, string? fixtureNonce)
@@ -85,7 +155,7 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
             throw new ArgumentException("Mixed originals belong to a different schema route.");
         if (procurementRows.Any(e => e.Original.Field == SqlProcurementField.Supplier))
             throw new ArgumentException("Use the dedicated captured-supplier group.");
-        if (inputDay is null && procurementRows.Any(e => e.Original.Field == SqlProcurementField.DueDate))
+        if (inputDay is null && procurementRows.Any(e => e.Original.Field is SqlProcurementField.DueDate or SqlProcurementField.PaidDate))
             throw new ArgumentException("Capture the input day before preparing relative procurement dates.", nameof(inputDay));
         var identities = noteRows.Select(e => (e.Original.ContractId, e.Original.ProtocolEpoch))
             .Concat(numericRows.Select(e => (e.Original.ContractId, e.Original.ProtocolEpoch)))
@@ -142,20 +212,27 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || operation == Guid.Empty || session == Guid.Empty || groupId == Guid.Empty)
             throw new ArgumentException("Exact owned mixed group required.");
-        var rows = notes.Concat(numbers.Select(n => n.Identity)).ToArray();
+        // Use the same cumulative budget as raw mixed import, before
+        // allocating originals or asking any constituent to prepare scopes.
+        ArgumentNullException.ThrowIfNull(notes);
+        ArgumentNullException.ThrowIfNull(numbers);
+        var remaining = MaxCells;
+        var noteRows = Take(notes, ref remaining);
+        var numericRows = Take(numbers, ref remaining);
+        var rows = noteRows.Concat(numericRows.Select(n => n.Identity)).ToArray();
         if (rows.Length is < 2 or > MaxCells || rows.Any(row => !row.Schema32Fixture) ||
             rows.Select(row => row.PositionId).Distinct().Count() != rows.Length ||
             rows.Select(row => (row.ContractId,row.ProtocolEpoch)).Distinct().Count() != 1 ||
             inputs.Count != rows.Length || rows.Any(row => !inputs.ContainsKey(row.PositionId) || inputs[row.PositionId] is null))
             throw new ArgumentException("Exact bounded displayed mixed originals required.");
         var parts = new List<Part>();
-        if (notes.Count != 0)
+        if (noteRows.Length != 0)
         {
-            var command = SqlSchema32NoteCommand.CreateMixedPart(nonce, notes, operation, session,
-                notes.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
+            var command = SqlSchema32NoteCommand.CreateMixedPart(nonce, noteRows, operation, session,
+                noteRows.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
             parts.Add(new(command.Intent, command));
         }
-        foreach (var group in numbers.GroupBy(row => row.Field).OrderBy(g => g.Key))
+        foreach (var group in numericRows.GroupBy(row => row.Field).OrderBy(g => g.Key))
         {
             var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMixedPart(nonce, group, operation, session,
                 group.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
@@ -270,6 +347,9 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         {
             throw new SqlWriteConflictException(conflict.Conflict with { Isolated = false });
         }
+        if (orderContractId is not null)
+            SqlProcurementFieldSql.RequireOrderReadback(connection, transaction, intent,
+                ((SqlProcurementFieldCommand)parts[0].Adapter).ReadbackKeys());
         // Only the executor records this outer receipt. A failure anywhere
         // rolls back every earlier part and its business audit in the same tx.
         return new(intent, actual);
@@ -310,7 +390,7 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
             }
         }
         var group = new SqlMixedCellWriteCommand(inverse, operationId, ownerSession,
-            Intent.ProtocolEpoch!.Value, Intent.AtomicGroupId!.Value, history: true, fixtureNonce: FixtureNonce);
+            Intent.ProtocolEpoch!.Value, Intent.AtomicGroupId!.Value, history: true, fixtureNonce: FixtureNonce, orderContractId: orderContractId);
         if (group.Intent.RequestFingerprint != expected.RequestFingerprint)
             throw new InvalidOperationException("Mixed inverse lost exact targets or dependencies.");
         return group;

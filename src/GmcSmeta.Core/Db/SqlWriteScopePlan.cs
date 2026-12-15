@@ -48,7 +48,15 @@ public sealed class SqlWriteScopePlan
         {
             if (request is null || request.Key is null || !Enum.IsDefined(request.Mode))
                 throw new ArgumentException("Invalid scope request.", nameof(requests));
-            if (!normalized.TryGetValue(request.Key.Resource, out var existing) || request.Mode == SqlWriteLockMode.Exclusive)
+            if (!normalized.TryGetValue(request.Key.Resource, out var existing))
+            {
+                // A new unique resource cannot be removed by later deduplication.
+                // Reject the first excess key before retaining or sorting it.
+                if (normalized.Count == SqlWriteScopeLocks.MaxRequests)
+                    throw new SqlWriteDependencyException("Complete atomic operation exceeds the transaction scope budget.");
+                normalized.Add(request.Key.Resource, request);
+            }
+            else if (existing.Mode == SqlWriteLockMode.Shared && request.Mode == SqlWriteLockMode.Exclusive)
                 normalized[request.Key.Resource] = request;
         }
         if (normalized.Count == 0) throw new ArgumentException("An explicit scope plan is required.", nameof(requests));

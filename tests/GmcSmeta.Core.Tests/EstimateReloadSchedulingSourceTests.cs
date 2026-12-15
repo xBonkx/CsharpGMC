@@ -171,6 +171,38 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.True(acquired >= 0 && afterGate > acquired && delayed > afterGate &&
             cancel > delayed && context > cancel && publish > context);
         Assert.Contains("HasNestedCacheActivity || HasActiveEstimateEdit() || HasActiveCostGridEdit()", reload[context..publish]);
+        Assert.Contains("requiredDisplayed: displayed, requiredObserved: observed", feed);
+        Assert.Contains("_scopedReadNonce == nonce && _scopedSession == owner && _sqlConnectionString == connection", feed);
+        Assert.Contains("_contractId == contract && ReferenceEquals(document, _estimate)", feed);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(displayed)", feed);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(observed)", feed);
+        Assert.Contains("requiredDisplayed: scopedDisplayed", reload);
+        Assert.Contains("requiredObserved: scopedObserved", reload);
+        Assert.Contains("!ReferenceEquals(scopedDisplayed, _scopedCursor)", reload[context..publish]);
+        Assert.Contains("!ReferenceEquals(scopedObserved, _scopedFeedCursor)", reload[context..publish]);
+        Assert.Contains("!candidate.IsCompletedContinuationOf(scopedDisplayed)", reload[context..publish]);
+        Assert.Contains("!candidate.IsCompletedContinuationOf(scopedObserved)", reload[context..publish]);
+        var read = ReadApp("EstimateView.ScopedDiscount.cs");
+        var checkpoint = read.IndexOf("var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint", StringComparison.Ordinal);
+        var required = read.IndexOf("!cursor.IsCompletedContinuationOf(requiredObserved)", checkpoint, StringComparison.Ordinal);
+        var reuse = read.IndexOf("if (checkpoint.Unchanged)", checkpoint, StringComparison.Ordinal);
+        var full = read.IndexOf("EstimateReader.LoadSqlAsync", checkpoint, StringComparison.Ordinal);
+        Assert.True(checkpoint >= 0 && required > checkpoint && reuse > required && full > reuse);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(requiredDisplayed)", read[checkpoint..reuse]);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(_scopedLaunchCursor)", read[checkpoint..reuse]);
+        Assert.Contains("cursor.IsPartial", read[checkpoint..reuse]);
+        Assert.Contains("_stageEditSession is null && !_stageReadbackRequired", feed);
+        Assert.Contains("stageVersion == _inlineStagesVersion", feed);
+        Assert.Contains("ReferenceEquals(stages, _inlineStagesData)", feed);
+        Assert.Contains("stages.ScopedCursor?.IsCompletedContinuationOf(displayed) == true", feed);
+        Assert.Contains("CanReusePublishedEstimate(publishedRevision, allowInlineStages: stagesOn)", feed);
+        Assert.Contains("bool allowInlineStages = false", source);
+        var stages = ReadApp("EstimateView.InlineStages.cs");
+        Assert.Equal(2, stages.Split("ReferenceEquals(_scopedEstimatePollOwner, EstimateTablePanel)").Length - 1);
+        var scopedStages = ReadApp("EstimateView.ScopedStages.cs");
+        Assert.Contains("await _inlineStagesReadGate.WaitAsync(token)", scopedStages);
+        Assert.Contains("finally { _inlineStagesReadGate.Release(); }", scopedStages);
+        Assert.Contains("!ReferenceEquals(cursor, _scopedCursor)", scopedStages);
     }
 
     private static string ReadApp(string file)

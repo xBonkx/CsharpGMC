@@ -62,6 +62,9 @@ public partial class ActsEditorView : UserControl
     internal bool HasCacheActivity => ActWritePending || _loadingAct || _exportInProgress ||
         GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
+    // Only the explicit recovery path may read while an owned write or charge draft is unresolved.
+    private bool ScopedActReadBlocked => _scopedReadNonce is not null &&
+        (_scopedPending is not null || ScopedChargeHasPendingInput());
 
     /// <summary>Акт сменился или его итоги обновились (список актов слева перечитывает суммы).</summary>
     public event EventHandler? ActsChanged;
@@ -106,7 +109,7 @@ public partial class ActsEditorView : UserControl
     internal bool TryStartOverviewActLoad(string connectionString, int contractId, string title, long actId, out Task load)
     {
         load = Task.CompletedTask;
-        if (contractId <= 0 || actId <= 0 || _building || _actLoadRequired || HasCacheActivity)
+        if (_scopedReadNonce is not null || contractId <= 0 || actId <= 0 || _building || _actLoadRequired || HasCacheActivity)
             return false;
         if (!TryCommitWorkspaceNavigation()) return false;
         load = BindDocument(connectionString, contractId, title, actId, exactAct: true);
@@ -122,13 +125,32 @@ public partial class ActsEditorView : UserControl
     }
 
     private Task BindDocument(string connectionString, int contractId, string title,
-        long? selectedActId, bool exactAct, string? scopedReadNonce = null, bool scopedEditable = false)
+        long? selectedActId, bool exactAct, string? scopedReadNonce = null, bool scopedEditable = false,
+        SqlWriteFeedCursor? scopedLaunchCursor = null)
     {
-        if (ActWritePending || _actLoadRequired || _scopedPending is not null || ScopedChargeHasPendingInput())
+        // A retained owned editor must never be rebound through a legacy route.
+        if (_scopedReadNonce is not null && scopedReadNonce is null ||
+            ActWritePending || _actLoadRequired || _scopedPending is not null || ScopedChargeHasPendingInput())
             return Task.CompletedTask;
         RememberActViewport();
         var sameDocument = _contractId == contractId && _connectionString == connectionString &&
             _scopedReadNonce == scopedReadNonce && _scopedEditable == scopedEditable;
+        // Keep the newest complete observation, even if a caller repeats an
+        // older launch cursor while a previous rebind is still loading.
+        static SqlWriteFeedCursor? Latest(SqlWriteFeedCursor? first, SqlWriteFeedCursor? second)
+        {
+            if (first is { IsPartial:true } || second is { IsPartial:true })
+                throw new SqlWriteDependencyException("Требуется полный курсор КС-2.");
+            if (first is null) return second;
+            if (second is null || first.IsCompletedContinuationOf(second)) return first;
+            if (second.IsCompletedContinuationOf(first)) return second;
+            throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2.");
+        }
+        var sameOwner = _contractId == contractId && _connectionString == connectionString &&
+            _scopedReadNonce == scopedReadNonce && scopedReadNonce is not null;
+        var prior = sameOwner
+            ? Latest(Latest(_scopedActFeedCursor, ScopedReadCursor), _scopedActLaunchCursor) : null;
+        _scopedActLaunchCursor = Latest(prior, scopedLaunchCursor);
         if(!sameDocument) ResetScopedActHistory();
         _scopedReadNonce = scopedReadNonce;
         _scopedEditable = scopedEditable;
@@ -167,7 +189,7 @@ public partial class ActsEditorView : UserControl
         if (ActWritePending || _scopedPending is not null || ScopedChargeHasPendingInput() ||
             (!_loadingAct && !_resumeActId.HasValue && _sheet is not null &&
              (!GridEditInteraction.TryCommitEditor(ActGrid))) ||
-            ActWritePending)
+            ActWritePending || ScopedActReadBlocked)
         {
             SetStatus("Завершите ввод и сохранение текущей КС-2 перед переключением.", true);
             SyncActSelector();
@@ -198,7 +220,7 @@ public partial class ActsEditorView : UserControl
     // Prevent a selection change from redirecting a pending write to another act.
     private async Task<T> RunActWriteAsync<T>(Func<T> action)
     {
-        if (_contractLocked || !IsLoaded || _loadFailed || _loadingAct)
+        if (_scopedReadNonce is not null || _contractLocked || !IsLoaded || _loadFailed || _loadingAct)
             throw new InvalidOperationException("Запись КС недоступна для текущего документа.");
         _pendingActWrites++;
         try { return await Task.Run(action); }
@@ -214,7 +236,8 @@ public partial class ActsEditorView : UserControl
             ScopedWriteCompletion = RunScopedActWriteAsync(pending,reconcileOnly:true);
             return;
         }
-        if (_sheet is not null && (!GridEditInteraction.TryCommitEditor(ActGrid) || ActWritePending)) return;
+        if (_sheet is not null && !GridEditInteraction.TryCommitEditor(ActGrid)) return;
+        if (ActWritePending || ScopedActReadBlocked) return;
         _revision = string.Empty;
         _ = ReloadAsync(null, reuseList: false, requiredReadback: false);
     }
@@ -235,7 +258,7 @@ public partial class ActsEditorView : UserControl
 
     internal async void RefreshOnTabReturn()
     {
-        if (_contractId == 0 || _building || _loadingAct || ActWritePending) return;
+        if (_contractId == 0 || _building || _loadingAct || ActWritePending || ScopedActReadBlocked) return;
         if (_resumeActId.HasValue)
         {
             ResumeActReadIfNeeded();
@@ -248,7 +271,7 @@ public partial class ActsEditorView : UserControl
         }
         if (_scopedReadNonce is not null)
         {
-            if(_scopedPending is null) await PollScopedActFromFeedAsync(); // never auto-replay or auto-reconcile a pending write
+            await PollScopedActFromFeedAsync(); // never auto-replay or auto-reconcile a pending write
             return;
         }
         var revision = _revision;
@@ -281,7 +304,7 @@ public partial class ActsEditorView : UserControl
             var observed = await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult();
-                return SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
+                return SqlWriteClientAdmission.ReadLegacyRevision(conn, token);
             }, token);
             if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
                 connectionString != _connectionString) return;
@@ -1088,14 +1111,18 @@ public partial class ActsEditorView : UserControl
             (menuTarget.ScopedNonce is not null || !string.IsNullOrWhiteSpace(menuRevision) && _revision == menuRevision) &&
             GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(menuRows);
         bool CanExecute() => menuTarget.ScopedNonce is null && CanRead() && !_signed && !_contractLocked;
-        bool CanExtra() => menuTarget.ScopedNonce is null ? CanExecute() : CanRead() && ScopedExtraRowAvailable(hit);
+        bool CanExtra() => menuTarget.ScopedNonce is null ? CanExecute() :
+            CanRead() && ScopedExtraCanSubmit && ScopedExtraRowAvailable(hit);
+        bool CanExtraDelete() => menuTarget.ScopedNonce is not null && CanRead() && ScopedExtraRowAvailable(hit);
         var rest = ContextMenuIcons.Create("Закрыть выделенное", "Check");
         rest.Click += (_, _) => { if (CanExecute()) FillRest_Click(sender, new RoutedEventArgs()); };
         var clear = ContextMenuIcons.Create("Убрать выделенное", "X", danger: true);
-        clear.Click += (_, _) => { if (CanExecute()) ClearSelected_Click(sender, new RoutedEventArgs()); };
+        bool CanClear()=>CanExecute() || menuTarget.ScopedNonce is not null &&
+            CanRead() && CanClearScopedSelection(menuRows);
+        clear.Click += (_, _) => { if (CanClear()) ClearSelected_Click(sender, new RoutedEventArgs()); };
         var enabled = CanExecute() && menuRows.Length > 0;
         rest.IsEnabled = enabled;
-        clear.IsEnabled = enabled;
+        clear.IsEnabled = CanClear() && menuRows.Length>0;
         menu.Items.Add(rest);
         menu.Items.Add(clear);
 
@@ -1124,21 +1151,24 @@ public partial class ActsEditorView : UserControl
                     "=" + string.Join("+", selectedRefs.Select(id => $"@{id}")));
         }
 
-        if (CanExtra() && !hit.IsSection && hit.OutOfKp && hit.InAct)
+        if ((CanExtra() || CanExtraDelete()) && !hit.IsSection && hit.OutOfKp && hit.InAct)
         {
             menu.Items.Add(new Separator());
-            var edit = new MenuItem { Header = "Изменить позицию вне сметы…" };
-            edit.Click += (_, _) =>
+            if(CanExtra())
             {
-                if (CanExtra() && _rows?.Contains(hit) == true)
-                    EditExtraDialog(hit.PositionId, CanExtra);
-            };
-            menu.Items.Add(edit);
-            AddExtraMoveCommands(menu, hit, menuActId, menuRevision, CanExtra);
-            if(menuTarget.ScopedNonce is not null)
+                var edit = new MenuItem { Header = "Изменить позицию вне сметы…" };
+                edit.Click += (_, _) =>
+                {
+                    if (CanExtra() && _rows?.Contains(hit) == true)
+                        EditExtraDialog(hit.PositionId, CanExtra);
+                };
+                menu.Items.Add(edit);
+                AddExtraMoveCommands(menu, hit, menuActId, menuRevision, CanExtra);
+            }
+            if(CanExtraDelete())
             {
                 var remove=ContextMenuIcons.Create("Удалить доппозицию","X",danger:true);
-                remove.Click+=async (_,_)=>await DeleteScopedExtraAsync(hit,menuTarget,CanExtra);
+                remove.Click+=async (_,_)=>await DeleteScopedExtraAsync(hit,menuTarget,CanExtraDelete);
                 menu.Items.Add(remove);
             }
         }
@@ -1152,7 +1182,7 @@ public partial class ActsEditorView : UserControl
 
     // -------------------------------------------------------------- заполнение акта
 
-    private List<KsBatchPosition> SelectedPositionStates()
+    private List<KsBatchPosition> SelectedPositionStates(IEnumerable<KsRowVm>? selection=null)
     {
         if (_sheet is null || _rows is null) return new List<KsBatchPosition>();
         static KsBatchSelectionRow Row(KsRowVm vm) => new(vm.IsSection, vm.SystemId, vm.PositionId);
@@ -1160,7 +1190,7 @@ public partial class ActsEditorView : UserControl
             _sheet.Positions.Select(p => new KsBatchPosition(p.PositionId, p.QtyByKp,
                 p.ClosedByOthers, p.LineQty, p.Price, p.OutOfKp, (p.LineFormula ?? "").Contains('@'))),
             _rows.Select(Row),
-            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Select(Row));
+            (selection??GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>()).Select(Row));
     }
 
     /// <summary>«Закрыть выделенное» (acts.fill mode=rest): вписать весь остаток выделенных строк.</summary>
@@ -1217,8 +1247,42 @@ public partial class ActsEditorView : UserControl
     {
         if(_scopedReadNonce is not null)
         {
-            if(CaptureReadCommand(sender,selectionRequired:true) is null) return;
-            await SaveScopedBatchAsync(KsBatchQuantities.Clear(SelectedPositionStates()));
+            if(CaptureReadCommand(sender,selectionRequired:true) is not { } scopedTarget) return;
+            var scopedSelection=GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+            var scopedStates=SelectedPositionStates(scopedSelection);
+            var scopedEdits=KsBatchQuantities.Clear(scopedStates);
+            var extraIds=scopedStates.Where(row=>row.OutOfKp && row.LineQty!=0m).Select(row=>row.PositionId).ToHashSet();
+            if(!CanClearScopedSelection(scopedSelection)) return;
+            if(scopedEdits.Count==1 && extraIds.Contains(scopedEdits[0].PositionId) &&
+                _rows?.FirstOrDefault(r=>!r.IsSection && r.PositionId==scopedEdits[0].PositionId)
+                is { OutOfKp:true,InAct:true } extra && _sheet is { } scopedSheet)
+            {
+                bool SameSelection()=>IsCurrentReadCommand(scopedTarget) && ReferenceEquals(_sheet,scopedSheet) &&
+                    GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(scopedSelection);
+                try
+                {
+                    if(!ScopedExtraRowAvailable(extra) || !SameSelection() ||
+                        !GridEditInteraction.TryCommitEditor(ActGrid) || !SameSelection() ||
+                        !ScopedExtraRowAvailable(extra)) return;
+                    var basis=await ReadScopedExtraAsync(scopedTarget,scopedSheet,extra.SystemId,extra.PositionId,
+                        captureFormulaEffects:true);
+                    if(!SameSelection() || !ScopedExtraRowAvailable(extra) ||
+                        !Confirm("Удаление строк из КС-2","Убрать из КС-2 позицию «"+extra.Name+"»?") ||
+                        !SameSelection() || !ScopedExtraRowAvailable(extra) ||
+                        GridEditInteraction.HasPendingEdit(ActGrid)) return;
+                    await SubmitScopedExtraAsync(SqlActExtraCommand.SetQuantity(scopedTarget.ScopedNonce!,basis,
+                        extra.PositionId,0m,Guid.NewGuid(),_scopedSession),"Удаление доппозиции: "+extra.Name);
+                }
+                catch(Exception ex) { ShowActBatchWarning(ex.Message); }
+                return;
+            }
+            if(extraIds.Count!=0)
+            {
+                if(_sheet is { } mixedSheet)
+                    await ClearScopedMixedAsync(scopedTarget,mixedSheet,scopedSelection,scopedEdits);
+                return;
+            }
+            await SaveScopedBatchAsync(scopedEdits);
             return;
         }
         var target = CaptureMoreCommand(sender, selectionRequired: true);
@@ -1860,14 +1924,16 @@ public partial class ActsEditorView : UserControl
     private async void Props_Click(object sender, RoutedEventArgs e)
     {
         if (_openingActProperties) return;
-        if (_actId == 0 || _signed || _contractLocked)
-        {
-            if (_signed) SetStatus("Акт подписан — сначала снимите отметку «Подписан»", true);
-            return;
-        }
+        // The owned binding intentionally disables legacy writes via
+        // _contractLocked. Its own exact properties capability is the gate.
         if(_scopedReadNonce is not null)
         {
             await OpenScopedPropertiesAsync();
+            return;
+        }
+        if (_actId == 0 || _signed || _contractLocked)
+        {
+            if (_signed) SetStatus("Акт подписан — сначала снимите отметку «Подписан»", true);
             return;
         }
         var target = CaptureActCommand();
@@ -2031,8 +2097,10 @@ public partial class ActsEditorView : UserControl
         IssuedMenuItem.IsEnabled = editable;
         var scopedBatch = ScopedCanSubmit && _scopedInputs?.Quantities.Count>0 && !ScopedChargeHasPendingInput();
         CloseSectionsMenuItem.IsEnabled = editable || scopedBatch;
-        FillRestButton.IsEnabled = ClearButton.IsEnabled = editable && hasSelection ||
+        FillRestButton.IsEnabled = editable && hasSelection ||
             scopedBatch && GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Any();
+        ClearButton.IsEnabled=_scopedReadNonce is null ? FillRestButton.IsEnabled :
+            CanClearScopedSelection(GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray());
         RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||
             scopedBatch && _scopedInputs?.FullRest is not null;
         var adjustmentAvailable = ActDiscountMenuItem.Visibility == Visibility.Visible &&

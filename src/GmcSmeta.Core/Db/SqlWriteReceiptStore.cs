@@ -1,4 +1,5 @@
 using System.Data;
+using System.Security.Cryptography;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -23,7 +24,7 @@ public sealed record SqlWriteJournalResult
 /// </summary>
 public static class SqlWriteReceiptStore
 {
-    private const string RequireOperationLock = "IF ISNULL(APPLOCK_MODE(N'public',@resource,N'Transaction'),N'NoLock')<>N'Exclusive' " +
+    private const string RequireOperationLock = "IF ISNULL(APPLOCK_MODE(N'public',@journalOperationResource,N'Transaction'),N'NoLock')<>N'Exclusive' " +
         "THROW 51002,'Exclusive operation lock required',1; ";
 
     public static SqlWriteJournalResult Lookup(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
@@ -37,47 +38,74 @@ public static class SqlWriteReceiptStore
     }
 
     internal static string LookupSql => RequireOperationLock +
-        "SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt)," +
+        "SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt) AS receipt_length," +
         // Retain the native length for strict validation, but never transfer an oversized LOB.
-        "CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND @maxReceiptBytes THEN receipt END " +
+        "CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND @maxReceiptBytes THEN receipt END AS receipt_payload," +
+        // Only a bounded digest crosses the connection, and only for an existing row.
+        "DATALENGTH(notification) AS notification_length," +
+        "CASE WHEN DATALENGTH(notification) BETWEEN 1 AND @maxReceiptBytes " +
+        "THEN HASHBYTES('SHA2_256',notification) END AS notification_hash " +
         "FROM dbo.gmc_write_operations WHERE operation_id=@operation; ";
 
     internal static void AppendLookup(SqlCommand command, SqlWriteIntent intent)
     {
         Validate(command.Connection!, command.Transaction!, intent);
+        BindLookup(command, intent);
+    }
+
+    // Same exact binding used by the standalone and combined lookup.
+    // Keep @resourceN exclusively for ordered scope keys.
+    internal static void BindLookup(SqlCommand command, SqlWriteIntent intent)
+    {
         AddOperationParameters(command, intent);
         command.Parameters.Add("@maxReceiptBytes", SqlDbType.Int).Value = SqlWriteReceiptCodec.MaxPayloadBytes;
         command.CommandText += LookupSql;
     }
 
     internal static SqlWriteJournalResult ReadLookup(System.Data.Common.DbDataReader reader, SqlWriteIntent intent,
-        Action? matchingTerminalObserved = null)
+        Action? noMatchingTerminalObserved = null)
     {
-        if (!reader.Read()) return SqlWriteJournalResult.Missing();
-        bool matches;
-        try
+        // An empty unrelated/malformed result is not proof of journal absence.
+        // Validate the fixed SELECT shape before trusting Read=false.
+        if (reader.FieldCount != 8 || reader.GetName(0) != "client_session_id" ||
+            reader.GetName(1) != "request_hash" || reader.GetName(2) != "receipt_version" ||
+            reader.GetName(3) != "outcome" || reader.GetName(4) != "receipt_length" ||
+            reader.GetName(5) != "receipt_payload" || reader.GetName(6) != "notification_length" ||
+            reader.GetName(7) != "notification_hash" || reader.GetFieldType(0) != typeof(Guid) ||
+            reader.GetFieldType(1) != typeof(byte[]) || reader.GetFieldType(2) != typeof(int) ||
+            reader.GetFieldType(3) != typeof(byte) || reader.GetFieldType(4) != typeof(long) ||
+            reader.GetFieldType(5) != typeof(byte[]) || reader.GetFieldType(6) != typeof(long) ||
+            reader.GetFieldType(7) != typeof(byte[]))
+            throw new InvalidDataException("Invalid operation journal result shape.");
+        if (!reader.Read())
         {
-            matches = reader.GetGuid(0) == intent.ClientSessionId &&
-                ((byte[])reader.GetValue(1)).SequenceEqual(Convert.FromHexString(intent.RequestFingerprint));
+            noMatchingTerminalObserved?.Invoke();
+            return SqlWriteJournalResult.Missing();
         }
-        catch
+        // Read both identity fields successfully before certifying a foreign
+        // operation. A malformed or interrupted read leaves the outcome unknown.
+        var session = reader.GetGuid(0);
+        var hash = (byte[])reader.GetValue(1);
+        if (hash.Length != 32) throw new InvalidDataException("Invalid journal request hash.");
+        if (session != intent.ClientSessionId ||
+            !hash.SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)))
         {
-            // The operation ID has a durable row, but a failed identity read
-            // cannot prove it belongs to a different request. Fail uncertain.
-            matchingTerminalObserved?.Invoke();
-            throw;
-        }
-        if (!matches)
+            // A foreign first row is only conclusive when the unique-key
+            // result actually ends. Never certify rejection on a duplicate
+            // or an interrupted read of a possibly matching terminal row.
+            if (reader.Read()) throw new InvalidDataException("Duplicate terminal operation evidence.");
+            noMatchingTerminalObserved?.Invoke();
             throw new InvalidDataException("Operation ID belongs to another request/session or receipt version.");
-        // The exact operation already has durable evidence. Any subsequent
-        // decoding/transport error cannot prove that the original write failed.
-        matchingTerminalObserved?.Invoke();
+        }
+        // A matching terminal row leaves the prior outcome unknown until its
+        // evidence is decoded and the caller confirms its transaction.
         if (reader.GetInt32(2) != SqlWriteReceiptCodec.Version)
             throw new InvalidDataException("Operation ID belongs to another request/session or receipt version.");
         var outcome = reader.GetByte(3);
         if (outcome == 2)
         {
-            if (!reader.IsDBNull(4) || !reader.IsDBNull(5)) throw new InvalidDataException("Invalid aborted-operation payload.");
+            if (!reader.IsDBNull(4) || !reader.IsDBNull(5) || !reader.IsDBNull(6) || !reader.IsDBNull(7))
+                throw new InvalidDataException("Invalid aborted-operation payload.");
             if (reader.Read()) throw new InvalidDataException("Duplicate terminal operation evidence.");
             return SqlWriteJournalResult.Fenced();
         }
@@ -87,8 +115,22 @@ public static class SqlWriteReceiptStore
         if (reader.IsDBNull(5)) throw new InvalidDataException("Missing receipt payload.");
         var payload = new byte[checked((int)length)];
         if (reader.GetBytes(5, 0, payload, 0, payload.Length) != length) throw new EndOfStreamException("Truncated SQL receipt.");
+        if (reader.IsDBNull(6)) throw new InvalidDataException("Missing terminal notification length.");
+        var notificationLength = reader.GetInt64(6);
+        if (notificationLength is < 1 or > SqlWriteReceiptCodec.MaxPayloadBytes || reader.IsDBNull(7))
+            throw new InvalidDataException("Invalid terminal notification budget.");
+        var notificationHash = (byte[])reader.GetValue(7);
+        if (notificationHash.Length != 32)
+            throw new InvalidDataException("Invalid terminal notification hash.");
         if (reader.Read()) throw new InvalidDataException("Duplicate terminal operation evidence.");
-        return SqlWriteJournalResult.Recorded(SqlWriteReceiptCodec.Decode(payload, intent));
+        var receipt = SqlWriteReceiptCodec.Decode(payload, intent);
+        // Verify the canonical invalidation of this exact receipt and epoch.
+        // No repair/replay of a matching terminal row on evidence failure.
+        var expectedHash = SqlWriteNotificationCodec.Digest(receipt, intent.ProtocolEpoch, out var expectedLength);
+        if (notificationLength != expectedLength ||
+            !CryptographicOperations.FixedTimeEquals(notificationHash, expectedHash))
+            throw new InvalidDataException("Terminal notification differs from the recorded receipt.");
+        return SqlWriteJournalResult.Recorded(receipt);
     }
 
     public static void Record(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent, SqlWriteReceipt receipt)
@@ -123,8 +165,23 @@ public static class SqlWriteReceiptStore
         return SqlWriteJournalResult.Fenced();
     }
 
+    // Require exact bytes after the INSERT, not only the affected-row count
+    // (an INSTEAD OF/AFTER trigger could change the persisted evidence).
+    // Compare on SQL Server using the already bound payloads: no LOB readback,
+    // extra provider command, or new transaction.
+    private const string VerifyTerminal = """
+        IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_operations
+            WHERE operation_id=@operation AND client_session_id=@session
+              AND request_hash=@hash AND receipt_version=@version AND outcome=@outcome
+              AND ((receipt IS NULL AND @receipt IS NULL) OR
+                   (DATALENGTH(receipt)=DATALENGTH(@receipt) AND receipt=@receipt))
+              AND ((notification IS NULL AND @notification IS NULL) OR
+                   (DATALENGTH(notification)=DATALENGTH(@notification) AND notification=@notification)))
+            THROW 51009,'Persisted operation evidence differs from the submitted terminal result',1;
+        """;
+
     // One terminal INSERT for both confirmed business evidence and fences.
-    // No update, retry or commit; require exactly one persisted journal row
+    // No update, retry or commit; verify the exact persisted journal row
     // under the operation lock, independent of session NOCOUNT.
     private static void InsertTerminal(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, byte[]? receipt, byte[]? notification)
@@ -141,7 +198,7 @@ public static class SqlWriteReceiptStore
         command.Parameters.Add("@outcome", SqlDbType.TinyInt).Value = (byte)(receipt is null ? 2 : 1);
         command.Parameters.Add("@receipt", SqlDbType.VarBinary, -1).Value = (object?)receipt ?? DBNull.Value;
         command.Parameters.Add("@notification", SqlDbType.VarBinary, -1).Value = (object?)notification ?? DBNull.Value;
-        if (SqlDmlCount.Execute(command) != 1)
+        if (SqlDmlCount.Execute(command, VerifyTerminal) != 1)
             throw new DBConcurrencyException("Terminal SQL journal insert did not persist exactly one row.");
     }
 
@@ -154,7 +211,7 @@ public static class SqlWriteReceiptStore
 
     private static void AddOperationParameters(SqlCommand command, SqlWriteIntent intent)
     {
-        command.Parameters.Add("@resource", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForOperation(intent.OperationId).Resource;
+        command.Parameters.Add("@journalOperationResource", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForOperation(intent.OperationId).Resource;
         command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
     }
 

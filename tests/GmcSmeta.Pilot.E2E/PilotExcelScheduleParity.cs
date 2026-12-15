@@ -87,6 +87,7 @@ internal static class PilotExcelScheduleParity
             [new(priced, "kp", "", "", "QA priced")], p.Revision());
         PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.price=123 AND p.purchase_price=45", ("@id", pricedSaved.ContractIds.Single())) == 1,
             "Explicit Excel prices were altered");
+        CheckMappedBatch(p, conn, pricedSaved.ContractIds.Single());
         var count = PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.contracts");
         PilotRunner.Execute(conn, "CREATE TRIGGER dbo.qa_excel_mode_failure ON dbo.contracts AFTER UPDATE AS BEGIN IF UPDATE(m2_mode) THROW 51000,'QA collapse failure',1; END");
         try
@@ -101,6 +102,110 @@ internal static class PilotExcelScheduleParity
             PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.contracts") == count, "Failed collapse left a partial import");
         }
         finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_excel_mode_failure"); }
+
+        // A non-throwing trigger may alter a source row only when it is
+        // moved under its m² summary. Initial insertion proof cannot see it.
+        var oldRevision = p.Revision();
+        var oldObjects = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.objects");
+        var oldPositions = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.positions");
+        var oldSystems = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.systems");
+        PilotRunner.Execute(conn, """
+            CREATE TRIGGER dbo.qa_excel_area_after_image ON dbo.positions AFTER UPDATE AS
+            BEGIN
+                SET NOCOUNT ON;
+                IF UPDATE(parent_id)
+                    UPDATE p SET note=N'QA altered after collapse'
+                    FROM dbo.positions p JOIN inserted i ON i.id=p.id
+                    WHERE i.parent_id IS NOT NULL AND i.name=N'Воздуховод 200x100';
+            END
+            """);
+        try
+        {
+            try
+            {
+                SqlServerExcelImport.Import(p.PilotConnection, null, "QA area fault", "area-fault.xlsx",
+                    [new(block, "kp", "", "", "QA area fault") { M2Mode = "all" }], oldRevision);
+                throw new InvalidOperationException("Altered Excel source after area collapse was accepted");
+            }
+            catch (SqlException ex) when (ex.Number == 51007) { }
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.objects") == oldObjects &&
+                PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.contracts") == count &&
+                PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.systems") == oldSystems &&
+                PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.positions") == oldPositions &&
+                p.Revision() == oldRevision, "Rejected final area graph left a partial Excel import");
+        }
+        finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_excel_area_after_image"); }
+    }
+
+    private static void CheckMappedBatch(PilotRunner p, SqlConnection conn, long appendTarget)
+    {
+        var block = new ExcelImportBlock { Sheet = "QA map", FirstRow = 1, LastRow = 4 };
+        var group = new ExcelImportSection { Name = "QA map group" };
+        var system = new ExcelImportSection { Name = "QA map system", Parent = group.Name, Smr = 7m };
+        var root = new ExcelImportPosition { Name = "QA map root", Unit = "шт", Quantity = 2m,
+            Price = 10m, WorkPrice = 0m, SourceRow = 3 };
+        root.Children.Add(new ExcelImportPosition { Name = "QA map child", Unit = "шт",
+            Quantity = 1.25m, Price = 2.5m, PurchasePrice = 0m, Note = "QA note ", SourceRow = 4 });
+        system.Positions.Add(root);
+        block.Sections.Add(group);
+        block.Sections.Add(system);
+        var choice = new ExcelImportChoice(block, "kp", "", "", "QA map");
+        void CheckMap(long contract, bool newImport)
+        {
+            PilotRunner.Check(PilotRunner.Long(conn, """
+                SELECT COUNT_BIG(*) FROM dbo.positions r JOIN dbo.positions k ON k.parent_id=r.id AND k.system_id=r.system_id
+                JOIN dbo.systems s ON s.id=r.system_id JOIN dbo.systems g ON g.id=s.parent_id AND g.contract_id=s.contract_id
+                WHERE s.contract_id=@contract AND s.name=N'QA map system' AND g.name=N'QA map group'
+                  AND r.name=N'QA map root' AND r.parent_id IS NULL AND r.[order]=0 AND r.source_row=3
+                  AND r.qty=2 AND r.price=10 AND r.purchase_price IS NULL AND r.work_price=0
+                  AND k.name=N'QA map child' AND k.[order]=1 AND k.source_row=4
+                  AND k.qty=1.25 AND k.price=2.5 AND k.purchase_price=0 AND k.work_price IS NULL
+                  AND DATALENGTH(k.note)=DATALENGTH(N'QA note ') AND k.note=N'QA note '
+                  AND ((@new=1 AND s.smr_amount=7) OR (@new=0 AND s.smr_amount IS NULL))
+                """, ("@contract", contract), ("@new", newImport ? 1 : 0)) == 1,
+                "Excel map lost hierarchy, row order, nullable values or section financial policy");
+        }
+        var made = SqlServerExcelImport.Import(p.PilotConnection, null, "QA map", "map.xlsx", [choice], p.Revision());
+        CheckMap(made.ContractIds.Single(), true);
+        var appended = SqlServerExcelAppend.Append(p.PilotConnection, appendTarget, "map-append.xlsx",
+            [block], p.Revision(), documentBaseline: SqlServerDatabase.ReadCellWriteBaseline(conn, null, checked((int)appendTarget)));
+        PilotRunner.Check(appended.Saved, "Mapped append failed: " + appended.Error);
+        CheckMap(appendTarget, false);
+        PilotRunner.Check(PilotRunner.Long(conn,
+            "SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.price=123 AND p.purchase_price=45",
+            ("@id", appendTarget)) == 1, "Append changed the original priced position");
+
+        long[] Counts() => new[] { "objects", "contracts", "systems", "positions", "catalog_items", "change_log" }
+            .Select(table => PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo." + table)).ToArray();
+        var before = Counts();
+        var revision = p.Revision();
+        PilotRunner.Execute(conn, """
+            CREATE TRIGGER dbo.qa_excel_after_image ON dbo.positions AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE p SET note=N'QA altered' FROM dbo.positions p JOIN inserted i ON i.id=p.id
+                WHERE i.name=N'QA map child';
+            END
+            """);
+        try
+        {
+            foreach (var append in new[] { false, true })
+            {
+                try
+                {
+                    if (append)
+                        SqlServerExcelAppend.Append(p.PilotConnection, appendTarget, "map-fault.xlsx", [block], revision,
+                            documentBaseline: SqlServerDatabase.ReadCellWriteBaseline(conn, null, checked((int)appendTarget)));
+                    else
+                        SqlServerExcelImport.Import(p.PilotConnection, null, "QA map fault", "map-fault.xlsx", [choice], revision);
+                    throw new InvalidOperationException("Altered Excel after-image was accepted");
+                }
+                catch (SqlException ex) when (ex.Number == 51007) { }
+                PilotRunner.Check(before.SequenceEqual(Counts()) && p.Revision() == revision,
+                    "Rejected Excel after-image left a partial batch");
+            }
+        }
+        finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_excel_after_image"); }
     }
 
     // Exercise both new modes on mixed source rows, including a document
