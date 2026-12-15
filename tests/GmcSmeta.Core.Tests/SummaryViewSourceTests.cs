@@ -188,6 +188,17 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("generation == _summaryViewRestoreGeneration", replace);
         Assert.Contains("_contractId == contractId", replace);
         Assert.DoesNotContain("RestoreCandidates(built,", replace);
+
+        // A delayed CellEditEnding must not flush a projection from an invalidated snapshot.
+        var invalidate = source.IndexOf("private void InvalidateCostSummary()", StringComparison.Ordinal);
+        var load = source.IndexOf("private async Task LoadCostSummaryAsync", invalidate, StringComparison.Ordinal);
+        Assert.True(invalidate >= 0 && load > invalidate);
+        var invalidation = source[invalidate..load];
+        var cancel = invalidation.IndexOf("CancelSummaryRead();", StringComparison.Ordinal);
+        var discard = invalidation.IndexOf("_summaryDeferredRows = null;", StringComparison.Ordinal);
+        var clearData = invalidation.IndexOf("_costSummaryData = null;", StringComparison.Ordinal);
+        Assert.True(cancel >= 0 && discard > cancel && clearData > discard);
+        Assert.Contains("_summaryPendingView ??= CaptureSummaryView(grid)", invalidation);
     }
 
     [Fact]
