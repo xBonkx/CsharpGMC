@@ -205,6 +205,28 @@ public sealed class ProcurementCommandScopeSourceTests
     }
 
     [Fact]
+    public void ConfirmedProcurementInverseFallsBackAfterSparseSqlReadFailure()
+    {
+        var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        var retained = owner.IndexOf("_pendingScopedBuy = confirmed;", StringComparison.Ordinal);
+        Assert.True(retained >= 0);
+        var rejected = owner.IndexOf("else if (result.State is SqlWriteExecutionState.Rejected", retained, StringComparison.Ordinal);
+        Assert.True(rejected > retained);
+        var branch = owner[retained..rejected];
+        Assert.Contains("catch (SqlException) when (confirmed.Direction != 0 &&", branch);
+        Assert.Contains("ReferenceEquals(confirmed, _pendingScopedBuy) && ReferenceEquals(beforePatch, _scopedBuySnapshot)", branch);
+        var sparse = branch.IndexOf("await TryPatchScopedBuyRowsAsync(confirmed)", StringComparison.Ordinal);
+        var fallback = branch.IndexOf("await ReloadAsync(preserveStatus: true)", StringComparison.Ordinal);
+        Assert.True(sparse >= 0 && fallback > sparse);
+        Assert.DoesNotContain("ClearScopedBuyPending()", branch);
+        Assert.DoesNotContain("SubmitScopedBuy", branch);
+        var fullRead = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
+        Assert.Contains("var displayed = observed ?? _scopedBuyLaunchCursor;", fullRead);
+        Assert.Contains("token, displayed: displayed)", fullRead);
+        Assert.Contains("scoped!.Cursor.IsCompletedContinuationOf(pending.Cursor)", fullRead);
+    }
+
+    [Fact]
     public void OwnedRightClickSupplierReusesExactPickerAndFencesSelectionChanges()
     {
         var navigation = Source("GmcSmeta.App/ProcurementPane.Navigation.cs");
@@ -303,7 +325,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
         var incremental = Source("GmcSmeta.App/ProcurementPane.Incremental.cs");
         var sql = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
-        Assert.Contains("!await TryPatchScopedBuyRowsAsync(confirmed) && !await ReloadAsync", owner);
+        Assert.Contains("await TryPatchScopedBuyRowsAsync(confirmed)", owner);
         Assert.Contains("ReadBuyDeltaOwnedSchema32Async", incremental);
         Assert.Contains("_scopedBuyHistoryCursor is not { } observed", incremental);
         Assert.Contains("_contractId, ids, observed, _snapshotDay", incremental);

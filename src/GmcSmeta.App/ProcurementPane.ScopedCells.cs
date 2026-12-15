@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
 
@@ -528,7 +529,18 @@ public partial class ProcurementPane
             {
                 var confirmed = pending with { Result = result };
                 _pendingScopedBuy = confirmed;
-                if (!await TryPatchScopedBuyRowsAsync(confirmed) && !await ReloadAsync(preserveStatus: true))
+                var beforePatch = _scopedBuySnapshot;
+                var published = false;
+                try { published = await TryPatchScopedBuyRowsAsync(confirmed); }
+                catch (SqlException) when (confirmed.Direction != 0 &&
+                    ReferenceEquals(confirmed, _pendingScopedBuy) && ReferenceEquals(beforePatch, _scopedBuySnapshot))
+                {
+                    // A provider error in the optional sparse read does not
+                    // undo SQL's confirmed inverse. Try the normal full read,
+                    // which still demands continuation of the admitted journal.
+                }
+                if (!published && ReferenceEquals(confirmed, _pendingScopedBuy) &&
+                    !await ReloadAsync(preserveStatus: true))
                     SetStatus("SQL подтвердил запись. Используйте «Сверить запись закупок».");
             }
             else if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)

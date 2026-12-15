@@ -125,19 +125,29 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
         return id;
     }
 
+    private long ReadExactCreatedId(SqlConnection conn,SqlTransaction tx,SqlWriteFeedCursor cursor)
+    {
+        if(cursor.IsPartial || cursor.ProtocolEpoch!=original.Epoch)
+            throw new SqlWriteDependencyException("Изменилось поколение квитанции договора.");
+        var id=ReadCreatedId(conn,tx,original.ObjectId,Intent.OperationId);
+        // Do not return an ID as a current projection if later writes have
+        // superseded the confirmed native values.
+        _=SqlEmptyObjectAgreementCreate.VerifyCreated(conn,tx,original.ObjectId,id,desired);
+        return id;
+    }
+
     internal Task<long> ReadConfirmedIdAsync(string cs,Guid owner,SqlWriteExecutionResult result)
     {
         _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
-        {
-            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
-            if(cursor.IsPartial || cursor.ProtocolEpoch!=original.Epoch)
-                throw new SqlWriteDependencyException("Изменилось поколение квитанции договора.");
-            var id=ReadCreatedId(conn,tx,original.ObjectId,Intent.OperationId);
-            // Do not return an ID as a current projection if later writes have
-            // superseded the confirmed native values.
-            _=SqlEmptyObjectAgreementCreate.VerifyCreated(conn,tx,original.ObjectId,id,desired);
-            return id;
-        },default);
+            ReadExactCreatedId(conn,tx,SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct)),default);
+    }
+
+    internal Task<SqlServerWorkspace.AgreementCardSnapshot> ReadConfirmedCardAsync(string cs,Guid owner,
+        SqlWriteExecutionResult result,SqlWriteFeedCursor? displayed)
+    {
+        _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+        return SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(cs,FixtureNonce,checked((int)original.ObjectId),
+            displayed:displayed,resolveCreatedId:ReadExactCreatedId);
     }
 }
