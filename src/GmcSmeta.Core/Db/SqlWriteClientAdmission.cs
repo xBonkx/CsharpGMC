@@ -190,6 +190,26 @@ public static class SqlWriteClientAdmission
         nonce is { Length: 32 } && Guid.TryParseExact(nonce, "N", out var value) &&
         value != Guid.Empty && string.Equals(nonce, value.ToString("N"), StringComparison.Ordinal);
 
+    private static bool IsOwnedFixtureServer(string dataSource) =>
+        System.Text.RegularExpressions.Regex.IsMatch(dataSource,
+            @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    // Schema28's original test harness predates the explicit schema32 nonce
+    // route. This is only a transport classifier, never a proof of ownership.
+    // The admission batch still proves the native LocalDB provenance.
+    internal static bool IsSchema28FixtureTransportCandidate(SqlConnection? connection)
+    {
+        if (connection is null) return false;
+        var builder = new SqlConnectionStringBuilder(connection.ConnectionString);
+        return builder.IntegratedSecurity && IsOwnedFixtureServer(builder.DataSource) &&
+            System.Text.RegularExpressions.Regex.IsMatch(builder.InitialCatalog,
+                @"\AGmcSmetaPilot_SqlConcur_[0-9a-f]{12}\z") &&
+            !builder.MultipleActiveResultSets && !builder.UserInstance &&
+            builder.ApplicationIntent == ApplicationIntent.ReadWrite &&
+            string.IsNullOrEmpty(builder.AttachDBFilename) &&
+            string.IsNullOrEmpty(builder.FailoverPartner);
+    }
+
     internal static void RequireOwnedFixtureTarget(string connectionString, string nonce)
     {
         if (!IsCanonicalOwnedFixtureNonce(nonce))
@@ -205,8 +225,7 @@ public static class SqlWriteClientAdmission
         // batches can observe a different context until the setting batch ends.
         if (builder.MultipleActiveResultSets)
             throw new InvalidOperationException("S-1 owned fixtures require a single active SQL batch.");
-        if (!System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
-                @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
+        if (!IsOwnedFixtureServer(builder.DataSource) ||
             !string.Equals(builder.InitialCatalog, "GmcSmetaPilot_SqlConcur_" + nonce[..12], StringComparison.Ordinal) ||
             !builder.IntegratedSecurity)
             throw new InvalidOperationException("Owned SQL concurrency fixture required.");

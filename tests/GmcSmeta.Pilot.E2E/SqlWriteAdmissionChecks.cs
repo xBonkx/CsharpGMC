@@ -94,6 +94,8 @@ internal static class SqlWriteAdmissionChecks
         if (ReadRetainedRevision() != beforeRevision || !ReadScalar(row, "note").Equals(beforeNote))
             throw new Exception("Additive installer altered fixture business data or legacy revision.");
         Pass("s1_additive_install_keeps_adapters_disabled_and_business_original_unchanged");
+        CheckSchema28RuntimePrincipalAdmission(conn, nonce);
+        Pass("s1_schema28_runtime_principal_requires_exact_fixture_or_restricted_rights");
         // Explicit owned-fixture-only probe admission, outside the installer.
         using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -473,6 +475,49 @@ internal static class SqlWriteAdmissionChecks
     // The trigger is a protocol fence, not a privilege boundary. Exercise
     // a non-owner business writer on the same disposable owned fixture,
     // with real INSERT/UPDATE/DELETE grants but no ALTER or CONTROL.
+    // The only elevated path is an exact owned synthetic transport. These
+    // probes do not grant rights or change the retained fixture provenance.
+    private static void CheckSchema28RuntimePrincipalAdmission(SqlConnection conn, string nonce)
+    {
+        using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+        void Refuse(SqlCommand command)
+        {
+            try { command.ExecuteNonQuery(); }
+            catch (SqlException ex) when (ex.Number == 51006) { return; }
+            throw new InvalidOperationException("Runtime principal admission accepted an unproved identity.");
+        }
+        // Build the ordinary (non-fixture) SQL guard before assigning the
+        // connection: the elevated fixture owner must not pass that guard.
+        using (var ordinary = new SqlCommand())
+        {
+            SqlWriteProtocolAdmission.AppendRequireSchema28RuntimePrincipal(ordinary);
+            ordinary.Connection = conn;
+            ordinary.Transaction = tx;
+            Refuse(ordinary);
+        }
+        using (var exact = new SqlCommand { Connection = conn, Transaction = tx })
+        {
+            SqlWriteProtocolAdmission.AppendRequireSchema28RuntimePrincipal(exact);
+            exact.ExecuteNonQuery();
+        }
+        // Mutate only this owned provenance row inside the rollback-only
+        // transaction. Matching the transport name is insufficient.
+        using (var mismatch = new SqlCommand(
+            "UPDATE dbo.__pilot_provenance SET database_name=N'wrong_fixture' WHERE token=@nonce", conn, tx))
+        {
+            mismatch.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = nonce;
+            if (mismatch.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException("Expected one owned provenance row.");
+        }
+        using (var forged = new SqlCommand { Connection = conn, Transaction = tx })
+        {
+            SqlWriteProtocolAdmission.AppendRequireSchema28RuntimePrincipal(forged);
+            Refuse(forged);
+        }
+        tx.Rollback();
+    }
+
     private static void CheckRestrictedLegacyDmlAndBulk(SqlConnection conn, string nonce)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(conn.ConnectionString, nonce);

@@ -56,6 +56,33 @@ internal static class SqlWriteProtocolAdmission
         command.ExecuteNonQuery();
     }
 
+    // Only the existing synthetic schema28 fixture transport can use an
+    // elevated test principal. A name match alone never grants admission.
+    // For ordinary Pilot connections reuse the existing effective permission
+    // screens. CASE is deliberate: SQL UNKNOWN must be rejected, not skipped
+    // by an IF NOT predicate.
+    internal static void AppendRequireSchema28RuntimePrincipal(SqlCommand command)
+    {
+        if (SqlWriteClientAdmission.IsSchema28FixtureTransportCandidate(command.Connection))
+        {
+            command.CommandText += """
+                DECLARE @s01PrincipalFixtureNonce nvarchar(40);
+                SET @s01PrincipalFixtureNonce=(SELECT token FROM dbo.__pilot_provenance);
+                IF CASE WHEN DATALENGTH(@s01PrincipalFixtureNonce)=64
+                    AND @s01PrincipalFixtureNonce COLLATE Latin1_General_100_BIN2 NOT LIKE N'%[^0-9a-f]%'
+                    AND @s01PrincipalFixtureNonce<>N'00000000000000000000000000000000'
+                    AND DATALENGTH(DB_NAME())=DATALENGTH(N'GmcSmetaPilot_SqlConcur_'+LEFT(@s01PrincipalFixtureNonce,12))
+                    AND CONVERT(varbinary(256),DB_NAME())=CONVERT(varbinary(256),N'GmcSmetaPilot_SqlConcur_'+LEFT(@s01PrincipalFixtureNonce,12))
+                    AND (
+                """ + " " + SqlWriteClientAdmission.OwnedFixturePredicate.Replace("@nonce", "@s01PrincipalFixtureNonce", StringComparison.Ordinal) +
+                " ) THEN 1 ELSE 0 END<>1 THROW 51006,'Schema28 owned fixture provenance is not admitted',1; ";
+            return;
+        }
+        command.CommandText += "IF CASE WHEN (" + SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate +
+            ") AND (" + SqlWriteSchemaReview.RuntimeServerPrivilegeScreenPredicate +
+            ") THEN 1 ELSE 0 END<>1 THROW 51006,'Restricted SQL runtime principal is not established',1; ";
+    }
+
     internal static void AppendEnter(SqlCommand command, SqlWriteIntent intent, IReadOnlyList<string>? requiredKinds = null,
         string? schema32FixtureNonce = null)
     {
@@ -71,6 +98,7 @@ internal static class SqlWriteProtocolAdmission
                 throw new InvalidOperationException("Schema32 fixture adapter requires owned admission.");
             command.CommandText += "IF NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'28') " +
                 "THROW 51006,'Scoped business schema is not admitted',1; ";
+            AppendRequireSchema28RuntimePrincipal(command);
         }
         else
         {
