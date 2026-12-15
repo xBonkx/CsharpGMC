@@ -1562,15 +1562,18 @@ public partial class EstimateView
                 return;
             }
             var originals = _scopedMaterialsCells;
-            var supplierBasis = _scopedMaterialsSupplier;
+            var supplierContextCurrent = field == "supplier" ? CaptureScopedMaterialsSupplierContext() : null;
             if (MessageBox.Show(Window.GetWindow(this), $"Очистить {label} у {ids.Length} позиций?",
                     "Очистка материалов", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (contractId != _contractId || connectionString != _sqlConnectionString ||
                 revision != _materialsRevision || !ReferenceEquals(originals, _scopedMaterialsCells) ||
-                (field == "supplier" && !ReferenceEquals(supplierBasis, _scopedMaterialsSupplier)) ||
+                supplierContextCurrent?.Invoke() == false ||
                 !MaterialsClearIds(field, column).SequenceEqual(ids) ||
-                ScopedMaterialsSelection(field, ids, column) is not { } current || !current.SequenceEqual(selection))
+                ScopedMaterialsSelection(field, ids, column) is not { } current ||
+                (supplierContextCurrent is not null
+                    ? !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)
+                    : !current.SequenceEqual(selection)))
             {
                 SetStatus("Выбор или данные изменились. Повторите действие.", true);
                 return;
