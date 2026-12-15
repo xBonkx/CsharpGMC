@@ -23,6 +23,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     {
         // NULL means absent, not a persisted zero-quantity row. Prices are
         // separate exact dependencies, also when the line does not exist.
+        // Record equality uses CLR double equality for the nullable historical
+        // prices. The journal instead preserves the exact SQL FLOAT bits.
+        internal bool SameNative(Row other) => this == other &&
+            SameNativeAmount(HistoricalPrice,other.HistoricalPrice) &&
+            SameNativeAmount(HistoricalWorkPrice,other.HistoricalWorkPrice);
+
         internal SqlWriteTarget Target => LogicalQuantity(ActId,PositionId);
         internal SqlWriteTarget FormulaTarget => LogicalField("formula");
         internal SqlWriteTarget HistoricalPriceTarget => LogicalField("historical_price");
@@ -44,6 +50,18 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         new(SqlWriteEntity.Act,actId,"position_"+positionId.ToString(System.Globalization.CultureInfo.InvariantCulture)+"_qty");
     private static decimal Amount(SqlWriteValue value) =>
         value.Value is double number ? Money.FromDouble(number) : 0m;
+
+    private static bool SameNativeAmount(double? left,double? right) =>
+        (left.HasValue ? BitConverter.DoubleToInt64Bits(left.Value) : (long?)null) ==
+        (right.HasValue ? BitConverter.DoubleToInt64Bits(right.Value) : (long?)null);
+
+    private static bool SameNativeRows(Row[] left,Row[] right)
+    {
+        if(left.Length!=right.Length) return false;
+        for(var i=0;i<left.Length;i++)
+            if(!left[i].SameNative(right[i])) return false;
+        return true;
+    }
 
     // A native volume can contain more than six decimal places. Preserve
     // the SQL FLOAT for receipt/inverse; only the legacy calculator's
@@ -72,6 +90,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     {
         internal SqlActExtraCommand.Line NativeLine=>new(LineId,PositionId,(double)Quantity.Value!,Formula,
             (double)Price.Value!,(double)WorkPrice.Value!);
+
+        internal bool MatchesNativeLine(SqlActExtraCommand.Line line) =>
+            LineId==line.Id && PositionId==line.PositionId && Formula==line.Formula &&
+            SameNativeAmount((double)Quantity.Value!,line.Qty) &&
+            SameNativeAmount((double)Price.Value!,line.Price) &&
+            SameNativeAmount((double)WorkPrice.Value!,line.WorkPrice);
     }
     // A linked graph is admitted only with the entire ordinary root set.
     // Independent extras remain fixed unless explicitly edited; linked extras
@@ -349,7 +373,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     {
         if(!displayed.FullFormulaScope || !current.FullFormulaScope ||
             displayed.Header.ActId!=current.Header.ActId || displayed.Header.Identity!=current.Header.Identity ||
-            !displayed.Rows.SequenceEqual(current.Rows) ||
+            !SameNativeRows(displayed.Rows,current.Rows) ||
             !displayed.OtherLines.SequenceEqual(current.OtherLines) ||
             !displayed.FixedExtras.SequenceEqual(current.FixedExtras) ||
             !Equals(displayed.PositionalSmr,current.PositionalSmr) ||
@@ -378,19 +402,19 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             var row=ids[line.PositionId];
             if(nativeExtras?.TryGetValue(line.PositionId,out var extra)==true)
             {
-                if(extra.NativeLine==line) continue;
+                if(extra.MatchesNativeLine(line)) continue;
             }
             else if(nativeRows?.TryGetValue(line.PositionId,out var ordinary)==true)
             {
-                if(ordinary.Quantity.Value is double quantity && quantity==line.Qty &&
+                if(ordinary.Quantity.Value is double quantity && SameNativeAmount(quantity,line.Qty) &&
                     ordinary.Formula==line.Formula &&
-                    (ordinary.HistoricalPrice??(double)ordinary.Price.Value!)==line.Price &&
-                    (ordinary.HistoricalWorkPrice??(double)ordinary.WorkPrice.Value!)==line.WorkPrice)
+                    SameNativeAmount(ordinary.HistoricalPrice??(double)ordinary.Price.Value!,line.Price) &&
+                    SameNativeAmount(ordinary.HistoricalWorkPrice??(double)ordinary.WorkPrice.Value!,line.WorkPrice))
                     continue;
             }
             else if(displayedGraph is null &&
-                (double)row.LineQty==line.Qty && (row.LineFormula??"")==line.Formula &&
-                (double)row.LinePrice==line.Price && (double)row.LineWorkPrice==line.WorkPrice)
+                SameNativeAmount((double)row.LineQty,line.Qty) && (row.LineFormula??"")==line.Formula &&
+                SameNativeAmount((double)row.LinePrice,line.Price) && SameNativeAmount((double)row.LineWorkPrice,line.WorkPrice))
                 continue;
             throw new SqlWriteDependencyException("Нативные исходные строки КС изменились. Обновите КС перед правкой.");
         }
@@ -943,7 +967,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         foreach(var row in current.Rows)
         {
             var before=beforeById[row.PositionId];
-            if(row with { Quantity=before.Quantity,Formula=before.Formula } != before)
+            if(!(row with { Quantity=before.Quantity,Formula=before.Formula }).SameNative(before))
                 throw new SqlWriteDependencyException("Quantity line membership or dependency changed.");
             var change=changesByTarget[row.Target];
             if(!change.Expected.Equals(row.Quantity))
@@ -970,7 +994,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     throw new SqlWriteDependencyException("Historical line price changed.");
                 var value=(double?)priceChange.Desired.Value;
                 if(change.Desired.Value is null && value.HasValue ||
-                    row.Quantity.Value is not null && change.Desired.Value is not null && value!=actual)
+                    row.Quantity.Value is not null && change.Desired.Value is not null && !SameNativeAmount(value,actual))
                     throw new InvalidDataException("Quantity write cannot edit existing line prices.");
                 return value;
             }
@@ -1035,7 +1059,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             priorExtraGraph:current.LinkedExtraEvidence is null ? null : current);
         if(after.Header.Identity!=header.Identity || !after.OtherLines.SequenceEqual(current.OtherLines) ||
             !after.FixedExtras.SequenceEqual(ExpectedExtras(current,extraPlan)) ||
-            after.Rows.Any(row=>row!=expectedRows[row.PositionId]))
+            after.Rows.Any(row=>!row.SameNative(expectedRows[row.PositionId])))
             throw new InvalidDataException("Quantity batch changed an unjournaled dependency.");
         if(extraPlan is not null)
             extraPlan.RequireAfter(after.LinkedExtraEvidence??throw new InvalidDataException("Missing dependent extra readback."));

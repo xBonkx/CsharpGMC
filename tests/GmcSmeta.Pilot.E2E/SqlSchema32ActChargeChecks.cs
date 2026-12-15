@@ -2032,6 +2032,26 @@ internal static class SqlSchema32ActChargeChecks
             i==0?row with {HistoricalWorkPrice=123.456d}:row).ToArray()};
         Refuse(()=>Await(SqlActQuantityCommand.CaptureForExtraSheetAsync(cs,nonce,linked[1],
             extraActId,displayedNativeSheet,hiddenStaleGraph,displayedNativeGraph.Header.Identity.Epoch,[extraId])));
+        // Synthetic in-memory evidence only: do not assume SQL Server
+        // preserves a signed zero on every version/driver. The displayed
+        // graph and journal must agree on exact bits if one is observed.
+        var negativeZero=BitConverter.Int64BitsToDouble(long.MinValue);
+        var priceZeroGraph=displayedNativeGraph with {Rows=displayedNativeGraph.Rows.Select((row,i)=>
+            i==0?row with {HistoricalPrice=0d,HistoricalWorkPrice=0d}:row).ToArray()};
+        var negativePriceGraph=priceZeroGraph with {Rows=priceZeroGraph.Rows.Select((row,i)=>
+            i==0?row with {HistoricalPrice=negativeZero}:row).ToArray()};
+        var negativeWorkGraph=priceZeroGraph with {Rows=priceZeroGraph.Rows.Select((row,i)=>
+            i==0?row with {HistoricalWorkPrice=negativeZero}:row).ToArray()};
+        SqlActQuantityCommand.RequireDisplayedGraph(priceZeroGraph,priceZeroGraph);
+        Refuse(()=>SqlActQuantityCommand.RequireDisplayedGraph(priceZeroGraph,negativePriceGraph));
+        Refuse(()=>SqlActQuantityCommand.RequireDisplayedGraph(priceZeroGraph,negativeWorkGraph));
+        var zeroExtra=displayedNativeGraph.FixedExtras.Single(l=>l.PositionId==extraId) with
+            {Price=SqlWriteValue.From(0d),WorkPrice=SqlWriteValue.From(0d)};
+        Check(zeroExtra.MatchesNativeLine(zeroExtra.NativeLine) &&
+            !zeroExtra.MatchesNativeLine(zeroExtra.NativeLine with {Price=negativeZero}) &&
+            !zeroExtra.MatchesNativeLine(zeroExtra.NativeLine with {WorkPrice=negativeZero}) &&
+            !zeroExtra.MatchesNativeLine(zeroExtra.NativeLine with {Id=long.MaxValue}),
+            "Exact displayed extra line admitted a different native price or identity.");
         var linkedPrivateFormula="@"+annexMissing+"+3";
         var linkedPrivateStale=EditGraphExtra(linkedPrivateBefore,extraId,linkedPrivateFormula,peer);
         var linkedSourceChange=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
