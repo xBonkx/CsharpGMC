@@ -28,24 +28,24 @@ public static class EstimateDragPlan
         long targetSystem,
         long? afterPosition)
     {
-        ValidateSections(sections);
+        var sectionById = ValidateSections(sections);
         if (source is null || source.Count > MaxPositions ||
             selected is null || selected.Count == 0 ||
             selected.Count > MaxPositions || targetSystem <= 0)
             throw new ArgumentException("Некорректное выделение строк КП.");
-        if (!sections.Any(s => s.Id == targetSystem))
+        if (!sectionById.ContainsKey(targetSystem))
             throw new InvalidOperationException("Целевой раздел не принадлежит документу.");
 
         var all = source.ToDictionary(p => p.Id);
         if (all.Count != source.Count ||
             source.Any(p => p.Id <= 0 || p.SystemId <= 0 ||
-                            !sections.Any(s => s.Id == p.SystemId)) ||
+                            !sectionById.ContainsKey(p.SystemId)) ||
             selected.Any(id => id <= 0 || !all.ContainsKey(id)))
             throw new InvalidOperationException("Список позиций изменился или содержит чужие ID.");
         if (selected.Distinct().Count() != selected.Count)
             throw new InvalidOperationException("Повторяющаяся позиция в выделении.");
 
-        var roots = new Dictionary<long, List<Position>>();
+        var roots = new Dictionary<long, List<Position>>(sectionById.Count);
         var children = new Dictionary<long, List<Position>>();
         foreach (var system in sections)
             roots[system.Id] = new List<Position>();
@@ -86,9 +86,12 @@ public static class EstimateDragPlan
                 throw new InvalidOperationException("Нельзя переместить позиции после самих себя.");
         }
 
-        var newRoots = roots.ToDictionary(x => x.Key, x => x.Value
-            .Where(p => !moving.Contains(p.Id)).ToList());
-        var destination = newRoots[targetSystem];
+        // These lists are private to the plan; compact only the affected
+        // source lists, rather than copying all roots (including empty sections).
+        Predicate<Position> isMoving = p => moving.Contains(p.Id);
+        foreach (var systemId in moveRoots.Select(id => all[id].SystemId).Distinct())
+            roots[systemId].RemoveAll(isMoving);
+        var destination = roots[targetSystem];
         var index = anchorRoot is long after
             ? destination.FindIndex(p => p.Id == after) + 1 : 0;
         if (index < 0 || index > destination.Count ||
@@ -99,7 +102,7 @@ public static class EstimateDragPlan
         var newOrder = new List<PositionAssignment>(source.Count);
         foreach (var sys in sections)
         {
-            var sequence = newRoots[sys.Id];
+            var sequence = roots[sys.Id];
             var rank = 0;
             foreach (var root in sequence)
             {
@@ -125,10 +128,10 @@ public static class EstimateDragPlan
         IReadOnlyCollection<Section> sections, long sectionId, int direction)
     {
         if (direction is not (-1 or 1)) return null;
-        try { ValidateSections(sections); }
+        Dictionary<long, Section> byId;
+        try { byId = ValidateSections(sections); }
         catch (InvalidOperationException) { return null; }
-        var moving = sections.SingleOrDefault(r => r.Id == sectionId);
-        if (moving is null) return null;
+        if (!byId.TryGetValue(sectionId, out var moving)) return null;
         var siblings = sections.Where(r => r.ParentId == moving.ParentId)
             .OrderBy(r => r.Order).ThenBy(r => r.Id).ToArray();
         var index = Array.FindIndex(siblings, r => r.Id == sectionId);
@@ -144,10 +147,10 @@ public static class EstimateDragPlan
     public static IReadOnlyList<SectionJumpChoice> SectionJumpChoices(
         IReadOnlyCollection<Section> sections, long sectionId)
     {
-        try { ValidateSections(sections); }
+        Dictionary<long, Section> byId;
+        try { byId = ValidateSections(sections); }
         catch (InvalidOperationException) { return Array.Empty<SectionJumpChoice>(); }
-        var moving = sections.SingleOrDefault(r => r.Id == sectionId);
-        if (moving is null) return Array.Empty<SectionJumpChoice>();
+        if (!byId.TryGetValue(sectionId, out var moving)) return Array.Empty<SectionJumpChoice>();
         var siblings = sections.Where(r => r.ParentId == moving.ParentId)
             .OrderBy(r => r.Order).ThenBy(r => r.Id).ToArray();
         var current = Array.FindIndex(siblings, r => r.Id == sectionId);
@@ -220,11 +223,10 @@ public static class EstimateDragPlan
     public static SectionsResult PlaceGroup(
         IReadOnlyCollection<Section> source, long movingSystem, long? afterSystem)
     {
-        var groups = Groups(source);
-        if (!groups.SelectMany(x => x).Any(x => x.Id == movingSystem))
+        var byId = ValidateSections(source);
+        if (!byId.TryGetValue(movingSystem, out var moving))
             throw new InvalidOperationException("Перетаскиваемая система не найдена.");
-        var byId = source.ToDictionary(x => x.Id);
-        var movingRoot = byId[movingSystem].ParentId ?? movingSystem;
+        var movingRoot = moving.ParentId ?? movingSystem;
         long? afterRoot = null;
         if (afterSystem is long id)
         {
@@ -235,6 +237,7 @@ public static class EstimateDragPlan
                 throw new InvalidOperationException("Нельзя переместить систему после себя.");
         }
 
+        var groups = Groups(source);
         var group = groups.Single(x => x[0].Id == movingRoot);
         groups.Remove(group);
         var index = afterRoot is long after
@@ -242,15 +245,14 @@ public static class EstimateDragPlan
         if (afterRoot is not null && index == 0)
             throw new InvalidOperationException("Система назначения исчезла.");
         groups.Insert(index, group);
-        return ToSectionResult(source, groups);
+        return ToSectionResult(byId, groups);
     }
 
     public static SectionsResult PlaceSubsection(
         IReadOnlyCollection<Section> source, long subsectionId,
         long targetParent, long? afterSubsection)
     {
-        var groups = Groups(source);
-        var byId = source.ToDictionary(x => x.Id);
+        var byId = ValidateSections(source);
         if (!byId.TryGetValue(subsectionId, out var subsection) ||
             subsection.ParentId is null)
             throw new InvalidOperationException("Перетаскивать как подраздел можно только подраздел.");
@@ -262,7 +264,8 @@ public static class EstimateDragPlan
         if (afterSubsection == subsectionId)
             throw new InvalidOperationException("Нельзя поставить подраздел после самого себя.");
 
-        var src = groups.Single(x => x.Skip(1).Any(y => y.Id == subsectionId));
+        var groups = Groups(source);
+        var src = groups.Single(x => x[0].Id == subsection.ParentId.Value);
         src.RemoveAll(x => x.Id == subsectionId);
         var dst = groups.Single(x => x[0].Id == targetParent);
         var index = 1;
@@ -273,7 +276,7 @@ public static class EstimateDragPlan
                 throw new InvalidOperationException("Якорный подраздел не существует в этой системе.");
         }
         dst.Insert(index, subsection with { ParentId = targetParent });
-        return ToSectionResult(source, groups);
+        return ToSectionResult(byId, groups);
     }
 
     /// <summary>
@@ -293,7 +296,6 @@ public static class EstimateDragPlan
 
     private static List<List<Section>> Groups(IReadOnlyCollection<Section> sections)
     {
-        ValidateSections(sections);
         var roots = sections.Where(x => x.ParentId is null)
             .OrderBy(x => x.Order).ThenBy(x => x.Id).ToArray();
         // Index children once; a 10,000-section tree must not rescan
@@ -307,31 +309,32 @@ public static class EstimateDragPlan
         }).ToList();
     }
 
-    private static void ValidateSections(IReadOnlyCollection<Section> sections)
+    // Validate once and reuse the exact membership index for planning.
+    private static Dictionary<long, Section> ValidateSections(IReadOnlyCollection<Section> sections)
     {
-        if (sections is null || sections.Count == 0 ||
-            sections.Count > MaxPositions ||
-            sections.Any(x => x.Id <= 0) ||
-            sections.Select(x => x.Id).Distinct().Count() != sections.Count)
+        if (sections is null || sections.Count == 0 || sections.Count > MaxPositions)
             throw new InvalidOperationException("Список систем пуст или повреждён.");
-        var byId = sections.ToDictionary(x => x.Id);
-        foreach (var system in sections.Where(x => x.ParentId is long))
-        {
-            var id = system.ParentId!.Value;
-            if (!byId.TryGetValue(id, out var parent) || parent.ParentId is not null)
+        var byId = new Dictionary<long, Section>(sections.Count);
+        foreach (var section in sections)
+            if (section.Id <= 0 || byId.Count == MaxPositions || !byId.TryAdd(section.Id, section))
+                throw new InvalidOperationException("Список систем пуст или повреждён.");
+        if (byId.Count != sections.Count)
+            throw new InvalidOperationException("Список систем пуст или повреждён.");
+        foreach (var system in byId.Values)
+            if (system.ParentId is long id &&
+                (!byId.TryGetValue(id, out var parent) || parent.ParentId is not null))
                 throw new InvalidOperationException("Подраздел привязан к чужой системе.");
-        }
+        return byId;
     }
 
     private static SectionsResult ToSectionResult(
-        IReadOnlyCollection<Section> source, List<List<Section>> groups)
+        IReadOnlyDictionary<long, Section> original, List<List<Section>> groups)
     {
-        var original = source.ToDictionary(x => x.Id);
-        var flat = new List<SectionAssignment>();
+        var flat = new List<SectionAssignment>(original.Count);
         foreach (var group in groups)
             foreach (var item in group)
                 flat.Add(new SectionAssignment(item.Id, item.ParentId, flat.Count));
-        if (flat.Count != source.Count)
+        if (flat.Count != original.Count)
             throw new InvalidOperationException("При переносе потеряна система.");
         return new SectionsResult(flat, flat.Any(x =>
         {
