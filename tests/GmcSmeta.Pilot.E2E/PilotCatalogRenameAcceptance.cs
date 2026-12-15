@@ -39,6 +39,24 @@ internal static class PilotCatalogRenameAcceptance
         var unchanged = State(p);
         PilotRunner.Check(SqlServerCatalog.UpdateCatalogItem(cs, source, " Source ", " шт ", p.Revision(), 1) == source &&
             State(p) == unchanged, "Trimmed no-op preserves revision and journal");
+        var renameBefore = State(p);
+        using (var c = p.Conn())
+            PilotRunner.Execute(c, "CREATE TRIGGER dbo.qa_catalog_rename_postimage ON dbo.catalog_items AFTER UPDATE AS BEGIN " +
+                "IF TRIGGER_NESTLEVEL()=1 AND UPDATE(name) " +
+                "UPDATE dbo.catalog_items SET name=name+N' ' WHERE id=" +
+                source.ToString(System.Globalization.CultureInfo.InvariantCulture) + "; END");
+        try
+        {
+            var rejected = false;
+            try { SqlServerCatalog.UpdateCatalogItem(cs, source, "Renamed", "шт", p.Revision(), 1); }
+            catch (DBConcurrencyException) { rejected = true; }
+            PilotRunner.Check(rejected && State(p) == renameBefore, "Catalog rename trailing-space trigger rolls back completely");
+        }
+        finally
+        {
+            using var c = p.Conn();
+            PilotRunner.Execute(c, "DROP TRIGGER dbo.qa_catalog_rename_postimage");
+        }
         var revision = p.Revision();
         var unit32 = new string('я', 32);
         PilotRunner.Check(SqlServerCatalog.UpdateCatalogItem(cs, source, " Renamed ", unit32, revision, 1) == source &&
