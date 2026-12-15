@@ -64,9 +64,9 @@ public sealed class KsEmbeddedRoutesSourceTests
         var editor = Source("ActsEditorView.xaml.cs");
         Assert.Contains("private bool ScopedActReadBlocked", editor);
         Assert.Contains("(_scopedPending is not null || ScopedChargeHasPendingInput())", editor);
-        var refresh = editor[editor.IndexOf("public void RefreshFromServer()", StringComparison.Ordinal)..editor.IndexOf("internal static bool CanReuseActOnReturn", StringComparison.Ordinal)];
-        Assert.True(refresh.IndexOf("reconcileOnly:true", StringComparison.Ordinal) < refresh.IndexOf("TryCommitEditor(ActGrid)", StringComparison.Ordinal));
-        Assert.Contains("if (ActWritePending || ScopedActReadBlocked) return;", refresh);
+        var refreshGate = editor[editor.IndexOf("public void RefreshFromServer()", StringComparison.Ordinal)..editor.IndexOf("internal static bool CanReuseActOnReturn", StringComparison.Ordinal)];
+        Assert.True(refreshGate.IndexOf("reconcileOnly:true", StringComparison.Ordinal) < refreshGate.IndexOf("TryCommitEditor(ActGrid)", StringComparison.Ordinal));
+        Assert.Contains("if (ActWritePending || ScopedActReadBlocked) return;", refreshGate);
         var tab = editor[editor.IndexOf("internal async void RefreshOnTabReturn()", StringComparison.Ordinal)..];
         Assert.True(tab.IndexOf("|| ScopedActReadBlocked) return;", StringComparison.Ordinal) < tab.IndexOf("if (_resumeActId.HasValue)", StringComparison.Ordinal));
         var selection = editor[editor.IndexOf("public void SelectAct(long actId)", StringComparison.Ordinal)..editor.IndexOf("private void SyncActSelector()", StringComparison.Ordinal)];
