@@ -113,7 +113,7 @@ public sealed class ProcurementWriteIntegrityTests
     {
         var source = Source("SqlServerProcurement.Movements.cs");
         var add = source.IndexOf("public static SqlServerDatabase.SaveResult AddMovements(", StringComparison.Ordinal);
-        var helper = source.IndexOf("private static Dictionary<long, string>? ReadMovementTargets(", StringComparison.Ordinal);
+        var helper = source.IndexOf("private static Dictionary<long, MovementTarget>? ReadMovementTargets(", StringComparison.Ordinal);
         Assert.True(add >= 0 && helper > add);
         var method = source[add..helper];
         Assert.Contains("ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: false)", method);
@@ -126,7 +126,12 @@ public sealed class ProcurementWriteIntegrityTests
             method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
         Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
             method.IndexOf("Independent movement batch readback mismatch", StringComparison.Ordinal));
-        Assert.Contains("OUTPUT INSERTED.id,@position,@qty INTO #gmc_independent_movements", method);
+        Assert.Contains("OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes INTO #gmc_independent_movements", method);
+        Assert.Contains("p.system_id<>e.system_id OR c.object_id<>e.object_id", method);
+        Assert.Contains("DATALENGTH(p.name)<>DATALENGTH(e.name_bytes)", method);
+        Assert.Contains("CONVERT(varbinary(max),p.name)<>e.name_bytes", method);
+        Assert.Contains("Value = target.NameBytes", method);
+        Assert.Contains("p.id,p.name,p.system_id,c.object_id,CONVERT(varbinary(max),p.name)", source);
         Assert.Contains("COUNT_BIG(*) FROM #gmc_independent_movements", method);
         Assert.Contains("LEFT JOIN dbo.movements m ON m.id=e.id", method);
         Assert.Contains("EXCEPT", method);
@@ -134,7 +139,8 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("m.shipment_id IS NOT NULL", method);
         Assert.Contains("rows.Chunk(256)", source);
         Assert.Contains("chunk.Any(row => !names.ContainsKey(row.PositionId))", source);
-        Assert.Contains("EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, name)", source);
+        Assert.Contains("EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, new MovementTarget(name,", source);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 2), SqlInteger.ReadInt64(reader, 3), reader.GetFieldValue<byte[]>(4)", source);
         Assert.Contains("ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: true)", source);
         Assert.Contains("parent.id IS NOT NULL AND parent.parent_id IS NULL", source);
     }
