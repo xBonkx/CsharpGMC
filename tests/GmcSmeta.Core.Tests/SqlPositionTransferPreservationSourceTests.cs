@@ -93,7 +93,7 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.True(owned >= 0 && prepare > owned && fifo > prepare && legacy > fifo);
         Assert.Contains("ownerBeforeAdmission: () => ReferenceEquals(source, _materialsDrag) && scoped.Current()", route[fifo..legacy]);
         Assert.DoesNotContain("SqlServerDatabase.DragPositions", route[owned..legacy]);
-        Assert.Contains("source.Scoped is not null && source.SourceSystems.All(id => id == system)", source);
+        Assert.Contains("source.Scoped is not null && (source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system))", source);
     }
 
     private static string DbSource(string file) =>

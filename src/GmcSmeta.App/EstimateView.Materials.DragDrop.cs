@@ -211,7 +211,7 @@ public partial class EstimateView
         system = on.SystemId;
         // The scoped transfer adapter changes section ownership. Same-system
         // cost-tab ordering is a different adapter/route; never fall back to legacy.
-        if (source.Scoped is not null && source.SourceSystems.All(id => id == system)) return false;
+        if (source.Scoped is not null && (source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system))) return false;
         if (_doc.IsStage && (source.SourceSystems.Count != 1 || !source.SourceSystems.Contains(system))) return false;
         before = on.IsSystemHeader || point.Y < visual.TranslatePoint(new Point(0, visual.ActualHeight / 2), MaterialsGrid).Y;
         if (on.IsSystemHeader) { before = false; return true; }
@@ -273,7 +273,7 @@ public partial class EstimateView
         if (_scopedReadNonce is not null)
         {
             if (source.Scoped is not { } scoped || !scoped.Current() ||
-                source.SourceSystems.All(id => id == system)) return Task.CompletedTask;
+                (source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system))) return Task.CompletedTask;
             var command = SqlPositionTransferCommand.CreateOwnedSchema32(_scopedReadNonce, scoped.Original,
                 Guid.NewGuid(), _scopedSession, Guid.NewGuid(), source.Roots, system, after);
             var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
