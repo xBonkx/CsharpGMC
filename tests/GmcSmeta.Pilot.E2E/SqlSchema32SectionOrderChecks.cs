@@ -217,6 +217,12 @@ internal static class SqlSchema32SectionOrderChecks
                 owner,Guid.NewGuid(),linkedSub,linkedTarget,null);
         var reparent=Reparent(linkedBasis,session);
         var staleReparent=Reparent(linkedBasis,peer);
+        var agreementFence=new SqlWriteScopePlan([
+            new(new(SqlWriteEntity.Agreement,linkedBasis.Identity.AgreementId!.Value,
+                SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)]);
+        Check(reparent.PrepareScope(reparent.Intent).ConflictsWith(agreementFence) &&
+            !reparent.PrepareScope(reparent.Intent).ConflictsWith(foreignNote.PrepareScope(foreignNote.Intent)),
+            "Linked reparent lost its agreement fence or blocked independent document.");
         var subLiteral=linkedSub.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var linkedRootLiteral=linkedRoot.ToString(System.Globalization.CultureInfo.InvariantCulture);
         AuditFault(reparent,reparent.Intent,
@@ -244,6 +250,49 @@ internal static class SqlSchema32SectionOrderChecks
         Applied(redoReparent.CreateInverse(session,redoReparentAck,Guid.NewGuid()));
         Check(Capture(linkedContract).Entries.SequenceEqual(linkedBasis.Entries),
             "Linked reparent cleanup did not restore original tree.");
+        long linkedPosition, linkedProcurement;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                INSERT dbo.positions(system_id,name,[order]) VALUES(@sub,@tag,0);
+                DECLARE @position bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.procurement(position_id,stage) VALUES(@position,N'plan');
+                SELECT @position,CONVERT(bigint,SCOPE_IDENTITY());
+                """,conn,tx);
+            seed.Parameters.Add("@sub",SqlDbType.BigInt).Value=linkedSub;
+            seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=linkedTag;
+            using(var reader=seed.ExecuteReader())
+            {
+                Check(reader.Read(),"Missing protected subsection fixture.");
+                linkedPosition=SqlInteger.ReadInt64(reader,0);
+                linkedProcurement=SqlInteger.ReadInt64(reader,1);
+                Check(!reader.Read()&&!reader.NextResult(),"Ambiguous protected subsection fixture.");
+            }
+            tx.Commit();
+        }
+        var protectedBasis=Capture(linkedContract);
+        var protectedReparent=Reparent(protectedBasis,session);
+        Check(Execute(protectedReparent).State==SqlWriteExecutionState.Rejected &&
+            Capture(linkedContract).Entries.SequenceEqual(protectedBasis.Entries),
+            "Reparent admitted a subsection with linked procurement.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var remove=new SqlCommand("""
+                DELETE dbo.procurement WHERE id=@procurement AND position_id=@position;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing linked procurement cleanup',1;
+                DELETE dbo.positions WHERE id=@position AND system_id=@sub;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing linked position cleanup',1;
+                """,conn,tx);
+            remove.Parameters.Add("@procurement",SqlDbType.BigInt).Value=linkedProcurement;
+            remove.Parameters.Add("@position",SqlDbType.BigInt).Value=linkedPosition;
+            remove.Parameters.Add("@sub",SqlDbType.BigInt).Value=linkedSub;
+            remove.ExecuteNonQuery();
+            tx.Commit();
+        }
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
