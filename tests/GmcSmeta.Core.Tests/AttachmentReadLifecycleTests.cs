@@ -67,10 +67,11 @@ public sealed class AttachmentReadLifecycleTests
             admission > discard && clearUnsent > admission && drain > clearUnsent);
         Assert.Contains("throw;", recovery[clearUnsent..drain]);
         Assert.DoesNotContain("reservation.Dispose()", recovery);
-        var queried = recovery.IndexOf("var queriedJournal = ack.UnknownCommit", StringComparison.Ordinal);
+        var queried = recovery.IndexOf("var queriedJournal = ack.RequiresScopedReconciliation(_writeSession, intent)", StringComparison.Ordinal);
         var reconcile = recovery.IndexOf("if (queriedJournal)", StringComparison.Ordinal);
         var dispose = recovery.IndexOf("AttachmentFileRecovery.Disposition(result, queriedJournal)", StringComparison.Ordinal);
         Assert.True(queried >= 0 && reconcile > queried && dispose > reconcile);
+        Assert.Contains("if (!queriedJournal && !ack.Saved && result is null)", recovery[queried..reconcile]);
         Assert.Contains("throw new AttachmentFencedCopiesRetainedException", recovery[dispose..]);
         Assert.Contains("AttachmentFileRecovery.Disposition(result, queriedJournal: true)", source);
         Assert.Contains("RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException", source);
