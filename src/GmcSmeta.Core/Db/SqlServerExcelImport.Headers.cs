@@ -74,9 +74,14 @@ public static partial class SqlServerExcelImport
     // The same expected parameters drive INSERT and this post-DML comparison.
     private static void VerifyContract(SqlConnection conn, SqlTransaction tx, ImportedHeader header, bool legalSchema)
     {
+        if (legalSchema && (header.Choice.Kind is "main" or "dop") != header.AgreementId.HasValue)
+            throw new DBConcurrencyException("Нет точного юридического основания импортированного документа.");
         using var command = new SqlCommand("""
             IF NOT EXISTS (
                 SELECT 1 FROM dbo.contracts c WHERE c.id=@id
+                  AND c.stage_no IS NULL AND c.stage_sum IS NULL AND c.locked_at IS NULL
+                  AND c.transport_cost IS NULL AND c.pnr_cost IS NULL AND c.consumables_cost IS NULL
+                  AND c.other_cost IS NULL AND c.reserve_cost IS NULL
                   AND NOT EXISTS (
                     SELECT c.object_id,c.company_id,c.base_contract_id,c.[order],c.vat_rate,c.smr_amount,
                            c.transport_amount,c.pnr_amount,c.declared_material,c.declared_total,
@@ -131,7 +136,16 @@ public static partial class SqlServerExcelImport
             IF NOT EXISTS(SELECT 1 FROM dbo.objects WHERE id=@id
                 AND CONVERT(varbinary(max),CONVERT(nvarchar(max),name))=CONVERT(varbinary(max),@name)
                 AND DATALENGTH(CONVERT(nvarchar(max),name))=DATALENGTH(@name)
-                AND archived_on IS NULL)
+                AND archived_on IS NULL
+                AND DATALENGTH(customer)=0 AND DATALENGTH(address)=0 AND DATALENGTH(folder)=0
+                AND DATALENGTH(note)=0 AND DATALENGTH(customer_full)=0 AND DATALENGTH(site_full)=0
+                AND DATALENGTH(cust_org)=0 AND DATALENGTH(cust_post)=0 AND DATALENGTH(cust_name)=0
+                AND DATALENGTH(second_role)=0 AND DATALENGTH(second_org)=0
+                AND DATALENGTH(second_post)=0 AND DATALENGTH(second_name)=0
+                AND DATALENGTH(form)=0 AND DATALENGTH(works_start)=0
+                AND CONVERT(varbinary(max),CONVERT(nvarchar(max),work_title))=
+                    CONVERT(varbinary(max),N'Монтаж системы вентиляции')
+                AND DATALENGTH(CONVERT(nvarchar(max),work_title))=DATALENGTH(N'Монтаж системы вентиляции'))
                 THROW 51007,'New Excel object differs from the submitted identity',1;
             IF (SELECT COUNT_BIG(*) FROM dbo.contracts WHERE object_id=@id)<>@documents
                 THROW 51007,'Unexpected document in newly imported Excel object',1;

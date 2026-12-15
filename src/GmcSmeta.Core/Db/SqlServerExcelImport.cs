@@ -225,7 +225,7 @@ public static partial class SqlServerExcelImport
         // Verify the exact original SQL-native graph before applying any area
         // transformations. A noncollapsed import needs only its final proof.
         if (hasArea) SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken, completeContracts: true);
-        using var areaWitness = new SqlExcelAreaWitness();
+        using var areaWitness = hasArea ? new SqlExcelAreaWitness() : null;
         for (var index = 0; index < choices.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -236,7 +236,7 @@ public static partial class SqlServerExcelImport
                 Area.IsRectangularCollapseMode(choice.M2Mode), areaWitness, cancellationToken);
             if (!collapsed.Saved) throw new InvalidOperationException(collapsed.Error);
         }
-        areaWitness.Flush(conn, tx, cancellationToken);
+        areaWitness?.Flush(conn, tx, cancellationToken);
         SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken, completeContracts: true);
         // All area transformations and business audit DML have run. Compare
         // actual document metadata with the original requested native values.

@@ -78,6 +78,14 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("OUTPUT INSERTED.id INTO @made", header);
         Assert.Contains("BindHeader(command, header);", header);
         Assert.Contains("Excel document header differs", header);
+        var batch = File.ReadAllText(Path.Combine(db, "SqlServerExcelPositionBatch.cs"));
+        Assert.Contains("Unexpected external link to an imported Excel position", batch);
+        Assert.Contains("Unexpected external link to an imported Excel section", batch);
+        Assert.Contains("COALESCE(m.extra_json,r.extra_json)", batch);
+        Assert.Contains("Excel area summary differs from calculated values", batch);
+        var import = File.ReadAllText(Path.Combine(db, "SqlServerExcelImport.cs"));
+        Assert.True(import.IndexOf("areaWitness?.Flush", StringComparison.Ordinal) <
+            import.LastIndexOf("SqlServerExcelPositionBatch.Verify", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -266,7 +266,7 @@ internal static class SqlServerExcelPositionBatch
             ) THROW 51007,'Excel section differs from source after DML',1;
             IF @complete=1 AND EXISTS (
                 SELECT 1 FROM dbo.systems s
-                JOIN (SELECT DISTINCT contract_id FROM #excel_sections) scope ON scope.contract_id=s.contract_id
+                JOIN (SELECT DISTINCT contract_id FROM #excel_sections) imported ON imported.contract_id=s.contract_id
                 LEFT JOIN #excel_sections e ON e.id=s.id WHERE e.id IS NULL
             ) THROW 51007,'Unexpected section in newly imported Excel document',1;
             IF EXISTS (
@@ -357,6 +357,33 @@ internal static class SqlServerExcelPositionBatch
                 LEFT JOIN #excel_area_summaries summary ON summary.id=p.id
                 WHERE root.id IS NULL AND child.id IS NULL AND summary.id IS NULL
             ) THROW 51007,'Unexpected row in new Excel section',1;
+            IF EXISTS (
+                SELECT 1 FROM dbo.systems s JOIN #excel_sections parent ON parent.id=s.parent_id
+                LEFT JOIN #excel_sections child ON child.id=s.id
+                WHERE child.id IS NULL
+            ) OR EXISTS (
+                SELECT 1 FROM dbo.systems s JOIN #excel_sections source ON source.id=s.stage_sys_src
+            ) THROW 51007,'Unexpected external link to an imported Excel section',1;
+            -- Check reverse membership too: an extra child could retain a
+            -- FOREIGN system_id and would evade a section-local row count.
+            IF EXISTS (
+                SELECT 1 FROM dbo.positions p
+                JOIN (
+                    SELECT id FROM #excel_ids UNION ALL SELECT id FROM #excel_child_ids
+                    UNION ALL SELECT id FROM #excel_area_summaries
+                ) imported ON imported.id=p.parent_id
+                LEFT JOIN #excel_child_ids kit ON kit.id=p.id
+                LEFT JOIN #excel_rows r ON r.idx=kit.idx
+                LEFT JOIN #excel_ids root ON root.idx=r.parent_idx AND root.id=p.parent_id
+                LEFT JOIN #excel_area_moves m ON m.id=p.id AND m.parent_id=p.parent_id
+                WHERE root.id IS NULL AND m.id IS NULL
+            ) OR EXISTS (
+                SELECT 1 FROM dbo.positions p
+                JOIN (
+                    SELECT id FROM #excel_ids UNION ALL SELECT id FROM #excel_child_ids
+                    UNION ALL SELECT id FROM #excel_area_summaries
+                ) imported ON imported.id=p.stage_src
+            ) THROW 51007,'Unexpected external link to an imported Excel position',1;
             """, conn, tx) { CommandTimeout = 180 };
         command.Parameters.Add("@complete", SqlDbType.Bit).Value = completeContracts;
         command.ExecuteNonQuery();
