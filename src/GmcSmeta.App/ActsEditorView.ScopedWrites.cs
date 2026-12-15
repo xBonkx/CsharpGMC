@@ -291,7 +291,7 @@ public partial class ActsEditorView
             // complete graph as an ordinary source edit. Capture only the
             // explicit extra witness not already present in the ordinary load.
             var linked=parsed.Formula.Contains('@') ||
-                sheet.Positions.Any(p=>p.OutOfKp && p.LineFormula?.Contains('@')==true);
+                sheet.Positions.Any(p=>p.LineFormula?.Contains('@')==true);
             if(linked && _scopedInputs?.FormulaGraph is not null)
             {
                 if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
