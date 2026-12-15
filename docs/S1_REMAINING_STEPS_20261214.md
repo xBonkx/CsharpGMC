@@ -324,7 +324,7 @@
   - [ ] R33.03 — Удаление движения выдачи.
   - [ ] R33.04 — Точная принадлежность движения и пересчёт остатка.
 - [ ] R34 (S-1.28) — Перенести действующую выдачу AddRows/RemoveRows/Fix/Unfix с атомарным реестром и подтверждением.
-  - [ ] R34.01 — Штатный AddRows. **В РАБОТЕ / CLAIM: s01-r34-01-addrows-1728 (shipment AddRows route, shipment-specific adapter and existing regressions; no movement core).**
+  - [ ] R34.01 — Штатный AddRows. **15.12 PARTIAL:** [11445b61](https://github.com/xBonkx/CsharpGMC/commit/11445b6104239a5040a8c62f0c0f24f7d001465d), [87ef0100](https://github.com/xBonkx/CsharpGMC/commit/87ef0100139c14022e0027a2a6c0ef9c9834644f): неизменяемый вход AddRows; общий bounded reader после DML, аудита и revision bump до COMMIT подтверждает точный native FLOAT строки и связанного движения, полный состав, отсутствие движений черновика и дубликатов; прочие вызовы сохраняют прежний режим. Дополнительное чтение только AddRows, до 256 ID за запрос. [Source regression](https://github.com/xBonkx/CsharpGMC/commit/892ceb04bc3919384868b12d628f45c12f15fc06), 11/11 статических признаков, не xUnit. Context7 /microsoftdocs/sql-docs: affected-row counts/NOCOUNT не доказывают итоговые значения; актуальные docs, не отдельная SQL 2012 приёмка. Открыты owned adapter/registry, точный исходный native scope, полная квитанция, FIFO/readback, история и SQL/WPF; legacy meta.rev сохранён. SDK/сборка/SQL/WPF не запускались. Claim снят.
   - [ ] R34.02 — Штатный RemoveRows.
   - [ ] R34.03 — Fix с точным составом реестра.
   - [ ] R34.04 — Unfix с защитой зависимостей.
