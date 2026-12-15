@@ -407,8 +407,10 @@ public sealed class SqlCostGroupOriginal
         // row to determine membership. Restrict a single-system selector in
         // SQL and avoid transferring text for any system-only selector.
         var colorSystemsOnly = IsOwnedEstimateColor && estimateColorKeys!.Count == 0;
-        var scanSystem = colorSystemsOnly && estimateColorSystems!.Count == 1
-            ? estimateColorSystems.Single() : SystemId;
+        // With an empty selected system plus explicit rows, the original
+        // scan still needs protocol evidence from the containing document.
+        var scanSystem = colorSystemsOnly && estimateColorSystems!.Count == 1 && materialGroupIds!.Count != 0
+            ? estimateColorSystems!.Single() : SystemId;
         using var cmd = new SqlCommand("""
             SELECT p.id,p.system_id,
                 CASE WHEN @readNames=1 THEN p.name END,CASE WHEN @readNames=1 THEN p.unit END,sup.name,pm.epoch

@@ -1205,12 +1205,12 @@ internal static class SqlSchema32NoteWriterChecks
         var largePaint=LargePalette(largeColorOriginals,"#E8F0FE");
         // Factored evidence must match the former complete per-row
         // canonical evidence exactly, including owner and system originals.
-        var unfactored = largeColorOriginals.SelectMany(o=>o.Dependencies(requireInEstimate:true,
-            requireUnsignedColor:true)).ToHashSet();
-        var factored = largePaint.Intent.Expectations.ToHashSet();
-        Check(unfactored.IsSubsetOf(factored) &&
-            factored.Where(e=>!largePaint.Intent.Changes.Any(c=>c.Target==e.Target) &&
-                e.Target.Field!="display_group").ToHashSet().SetEquals(unfactored),
+        var submitted = largePaint.Intent;
+        var unfactored = new SqlWriteIntent(submitted.OperationId,submitted.ClientSessionId,submitted.Kind,submitted.Changes,
+            largeColorOriginals.SelectMany(o=>o.Dependencies(requireInEstimate:true,requireUnsignedColor:true))
+                .Concat(submitted.Expectations.Where(e=>e.Target.Field=="display_group")),
+            submitted.AtomicGroupId,submitted.ProtocolEpoch);
+        Check(unfactored.RequestFingerprint==submitted.RequestFingerprint,
             "Factored palette changed canonical dependency evidence.");
         var largePrepared=SqlWriteExecutor.Prepare(largePaint.Intent,largePaint);
         Check(largePrepared.DomainScope.Requests.Count>SqlWriteScopeLocks.MaxDomainRequests &&

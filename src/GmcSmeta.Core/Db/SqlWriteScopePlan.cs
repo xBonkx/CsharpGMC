@@ -72,6 +72,30 @@ public sealed class SqlWriteScopePlan
         Requests = Array.AsReadOnly(normalized.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Value).ToArray());
     }
 
+    // The domain plan is already canonical. Both reserved resources sort
+    // strictly before every domain key. Copy references into the exact
+    // execution array rather than rebuilding a dictionary and sorting all
+    // (potentially tens of thousands of) keys a second time.
+    internal SqlWriteScopePlan WithExecutorPrefix(Guid operationId)
+    {
+        var protocol = SqlWriteScopeKey.ForProtocol();
+        if (StringComparer.Ordinal.Compare(Requests[0].Key.Resource, protocol.Resource) <= 0)
+            throw new ArgumentException("Domain adapters cannot replace reserved operation/protocol scopes.");
+        if (Requests.Count > RequestLimit - SqlWriteScopeLocks.ReservedExecutorRequests)
+            throw new SqlWriteDependencyException("Complete atomic operation exceeds the transaction scope budget.");
+        var canonical = new SqlWriteScopeRequest[Requests.Count + SqlWriteScopeLocks.ReservedExecutorRequests];
+        canonical[0] = new(SqlWriteScopeKey.ForOperation(operationId), SqlWriteLockMode.Exclusive);
+        canonical[1] = new(protocol, SqlWriteLockMode.Shared);
+        Requests.CopyTo(canonical, SqlWriteScopeLocks.ReservedExecutorRequests);
+        return new(IsEstimateColorSelection, canonical);
+    }
+
+    private SqlWriteScopePlan(bool estimateColorSelection, SqlWriteScopeRequest[] canonical)
+    {
+        IsEstimateColorSelection = estimateColorSelection;
+        Requests = Array.AsReadOnly(canonical);
+    }
+
     // The plan is already sorted by the canonical ordinal resource key.
     // Avoid a full scan for every expected/written field of a batch.
     internal bool TryGetMode(SqlWriteScopeKey key, out SqlWriteLockMode mode)

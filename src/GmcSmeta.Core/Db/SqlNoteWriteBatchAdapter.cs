@@ -70,8 +70,13 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             throw new ArgumentException("Explicit displayed group identity required.");
         if (inputs.Count != originals.Length || originals.Any(o => !inputs.ContainsKey(o.PositionId)))
             throw new ArgumentException("Exactly one input for each original required.", nameof(inputs));
-        return CreateExactIntent(operationId, clientSessionId,
+        var intent = CreateExactIntent(operationId, clientSessionId,
             originals.ToDictionary(o => o.PositionId, o => o.DesiredFromInput(inputs[o.PositionId])), atomicGroupId);
+        // This exact immutable instance was constructed from our validated
+        // originals and inputs, so PrepareScope need not rebuild/hash it.
+        // Foreign instances and history inverses still use RequireIntent.
+        Volatile.Write(ref verifiedIntent, new WeakReference<SqlWriteIntent>(intent));
+        return intent;
     }
 
     private SqlWriteIntent CreateExactIntent(Guid operationId, Guid clientSessionId,

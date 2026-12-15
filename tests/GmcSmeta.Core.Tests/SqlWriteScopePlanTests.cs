@@ -230,6 +230,19 @@ public sealed class SqlWriteScopePlanTests
             new SqlWriteScopePlan([Field(1)]), estimateColorSelection: true));
         Assert.False(domain.ConflictsWith(new SqlWriteScopePlan([Field(1501, "cost_color")])));
         Assert.True(domain.ConflictsWith(new SqlWriteScopePlan([Field(1500, "cost_color")])));
+        var operation = Guid.NewGuid();
+        var execution = domain.WithExecutorPrefix(operation);
+        Assert.Equal(new SqlWriteScopeRequest(SqlWriteScopeKey.ForOperation(operation), SqlWriteLockMode.Exclusive),
+            execution.Requests[0]);
+        Assert.Equal(new SqlWriteScopeRequest(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared),
+            execution.Requests[1]);
+        Assert.Equal(domain.Requests, execution.Requests.Skip(2).ToArray());
+        Assert.Same(domain.Requests[0], execution.Requests[2]);
+        Assert.True(execution.IsEstimateColorSelection);
+        Assert.Throws<ArgumentException>(() => new SqlWriteScopePlan(
+            [new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared), Field(1)]).WithExecutorPrefix(operation));
+        Assert.Throws<ArgumentException>(() => new SqlWriteScopePlan(
+            [new(SqlWriteScopeKey.ForOperation(Guid.NewGuid()), SqlWriteLockMode.Exclusive), Field(1)]).WithExecutorPrefix(operation));
         using var cmd = new Microsoft.Data.SqlClient.SqlCommand();
         SqlWriteScopeLocks.BindAcquisition(cmd, domain, 0);
         Assert.Equal(4, cmd.Parameters.Count);
