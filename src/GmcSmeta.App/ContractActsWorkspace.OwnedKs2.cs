@@ -249,8 +249,10 @@ public partial class ContractActsWorkspace
             return false;
         // A proven unchanged tree can retain an earlier published cursor.
         // Keep its exact member, but read at least the newer admitted floor.
-        var readFloor = target.Cursor.IsCompletedContinuationOf(launchFloor) ? target.Cursor
-            : launchFloor.IsCompletedContinuationOf(target.Cursor) ? launchFloor : null;
+        var targetFloor = target.ReadFloor ?? target.Cursor;
+        if (!targetFloor.IsCompletedContinuationOf(target.Cursor)) return false;
+        var readFloor = targetFloor.IsCompletedContinuationOf(launchFloor) ? targetFloor
+            : launchFloor.IsCompletedContinuationOf(targetFloor) ? launchFloor : null;
         if (readFloor is null) return false;
 
         bool StaleTarget() => !ReferenceEquals(_allActs, overview) || !IsLoaded || !IsVisible ||
