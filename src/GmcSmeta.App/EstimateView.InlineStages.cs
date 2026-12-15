@@ -34,6 +34,9 @@ public partial class EstimateView
     private CancellationTokenSource? _inlineStagesReadCancellation;
     private readonly SemaphoreSlim _inlineStagesReadGate = new(1, 1);
     private InlineStagesSnapshot? _inlineStagesData;
+    // This owner is bound to one document. Retain the last accepted stage
+    // journal observation even when its visible projection is invalidated.
+    private SqlWriteFeedCursor? _scopedStageObservedCursor;
     private string _inlineStagesFilter = StageAllocationPresentation.All;
     private readonly List<DataGridColumn> _inlineStageColumns = new();
     // Display-only preferences for this activation, keyed by stable stage ID
@@ -224,20 +227,39 @@ public partial class EstimateView
                 RequestRefresh();
                 return false;
             }
+            if (_scopedReadNonce is not null)
+            {
+                if (data.ScopedCursor is not { IsPartial:false } next ||
+                    _scopedCursor is not { IsPartial:false } parent ||
+                    !next.IsCompletedContinuationOf(parent) ||
+                    _scopedStageObservedCursor is not null && !next.IsCompletedContinuationOf(_scopedStageObservedCursor) ||
+                    _scopedFeedCursor is not null && !next.IsCompletedContinuationOf(_scopedFeedCursor))
+                    throw new SqlWriteDependencyException("Изменилось поколение журнала этапов.");
+                _scopedStageObservedCursor = next;
+            }
             _inlineStagesData = data;
             _blankStageLabels = Array.AsReadOnly(
                 Enumerable.Repeat("", data.Stages.Count + 1).ToArray());
+            // WPF column/selection events can synchronously exit the mode.
+            bool Current() => _inlineStagesOn && !_detached && !token.IsCancellationRequested &&
+                version == _inlineStagesVersion && ReferenceEquals(data, _inlineStagesData);
             RebuildInlineStageColumns();
+            if (!Current()) return false;
             DrawInlineStageCards();
+            if (!Current()) return false;
             ApplyFilter();
+            if (!Current()) return false;
             if (_revealInlineStageColumns) RevealInlineStageColumns(data);
-            return true;
+            return Current();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
         catch (Exception ex)
         {
             if (_inlineStagesOn && !_detached && !token.IsCancellationRequested && version == _inlineStagesVersion)
             {
+                // UI publication may have failed after the native read.
+                // Keep its observation but never authorize the partial display.
+                _inlineStagesData = null;
                 SetStatus("Этапы: " + ex.Message, true);
                 InlineStagesSummary.Text = "Ошибка чтения этапов: " + ex.Message;
             }
@@ -450,7 +472,7 @@ public partial class EstimateView
             !stage.Rest && !stage.Locked && stage.StageSum is null;
         bool CanOpen() => IsEnabled && _inlineStagesOn && !_detached && !_serverConflict &&
             (_scopedReadNonce is null || snapshot.ScopedCursor is { } stageCursor &&
-                stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
+                stageCursor.IsCompletedContinuationOf(_scopedCursor) &&
                 _estimate is { } estimate && ScopedEstimateReady(estimate)) &&
             !_inlineStagesLoading && !_inlineStageCommandBusy &&
             ReferenceEquals(snapshot, _inlineStagesData) && snapshot.Revision == _serverRevision &&
@@ -463,7 +485,7 @@ public partial class EstimateView
         {
             if (CanOpen() && Window.GetWindow(this) is MainWindow main)
                 main.NavigateToStageEstimate(this, checked((int)stage.Id), _objectId,
-                    _contractId, stage.Rest, snapshot.Revision, CanOpen);
+                    _contractId, stage.Rest, snapshot.Revision, snapshot.ScopedCursor, CanOpen);
         };
         menu.Items.Add(open);
         void Add(string label, string glyph, string action, bool danger = false)

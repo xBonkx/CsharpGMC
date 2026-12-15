@@ -111,6 +111,10 @@ public partial class ContractActsWorkspace
             _ownedProgressObserved = result.Checkpoint.Cursor;
             if (result.Summary is { } summary)
                 PublishProgress(summary, result.Extras!, result.Totals, "");
+            // Binding WPF rows can synchronously switch the active mode.
+            // A superseded request cannot authorize export or overwrite a
+            // newer owner's cursor.
+            if (!SameRequest() || !ReferenceEquals(_ownedProgressObserved,result.Checkpoint.Cursor)) return;
             _ownedProgressCursor = result.Checkpoint.Cursor;
             _ownedProgressKinds = result.Checkpoint.EnabledKinds;
             _ownedProgressEpoch = result.Checkpoint.Cursor.ProtocolEpoch;
@@ -155,6 +159,9 @@ public partial class ContractActsWorkspace
                 // the host advances its floor. A busy editor keeps its input.
                 EmbeddedEditor.AdmitOwnedWorkspaceLaunch(connection, nonce, contractId, title, launchCursor);
                 _ownedKs2LaunchCursor = launchCursor;
+                // The tree consumes this same launch floor; a prior displayed
+                // legal scope must not authorize navigation after rebinding.
+                _allActs?.RequestRefresh();
                 if (_ownedProgressCursor is not { } current || !current.IsCompletedContinuationOf(launchCursor))
                 {
                     CancelSummaryRead();
@@ -196,6 +203,7 @@ public partial class ContractActsWorkspace
     {
         var overview = AllContractActsWindow.CreateOwnedSchema32(_connectionString, nonce, _contractId, _title);
         overview.OwnedNavigationOnly = true;
+        overview.OwnedLaunchCursor = () => _ownedKs2LaunchCursor;
         overview.CanReadOverview = () => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible &&
             ActsPage.IsVisible && !_creatingAct && !_treeCommandPending;
         overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible &&
@@ -214,10 +222,12 @@ public partial class ContractActsWorkspace
         overview.OpenOwnedReadOnlyAct = target => OpenOwnedLinkedKs2(overview, target);
         overview.ReportRequested += (_, report) =>
         {
+            var launch = _ownedKs2LaunchCursor;
             bool CurrentHost() => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible &&
-                ActsPage.IsVisible && _ownedKs2Nonce == nonce;
+                ActsPage.IsVisible && _ownedKs2Nonce == nonce && ReferenceEquals(launch,_ownedKs2LaunchCursor);
             var cursor = overview.ScopedOverviewCursor;
             if (!CurrentHost() || !report.IsScopedReadOnly || cursor is null ||
+                launch is null || !cursor.IsCompletedContinuationOf(launch) ||
                 !EmbeddedEditor.TryCommitWorkspaceNavigation() || !CurrentHost() ||
                 !ReferenceEquals(cursor, overview.ScopedOverviewCursor))
             {

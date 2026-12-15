@@ -43,6 +43,15 @@ public sealed class KsEmbeddedRoutesSourceTests
         var rebind = ownedWorkspace.IndexOf("EmbeddedEditor.AdmitOwnedWorkspaceLaunch(connection, nonce, contractId, title, launchCursor)", StringComparison.Ordinal);
         var hostAdvance = ownedWorkspace.IndexOf("_ownedKs2LaunchCursor = launchCursor;", rebind, StringComparison.Ordinal);
         Assert.True(rebind >= 0 && hostAdvance > rebind);
+        var treeRefresh = ownedWorkspace.IndexOf("_allActs?.RequestRefresh();",hostAdvance,StringComparison.Ordinal);
+        Assert.True(treeRefresh>hostAdvance);
+        Assert.Contains("overview.OwnedLaunchCursor = () => _ownedKs2LaunchCursor;",ownedWorkspace);
+        Assert.Contains("ReferenceEquals(launch,_ownedKs2LaunchCursor)",ownedWorkspace);
+        Assert.Contains("launch is null || !cursor.IsCompletedContinuationOf(launch)",ownedWorkspace);
+        var publishProgress=ownedWorkspace.IndexOf("PublishProgress(summary, result.Extras!",StringComparison.Ordinal);
+        var verifyProgress=ownedWorkspace.IndexOf("if (!SameRequest() || !ReferenceEquals(_ownedProgressObserved,result.Checkpoint.Cursor)) return;",publishProgress,StringComparison.Ordinal);
+        var progressCursor=ownedWorkspace.IndexOf("_ownedProgressCursor = result.Checkpoint.Cursor;",publishProgress,StringComparison.Ordinal);
+        Assert.True(publishProgress>=0 && verifyProgress>publishProgress && progressCursor>verifyProgress);
         var hostCommandGate = ownedWorkspace.IndexOf("if (_creatingAct || _treeCommandPending)", StringComparison.Ordinal);
         Assert.True(hostCommandGate >= 0 && hostCommandGate < rebind);
         var ownerGate = ownedWorkspace.IndexOf("internal void AdmitOwnedWorkspaceLaunch(", StringComparison.Ordinal);

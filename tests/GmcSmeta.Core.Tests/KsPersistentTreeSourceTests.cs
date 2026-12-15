@@ -108,7 +108,36 @@ public sealed class KsPersistentTreeSourceTests
         Assert.True(drag >= 0 && cancelDrag > drag && native > cancelDrag && end > native);
         Assert.Contains("!token.IsCancellationRequested && CanPollScopedOverview()", feed);
         Assert.Contains("!cursor.IsCompletedContinuationOf(observed ?? displayed)", feed);
-        Assert.Contains("!ReferenceEquals(loaded.Basis, basis) || loaded.Editable != _scopedGroupEnabled", feed);
+        Assert.Contains("!ReferenceEquals(loaded.Basis, basis) || (loaded.Editable && !OwnedNavigationOnly) != _scopedGroupEnabled", feed);
+        Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal",feed);
+        Assert.Contains("requiredCursor:required",feed);
+        Assert.Contains("RequiredOverviewCursor(displayed,observed,launch)",feed);
+        Assert.Contains("ReferenceEquals(launch,OwnedLaunchCursor?.Invoke())",feed);
+        Assert.Contains("displayed?.IsCompletedContinuationOf(launch)==true",feed);
+        Assert.DoesNotContain("_scopedOverviewFeedCursor=null;",feed);
+        var overview=Source("AllContractActsWindow.xaml.cs");
+        var refresh=overview[overview.IndexOf("private async Task RefreshActsAsync",StringComparison.Ordinal)..];
+        Assert.Contains("var requiredCursor = RequiredOverviewCursor(displayedCursor,observedCursor,launchCursor);",refresh);
+        Assert.Contains("!ReferenceEquals(launchCursor,OwnedLaunchCursor?.Invoke())",refresh);
+        Assert.Contains("!next.IsCompletedContinuationOf(launchCursor)",refresh);
+        Assert.Contains("ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor)",refresh);
+        Assert.Contains("!next.IsCompletedContinuationOf(displayedCursor)",refresh);
+        Assert.Contains("!next.IsCompletedContinuationOf(observedCursor)",refresh);
+        Assert.Contains("!ReferenceEquals(observedCursor,_scopedOverviewFeedCursor)",refresh);
+        Assert.Contains("_scopedOverviewFeedCursor=acceptedCursor ?? observedCursor ?? displayedCursor;",refresh);
+        var accept=refresh.IndexOf("acceptedCursor = next;",StringComparison.Ordinal);
+        var publish=refresh.IndexOf("_scope = scope;",StringComparison.Ordinal);
+        Assert.True(accept>=0 && accept<publish);
+        Assert.Contains("_scopedCursor is { IsPartial:false } && ReferenceEquals(_scope,_scopedBasis?.Scope)",overview);
+        Assert.Contains("CoversOwnedLaunch(_scopedCursor)",overview);
+        Assert.Contains("overview.OwnedLaunchCursor = () => _ownedKs2LaunchCursor;",Source("ContractActsWorkspace.OwnedKs2.cs"));
+        var core=Source("../GmcSmeta.Core/Db/SqlKsGroupCommand.cs");
+        var capture=core[core.IndexOf("CaptureOverviewOwnedSchema32Async(",StringComparison.Ordinal)..
+            core.IndexOf("internal static SqlKsGroupCommand CreateOwnedSchema32",StringComparison.Ordinal)];
+        Assert.Contains("displayed:mayReuse ? null : requiredCursor",capture);
+        var floor=capture.IndexOf("!checkpoint.Cursor.IsCompletedContinuationOf(requiredCursor)",StringComparison.Ordinal);
+        var read=capture.IndexOf("var basis=checkpoint.Unchanged ? previous! : Read",StringComparison.Ordinal);
+        Assert.True(floor>=0 && floor<read);
     }
 
     [Fact]

@@ -99,6 +99,14 @@ public sealed class SqlStageAllocationBatchBudgetTests
             [(full, sourceSection)] = sourceLeaf, [(full, ancestor)] = sourceRoot
         };
         var beforePath = new SqlStageAllocationCommand.Original(group, [stage], [row], false, paths);
+        var ownerPlan = SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, beforePath,
+            StageBatchPlanner.Action.PutRemaining, stage, operation, session)!;
+        Assert.Contains(ownerPlan.PrepareScope(ownerPlan.Intent).Requests,
+            request => request.Key == new SqlWriteScopeKey(SqlWriteEntity.Object, group.ObjectId, SqlWriteScopeRole.Identity) &&
+                request.Mode == SqlWriteLockMode.Shared);
+        Assert.DoesNotContain(ownerPlan.PrepareScope(ownerPlan.Intent).Requests,
+            request => request.Key == new SqlWriteScopeKey(SqlWriteEntity.Object, group.ObjectId, SqlWriteScopeRole.Identity) &&
+                request.Mode == SqlWriteLockMode.Exclusive);
         var afterPath = beforePath with
         {
             Sections = new Dictionary<(long, long), SqlStageAllocationCommand.Section>(paths)
@@ -407,5 +415,25 @@ public sealed class SqlStageAllocationBatchBudgetTests
         Assert.Throws<SqlWriteDependencyException>(() =>
             SqlServerStages.BindScopedAllocationRemoval(invalid, [deletions[0], deletions[0]]));
         Assert.Empty(invalid.Parameters);
+    }
+
+    [Theory]
+    [InlineData("SqlStageCreationCommand.cs", "original.ObjectId")]
+    [InlineData("SqlStageAllocationCommand.cs", "g.ObjectId")]
+    [InlineData("SqlStageDeleteCommand.cs", "h.ObjectId")]
+    [InlineData("SqlStageRestoreCommand.cs", "s.ObjectId")]
+    public void GroupHeaderReadersFenceObjectIdentityWithoutExclusiveObjectLock(string file, string owner)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", file)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file));
+        Assert.Contains($"new(new(SqlWriteEntity.Object, {owner}, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared)", source);
+        Assert.DoesNotContain($"new(new(SqlWriteEntity.Object, {owner}, SqlWriteScopeRole.Identity), SqlWriteLockMode.Exclusive)", source);
+        var header = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlStageCreationCommand.cs"));
+        Assert.Contains("CONVERT(varchar(16),g.row_version,2),o.name", header);
+        var objectWriter = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerWorkspace.ObjectHeaderCommand.cs"));
+        Assert.Contains("new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive)", objectWriter);
     }
 }

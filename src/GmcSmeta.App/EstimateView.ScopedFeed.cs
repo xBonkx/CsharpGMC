@@ -125,12 +125,13 @@ public partial class EstimateView
         var stagesOn = _inlineStagesOn;
         var stageVersion = _inlineStagesVersion;
         var stages = _inlineStagesData;
+        var stageObserved = _scopedStageObservedCursor;
         bool Current() => !token.IsCancellationRequested && CanPollScopedEstimate() &&
             _scopedReadNonce == nonce && _scopedSession == owner && _sqlConnectionString == connection &&
             _contractId == contract && ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
             ReferenceEquals(observed, _scopedFeedCursor) && _publishedEstimateRevision == publishedRevision &&
             stagesOn == _inlineStagesOn && stageVersion == _inlineStagesVersion &&
-            ReferenceEquals(stages, _inlineStagesData);
+            ReferenceEquals(stages, _inlineStagesData) && ReferenceEquals(stageObserved, _scopedStageObservedCursor);
         try
         {
             var stageSnapshotSettled = !stagesOn ||
@@ -145,7 +146,8 @@ public partial class EstimateView
             if (!Current()) return;
             if (loaded.ScopedCursor is not { IsPartial: false } cursor ||
                 !cursor.IsCompletedContinuationOf(displayed) ||
-                (observed is not null && !cursor.IsCompletedContinuationOf(observed)))
+                (observed is not null && !cursor.IsCompletedContinuationOf(observed)) ||
+                (stageObserved is not null && !cursor.IsCompletedContinuationOf(stageObserved)))
                 throw new SqlWriteDependencyException("Изменилось поколение истории S-01.");
             if (loaded.Estimate is null)
             {

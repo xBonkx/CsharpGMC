@@ -114,8 +114,19 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("SameEvidence", owner);
         Assert.Contains("_pendingScopedBuy is not null) e.Cancel = true;", owner);
         Assert.Contains("internal bool HasPendingScopedBuyOutcome => _pendingScopedBuy is not null;", owner);
-        Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => pane.HasPendingScopedBuyOutcome",
-            Source("GmcSmeta.App/ProcurementWindow.xaml.cs"));
+        var standalone = Source("GmcSmeta.App/ProcurementWindow.xaml.cs");
+        Assert.Contains("Closing += (_, e) => { if (!pane.TryAllowStandaloneClose()) e.Cancel = true; };", standalone);
+        Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => !pane.TryAllowStandaloneClose())", standalone);
+        Assert.DoesNotContain("if (scopedNonce is not null)", standalone);
+        var close = pane[pane.IndexOf("internal bool TryAllowStandaloneClose()", StringComparison.Ordinal)..
+            pane.IndexOf("private sealed class OperationLease", StringComparison.Ordinal)];
+        Assert.Contains("if (HasPendingScopedBuyOutcome)", close);
+        Assert.Contains("HasCacheActivity || _buyCellSession is not null || _buyEditSnapshot is not null", close);
+        Assert.Contains("HasUnsubmittedBuyDetails()", close);
+        Assert.Contains("Сверить запись закупок", close);
+        Assert.DoesNotContain("TryCommitEditor", close);
+        Assert.DoesNotContain("Enqueue", close);
+        Assert.DoesNotContain("RecoverScopedBuyAsync", close);
         Assert.DoesNotContain("SqlServerDatabase.Revision", owner);
         Assert.DoesNotContain("LockRevision", owner);
     }

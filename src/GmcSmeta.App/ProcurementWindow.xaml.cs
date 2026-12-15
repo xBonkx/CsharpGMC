@@ -15,7 +15,9 @@ public partial class ProcurementWindow : Window
         InitializeComponent();
         var pane = new ProcurementPane(connectionString, contractId, title, scopedNonce, displayed, legacyAdmission);
         InlinePaneHost.Content = pane;
-        if (scopedNonce is not null)
-            ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => pane.HasPendingScopedBuyOutcome);
+        // Both the standalone host and its owner chain must retain the
+        // live editor until its input and any write/readback are settled.
+        Closing += (_, e) => { if (!pane.TryAllowStandaloneClose()) e.Cancel = true; };
+        ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => !pane.TryAllowStandaloneClose());
     }
 }

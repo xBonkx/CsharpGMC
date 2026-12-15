@@ -21,7 +21,29 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("!selection.All(visible.Contains)", batch);
         Assert.Contains("!InlineStageWriteContextCurrent(snapshot)", Source("EstimateView.InlineStages.Commands.cs"));
         Assert.Contains("!StageCellContextCurrent(session)", Source("EstimateView.InlineStages.Queue.cs"));
-        Assert.Contains("ReferenceEquals(RowViewIndex.ByPositionId.GetValueOrDefault(row.Id), row)", Source("EstimateView.InlineStages.cs"));
+        var inline=Source("EstimateView.InlineStages.cs");
+        Assert.Contains("ReferenceEquals(RowViewIndex.ByPositionId.GetValueOrDefault(row.Id), row)",inline);
+        var scoped=Source("EstimateView.ScopedStages.cs");
+        var read=scoped[..scoped.IndexOf("private bool ScopedStageReady",StringComparison.Ordinal)];
+        Assert.Contains("var observed = _scopedStageObservedCursor;",read);
+        Assert.Contains("var feed = _scopedFeedCursor;",read);
+        Assert.Contains("!previous.IsCompletedContinuationOf(floor)",read);
+        Assert.Contains("connection, nonce, contract, floor, token",read);
+        Assert.Contains("!data.Cursor.IsCompletedContinuationOf(floor)",read);
+        Assert.Contains("ReferenceEquals(observed, _scopedStageObservedCursor)",read);
+        Assert.Contains("ReferenceEquals(feed, _scopedFeedCursor)",read);
+        var refresh=inline[inline.IndexOf("private async Task<bool> RefreshInlineStagesAsync()",StringComparison.Ordinal)..];
+        var accept=refresh.IndexOf("_scopedStageObservedCursor = next;",StringComparison.Ordinal);
+        var publish=refresh.IndexOf("_inlineStagesData = data;",StringComparison.Ordinal);
+        Assert.True(accept>=0 && accept<publish);
+        Assert.Contains("!next.IsCompletedContinuationOf(_scopedStageObservedCursor)",refresh);
+        Assert.Contains("!next.IsCompletedContinuationOf(_scopedFeedCursor)",refresh);
+        Assert.Contains("ReferenceEquals(data, _inlineStagesData)",refresh);
+        Assert.Contains("if (!Current()) return false;",refresh);
+        Assert.DoesNotContain("_scopedStageObservedCursor = null;",inline);
+        var poll=Source("EstimateView.ScopedFeed.cs");
+        Assert.Contains("ReferenceEquals(stageObserved, _scopedStageObservedCursor)",poll);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(stageObserved)",poll);
     }
 
     [Fact]

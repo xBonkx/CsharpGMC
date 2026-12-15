@@ -17,6 +17,31 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         string? Number,bool CanonicalClone,bool RetainOnDelete=false,long SystemId=0);
     internal sealed record Line(long Id,long PositionId,double Qty,string Formula,double Price,double WorkPrice);
     internal sealed record PeerLine(long ActId,long ContractId,bool Signed,Line Line);
+    // Record equality alone treats +0 and -0 as equal. Use the same exact
+    // native FLOAT contract as the journal for both direct and graph readback.
+    private static bool SameFloat(double left,double right) =>
+        BitConverter.DoubleToInt64Bits(left)==BitConverter.DoubleToInt64Bits(right);
+
+    private static bool SameNative(Position? left,Position? right) => left==right &&
+        (left is null || right is not null && SameFloat(left.Qty,right.Qty) &&
+            SameFloat(left.Price,right.Price) && SameFloat(left.RemainingQty,right.RemainingQty));
+
+    private static bool SameNative(Line? left,Line? right) => left==right &&
+        (left is null || right is not null && SameFloat(left.Qty,right.Qty) &&
+            SameFloat(left.Price,right.Price) && SameFloat(left.WorkPrice,right.WorkPrice));
+
+    private static bool SameNative(PeerLine left,PeerLine right) =>
+        left==right && SameNative(left.Line,right.Line);
+
+    private static bool SameNativeSequence<T>(IEnumerable<T> actual,IEnumerable<T> expected,Func<T,T,bool> equal)
+    {
+        using var a=actual.GetEnumerator();
+        using var b=expected.GetEnumerator();
+        while(a.MoveNext())
+            if(!b.MoveNext() || !equal(a.Current,b.Current)) return false;
+        return !b.MoveNext();
+    }
+
     internal sealed record ProtectedDeletionEvidence(int Count,string Digest);
     internal sealed record Original(SqlActChargeOriginal Header,long SystemId,string SystemDigest,
         double Smr,double Transport,IReadOnlyList<Position> Positions,IReadOnlyList<Line> Lines,
@@ -387,8 +412,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         internal void VerifyAfter(DeletionCascade after)
         {
             if(!after.Ids.SequenceEqual(Ids) ||
-                !after.Positions.SequenceEqual(Positions.Where(p=>p.Shared || p.RetainOnDelete).Select(p=>p with {Qty=p.RemainingQty})) ||
-                !after.PeerLines.SequenceEqual(PeerLines) || after.ProtectedLinks!=ProtectedLinks)
+                !SameNativeSequence(after.Positions,Positions.Where(p=>p.Shared || p.RetainOnDelete)
+                    .Select(p=>p with {Qty=p.RemainingQty}),SameNative) ||
+                !SameNativeSequence(after.PeerLines,PeerLines,SameNative) || after.ProtectedLinks!=ProtectedLinks)
                 throw new InvalidDataException("Удаление КС изменило связанные доппозиции или чужие строки.");
         }
     }
@@ -807,7 +833,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             linkedDeletionTarget:original.LinkedDeletionTarget,
             captureFormulaEffects:original.FormulaDeletion is not null || original.DeletionInputFormula.Length!=0,
             deletionInputFormula:original.DeletionInputFormula);
-        if(current.Digest!=original.Digest || current.HasLinkedExtras!=original.HasLinkedExtras ||
+        if(current.Digest!=original.Digest || !SameNativeSequence(current.Positions,original.Positions,SameNative) ||
+            !SameNativeSequence(current.Lines,original.Lines,SameNative) ||
+            !SameNativeSequence(current.PeerLines,original.PeerLines,SameNative) ||
+            current.HasLinkedExtras!=original.HasLinkedExtras ||
             current.RemainingFormulaValuesExact!=original.RemainingFormulaValuesExact)
             throw new SqlWriteDependencyException("КС или выбранный раздел изменились после подтверждения.");
         long id=positionId;
@@ -855,18 +884,18 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             linkedDeletionTarget:original.LinkedDeletionTarget);
         var formulaAfter=formulaDeletion?.VerifyAfter(conn,tx,h);
         var samePositions=action==Action.Move || clone
-            ? after.Positions.Where(p=>!clone || p.Id!=id).SequenceEqual(current.Positions.Select(p=>
+            ? SameNativeSequence(after.Positions.Where(p=>!clone || p.Id!=id),current.Positions.Select(p=>
                 clone && p.Id==positionId?p with {Qty=p.RemainingQty}:
-                order!.TryGetValue(p.Id,out var n)?p with {Order=n}:p))
-            : after.Positions.Where(p=>p.Id!=id).SequenceEqual(current.Positions.Where(p=>p.Id!=id)
-                .Select(p=>formulaDeletion is null?p:formulaDeletion.ExpectedPosition(p)).OfType<Position>());
-        var sameLines=action==Action.Move ? after.Lines.SequenceEqual(current.Lines)
-            : after.Lines.Where(l=>l.PositionId!=id).SequenceEqual(current.Lines
+                order!.TryGetValue(p.Id,out var n)?p with {Order=n}:p),SameNative)
+            : SameNativeSequence(after.Positions.Where(p=>p.Id!=id),current.Positions.Where(p=>p.Id!=id)
+                .Select(p=>formulaDeletion is null?p:formulaDeletion.ExpectedPosition(p)).OfType<Position>(),SameNative);
+        var sameLines=action==Action.Move ? SameNativeSequence(after.Lines,current.Lines,SameNative)
+            : SameNativeSequence(after.Lines.Where(l=>l.PositionId!=id),current.Lines
                 .Where(l=>l.PositionId!=positionId && l.PositionId!=id)
-                .Select(l=>formulaDeletion is null?l:formulaDeletion.ExpectedLine(l)).OfType<Line>());
+                .Select(l=>formulaDeletion is null?l:formulaDeletion.ExpectedLine(l)).OfType<Line>(),SameNative);
         if(after.Header.Identity!=h.Identity || !after.Header.Value.Equals(h.Value) ||
-            after.SystemDigest!=current.SystemDigest || after.Transport!=current.Transport || after.Smr!=expectedSmr ||
-            !samePositions || !sameLines || !after.PeerLines.SequenceEqual(current.PeerLines) ||
+            after.SystemDigest!=current.SystemDigest || !SameFloat(after.Transport,current.Transport) || !SameFloat(after.Smr,expectedSmr) ||
+            !samePositions || !sameLines || !SameNativeSequence(after.PeerLines,current.PeerLines,SameNative) ||
             after.ProtectedDeletion!=current.ProtectedDeletion)
             throw new InvalidDataException("Изменены посторонние строки или финансовые реквизиты КС.");
         var saved=after.Positions.SingleOrDefault(p=>p.Id==id);
@@ -875,14 +904,14 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         {
             var expected=shared || retainProtected ? current.Positions.Single(p=>p.Id==positionId) : null;
             if(expected is not null) expected=expected with {Qty=expected.RemainingQty};
-            if(saved!=expected || line is not null) throw new InvalidDataException("Удаление доппозиции не подтверждено.");
+            if(!SameNative(saved,expected) || line is not null) throw new InvalidDataException("Удаление доппозиции не подтверждено.");
         }
         else if(action==Action.Add)
         {
             if(saved is null || line is null || !saved.Extra || !saved.Root || saved.Unsafe || !saved.CanonicalNew ||
-                saved.Name!=name || saved.Unit!=unit || saved.Qty!=qty || saved.Price!=price ||
+                saved.Name!=name || saved.Unit!=unit || !SameFloat(saved.Qty,qty) || !SameFloat(saved.Price,price) ||
                 saved.Order!=current.Positions.Select(p=>p.Order).DefaultIfEmpty(-1).Max()+1 ||
-                line.Qty!=qty || line.Price!=price || line.WorkPrice!=0d || line.Formula.Length!=0)
+                !SameFloat(line.Qty,qty) || !SameFloat(line.Price,price) || !SameFloat(line.WorkPrice,0d) || line.Formula.Length!=0)
                 throw new InvalidDataException("Новая доппозиция не соответствует подтверждению.");
         }
         else if(action==Action.Edit)
@@ -895,14 +924,14 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             var expected=clone ? old with {Id=id,Order=checked(old.Order+1),Name=name,Unit=unit,Price=price,
                 Qty=oldLine.Qty,Shared=false,RemainingQty=0d,Number="",CanonicalNew=old.CanonicalClone} :
                 shared ? old : old with {Name=name,Unit=unit,Price=price};
-            if(saved!=expected || line!=(oldLine with {PositionId=id,Price=linePrice}))
+            if(!SameNative(saved,expected) || !SameNative(line,oldLine with {PositionId=id,Price=linePrice}))
                 throw new InvalidDataException("Изменение доппозиции не подтверждено.");
         }
         else if(action==Action.Quantity)
         {
             var old=current.Positions.Single(p=>p.Id==positionId);
             var oldLine=current.Lines.Single(l=>l.PositionId==positionId);
-            if(saved!=(old with {Qty=expectedPositionQty}) || line!=(oldLine with {Qty=qty,Formula=quantityFormula}))
+            if(!SameNative(saved,old with {Qty=expectedPositionQty}) || !SameNative(line,oldLine with {Qty=qty,Formula=quantityFormula}))
                 throw new InvalidDataException("Объём доппозиции не подтверждён.");
         }
         var savedOrders=order is not null?after.Positions.Where(p=>order.ContainsKey(p.Id))
