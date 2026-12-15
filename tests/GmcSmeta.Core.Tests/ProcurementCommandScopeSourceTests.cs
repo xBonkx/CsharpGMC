@@ -186,7 +186,10 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("CurrentDetailTarget(row)", owner);
         Assert.Contains("ReferenceEquals(exact, current)", owner);
         Assert.Contains("EditScopedBuyInvoice", nav);
-        Assert.Contains("_publishedBuyDetailInput = row is null ? null : ReadBuyDetailInput();", Source("GmcSmeta.App/ProcurementPane.xaml.cs"));
+        var detailPane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
+        Assert.Contains("_publishedBuyDetailInput = row is null ? null : ReadBuyDetailInput();", detailPane);
+        Assert.Contains("ReferenceEquals(row, _detailTarget) && HasUnsubmittedBuyDetails()", detailPane);
+        Assert.Contains("if (!retainDetailInput)", detailPane);
         Assert.Contains("ReadBuyDetailInput() != published", Source("GmcSmeta.App/ProcurementPane.Loading.cs"));
         Assert.Contains("SqlProcurementFieldPolicy.HasChangedScreenInput", owner);
         Assert.Contains("displayedInputs[e.Index], inputs[e.Index], _snapshotDay", owner);

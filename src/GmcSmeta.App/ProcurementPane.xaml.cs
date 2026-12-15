@@ -622,15 +622,25 @@ public partial class ProcurementPane : UserControl
             MovementDetailsText.Text = row is null
                 ? "Выберите одну строку закупки для просмотра истории."
                 : $"По КП: {row.Qty} {row.Unit} · пришло {row.Received} · выдано {row.Issued}";
-        _detailTarget = null;
-        _publishedBuyDetailInput = null;
+        // A regroup/filter or selection coalescing can republish the same
+        // live row. It does not authorize replacing an unsaved detail draft.
+        var retainDetailInput = _scopedBuyNonce is not null && row is not null &&
+            ReferenceEquals(row, _detailTarget) && HasUnsubmittedBuyDetails();
+        if (!retainDetailInput)
+        {
+            _detailTarget = null;
+            _publishedBuyDetailInput = null;
+            if (ReplacementDetail is not null)
+            {
+                ReplacementDetail.Text = row?.Replacement ?? "";
+                ResponsibleDetail.Text = row?.Responsible ?? "";
+                DirectDetail.IsChecked = row?.DirectToSite ?? false;
+                _detailTarget = row;
+                _publishedBuyDetailInput = row is null ? null : ReadBuyDetailInput();
+            }
+        }
         if (ReplacementDetail is not null)
         {
-            ReplacementDetail.Text = row?.Replacement ?? "";
-            ResponsibleDetail.Text = row?.Responsible ?? "";
-            DirectDetail.IsChecked = row?.DirectToSite ?? false;
-            _detailTarget = row;
-            _publishedBuyDetailInput = row is null ? null : ReadBuyDetailInput();
             ReplacementDetail.IsEnabled = ResponsibleDetail.IsEnabled = DirectDetail.IsEnabled = SaveDetailButton.IsEnabled =
                 _snapshotCanWrite && _buyCellSession is null && row is not null && CurrentBuyingRow(row);
         }
