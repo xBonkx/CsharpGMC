@@ -32,7 +32,7 @@ public sealed class ContractCellSaveQueue
         internal bool RequiresScopedReconciliation(Guid ownerSession, SqlWriteIntent intent) =>
             ownerSession == Guid.Empty || ownerSession != intent.ClientSessionId ||
             !ReferenceEquals(ScopedIntent, intent) || UnknownCommit ||
-            (Saved ? !SqlWriteReceipt.IsConfirmed(ownerSession, intent, ScopedResult) :
+            (Saved ? Error is not null || IsolatedConflict || !SqlWriteReceipt.IsConfirmed(ownerSession, intent, ScopedResult) :
                 ScopedResult is not null &&
                 !SqlWriteReceipt.IsConfirmedNonApplication(ownerSession, intent, ScopedResult, journalOnly: false));
         public static Receipt Success(string revision) => new(true, revision, null);
