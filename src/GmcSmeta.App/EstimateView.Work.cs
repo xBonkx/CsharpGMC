@@ -51,7 +51,9 @@ public partial class EstimateView
             return;
         }
         var revision = _publishedEstimateRevision;
-        var scoped = _scopedReadNonce is not null;
+        var scopedNonce = _scopedReadNonce;
+        var scoped = scopedNonce is not null;
+        var scopedCursor = _scopedCursor;
         var scopedOriginals = _scopedCells;
         if (_estimate is not { } snapshot || !(scoped ? ScopedEstimateReady(snapshot) : CanAppendImport(revision)))
         {
@@ -124,8 +126,9 @@ public partial class EstimateView
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
             if (confirm != MessageBoxResult.Yes) return;
         }
-        if (scoped != (_scopedReadNonce is not null) || !ReferenceEquals(snapshot, _estimate) || !TargetsCurrent() ||
-            !(scoped ? ReferenceEquals(scopedOriginals, _scopedCells) && ScopedEstimateReady(snapshot) &&
+        if (scopedNonce != _scopedReadNonce || !ReferenceEquals(snapshot, _estimate) || !TargetsCurrent() ||
+            !(scoped ? ReferenceEquals(scopedCursor, _scopedCursor) &&
+                ReferenceEquals(scopedOriginals, _scopedCells) && ScopedEstimateReady(snapshot) &&
                 targets.All(row => CanPasteScopedNumber(row, field)) : CanAppendImport(revision)))
         {
             SetStatus("Смета или диапазон вставки изменились. Повтори вставку.", true);
