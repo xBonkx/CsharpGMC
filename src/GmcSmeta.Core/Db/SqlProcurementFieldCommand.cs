@@ -37,9 +37,13 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
                 .SelectMany(o => o.LegalOwner!.IdentityScopes(exclusiveContract: false)))
             .Concat(originals.Where(o => o.LegalOwner is not null).Select(o => new SqlWriteScopeRequest(
                 new(SqlWriteEntity.Contract, o.ContractId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared)))
-            .Concat(originals.Select(o => o.LegalParentId).OfType<long>().Distinct().SelectMany(parent =>
+            .Concat(originals.SelectMany(o => new[] { o.LegalParentId, o.StageSourceId })
+                .OfType<long>().Distinct().SelectMany(parent =>
                 new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership, SqlWriteScopeRole.Identity }
                     .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Position, parent, role), SqlWriteLockMode.Shared))))
+            .Concat(originals.Select(o => o.StageSystemSourceId).OfType<long>().Distinct().SelectMany(system =>
+                new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Identity }
+                    .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.System, system, role), SqlWriteLockMode.Shared))))
             .Concat(originals.Select(o => new SqlWriteScopeRequest(
                 new(SqlWriteEntity.Procurement, o.ProcurementId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)))
             .Concat(Field == SqlProcurementField.Supplier ? originals.Select(o => new SqlWriteScopeRequest(

@@ -283,7 +283,14 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("LegalOwner.Dependencies()", original);
         Assert.Contains("Equals(LegalOwner, other.LegalOwner)", original);
         Assert.Contains("ReadLegalOwner(reader, identity, 15, budget)", original);
-        Assert.Contains("ReadLegalOwner(reader, identity, 22, textBudget)", Read("SqlProcurementFeedProjection.cs"));
+        Assert.Contains("ReadLegalOwner(reader, identity, OwnerOffset, textBudget)", Read("SqlProcurementFeedProjection.cs"));
+        Assert.Contains("SqlSectionIdentity.ReadOwnedRow(reader, identity.ContractId, offset, budget)", original);
+        Assert.Contains("OwnedProcurementPositionEligibility", read);
+        Assert.Contains("EstimateNoteFrom.Replace", read);
+        Assert.Contains("StageSourceId == other.StageSourceId", original);
+        Assert.Contains("StageSystemSourceId == other.StageSystemSourceId", original);
+        Assert.Contains("LegalParentId, o.StageSourceId", command);
+        Assert.Contains("o.StageSystemSourceId", command);
         var command = Read("SqlProcurementFieldCommand.cs");
         Assert.Contains("IdentityScopes(exclusiveContract: false)", command);
         Assert.Contains("if (!before.SameOwnership(now))", command);

@@ -281,49 +281,44 @@ internal static class SqlPlainPositionRead
 
     private static readonly string ProcurementTemplate = WithProcurementRow(CandidateSql);
 
-    // Direct edits of existing legal-document procurement rows are not
-    // estimate-price or act writers. Keep the narrow KP branch unchanged;
-    // a separate explicit legal branch proves agreement/base ownership.
-    private const string LegalProcurementEligibility = """
-        c.kind IN (N'main',N'dop') AND c.stage_of IS NULL AND c.stage_rest=0 AND o.archived=0
-        AND c.locked=0 AND p.stage_src IS NULL
+    // Existing procurement fields are not estimate-price or quantity writers.
+    // Reuse the common exact owned contract/group identity for ordinary KP,
+    // legal documents, linked KP and stage rows. Keep legacy/numeric admission
+    // separate. No quantities, allocation graph or movement rows are modified.
+    private const string OwnedProcurementPositionEligibility = """
+        AND c.locked=0
         AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions parent
-            WHERE parent.id=p.parent_id AND parent.system_id=p.system_id
-              AND parent.parent_id IS NULL AND parent.stage_src IS NULL))
+            WHERE parent.id=p.parent_id AND parent.system_id=p.system_id AND parent.parent_id IS NULL))
         AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id
             AND (child.system_id<>p.system_id OR p.parent_id IS NOT NULL))
-        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=p.id)
-        AND g.id IS NOT NULL AND g.object_id=c.object_id AND g.archived=0
-        AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
-        AND DATALENGTH(c.number)>0 AND c.form IS NOT NULL AND c.annex_number IS NOT NULL
-        AND ((c.kind=N'main' AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number)=0)
-          OR (c.kind=N'dop' AND b.kind=N'main' AND b.object_id=c.object_id
-              AND b.agreement_id=g.id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
-              AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number)=0
-              AND (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL))))
-        AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
-            AND d.kind=N'main' AND d.id<>COALESCE(b.id,c.id))
-        AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
-            WHERE ml.document_id IN(c.id,b.id) AND ml.agreement_id<>g.id)
-        AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
-            (N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id),N'gmc_kp_archived:'+CONVERT(nvarchar(32),b.id))
-            AND m.[value] IS NOT NULL)
+        AND (sy.stage_sys_src IS NULL OR (c.stage_of IS NOT NULL AND EXISTS(
+            SELECT 1 FROM dbo.systems ss WHERE ss.id=sy.stage_sys_src AND ss.contract_id=c.stage_of
+                AND ss.stage_sys_src IS NULL)))
+        AND (p.stage_src IS NULL OR (c.stage_of IS NOT NULL AND EXISTS(
+            SELECT 1 FROM dbo.positions src JOIN dbo.systems ss ON ss.id=src.system_id
+            WHERE src.id=p.stage_src AND ss.contract_id=c.stage_of AND sy.stage_sys_src=ss.id
+                AND src.stage_src IS NULL
+                AND ((p.parent_id IS NULL AND src.parent_id IS NULL) OR EXISTS(
+                    SELECT 1 FROM dbo.positions parent WHERE parent.id=p.parent_id
+                        AND parent.stage_src=src.parent_id AND src.parent_id IS NOT NULL)))))
         AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
             WHERE al.position_id=p.id AND a.contract_id<>c.id)
         """;
 
-    private const string ProcurementOwnerColumns = ",c.kind,c.company_id,c.agreement_id," +
-        "c.base_contract_id,c.annex_number,CONVERT(varchar(16),g.row_version,2),c.number,b.number,p.parent_id,p.out_of_kp";
+    // The first eleven columns retain the common bounded original-reader
+    // layout. Additional owner columns are shared with other scoped readers.
+    private static readonly string ProcurementOwnerColumns = "," +
+        SqlSectionOrderOriginal.OwnedIdentityColumns + ",p.parent_id,p.out_of_kp,p.stage_src,sy.stage_sys_src";
+    internal const int ProcurementOwnerColumnCount = 19;
 
-    private static readonly string OwnedProcurementTemplate = WithProcurementRow(CandidateSql
-        .Replace(PlainEligibility, "AND ((1=1 " + PlainEligibility +
-            " AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 " +
-            "AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)) OR (" +
-            LegalProcurementEligibility + "))")
-        .Replace("AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')",
-            "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ")"))
-        .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
-            "LEFT JOIN dbo.agreements g ON g.id=c.agreement_id LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id CROSS JOIN dbo.gmc_write_protocol pm");
+    private static readonly string OwnedProcurementTemplate =
+        "SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,{{value}},c.name,sy.name,c.form,requested.ordinal{{extra}} " +
+        EstimateNoteFrom.Replace("{{noteFrom}}",
+            "(VALUES {{targets}}) requested(contract_id,position_id,ordinal{{maskColumn}})", StringComparison.Ordinal)
+            .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
+                "JOIN dbo.procurement pr ON pr.position_id=p.id CROSS JOIN dbo.gmc_write_protocol pm", StringComparison.Ordinal) +
+        " " + OwnedProcurementPositionEligibility + " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
+        ") ORDER BY requested.ordinal;";
 
     internal static IReadOnlyList<T> ReadProcurementProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,

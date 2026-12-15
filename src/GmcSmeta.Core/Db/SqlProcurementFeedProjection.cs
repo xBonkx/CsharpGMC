@@ -7,6 +7,8 @@ namespace GmcSmeta.Core.Db;
 /// a complete Materials/BuyRow projection or a financial total.</summary>
 internal static class SqlProcurementFeedProjection
 {
+    private const int OwnerOffset = 22;
+    private const int DetailsOffset = OwnerOffset + SqlPlainPositionRead.ProcurementOwnerColumnCount;
     private static readonly (SqlPositionFeedFields Group, SqlProcurementField Field, int Ordinal, int Companion)[] Fields =
     [
         (SqlPositionFeedFields.FactCost, SqlProcurementField.FactCost, 13, -1),
@@ -16,10 +18,10 @@ internal static class SqlProcurementFeedProjection
         (SqlPositionFeedFields.DueDate, SqlProcurementField.DueDate, 17, -1),
         (SqlPositionFeedFields.ProcurementStage, SqlProcurementField.Stage, 18, 19),
         (SqlPositionFeedFields.Supplier, SqlProcurementField.Supplier, 20, 19),
-        (SqlPositionFeedFields.ProcurementReplacement, SqlProcurementField.Replacement, 32, -1),
-        (SqlPositionFeedFields.ProcurementResponsible, SqlProcurementField.Responsible, 33, -1),
-        (SqlPositionFeedFields.ProcurementDirectToSite, SqlProcurementField.DirectToSite, 34, -1),
-        (SqlPositionFeedFields.ProcurementPaidDate, SqlProcurementField.PaidDate, 35, -1)
+        (SqlPositionFeedFields.ProcurementReplacement, SqlProcurementField.Replacement, DetailsOffset + 0, -1),
+        (SqlPositionFeedFields.ProcurementResponsible, SqlProcurementField.Responsible, DetailsOffset + 1, -1),
+        (SqlPositionFeedFields.ProcurementDirectToSite, SqlProcurementField.DirectToSite, DetailsOffset + 2, -1),
+        (SqlPositionFeedFields.ProcurementPaidDate, SqlProcurementField.PaidDate, DetailsOffset + 3, -1)
     ];
 
     internal static IReadOnlyList<SqlPositionFeedFields> FieldGroups { get; } =
@@ -111,12 +113,13 @@ internal static class SqlProcurementFeedProjection
             textBudget.Charge(reader, 21);
             if (allowIneligible)
             {
-                textBudget.Charge(reader, 32);
-                textBudget.Charge(reader, 33);
+                textBudget.Charge(reader, DetailsOffset);
+                textBudget.Charge(reader, DetailsOffset + 1);
             }
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
-            var owner = schema32Fixture ? SqlProcurementFieldOriginal.ReadLegalOwner(reader, identity, 22, textBudget) : null;
-            var (parent, outside) = SqlProcurementFieldOriginal.ReadLegalPosition(reader, 30, owner);
+            var owner = schema32Fixture ? SqlProcurementFieldOriginal.ReadLegalOwner(reader, identity, OwnerOffset, textBudget) : null;
+            var (parent, outside, stageSource, systemSource) =
+                SqlProcurementFieldOriginal.ReadOwnedPosition(reader, OwnerOffset, owner);
             SqlWriteValue? stage = null, source = null;
             SqlWriteValue Value(int ordinal) => ordinal switch
             {
@@ -128,7 +131,8 @@ internal static class SqlProcurementFeedProjection
             foreach (var (group, field, ordinal, companion) in Fields)
                 if ((fields & group) != 0)
                     originals.Add(new(identity, id, field, Value(ordinal), companion < 0 ? null : Value(companion),
-                        field == SqlProcurementField.Supplier && !reader.IsDBNull(21) ? reader.GetString(21) : null, owner, parent, outside));
+                        field == SqlProcurementField.Supplier && !reader.IsDBNull(21) ? reader.GetString(21) : null,
+                        owner, parent, outside, stageSource, systemSource));
             return true;
         }
     }
