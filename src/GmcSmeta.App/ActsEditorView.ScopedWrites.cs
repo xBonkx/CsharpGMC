@@ -196,7 +196,8 @@ public partial class ActsEditorView
         ActDiscountMenuItem.IsEnabled=SectionAmountsMenuItem.IsEnabled=available && _scopedInputs?.Adjustment is not null;
         foreach(var kind in Enum.GetValues<ActChargeKind>())
             ChargeEditor(kind).IsEnabled=available && _scopedInputs?.Charges.ContainsKey(kind)==true;
-        CloseVolumesButton.IsEnabled=available && _scopedInputs?.Quantities.Count>0;
+        CloseVolumesButton.IsEnabled=available && (_scopedInputs?.Quantities.Count>0 ||
+            _scopedInputs?.ExtraDeletionEnabled==true && _sheet?.Positions.Any(row=>row.OutOfKp && row.LineQty>0)==true);
         WriteAccessText.Text=admitted && _scopedInputs is { } inputs &&
             (inputs.Signature is not null || available && (inputs.Deletion is not null || inputs.Properties is not null || inputs.Adjustment is not null ||
                 inputs.Charges.Count>0 || inputs.Quantities.Count>0 || inputs.ExtrasEnabled || inputs.ExtraDeletionEnabled))
@@ -366,10 +367,10 @@ public partial class ActsEditorView
     private bool CanClearScopedSelection(IReadOnlyCollection<KsRowVm> rows)
     {
         if(!ScopedCanSubmit || ScopedChargeHasPendingInput()) return false;
-        var active=rows.Where(row=>!row.IsSection && row.InAct).ToArray();
+        var active=SelectedPositionStates(rows).Where(row=>row.LineQty!=0m).ToArray();
         if(active.Length==0) return false;
-        if(active.Length==1 && active[0].OutOfKp) return ScopedExtraRowAvailable(active[0]);
-        return active.All(row=>row.OutOfKp ? ScopedExtraRowAvailable(row) && _scopedInputs!.FormulaGraph is not null :
+        if(active.Length==1 && active[0].OutOfKp) return ScopedExtraDeleteCanSubmit;
+        return active.All(row=>row.OutOfKp ? ScopedExtraDeleteCanSubmit && _scopedInputs!.FormulaGraph is not null :
             _scopedInputs!.Quantities.ContainsKey(row.PositionId));
     }
 
@@ -378,13 +379,14 @@ public partial class ActsEditorView
     {
         bool Current()=>IsCurrentReadCommand(target) && ReferenceEquals(_sheet,sheet) &&
             GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection) &&
-            CanClearScopedSelection(selection) && _scopedInputs?.FormulaGraph is not null;
+            CanClearScopedSelection(selection) && _scopedInputs?.FormulaGraph is not null &&
+            KsBatchQuantities.Clear(SelectedPositionStates(selection)).SequenceEqual(edits);
         try
         {
             if(!Current() || !GridEditInteraction.TryCommitEditor(ActGrid) || !Current() ||
                 _scopedInputs?.FormulaGraph is not { } displayedGraph) return;
-            var ids=selection.Where(row=>row.OutOfKp && edits.Any(edit=>edit.PositionId==row.PositionId))
-                .Select(row=>row.PositionId).Distinct().ToArray();
+            var ids=SelectedPositionStates(selection).Where(row=>row.OutOfKp && row.LineQty!=0m)
+                .Select(row=>row.PositionId).ToArray();
             if(ids.Length==0) return;
             var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,target.ScopedNonce!,
                 target.ContractId,target.ActId,sheet,displayedGraph,target.ScopedCursor!.ProtocolEpoch,ids);
