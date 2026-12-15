@@ -1,3 +1,5 @@
+15.12.2026 — S-01 R60.02/R60.03 PARTIAL: общий потоковый rest digest ограничивает текст одной строки до GetValues и не удерживает предыдущую строку. [81231432](https://github.com/xBonkx/CsharpGMC/commit/812314327aad9f0102ef9dcabed4341e4c9a4eb1), [93230e9c](https://github.com/xBonkx/CsharpGMC/commit/93230e9c5787f1936cf807b46dc48d82b8a39d98); 10 source checks, 2/2 main blobs; SDK/xUnit/SQL/WPF/замеры не выполнялись. Claim снят. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026 — IN PROGRESS / CLAIM: R63.06 — s01-chat-people-dispatch-2216 (main; PeopleWindow.xaml.cs, PeopleWindow.Host.cs, PeopleWorkspace/PeopleAccessWindows and their existing source tests only; no other references or Core writers).
 
 15.12.2026 — IN PROGRESS / CLAIM: R59.06 — s01-chat-act-export-2216 (main; ActsEditorView.Export.cs, SqlServerKsPrintData.cs read-only owned act export result, existing KsAsyncExportSourceTests only; no KS group window, writers or lifecycle).
