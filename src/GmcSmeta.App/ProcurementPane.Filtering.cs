@@ -27,7 +27,7 @@ public partial class ProcurementPane
         if (!IsLoaded || !IsVisible) return;
         _buySearchDebounce ??= GridSearchDebounce.Create(RequestBuyFilter,
             () => IsLoaded && IsVisible,
-            () => _batchBusy || GridEditInteraction.HasPendingEdit(BuyGrid), delayMs: 170);
+            () => _batchBusy || GridEditInteraction.HasLayoutBlockingEdit(BuyGrid), delayMs: 170);
         _buySearchDebounce.Schedule(ProcurementSearchBox.Text);
     }
 
@@ -97,8 +97,8 @@ public partial class ProcurementPane
     private void ApplyProcurementFilters()
     {
         if (BuyGrid is null || ProcurementSearchBox is null || ProcurementSupplierFilter is null ||
-            _rebuildingScopeFilters || GridEditInteraction.HasPendingEdit(BuyGrid))
-            return;
+            _rebuildingScopeFilters || GridEditInteraction.HasLayoutBlockingEdit(BuyGrid))
+            throw new InvalidOperationException("Не удалось опубликовать снимок закупок: завершите редактирование и обновите таблицу.");
         CancelBuyFilter();
         using var operationTiming = StartupTrace.BeginOperation();
         var filter = CurrentBuyFilter();
@@ -111,7 +111,7 @@ public partial class ProcurementPane
             _rebuildingScopeFilters) return;
         _categoryRefreshPending = true;
         if (!IsLoaded || !IsVisible || _batchBusy || !HasPublishedBuySnapshot ||
-            GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+            GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;
 
         CancelBuyFilter();
         using var request = _buyFilterRequest.Begin();
@@ -132,7 +132,7 @@ public partial class ProcurementPane
             if (!request.IsCurrent || attachment != _attachmentGeneration ||
                 reload != _reloadGeneration || revision != _revision || !ReferenceEquals(scoped, _scopedBuySnapshot) || !IsLoaded || !IsVisible ||
                 _batchBusy || !ReferenceEquals(liveRows, _allRows) || filter != CurrentBuyFilter() ||
-                GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+                GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;
             PublishBuyFilterPlan(plan, filter);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
