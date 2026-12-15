@@ -156,6 +156,28 @@ public sealed class SmrModeSwitchPlanTests
     }
 
     [Fact]
+    public void ScopedRootFormulaUsesWholeProjectionBudget()
+    {
+        using var rows = new DataTable();
+        for (var i = 0; i < 7; i++) rows.Columns.Add("c" + i, i == 2 ? typeof(string) : typeof(long));
+        rows.Columns.Add("overflow", typeof(bool));
+        var text = new string('x', SqlWriteBinaryCodec.MaxTextLength);
+        for (var i = 0; i < 9; i++)
+            rows.Rows.Add(0L, 0L, text, 0L, 1L, 1L, 0L, false);
+        using var reader = rows.CreateDataReader();
+        var budget = new SqlFeedProjectionBudget();
+        for (var i = 0; i < 8; i++)
+        {
+            Assert.True(reader.Read());
+            Assert.Equal(text, SqlServerSmrMode.ReadScopedRootFormula(reader, budget));
+        }
+        Assert.Equal(16_000_000L, budget.Bytes);
+        Assert.True(reader.Read());
+        Assert.Throws<SqlWriteDependencyException>(() => SqlServerSmrMode.ReadScopedRootFormula(reader, budget));
+        Assert.Equal(16_000_000L, budget.Bytes);
+    }
+
+    [Fact]
     public void ScopedRootEvidenceBoundsServerPayloadWithoutChangingLegacyFloatingSum()
     {
         const string relative = "src/GmcSmeta.Core/Db/SqlServerSmrMode.cs";
@@ -180,6 +202,9 @@ public sealed class SmrModeSwitchPlanTests
         var materialize = source.IndexOf("var rawPrice", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && bound > start && materialize > bound);
         Assert.Contains("sum += qty * work;", source);
+        Assert.Contains("try { nativeRootProof = SqlWriteFingerprint.ComputeEvidence(ReadRows); }", source);
+        Assert.Contains("CancelRejectedEvidence();", source);
+        Assert.Contains("try { cmd.Cancel(); }", source);
     }
 
     [Fact]

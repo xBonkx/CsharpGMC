@@ -258,7 +258,14 @@ public static class SqlServerSmrMode
         // SELECT during preview. Legacy still uses the original calculations.
         string? nativeRootProof = null;
         if (proveCanonical)
-            nativeRootProof = SqlWriteFingerprint.ComputeEvidence(ReadRows);
+        {
+            try { nativeRootProof = SqlWriteFingerprint.ComputeEvidence(ReadRows); }
+            catch
+            {
+                CancelRejectedEvidence();
+                throw;
+            }
+        }
         else
             ReadRows(null);
 
@@ -308,7 +315,10 @@ public static class SqlServerSmrMode
             // The floating calculation is deliberately unchanged, including
             // its SELECT. Scoped evidence already knows its exact row count.
             if (proveCanonical && ++legacyRows > legacyRootCount)
+            {
+                CancelRejectedEvidence();
                 throw new SqlWriteDependencyException("SMR legacy sum row count differs from root evidence.");
+            }
             var qty = r.IsDBNull(0) ? 0d : Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture);
             var work = r.IsDBNull(1) ? 0d : Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture);
             sum += qty * work;
@@ -327,6 +337,15 @@ public static class SqlServerSmrMode
         {
             token.ThrowIfCancellationRequested();
             if (!r.NextResult()) throw new InvalidDataException("Incomplete SMR evidence.");
+        }
+
+        // Do not drain the remainder of an already rejected read-only batch
+        // during SqlDataReader.Dispose. No output parameters are used.
+        void CancelRejectedEvidence()
+        {
+            try { cmd.Cancel(); }
+            catch (SqlException) { /* Preserve the original rejection. */ }
+            catch (InvalidOperationException) { /* Command already completed. */ }
         }
     }
 
