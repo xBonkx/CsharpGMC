@@ -96,6 +96,13 @@ public sealed class SqlNoteFeedReadbackTests
             Assert.False(gate.ConfirmPublished(mislabeled));
             Assert.Same(basis, gate.Cursor);
         }
+        foreach (var invalidVersion in new[] { basis.Version, basis.Version + 2 })
+        {
+            var wrongEvent = new SqlWriteNotification(Guid.NewGuid(), Guid.NewGuid(), basis.ProtocolEpoch,
+                new string('A', 64), invalidVersion, [Note(1)]);
+            var wrongPage = new SqlWriteFeedPage(new(basis.ProtocolEpoch, basis.Version + 1, 2, 1), [wrongEvent]);
+            Assert.Equal(SqlNoteFeedRefreshState.RequiresResync, SqlNoteFeedReadback.Plan(ticket, wrongPage).State);
+        }
         Assert.True(gate.ConfirmPublished(new(ticket, new(partial, [], more: true),
             SqlNoteFeedRefreshState.Ready, [])));
         var continuation = gate.TryBegin()!;
