@@ -235,7 +235,7 @@ public partial class ProcurementPane : UserControl
         !_needsReloadAfterAttach && _snapshotDay == DateTime.Today && !string.IsNullOrWhiteSpace(_revision);
     private bool CanStartOperation => CanStartReadOperation && _snapshotCanWrite;
     internal bool HasCacheActivity => _batchBusy || _pendingScopedBuy is not null ||
-        GridEditInteraction.HasLayoutBlockingEdit(BuyGrid);
+        BuyGrid is not null && GridEditInteraction.HasLayoutBlockingEdit(BuyGrid);
 
     // Closing must never commit a grid cell or dispatch an unknown write.
     // The operator can finish/cancel input in the still-live window, or use
