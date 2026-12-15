@@ -257,8 +257,9 @@ public static partial class SqlServerProcurement
                 !ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(originalOrders))
                 throw new SqlWriteDependencyException("Исходные строки, связи или порядок изменились. Удаление отменено целиком.");
             ApplyExtraDeletion(conn, tx, contract, plan);
-            if (!ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(expectedOrders))
-                throw new InvalidDataException("Не подтверждён фактический порядок после удаления.");
+            if (!ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(expectedOrders) ||
+                ReadExtraDeleteOwner(conn, tx, contract, default) != identity)
+                throw new InvalidDataException("Не подтверждён фактический порядок или владелец после удаления.");
             return new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
         }
 
