@@ -132,30 +132,23 @@ public partial class ActsEditorView : UserControl
         RememberActViewport();
         var sameDocument = _contractId == contractId && _connectionString == connectionString &&
             _scopedReadNonce == scopedReadNonce && _scopedEditable == scopedEditable;
-        if(!sameDocument)
+        // Keep the newest complete observation, even if a caller repeats an
+        // older launch cursor while a previous rebind is still loading.
+        static SqlWriteFeedCursor? Latest(SqlWriteFeedCursor? first, SqlWriteFeedCursor? second)
         {
-            // Retain the previous exact generation on a read-only/editable
-            // transition for the same document. New document owners get
-            // their own explicit launch cursor.
-            var sameOwner = _contractId == contractId && _connectionString == connectionString &&
-                _scopedReadNonce == scopedReadNonce && scopedReadNonce is not null;
-            var prior = sameOwner ? _scopedActFeedCursor ?? ScopedReadCursor ?? _scopedActLaunchCursor : null;
-            if (prior is not null && scopedLaunchCursor is not null &&
-                !prior.IsCompletedContinuationOf(scopedLaunchCursor) && !scopedLaunchCursor.IsCompletedContinuationOf(prior))
-                throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2.");
-            _scopedActLaunchCursor = scopedLaunchCursor is not null &&
-                (prior is null || scopedLaunchCursor.IsCompletedContinuationOf(prior)) ? scopedLaunchCursor : prior;
-            ResetScopedActHistory();
+            if (first is { IsPartial:true } || second is { IsPartial:true })
+                throw new SqlWriteDependencyException("Требуется полный курсор КС-2.");
+            if (first is null) return second;
+            if (second is null || first.IsCompletedContinuationOf(second)) return first;
+            if (second.IsCompletedContinuationOf(first)) return second;
+            throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2.");
         }
-        else if (scopedLaunchCursor is not null)
-        {
-            var prior = _scopedActFeedCursor ?? ScopedReadCursor ?? _scopedActLaunchCursor;
-            if (prior is not null && !prior.IsCompletedContinuationOf(scopedLaunchCursor) &&
-                !scopedLaunchCursor.IsCompletedContinuationOf(prior))
-                throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2.");
-            if (prior is null || scopedLaunchCursor.IsCompletedContinuationOf(prior))
-                _scopedActLaunchCursor = scopedLaunchCursor;
-        }
+        var sameOwner = _contractId == contractId && _connectionString == connectionString &&
+            _scopedReadNonce == scopedReadNonce && scopedReadNonce is not null;
+        var prior = sameOwner
+            ? Latest(Latest(_scopedActFeedCursor, ScopedReadCursor), _scopedActLaunchCursor) : null;
+        _scopedActLaunchCursor = Latest(prior, scopedLaunchCursor);
+        if(!sameDocument) ResetScopedActHistory();
         _scopedReadNonce = scopedReadNonce;
         _scopedEditable = scopedEditable;
         _scopedInputs = null;
