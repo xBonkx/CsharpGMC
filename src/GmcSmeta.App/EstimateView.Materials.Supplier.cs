@@ -18,8 +18,12 @@ public partial class EstimateView
         SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds, CancellationToken token)
     {
         if (data.Locked || !enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)) return null;
-        var ids = data.Positions.Where(p => p.NativeProcurementId is > 0 && p.ParentId is null && !p.Work && !p.IsAreaSummary)
-            .Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+        var eligible = data.Positions.Where(p => p.NativeProcurementId is > 0 && !p.Work && !p.IsAreaSummary);
+        var ids = eligible.Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+        // Keep the existing root route usable if the component-inclusive
+        // projection exceeds its budget. An omitted component is never writable.
+        if (ids.Length > SqlFeedSnapshot.MaxLargeRows)
+            ids = eligible.Where(p => p.ParentId is null).Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
         if (ids.Length is < 1 or > SqlFeedSnapshot.MaxLargeRows ||
             !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, token)) return null;
         try
@@ -28,7 +32,7 @@ public partial class EstimateView
             var originals = new Dictionary<long, SqlProcurementFieldOriginal>();
             foreach (var batch in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 foreach (var original in SqlProcurementFeedProjection.CaptureEligibleOwned(
-                    conn, tx, contract, batch, token, budget, SqlPositionFeedFields.Supplier))
+                    conn, tx, contract, batch, token, budget, SqlPositionFeedFields.Supplier, materialSupplier: true))
                 {
                     if (original.ProtocolEpoch != cursor.ProtocolEpoch || original.ContractId != contract ||
                         !originals.TryAdd(original.PositionId, original))
@@ -46,18 +50,21 @@ public partial class EstimateView
             return null;
 
         bool Eligible(long id) =>
-            _materialsById.TryGetValue(id, out var source) && source.ParentId is null &&
+            _materialsById.TryGetValue(id, out var source) &&
+            (source.ParentId is null || _materialsById.TryGetValue(source.ParentId.Value, out var root) &&
+                root.ParentId is null && root.SystemId == source.SystemId) &&
             !source.Work && !source.IsAreaSummary && basis.Originals.TryGetValue(id, out var original) &&
             original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch &&
             original.PositionId == id && original.ProcurementId == source.NativeProcurementId &&
             original.Identity.SystemId == source.SystemId &&
-            original.Identity.ParentId is null && original.LegalParentId is null && original.LegalOutOfKp != true &&
+            original.Identity.ParentId is null && original.NativeParentId == source.ParentId && original.LegalOutOfKp != true &&
             string.Equals(original.Identity.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) &&
             string.Equals(original.Identity.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) &&
             string.Equals(original.SupplierName ?? "", source.Supplier, StringComparison.Ordinal);
 
         if (!row.IsGroup)
             return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId]) &&
+                row.IsSub == (_materialsById[row.PositionId].ParentId is not null) &&
                 string.Equals(row.Supplier, _materialsById[row.PositionId].Supplier, StringComparison.Ordinal)
                 ? new[] { row.PositionId } : null;
 
@@ -65,7 +72,7 @@ public partial class EstimateView
         // Supplier-dependent or system headers require a different proof of
         // pre/post membership; never write just their visible subset.
         if (_materialsMode != "same" || row.MemberIds.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
-            !row.MemberIds.All(Eligible)) return null;
+            !row.MemberIds.All(id => Eligible(id) && _materialsById[id].ParentId is null)) return null;
         var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);
         var ids = row.MemberIds.Order().ToArray();
         if (!_materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key)
