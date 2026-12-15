@@ -351,6 +351,28 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("foreach (var (key, selectedColumn) in selectedCells)", source);
         Assert.Contains("!grid.Columns.Contains(selectedColumn)", source);
         Assert.Contains("!candidates.TryGetValue(key, out var item)", source);
+        var generation = source.IndexOf("var generation = _loadGeneration;", StringComparison.Ordinal);
+        var rebind = source.IndexOf("grid.ItemsSource = source;", StringComparison.Ordinal);
+        Assert.True(generation >= 0 && rebind > generation);
+        Assert.Contains("if (!hadSource || !IsCurrent()) return;", source);
+        Assert.Contains("generation != _loadGeneration", source);
+        Assert.Contains("!GridEditInteraction.HasPendingEdit(grid) && !GridEditInteraction.HasActiveCellEditor(grid)", source);
+        Assert.Contains("if (!IsCurrent()) return;\n                if (selected.Contains(key)", source);
+        Assert.Contains("if (!IsCurrent()) return;\n                if (key is null", source);
+        Assert.Contains("if (!IsCurrent()) return;\n            if (currentKey is not null", source);
+        var horizontal = source.IndexOf("target.ScrollToHorizontalOffset(horizontal);", StringComparison.Ordinal);
+        var vertical = source.IndexOf("target.ScrollToVerticalOffset(vertical);", StringComparison.Ordinal);
+        var realize = source.IndexOf("grid.ScrollIntoView(item);", StringComparison.Ordinal);
+        Assert.True(horizontal >= 0 && vertical > horizontal && realize > vertical);
+        const string scrollGuard = "if (!CanScroll() || !ReferenceEquals(GridViewportOffsets.FindScrollViewer(grid), target)) return;";
+        Assert.Contains(scrollGuard, source[horizontal..vertical]);
+        Assert.Contains(scrollGuard, source[vertical..realize]);
+        Assert.Contains("grid.ScrollIntoView(item);\n                if (!CanScroll()) return;", source);
+        var correction = source.IndexOf("updated.ScrollToVerticalOffset(SummaryViewportAnchor.Offset(", StringComparison.Ordinal);
+        var last = source.IndexOf("updated.ScrollToHorizontalOffset(horizontal);", StringComparison.Ordinal);
+        Assert.True(correction > realize && last > correction);
+        Assert.Contains("if (!CanScroll() || !ReferenceEquals(GridViewportOffsets.FindScrollViewer(grid), updated)) return;",
+            source[correction..last]);
     }
 
     [Fact]
