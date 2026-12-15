@@ -40,13 +40,19 @@ internal static class SqlWriteFingerprint
 
     // Reuse the exact bounded scalar encoding for a native domain preimage.
     // This digest is evidence inside an intent, not the intent fingerprint.
-    internal static string ComputeEvidence(Action<BinaryWriter> encode)
+    internal static string ComputeEvidence(Action<BinaryWriter> encode) =>
+        Convert.ToHexString(ComputeEvidenceBytes(encode, out _));
+
+    // The same bounded streaming SHA-256 for binary journal evidence.
+    // Avoid a serialized buffer or hex round-trip when only the digest is needed.
+    internal static byte[] ComputeEvidenceBytes(Action<BinaryWriter> encode, out int encodedBytes)
     {
         ArgumentNullException.ThrowIfNull(encode);
         using var buffer = new BoundedHashStream();
         using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
             encode(writer);
-        return buffer.Finish();
+        encodedBytes = checked((int)buffer.Length);
+        return buffer.FinishBytes();
     }
 
     // BinaryWriter emits the same versioned little-endian bytes as before,
@@ -78,7 +84,8 @@ internal static class SqlWriteFingerprint
             one[0] = value;
             Write(one);
         }
-        internal string Finish() => Convert.ToHexString(_hash.GetHashAndReset());
+        internal byte[] FinishBytes() => _hash.GetHashAndReset();
+        internal string Finish() => Convert.ToHexString(FinishBytes());
         protected override void Dispose(bool disposing)
         {
             if (disposing) _hash.Dispose();

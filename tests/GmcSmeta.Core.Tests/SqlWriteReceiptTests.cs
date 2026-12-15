@@ -39,6 +39,38 @@ public sealed class SqlWriteReceiptTests
     }
 
     [Fact]
+    public void ReplayVerifiesAndReusesExactLargeTextWithoutRetainingDuplicateStrings()
+    {
+        var before = new string('Ж', 120_000) + "\uD800\r\n ";
+        var after = new string('я', 120_000) + "\uDC00\t ";
+        var intent = Intent(before, after);
+        var encoded = SqlWriteReceiptCodec.Encode(Actual(intent));
+        var replay = SqlWriteReceiptCodec.Decode(encoded, intent);
+        Assert.Same(intent.Changes[0].Expected, replay.Changes[0].Before);
+        Assert.Same(intent.Changes[0].Desired, replay.Changes[0].After);
+        Assert.Equal(encoded, SqlWriteReceiptCodec.Encode(replay));
+        var changed = (byte[])encoded.Clone();
+        changed[^2] ^= 1; // final UTF-16 character, same length
+        Assert.Throws<InvalidOperationException>(() => SqlWriteReceiptCodec.Decode(changed, intent));
+        Assert.Throws<EndOfStreamException>(() => SqlWriteReceiptCodec.Decode(encoded[..^1], intent));
+
+        // The decoder has always accepted unique targets in a different
+        // physical order; verify each against its own immutable intent.
+        var group = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "note",
+            [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From(before), SqlWriteValue.From(after)),
+             new(new(SqlWriteEntity.Position, 2, "note"), SqlWriteValue.From(after), SqlWriteValue.From(before))]);
+        var bytes = SqlWriteReceiptCodec.Encode(Actual(group));
+        using var swapped = new MemoryStream();
+        swapped.Write(bytes, 0, 72);
+        var second = (bytes.Length - 72) / 2;
+        swapped.Write(bytes, 72 + second, second);
+        swapped.Write(bytes, 72, second);
+        var reordered = SqlWriteReceiptCodec.Decode(swapped.ToArray(), group);
+        Assert.Equal(bytes, SqlWriteReceiptCodec.Encode(reordered));
+        Assert.Same(group.Changes[1].Desired, reordered.Changes[1].After);
+    }
+
+    [Fact]
     public void CorruptTruncatedTrailingAndOtherOperationPayloadsAreRejected()
     {
         var intent = Intent("before", "after");
@@ -333,6 +365,9 @@ public sealed class SqlWriteReceiptTests
         foreach (var target in targets) SqlWriteBinaryCodec.Target(writer, target);
         var payload = SqlWriteNotificationCodec.Encode(receipt, epoch);
         Assert.Equal(buffer.ToArray(), payload);
+        var digest = SqlWriteNotificationCodec.Digest(receipt, epoch, out var encodedBytes);
+        Assert.Equal(payload.Length, encodedBytes);
+        Assert.Equal(System.Security.Cryptography.SHA256.HashData(payload), digest);
         Assert.Equal(targets, SqlWriteNotificationCodec.Decode(payload, receipt.OperationId,
             receipt.ClientSessionId, epoch, receipt.RequestFingerprint, 1).Targets.ToArray());
     }

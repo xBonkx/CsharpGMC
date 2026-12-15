@@ -63,7 +63,7 @@ public sealed class SqlWriteReceipt
         receipt.OperationId == intent.OperationId && receipt.ClientSessionId == ownerSession &&
         receipt.RequestFingerprint == intent.RequestFingerprint && receipt.Changes.Count == intent.Changes.Count;
 
-    private static int FindTarget(SqlWriteIntent intent, SqlWriteTarget target)
+    internal static int FindTarget(SqlWriteIntent intent, SqlWriteTarget target)
     {
         var low = 0;
         var high = intent.Changes.Count - 1;
@@ -135,7 +135,15 @@ internal static class SqlWriteReceiptCodec
         IEnumerable<SqlWriteAppliedChange> ReadChanges()
         {
             for (var index = 0; index < count; index++)
-                yield return new(SqlWriteBinaryCodec.Target(reader), SqlWriteBinaryCodec.Scalar(reader), SqlWriteBinaryCodec.Scalar(reader));
+            {
+                var target = SqlWriteBinaryCodec.Target(reader);
+                var matched = intent.Changes[index].Target == target ? index : SqlWriteReceipt.FindTarget(intent, target);
+                if (matched < 0)
+                    throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+                var expected = intent.Changes[matched];
+                yield return new(expected.Target, SqlWriteBinaryCodec.ReceiptScalar(reader, expected.Expected),
+                    SqlWriteBinaryCodec.ReceiptScalar(reader, expected.Desired));
+            }
             if (buffer.Position != buffer.Length) throw new InvalidDataException("Unexpected trailing receipt data.");
         }
     }

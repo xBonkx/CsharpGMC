@@ -126,9 +126,9 @@ public static class SqlWriteReceiptStore
         var receipt = SqlWriteReceiptCodec.Decode(payload, intent);
         // Verify the canonical invalidation of this exact receipt and epoch.
         // No repair/replay of a matching terminal row on evidence failure.
-        var expectedNotification = SqlWriteNotificationCodec.Encode(receipt, intent.ProtocolEpoch);
-        if (notificationLength != expectedNotification.Length ||
-            !CryptographicOperations.FixedTimeEquals(notificationHash, SHA256.HashData(expectedNotification)))
+        var expectedHash = SqlWriteNotificationCodec.Digest(receipt, intent.ProtocolEpoch, out var expectedLength);
+        if (notificationLength != expectedLength ||
+            !CryptographicOperations.FixedTimeEquals(notificationHash, expectedHash))
             throw new InvalidDataException("Terminal notification differs from the recorded receipt.");
         return SqlWriteJournalResult.Recorded(receipt);
     }

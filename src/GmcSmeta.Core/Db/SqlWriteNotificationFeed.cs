@@ -184,6 +184,9 @@ public static class SqlWriteNotificationFeed
             ? command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, token).GetAwaiter().GetResult()
             : command.ExecuteReader(CommandBehavior.SequentialAccess);
         var events = new List<SqlWriteNotification>();
+        // Reuse only within this bounded page; decoded events own their
+        // immutable targets and never retain the SQL payload buffer.
+        byte[] payload = [];
         var processed = 0;
         long bytes = 0, afterVersion = cursor.AfterVersion;
         Guid? afterOperation = cursor.AfterOperation;
@@ -205,12 +208,13 @@ public static class SqlWriteNotificationFeed
                 if (length is < 1 or > SqlWriteBinaryCodec.MaxPayloadBytes) return new(cursor, [], reason: "InvalidNotificationBudget");
                 if (bytes + length > SqlWriteBinaryCodec.MaxPayloadBytes) { more = true; break; }
                 if (reader.IsDBNull(7)) return new(cursor, [], reason: "MissingNotificationPayload");
-                var payload = new byte[checked((int)length)];
-                if (reader.GetBytes(7, 0, payload, 0, payload.Length) != length) throw new EndOfStreamException("Truncated SQL notification.");
+                var payloadLength = checked((int)length);
+                if (payload.Length < payloadLength) payload = new byte[payloadLength];
+                if (reader.GetBytes(7, 0, payload, 0, payloadLength) != length) throw new EndOfStreamException("Truncated SQL notification.");
                 SqlWriteNotification notification;
                 try
                 {
-                    notification = SqlWriteNotificationCodec.Decode(payload, operation, session, metadata.Epoch, fingerprint, version);
+                    notification = SqlWriteNotificationCodec.Decode(payload, payloadLength, operation, session, metadata.Epoch, fingerprint, version);
                 }
                 catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or ArgumentException)
                 {
