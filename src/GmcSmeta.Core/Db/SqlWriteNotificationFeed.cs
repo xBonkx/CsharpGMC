@@ -48,7 +48,9 @@ public sealed class SqlWriteFeedCursor
         : this(protocolEpoch, version, trackingStartVersion, journalTableObjectId, null, version, null) { }
     internal SqlWriteFeedCursor(Guid epoch, long version, long trackingStartVersion, int tableObjectId, long? upper, long after, Guid? operation)
     {
-        if (epoch == Guid.Empty || version < 0 || trackingStartVersion < 0 || tableObjectId <= 0) throw new ArgumentException("A protocol epoch and nonnegative commit version are required.");
+        // A completed watermark cannot predate the journal generation it identifies.
+        if (epoch == Guid.Empty || trackingStartVersion < 0 || version < trackingStartVersion || tableObjectId <= 0)
+            throw new ArgumentException("A protocol epoch and a commit version at or after tracking start are required.");
         if (upper is long end)
         {
             if (end <= version || after <= version || after > end || operation is null || operation == Guid.Empty)
