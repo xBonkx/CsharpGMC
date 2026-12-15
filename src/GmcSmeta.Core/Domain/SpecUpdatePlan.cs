@@ -58,6 +58,9 @@ public static class SpecUpdatePlan
     public static string ItemKey(string? name, string? unit) =>
         Normalize(name) + "\u001f" + Normalize(unit).TrimEnd('.').Replace('²', '2').Replace('³', '3');
 
+    private static bool HasKeySeparator(string? value) =>
+        value?.Contains('\u001e') == true || value?.Contains('\u001f') == true;
+
     public static SpecUpdateDiff Compare(
         IReadOnlyList<SpecExistingSystem> systems,
         IReadOnlyList<SpecExistingPosition> positions,
@@ -67,6 +70,9 @@ public static class SpecUpdatePlan
         ArgumentNullException.ThrowIfNull(positions);
         ArgumentNullException.ThrowIfNull(incoming);
 
+        if (systems.Any(s => s.Id <= 0) || systems.Select(s => s.Id).Distinct().Count() != systems.Count ||
+            positions.Any(p => p.Id <= 0) || positions.Select(p => p.Id).Distinct().Count() != positions.Count)
+            throw new InvalidOperationException("В снимке спецификации повторяющиеся или недопустимые ID.");
         var ids = systems.ToDictionary(s => s.Id);
         if (systems.GroupBy(s => Normalize(s.Name)).Any(g => g.Count() > 1))
             throw new InvalidOperationException("Найдены одноимённые системы: сопоставление неоднозначно.");
@@ -74,6 +80,13 @@ public static class SpecUpdatePlan
             throw new InvalidOperationException("В снимке есть позиция чужой системы.");
         if (incoming.Any(s => string.IsNullOrWhiteSpace(s.Name)))
             throw new ArgumentException("В спецификации есть система без названия.");
+        // The compound keys use reserved separators. Never let a malformed
+        // source name impersonate a different system or (name, unit) pair.
+        if (systems.Any(s => HasKeySeparator(s.Name)) || incoming.Any(s => HasKeySeparator(s.Name) ||
+                s.Positions.Any(p => HasKeySeparator(p.Name) || HasKeySeparator(p.Unit))) ||
+            positions.Any(p => p.ParentId is null && !p.OutOfKp && p.FromSpecification &&
+                (HasKeySeparator(string.IsNullOrWhiteSpace(p.SourceName) ? p.Name : p.SourceName) || HasKeySeparator(p.Unit))))
+            throw new InvalidOperationException("Недопустимый разделитель ключа в спецификации.");
         // Merge repeated incoming sections without dropping duplicate positions.
         var newNames = new List<string>();
         var newRows = new Dictionary<string, Dictionary<string, SpecIncomingPosition>>();
@@ -125,35 +138,70 @@ public static class SpecUpdatePlan
         var appeared = newRows.Keys.Where(x => !oldRows.ContainsKey(x)).ToList();
         var pairs = new Dictionary<string, string>(); // new normalized name -> previous normalized name
 
+        var displayNames = newNames.ToDictionary(Normalize, name => name);
+        var renamedSources = new HashSet<string>();
+        // Keep the existing 60% rename rule, but never choose a plausible
+        // alternative by iteration order or silently reuse the same source.
         foreach (var newer in appeared)
         {
-            var bestScore = 0m;
-            string? best = null;
-            foreach (var previous in absent.Where(x => !pairs.ContainsValue(x)))
+            string? source = null;
+            var next = newRows[newer];
+            foreach (var previous in absent)
             {
-                var a = newRows[newer].Keys.ToHashSet();
-                var b = oldRows[previous].Keys.ToHashSet();
-                var union = a.Union(b).Count();
-                var score = union == 0 ? 0 : (decimal)a.Intersect(b).Count() / union;
-                if (score <= bestScore) continue;
-                bestScore = score;
-                best = previous;
+                var old = oldRows[previous];
+                var overlap = next.Keys.Count(old.ContainsKey);
+                var union = next.Count + old.Count - overlap;
+                if (union == 0 || (decimal)overlap / union < 0.6m) continue;
+                if (source is not null)
+                    throw new InvalidOperationException("Неоднозначное переименование системы: " + displayNames[newer]);
+                source = previous;
             }
-            if (best is not null && bestScore >= 0.6m)
-            {
-                pairs[newer] = best;
-                changes.Add(new SpecUpdateChange("sys_rename",
-                    newNames.First(x => Normalize(x) == newer), "", "",
-                    null, null, 0, null, Array.Empty<long>(), oldNames[best], "", 0));
-            }
+            if (source is null) continue;
+            if (!renamedSources.Add(source))
+                throw new InvalidOperationException("Одна прежняя система соответствует нескольким новым: " + oldNames[source]);
+            pairs.Add(newer, source);
+            changes.Add(new SpecUpdateChange("sys_rename", displayNames[newer], "", "",
+                null, null, 0, null, Array.Empty<long>(), oldNames[source], "", 0));
         }
 
-        var usedIds = new HashSet<long>();
+        string? PriorFor(string name) => pairs.GetValueOrDefault(name) ??
+            (oldRows.ContainsKey(name) ? name : null);
+        var targets = pairs.ToDictionary(p => p.Value, p => p.Key);
+        string? NextFor(string name) => targets.GetValueOrDefault(name) ??
+            (newRows.ContainsKey(name) ? name : null);
+
+        // Reserve all exact in-system matches (including renamed systems)
+        // first. Only unmatched groups may participate in a move. A null
+        // dictionary value marks multiple unmatched groups for the same key.
+        static void Remember(Dictionary<string, string?> groups, string key, string system)
+        {
+            if (!groups.TryAdd(key, system)) groups[key] = null;
+        }
+        var missing = new Dictionary<string, string?>();
+        foreach (var (oldKey, rows) in oldRows)
+        {
+            var next = NextFor(oldKey);
+            foreach (var key in rows.Keys)
+                if (next is null || !newRows[next].ContainsKey(key))
+                    Remember(missing, key, oldKey);
+        }
+        var added = new Dictionary<string, string?>();
+        foreach (var (newKey, rows) in newRows)
+        {
+            var prior = PriorFor(newKey);
+            foreach (var key in rows.Keys)
+                if (prior is null || !oldRows[prior].ContainsKey(key))
+                    Remember(added, key, newKey);
+        }
+        foreach (var (key, oldKey) in missing)
+            if (added.TryGetValue(key, out var newKey) && (oldKey is null || newKey is null))
+                throw new InvalidOperationException("Неоднозначный перенос позиции между системами: " +
+                    key.Replace('\u001f', ' '));
+
         foreach (var newer in newNames)
         {
             var name = Normalize(newer);
-            var oldName = pairs.GetValueOrDefault(name) ??
-                          (oldRows.ContainsKey(name) ? name : null);
+            var oldName = PriorFor(name);
             var prior = oldName is not null ? oldRows[oldName] : new();
             if (oldName is null)
                 changes.Add(new SpecUpdateChange("sys_add", newer, "", "",
@@ -166,7 +214,6 @@ public static class SpecUpdatePlan
                 var key = ItemKey(row.Name, row.Unit);
                 if (prior.TryGetValue(key, out var matches))
                 {
-                    foreach (var p in matches) usedIds.Add(p.Id);
                     var qty = matches.Sum(x => x.Quantity);
                     if (Math.Abs(qty - row.Quantity) > Epsilon)
                         changes.Add(new SpecUpdateChange("qty", newer, row.Name, row.Unit,
@@ -176,31 +223,24 @@ public static class SpecUpdatePlan
                     else same++;
                     continue;
                 }
-                var movedFrom = oldRows.FirstOrDefault(pair => pair.Key != oldName &&
-                    pair.Value.TryGetValue(key, out var priorRows) &&
-                    priorRows.Any(p => !usedIds.Contains(p.Id)) &&
-                    (!newRows.ContainsKey(pair.Key) || !newRows[pair.Key].ContainsKey(key))).Key;
-                var moving = movedFrom is not null;
-                var price = moving ? oldRows[movedFrom!][key][0].Price : 0;
-                changes.Add(new SpecUpdateChange(moving ? "move_in" : "add", newer,
-                    row.Name, row.Unit, null, row.Quantity, price,
-                    null, Array.Empty<long>(),
-                    moving ? oldNames[movedFrom!] : "", "", row.Order));
+                var movedFrom = missing.GetValueOrDefault(key);
+                var sourceRows = movedFrom is not null ? oldRows[movedFrom][key] : null;
+                var source = sourceRows?[0];
+                changes.Add(new SpecUpdateChange(source is not null ? "move_in" : "add", newer,
+                    row.Name, row.Unit, null, row.Quantity, source?.Price ?? 0,
+                    source?.Id, sourceRows?.Select(p => p.Id).ToArray() ?? Array.Empty<long>(),
+                    movedFrom is not null ? oldNames[movedFrom] : "", "", row.Order));
             }
             unchanged[newer] = same;
         }
         foreach (var (oldKey, rows) in oldRows)
         {
-            var renamed = pairs.FirstOrDefault(pair => pair.Value == oldKey).Key;
-            var newName = renamed ?? (newRows.ContainsKey(oldKey) ? oldKey : null);
+            var newName = NextFor(oldKey);
             foreach (var (key, matches) in rows)
             {
-                if (matches.Any(p => usedIds.Contains(p.Id))) continue;
-                var movedTo = newNames.FirstOrDefault(name =>
-                    newRows[Normalize(name)].ContainsKey(key) &&
-                    Normalize(name) != newName &&
-                    changes.Any(ch => ch.Kind == "move_in" && ch.System == name &&
-                                      ItemKey(ch.Name, ch.Unit) == key));
+                if (newName is not null && newRows[newName].ContainsKey(key)) continue;
+                var destination = added.GetValueOrDefault(key);
+                var movedTo = destination is not null ? displayNames[destination] : null;
                 var p = matches[0];
                 var warning = matches.Any(x => x.HasReferences)
                     ? "Есть привязки к документам/движениям — удаление запрещено, строка останется" : "";
@@ -211,7 +251,7 @@ public static class SpecUpdatePlan
                     p.Price, p.Id, matches.Select(x => x.Id).ToArray(), movedTo ?? "",
                     warning, 0));
             }
-            if (newName is null && rows.Count > 0 && !pairs.ContainsValue(oldKey))
+            if (newName is null && rows.Count > 0)
                 changes.Add(new SpecUpdateChange("sys_del", oldNames[oldKey], "", "",
                     null, null, 0, null, Array.Empty<long>(), oldNames[oldKey], "", 0));
         }
