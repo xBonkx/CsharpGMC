@@ -124,7 +124,7 @@ internal sealed class SqlActChargeOriginal
               AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
                  (N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id),
                   N'ks3_optional_deductions:v1:'+CONVERT(nvarchar(32),g.id),
-                  N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(COALESCE(b.number,c.number))))
+                  N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(COALESCE(b.number,c.number)))))
         """;
 
     internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
