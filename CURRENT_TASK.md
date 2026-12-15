@@ -6,7 +6,7 @@
 
 15.12.2026 — IN PROGRESS / CLAIM: R63.06 — s01-chat-people-dispatch-2216 (main; PeopleWindow.xaml.cs, PeopleWindow.Host.cs, PeopleWorkspace/PeopleAccessWindows and their existing source tests only; no other references or Core writers).
 
-15.12.2026 — IN PROGRESS / CLAIM: R25.02 — s01-r2502-clear-supplier-1215-2222 (main; existing Materials/Procurement supplier clear paths, exact native NULL, receipt/readback/own inverse; no unrelated price or group changes).
+15.12.2026 — PARTIAL / RELEASED: R25.02 — s01-r2502-clear-supplier-1215-2222; [commits and evidence](docs/S1_REMAINING_STEPS_20261214.md): 547ac812, 34072757, bba3ab77; shared exact supplier modal context guard, 23/23 static checks, 3/3 main blobs. No SDK/checkout/live SQL/WPF; component/signed/linked/group/absent-procurement coverage remains open. Production DB untouched.
 
 15.12.2026 — GRID-UNIFY-01.02/.03 PARTIAL: Вставка в отсоединённом предпросмотре закупок проверяет ту же привязку и отсутствие нового редактора после commit текущей ячейки. После refresh восстанавливает точный якорь и выделение общего fence вместо Clear; при rebind/reset во время выделения устаревшие действия прекращаются. SQL и writers не менялись. RED новой source-регрессии, затем 69/69 адресных xUnit; App.Checks cross-target Release 99 предупреждений, 0 ошибок. WPF smoke добавлен и собран, фактическое исполнение WPF/SQL не проводилось. [Подробности](docs/GRID_UNIFY_TODO_20261213.md).
 
