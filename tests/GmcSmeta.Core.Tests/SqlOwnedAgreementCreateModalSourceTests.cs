@@ -48,9 +48,10 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
         Assert.Contains("cursor.ProtocolEpoch!=command.Intent.ProtocolEpoch",recovery);
         Assert.DoesNotContain("ExecutePrepared",recovery);
         Assert.DoesNotContain("EnqueueScoped",recovery);
-        Assert.Contains("!queriedJournal && result.State==SqlWriteExecutionState.Rejected",recovery);
-        Assert.Contains("result is {HasConsistentEvidence:true}",recovery);
-        Assert.Contains("ack.UnknownCommit ? null : ack.ScopedResult",modal);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_legalCreateSession,command.Intent,result,journalOnly:queriedJournal)",recovery);
+        Assert.Contains("!SqlWriteReceipt.IsConfirmedNonApplication(_legalCreateSession,command.Intent,result,journalOnly:false)",recovery);
+        Assert.Contains("ack.RequiresScopedReconciliation(_legalCreateSession,command.Intent)",modal);
+        Assert.Contains("unknown ? null : ack.ScopedResult",modal);
         Assert.Contains("reservation?.DiscardIfUnused()",modal);
         Assert.Contains("if(reservation is null || !reservation.HasQueueAdmission) RestoreUnsubmittedDraft();",modal);
         Assert.Contains("_ownedLegalCreateDraft=true;",modal);
