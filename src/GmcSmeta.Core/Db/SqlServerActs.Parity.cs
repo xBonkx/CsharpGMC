@@ -347,10 +347,13 @@ public static partial class SqlServerActs
     // same transaction as the single native column update.
     internal static bool ApplySmrBySystem(SqlConnection conn,SqlTransaction tx,long actId,long contractId,bool bySystem)
     {
+        // Only the flag changes. Nonempty/special forms are admitted only
+        // through the exact tag/rules identity checked by the caller before
+        // and after this DML; the legacy draft writer keeps its own guard.
         using(var update=new SqlCommand(
             "UPDATE a SET a.smr_by_system=@bySystem "+
             "FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id "+
-            "WHERE a.id=@id AND a.contract_id=@cid AND a.signed=0 AND DATALENGTH(c.form)=0",conn,tx))
+            "WHERE a.id=@id AND a.contract_id=@cid AND a.signed=0",conn,tx))
         {
             update.Parameters.Add("@bySystem",SqlDbType.Bit).Value=bySystem;
             update.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;

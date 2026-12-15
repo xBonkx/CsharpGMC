@@ -474,7 +474,8 @@ public partial class ActsEditorView : UserControl
             PnrInput.IsEnabled = !_signed && !_contractLocked;
             SmrBySystemCheck.IsEnabled = !_signed && !_contractLocked && !manualSections &&
                 (_scopedReadNonce is null || (_scopedInputs?.Adjustment is not null &&
-                    _scopedInputs.Adjustment.Identity.Form.Length==0));
+                    (_scopedInputs.Adjustment.Identity.Form.Length==0 ||
+                     _scopedInputs.Adjustment.Identity.SpecialForm is not null)));
             var adjustmentAvailable=SqlSchemaCompatibility.Schema31WritesAllowed(_connectionString)&&_details?.SupportsAdjustment==true;
             ActDiscountMenuItem.Visibility=SectionAmountsMenuItem.Visibility=adjustmentAvailable?Visibility.Visible:Visibility.Collapsed;
             ActDiscountMenuItem.IsEnabled=SectionAmountsMenuItem.IsEnabled=adjustmentAvailable&&!_signed&&!_contractLocked;
@@ -1747,7 +1748,8 @@ public partial class ActsEditorView : UserControl
             var basis = _scopedInputs?.Adjustment;
             if (basis is null || !ScopedAdjustmentCanSubmit || !IsCurrentReadCommand(target) ||
                 !ReferenceEquals(basis, _scopedInputs?.Adjustment) ||
-                basis.Identity.Form.Length != 0 || basis.Identity.SectionJson.Length != 0)
+                (basis.Identity.Form.Length != 0 && basis.Identity.SpecialForm is null) ||
+                basis.Identity.SectionJson.Length != 0)
             {
                 SmrBySystemCheck.IsChecked = _details.SmrBySystem;
                 return;

@@ -239,14 +239,15 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     internal static SqlActAdjustmentCommand Sections(string nonce,SectionOriginal original,KsActAllocation.SectionAmounts amounts,
         Guid operation,Guid session)=>
         new(nonce,original.Basis,null,original,SqlServerActs.ValidateSections(original.Sections,amounts),null,operation,session);
-    // Only the existing ordinary draft flag is admitted here. Manual section
-    // allocation owns the flag (ApplySections forces it on), and special/stage
-    // forms keep their existing routes open in R06.03/R06.05.
+    // Only the existing draft flag is admitted here. Manual section allocation
+    // owns the flag (ApplySections forces it on). A nonempty form requires the
+    // exact native tag/rules evidence already bound by ReadBasis/SupportsForm;
+    // stage forms keep their existing routes open in R07.03/R07.05.
     internal static SqlActAdjustmentCommand BySystem(string nonce,Original original,bool value,Guid operation,Guid session)
     {
         var h=original.Identity;
-        if(h.Form.Length!=0 || h.SpecialForm is not null)
-            throw new SqlWriteDependencyException("Особая форма КС не допускает отдельный ввод признака СМР по системам.");
+        if(h.Form.Length!=0 && h.SpecialForm is null)
+            throw new SqlWriteDependencyException("Нет точных правил особой формы КС для признака СМР по системам.");
         if(h.SectionJson.Length!=0)
             throw new SqlWriteDependencyException("Ручная разбивка КС уже определяет распределение СМР по системам.");
         if(h.SmrBySystem==value)
