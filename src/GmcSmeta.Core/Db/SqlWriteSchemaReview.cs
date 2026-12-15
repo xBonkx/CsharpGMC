@@ -16,6 +16,8 @@ internal static class SqlWriteSchemaReview
         // Diagnostic evidence for the actual review connection, not proof of
         // another login's rights. Null means no evidence was collected.
         public bool? RuntimeDatabasePrivilegesRestricted { get; init; }
+        // Bounded server-level screen, never a proof of complete runtime admission.
+        public bool? RuntimeServerPrivilegeScreenPassed { get; init; }
     }
     internal sealed record Column(string Table, string Name, string Type, int Length, int Precision,
         int Scale, bool Nullable, bool Identity, bool Computed, string? Collation, bool HasDefault);
@@ -60,8 +62,8 @@ internal static class SqlWriteSchemaReview
     // are not authorization: ALTER allows trigger suppression/TRUNCATE and
     // ownership-like permissions can change the protocol itself. Inspect
     // effective rights, including role inheritance and column UPDATE grants.
-    // This is database-local evidence only; server principals, impersonation
-    // and external modules still require a separately reviewed runtime role.
+    // Database-local evidence only. Server principal evidence is separate;
+    // external modules still require a separately reviewed runtime role.
     internal const string RuntimeDatabasePrivilegesPredicate =
         SqlWriteProtocolAdmission.MetadataVisiblePredicate + " AND " + """
         IS_ROLEMEMBER(N'db_owner')=0
@@ -73,6 +75,8 @@ internal static class SqlWriteSchemaReview
         AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER ANY SCHEMA')=0
         AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER ANY USER')=0
         AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER ANY ROLE')=0
+        AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER ANY APPLICATION ROLE')=0
+        AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'ALTER ANY DATABASE DDL TRIGGER')=0
         -- Broad DML permissions would also cover future protocol tables.
         AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'INSERT')=0
         AND HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'UPDATE')=0
@@ -98,6 +102,33 @@ internal static class SqlWriteSchemaReview
                       OR ISNULL(HAS_PERMS_BY_NAME(q.qualified,N'OBJECT',N'DELETE'),1)<>0
                       OR EXISTS(SELECT 1 FROM sys.columns c WHERE c.object_id=t.object_id
                            AND ISNULL(HAS_PERMS_BY_NAME(q.qualified,N'OBJECT',N'UPDATE',c.name,N'COLUMN'),1)<>0)))))
+        """;
+
+    // Screen the actual login, not a restricted EXECUTE AS context of an
+    // administrator. Use the existing login token (including group/role
+    // membership), effective server permissions and visible principal grants.
+    // Unknown permission results fail closed; absence of visible grants alone
+    // never establishes complete permissions or admission.
+    internal const string RuntimeServerPrivilegeScreenPredicate = """
+        DATALENGTH(SUSER_SNAME())=DATALENGTH(ORIGINAL_LOGIN())
+        AND CONVERT(varbinary(256),SUSER_SNAME())=CONVERT(varbinary(256),ORIGINAL_LOGIN())
+        AND EXISTS(SELECT 1 FROM sys.login_token tok
+            WHERE tok.sid=SUSER_SID() AND tok.type IN(N'SQL LOGIN',N'WINDOWS LOGIN')
+              AND tok.usage=N'GRANT OR DENY')
+        AND NOT EXISTS(SELECT 1 FROM sys.login_token tok
+            WHERE tok.type=N'SERVER ROLE' AND tok.usage=N'GRANT OR DENY'
+              AND tok.name IN(N'sysadmin',N'securityadmin',N'serveradmin',N'dbcreator',
+                  N'bulkadmin',N'setupadmin',N'diskadmin',N'processadmin'))
+        AND NOT EXISTS(SELECT 1 FROM (VALUES
+            (N'CONTROL SERVER'),(N'ALTER ANY LOGIN'),(N'ALTER ANY SERVER ROLE'),
+            (N'IMPERSONATE ANY LOGIN'),(N'ALTER ANY DATABASE'),(N'CREATE ANY DATABASE'),
+            (N'ALTER SETTINGS'),(N'ALTER ANY LINKED SERVER'),(N'ADMINISTER BULK OPERATIONS')
+            ) AS elevated(permission_name)
+            WHERE ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,elevated.permission_name),1)<>0)
+        AND NOT EXISTS(SELECT 1 FROM sys.server_permissions p JOIN sys.login_token tok
+            ON tok.principal_id=p.grantee_principal_id
+            WHERE tok.usage=N'GRANT OR DENY' AND p.class=101 AND p.state IN(N'G',N'W')
+              AND p.permission_name IN(N'IMPERSONATE',N'CONTROL',N'ALTER'))
         """;
 
     internal const int MaximumMetadataRows = 16384;
@@ -265,6 +296,9 @@ internal static class SqlWriteSchemaReview
                 ISNULL((SELECT CONVERT(nvarchar(64),[value]) FROM dbo.meta WHERE [key]=N'agr10_schema_manifest'),N''),
                 CONVERT(bit,CASE WHEN
             """ + " " + RuntimeDatabasePrivilegesPredicate + " " + """
+                THEN 1 ELSE 0 END),
+                CONVERT(bit,CASE WHEN
+            """ + " " + RuntimeServerPrivilegeScreenPredicate + " " + """
                 THEN 1 ELSE 0 END)
             FROM sys.databases d WHERE d.database_id=DB_ID();
             """ + " " + SqlWriteClientAdmission.ProtocolFootprintSql + " " + """
@@ -305,12 +339,14 @@ internal static class SqlWriteSchemaReview
         var snapshot = reader.GetInt32(2); var tracking = reader.GetBoolean(3);
         var visible = reader.GetBoolean(4); var schema = reader.GetString(5); var manifest = reader.GetString(6);
         var restrictedRuntimePrivileges = reader.GetBoolean(7);
+        var runtimeServerPrivilegeScreenPassed = reader.GetBoolean(8);
         if (reader.Read() || !reader.NextResult() || !reader.Read())
             throw new InvalidDataException("Missing protocol footprint review.");
         var footprint = reader.GetInt32(0) != 0;
         if (reader.Read()) throw new InvalidDataException("Ambiguous protocol footprint.");
         var header = new Header(version, compatibility, snapshot, tracking, visible, schema, manifest, footprint)
-            { RuntimeDatabasePrivilegesRestricted = restrictedRuntimePrivileges };
+            { RuntimeDatabasePrivilegesRestricted = restrictedRuntimePrivileges,
+                RuntimeServerPrivilegeScreenPassed = runtimeServerPrivilegeScreenPassed };
         List<T> Read<T>(Func<SqlDataReader,T> project)
         {
             if (!reader.NextResult()) throw new InvalidDataException("Missing schema metadata set.");
@@ -346,6 +382,9 @@ internal static class SqlWriteSchemaReview
         if (header.RuntimeDatabasePrivilegesRestricted != true)
             blockers.Add("Restricted runtime database privileges not established for the review principal; " +
                 "ALTER/CONTROL or protocol metadata mutation can bypass old-client guards.");
+        if (header.RuntimeServerPrivilegeScreenPassed != true)
+            blockers.Add("Restricted runtime server privileges not established for the review principal; " +
+                "original login context or elevated server permissions were not ruled out.");
         // Deliberate fixed non-admission result even if the shape looks right.
         blockers.Add("Schema report is not writer admission; full dependency/permission and two-client proof required.");
         return blockers.AsReadOnly();
