@@ -51,12 +51,12 @@ public sealed class SqlSchema32NoteAdmissionTests
     public void AdditionalTextFieldsAreOwnedOnlyAndUseExistingValidation()
     {
         Assert.Equal("note", SqlNoteWriteBaseline.RequireTextField("note", false));
-        foreach (var field in new[] { "cost_color", "basis", "cost_note" })
+        foreach (var field in new[] { "cost_color", "basis", "cost_note", "name", "unit" })
         {
             Assert.Equal(field, SqlNoteWriteBaseline.RequireTextField(field, true));
             Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField(field, false));
         }
-        Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("name", true));
+        Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("system_id", true));
         Assert.Throws<ArgumentException>(() => SqlNoteWriteBaseline.RequireTextField("cost_color]--", true));
         SqlServerCostOperations.RequireCostFormatting("cost_color", "#E8F0FE");
         SqlServerCostOperations.RequireCostFormatting("cost_color", "");
@@ -156,6 +156,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     [InlineData(SqlSectionRenameCommand.FixtureKind)]
     [InlineData(SqlSectionOrderCommand.FixtureKind)]
     [InlineData(SqlPositionOrderCommand.FixtureKind)]
+    [InlineData(SqlPositionTransferCommand.FixtureKind)]
     [InlineData(SqlPositionIndentCommand.FixtureKind)]
     [InlineData(SqlExcelAppendCommand.FixtureKind)]
     [InlineData(SqlActChargeCommand.FixtureKind)]
@@ -222,7 +223,8 @@ public sealed class SqlSchema32NoteAdmissionTests
     public void ExecutorRejectsImpersonatedFixtureKindBeforePreparingSql()
     {
         var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
-        Assert.Equal(38, kinds.Length);
+        Assert.Equal(40, kinds.Length);
+        Assert.Contains(SqlPositionTransferCommand.FixtureKind, kinds);
         Assert.Contains(SqlPositionIndentCommand.FixtureKind, kinds);
         Assert.Contains(SqlServerProcurement.OwnedExtraCreate.FixtureKind, kinds);
         Assert.Contains(SqlServerProcurement.OwnedExtraDelete.FixtureKind, kinds);

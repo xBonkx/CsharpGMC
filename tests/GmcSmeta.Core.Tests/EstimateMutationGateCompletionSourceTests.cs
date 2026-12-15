@@ -316,8 +316,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
             foreach (var tail in calls.Skip(1))
             {
                 var confirm = tail.IndexOf("await WaitForDraftDeleteConfirmationAsync();", StringComparison.Ordinal);
-                var guard = tail.IndexOf("!BulkInsertWriteCurrent(snapshot, revision,", StringComparison.Ordinal);
-                Assert.True(confirm >= 0 && guard > confirm);
+                var dispatchGuard = tail.IndexOf("!BulkInsertWriteCurrent(snapshot, revision,", StringComparison.Ordinal);
+                Assert.True(confirm >= 0 && dispatchGuard > confirm);
             }
         }
     }

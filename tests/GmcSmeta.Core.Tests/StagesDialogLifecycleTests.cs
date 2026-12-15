@@ -274,7 +274,10 @@ public sealed class StagesDialogLifecycleTests
     public void DistributionCancellationReachesSqlCommandsAndDialogProjection()
     {
         var sql = Source("GmcSmeta.Core/Db/SqlServerStages.cs");
-        Assert.Contains("ReadStagesOf(conn, fullId, true, null, token)", sql);
+        Assert.Contains("ReadStageDistributionCore(conn, fullId, null, token)", sql);
+        Assert.Contains("ReadStagesOf(conn, fullId, true, transaction, token)", sql);
+        Assert.Contains("ReadStageTableRows(conn, fullId, selected, transaction, token,", sql);
+        Assert.Contains("ReadStageHeaders(r, snapshotHeaders, token);", sql);
         Assert.Contains("SqlReadCancellation.Register(cmd, token)", sql);
         Assert.Contains("SqlReadCancellation.ExecuteReader(cmd, token)", sql);
         Assert.Contains("SqlReadCancellation.Register(read, token)", sql);
