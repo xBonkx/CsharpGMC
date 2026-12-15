@@ -41,7 +41,7 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains("internal void VerifyTerminalDeletion(", deletion);
         var proof = deletion[deletion.IndexOf("internal void VerifyTerminalDeletion(", StringComparison.Ordinal)..
             deletion.IndexOf("internal bool CaptureConfirmedAbsence(", StringComparison.Ordinal)];
-        Assert.Contains("ReadExtraDeleteOwner(", proof);
+        Assert.Contains("ReadIndependentExtraDeleteOwner(", proof);
         Assert.Contains("SequenceEqual(expectedOrders)", proof);
         Assert.Contains("ExtraDeletionAbsent(conn, tx, ids, default, procurementIds)", proof);
         Assert.Contains("FROM dbo.systems sy", deletion);
@@ -49,10 +49,10 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains("seenSystems.SetEquals(systems)", deletion);
         Assert.Contains("bool allowIndependentStage = false", deletion);
         Assert.Contains("positions && !reader.IsDBNull(reader.GetOrdinal(\"stage_src\"))", deletion);
-        Assert.Contains("ReadExtraDeleteOwner(conn, tx, contract, default, allowIndependentStage: true) != owner", proof);
+        Assert.Contains("ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner", proof);
         var apply = deletion[deletion.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)..
             deletion.IndexOf("internal void VerifyTerminalDeletion(", StringComparison.Ordinal)];
-        Assert.Contains("ReadExtraDeleteOwner(conn, tx, contract, default, allowIndependentStage: true) != owner", apply);
+        Assert.Contains("ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner", apply);
         Assert.Contains("new(SqlWriteEntity.Contract, identity.ContractId, \"stage_sum\"), owner.StageTarget", deletion);
     }
 
