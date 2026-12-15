@@ -836,8 +836,26 @@ internal static class SqlSchema32FinancialFieldsChecks
                 [SqlTotalsArticle.PnrAmount]=100m,[SqlTotalsArticle.TransportAmount]=200m,[SqlTotalsArticle.SmrAmount]=300m},Guid.NewGuid());
         var articleAck=SaveA(articles);
         Check(articleAck.Receipt?.Changes.Count==8,"Article group incomplete.");
-        var percent=Article(A(percentContract),SqlTotalsArticle.SmrPercent,15m);
-        SaveA(percent);
+        var percentOriginal=A(percentContract);
+        var percentStale=Article(percentOriginal,SqlTotalsArticle.SmrPercent,16m,peer);
+        var percent=Article(percentOriginal,SqlTotalsArticle.SmrPercent,15.123456m);
+        var percentResult=SaveA(percent);
+        AV(SqlTotalsArticle.SmrPercent,15.123456d,percentContract);
+        Check(percentResult.Receipt?.Changes.Count==1 &&
+            Execute(percent.Intent,percent).AlreadyRecorded,"Percent receipt or duplicate evidence lost.");
+        Check(Execute(percentStale.Intent,percentStale).State==SqlWriteExecutionState.Rejected,
+            "Stale percent overwrote the confirmed native value.");
+        var percentPeer=Article(A(percentContract),SqlTotalsArticle.OtherCost,313m,peer);
+        var percentPeerAck=SaveA(percentPeer);
+        var percentUndo=percent.CreateInverse(session,percentResult,Guid.NewGuid());
+        var percentUndone=SaveA(percentUndo);
+        AV(SqlTotalsArticle.SmrPercent,percentOriginal.Value(SqlTotalsArticle.SmrPercent).Value,percentContract);
+        AV(SqlTotalsArticle.OtherCost,313d,percentContract);
+        SaveA(percentUndo.CreateInverse(session,percentUndone,Guid.NewGuid()));
+        AV(SqlTotalsArticle.SmrPercent,15.123456d,percentContract);
+        AV(SqlTotalsArticle.OtherCost,313d,percentContract);
+        SaveA(percentPeer.CreateInverse(peer,percentPeerAck,Guid.NewGuid()));
+        SaveA(Article(A(percentContract),SqlTotalsArticle.SmrPercent,15m));
         AV(SqlTotalsArticle.SmrPercent,15d,percentContract);
         Refuse<SqlWriteDependencyException>(()=>Article(A(),SqlTotalsArticle.SmrPercent,15m));
         Refuse<SqlWriteDependencyException>(()=>Article(A(percentContract),SqlTotalsArticle.SmrAmount,300m));
