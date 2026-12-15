@@ -1,3 +1,5 @@
+15.12.2026 — **IN PROGRESS / ЗАНЯТО: R58.05 — s01-chat-reconnect-1215** (core SqlWriteFeedCheckpointCodec, SqlWriteFeedCursor; без navigation/owner/admission).
+
 15.12.2026 — S-01, проход 20:30 (UTC+10): [пакет 590fb26c](https://github.com/xBonkx/CsharpGMC/commit/590fb26c13c8755042abfb633b7ecd92be8b4508), R18.05/R32.01/R36.06/R42.06/R57.05/R62.04 остаются PARTIAL. Адресные Core xUnit 168/168, сборка App.Checks cross-target Release прошла. Реальные Windows/SQL отдельно. [Критерии и остаток](docs/S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026 — R53.06/.07 PARTIAL: [PR #154 / main 6a974f06](https://github.com/xBonkx/CsharpGMC/commit/6a974f06216c0959a3d6786c478581ad656cd27d) — standalone Закупки: общий guard окна и owner chain в обоих режимах, сохранение pending/unknown receipt и незавершённого ввода, без close-time commit/replay/SQL. 21/21 source checks, 3/3 merged blobs, 64/64 independent JS boolean vectors; existing regression расширена, SDK/xUnit/live SQL/WPF не выполнялись, Context7 исчерпан. Embedded lifecycle других owners остаётся. [R-ID и снятие claims](docs/S1_REMAINING_STEPS_20261214.md). Рабочая БД/версия/релиз без изменений.
