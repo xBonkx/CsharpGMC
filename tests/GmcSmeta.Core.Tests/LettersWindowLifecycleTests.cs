@@ -102,9 +102,11 @@ public sealed class LettersWindowLifecycleTests
         var code = Source("LettersWindow.xaml.cs");
         Assert.Contains("Loaded += InitializeAsync;", code);
         Assert.Contains("await Task.Run(() => new LettersArchive", code);
-        Assert.Contains("if (_closed || _busy || _reading || _archive is null) return;", code);
-        Assert.Contains("while (_refreshRequested && !_closed && !_busy)", code);
+        Assert.Contains("if (_closed || _busy || _reading || _archive is null || !LegacyAdmissionCurrent) return;", code);
+        Assert.Contains("while (_refreshRequested && !_closed && !_busy && LegacyAdmissionCurrent)", code);
         Assert.Contains("generation != _generation || !ReferenceEquals(archive, _archive)", code);
+        AssertBefore(code, "private async void InitializeAsync", "await Task.Run(() => new LettersArchive", "_archive = archive;");
+        AssertBefore(code, "private async Task RefreshAsync", "if (!LegacyAdmissionCurrent) continue;", "LetterList.ItemsSource = letters;");
         Assert.Contains("await Task.Run(() => archive.Sql.ListAsync(query, status, token, Belongs), token)", code);
         Assert.Contains("_listReadCancellation?.Cancel();", code);
         Assert.Contains("token.IsCancellationRequested || generation != _generation", code);
