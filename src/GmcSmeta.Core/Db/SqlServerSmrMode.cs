@@ -11,6 +11,8 @@ namespace GmcSmeta.Core.Db;
 /// No price/formula conversion; the common planner refuses unproved changes.</summary>
 public static class SqlServerSmrMode
 {
+    // Use the existing structural system bound, not the smaller UI root-page cap.
+    internal const int MaxCollateralSystems = EstimateDragPlan.MaxPositions;
 
     /// <summary>
     /// Read-only preview. Does not change totals, formulas, signed acts or meta.rev.
@@ -226,7 +228,7 @@ public static class SqlServerSmrMode
             // Only a real write takes this additional contract-local witness.
             // Include systems without positions: their dormant sums must not
             // change when switching between positional and sum modes.
-            (captureCollateral ? "SELECT TOP (@rootLimit) sy.id,sy.parent_id,sy.smr_amount,sy.stage_sys_src" +
+            (captureCollateral ? "SELECT TOP (@systemLimit) sy.id,sy.parent_id,sy.smr_amount,sy.stage_sys_src" +
                 " FROM dbo.systems sy" + hold + " WHERE sy.contract_id=@id ORDER BY sy.id;" : ""), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         if (proveCanonical)
@@ -234,6 +236,8 @@ public static class SqlServerSmrMode
             cmd.Parameters.Add("@rootLimit", SqlDbType.Int).Value = SqlFeedSnapshot.MaxLargeRows + 1;
             cmd.Parameters.Add("@formulaByteLimit", SqlDbType.Int).Value = SqlWriteBinaryCodec.MaxTextLength * 2;
         }
+        if (captureCollateral)
+            cmd.Parameters.Add("@systemLimit", SqlDbType.Int).Value = MaxCollateralSystems + 1;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         SqlTotalsArticleOriginal? identity = null;
@@ -382,7 +386,7 @@ public static class SqlServerSmrMode
             while (reader.Read())
             {
                 token.ThrowIfCancellationRequested();
-                if (++count > SqlFeedSnapshot.MaxLargeRows)
+                if (++count > MaxCollateralSystems)
                     throw new SqlWriteDependencyException("SMR switch exceeds bounded system evidence.");
                 var id = SqlInteger.ReadInt64(reader, 0);
                 if (id <= previous)
