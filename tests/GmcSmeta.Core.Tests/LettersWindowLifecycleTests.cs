@@ -128,6 +128,14 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("archive.Sql.Save(current, validateContext: true)", code);
         Assert.Contains("await Task.Run(() => archive.Backup(path))", code);
         Assert.Contains("await Task.Run(() => LettersArchive.RestoreBackup", code);
+        Assert.Contains("MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString)", code);
+        AssertBefore(code, "private async void InitializeAsync", "RequireLegacyAdmission();", "await Task.Run(() => new LettersArchive");
+        AssertBefore(code, "private async void New_Click", "RequireLegacyAdmission();", "await Task.Run(() => archive.Sql.Save(doc");
+        AssertBefore(code, "private async void Copy_Click", "RequireLegacyAdmission();", "await Task.Run(() => archive.Sql.Create");
+        AssertBefore(code, "private async void AttachExisting_Click", "picker.ShowDialog()", "RequireLegacyAdmission();");
+        AssertBefore(code, "private async void Root_Click", "RequireLegacyAdmission();", "await Task.Run(() => new LettersArchive");
+        AssertBefore(code, "private async void Restore_Click", "RequireLegacyAdmission();", "await Task.Run(() => LettersArchive.RestoreBackup");
+        Assert.Contains("ProtectOwnerCloseWhile(this, () => _busy)", code);
     }
 
     [Fact]
@@ -179,6 +187,15 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("Dispatcher.BeginInvoke(new Action(Close))", code);
         Assert.Contains("request != _numberRequest", code);
         Assert.Contains("await Task.Run(() => _archive.Sql.ReadHistory(_letter.Id))", code);
+        Assert.Contains("MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString)", code);
+        AssertBefore(code, "private async Task<bool> TrySaveAsync", "RequireLegacyAdmission();", "await Task.Run(() => _archive.Sql.Save(_letter))");
+        AssertBefore(code, "private async void FileAdd_Click", "RequireLegacyAdmission();", "await RunStaAsync(() => _archive.AddFile");
+        AssertBefore(code, "private async void Preview_Click", "RequireLegacyAdmission();", "await RunStaAsync(() => _archive.Preview");
+        AssertBefore(code, "private async Task<string?> BuildAsync", "RequireLegacyAdmission();", "await RunStaAsync(() => _archive.Build");
+        AssertBefore(code, "private async void Sent_Click", "dialog.ShowDialog()", "RequireLegacyAdmission();");
+        AssertBefore(code, "private async void Sent_Click", "RequireLegacyAdmission();", "await Task.Run(() => _archive.Sql.MarkSent");
+        Assert.Contains("_commitUncertain || _revisionConflict || !LegacyAdmissionCurrent", code);
+        Assert.Contains("ProtectOwnerCloseWhile(this, () => _busy)", code);
     }
 
     [Fact]
