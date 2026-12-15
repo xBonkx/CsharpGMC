@@ -1,3 +1,5 @@
+15.12.2026 — IN PROGRESS / CLAIM: R63.07 — s01-r6307-guard-audit-1215-2255 (main; transaction-owned legacy admission of remaining first-party Core entry points, static guard verification and existing dedicated regression only; no People UI, external tools, or other agents' active writer changes; no live SQL/WPF/Pilot).
+
 15.12.2026 — IN PROGRESS / CLAIM: R43.03 — s01-r4303-catalog-native-1215-2255 (main; SqlServerCatalog.cs, existing CatalogMutationScopeTests and catalog/tag route verification only; exact catalog persisted links and native readback; no other agents' writers, no live SQL/WPF/Pilot).
 
 15.12.2026 — R62.06 PARTIAL / RELEASED: общий owned admission запрещает внешний TransactionScope до SQL, включая Enlist=false; код +4/-0, тесты +25/-0, 14/14 статических сверок, xUnit/SQL/WPF недоступны. [R-ID и доказательства](docs/S1_REMAINING_STEPS_20261214.md). Штатный startup/reconnect и cutover открыты; рабочая БД/версия/релиз без изменений.
