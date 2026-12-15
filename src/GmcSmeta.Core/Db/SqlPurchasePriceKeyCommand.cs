@@ -502,7 +502,20 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private bool RequiresInEstimate => Intent.Expectations.Any(e => e.Target.Entity == SqlWriteEntity.Position &&
         e.Target.Field == "out_of_kp" && Equals(e.Expected.Value, false));
 
-    public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    internal bool RequiresOwnedMaterialsJournalProof =>
+        Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true;
+
+    public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) =>
+        ApplyCore(connection, transaction, intent, record: false);
+
+    internal SqlWriteReceipt ApplyAndRecordOwnedMaterials(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    {
+        if (!RequiresOwnedMaterialsJournalProof)
+            throw new InvalidOperationException("Exact owned Materials purchase-price group required.");
+        return ApplyCore(connection, transaction, intent, record: true);
+    }
+
+    private SqlWriteReceipt ApplyCore(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent, bool record)
     {
         RequireIntent(intent);
         // All group-changing writers must acquire exclusive contract Membership;
@@ -550,9 +563,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         }
         if (firstConflict is not null)
             throw new SqlWriteConflictException(firstConflict with { Isolated = conflicts == 1 });
-        var verifyMaterialsPriceGroup =
-            Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true;
         return SqlPurchasePriceWriteSql.ApplyPhysical(connection, transaction, Intent, edits, logicalKey: true,
-            terminalGroup: markup || verifyMaterialsPriceGroup ? displayGroup : null);
+            terminalGroup: markup || RequiresOwnedMaterialsJournalProof ? displayGroup : null, recordOwnedMaterials: record);
     }
 }

@@ -34,7 +34,7 @@ internal static class SqlPurchasePriceWriteSql
 
     internal static SqlWriteReceipt ApplyPhysical(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey,
-        SqlCostGroupOriginal? terminalGroup = null)
+        SqlCostGroupOriginal? terminalGroup = null, bool recordOwnedMaterials = false)
     {
         if (edits.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
             throw new ArgumentException("Exact bounded numeric group required.");
@@ -55,6 +55,8 @@ internal static class SqlPurchasePriceWriteSql
         if (terminalGroup is not null && (!logicalKey ||
             !markup && (field != SqlPositionNumericField.PurchasePrice || !terminalGroup.IsOwnedMaterials)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
+        if (recordOwnedMaterials && (field != SqlPositionNumericField.PurchasePrice || terminalGroup?.IsOwnedMaterials != true))
+            throw new ArgumentException("Only an owned Materials price group can record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
             "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";
         if (markup) exactBefore += " AND (p.work_cost=r.bc OR (p.work_cost IS NULL AND r.bc IS NULL))";
@@ -134,6 +136,9 @@ internal static class SqlPurchasePriceWriteSql
             sql.Append(')');
         }
         sql.AppendLine(";");
+        // Only this journal-owning path needs to replay the bounded input
+        // parameters in a later batch; the original OUTPUT proof stays in place.
+        var terminalInput = recordOwnedMaterials && changedCount > 0 ? sql.ToString() : null;
         if (changedCount > 0)
         {
             sql.Append("UPDATE p SET [").Append(column).Append("]=r.ap")
@@ -168,6 +173,7 @@ internal static class SqlPurchasePriceWriteSql
         // price and complete physical map only after all business/audit triggers.
         // A missing row or any changed formula key fails the existing receipt
         // validation, so no false acknowledgement or inverse can be recorded.
+        var finalReadStart = sql.Length;
         sql.Append("SELECT a.id,a.bp,p.[").Append(column).Append("],a.bf,")
             .Append(hasFormula ? "p.formulas" : "CAST(NULL AS nvarchar(max))");
         if (markup) sql.Append(",p.work_cost");
@@ -198,16 +204,35 @@ internal static class SqlPurchasePriceWriteSql
         // business and audit triggers. Reuse the preflight query/decoder as a
         // second result in this batch, rather than a new SQL round trip.
         var verifyTerminalGroup = terminalGroup is not null && changedCount > 0;
-        if (verifyTerminalGroup) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
+        var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
+        var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
+        if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
         cmd.CommandText = sql.ToString();
-        using var reader = cmd.ExecuteReader();
-        var witness = new SqlNativeValueWitness(bufferedSqlText: true);
-        var areaBudget = field == SqlPositionNumericField.ManualArea || componentNumeric || materialFact is not null
-            ? new SqlFeedProjectionBudget() : null;
-        return new SqlWriteReceipt(intent, Actual());
+        SqlWriteReceipt receipt;
+        using (var reader = cmd.ExecuteReader())
+            receipt = new SqlWriteReceipt(intent, Actual(reader, groupInBusinessBatch));
 
-        IEnumerable<SqlWriteAppliedChange> Actual()
+        if (recordOwnedMaterials)
         {
+            SqlWriteReceiptStore.Record(connection, transaction, intent, receipt);
+            if (terminalInput is not null)
+            {
+                // Receipt construction needs OUTPUT evidence before recording.
+                // One later batch rechecks actual price/map/owner and moves the
+                // existing membership scan behind the journal, not duplicating it.
+                cmd.CommandText = terminalInput +
+                    "INSERT @actual SELECT id,bp,bf FROM @requested;" + finalRead + terminalGroup!.BindCurrent(cmd);
+                using var reader = cmd.ExecuteReader();
+                foreach (var _ in Actual(reader, verifyGroup: true)) { }
+            }
+        }
+        return receipt;
+
+        IEnumerable<SqlWriteAppliedChange> Actual(SqlDataReader reader, bool verifyGroup)
+        {
+            var witness = new SqlNativeValueWitness(bufferedSqlText: true);
+            var areaBudget = field == SqlPositionNumericField.ManualArea || componentNumeric || materialFact is not null
+                ? new SqlFeedProjectionBudget() : null;
             var index = 0;
             while (reader.Read())
             {
@@ -247,7 +272,7 @@ internal static class SqlPurchasePriceWriteSql
                 yield return new(new(SqlWriteEntity.Position, id, column), beforePrice, afterPrice);
             }
             if (index != edits.Count) throw new InvalidDataException("Unexpected numeric evidence.");
-            if (verifyTerminalGroup)
+            if (verifyGroup)
             {
                 if (!reader.NextResult()) throw new InvalidDataException("Missing terminal numeric group membership.");
                 terminalGroup!.ReadCurrentResult(reader);
