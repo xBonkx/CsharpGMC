@@ -171,6 +171,10 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("ReferenceEquals(displayed, _scopedCursor)", totals);
         Assert.Contains("CanEditTotalsArticle", totals);
         Assert.Contains("ScopedArticleAvailable(_scopedTotalsGridOriginal, article)", totals);
+        Assert.Contains("original.CanUseStageMoneyArticle(article)", scoped);
+        Assert.Contains("SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce, stage, original,", scoped);
+        Assert.Contains("ReferenceEquals(original, mode == \"totals\" ? _scopedTotalsGridOriginal : _scopedArticleOriginal)", scoped);
+        Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(grouped.Intent, grouped)", scoped);
         Assert.Contains("TotalsField(row.Key, column)", totals);
         Assert.Contains("column switch", totals);
         Assert.Contains("SqlTotalsArticleCommand article => PrepareInverse", scoped);
