@@ -44,6 +44,23 @@ internal static class SqlPlainPositionRead
         """;
     private const string PlainEligibility = PlainOwnerEligibility + " " + PlainPositionEligibility;
 
+    // Internal formatting is independent of root quantity/price calculations.
+    // Admit only an exact direct child of an ordinary root in the same system;
+    // all existing absence checks on the target and document remain in force.
+    private const string PlainComponentOwner = """
+          (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions cp
+              WHERE cp.id=p.parent_id AND cp.system_id=p.system_id
+                AND cp.parent_id IS NULL AND cp.stage_src IS NULL AND ISNULL(cp.out_of_kp,0)=0
+                AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=cp.id)))
+        """;
+    private static readonly string CostTextPositionEligibility = PlainPositionEligibility.Replace(
+        "p.parent_id IS NULL", PlainComponentOwner, StringComparison.Ordinal);
+
+    // Recheck the same eligibility after the audit/UPDATE triggers, including
+    // the parent edge; final identity comparison alone cannot prove its owner.
+    internal static readonly string CostTextReceiptEligibility = CostTextPositionEligibility + " " +
+        ActiveKpArchive + " " + NoAgreementMapping;
+
     // Recheck the same absence predicates after area DML and audit triggers.
     // The final identity join already proves owner IDs, membership and lock state.
     internal const string ManualAreaReceiptEligibility = PlainPositionEligibility + " " +
@@ -115,15 +132,16 @@ internal static class SqlPlainPositionRead
         bool estimateNoteOnly = false, bool allowIneligible = false)
     {
         field = SqlNoteWriteBaseline.RequireTextField(field, schema32Fixture: true);
+        var costText = field is "cost_note" or "cost_color";
         if ((estimateNoteOnly && field != "note") ||
-            (allowIneligible && (!estimateNoteOnly || tx.IsolationLevel != IsolationLevel.Snapshot)))
-            throw new ArgumentException("Only a displayed note-only Snapshot may omit ineligible targets.");
+            (allowIneligible && ((!estimateNoteOnly && !costText) || tx.IsolationLevel != IsolationLevel.Snapshot)))
+            throw new ArgumentException("Only displayed owned note or cost-text Snapshots may omit ineligible targets.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         if (!ReferenceEquals(tx.Connection, conn) ||
             tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
             targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
             throw new InvalidOperationException("Active bounded schema32 fixture read required.");
-        if (estimateNoteOnly && (targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
+        if ((estimateNoteOnly || costText) && (targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count))
             throw new ArgumentException("Exact distinct displayed note targets required.", nameof(targets));
         var textBudget = budget ?? new SqlFeedProjectionBudget();
@@ -137,6 +155,10 @@ internal static class SqlPlainPositionRead
         // Retain only the matching rule/range through write commit; ordinary
         // Snapshot reads must keep their nonblocking versioned semantics.
         var tagHint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
+        if (costText)
+            return ReadCore(conn, tx, targets, CostTextSql(field),
+                (reader, contractId, positionId) => ReadCostTextOriginal(reader, contractId, positionId, field, textBudget),
+                null, token, allowIneligible: allowIneligible);
         var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
             .Replace("{{extra}}", field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
             .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" +
@@ -150,6 +172,21 @@ internal static class SqlPlainPositionRead
                     throw new SqlWriteDependencyException("У этой формы сметы нет колонки «Обоснование».");
                 return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true, field: field);
             }, null, token);
+    }
+
+    private static string CostTextSql(string field) => WithSchema32Eligibility(CandidateSql)
+        .Replace(PlainPositionEligibility, CostTextPositionEligibility, StringComparison.Ordinal)
+        .Replace("{{value}}", "p.[" + field + "]", StringComparison.Ordinal)
+        .Replace("{{extra}}", ",p.parent_id", StringComparison.Ordinal)
+        .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
+
+    private static SqlNoteWriteBaseline ReadCostTextOriginal(SqlDataReader reader, long contractId,
+        long positionId, string field, SqlFeedProjectionBudget budget)
+    {
+        budget.ChargeIdentity(reader);
+        budget.Charge(reader, 6);
+        return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
+            field: field, parentOrdinal: 11);
     }
 
     internal static bool BasisAllowed(SqlDataReader reader, int rulesOrdinal, SqlFeedProjectionBudget budget)
