@@ -77,6 +77,15 @@ public sealed class ProcurementReportReadTests
         Assert.DoesNotContain("Revision()", scoped);
         Assert.DoesNotContain("ReadCellWriteBaseline", scoped);
         Assert.Contains("SqlServerProcurement.ReadBuyRows(reader, day, token)", source);
+        var projection = source[source.IndexOf("private static ReportSnapshot ReadReportProjection", StringComparison.Ordinal)..
+            source.IndexOf("private static void NextResult", StringComparison.Ordinal)];
+        var header = projection.IndexOf("document = ReadDocumentInfo(reader);", StringComparison.Ordinal);
+        var duplicate = projection.IndexOf("if (reader.Read()) throw", StringComparison.Ordinal);
+        var next = projection.IndexOf("NextResult(reader, token);", StringComparison.Ordinal);
+        var tail = projection.IndexOf("if (reader.NextResult()) throw", StringComparison.Ordinal);
+        var result = projection.IndexOf("return new ReportSnapshot", StringComparison.Ordinal);
+        Assert.True(header >= 0 && duplicate > header && next > duplicate);
+        Assert.True(tail > next && result > tail);
         Assert.Contains("if (Revision() != revision || DateTime.Today != day)", source);
         Assert.DoesNotContain("BuyRows(connectionString", source);
         Assert.DoesNotContain("ChildPositionIds(connectionString", source);
