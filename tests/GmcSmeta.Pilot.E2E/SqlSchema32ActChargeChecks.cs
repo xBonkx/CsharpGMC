@@ -1864,6 +1864,11 @@ internal static class SqlSchema32ActChargeChecks
         var displayedNativeGraph=ExtraGraph();
         var displayedNativeSheet=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
             SqlServerActs.ActSheet(conn,extraActId,linked[1],ct,transaction:tx),default));
+        var narrowDisplayed=ExtraBasis();
+        SqlActQuantityCommand.RequireDisplayedExtraLines(displayedNativeGraph,displayedNativeSheet,narrowDisplayed);
+        var hiddenNarrowChange=narrowDisplayed with {Lines=narrowDisplayed.Lines.Select(line=>
+            line.PositionId==extraId?line with {Qty=line.Qty+0.0000001d}:line).ToArray()};
+        Refuse(()=>SqlActQuantityCommand.RequireDisplayedExtraLines(displayedNativeGraph,displayedNativeSheet,hiddenNarrowChange));
         var linkedPrivateBefore=Await(SqlActQuantityCommand.CaptureForExtraSheetAsync(cs,nonce,linked[1],
             extraActId,displayedNativeSheet,displayedNativeGraph,displayedNativeGraph.Header.Identity.Epoch,[extraId]));
         Check(ExtraGraphDigest(linkedPrivateBefore)==ExtraGraphDigest(ExtraEditGraph(extraId)),
