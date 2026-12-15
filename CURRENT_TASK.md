@@ -4,7 +4,7 @@ R63.01 — PARTIAL / RELEASED (s01-chat-r6301-shell-entry-8f29): sticky owned no
 
 ﻿15.12.2026 — R06.05, R08.05, R08.06 CODE DONE (статическая сверка, без сборки/тестов): SmrBySystem_Changed для допущенной особой формы идёт через scoped SqlActAdjustmentCommand.BySystem (точный FormEvidence, DML только smr_by_system + change_log); подписание/снятие подписи КС-2 закрыты для обычной, связанной и особой формы с точным native pre/post-контролем и аудитом. 27def7f5. Этапные формы относятся к R07.03/R07.05; сборка/xUnit/SQL/WPF и живая приёмка не выполнялись; рабочая БД/версия/релиз без изменений.
 
-15.12.2026 — IN PROGRESS / CLAIM: R52.04 — s01-r5204-schema-native-9c2f (main; SqlWriteSchemaReview.cs and SqlWriteSchemaReviewTests.cs only: native key/identity/timestamp structural preflight, no writer changes, schema DDL, activation, or other agents' files).
+15.12.2026 — R52.04 PARTIAL / RELEASED (s01-r5204-schema-native-9c2f): [PR #188](https://github.com/xBonkx/CsharpGMC/pull/188) merged `a31cc8b2`. Exact native owner/nullability/timestamp and disk-based key shape in existing diagnostic. +37/-14 product, +81/-6 tests. 19 source checks, 24 synthetic DDL matches, 53 JS model cases; 2/2 main blobs. SDK/CI/approved actual restored copy unavailable; no live SQL/WPF/DDL/release. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026 — IN PROGRESS / CLAIM: R58.06 — s01-r5806-feed116-1612 (main; estimate КП and КС-2 forced/idle changed-window refresh history-basis guard: HistoryLost must clear the local scoped Undo/Redo only after settled publication and before new originals/cursor, no new SQL round trips/DDL/writer; focused source/unit test only, no other agents' owners, no live SQL/WPF/Pilot run).
 
