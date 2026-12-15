@@ -66,8 +66,15 @@ internal static class SqlSchema32EmptyAgreementCreateChecks
                 "Rejected native mutation leaked its row, marker or terminal journal.");
 
             var result=SqlWriteExecutor.Execute(cs,active.Intent,active);
-            _=SqlWriteReceipt.RequireConfirmed(session,active.Intent,result);
+            var receipt=SqlWriteReceipt.RequireConfirmed(session,active.Intent,result);
             var id=Await(active.ReadConfirmedIdAsync(cs,session,result));
+            var identity=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>(
+                Installed:SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,ct),
+                Payload:SqlWriteGeneratedIds.Read(conn,tx,active.Intent,count:1,ct)),default));
+            Check(identity.Installed
+                ? receipt.GeneratedIdentity is { } emitted && active.VerifyProtectedId(identity.Payload,emitted,id)==id
+                : receipt.GeneratedIdentity is null && identity.Payload is null,
+                "The installed generated ID slot must persist the exact agreement key.");
             Check(id>0,"Generated agreement ID was not recovered.");
             var card=Await(active.ReadConfirmedCardAsync(cs,session,result,displayed:null));
             Check(card.SelectedLegal is { } selected && selected.Id==id && selected.ObjectId==ids[Good] &&

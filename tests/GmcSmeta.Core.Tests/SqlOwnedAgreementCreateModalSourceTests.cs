@@ -78,7 +78,8 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
         var confirmed=command.IndexOf("ReadConfirmedCardAsync(",StringComparison.Ordinal);
         Assert.True(confirmed>=0);
         Assert.Contains("SqlWriteReceipt.RequireConfirmed(owner,Intent,result)",command[confirmed..]);
-        Assert.Contains("displayed:displayed,resolveCreatedId:ReadExactCreatedId",command[confirmed..]);
+        Assert.Contains("displayed:displayed,resolveCreatedId:(conn,tx,cursor)=>ReadExactCreatedId(conn,tx,cursor,receipt)",command[confirmed..]);
+        Assert.Contains("SqlWriteGeneratedIds.Read(conn,tx,Intent,count:1,default)",command);
         Assert.Contains("SqlEmptyObjectAgreementCreate.VerifyCreated(conn,tx,original.ObjectId,id,desired)",command);
         var view=Source("AgreementCardView.xaml.cs");
         Assert.Contains("await readScopedCard()",view);

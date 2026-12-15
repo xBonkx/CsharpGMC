@@ -9,7 +9,10 @@ namespace GmcSmeta.Core.Db;
 internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
 {
     internal const string FixtureKind="fixture32_empty_agreement_create";
-    internal sealed record Original(Guid Epoch,long ObjectId,string Name,string Form);
+    internal sealed record Original(Guid Epoch,long ObjectId,string Name,string Form)
+    {
+        internal bool RequiresProtectedIdentity { get; init; }
+    }
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind=>FixtureKind;
@@ -27,9 +30,12 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
         var target=new SqlWriteTarget(SqlWriteEntity.Object,original.ObjectId,"agreement_create");
         Intent=new(operation,owner,FixtureKind,
             [new(target,SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N")))],
-            [new(new(SqlWriteEntity.Object,original.ObjectId,"agreement_original"),SqlWriteValue.From(SqlActSignatureCommand.Digest(original))),
+            new SqlWriteExpectation[] {new(new(SqlWriteEntity.Object,original.ObjectId,"agreement_original"),SqlWriteValue.From(SqlActSignatureCommand.Digest(original))),
              new(new(SqlWriteEntity.Object,original.ObjectId,"agreement_desired"),SqlWriteValue.From(
-                SqlActSignatureCommand.Digest(SqlEmptyObjectAgreementCreate.NativeValues(this.desired).Select(v=>v.Value).ToArray())))],
+                SqlActSignatureCommand.Digest(SqlEmptyObjectAgreementCreate.NativeValues(this.desired).Select(v=>v.Value).ToArray())))}
+                .Concat(original.RequiresProtectedIdentity
+                    ? [new(new(SqlWriteEntity.Object,original.ObjectId,"agreement_protected_identity"),SqlWriteValue.From(true))]
+                    : Array.Empty<SqlWriteExpectation>()),
             protocolEpoch:original.Epoch);
     }
 
@@ -67,6 +73,7 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
     private static Original Read(SqlConnection conn,SqlTransaction tx,long objectId,Guid epoch,bool write,
         CancellationToken token=default)
     {
+        var requiresProtectedIdentity=SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token);
         using var cmd=new SqlCommand("SELECT o.name,o.form FROM dbo.objects o "+
             (write?"WITH (UPDLOCK,HOLDLOCK) ":"")+
             "WHERE o.id=@id AND o.archived=0 AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE object_id=@id) "+
@@ -76,7 +83,10 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!r.Read() || r.IsDBNull(0) || r.IsDBNull(1))
             throw new SqlWriteDependencyException("Объект не пуст или недоступен.");
-        var result=new Original(epoch,objectId,r.GetString(0),r.GetString(1));
+        var result=new Original(epoch,objectId,r.GetString(0),r.GetString(1))
+        {
+            RequiresProtectedIdentity=requiresProtectedIdentity
+        };
         if(r.Read()) throw new DBConcurrencyException("Неоднозначный объект.");
         return result;
     }
@@ -104,7 +114,12 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
         // new agreement and the original empty document membership are intact.
         _=SqlEmptyObjectAgreementCreate.VerifyCreated(conn,tx,original.ObjectId,createdId,desired,requireEmptyObject:true);
         var change=intent.Changes.Single();
-        return new(intent,[new(change.Target,SqlWriteValue.From(null),SqlWriteValue.From(intent.OperationId.ToString("N")))]);
+        return new(intent,[new(change.Target,SqlWriteValue.From(null),SqlWriteValue.From(intent.OperationId.ToString("N")))])
+        {
+            GeneratedIdentity=original.RequiresProtectedIdentity
+                ? SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[createdId])
+                : null
+        };
     }
 
     private static long ReadCreatedId(SqlConnection conn,SqlTransaction tx,long objectId,Guid operation)
@@ -126,11 +141,23 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
         return id;
     }
 
-    private long ReadExactCreatedId(SqlConnection conn,SqlTransaction tx,SqlWriteFeedCursor cursor)
+    internal long VerifyProtectedId(byte[]? payload,byte[]? emitted,long markerId)
+    {
+        if(payload is null || emitted is not null && !emitted.AsSpan().SequenceEqual(payload))
+            throw new InvalidDataException("Нет защищённой квитанции нового договора.");
+        var proof=SqlWriteGeneratedIds.Decode(payload,Intent,FixtureNonce,expectedCount:1)[0];
+        if(proof!=markerId) throw new InvalidDataException("ID нового договора не совпадает с защищённой квитанцией.");
+        return proof;
+    }
+
+    private long ReadExactCreatedId(SqlConnection conn,SqlTransaction tx,SqlWriteFeedCursor cursor,
+        SqlWriteReceipt receipt)
     {
         if(cursor.IsPartial || cursor.ProtocolEpoch!=original.Epoch)
             throw new SqlWriteDependencyException("Изменилось поколение квитанции договора.");
         var id=ReadCreatedId(conn,tx,original.ObjectId,Intent.OperationId);
+        if(original.RequiresProtectedIdentity || receipt.GeneratedIdentity is not null)
+            id=VerifyProtectedId(SqlWriteGeneratedIds.Read(conn,tx,Intent,count:1,default),receipt.GeneratedIdentity,id);
         // Do not return an ID as a current projection if later writes have
         // superseded the confirmed native values.
         _=SqlEmptyObjectAgreementCreate.VerifyCreated(conn,tx,original.ObjectId,id,desired);
@@ -139,16 +166,16 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
 
     internal Task<long> ReadConfirmedIdAsync(string cs,Guid owner,SqlWriteExecutionResult result)
     {
-        _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+        var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
-            ReadExactCreatedId(conn,tx,SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct)),default);
+            ReadExactCreatedId(conn,tx,SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct),receipt),default);
     }
 
     internal Task<SqlServerWorkspace.AgreementCardSnapshot> ReadConfirmedCardAsync(string cs,Guid owner,
         SqlWriteExecutionResult result,SqlWriteFeedCursor? displayed)
     {
-        _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+        var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(cs,FixtureNonce,checked((int)original.ObjectId),
-            displayed:displayed,resolveCreatedId:ReadExactCreatedId);
+            displayed:displayed,resolveCreatedId:(conn,tx,cursor)=>ReadExactCreatedId(conn,tx,cursor,receipt));
     }
 }
