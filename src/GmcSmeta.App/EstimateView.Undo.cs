@@ -350,6 +350,10 @@ public partial class EstimateView
                     {
                         if (!CanStartScopedSystemCreate()) return;
                     }
+                    else if (modifiers == (ModifierKeys.Control | ModifierKeys.Alt))
+                    {
+                        if (!CanStartScopedSubsectionCreate()) return;
+                    }
                     else
                     {
                         var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);

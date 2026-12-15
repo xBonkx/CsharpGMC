@@ -209,7 +209,9 @@ public partial class EstimateView
             writeGuard: _scopedReadNonce is null ? null : CanStartScopedSystemCreate);
         if (realSelected)
             Add("Добавить подраздел в систему", () => AddSubsection_Click(this, new RoutedEventArgs()),
-                canWrite && ordinaryAnchor, "Ctrl+Alt+Insert", glyph: "Indent");
+                _scopedReadNonce is not null ? CanStartScopedSubsectionCreate() : canWrite && ordinaryAnchor,
+                "Ctrl+Alt+Insert", glyph: "Indent",
+                writeGuard: _scopedReadNonce is null ? null : CanStartScopedSubsectionCreate);
         menu.Items.Add(new Separator());
         if (realSelected)
             Add(nSel > 1 ? $"Копировать строки ({nSel})" : "Копировать", CopySelectedRows,

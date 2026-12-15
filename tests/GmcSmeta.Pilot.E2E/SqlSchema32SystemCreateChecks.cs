@@ -125,6 +125,24 @@ internal static class SqlSchema32SystemCreateChecks
                   latest.Sections.Any(s => s.Id == physical && s.ParentId is null && s.Order == 1) &&
                   revision == SqlServerDatabase.Revision(conn),
                 "Create/reconcile did not preserve the exact created ID, order and legacy revision.");
+
+            var child = new SqlSectionCreateCommand(nonce, latest, Guid.NewGuid(), owner,
+                "Этаж 1 scoped native", anchor, subsection: true);
+            var childStale = new SqlSectionCreateCommand(nonce, latest, Guid.NewGuid(), peer,
+                "Peer stale subsection", anchor, subsection: true);
+            var childReceipt = SqlWriteReceipt.RequireConfirmed(owner, child.Intent, Execute(child));
+            var childId = Read(child, childReceipt);
+            var childRecovery = SqlWriteReceipt.RequireConfirmed(owner, child.Intent,
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, child.Intent));
+            Check(Read(child, childRecovery) == childId, "Subsection recovery lost the exact physical ID.");
+            Check(Execute(childStale).State == SqlWriteExecutionState.Rejected,
+                "Stale subsection creation modified the tree.");
+            var withChild = Capture();
+            Check(withChild.Sections.Count == latest.Sections.Count + 1 &&
+                  withChild.Sections.Any(s => s.Id == childId && s.ParentId == anchor && s.Order == 1) &&
+                  withChild.Sections.Any(s => s.Id == physical && s.ParentId is null && s.Order == 2) &&
+                  revision == SqlServerDatabase.Revision(conn),
+                "Subsection creation changed parent identity or legacy revision.");
         }
         finally { SetEnabled(false); }
         return "s1_schema32_r40_system_create_exact_protected_id_readback_and_terminal_rollback";

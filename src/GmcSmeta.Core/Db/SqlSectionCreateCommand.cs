@@ -5,7 +5,7 @@ using Entry = GmcSmeta.Core.Db.SqlServerDatabase.SectionEntry;
 
 namespace GmcSmeta.Core.Db;
 
-// Existing "add system" action. No subsection admission and no legacy revision writes.
+// Both existing section creation actions use the same insertion kernel and protected receipt.
 internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_system_create";
@@ -14,6 +14,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         SqlServerDatabase.SectionAuditTitleBasis Title, IReadOnlyList<Entry> Sections);
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
+    internal long? CreatedParentId => plan.ParentId;
     public string Kind => FixtureKind;
     private readonly Original original;
     private readonly string name;
@@ -24,7 +25,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
           BaseContractId: null, Form: "", AnnexNumber: "" };
 
     internal SqlSectionCreateCommand(string nonce, Original baseline, Guid operation, Guid session,
-        string name, long? anchor)
+        string name, long? anchor, bool subsection = false)
     {
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !Supports(baseline.Identity) ||
             baseline.Sections.Count > SqlSectionOrderOriginal.MaxSections)
@@ -33,7 +34,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         original = baseline with { Sections = Array.AsReadOnly(baseline.Sections.ToArray()) };
         this.name = name.Trim();
         if (this.name.Length is < 1 or > 255) throw new ArgumentException("Название системы: от 1 до 255 символов.");
-        if (!SqlServerDatabase.TryPlanSectionInsertion(original.Sections, false, anchor, out var planned, out var error))
+        if (!SqlServerDatabase.TryPlanSectionInsertion(original.Sections, subsection, anchor, out var planned, out var error))
             throw new SqlWriteDependencyException(error);
         plan = planned;
         var owner = original.Identity;
@@ -51,7 +52,8 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
             Contract("system_create_title_number", original.Title.Number), Contract("system_create_title_date", original.Title.Date),
             Contract("system_create_title_name", original.Title.Name),
             Contract("system_create_name", this.name), Contract("system_create_count", original.Sections.Count)
-        ]).Concat(original.Sections.SelectMany(row =>
+        ]).Concat(subsection ? new[] { Contract("system_create_parent", plan.ParentId) } :
+            Array.Empty<SqlWriteExpectation>()).Concat(original.Sections.SelectMany(row =>
         {
             var n = row.Native ?? throw new SqlWriteDependencyException("Отсутствуют исходные поля системы.");
             SqlWriteExpectation Field(string field, object? value) =>
@@ -156,7 +158,9 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         return receipt;
     }
 
-    private string Details => $"{original.Title.Display}: {name}" + SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
+    private string Details => (plan.ParentId.HasValue
+        ? $"{original.Title.Display}: {plan.ParentName} › {name}" : $"{original.Title.Display}: {name}") +
+        SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
 
     private (long Audit, long System) ReadMarker(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
@@ -197,7 +201,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         if (original.Sections.Any(row => row.Id == id))
             throw new SqlWriteDependencyException("Запись создания указывает на старую систему.");
         var ordered = plan.ExistingRows.ToList();
-        ordered.Insert(plan.InsertionIndex, new(id, null));
+        ordered.Insert(plan.InsertionIndex, new(id, plan.ParentId));
         SqlServerDatabase.VerifySectionInsertion(conn, tx, original.Identity.ContractId, original.Identity.ObjectId,
             name, original.Sections, new(id, ordered), audit, Details, token, original.Title);
         return id;

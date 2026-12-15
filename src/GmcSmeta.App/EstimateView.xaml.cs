@@ -729,7 +729,7 @@ public partial class EstimateView : UserControl
         Group("Системы");
         Add("Систему (П1, В3, К1…)", AddSection_Click, shortcut: "Ctrl+Shift+Insert", glyph: "Layers", scopedGuard: CanStartScopedSystemCreate);
         Add("Подраздел в систему («отм. +0,000», «1 этаж»)", AddSubsection_Click,
-            row?.IsVirtual != true, "Ctrl+Alt+Insert", "Indent");
+            row?.IsVirtual != true, "Ctrl+Alt+Insert", "Indent", scopedGuard: CanStartScopedSubsectionCreate);
         Add("Копию системы («П2 как П1»)…", CopySection_Click,
             CopySourceSystem(row) is not null, glyph: "Copy");
         Group("Готовые позиции");

@@ -59,6 +59,33 @@ public sealed class SqlServerSectionsTests
     }
 
     [Fact]
+    public void ScopedSubsectionCreationBindsNativeParentAndExactSiblingOrder()
+    {
+        var owner = new SqlSectionIdentity(18, 12, Guid.NewGuid(), "", "kp", null,
+            null, null, "", null, "18", null, false, true);
+        SqlServerDatabase.SectionEntry Entry(long id, long? parent, int order, string name) =>
+            new(id, parent, order, name) { Native = new(name, null, "", "", null) };
+        var original = new SqlSectionCreateCommand.Original(owner, new("kp", null, "", "КП"),
+            [Entry(5, null, 0, "П1"), Entry(6, 5, 1, "Этаж 1"), Entry(7, 5, 2, "Этаж 2"),
+                Entry(8, null, 3, "В1")]);
+        var nonce = Guid.NewGuid().ToString("N");
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        SqlSectionCreateCommand Make(long? anchor, bool subsection) =>
+            new(nonce, original, operation, session, "Новый", anchor, subsection);
+        var child = Make(6, true);
+        Assert.Equal<long?>(5L, child.CreatedParentId);
+        Assert.Null(Make(6, false).CreatedParentId);
+        Assert.NotEqual(Make(6, false).Intent.RequestFingerprint, child.Intent.RequestFingerprint);
+        Assert.NotEqual(Make(5, true).Intent.RequestFingerprint, child.Intent.RequestFingerprint);
+        Assert.Contains(child.Intent.Changes, c => c.Target == new SqlWriteTarget(SqlWriteEntity.System, 7, "order") &&
+            c.Expected.Equals(SqlWriteValue.From(2)) && c.Desired.Equals(SqlWriteValue.From(3)));
+        Assert.DoesNotContain(child.Intent.Changes, c => c.Target.Entity == SqlWriteEntity.System && c.Target.Id == 5);
+        Assert.Throws<SqlWriteDependencyException>(() => Make(null, true));
+        Assert.Throws<SqlWriteDependencyException>(() => Make(999, true));
+    }
+
+    [Fact]
     public void AddSection_RejectsLongNameBeforeNetwork()
     {
         var result = SqlServerDatabase.AddSection("not-a-connection-string", 1,
