@@ -9,12 +9,15 @@ public partial class EstimateView
 
     private void PrepareScopedInsertedPositionSelection(EstimateLoad loaded,bool continuous)
     {
-        if(!continuous || loaded.CreatedPosition is not (>0 and <=int.MaxValue) ||
+        if(!continuous || _serverConflict || loaded.Estimate is not { } displayed || displayed.ContractId!=_contractId ||
+            loaded.CreatedPosition is not long createdId || createdId is <=0 or >int.MaxValue ||
             _scopedConfirmedReadback is not { } pending ||
-            pending.Command.Adapter is not SqlRootPositionInsertCommand { RemovesRoot:false } ||
+            pending.Command.Adapter is not SqlRootPositionInsertCommand { RemovesRoot:false } root ||
+            pending.Command.Intent.ClientSessionId!=_scopedSession || root.FixtureNonce!=_scopedReadNonce ||
             loaded.ScopedCursor?.ProtocolEpoch!=pending.Command.Intent.ProtocolEpoch ||
-            !pending.Receipt.Changes.All(change=>MatchesScopedStructuralChange(loaded,change))) return;
-        _focusAfterReload=(int)loaded.CreatedPosition.Value;
+            !pending.Receipt.Changes.All(change=>MatchesScopedStructuralChange(loaded,change)) ||
+            !root.MatchesCreatedPositionProjection(displayed,createdId)) return;
+        _focusAfterReload=(int)createdId;
         _focusSystemAfterReload=null;
         _editAfterReload=true;
     }

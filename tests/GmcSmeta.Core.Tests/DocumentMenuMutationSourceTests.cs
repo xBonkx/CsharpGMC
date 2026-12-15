@@ -63,6 +63,27 @@ public sealed class DocumentMenuMutationSourceTests
     }
 
     [Fact]
+    public void ContractPropertiesRejectsAStaleModalOwnerBeforeWriting()
+    {
+        var route = Source("GmcSmeta.App", "MainWindow.SqlServer.cs").Split(
+            "private void EditSqlServerContractProperties(", StringSplitOptions.None)[1];
+        var capture = route[..route.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal)];
+        Assert.Contains("var sourcePage = PageHost.Content;", capture);
+        Assert.Contains("var navigationGeneration = _estimateOpenGeneration;", capture);
+        Assert.Contains("var sourceConnection = _serverConn;", capture);
+        var applyGuard = route[route.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal)..
+            route.IndexOf("SqlServerWorkspace.UpdateContract(", StringComparison.Ordinal)];
+        Assert.Contains("_startupClosed", applyGuard);
+        Assert.Contains("navigationGeneration != _estimateOpenGeneration", applyGuard);
+        Assert.Contains("!ReferenceEquals(sourcePage, PageHost.Content)", applyGuard);
+        Assert.Contains("!ReferenceEquals(sourceConnection, _serverConn)", applyGuard);
+        Assert.Contains("!ObjectMutationCurrent(parent, captured)", applyGuard);
+        Assert.Contains("!DocumentLocallyCurrent(doc)", applyGuard);
+        Assert.Contains("!CanStartDocumentMutation(doc)", applyGuard);
+        Assert.DoesNotContain("SqlServerDatabase.Revision(", applyGuard);
+    }
+
+    [Fact]
     public void RatePreviewDoesNotReadNewRevisionAtApply()
     {
         var code = Source("GmcSmeta.App", "RateTransferDialog.xaml.cs");

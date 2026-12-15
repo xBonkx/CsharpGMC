@@ -1,4 +1,5 @@
 using System.Data;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -18,7 +19,73 @@ public static partial class SqlServerDatabase
             new(false, null, error, revision);
     }
 
-    private sealed record SectionEntry(long Id, long? ParentId, int Order, string Name);
+    internal sealed record SectionEntry(long Id, long? ParentId, int Order, string Name);
+
+    internal sealed record SectionInsertionPlan(
+        long? ParentId, string ParentName, IReadOnlyList<long> ExistingIds, int InsertionIndex);
+
+    // Input is the document's [order],id sequence. Bucket children without
+    // changing root/sibling order; never use hash enumeration as display order.
+    internal static bool TryPlanSectionInsertion(IReadOnlyList<SectionEntry> original,
+        bool subsection, long? anchorId, [NotNullWhen(true)] out SectionInsertionPlan? plan, out string error)
+    {
+        plan = null;
+        error = "Некорректная структура подразделов. Сначала исправь базу.";
+        var byId = new Dictionary<long, SectionEntry>(original.Count);
+        var childrenByRoot = new Dictionary<long, List<SectionEntry>>();
+        SectionEntry? previous = null;
+        foreach (var section in original)
+        {
+            if (section.Id <= 0 ||
+                (previous is not null && (previous.Order > section.Order ||
+                    (previous.Order == section.Order && previous.Id > section.Id))) ||
+                !byId.TryAdd(section.Id, section))
+                return false;
+            previous = section;
+            if (section.ParentId is not long parent) continue;
+            if (!childrenByRoot.TryGetValue(parent, out var children))
+                childrenByRoot.Add(parent, children = []);
+            children.Add(section);
+        }
+        foreach (var parentId in childrenByRoot.Keys)
+            if (!byId.TryGetValue(parentId, out var parent) || parent.ParentId is not null)
+                return false;
+
+        SectionEntry? anchor = null;
+        if ((anchorId is long id && !byId.TryGetValue(id, out anchor)) ||
+            (subsection && anchor is null))
+        {
+            error = "Выбранный раздел отсутствует в документе.";
+            return false;
+        }
+
+        var anchorRoot = anchor?.ParentId ?? anchor?.Id;
+        var ids = new List<long>(original.Count);
+        var insertionIndex = original.Count;
+        var parentName = "";
+        foreach (var root in original)
+        {
+            if (root.ParentId is not null) continue;
+            ids.Add(root.Id);
+            var anchorsGroup = root.Id == anchorRoot;
+            if (subsection && anchorsGroup)
+                parentName = root.Name;
+            if (childrenByRoot.TryGetValue(root.Id, out var children))
+            {
+                foreach (var child in children)
+                {
+                    ids.Add(child.Id);
+                    if (subsection && child.Id == anchorId)
+                        insertionIndex = ids.Count;
+                }
+            }
+            if (anchorsGroup && (!subsection || anchor!.ParentId is null))
+                insertionIndex = ids.Count;
+        }
+        plan = new(subsection ? anchorRoot : null, parentName, ids.AsReadOnly(), insertionIndex);
+        error = "";
+        return true;
+    }
 
     /// <param name="anchorSystemId">For a top-level section, insert after its whole group.
     /// For a subsection, identifies the parent group and, when itself a subsection, the position.</param>
@@ -80,51 +147,8 @@ public static partial class SqlServerDatabase
                 r.IsDBNull(3) ? "" : r.GetString(3)));
         }
 
-        // Reconstruct the same group order as builder._groups (parent followed by its children).
-        var groups = original.Where(s => s.ParentId is null)
-            .Select(root => new List<SectionEntry> { root }).ToList();
-        foreach (var entry in original.Where(s => s.ParentId is not null))
-        {
-            var group = groups.FirstOrDefault(g => g[0].Id == entry.ParentId);
-            if (group is null)
-                return InsertSectionResult.Fail("Некорректная структура подразделов. Сначала исправь базу.", currentRev);
-            group.Add(entry);
-        }
-
-        var parentId = (long?)null;
-        int groupIndex;
-        int insertIndex;
-        string parentName = "";
-        if (subsection)
-        {
-            var anchor = original.FirstOrDefault(s => s.Id == anchorSystemId);
-            if (anchor is null)
-                return InsertSectionResult.Fail("Выбранный раздел отсутствует в документе.", currentRev);
-            parentId = anchor.ParentId ?? anchor.Id;
-            groupIndex = groups.FindIndex(g => g[0].Id == parentId);
-            if (groupIndex < 0)
-                return InsertSectionResult.Fail("Не найден корневой раздел.", currentRev);
-            var group = groups[groupIndex];
-            parentName = group[0].Name;
-            var selectedIndex = group.FindIndex(s => s.Id == anchor.Id);
-            insertIndex = anchor.ParentId is null ? group.Count : selectedIndex + 1;
-        }
-        else
-        {
-            groupIndex = groups.Count;
-            if (anchorSystemId is long anchorId)
-            {
-                var anchor = original.FirstOrDefault(s => s.Id == anchorId);
-                if (anchor is null)
-                    return InsertSectionResult.Fail("Выбранный раздел отсутствует в документе.", currentRev);
-                var rootId = anchor.ParentId ?? anchor.Id;
-                var after = groups.FindIndex(g => g[0].Id == rootId);
-                if (after < 0)
-                    return InsertSectionResult.Fail("Не найден корневой раздел.", currentRev);
-                groupIndex = after + 1;
-            }
-            insertIndex = 0;
-        }
+        if (!TryPlanSectionInsertion(original, subsection, anchorSystemId, out var plan, out var error))
+            return InsertSectionResult.Fail(error, currentRev);
 
         long id;
         using (var insert = new SqlCommand(
@@ -134,19 +158,17 @@ public static partial class SqlServerDatabase
             insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = cleanName;
             insert.Parameters.Add("@order", SqlDbType.Int).Value = original.Count;
-            insert.Parameters.Add("@parent", SqlDbType.BigInt).Value = parentId is null ? DBNull.Value : (object)parentId.Value;
+            insert.Parameters.Add("@parent", SqlDbType.BigInt).Value = plan.ParentId is long parentId ? (object)parentId : DBNull.Value;
             id = SqlInteger.RequireInt64(insert.ExecuteScalar());
         }
 
-        var created = new SectionEntry(id, parentId, original.Count, cleanName);
-        if (subsection) groups[groupIndex].Insert(insertIndex, created);
-        else groups.Insert(groupIndex, new List<SectionEntry> { created });
+        var ordered = new List<long>(plan.ExistingIds);
+        ordered.Insert(plan.InsertionIndex, id);
 
         // Renumber as one set-based update: no intermediate ordering visible to other editors.
         // A temporary table avoids the 2100-parameter limit for unusually long estimates.
         using (var temp = new SqlCommand("CREATE TABLE #section_order (id BIGINT PRIMARY KEY, ord INT NOT NULL)", conn, tx))
             temp.ExecuteNonQuery();
-        var ordered = groups.SelectMany(g => g).ToList();
         for (var offset = 0; offset < ordered.Count; offset += 250)
         {
             var batch = ordered.Skip(offset).Take(250).ToList();
@@ -156,7 +178,7 @@ public static partial class SqlServerDatabase
             {
                 var suffix = i.ToString(CultureInfo.InvariantCulture);
                 values.Add($"(@id{suffix},@ord{suffix})");
-                fill.Parameters.Add($"@id{suffix}", SqlDbType.BigInt).Value = batch[i].Id;
+                fill.Parameters.Add($"@id{suffix}", SqlDbType.BigInt).Value = batch[i];
                 fill.Parameters.Add($"@ord{suffix}", SqlDbType.Int).Value = offset + i;
             }
             fill.CommandText = "INSERT INTO #section_order (id,ord) VALUES " + string.Join(",", values);
@@ -179,7 +201,7 @@ public static partial class SqlServerDatabase
             log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = subsection
-                ? $"{title}: {parentName} › {cleanName}" : $"{title}: {cleanName}";
+                ? $"{title}: {plan.ParentName} › {cleanName}" : $"{title}: {cleanName}";
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
             log.ExecuteNonQuery();

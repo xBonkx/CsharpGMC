@@ -88,6 +88,10 @@ public partial class AllContractActsWindow
             !scope.Documents.Any(d => d.Id == requested.ContractId) ||
             scope.Acts.SingleOrDefault(a => a.Id == requested.Id && a.ContractId == requested.ContractId)
                 is not { } act ||
+            // A report and the overview can come from different SQL snapshots
+            // under the same continuation floor. Both saved-group paths use
+            // the same ActInfo projection; the report preserves these rows.
+            shownReportCursor is not null && act != requested ||
             shownGroup is not null &&
                 !_groups.Any(g => g.Key == shownGroup && g.Acts.Any(a => a.Id == act.Id && a.ContractId == act.ContractId)) ||
             OpenOwnedReadOnlyAct is not { } open)

@@ -105,11 +105,16 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("!ReferenceEquals(scope, _scopedBasis?.Scope)", navigation);
         Assert.Contains("a.Id == requested.Id && a.ContractId == requested.ContractId", navigation);
         Assert.Contains("g.Key == shownGroup", navigation);
+        var sameDisplayedAct = navigation.IndexOf("shownReportCursor is not null && act != requested", StringComparison.Ordinal);
+        var dispatch = navigation.IndexOf("if (!open(new(", StringComparison.Ordinal);
+        Assert.True(sameDisplayedAct >= 0 && sameDisplayedAct < dispatch);
+
         Assert.Contains("OpenOwnedReadOnlyAct is not { } open", navigation);
         Assert.Contains("if (_scopedNonce is not null || report.IsScopedReadOnly", navigation);
 
         var report = Source("KsGroupReportWindow.xaml.cs");
-        Assert.Contains("e.Handled = OpenOwnedReadOnlyAct?.Invoke(act) == true", report);
+        Assert.Contains("if (OpenOwnedReadOnlyAct?.Invoke(act) != true && !_closed)", report);
+        Assert.Contains("Откройте КС-3 заново из актуального списка", report);
         Assert.Contains("GroupActionsButton.IsEnabled = !IsScopedReadOnly", report);
         Assert.Contains("cursor.IsPartial || contractId<=0", report);
         Assert.Contains("KsWorkspaceProjection.GroupKey(member),key,StringComparison.Ordinal", report);
