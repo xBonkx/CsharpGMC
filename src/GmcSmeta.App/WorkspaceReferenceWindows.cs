@@ -699,9 +699,20 @@ public sealed class TagsWindow : Window
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_tagSession, cursor.ProtocolEpoch,
             c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString,c))));
         _pendingTag = new(command);
-        UpdateScopedControls();
         ContractCellSaveQueue.Receipt ack;
-        try { ack = await queue.EnqueueScoped(prepared, _tagOrder.Reserve()); }
+        OrderedWriteGate.Ticket? reservation = null;
+        try
+        {
+            UpdateScopedControls();
+            reservation = _tagOrder.Reserve();
+            ack = await queue.EnqueueScoped(prepared, reservation);
+        }
+        catch
+        {
+            reservation?.DiscardIfUnused();
+            if (reservation is null || !reservation.HasQueueAdmission) _pendingTag = null;
+            throw;
+        }
         finally { await queue.SealScopedAndDrainAsync(); }
         var result = ack.ScopedResult;
         if (!ack.Saved && !ack.UnknownCommit && result is null)
@@ -709,7 +720,7 @@ public sealed class TagsWindow : Window
             _pendingTag = null;
             throw new InvalidOperationException(ack.Error ?? "Запись не отправлена.");
         }
-        if (!ack.UnknownCommit && result is not null && result.State is
+        if (!ack.UnknownCommit && result is { HasConsistentEvidence: true } && result.State is
             (SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced))
         {
             _pendingTag = null;
@@ -725,7 +736,7 @@ public sealed class TagsWindow : Window
         var nonce = _scopedNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
-        if (result.State == SqlWriteExecutionState.ConfirmedFenced)
+        if (result is { HasConsistentEvidence: true, State: SqlWriteExecutionState.ConfirmedFenced })
         {
             _pendingTag = null;
             _scopedBasis = null;
