@@ -178,7 +178,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             SELECT l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,l.act_id
             FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
             JOIN dbo.contracts c ON c.id=a.contract_id
-            WHERE c.agreement_id=@agreement AND a.id<>@act ORDER BY l.id
+            WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act ORDER BY l.id
             """ : """
             SELECT id,position_id,qty,qty_formula,price,work_price
             FROM dbo.act_lines WHERE act_id=@act ORDER BY id
@@ -193,7 +193,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             var digest=SqlWriteFingerprint.ComputeEvidence(writer=>
             {
                 SqlWriteBinaryCodec.Text(writer,"act-deletion-native-lines-v1");
-                writer.Write(actId);
+                // Agreement witnesses describe the remaining native rows, not
+                // the excluded act. Creation compares before ID allocation to after it.
+                writer.Write(agreementId.HasValue?0L:actId);
                 writer.Write(agreementId.HasValue);
                 if(agreementId.HasValue) writer.Write(agreementId.Value);
                 writer.Write(expectedCount);
@@ -324,6 +326,11 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 KsActNumbering.NextNumber(local,numbering,numbering.Any(a=>a.ContractId!=creation.ContractId)),
                 numbering,current.Scope.ExplicitGroups);
             var previous=local.LastOrDefault();
+            // Rounded overview totals cannot prove that a trigger left peer
+            // quantities, formulas and historical prices unchanged. Reuse the
+            // bounded streaming native witness from deletion, inside this write only.
+            var peerLineCount=current.Scope.Acts.Sum(a=>a.Lines);
+            var peerLines=ReadNativeDeletionLines(conn,tx,0,peerLineCount,agreementId:creation.AgreementId);
             var id=SqlServerActs.ApplyCreate(conn,tx,creation.ContractId,true,period,current.Scope,intent.OperationId);
             // The final legal projection (after creation and audit triggers)
             // replaces the old conditional membership check and detail read.
@@ -332,7 +339,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             if(created is null || created.ContractId!=creation.ContractId || created.Signed ||
                 created.Number!=expectedNumber || created.Date!=period!.Date ||
                 created.PeriodFrom!=period.From || created.PeriodTo!=period.To ||
-                created.Lines!=0 || created.Materials!=0m || created.Smr!=0m ||
+                created.Lines!=0 || created.Total!=0m || created.Ks3Net!=0m || created.Vat!=0m ||
+                created.Materials!=0m || created.Smr!=0m ||
                 created.Transport!=0m || created.Pnr!=0m || created.GrossAdjustmentCents!=0 || created.RowsExact ||
                 created.DsNo!=(previous?.DsNo??"") || created.DsDate!=(previous?.DsDate??"") ||
                 created.DsExtra!=(previous?.DsExtra??"") ||
@@ -347,6 +355,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 createdHeader.Identity.DiscountOverride || createdHeader.Identity.ManualTotalCents!=-1 ||
                 createdHeader.Identity.SectionJson.Length!=0 || createdHeader.Identity.SmrBySystem)
                 throw new InvalidDataException("Новая КС не унаследовала точные исходные суммы и скидку договора.");
+            if(peerLines!=ReadNativeDeletionLines(conn,tx,id,peerLineCount,agreementId:creation.AgreementId))
+                throw new SqlWriteDependencyException("Создание КС-2 изменило точные строки соседних актов.");
             // Native numbering may create a new natural group, but must
             // never pull a new act into an existing saved group, remove or
             // modify a previous act, even when no explicit groups exist.
