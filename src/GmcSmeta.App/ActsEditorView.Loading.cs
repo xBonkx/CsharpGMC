@@ -200,12 +200,14 @@ public partial class ActsEditorView
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(displayed, ownerCursor ?? probeCursor);
-            recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed ?? launchCursor, recoveryBasis);
+            recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, recoveryBasis);
+            recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(launchCursor, recoveryBasis);
             var mayReuse = displayed is null && probeCursor is not null &&
                 ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null;
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,
                 displayed: mayReuse ? null : recoveryBasis,
-                probeCursor: mayReuse ? probeCursor : null, probeKinds: mayReuse ? probeKinds : null);
+                probeCursor: mayReuse ? probeCursor : null, probeKinds: mayReuse ? probeKinds : null,
+                retainedDisplayed: requiredDisplayed);
             var cursor=checkpoint.Cursor;
             // A full reread may recover expired feed history, but must not
             // silently attach an existing editor to a different generation.
@@ -380,7 +382,9 @@ public partial class ActsEditorView
         var scopedEditable = _scopedEditable;
         var ownerCursor = _scopedActFeedCursor ?? ScopedReadCursor ?? _scopedActLaunchCursor;
         var observedCursor = _scopedActFeedCursor;
-        var publishedCursor = ScopedReadCursor;
+        // A failed read or a same-owner rebind revokes edit admission, not
+        // the retention basis of the still-owned local history.
+        var publishedCursor = ScopedReadCursor ?? _scopedHistoryCursor;
         var launchCursor = _scopedActLaunchCursor;
         SqlWriteFeedCursor? acceptedCursor = null;
         bool? publishedTargetsMatch = null;
