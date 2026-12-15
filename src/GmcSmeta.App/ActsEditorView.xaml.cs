@@ -1094,10 +1094,12 @@ public partial class ActsEditorView : UserControl
         var rest = ContextMenuIcons.Create("Закрыть выделенное", "Check");
         rest.Click += (_, _) => { if (CanExecute()) FillRest_Click(sender, new RoutedEventArgs()); };
         var clear = ContextMenuIcons.Create("Убрать выделенное", "X", danger: true);
-        clear.Click += (_, _) => { if (CanExecute()) ClearSelected_Click(sender, new RoutedEventArgs()); };
+        bool CanClear()=>CanExecute() || menuTarget.ScopedNonce is not null &&
+            CanRead() && CanClearScopedSelection(menuRows);
+        clear.Click += (_, _) => { if (CanClear()) ClearSelected_Click(sender, new RoutedEventArgs()); };
         var enabled = CanExecute() && menuRows.Length > 0;
         rest.IsEnabled = enabled;
-        clear.IsEnabled = enabled;
+        clear.IsEnabled = CanClear() && menuRows.Length>0;
         menu.Items.Add(rest);
         menu.Items.Add(clear);
 
@@ -1246,7 +1248,8 @@ public partial class ActsEditorView : UserControl
             }
             if(scopedEdits.Any(edit=>scopedSelection.Any(row=>row.PositionId==edit.PositionId && row.OutOfKp)))
             {
-                ShowActBatchWarning("Групповое удаление с доппозициями требует полного атомарного графа S-01.");
+                if(_sheet is { } mixedSheet)
+                    await ClearScopedMixedAsync(scopedTarget,mixedSheet,scopedSelection,scopedEdits);
                 return;
             }
             await SaveScopedBatchAsync(scopedEdits);
@@ -2064,9 +2067,8 @@ public partial class ActsEditorView : UserControl
         CloseSectionsMenuItem.IsEnabled = editable || scopedBatch;
         FillRestButton.IsEnabled = editable && hasSelection ||
             scopedBatch && GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Any();
-        ClearButton.IsEnabled=FillRestButton.IsEnabled || ScopedExtraDeleteCanSubmit &&
-            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Count(row=>!row.IsSection && row.InAct)==1 &&
-            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Any(ScopedExtraRowAvailable);
+        ClearButton.IsEnabled=_scopedReadNonce is null ? FillRestButton.IsEnabled :
+            CanClearScopedSelection(GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray());
         RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||
             scopedBatch && _scopedInputs?.FullRest is not null;
         var adjustmentAvailable = ActDiscountMenuItem.Visibility == Visibility.Visible &&
