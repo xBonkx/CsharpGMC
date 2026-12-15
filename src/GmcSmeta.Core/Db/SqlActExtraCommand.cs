@@ -721,7 +721,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     {
         var sources=original.QuantitySources?.ToHashSet()??
             throw new SqlWriteDependencyException("Не подтверждены источники формулы доппозиции.");
-        _=RequirePosition(original,positionId);
+        // The zero route has its own protected-link evidence; do not reject
+        // that route merely while deciding the calculated quantity.
+        if(!original.Positions.Any(p=>p.Id==positionId && p.Extra && p.Root) ||
+            original.Lines.Count(l=>l.PositionId==positionId)!=1)
+            throw new SqlWriteDependencyException("Не подтверждена строка доппозиции.");
         var lines=original.Lines.ToDictionary(line=>line.PositionId,
             line=>(QtyFormula:line.Formula,Qty:Money.FromDouble(line.Qty)));
         return ActCommandPolicy.PlanFormulaUpdates(lines,sources,positionId,qty,formula);
