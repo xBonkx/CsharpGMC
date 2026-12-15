@@ -182,7 +182,8 @@ public static class SqlServerSpecUpdate
         // Carry prices from that exact physical root, not a second name
         // lookup which might select an excluded component or a manual row.
         var moveSourceIds = chosen.Where(c => c.Kind == "move_in")
-            .Select(c => c.PositionId ?? throw new DBConcurrencyException("Нет исходной позиции переноса."))
+            .Select(c => c.MatchingIds.Count > 0 ? c.MatchingIds[0] :
+                throw new DBConcurrencyException("Нет исходной позиции переноса."))
             .ToHashSet();
         var sourcePrices = snapshot.Positions
             .Where(p => moveSourceIds.Contains(p.Id) && p.FromSpecification && p.ParentId is null && !p.OutOfKp)
@@ -263,8 +264,8 @@ public static class SqlServerSpecUpdate
             var note = "";
             if (change.Kind == "move_in")
             {
-                if (change.PositionId is not { } sourceId ||
-                    !sourcePrices.TryGetValue(sourceId, out var source))
+                if (change.MatchingIds.Count == 0 ||
+                    !sourcePrices.TryGetValue(change.MatchingIds[0], out var source))
                     throw new DBConcurrencyException("Исходная позиция переноса изменилась.");
                 price = source.Price;
                 purchase = source.PurchasePrice;
