@@ -112,19 +112,22 @@ public partial class EstimateView
             await PollScopedTotalsAsync();
             return;
         }
-        if (!CanPollScopedEstimate()) return;
+        if (!CanPollScopedEstimate() || _scopedReadNonce is not { } nonce ||
+            _estimate is not { } document || _scopedCursor is not { IsPartial: false } displayed) return;
         using var cancellation = new CancellationTokenSource();
         BeginScopedEstimatePoll(EstimateTablePanel, cancellation);
         var token = cancellation.Token;
-        var document = _estimate;
-        var displayed = _scopedCursor;
         var observed = _scopedFeedCursor;
+        var owner = _scopedSession;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
         var publishedRevision = _publishedEstimateRevision;
         var stagesOn = _inlineStagesOn;
         var stageVersion = _inlineStagesVersion;
         var stages = _inlineStagesData;
         bool Current() => !token.IsCancellationRequested && CanPollScopedEstimate() &&
-            ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
+            _scopedReadNonce == nonce && _scopedSession == owner && _sqlConnectionString == connection &&
+            _contractId == contract && ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
             ReferenceEquals(observed, _scopedFeedCursor) && _publishedEstimateRevision == publishedRevision &&
             stagesOn == _inlineStagesOn && stageVersion == _inlineStagesVersion &&
             ReferenceEquals(stages, _inlineStagesData);
@@ -136,14 +139,17 @@ public partial class EstimateView
             var canReuse = stageSnapshotSettled && CanReusePublishedEstimate(publishedRevision, allowInlineStages: stagesOn);
             // Both the complete feed and the fallback projection are read
             // under the same owned Snapshot, while the editor remains usable.
-            var loaded = await ReadOwnedEstimateSnapshotAsync(_scopedReadNonce!, token,
-                canReuse ? observed ?? displayed : null, canReuse ? _scopedFeedKinds : null, publishedRevision);
+            var loaded = await ReadOwnedEstimateSnapshotAsync(nonce, token,
+                canReuse ? observed ?? displayed : null, canReuse ? _scopedFeedKinds : null, publishedRevision,
+                requiredDisplayed: displayed, requiredObserved: observed);
             if (!Current()) return;
+            if (loaded.ScopedCursor is not { IsPartial: false } cursor ||
+                !cursor.IsCompletedContinuationOf(displayed) ||
+                (observed is not null && !cursor.IsCompletedContinuationOf(observed)))
+                throw new SqlWriteDependencyException("Изменилось поколение истории S-01.");
             if (loaded.Estimate is null)
             {
-                if (loaded.ScopedCursor is not null &&
-                    loaded.ScopedCursor.IsCompletedContinuationOf(observed ?? displayed))
-                    _scopedFeedCursor = loaded.ScopedCursor;
+                _scopedFeedCursor = cursor;
                 return;
             }
             // No second SQL read. Existing reload generation and publication
