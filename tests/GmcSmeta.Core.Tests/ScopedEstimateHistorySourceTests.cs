@@ -24,6 +24,21 @@ public sealed class ScopedEstimateHistorySourceTests
         Assert.Contains("_scopedCursor is not { IsPartial: false } cursor", guard);
         Assert.Contains("var steps = undo ? _scopedUndo : _scopedRedo;", guard);
         Assert.Contains("steps.Count == 0", guard);
+        Assert.Contains("var adapter = steps[^1].Command.Adapter;", guard);
+        Assert.Contains("IsScopedStageCommand(adapter)", guard);
+        Assert.Contains("!CanTransferDocument || _inlineStageCommandBusy || _stageEditSession is not null", guard);
+        Assert.Contains("_scopedFeedKinds?.Contains(adapter.Kind) != true", guard);
+        var stages = File.ReadAllText(Path.Combine(app, "EstimateView.InlineStages.cs"));
+        Assert.Contains("_inlineStagesLoading = true;", stages);
+        Assert.Contains("if (_scopedReadNonce is not null) UpdateUndoButtons();", stages);
+        var stageHistory = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedStages.cs"));
+        Assert.Contains("allocation.CreateInverse(_scopedSession, result, Guid.NewGuid())", stageHistory);
+        Assert.Contains("money.CreateInverse(_scopedSession, result, Guid.NewGuid())", stageHistory);
+        foreach (var adapterType in new[] { "SqlStageRenameCommand", "SqlStageAllocationCommand", "SqlStageTargetCommand" })
+        {
+            Assert.Contains(adapterType + " ", history[end..]);
+            Assert.Contains("CreateInverse(_scopedSession, previous.Result, operation)", history[end..]);
+        }
         Assert.Contains("steps[^1].Command.Intent", guard);
         Assert.Contains("source.ClientSessionId == _scopedSession && source.ProtocolEpoch == cursor.ProtocolEpoch", guard);
         Assert.Contains("if (!ScopedHistoryReady(undo)) return;", history[end..]);
