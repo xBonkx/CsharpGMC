@@ -111,5 +111,16 @@ public sealed class SqlWriteNotificationTests
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(Guid.NewGuid(), -1, 0, 1));
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(Guid.NewGuid(), 0, -1, 1));
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(Guid.NewGuid(), 0, 0, 0));
+
+        // Terminal journal rows without notifications must obey the same SQL key order.
+        var first = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var second = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        Assert.True(SqlWriteFeedCursor.IsAfter(10, first, 10, second));
+        Assert.False(SqlWriteFeedCursor.IsAfter(10, second, 10, first));
+        Assert.False(SqlWriteFeedCursor.IsAfter(10, first, 10, first));
+        Assert.False(SqlWriteFeedCursor.IsAfter(10, null, 10, first));
+        Assert.False(SqlWriteFeedCursor.IsAfter(10, first, 9, second));
+        Assert.False(SqlWriteFeedCursor.IsAfter(10, first, 11, Guid.Empty));
+        Assert.True(SqlWriteFeedCursor.IsAfter(10, second, 11, first));
     }
 }
