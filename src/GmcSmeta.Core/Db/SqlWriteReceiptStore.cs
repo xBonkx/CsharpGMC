@@ -86,7 +86,8 @@ public static class SqlWriteReceiptStore
         // operation. A malformed or interrupted read leaves the outcome unknown.
         var session = reader.GetGuid(0);
         var hash = (byte[])reader.GetValue(1);
-        if (hash.Length != 32) throw new InvalidDataException("Invalid journal request hash.");
+        if (session == Guid.Empty || hash.Length != 32)
+            throw new InvalidDataException("Invalid journal request identity.");
         if (session != intent.ClientSessionId ||
             !hash.SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)))
         {
