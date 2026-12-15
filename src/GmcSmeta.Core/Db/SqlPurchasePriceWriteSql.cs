@@ -153,8 +153,10 @@ internal static class SqlPurchasePriceWriteSql
         // identity join cannot establish that extra_json still has that role.
         if (field == SqlPositionNumericField.ManualArea) sql.Append(",p.extra_json");
         sql.Append(" FROM @actual a ").Append(SqlPlainPositionWriteIdentity.FinalJoin(requireInEstimate,
-            SqlPositionNumericPolicy.RequiresUnsigned(field), edits[0].Original.Identity.Schema32Fixture))
-            .AppendLine(" ORDER BY a.id;");
+            SqlPositionNumericPolicy.RequiresUnsigned(field), edits[0].Original.Identity.Schema32Fixture));
+        if (field == SqlPositionNumericField.ManualArea)
+            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.ManualAreaReceiptEligibility);
+        sql.AppendLine(" ORDER BY a.id;");
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
         var witness = new SqlNativeValueWitness();
