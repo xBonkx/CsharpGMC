@@ -400,7 +400,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 formula=reader.GetString(9);
                 if(formula.Length>1024 || (!fullFormulaScope && formula.Length!=0))
                     throw new SqlWriteDependencyException("Formula outside exact reviewed graph.");
-                if(Amount(quantity)<=0.000001m || !Reversible(quantity))
+                if((fullFormulaScope ? NativeAmount(quantity) : Amount(quantity))<=0.000001m ||
+                    (!fullFormulaScope && !Reversible(quantity)))
                     throw new SqlWriteDependencyException("Existing line quantity is not exactly reversible.");
                 var nativePrice=Native(7);
                 var nativeWork=Native(8);
@@ -662,6 +663,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
         var linkedExtras=original.EvidenceExtras.ToDictionary(l=>l.PositionId);
         var extraQuantities=new Dictionary<long,(decimal Qty,string Formula,bool FromEdit)>();
+        var ordinaryQuantities=new Dictionary<long,decimal>();
         foreach(var extra in linkedExtras.Values)
             lines.Add(extra.PositionId,(extra.Formula,Amount(extra.Quantity)));
 
@@ -691,12 +693,18 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     throw new ArgumentOutOfRangeException(nameof(edits),"Formula quantity exceeds remaining KP balance.");
                 if(linkedExtras.ContainsKey(pid))
                     extraQuantities[pid]=(newQty,formula,fromEdit || extraQuantities.GetValueOrDefault(pid).FromEdit);
+                else
+                    ordinaryQuantities[pid]=newQty;
                 if(newQty<=0.000001m) lines.Remove(pid);
                 else lines[pid]=(formula,Money.FromDouble((double)newQty));
             }
         }
-        SqlWriteValue DesiredQuantity(Row row)=>SqlWriteValue.From(
-            lines.TryGetValue(row.PositionId,out var planned) ? (object)(double)planned.Qty : null);
+        // The sequential calculator sees the legacy six-decimal conversion
+        // after each edit, but SQL persists the original calculated value.
+        // Never rewrite an untouched native quantity from its rounded input.
+        SqlWriteValue DesiredQuantity(Row row)=>ordinaryQuantities.TryGetValue(row.PositionId,out var planned)
+            ? SqlWriteValue.From(planned<=0.000001m ? null : (object)(double)planned)
+            : row.Quantity;
         var changes=original.Rows.SelectMany(row=>new SqlWriteChange[]
         {
             new(row.Target,row.Quantity,DesiredQuantity(row)),
@@ -792,17 +800,20 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             SqlActSignatureCommand.Digest(current.LinkedExtraEvidence)!=SqlActSignatureCommand.Digest(original.LinkedExtraEvidence) ||
             !Equals(current.PositionalSmr,original.PositionalSmr))
             throw new SqlWriteDependencyException("Act legal identity, positional SMR or other-act remaining quantity changed.");
+        // The common executor already holds the shared protocol lock.
+        // Mixed operations must not bypass a disabled constituent writer.
+        if(fullRest is not null) RequireConstituent(SqlActChargeCommand.FixtureKind);
+        if(extraPlan is not null) RequireConstituent(SqlActExtraCommand.FixtureKind);
+
+        void RequireConstituent(string kind)
+        {
+            using var admitted=new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1",conn,tx);
+            admitted.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=kind;
+            if(SqlInteger.RequireInt32(admitted.ExecuteScalar())!=1)
+                throw new SqlWriteDependencyException("Constituent KS writer is not admitted.");
+        }
         if(fullRest is not null)
         {
-            // The common executor already holds the shared protocol lock.
-            // Requiring the charge kind here prevents bypassing its disable
-            // switch without introducing another outer adapter kind.
-            using(var admitted=new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1",conn,tx))
-            {
-                admitted.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlActChargeCommand.FixtureKind;
-                if(SqlInteger.RequireInt32(admitted.ExecuteScalar())!=1)
-                    throw new SqlWriteDependencyException("Direct charge writer is not admitted.");
-            }
             var (totals,_)=Totals.ReadOneWithRules(conn,checked((int)header.Identity.ContractId),default,tx,32);
             var acts=SqlServerActs.ActsOfVersion(conn,header.Identity.ContractId,tx,32);
             var currentBalance=CaptureFullRest(current,totals ??
@@ -859,7 +870,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 restoredPrices.Add(row.PositionId,(historicalPrice,historicalWork));
             if(changed)
             {
-                desired.Add((row.PositionId,Amount(change.Desired)));
+                desired.Add((row.PositionId,change.Desired.Value is null ? 0m :
+                    original.FullFormulaScope ? NativeAmount(change.Desired) : Amount(change.Desired)));
                 formulas?.Add(row.PositionId,expression);
             }
         }
