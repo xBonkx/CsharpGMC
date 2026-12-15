@@ -17,7 +17,7 @@ public partial class OrdersWindow : Window
     private CancellationTokenSource? _initialCancellation;
     private CancellationTokenSource? _historyOpenCancellation;
     private bool _closed;
-    private Func<bool> _legacyAdmission = () => false;
+    private readonly Func<bool> _legacyAdmission = () => false;
     private bool LegacyAdmissionCurrent => !_closed && _legacyAdmission();
     private readonly long _objectId;
     private readonly long? _documentId;
@@ -50,10 +50,11 @@ public partial class OrdersWindow : Window
         _legacyAdmission = () => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString);
     }
 
-    public OrdersWindow(SqlServerPeopleAccess database, long objectId, Func<bool> legacyAdmission)
+    public OrdersWindow(SqlServerPeopleAccess database, long objectId, Func<bool>? legacyAdmission = null)
         : this(_ => database, objectId, null)
     {
-        _legacyAdmission = legacyAdmission ?? throw new ArgumentNullException(nameof(legacyAdmission));
+        // A database-only compatibility caller cannot prove a shell connection.
+        _legacyAdmission = legacyAdmission ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, null));
     }
 
     private OrdersWindow(Func<CancellationToken, SqlServerPeopleAccess> createDatabase, long objectId, long? documentId)
@@ -78,7 +79,7 @@ public partial class OrdersWindow : Window
     private async Task InitializeAsync(Func<CancellationToken, SqlServerPeopleAccess> createDatabase)
     {
         if (_closed || !_initializing || _initialCancellation is not null) return;
-        if (!LegacyAdmissionCurrent) { Close(); return; }
+        if (!LegacyAdmissionCurrent) { StatusInfo.Text = "Допуск изменился. Откройте окно заново."; return; }
         using var cancellation = new CancellationTokenSource();
         _initialCancellation = cancellation;
         var token = cancellation.Token;
@@ -115,7 +116,7 @@ public partial class OrdersWindow : Window
                     Templates: templates, LastResponsible: lastResponsible);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
-            if (!LegacyAdmissionCurrent) { Close(); return; }
+            if (!LegacyAdmissionCurrent) { StatusInfo.Text = "Допуск изменился. Откройте окно заново."; return; }
             _db = snapshot.Db;
             _site = snapshot.Site;
             _people = snapshot.People;

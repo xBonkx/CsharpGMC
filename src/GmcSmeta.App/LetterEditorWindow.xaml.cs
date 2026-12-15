@@ -26,7 +26,7 @@ public partial class LetterEditorWindow : Window
     private void RequireLegacyAdmission()
     {
         if (!LegacyAdmissionCurrent)
-            throw new InvalidOperationException("Допуск к записи письма изменился. Откройте окно заново.");
+            throw new DBConcurrencyException("Допуск к записи письма изменился. Откройте окно заново.");
     }
 
     private void MarkCommitUncertain(LetterCommitUncertainException ex, string? recovery = null)

@@ -9,8 +9,7 @@ public class PeopleWindow : Window
 
     public PeopleWindow(string connectionString, long? objectId = null)
     {
-        _view = new PeopleView(connectionString, objectId, legacyAdmission: () =>
-            MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));
+        _view = new PeopleView(connectionString, objectId);
         Title = _view.Title;
         Width = 1200;
         Height = 760;
@@ -21,6 +20,7 @@ public class PeopleWindow : Window
         Loaded += (_, _) => WindowState = WindowState.Maximized;
         _view.CloseRequested += Close;
         Closing += (_, e) => { if (!_view.TryLeave()) e.Cancel = true; };
+        ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _view.HasPendingMutation);
         Closed += (_, _) => _view.CloseView();
     }
 }

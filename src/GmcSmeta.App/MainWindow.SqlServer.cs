@@ -14,18 +14,20 @@ public partial class MainWindow
 
     // Modal and compatibility service hosts use the same live shell admission.
     // Call only on the owning Dispatcher, before handing work to a worker.
-    internal static bool LegacyServiceAdmissionCurrent(Window window, string connection)
+    internal static bool LegacyServiceAdmissionCurrent(Window window, string? connection)
     {
         window.Dispatcher.VerifyAccess();
         for (Window? owner = window; owner is not null; owner = owner.Owner)
             if (owner is MainWindow shell)
                 return shell.LegacyServiceConnectionCurrent(connection);
-        return Application.Current?.MainWindow is not MainWindow main ||
-            main.LegacyServiceConnectionCurrent(connection);
+        var application = Application.Current;
+        return application is null || application.Dispatcher.CheckAccess() &&
+            (application.MainWindow is not MainWindow main || main.LegacyServiceConnectionCurrent(connection));
     }
 
-    private bool LegacyServiceConnectionCurrent(string connection) =>
-        !_startupClosed && SqlWritesEnabled && connection == _sqlConnectionString;
+    private bool LegacyServiceConnectionCurrent(string? connection) =>
+        connection is not null && Dispatcher.CheckAccess() && !_startupClosed &&
+        SqlWritesEnabled && connection == _sqlConnectionString;
 
     // Inherit only an explicitly admitted owned editor. Once inherited, the
     // shell cannot silently route subsequent object/document actions to legacy.

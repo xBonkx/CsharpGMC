@@ -42,7 +42,8 @@ public partial class PeopleView : UserControl
     private Window OwnerWindow => Window.GetWindow(this) ?? throw new InvalidOperationException("Справочник не открыт.");
     internal event Action? CloseRequested;
     private readonly Func<bool>? _legacyAdmission;
-    private bool LegacyAdmissionCurrent => _legacyAdmission?.Invoke() ?? true;
+    private bool LegacyAdmissionCurrent => _legacyAdmission?.Invoke() == true;
+    internal bool HasPendingMutation => _operationBusy || _inlinePending;
     internal bool CanRestart => !_operationBusy && !_inlinePending && !_loading &&
         !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
 
@@ -54,7 +55,8 @@ public partial class PeopleView : UserControl
         _loading = true;
         InitializeComponent();
         _objectId = objectId;
-        _legacyAdmission = legacyAdmission;
+        _legacyAdmission = legacyAdmission ?? (() =>
+            Window.GetWindow(this) is { } owner && MainWindow.LegacyServiceAdmissionCurrent(owner, connectionString));
         TitleText.Text = Title;
         SubtitleText.Text = IsAccess ?
             "Отметьте людей и автомобили для выбранного объекта. История каждого объекта независима." :
@@ -101,6 +103,7 @@ public partial class PeopleView : UserControl
     private async Task InitializeAsync(string connectionString, UIElement content)
     {
         if (_closed || !_loading || _initialCancellation is not null) return;
+        if (!LegacyAdmissionCurrent) { HintText.Text = "Допуск изменился. Откройте справочник заново."; return; }
         using var cancellation = new CancellationTokenSource();
         _initialCancellation = cancellation;
         var token = cancellation.Token;
@@ -118,6 +121,7 @@ public partial class PeopleView : UserControl
                     History: data.History, Directory: data.Directory);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
+            if (!LegacyAdmissionCurrent) { HintText.Text = "Допуск изменился. Откройте справочник заново."; return; }
             HintText.Text = "Двойной щелчок или F2 — редактировать ячейку; Enter — сохранить, Esc — отменить.";
             _db = snapshot.Db;
             _site = snapshot.Site;
