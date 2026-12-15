@@ -472,21 +472,6 @@ public partial class EstimateView
                                 numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
                     }
                 }
-            // Manual m² of an ordinary component does not change its root.
-            // Read only that nullable scalar and native owner, not material prices.
-            if (primaryAdmitted)
-                foreach (var chunk in areaIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
-                {
-                    token.ThrowIfCancellationRequested();
-                    var areas = SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn, tx,
-                        chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget);
-                    foreach (var area in areas)
-                    {
-                        if (area.ProtocolEpoch != expectedEpoch)
-                            throw new SqlWriteDependencyException("Изменилось поколение исходной площади S-01.");
-                        numbers.Add((area.PositionId, "area_manual"), SqlScopedNumericCell.From(area));
-                    }
-                }
             // The combined plain projection already carries root colors. Read
             // only missing eligible colors (including direct components), in
             // this same Snapshot, without fetching unrelated cost-note text.
@@ -504,6 +489,32 @@ public partial class EstimateView
                         additionalText.Add((color.PositionId, color.Field), color);
                     }
                 }
+            // Manual m² of an ordinary component does not change its root.
+            // Optional area evidence must not consume the budget required
+            // by the already supported note/color/financial projections.
+            if (primaryAdmitted && areaIds.Length != 0)
+            {
+                var areaBudget = budget.Fork();
+                var areas = new List<SqlPurchasePriceOriginal>();
+                try
+                {
+                    foreach (var chunk in areaIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        foreach (var area in SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn, tx,
+                            chunk.Select(id => ((long)contractId, id)).ToArray(), token, areaBudget))
+                        {
+                            if (area.ProtocolEpoch != expectedEpoch)
+                                throw new SqlWriteDependencyException("Изменилось поколение исходной площади S-01.");
+                            areas.Add(area);
+                        }
+                    }
+                    // Publish only the completely captured optional set.
+                    foreach (var area in areas)
+                        numbers.Add((area.PositionId, "area_manual"), SqlScopedNumericCell.From(area));
+                }
+                catch (SqlWriteDependencyException) { /* component area remains read-only */ }
+            }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication
         return new(notes, numbers, additionalText);
