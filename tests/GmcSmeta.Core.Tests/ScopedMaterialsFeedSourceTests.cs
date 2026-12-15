@@ -17,6 +17,9 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("!result.Checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)", route);
         Assert.Contains("_materialsFeedObserved = scoped.Cursor;", route);
         Assert.Contains("_materialsFeedBasis = scoped.Cursor;", route);
+        Assert.Contains("_materialsFeedKinds = scoped.EnabledKinds;", route);
+        Assert.Contains("checkpoint.Cursor, checkpoint.EnabledKinds, ct, stageGroupHint", route);
+        Assert.Contains("var probeKinds = sameBasis ? _materialsFeedKinds : null;", route);
         var revoke=route.IndexOf("_scopedMaterialsCursor = null;",StringComparison.Ordinal);
         Assert.True(revoke>=0);
         Assert.DoesNotContain("_materialsFeedObserved = null",route);

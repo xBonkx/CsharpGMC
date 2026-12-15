@@ -44,8 +44,8 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.True(load>=0 && scoped>load && legacy>scoped);
         var branch=code[scoped..legacy];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async",branch);
-        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, owner)",branch);
-        Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, cursor, ct, stageGroupHint)",branch);
+        Assert.Contains("CaptureOwnedProjectionCheckpoint(conn, tx, ct, owner)",branch);
+        Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, cursor, checkpoint.EnabledKinds, ct, stageGroupHint)",branch);
         var feed=Read("EstimateView.ScopedMaterialsFeed.cs","GmcSmeta.App");
         Assert.Contains("MaterialsDataInSnapshot(conn, tx, contract, token)",feed);
         Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token)",feed);
@@ -57,6 +57,8 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("if (_scopedReadNonce is not null) return;",branch);
         Assert.Contains("_scopedEstimatePollCancellation?.Cancel();",code[load..scoped]);
         Assert.Contains("_materialsCellBaseline = null",feed);
+        Assert.Contains("_materialsFeedKinds = scoped.EnabledKinds;",feed);
+        Assert.DoesNotContain("_materialsFeedKinds = null;",feed);
         Assert.DoesNotContain("RevisionAsync",branch);
         Assert.DoesNotContain("ReadCellWriteBaseline",branch);
         var endSnapshot=branch.IndexOf("}, token);",StringComparison.Ordinal);

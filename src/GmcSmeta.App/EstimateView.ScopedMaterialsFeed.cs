@@ -17,18 +17,18 @@ public partial class EstimateView
 
     private SqlTotalsArticleOriginal? _scopedMaterialsArticles;
     private sealed record ScopedMaterialsSnapshot(SqlWriteFeedCursor Cursor, CostMaterialsData Data, ScopedCells? Cells,
-        SqlTotalsArticleOriginal? Articles);
+        SqlTotalsArticleOriginal? Articles, IReadOnlySet<string> EnabledKinds);
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
-        string nonce, int contract, string kind, SqlWriteFeedCursor cursor, CancellationToken token,
-        bool stageGroupHint = false)
+        string nonce, int contract, string kind, SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds,
+        CancellationToken token, bool stageGroupHint = false)
     {
         var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token);
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
             includeTransportNote: true, stageGroupHint: stageGroupHint); }
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
-        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token), articles);
+        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token), articles, enabledKinds);
     }
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
@@ -68,7 +68,7 @@ public partial class EstimateView
         _scopedMaterialsCursor = scoped.Cursor;
         _materialsFeedBasis = scoped.Cursor;
         _materialsFeedObserved = scoped.Cursor;
-        _materialsFeedKinds = null;
+        _materialsFeedKinds = scoped.EnabledKinds;
     }
 
     private bool CanPollScopedMaterials() =>
@@ -124,7 +124,7 @@ public partial class EstimateView
                     probeCursor: probeCursor, probeKinds: probeKinds);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                     checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)
-                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint.Cursor, ct, stageGroupHint) : null;
+                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint.Cursor, checkpoint.EnabledKinds, ct, stageGroupHint) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!Current()) return;
