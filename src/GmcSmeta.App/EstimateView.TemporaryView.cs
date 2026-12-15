@@ -111,6 +111,8 @@ public partial class EstimateView
                 : positionOrderBasis is not null && ScopedPositionOrderBasisCurrent(positionOrderBasis));
         bool ScopedRenameReady() => sectionContext is not null &&
             ScopedSectionContextCurrent(sectionContext, reorder: false);
+        bool ScopedSystemSmrReady() => sectionContext is not null && !_scopedSystemAmountPromptBusy &&
+            ScopedSystemAmountReady(sectionContext);
         var emptyDocument = hit is null && _rows.Count == 0 && selection.Length == 0;
         var menu = new ContextMenu();
         if (HasCellRecovery)
@@ -274,9 +276,14 @@ public partial class EstimateView
             Add("Копировать систему…", () => CopySection_Click(this, new RoutedEventArgs()),
                 canWrite && ordinaryAnchor && CopySourceSystem(selected) is not null, glyph: "Copy");
             if (selected is { IsSystem: true, IsVirtual: false })
+            {
                 Add("Переименовать систему", () => RenameSection_Click(this, new RoutedEventArgs()),
                     canWrite && ordinaryAnchor || ScopedRenameReady(), "F2", glyph: "Edit",
                     writeGuard: _scopedReadNonce is null ? null : ScopedRenameReady);
+                if (sectionContext is not null && document?.SmrMode == "systems")
+                    Add("Изменить сумму СМР системы…", () => _ = EditScopedSystemAmountAsync(sectionContext),
+                        ScopedSystemSmrReady(), glyph: "Edit", writeGuard: ScopedSystemSmrReady);
+            }
         }
         if (selected is { IsAreaSummary: true, IsVirtual: false })
             Add("Развернуть эту строку м² обратно", () => ExpandArea(selected.Id), canWrite && singleReal, glyph: "Undo");
