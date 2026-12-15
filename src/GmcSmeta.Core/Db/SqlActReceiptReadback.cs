@@ -1,5 +1,4 @@
 using System.Data;
-using System.Data.Common;
 using System.Globalization;
 using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
@@ -71,7 +70,7 @@ internal static class SqlActReceiptReadback
                 a.ds_no,a.ds_date,a.ds_extra,a.smr_amount,a.transport_amount,a.pnr_amount,
                 a.discount_override,CONVERT(bigint,a.manual_total_cents),a.discount_percent,
                 a.smr_by_system,a.section_amounts_json,
-                (SELECT COUNT_BIG(*) FROM dbo.act_lines al WHERE al.act_id=@act)
+                CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.act_id=@act) THEN 1 ELSE 0 END)
             FROM (VALUES(1)) k(n) LEFT JOIN dbo.acts a ON a.id=@act;
             """,conn,tx);
         sql.Parameters.Add("@contract",SqlDbType.BigInt).Value=contractId;
@@ -81,7 +80,7 @@ internal static class SqlActReceiptReadback
             BindKeys(sql,"@positions",positions.Keys);
             sql.CommandText += """
                 SELECT k.id,p.id,sy.contract_id,p.parent_id,p.out_of_kp,p.name,p.unit,p.qty,p.price,
-                    CONVERT(int,p.[order]),p.num,al.id,al.qty,al.qty_formula,al.price,al.work_price
+                    CONVERT(int,p.[order]),p.num,al.id,al.qty,al.qty_formula,al.price,al.work_price,ISNULL(p.work_price,0)
                 FROM (SELECT x.n.value('@id','bigint') AS id FROM @positions.nodes('/ids/i') x(n)) k
                 LEFT JOIN dbo.positions p ON p.id=k.id LEFT JOIN dbo.systems sy ON sy.id=p.system_id
                 LEFT JOIN dbo.act_lines al ON al.position_id=p.id AND al.act_id=@act;
@@ -106,6 +105,7 @@ internal static class SqlActReceiptReadback
         }
         using var registration=SqlReadCancellation.Register(sql,token);
         using var reader=SqlReadCancellation.ExecuteReader(sql,token);
+        var witness=new SqlNativeValueWitness();
         if (!reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(1)) return false;
         var objectId=SqlInteger.ReadInt64(reader,0);
         var agreementId=SqlInteger.ReadInt64(reader,1);
@@ -115,7 +115,7 @@ internal static class SqlActReceiptReadback
         var exists=!reader.IsDBNull(0);
         var deleting=header.Any(c=>c.Target.Field=="exists" && c.After.MatchesNative(false));
         if (exists && (reader.IsDBNull(1) || SqlInteger.ReadInt64(reader,1)!=contractId) ||
-            deleting && (exists || SqlInteger.ReadInt64(reader,18)!=0) || !deleting && !exists ||
+            deleting && (exists || reader.GetBoolean(18)) || !deleting && !exists ||
             createdActId>0 && !creation) return false;
         foreach (var change in header)
         {
@@ -132,7 +132,7 @@ internal static class SqlActReceiptReadback
                 "pnr_amount"=>12,"discount_override"=>13,"manual_total_cents"=>14,
                 "discount_percent"=>15,"smr_by_system"=>16,"section_amounts_json"=>17,_=>-1
             };
-            if (!exists || ordinal<0 || !MatchesNative(change.After,reader,ordinal)) return false;
+            if (!exists || ordinal<0 || !witness.Matches(reader,ordinal,change.After)) return false;
         }
         if (reader.Read()) return false;
         if (positions.Count!=0)
@@ -166,6 +166,19 @@ internal static class SqlActReceiptReadback
                         if(!change.After.MatchesNative("")) return false;
                         continue;
                     }
+                    // Historical values are optional only when there is no
+                    // line or the native rate is equal to the current source.
+                    // Preserve the writer's logical NULL convention.
+                    if (field is "logical_historical_price" or "logical_historical_work_price" &&
+                        change.After.Value is null)
+                    {
+                        var historical=field=="logical_historical_price" ? 14 : 15;
+                        var source=historical==14 ? 8 : 16;
+                        if(hasLine && (reader.IsDBNull(historical) || reader.IsDBNull(source) ||
+                            !SqlWriteValue.From(reader.GetDouble(source)).MatchesNative(reader.GetDouble(historical))))
+                            return false;
+                        continue;
+                    }
                     var ordinal=field switch
                     {
                         "name" or "extra_name"=>5,"unit" or "extra_unit"=>6,"qty" or "extra_qty"=>7,
@@ -173,9 +186,9 @@ internal static class SqlActReceiptReadback
                         "logical_qty"=>12,"logical_formula"=>13,"logical_historical_price"=>14,
                         "logical_historical_work_price"=>15,_=>-1
                     };
-                    if(ordinal<0 || !MatchesNative(change.After,reader,ordinal) ||
-                        field=="extra_qty" && !MatchesNative(change.After,reader,12) ||
-                        field=="extra_price" && !MatchesNative(change.After,reader,14)) return false;
+                    if(ordinal<0 || !witness.Matches(reader,ordinal,change.After) ||
+                        field=="extra_qty" && !witness.Matches(reader,12,change.After) ||
+                        field=="extra_price" && !witness.Matches(reader,14,change.After)) return false;
                 }
             }
             if (positions.Count!=0) return false;
@@ -206,7 +219,7 @@ internal static class SqlActReceiptReadback
                         continue;
                     }
                     var ordinal=field switch { "qty"=>5,"qty_formula"=>6,"price"=>7,_=>-1 };
-                    if(ordinal<0 || !MatchesNative(change.After,reader,ordinal)) return false;
+                    if(ordinal<0 || !witness.Matches(reader,ordinal,change.After)) return false;
                 }
             }
             if(lines.Count!=0) return false;
@@ -247,7 +260,4 @@ internal static class SqlActReceiptReadback
         nativeField="logical_"+suffix;
         return true;
     }
-
-    private static bool MatchesNative(SqlWriteValue expected,DbDataReader reader,int ordinal) =>
-        expected.MatchesNative(reader.IsDBNull(ordinal)?null:reader.GetValue(ordinal));
 }
