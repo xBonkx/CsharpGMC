@@ -60,6 +60,16 @@ public sealed class ScopedStageSourceOwnershipTests
         var audit = bulk.IndexOf("SqlServerDatabase.LogPositionChanges", StringComparison.Ordinal);
         var refresh = bulk.IndexOf("RefreshAllocationMoneyAndRest", StringComparison.Ordinal);
         Assert.True(apply >= 0 && audit > apply && refresh > audit);
+        var inline = bulk.IndexOf("DeleteScopedAllocationBatch(conn, tx, [edit]);", StringComparison.Ordinal);
+        var inlinePrune = bulk.IndexOf("DropScopedEmptySystem(conn, tx, fullId, stageId, prior.SystemId);",
+            StringComparison.Ordinal);
+        var positive = bulk.IndexOf("SetQtyCore(conn, tx, stageId, fullId", StringComparison.Ordinal);
+        Assert.True(inline > apply && inlinePrune > inline && positive > inlinePrune && audit > positive);
+        Assert.Contains("if (SqlStageAllocationCommand.Removes(input))", bulk);
+        Assert.Contains("if (!SqlStageAllocationCommand.Removes(edit.Input))", bulk);
+        Assert.Contains("if (input.Inline)", bulk[inline..inlinePrune]);
+        Assert.DoesNotContain("RequireNoAllocationCascade(", bulk);
+        Assert.DoesNotContain("DropStageRow(", bulk);
         var prune = bulk.IndexOf("PruneOwnedAllocationSections(conn, tx, fullId, prune);", StringComparison.Ordinal);
         Assert.True(prune > audit && refresh > prune);
         Assert.Contains("Owned section contains peer rows or links", bulk);
