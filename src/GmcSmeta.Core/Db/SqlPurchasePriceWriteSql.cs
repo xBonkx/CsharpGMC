@@ -155,8 +155,12 @@ internal static class SqlPurchasePriceWriteSql
         // Manual area is valid only on a nonsummary row. OUTPUT and the
         // identity join cannot establish that extra_json still has that role.
         if (field == SqlPositionNumericField.ManualArea) sql.Append(",p.extra_json");
-        if (componentNumeric && field == SqlPositionNumericField.Quantity)
-            sql.Append(',').Append(SqlPlainPositionRead.ComponentParentExtra);
+        if (componentNumeric)
+        {
+            sql.Append(",p.extra_json");
+            if (field == SqlPositionNumericField.Quantity)
+                sql.Append(',').Append(SqlPlainPositionRead.ComponentParentExtra);
+        }
         sql.Append(" FROM @actual a ").Append(SqlPlainPositionWriteIdentity.FinalJoin(requireInEstimate,
             SqlPositionNumericPolicy.RequiresUnsigned(field), edits[0].Original.Identity.Schema32Fixture));
         if (field == SqlPositionNumericField.ManualArea)
@@ -167,8 +171,7 @@ internal static class SqlPurchasePriceWriteSql
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
         var witness = new SqlNativeValueWitness();
-        var areaBudget = field == SqlPositionNumericField.ManualArea ||
-            componentNumeric && field == SqlPositionNumericField.Quantity ? new SqlFeedProjectionBudget() : null;
+        var areaBudget = field == SqlPositionNumericField.ManualArea || componentNumeric ? new SqlFeedProjectionBudget() : null;
         return new SqlWriteReceipt(intent, Actual());
 
         IEnumerable<SqlWriteAppliedChange> Actual()
@@ -192,7 +195,9 @@ internal static class SqlPurchasePriceWriteSql
                     throw new InvalidDataException("Physical numeric evidence mismatch.");
                 if (areaBudget is not null &&
                     (field == SqlPositionNumericField.ManualArea || edit.Original.Identity.ComponentNumeric) &&
-                    !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 5, areaBudget))
+                    (!SqlPurchasePriceOriginal.IsPlainManualArea(reader, 5, areaBudget) ||
+                     edit.Original.Identity.ComponentNumeric && field == SqlPositionNumericField.Quantity &&
+                     !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 6, areaBudget)))
                     throw new InvalidDataException("Area row or component parent became a summary.");
                 if (hasFormula)
                 {
