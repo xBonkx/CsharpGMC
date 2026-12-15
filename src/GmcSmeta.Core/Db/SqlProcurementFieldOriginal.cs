@@ -9,7 +9,7 @@ public sealed class SqlProcurementFieldOriginal
 {
     internal SqlNoteWriteBaseline Identity { get; }
     internal SqlSectionIdentity? LegalOwner { get; }
-    internal long? LegalParentId { get; }
+    internal long? NativeParentId { get; }
     internal bool? LegalOutOfKp { get; }
     internal sealed record BaseEvidence(string Kind, long? AgreementId, long? CompanyId);
     internal BaseEvidence? LegalBase { get; }
@@ -39,7 +39,7 @@ public sealed class SqlProcurementFieldOriginal
         Field == other.Field && ProcurementId == other.ProcurementId &&
         SqlPlainPositionRead.SameIdentity(Identity, other.Identity) &&
         Equals(LegalOwner, other.LegalOwner) && Equals(LegalBase, other.LegalBase) &&
-        LegalParentId == other.LegalParentId && LegalOutOfKp == other.LegalOutOfKp;
+        NativeParentId == other.NativeParentId && LegalOutOfKp == other.LegalOutOfKp;
 
     internal bool SameEvidence(SqlProcurementFieldOriginal other) =>
         SameOwnership(other) && Value.Equals(other.Value) && Equals(Companion, other.Companion) &&
@@ -47,12 +47,13 @@ public sealed class SqlProcurementFieldOriginal
 
     internal SqlProcurementFieldOriginal(SqlNoteWriteBaseline identity, long procurementId,
         SqlProcurementField field, SqlWriteValue value, SqlWriteValue? companion, string? supplierName = null,
-        SqlSectionIdentity? legalOwner = null, long? legalParentId = null, bool? legalOutOfKp = null,
-        BaseEvidence? legalBase = null)
+        SqlSectionIdentity? legalOwner = null, long? nativeParentId = null, bool? legalOutOfKp = null,
+        BaseEvidence? legalBase = null, bool materialSupplier = false)
     {
-        if (legalOwner is null && (legalParentId is not null || legalOutOfKp is not null) ||
+        if (materialSupplier && (!identity.Schema32Fixture || field != SqlProcurementField.Supplier) ||
+            legalOwner is null && (nativeParentId is not null && !materialSupplier || legalOutOfKp is not null) ||
             (legalOwner?.BaseContractId is not null) != (legalBase is not null) ||
-            legalParentId is <= 0 || legalParentId == identity.PositionId)
+            nativeParentId is <= 0 || nativeParentId == identity.PositionId)
             throw new InvalidDataException("Invalid legal procurement row ownership.");
         if (legalOwner is not null && (!identity.Schema32Fixture || legalOwner.ContractId != identity.ContractId ||
             legalOwner.ObjectId != identity.ObjectId || legalOwner.ProtocolEpoch != identity.ProtocolEpoch ||
@@ -61,7 +62,7 @@ public sealed class SqlProcurementFieldOriginal
                 legalBase.AgreementId != legalOwner.AgreementId &&
                 !(legalBase.Kind == "kp" && legalBase.AgreementId is null))))
             throw new InvalidDataException("Invalid legal procurement ownership.");
-        LegalOwner = legalOwner; LegalParentId = legalParentId; LegalOutOfKp = legalOutOfKp; LegalBase = legalBase;
+        LegalOwner = legalOwner; NativeParentId = nativeParentId; LegalOutOfKp = legalOutOfKp; LegalBase = legalBase;
         if (SqlProcurementFieldPolicy.IsScreenDetail(field) && !identity.Schema32Fixture)
             throw new InvalidDataException("Details require owned procurement admission.");
         if (procurementId <= 0) throw new InvalidDataException("Missing procurement identity.");
@@ -121,7 +122,8 @@ public sealed class SqlProcurementFieldOriginal
     }
 
     internal static IReadOnlyList<SqlProcurementFieldOriginal> ReadCurrent(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlProcurementField field, bool schema32Fixture = false)
+        IReadOnlyList<(long ContractId, long PositionId)> targets, SqlProcurementField field, bool schema32Fixture = false,
+        bool materialSupplier = false)
     {
         long bytes = 0;
         var budget = schema32Fixture ? new SqlFeedProjectionBudget() : null;
@@ -145,15 +147,15 @@ public sealed class SqlProcurementFieldOriginal
             }
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
             var owner = schema32Fixture ? ReadLegalOwner(reader, identity, 15, budget) : null;
-            var (parent, outside) = ReadLegalPosition(reader, 23, owner);
+            var (parent, outside) = ReadNativePosition(reader, 23, owner, materialSupplier);
             var baseOwner = ReadLegalBase(reader, 25, owner, budget);
             return new(identity, SqlInteger.ReadInt64(reader, 11),
                 field, SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetValue(12)),
                 SqlProcurementFieldPolicy.HasCompanion(field) ? SqlWriteValue.From(reader.GetString(13)) : null,
-                field == SqlProcurementField.Supplier && !reader.IsDBNull(14) ? reader.GetString(14) : null, owner, parent, outside, baseOwner);
+                field == SqlProcurementField.Supplier && !reader.IsDBNull(14) ? reader.GetString(14) : null, owner, parent, outside, baseOwner, materialSupplier);
         }
         IReadOnlyList<SqlProcurementFieldOriginal> ReadBatch(IReadOnlyList<(long ContractId, long PositionId)> batch) =>
-            SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, batch, field, Project, schema32Fixture);
+            SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, batch, field, Project, schema32Fixture, materialSupplier);
         if (targets.Count <= SqlNoteWriteBaseline.MaxRefreshPositions) return ReadBatch(targets);
         // Both evidence budgets are shared across every chunk. No partial
         // result is exposed, and the same transaction protects the full read.
@@ -187,10 +189,10 @@ public sealed class SqlProcurementFieldOriginal
         return owner;
     }
 
-    internal static (long? Parent, bool? OutOfKp) ReadLegalPosition(SqlDataReader reader, int offset,
-        SqlSectionIdentity? owner) => owner is null ? (null, null) :
+    internal static (long? Parent, bool? OutOfKp) ReadNativePosition(SqlDataReader reader, int offset,
+        SqlSectionIdentity? owner, bool materialSupplier) => owner is null && !materialSupplier ? (null, null) :
         (reader.IsDBNull(offset) ? null : SqlInteger.ReadInt64(reader, offset),
-            reader.IsDBNull(offset+1) ? null : SqlFlag.Read(reader, offset+1));
+            owner is null || reader.IsDBNull(offset+1) ? null : SqlFlag.Read(reader, offset+1));
 
     internal static BaseEvidence? ReadLegalBase(SqlDataReader reader, int offset,
         SqlSectionIdentity? owner, SqlFeedProjectionBudget? budget)
@@ -209,8 +211,9 @@ public sealed class SqlProcurementFieldOriginal
     internal IEnumerable<SqlWriteExpectation> Dependencies()
     {
         foreach (var dependency in Identity.Dependencies())
-            if (LegalOwner is null || dependency.Target.Entity is not (SqlWriteEntity.Contract or SqlWriteEntity.Object) &&
-                !(dependency.Target.Entity == SqlWriteEntity.Position && dependency.Target.Field == "parent_id"))
+            if ((LegalOwner is null || dependency.Target.Entity is not (SqlWriteEntity.Contract or SqlWriteEntity.Object)) &&
+                (LegalOwner is null && NativeParentId is null ||
+                 !(dependency.Target.Entity == SqlWriteEntity.Position && dependency.Target.Field == "parent_id")))
                 yield return dependency;
         if (LegalOwner is not null)
         {
@@ -227,8 +230,9 @@ public sealed class SqlProcurementFieldOriginal
                 yield return new(new(SqlWriteEntity.Contract, baseId, "company_id"), SqlWriteValue.From(baseOwner.CompanyId));
             }
             yield return new(new(SqlWriteEntity.Contract, ContractId, "locked"), SqlWriteValue.From(false));
-            yield return new(new(SqlWriteEntity.Position, PositionId, "parent_id"), SqlWriteValue.From(LegalParentId));
         }
+        if (LegalOwner is not null || NativeParentId is not null)
+            yield return new(new(SqlWriteEntity.Position, PositionId, "parent_id"), SqlWriteValue.From(NativeParentId));
         yield return new(new(SqlWriteEntity.Position, PositionId, "out_of_kp"),
             SqlWriteValue.From(LegalOwner is null ? false : LegalOutOfKp));
         yield return new(new(SqlWriteEntity.Position, PositionId, "procurement_id"), SqlWriteValue.From(ProcurementId));
@@ -236,5 +240,6 @@ public sealed class SqlProcurementFieldOriginal
     }
 
     internal SqlProcurementFieldOriginal WithConfirmed(SqlWriteValue value, SqlWriteValue? companion, string? supplierName = null) =>
-        new(Identity, ProcurementId, Field, value, companion, supplierName, LegalOwner, LegalParentId, LegalOutOfKp, LegalBase);
+        new(Identity, ProcurementId, Field, value, companion, supplierName, LegalOwner, NativeParentId, LegalOutOfKp, LegalBase,
+            materialSupplier: LegalOwner is null && NativeParentId is not null);
 }
