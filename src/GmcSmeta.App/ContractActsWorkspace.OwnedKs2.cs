@@ -147,6 +147,10 @@ public partial class ContractActsWorkspace
                 throw new InvalidOperationException("Контекст КС-2 изменился. Откройте договор заново.");
             if (launchCursor.Version > prior.Version)
             {
+                // The host can own a command before the editor reserves its FIFO ticket.
+                // Do not change the command's launch floor during that interval.
+                if (_creatingAct || _treeCommandPending)
+                    throw new InvalidOperationException("Завершите текущую команду КС-2 перед обновлением договора.");
                 // Both consumers must admit the same owner generation before
                 // the host advances its floor. A busy editor keeps its input.
                 EmbeddedEditor.AdmitOwnedWorkspaceLaunch(connection, nonce, contractId, title, launchCursor);
@@ -285,9 +289,12 @@ public partial class ContractActsWorkspace
 
     // Navigation can unload a cached editor while its SQL outcome is still
     // pending. Keep the original window protected until that owner settles.
+    private bool HasPendingOwnedWorkspaceOutcome =>
+        _creatingAct || _treeCommandPending || EmbeddedEditor.HasPendingOwnedKs2Outcome;
+
     private void ReleaseOwnedKs2CloseGuardIfSettled()
     {
-        if (!EmbeddedEditor.HasPendingOwnedKs2Outcome) DetachOwnedKs2CloseGuard();
+        if (!HasPendingOwnedWorkspaceOutcome) DetachOwnedKs2CloseGuard();
     }
 
     private void OwnedKs2HostClosed(object? sender, EventArgs e)
@@ -307,9 +314,13 @@ public partial class ContractActsWorkspace
 
     private void GuardOwnedKs2Close(object? sender, CancelEventArgs args)
     {
-        if (!EmbeddedEditor.HasPendingOwnedKs2Outcome) return;
+        if (!HasPendingOwnedWorkspaceOutcome)
+        {
+            if (!IsLoaded) ReleaseOwnedKs2CloseGuardIfSettled();
+            return;
+        }
         args.Cancel = true;
-        EmbeddedEditor.ReportPendingOwnedKs2Close();
+        EmbeddedEditor.ReportPendingOwnedKs2Close(_creatingAct || _treeCommandPending);
     }
 }
 
@@ -340,8 +351,8 @@ public partial class ActsEditorView
         _scopedReadNonce is not null && (ActWritePending || _scopedPending is not null || _actLoadRequired ||
             ScopedChargeHasPendingInput() || GridEditInteraction.HasPendingEdit(ActGrid));
 
-    internal void ReportPendingOwnedKs2Close() =>
-        SetStatus(ActWritePending || _scopedPending is not null || _actLoadRequired
-            ? "Сначала завершите сверку записи КС-2."
+    internal void ReportPendingOwnedKs2Close(bool workspaceCommandPending = false) =>
+        SetStatus(workspaceCommandPending || ActWritePending || _scopedPending is not null || _actLoadRequired
+            ? "Сначала завершите команду и сверку записи КС-2."
             : "Сначала завершите или отмените ввод в КС-2.", true);
 }

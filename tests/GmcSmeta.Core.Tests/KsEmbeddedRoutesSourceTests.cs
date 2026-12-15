@@ -43,6 +43,8 @@ public sealed class KsEmbeddedRoutesSourceTests
         var rebind = ownedWorkspace.IndexOf("EmbeddedEditor.AdmitOwnedWorkspaceLaunch(connection, nonce, contractId, title, launchCursor)", StringComparison.Ordinal);
         var hostAdvance = ownedWorkspace.IndexOf("_ownedKs2LaunchCursor = launchCursor;", rebind, StringComparison.Ordinal);
         Assert.True(rebind >= 0 && hostAdvance > rebind);
+        var hostCommandGate = ownedWorkspace.IndexOf("if (_creatingAct || _treeCommandPending)", StringComparison.Ordinal);
+        Assert.True(hostCommandGate >= 0 && hostCommandGate < rebind);
         var ownerGate = ownedWorkspace.IndexOf("internal void AdmitOwnedWorkspaceLaunch(", StringComparison.Ordinal);
         var reuse = ownedWorkspace.IndexOf("displayed.IsCompletedContinuationOf(launchCursor)", ownerGate, StringComparison.Ordinal);
         var navigation = ownedWorkspace.IndexOf("if (!TryCommitWorkspaceNavigation())", ownerGate, StringComparison.Ordinal);
@@ -57,7 +59,13 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("host.Closed -= OwnedKs2HostClosed", ownedWorkspace);
         Assert.Contains("Unloaded += (_, _) => ReleaseOwnedKs2CloseGuardIfSettled();", ownedWorkspace);
         Assert.Contains("if (!IsLoaded) ReleaseOwnedKs2CloseGuardIfSettled();", ownedWorkspace);
-        Assert.Contains("if (!EmbeddedEditor.HasPendingOwnedKs2Outcome) DetachOwnedKs2CloseGuard();", ownedWorkspace);
+        Assert.Contains("_creatingAct || _treeCommandPending || EmbeddedEditor.HasPendingOwnedKs2Outcome", ownedWorkspace);
+        Assert.Contains("if (!HasPendingOwnedWorkspaceOutcome) DetachOwnedKs2CloseGuard();", ownedWorkspace);
+        var closeGate = ownedWorkspace.IndexOf("private void GuardOwnedKs2Close(", StringComparison.Ordinal);
+        var pendingGate = ownedWorkspace.IndexOf("if (!HasPendingOwnedWorkspaceOutcome)", closeGate, StringComparison.Ordinal);
+        var cancelClose = ownedWorkspace.IndexOf("args.Cancel = true;", pendingGate, StringComparison.Ordinal);
+        Assert.True(closeGate >= 0 && pendingGate > closeGate && cancelClose > pendingGate);
+        Assert.Contains("ReportPendingOwnedKs2Close(_creatingAct || _treeCommandPending)", ownedWorkspace);
         Assert.Contains("ActWritePending || _scopedPending is not null || _actLoadRequired", ownedWorkspace);
         Assert.Contains("args.Cancel = true;", ownedWorkspace);
         Assert.Contains("ScopedChargeHasPendingInput() || GridEditInteraction.HasPendingEdit(ActGrid)", ownedWorkspace);
