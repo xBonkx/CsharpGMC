@@ -90,7 +90,10 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("original.ContractId == _contractId",scoped);
         Assert.Contains("original.SystemId == source.SystemId",scoped);
         Assert.Contains("original.ParentId == source.ParentId",scoped);
-        Assert.Contains("string.Equals(original.OriginalNote.Value as string ?? \"\", source.CostNote, StringComparison.Ordinal)",scoped);
+        Assert.Contains("string.Equals(original.OriginalNote.Value as string ?? \"\",",scoped);
+        Assert.Contains("field == \"cost_note\" ? source.CostNote : source.CostColor, StringComparison.Ordinal)",scoped);
+        Assert.Contains("_materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true",scoped);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(observed)",code);
         Assert.Contains("!ReferenceEquals(observed, _materialsFeedObserved)",code);
         var shared=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
         Assert.Contains("ReadScopedCellsForIds(",scoped);
