@@ -71,10 +71,10 @@ public static partial class SqlServerProcurement
         if (names is null)
             return "Позиция не найдена в выбранном договоре. Операция отменена.";
 
-        // Capture only generated IDs and numeric inputs; the common text/date
-        // parameters are sent once more for verification, not copied per row.
+        // Capture generated IDs, numeric inputs and exact target ownership.
+        // Common movement text/date parameters are verified once per batch.
         using (var create = new SqlCommand(
-            "CREATE TABLE #gmc_independent_movements(id bigint NOT NULL PRIMARY KEY, position_id bigint NOT NULL UNIQUE, qty float NOT NULL)", conn, tx))
+            "CREATE TABLE #gmc_independent_movements(id bigint NOT NULL PRIMARY KEY, position_id bigint NOT NULL UNIQUE, qty float NOT NULL, system_id bigint NOT NULL, object_id bigint NOT NULL, name_bytes varbinary(max) NOT NULL)", conn, tx))
             create.ExecuteNonQuery();
         var user = ChangeLog.CurrentUser;
         // Preserve the per-row INSERT and audit statement order/trigger semantics,
@@ -89,14 +89,18 @@ public static partial class SqlServerProcurement
         }
         foreach (var row in rows)
         {
-            var name = names[row.PositionId];
+            var target = names[row.PositionId];
+            var name = target.Name;
             var insert = new SqlBatchCommand(
                 "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user]) " +
-                "OUTPUT INSERTED.id,@position,@qty INTO #gmc_independent_movements(id,position_id,qty) " +
+                "OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes INTO #gmc_independent_movements(id,position_id,qty,system_id,object_id,name_bytes) " +
                 "VALUES (@position,@kind,@qty,@date,@doc,@note,@user)");
             insert.Parameters.Add(new SqlParameter("@position", SqlDbType.BigInt) { Value = row.PositionId });
             insert.Parameters.Add(new SqlParameter("@kind", SqlDbType.NVarChar, 30) { Value = kind });
             insert.Parameters.Add(new SqlParameter("@qty", SqlDbType.Float) { Value = (double)row.Quantity });
+            insert.Parameters.Add(new SqlParameter("@system", SqlDbType.BigInt) { Value = target.SystemId });
+            insert.Parameters.Add(new SqlParameter("@object", SqlDbType.BigInt) { Value = target.ObjectId });
+            insert.Parameters.Add(new SqlParameter("@name_bytes", SqlDbType.VarBinary, -1) { Value = target.NameBytes });
             insert.Parameters.Add(new SqlParameter("@date", SqlDbType.Date) { Value = (object?)when?.Date ?? DBNull.Value });
             insert.Parameters.Add(new SqlParameter("@doc", SqlDbType.NVarChar, -1) { Value = doc ?? "" });
             insert.Parameters.Add(new SqlParameter("@note", SqlDbType.NVarChar, -1) { Value = note ?? "" });
@@ -132,6 +136,9 @@ public static partial class SqlServerProcurement
                 LEFT JOIN dbo.objects o ON o.id=c.object_id
                 WHERE m.id IS NULL OR c.id IS NULL OR o.id IS NULL
                    OR c.id<>@contract OR c.locked IS NULL OR c.locked<>0
+                   OR p.system_id<>e.system_id OR c.object_id<>e.object_id
+                   OR p.name IS NULL OR DATALENGTH(p.name)<>DATALENGTH(e.name_bytes)
+                   OR CONVERT(varbinary(max),p.name)<>e.name_bytes
                    OR ISNULL(o.archived,0)<>0 OR ISNULL(c.stage_rest,0)<>0
                    OR m.shipment_id IS NOT NULL
                    OR EXISTS(
@@ -165,11 +172,13 @@ public static partial class SqlServerProcurement
     // Same exact contract/lock/archive/work-name guards as the original single
     // target reads. The additional hierarchy predicate belongs only to issue.
     // Read every chunk before the first movement or shipping-ledger mutation.
-    private static Dictionary<long, string>? ReadMovementTargets(
+    private sealed record MovementTarget(string Name, long SystemId, long ObjectId, byte[] NameBytes);
+
+    private static Dictionary<long, MovementTarget>? ReadMovementTargets(
         SqlConnection conn, SqlTransaction tx, int contractId,
         IReadOnlyList<MovementInput> rows, bool requireIssueHierarchy)
     {
-        var names = new Dictionary<long, string>(rows.Count);
+        var names = new Dictionary<long, MovementTarget>(rows.Count);
         foreach (var chunk in rows.Chunk(256))
         {
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
@@ -182,7 +191,8 @@ public static partial class SqlServerProcurement
             }
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             cmd.CommandText =
-                "SELECT p.id,p.name FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
+                "SELECT p.id,p.name,p.system_id,c.object_id,CONVERT(varbinary(max),p.name) " +
+                "FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
                 "JOIN dbo.systems sy ON sy.id=p.system_id " +
                 "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id " +
                 "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
@@ -201,7 +211,8 @@ public static partial class SqlServerProcurement
                 var id = SqlInteger.ReadInt64(reader, 0);
                 if (reader.IsDBNull(1)) return null;
                 var name = reader.GetString(1);
-                if (EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, name))
+                if (EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, new MovementTarget(name,
+                        SqlInteger.ReadInt64(reader, 2), SqlInteger.ReadInt64(reader, 3), reader.GetFieldValue<byte[]>(4))))
                     return null;
             }
             if (chunk.Any(row => !names.ContainsKey(row.PositionId))) return null;
