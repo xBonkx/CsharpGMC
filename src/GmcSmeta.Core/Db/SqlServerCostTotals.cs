@@ -125,14 +125,24 @@ public static class SqlServerCostTotals
     {
         if (before.Lines.Count != 7 || before.Lines[0].Key != "mat" || before.Lines[1].Key != "smr")
             throw new InvalidOperationException("Canonical financial lines required.");
-        var lines = before.Lines.ToArray();
         // Carry the same amounts as Summary through the subtotal. Rounding
         // each derived article here loses fractions before the UI adds them.
-        lines[0] = lines[0] with { Cost = amounts.MaterialCost, Sell = document.Materials };
-        lines[1] = lines[1] with { Cost = amounts.WorkCost, Sell = document.Smr };
+        // Article-only or metadata changes need no replacement line buffer.
+        var mat = before.Lines[0];
+        var smr = before.Lines[1];
+        var matChanged = mat.Cost != amounts.MaterialCost || mat.Sell != document.Materials;
+        var smrChanged = smr.Cost != amounts.WorkCost || smr.Sell != document.Smr;
+        var lines = before.Lines;
+        if (matChanged || smrChanged)
+        {
+            var changed = before.Lines.ToArray();
+            if (matChanged) changed[0] = mat with { Cost = amounts.MaterialCost, Sell = document.Materials };
+            if (smrChanged) changed[1] = smr with { Cost = amounts.WorkCost, Sell = document.Smr };
+            lines = Array.AsReadOnly(changed);
+        }
         var next = before with
         {
-            Lines = lines.SequenceEqual(before.Lines) ? before.Lines : Array.AsReadOnly(lines),
+            Lines = lines,
             NoCost = noCost, VatRate = document.VatRate, Vat = DisplayVat(document, before.VatTop),
             Total = document.Total, DiscountPercent = document.DiscountPercent
         };
@@ -156,16 +166,10 @@ public static class SqlServerCostTotals
         if (prepared is not null && !ReferenceEquals(prepared.Data, summary))
             throw new ArgumentException("Prepared amounts belong to another summary.", nameof(prepared));
         using var timing = StartupTrace.Measure("cost_totals_projection_and_metadata");
-        var amounts = prepared?.Amounts ?? summary.Amounts;
+        var noCost = prepared?.NoCost ?? 0;
+        var amounts = prepared?.Amounts ?? CostSummaryAmounts.CalculateForTotals(summary, token, out noCost);
         var matCost = amounts.MaterialCost;
         var smrCost = amounts.WorkCost;
-        var noCost = 0;
-        foreach (var row in summary.Rows)
-        {
-            token.ThrowIfCancellationRequested();
-            if (row.NoCost) noCost++;
-
-        }
 
         bool locked;
         string smrMode = "sum", form = "";
