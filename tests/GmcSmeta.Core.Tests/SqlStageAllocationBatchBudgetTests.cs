@@ -300,6 +300,29 @@ public sealed class SqlStageAllocationBatchBudgetTests
         Assert.Equal(lastChild, (long)elements[^1].Attribute("source")!);
         Assert.Equal(sourceSection, (long)elements[^1].Attribute("sourceSystem")!);
 
+        // Inline zero/tolerance and mixed inverse removal share the very
+        // same exact physical deletion binder. Positive inputs and a bulk
+        // quantity at the inline-only threshold must not reach deletion.
+        var inline = deletions[0] with { Input = deletions[0].Input with { Inline = true, Quantity = 0.000001m } };
+        using var inlineRemoval = new SqlCommand();
+        Assert.True(SqlServerStages.BindScopedAllocationRemoval(inlineRemoval, [inline]));
+        Assert.Equal(2, Assert.IsType<int>(inlineRemoval.Parameters["@expected"].Value));
+        Assert.Equal(1, Assert.IsType<int>(inlineRemoval.Parameters["@children"].Value));
+        Assert.Equal(elements.Take(2).Select(e => (long)e.Attribute("id")!),
+            XElement.Parse(Assert.IsType<string>(inlineRemoval.Parameters["@allocationRows"].Value))
+                .Elements("r").Select(e => (long)e.Attribute("id")!));
+        foreach (var notRemoved in new[]
+        {
+            inline with { Input = inline.Input with { Quantity = 0.000002m } },
+            inline with { Input = inline.Input with { Inline = false } }
+        })
+        {
+            using var invalidQuantity = new SqlCommand();
+            Assert.Throws<SqlWriteDependencyException>(() =>
+                SqlServerStages.BindScopedAllocationRemoval(invalidQuantity, [notRemoved]));
+            Assert.Empty(invalidQuantity.Parameters);
+        }
+
         using var invalid = new SqlCommand();
         Assert.Throws<SqlWriteDependencyException>(() =>
             SqlServerStages.BindScopedAllocationRemoval(invalid, [deletions[0], deletions[0]]));
