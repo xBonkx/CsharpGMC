@@ -553,9 +553,10 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteExecutor.Execute(cs,historicEdit.Intent,historicEdit).State==SqlWriteExecutionState.Rejected,
             "Stale quantity overwrote native price.");
         SeedQuantityPrices(13.125d,2.875d);
-        var freshHistoricEdit=Quantity(HistoricQuantity(),0.5m,session);
+        const decimal preciseHistoricalQty=0.500000123456m;
+        var freshHistoricEdit=Quantity(HistoricQuantity(),preciseHistoricalQty,session);
         var historicEditAck=Queue(freshHistoricEdit);
-        Check(HistoricQuantity().Rows.Single()==(historic.Rows.Single() with {Quantity=SqlWriteValue.From(0.5d)}),
+        Check(HistoricQuantity().Rows.Single()==(historic.Rows.Single() with {Quantity=SqlWriteValue.From((double)preciseHistoricalQty)}),
             "Quantity edit changed native historical prices.");
         Queue(freshHistoricEdit.CreateInverse(session,historicEditAck,Guid.NewGuid()));
         var historicDelete=Quantity(HistoricQuantity(),0m,session);
@@ -672,6 +673,23 @@ internal static class SqlSchema32ActChargeChecks
         Check(Graph().Rows.SequenceEqual(graphAfter.Rows),"Formula redo did not restore expression.");
         Queue(redoFormula.CreateInverse(session,redoAck,Guid.NewGuid()));
         Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Formula restoration failed.");
+        // Formula-only change and exact fractional native quantity must not
+        // get rounded to six decimal places by the scoped writer/history.
+        var preciseExpression="@"+positions.Single()+"/3";
+        var preciseFormula=Formula(Graph(),session,new SqlServerActs.ActQuantityEdit(missing,0m,preciseExpression,false));
+        var preciseFormulaAck=Queue(preciseFormula);
+        var preciseGraph=Graph();
+        Check(preciseGraph.Rows.Single(r=>r.PositionId==missing) is {Formula:var preciseText,Quantity:var preciseQty} &&
+            preciseText==preciseExpression && preciseQty.Equals(SqlWriteValue.From(0.333333333333d)),
+            "Formula output lost native precision.");
+        var preciseClear=Formula(preciseGraph,session,new SqlServerActs.ActQuantityEdit(missing,0.333333333333m,"",false));
+        var preciseClearAck=Queue(preciseClear);
+        Check(Graph().Rows.Single(r=>r.PositionId==missing) is {Formula:"",Quantity:var clearedQty} &&
+            clearedQty.Equals(preciseQty),"Clearing a formula changed its confirmed quantity.");
+        Queue(preciseClear.CreateInverse(session,preciseClearAck,Guid.NewGuid()));
+        Check(Graph().Rows.SequenceEqual(preciseGraph.Rows),"Exact formula inverse lost text or native quantity.");
+        Queue(preciseFormula.CreateInverse(session,preciseFormulaAck,Guid.NewGuid()));
+        Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Precise graph restoration failed.");
         Pass("s1_schema32_act_formula_graph_atomic_recalculation_and_own_history");
         queue.SealScopedAndDrainAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
 
@@ -1749,6 +1767,27 @@ internal static class SqlSchema32ActChargeChecks
         }
         catch(InvalidOperationException) { }
         var linkedPrivate=EditGraphExtra(linkedPrivateBefore,extraId,linkedPrivateFormula,session);
+        void SetExtraGraphAdapter(bool enabled)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var set=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=@enabled WHERE kind=@kind AND protocol_version=2",conn,tx);
+            set.Parameters.Add("@enabled",SqlDbType.Bit).Value=enabled;
+            set.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlActExtraCommand.FixtureKind;
+            Check(set.ExecuteNonQuery()==1,"Missing extra graph adapter admission.");
+            tx.Commit();
+        }
+        SetExtraGraphAdapter(false);
+        try
+        {
+            var disabledExtra=EditGraphExtra(linkedPrivateBefore,extraId,linkedPrivateFormula,peer);
+            Check(SqlWriteExecutor.Execute(cs,disabledExtra.Intent,disabledExtra).State==SqlWriteExecutionState.Rejected &&
+                ExtraGraphDigest(ExtraEditGraph(extraId))==ExtraGraphDigest(linkedPrivateBefore),
+                "Quantity graph bypassed disabled extra writer.");
+        }
+        finally { SetExtraGraphAdapter(true); }
         var linkedPrivateAck=LinkedApply(linkedPrivate);
         var linkedPrivateAfter=ExtraEditGraph(extraId);
         var privateLine=linkedPrivateAfter.FixedExtras.Single(l=>l.PositionId==extraId);
