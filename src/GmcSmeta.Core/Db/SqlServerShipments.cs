@@ -688,6 +688,9 @@ public static partial class SqlServerShipments
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        // Verify persisted native quantities after all DML/audit, not only affected-row counts.
+        var expectedNative = rows.ToDictionary(row => row.PositionId, row => (double)row.Qty);
+        ReadLinkedLineQuantities(conn, tx, shipmentId, ids, fixedList, expectedNative);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };
@@ -1156,7 +1159,8 @@ public static partial class SqlServerShipments
     // or a wrong-case movement kind. No MARS required.
     internal static Dictionary<long, decimal> ReadLinkedLineQuantities(
         SqlConnection conn, SqlTransaction tx, long shipmentId,
-        IReadOnlyList<long> positionIds, bool fixedList)
+        IReadOnlyList<long> positionIds, bool fixedList,
+        IReadOnlyDictionary<long, double>? expectedNative = null)
     {
         const string mismatch = "Строка ведомости не соответствует движениям. Изменение отменено; требуется сверка.";
         var quantities = new Dictionary<long, decimal>(positionIds.Count);
@@ -1173,8 +1177,11 @@ public static partial class SqlServerShipments
             while (reader.Read())
             {
                 var id = SqlInteger.ReadInt64(reader, 0);
-                var qty = reader.IsDBNull(1) ? 0m :
-                    Money.FromDouble(Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture));
+                var native = reader.IsDBNull(1) ? 0d : Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture);
+                if (expectedNative is not null &&
+                    (!expectedNative.TryGetValue(id, out var expected) || native != expected))
+                    throw new InvalidOperationException(mismatch);
+                var qty = Money.FromDouble(native);
                 if (qty <= Eps || !quantities.TryAdd(id, qty))
                     throw new InvalidOperationException("Повторные строки или неверное количество ведомости.");
             }
@@ -1186,12 +1193,17 @@ public static partial class SqlServerShipments
                 if (!fixedList || !quantities.TryGetValue(id, out var qty) ||
                     reader.IsDBNull(1) || reader.GetString(1) != "out" || reader.IsDBNull(2) ||
                     Math.Abs(Money.FromDouble(Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture)) - qty) > Eps ||
+                    (expectedNative is not null &&
+                        (!expectedNative.TryGetValue(id, out var expected) ||
+                         Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture) != expected)) ||
                     !matched.Add(id))
                     throw new InvalidOperationException(mismatch);
             }
             if (fixedList && chunk.Any(id => quantities.ContainsKey(id) && !matched.Contains(id)))
                 throw new InvalidOperationException(mismatch);
         }
+        if (expectedNative is not null && quantities.Count != expectedNative.Count)
+            throw new InvalidOperationException(mismatch);
         return quantities;
     }
 
