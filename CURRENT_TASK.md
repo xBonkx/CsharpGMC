@@ -1,3 +1,5 @@
+16.12.2026 — R63.07 PARTIAL / RELEASED (s01-r6307-reference-publish-1612-0710-c4a9): [PR #190](https://github.com/xBonkx/CsharpGMC/pull/190) merged `ed0e5c9f`; legacy Company/Tags revision consumed before dispatch and cleared on denied read/require, no SQL/scoped changes. 10/10 source checks, SDK/xUnit/CI/live SQL/WPF unavailable. [Критерии и остаток](docs/S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026 — IN PROGRESS / CLAIM: R60.02 — s01-r6002-smr-bounded-2c7d (main; SqlServerSmrMode.cs and SmrModeSwitchPlanTests.cs only, bounded scoped financial/formula evidence; no SMR mode conversion, legacy writer, other owners, DDL or database access).
 
 **IN PROGRESS / CLAIM: s01-r6001-bounded-intent-1612-b7e3 (main; common SqlWriteIntent/SqlWriteReceipt bounded input enumeration and existing focused Core.Tests only; no scope cap expansion, SQL, DDL, UI, release or other owners).** — R60.01
