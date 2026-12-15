@@ -87,13 +87,11 @@ public static partial class SqlServerStages
     private static int RepairAndConfirmRestRefresh(SqlConnection conn, SqlTransaction tx,
         long fullId, long restId, IReadOnlyList<StageTableRow> rows,
         IReadOnlyDictionary<long, StageExistingRowReader.Row> actual, Func<bool>? afterRestMoney,
-        RestComponentRefreshPlan? componentPlan = null)
+        RestComponentRefreshPlan componentPlan)
     {
         var sourceRows = rows.Where(r => actual.ContainsKey(r.SrcId)).ToDictionary(r => r.SrcId);
         var roots = new Dictionary<long, RestMoneyInputs>();
-        var components = new Dictionary<long, RestComponentRefresh>();
         var repairs = Scan(confirm: false);
-        componentPlan ??= new RestComponentRefreshPlan(components);
         foreach (var (source, system) in repairs)
         {
             var root = actual[source];
@@ -183,14 +181,8 @@ public static partial class SqlServerStages
                 long? destinationId = reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5);
                 var formula = reader.IsDBNull(7) ? null : reader.GetString(7);
                 var sourceFormula = reader.IsDBNull(13) ? null : reader.GetString(13);
-                if (componentPlan is not null)
-                {
-                    if (!componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula, confirm))
-                        throw new InvalidDataException("Изменился исходный состав или формула комплектующего остатка.");
-                }
-                else
-                    components.Add(childSource, new(source, sourceQuantity, destinationId,
-                        destinationId is null ? sourceFormula : formula));
+                if (!componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula, confirm))
+                    throw new InvalidDataException("Изменился исходный состав или формула комплектующего остатка.");
                 // Same native FLOAT as both component DML paths; a decimal
                 // round-trip would hide drift below the displayed precision.
                 if (reader.IsDBNull(5) || reader.IsDBNull(6) ||
@@ -202,8 +194,8 @@ public static partial class SqlServerStages
                 throw new SqlWriteDependencyException("Неверная связь или расценка позиции/комплектующего остатка.");
             if (confirm)
                 RequireFinalRestVerification(needsRepair.Count, rootsUnchanged && seenRoots.Count == actual.Count &&
-                    seenChildren.Count == componentPlan!.Count);
-            else if (seenRoots.Count != actual.Count || componentPlan is not null && seenChildren.Count != componentPlan.Count)
+                    seenChildren.Count == componentPlan.Count);
+            else if (seenRoots.Count != actual.Count || seenChildren.Count != componentPlan.Count)
                 throw new InvalidDataException("Не подтверждён состав остатка.");
             return needsRepair;
         }
