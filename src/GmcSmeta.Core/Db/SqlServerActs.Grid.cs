@@ -176,21 +176,30 @@ public static partial class SqlServerActs
         SqlTransaction? transaction = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var map = new Dictionary<long, decimal>();
-        using var cmd = new SqlCommand(
-            "SELECT m.position_id, " +
-            "SUM(CASE WHEN m.kind=N'out' THEN m.qty WHEN m.kind=N'back' THEN -m.qty ELSE 0 END) " +
-            "FROM dbo.movements m " +
-            "JOIN dbo.positions p ON p.id=m.position_id " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@id GROUP BY m.position_id", conn, transaction);
+        using var cmd = new SqlCommand(IssuedQuery, conn, transaction);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadIssuedQuantities(r, token);
+    }
+
+    private const string IssuedQuery =
+        "SELECT m.position_id, " +
+        "SUM(CASE WHEN m.kind=N'out' THEN m.qty WHEN m.kind=N'back' THEN -m.qty ELSE 0 END) " +
+        "FROM dbo.movements m " +
+        "JOIN dbo.positions p ON p.id=m.position_id " +
+        "JOIN dbo.systems sy ON sy.id=p.system_id " +
+        "WHERE sy.contract_id=@id GROUP BY m.position_id";
+
+    private static Dictionary<long, decimal> ReadIssuedQuantities(IDataReader r,
+        CancellationToken token, IReadOnlySet<long>? visibleIds = null)
+    {
+        var map = new Dictionary<long, decimal>();
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
             var pid = SqlInteger.ReadInt64(r, 0);
+            if (visibleIds is not null && !visibleIds.Contains(pid)) continue;
             map[pid] = r.IsDBNull(1) ? 0m :
                 Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
         }
