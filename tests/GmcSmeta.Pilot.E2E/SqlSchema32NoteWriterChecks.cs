@@ -793,10 +793,10 @@ internal static class SqlSchema32NoteWriterChecks
                 Check(refused,"Note receipt accepted post-trigger identity drift.");
                 faultTx.Rollback();
             }
-            foreach (var original in faultOriginals)
+            foreach (var faultOriginal in faultOriginals)
             {
-                var restored = Capture(original.PositionId);
-                Check(restored.Unit.Equals(original.Unit) && restored.OriginalNote.Equals(original.OriginalNote),
+                var restored = Capture(faultOriginal.PositionId);
+                Check(restored.Unit.Equals(faultOriginal.Unit) && restored.OriginalNote.Equals(faultOriginal.OriginalNote),
                     "Rollback did not restore note and identity.");
             }
         }
