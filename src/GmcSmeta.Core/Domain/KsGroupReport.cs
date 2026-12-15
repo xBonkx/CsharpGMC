@@ -46,12 +46,6 @@ public sealed record KsGroupReport(
             scope.InitialCosts?.Validate();
             if (scope.InitialCosts is not null && scope.Opening is not null)
                 throw new InvalidOperationException("Нельзя одновременно учитывать ручные суммы без НДС и импортированный остаток с НДС.");
-            // Native act IDs are unique across the legal scope, not per annex
-            // or group. A repeated row cannot be resolved by choosing a copy.
-            var actIds = new HashSet<long>(scope.Acts.Count);
-            foreach (var act in scope.Acts)
-                if (!actIds.Add(act.Id))
-                    throw new InvalidOperationException("Акт КС-2 повторяется в составе договора. Обновите список актов.");
             _scope = scope;
             _groups = KsWorkspaceProjection.Build(scope.Acts);
             _groupIndexes = _groups.Select((g, i) => (g.Key, Index: i))
