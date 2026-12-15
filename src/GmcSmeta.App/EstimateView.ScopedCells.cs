@@ -418,7 +418,7 @@ public partial class EstimateView
                     token.ThrowIfCancellationRequested();
                     foreach (var color in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
                         chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget,
-                        field: "cost_color", allowIneligible: true))
+                        field: "cost_color", allowIneligible: true, requireUnsignedColor: true))
                     {
                         if (color.ProtocolEpoch != expectedEpoch)
                             throw new SqlWriteDependencyException("Изменилось поколение исходных цветов S-01.");
