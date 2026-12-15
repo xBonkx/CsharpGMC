@@ -81,6 +81,44 @@ public static partial class SqlServerProcurement
         return identity;
     }
 
+    // Later readback is not a new structural admission. Check the same
+    // legal owner without rescanning the entire position/section graph or
+    // requiring the agreement row_version/lock state to remain unchanged.
+    private static bool ExtraReadbackOwnerMatches(SqlConnection conn, SqlTransaction tx,
+        SqlSectionIdentity expected, CancellationToken token)
+    {
+        using var cmd = new SqlCommand("SELECT " + SqlSectionOrderOriginal.OwnedIdentityColumns + " " +
+            SqlSectionOrderOriginal.OwnedIdentityFrom, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = expected.ContractId;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!reader.Read())
+        {
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected extra owner result.");
+            return false;
+        }
+        var actual = SqlSectionIdentity.ReadOwnedRow(reader, expected.ContractId, 0);
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous extra owner result.");
+        return (actual with { AgreementVersion = expected.AgreementVersion, Locked = expected.Locked,
+            Number = expected.Number, BaseNumber = expected.BaseNumber }) == expected;
+    }
+
+    internal static Task<ScopedBuySnapshot> ReadOwnedExtraDeletionAsync(string cs, string nonce,
+        int contract, OwnedExtraDelete command, SqlWriteExecutionResult result, CancellationToken token = default,
+        SqlWriteFeedCursor? displayed = null)
+    {
+        SqlWriteReceipt.RequireConfirmed(command.Intent.ClientSessionId, command.Intent, result);
+        if (command.Intent.Changes.Single(c => c.Target.Entity == SqlWriteEntity.Contract).Target.Id != contract ||
+            command.FixtureNonce != nonce)
+            throw new SqlWriteDependencyException("Квитанция относится к другому договору.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            var snapshot = CaptureOwnedBuySnapshot(conn, tx, contract, ct, displayed);
+            return snapshot with { ConfirmedExtraDeletion =
+                (command.Intent.OperationId, command.CaptureConfirmedAbsence(conn, tx, snapshot.Cursor, result, ct)) };
+        }, token);
+    }
+
     private static void RequireExtraDeleteNoCascades(SqlConnection conn, SqlTransaction tx)
     {
         using var cmd = new SqlCommand(
@@ -263,10 +301,20 @@ public static partial class SqlServerProcurement
             return new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
         }
 
+        internal bool CaptureConfirmedAbsence(SqlConnection conn, SqlTransaction tx, SqlWriteFeedCursor next,
+            SqlWriteExecutionResult result, CancellationToken token)
+        {
+            SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
+            return next.IsCompletedContinuationOf(cursor) && ExtraReadbackOwnerMatches(conn, tx, identity, token) &&
+                ExtraDeletionAbsent(conn, tx, ids, token);
+        }
+
         internal bool MatchesReadback(ScopedBuySnapshot current, Guid owner, SqlWriteExecutionResult result)
         {
             SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
-            if (current.ContractId != identity.ContractId || !current.Cursor.IsCompletedContinuationOf(cursor))
+            if (current.ContractId != identity.ContractId || !current.Cursor.IsCompletedContinuationOf(cursor) ||
+                current.ConfirmedExtraDeletion is not { NativeAbsent: true } evidence ||
+                evidence.OperationId != Intent.OperationId)
                 return false;
             var deleted = ids.ToHashSet();
             var affected = systems.ToHashSet();
