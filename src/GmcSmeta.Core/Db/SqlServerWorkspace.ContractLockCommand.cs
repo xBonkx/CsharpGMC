@@ -132,13 +132,18 @@ public static partial class SqlServerWorkspace
                 (includeContent
                     ? ",c.name,c.number,c.[date],c.ks_site_part,c.annex_number,c.smr_mode,c.vat_rate,c.smr_amount," +
                       "c.smr_percent,c.transport_amount,c.pnr_amount,c.declared_material,c.declared_total,c.discount_percent," +
-                      "c.stage_sum,c.kp_phase,c.m2_mode,o.name,co.name,CONVERT(varchar(16),g.row_version,2),t.[key],t.rules"
+                      "c.stage_sum,c.kp_phase,c.m2_mode,o.name,co.name,CONVERT(varchar(16),g.row_version,2),t.[key],t.rules," +
+                      "b.id,b.object_id,b.kind,b.agreement_id,b.number,b.locked,b.stage_rest,b.company_id," +
+                      "pdoc.id,pdoc.object_id,pdoc.kind,pdoc.agreement_id,pdoc.number,pdoc.locked,pdoc.stage_rest,pdoc.company_id"
                     : "") +
                 " FROM dbo.contracts c" + hint +
                 " JOIN dbo.objects o" + shared + " ON o.id=c.object_id" +
                 " LEFT JOIN dbo.agreements g" + shared + " ON g.id=c.agreement_id AND g.object_id=c.object_id" +
                 " LEFT JOIN dbo.companies co" + shared + " ON co.id=c.company_id" +
                 " LEFT JOIN dbo.tags t" + shared + " ON t.[key]=c.form" +
+                " AND DATALENGTH(t.[key])=DATALENGTH(c.form) AND CONVERT(varbinary(64),t.[key])=CONVERT(varbinary(64),c.form)" +
+                (includeContent ? " LEFT JOIN dbo.contracts b" + shared + " ON b.id=c.base_contract_id" +
+                    " LEFT JOIN dbo.contracts pdoc" + shared + " ON pdoc.id=c.stage_of" : "") +
                 " WHERE c.id=@id AND c.stage_rest=0 AND o.archived=0" +
                 " AND (c.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0))" +
                 " AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND m.[value] IS NOT NULL)" +
@@ -173,8 +178,8 @@ public static partial class SqlServerWorkspace
                 // and UTF-16. Stream into the existing bounded fingerprint.
                 content = SqlWriteFingerprint.ComputeEvidence(writer =>
                 {
-                    writer.Write((byte)1);
-                    WriteRow(writer, 11);
+                    writer.Write((byte)2);
+                    WriteRowDigest(writer, 11);
                     if (reader.Read() || !reader.NextResult())
                         throw new InvalidDataException("Неоднозначные реквизиты подписи.");
                     for (int result = 0; result < 3; result++)
@@ -184,7 +189,7 @@ public static partial class SqlServerWorkspace
                         {
                             token.ThrowIfCancellationRequested();
                             writer.Write(true);
-                            WriteRow(writer, 0);
+                            WriteRowDigest(writer, 0);
                         }
                         writer.Write(false);
                         if (reader.NextResult() != (result < 2))
@@ -196,6 +201,11 @@ public static partial class SqlServerWorkspace
                 throw new InvalidDataException("Неоднозначные реквизиты подписи.");
             token.ThrowIfCancellationRequested();
             return new(epoch, id, owner, locked, by, at, content);
+
+            // The outer stream hashes fixed-size row digests, not the entire text payload.
+            // Preserve the existing per-row scalar budget without a small whole-estimate limit.
+            void WriteRowDigest(BinaryWriter writer, int start) =>
+                writer.Write(SqlWriteFingerprint.ComputeEvidenceBytes(w => WriteRow(w, start), out _));
 
             void WriteRow(BinaryWriter writer, int start)
             {

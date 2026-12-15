@@ -90,6 +90,13 @@ internal static class SqlWriteSchemaReview
         ("contracts","base_contract_id","bigint"), ("contracts","stage_of","bigint"),
         ("contracts","locked","bit"), ("contracts","stage_rest","bit"),
         ("contracts","locked_by","nvarchar"), ("contracts","locked_at","datetime2"),
+        ("contracts","name","nvarchar"), ("contracts","date","nvarchar"), ("contracts","ks_site_part","nvarchar"),
+        ("contracts","kp_phase","nvarchar"), ("contracts","m2_mode","nvarchar"),
+        ("contracts","declared_material","float"), ("contracts","declared_total","float"),
+        ("companies","id","bigint"), ("companies","name","nvarchar"),
+        ("systems","source_num","nvarchar"), ("positions","catalog_item_id","bigint"),
+        ("positions","num","nvarchar"), ("positions","basis","nvarchar"), ("positions","area_manual","float"),
+        ("positions","extra_json","nvarchar"),
         ("contracts","smr_mode","nvarchar"), ("contracts","vat_rate","float"),
         ("contracts","stage_sum","float"), ("contracts","pnr_cost","float"),
         ("contracts","transport_cost","float"), ("contracts","consumables_cost","float"),
@@ -409,6 +416,9 @@ internal static class SqlWriteSchemaReview
             .Append((Table: "procurement", Field: "cost_price"))
             .Append((Table: "systems", Field: "smr_amount"))
             .Append((Table: "contracts", Field: "vat_rate"))
+            .Append((Table: "contracts", Field: "declared_material"))
+            .Append((Table: "contracts", Field: "declared_total"))
+            .Append((Table: "positions", Field: "area_manual"))
             .Append((Table: "contracts", Field: "stage_sum"))
             .Append((Table: "contracts", Field: "discount_percent"))
             .Append((Table: "smr_costs", Field: "amount"))

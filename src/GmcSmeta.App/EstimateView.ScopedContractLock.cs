@@ -33,18 +33,26 @@ public partial class EstimateView
         var session = _scopedSession;
         var contract = _contractId;
         var desired = !snapshot.Locked;
-        bool Current() => ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc) &&
+        using var cancellation = new CancellationTokenSource();
+        void LostPage(object sender, RoutedEventArgs e) => cancellation.Cancel();
+        void LostEstimate(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (e.NewValue is false) cancellation.Cancel();
+        }
+        bool Current() => !cancellation.IsCancellationRequested && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc) &&
             ReferenceEquals(cursor, _scopedCursor) && _scopedReadNonce == nonce &&
             _sqlConnectionString == connection && _scopedSession == session && _contractId == contract &&
             ScopedContractLockCurrent(snapshot);
         _scopedLockOpening = true;
+        Unloaded += LostPage;
+        EstimateTablePanel.IsVisibleChanged += LostEstimate;
         try
         {
             // Capture before the explicit modal confirmation; the worker
             // verifies the same displayed estimate and native snapshot.
             var basis = SqlFeedSnapshot.RequireRecoveryBasis(cursor, _scopedFeedCursor) ?? cursor;
             var original = await SqlServerWorkspace.SqlContractLockCommand.CaptureReviewedAsync(
-                connection, nonce, snapshot, document, basis);
+                connection, nonce, snapshot, document, basis, cancellation.Token);
             if (!Current()) throw new SqlWriteDependencyException("Смета изменилась. Обновите её.");
             if (!ConfirmContractLock(desired)) return;
             if (!Current()) throw new SqlWriteDependencyException("Смета изменилась во время подтверждения.");
@@ -55,7 +63,13 @@ public partial class EstimateView
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                 "Блокировка сметы", "locked", desired ? "1" : "0");
         }
-        catch (Exception ex) { if (IsLoaded && !_detached) SetStatus(ex.Message, true); }
-        finally { _scopedLockOpening = false; }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex) { if (IsLoaded && !_detached && !cancellation.IsCancellationRequested) SetStatus(ex.Message, true); }
+        finally
+        {
+            Unloaded -= LostPage;
+            EstimateTablePanel.IsVisibleChanged -= LostEstimate;
+            _scopedLockOpening = false;
+        }
     }
 }
