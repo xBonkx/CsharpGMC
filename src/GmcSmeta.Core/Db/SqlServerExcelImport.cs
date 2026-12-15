@@ -147,6 +147,7 @@ public static class SqlServerExcelImport
             }
         var resolvedCompanies = choices.Select(c =>
             ExcelImportAgreementPolicy.ResolveCompany(c, defaultCompanyId, companies)).ToArray();
+        SqlServerExcelPositionBatch.CreateStaging(conn, tx);
         using var data = SqlServerExcelPositionBatch.NewTable();
         var created = new List<long>();
         var addedRoots = 0;
@@ -206,26 +207,9 @@ public static class SqlServerExcelImport
             if (choice.Kind == "main" && targetCards is { Length: 0 })
                 createdDraftAgreementId = attached;
             created.Add(contractId);
-            var sections = new Dictionary<string, long>(StringComparer.Ordinal);
-            for (var sIndex = 0; sIndex < b.Sections.Count; sIndex++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var section = b.Sections[sIndex];
-                var parentId = sections.TryGetValue(section.Parent, out var mappedSectionParent) ? (long?)mappedSectionParent : null;
-                using var insertSection = new SqlCommand(
-                    @"INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num,stage_sys_src)
-                      OUTPUT INSERTED.id VALUES (@contract,@parent,@name,@order,@smr,@heading,@source,NULL)", conn, tx);
-                insertSection.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                insertSection.Parameters.Add("@parent", SqlDbType.BigInt).Value = parentId is long sid ? sid : DBNull.Value;
-                insertSection.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = section.Name;
-                insertSection.Parameters.Add("@order", SqlDbType.Int).Value = sIndex;
-                insertSection.Parameters.Add("@smr", SqlDbType.Float).Value = section.Smr is decimal smr ? (double)smr : DBNull.Value;
-                insertSection.Parameters.Add("@heading", SqlDbType.NVarChar, 255).Value = section.Heading;
-                insertSection.Parameters.Add("@source", SqlDbType.NVarChar, 32).Value = section.SourceNumber;
-                var systemId = SqlInteger.RequireInt64(insertSection.ExecuteScalar());
-                if (section.Positions.Count == 0) sections[section.Name] = systemId;
-                addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSectionRows(data, systemId, section, cancellationToken));
-            }
+            var sectionOrder = 0;
+            addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
+                conn, tx, data, contractId, b, ref sectionOrder, importSmr: true, cancellationToken));
             Log(conn, tx, "contract", contractId, "import",
                 $"{Path.GetFileName(fileName)} / {b.Sheet} / строки {b.FirstRow}–{b.LastRow}: {choice.Name}", contractId, objectId);
         }

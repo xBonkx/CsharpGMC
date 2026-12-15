@@ -14,12 +14,16 @@ internal static class SqlServerExcelPositionBatch
     {
         token.ThrowIfCancellationRequested();
         if (block.PositionCount == 0) throw new ArgumentException("Пустой блок Excel.");
+        var earlierGroups = new HashSet<string>(StringComparer.Ordinal);
         foreach (var section in block.Sections)
         {
             token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(section.Name) || section.Name.Length > 255 ||
                 section.Heading.Length > 255 || section.SourceNumber.Length > 32)
                 throw new ArgumentException("Недопустимый раздел Excel.");
+            if (section.Parent.Length != 0 && !earlierGroups.Contains(section.Parent))
+                throw new ArgumentException($"Не найден исходный родитель раздела Excel «{section.Name}».");
+            if (section.Positions.Count == 0) earlierGroups.Add(section.Name);
             foreach (var root in section.Positions)
             {
                 ValidatePosition(root, token);
@@ -87,12 +91,10 @@ internal static class SqlServerExcelPositionBatch
             position.Note, extra, position.SourceRow);
     }
 
-    internal static void Write(SqlConnection conn, SqlTransaction tx, DataTable data, int expectedRoots,
-        CancellationToken token)
+    internal static void CreateStaging(SqlConnection conn, SqlTransaction tx)
     {
-        if (!ReferenceEquals(tx.Connection, conn) || expectedRoots <= 0 || expectedRoots > data.Rows.Count)
-            throw new InvalidOperationException("Excel import requires an active caller transaction and exact row counts.");
-        token.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(tx.Connection, conn))
+            throw new InvalidOperationException("Excel import requires an active caller transaction.");
         using var temp = new SqlCommand(
             @"CREATE TABLE #excel_rows (
                 idx INT NOT NULL PRIMARY KEY, parent_idx INT NULL, system_id BIGINT NOT NULL,
@@ -102,8 +104,74 @@ internal static class SqlServerExcelPositionBatch
                 purchase_price FLOAT NULL, work_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL,
                 extra_json NVARCHAR(MAX) NOT NULL, source_row INT NOT NULL);
               CREATE TABLE #excel_ids (idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE);
-              CREATE TABLE #excel_child_ids (idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE);", conn, tx);
+              CREATE TABLE #excel_child_ids (idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE);
+              CREATE TABLE #excel_sections (
+                id BIGINT NOT NULL PRIMARY KEY,contract_id BIGINT NOT NULL,parent_id BIGINT NULL,
+                name NVARCHAR(255) NOT NULL,row_order INT NOT NULL,smr_amount FLOAT NULL,
+                heading NVARCHAR(255) NOT NULL,source_num NVARCHAR(32) NOT NULL,
+                UNIQUE(contract_id,row_order));", conn, tx);
         temp.ExecuteNonQuery();
+    }
+
+    // One insertion shape for both routes. The only intentional business
+    // difference is whether the new sections carry source SMR amounts.
+    internal static int AddSections(SqlConnection conn, SqlTransaction tx, DataTable data,
+        long contractId, ExcelImportBlock block, ref int order, bool importSmr, CancellationToken token)
+    {
+        var mapped = new Dictionary<string, long>(StringComparer.Ordinal);
+        var roots = 0;
+        using var insert = new SqlCommand("""
+            INSERT dbo.systems(contract_id,parent_id,name,[order],smr_amount,heading,source_num,stage_sys_src)
+            OUTPUT INSERTED.id,@contract,@parent,@name,@order,@smr,@heading,@source
+              INTO #excel_sections(id,contract_id,parent_id,name,row_order,smr_amount,heading,source_num)
+            VALUES(@contract,@parent,@name,@order,@smr,@heading,@source,NULL);
+            SELECT id FROM #excel_sections WHERE contract_id=@contract AND row_order=@order;
+            """, conn, tx);
+        insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        var parent = insert.Parameters.Add("@parent", SqlDbType.BigInt);
+        var name = insert.Parameters.Add("@name", SqlDbType.NVarChar, 255);
+        var rowOrder = insert.Parameters.Add("@order", SqlDbType.Int);
+        var smr = insert.Parameters.Add("@smr", SqlDbType.Float);
+        var heading = insert.Parameters.Add("@heading", SqlDbType.NVarChar, 255);
+        var source = insert.Parameters.Add("@source", SqlDbType.NVarChar, 32);
+        foreach (var section in block.Sections)
+        {
+            token.ThrowIfCancellationRequested();
+            long? parentId = null;
+            if (section.Parent.Length != 0)
+            {
+                if (!mapped.TryGetValue(section.Parent, out var found))
+                    throw new DBConcurrencyException("Не найден точный исходный родитель раздела Excel.");
+                parentId = found;
+            }
+            parent.Value = parentId is long id ? id : DBNull.Value;
+            name.Value = section.Name;
+            rowOrder.Value = order;
+            order = checked(order + 1);
+            smr.Value = importSmr && section.Smr is decimal amount ? (double)amount : DBNull.Value;
+            heading.Value = section.Heading;
+            source.Value = section.SourceNumber;
+            long systemId;
+            using (var result = insert.ExecuteReader())
+            {
+                if (result.FieldCount != 1 || !result.Read())
+                    throw new DBConcurrencyException("Нет точного ID нового раздела Excel.");
+                systemId = SqlInteger.ReadInt64(result, 0);
+                if (systemId <= 0 || result.Read() || result.NextResult())
+                    throw new DBConcurrencyException("Неоднозначный ID нового раздела Excel.");
+            }
+            if (section.Positions.Count == 0) mapped[section.Name] = systemId;
+            roots = checked(roots + AddSectionRows(data, systemId, section, token));
+        }
+        return roots;
+    }
+
+    internal static void Write(SqlConnection conn, SqlTransaction tx, DataTable data, int expectedRoots,
+        CancellationToken token)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || expectedRoots <= 0 || expectedRoots > data.Rows.Count)
+            throw new InvalidOperationException("Excel import requires an active caller transaction and exact row counts.");
+        token.ThrowIfCancellationRequested();
         using (var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx))
         {
             copy.DestinationTableName = "#excel_rows";
@@ -173,6 +241,20 @@ internal static class SqlServerExcelPositionBatch
     {
         token.ThrowIfCancellationRequested();
         using var command = new SqlCommand("""
+            IF EXISTS (
+                SELECT 1 FROM #excel_sections e LEFT JOIN dbo.systems s ON s.id=e.id
+                WHERE s.id IS NULL OR EXISTS (
+                     SELECT s.contract_id,s.parent_id,s.[order],s.smr_amount,s.stage_sys_src,
+                            CONVERT(varbinary(max),CONVERT(nvarchar(max),s.name)),DATALENGTH(CONVERT(nvarchar(max),s.name)),
+                            CONVERT(varbinary(max),CONVERT(nvarchar(max),s.heading)),DATALENGTH(CONVERT(nvarchar(max),s.heading)),
+                            CONVERT(varbinary(max),CONVERT(nvarchar(max),s.source_num)),DATALENGTH(CONVERT(nvarchar(max),s.source_num))
+                     EXCEPT
+                     SELECT e.contract_id,e.parent_id,e.row_order,e.smr_amount,NULL,
+                            CONVERT(varbinary(max),e.name),DATALENGTH(e.name),
+                            CONVERT(varbinary(max),e.heading),DATALENGTH(e.heading),
+                            CONVERT(varbinary(max),e.source_num),DATALENGTH(e.source_num)
+                )
+            ) THROW 51007,'Excel section differs from source after DML',1;
             IF (SELECT COUNT_BIG(*) FROM #excel_rows) <>
                  (SELECT COUNT_BIG(*) FROM #excel_ids) + (SELECT COUNT_BIG(*) FROM #excel_child_ids)
                 THROW 51007,'Incomplete Excel source identity map',1;
@@ -180,12 +262,13 @@ internal static class SqlServerExcelPositionBatch
                 THROW 51007,'Duplicate Excel destination identity',1;
             IF EXISTS (
                 SELECT 1 FROM #excel_rows r
+                LEFT JOIN #excel_sections sy ON sy.id=r.system_id
                 LEFT JOIN #excel_ids root ON root.idx=r.idx
                 LEFT JOIN #excel_child_ids child ON child.idx=r.idx
                 LEFT JOIN #excel_ids parent ON parent.idx=r.parent_idx
                 LEFT JOIN dbo.positions p ON p.id=COALESCE(root.id,child.id)
                 LEFT JOIN dbo.catalog_items c ON c.[key]=r.catalog_key
-                WHERE p.id IS NULL OR p.id<=0 OR c.id IS NULL
+                WHERE sy.id IS NULL OR p.id IS NULL OR p.id<=0 OR c.id IS NULL
                    OR (r.parent_idx IS NULL AND (root.id IS NULL OR child.id IS NOT NULL))
                    OR (r.parent_idx IS NOT NULL AND (parent.id IS NULL OR child.id IS NULL OR root.id IS NOT NULL))
                    OR EXISTS (
@@ -213,7 +296,7 @@ internal static class SqlServerExcelPositionBatch
             ) THROW 51007,'Excel inserted row differs from source after DML',1;
             IF EXISTS (
                 SELECT 1 FROM dbo.positions p
-                JOIN (SELECT DISTINCT system_id FROM #excel_rows) sy ON sy.system_id=p.system_id
+                JOIN #excel_sections sy ON sy.id=p.system_id
                 LEFT JOIN #excel_ids root ON root.id=p.id
                 LEFT JOIN #excel_child_ids child ON child.id=p.id
                 WHERE root.id IS NULL AND child.id IS NULL

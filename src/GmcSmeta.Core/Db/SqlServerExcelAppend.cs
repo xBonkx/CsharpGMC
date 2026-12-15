@@ -62,6 +62,7 @@ public static class SqlServerExcelAppend
                 throw new InvalidOperationException("Этот Excel-блок уже был добавлен в данное КП.");
         }
 
+        SqlServerExcelPositionBatch.CreateStaging(conn, tx);
         using var table = SqlServerExcelPositionBatch.NewTable();
         var addedRoots = 0;
         var order = 0;
@@ -71,32 +72,11 @@ public static class SqlServerExcelAppend
             orderQuery.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             order = SqlInteger.RequireInt32(orderQuery.ExecuteScalar());
         }
+        // New Excel sections always have new ids; existing sections and
+        // contract-level financial settings are never overwritten.
         foreach (var b in blocks)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            // New Excel sections always have new ids; existing sections are never altered.
-            var mapped = new Dictionary<string, long>(StringComparer.Ordinal);
-            foreach (var section in b.Sections)
-            {
-                var parentId = mapped.TryGetValue(section.Parent, out var mappedParent)
-                    ? (long?)mappedParent : null;
-                using var addSection = new SqlCommand(
-                    @"INSERT dbo.systems(contract_id,parent_id,name,[order],smr_amount,heading,source_num,stage_sys_src)
-                      OUTPUT INSERTED.id VALUES(@contract,@parent,@name,@order,@smr,@heading,@source,NULL)", conn, tx);
-                addSection.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                addSection.Parameters.Add("@parent", SqlDbType.BigInt).Value = parentId is long parent ? parent : DBNull.Value;
-                addSection.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = section.Name;
-                addSection.Parameters.Add("@order", SqlDbType.Int).Value = order++;
-                // Do not silently add financial SMR to an existing contract: sections
-                // are appended, while contract-level totals/settings remain unchanged.
-                addSection.Parameters.Add("@smr", SqlDbType.Float).Value = DBNull.Value;
-                addSection.Parameters.Add("@heading", SqlDbType.NVarChar, 255).Value = section.Heading;
-                addSection.Parameters.Add("@source", SqlDbType.NVarChar, 32).Value = section.SourceNumber;
-                var sectionId = SqlInteger.RequireInt64(addSection.ExecuteScalar());
-                if (section.Positions.Count == 0) mapped[section.Name] = sectionId;
-                addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSectionRows(table, sectionId, section, cancellationToken));
-            }
-        }
+            addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
+                conn, tx, table, contractId, b, ref order, importSmr: false, cancellationToken));
         SqlServerExcelPositionBatch.Write(conn, tx, table, addedRoots, cancellationToken);
         for (var i = 0; i < keys.Count; i++)
         {

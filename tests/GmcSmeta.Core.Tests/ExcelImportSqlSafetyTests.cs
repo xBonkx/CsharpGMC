@@ -101,6 +101,11 @@ public sealed class ExcelImportSqlSafetyTests
         SqlServerExcelPositionBatch.ValidateBlock(block, default);
         root.Children[0].Children.Add(new ExcelImportPosition { Name = "Nested" });
         Assert.Throws<ArgumentException>(() => SqlServerExcelPositionBatch.ValidateBlock(block, default));
+        root.Children[0].Children.Clear();
+        section.Parent = "Missing group";
+        Assert.Throws<ArgumentException>(() => SqlServerExcelPositionBatch.ValidateBlock(block, default));
+        block.Sections.Insert(0, new ExcelImportSection { Name = section.Parent });
+        SqlServerExcelPositionBatch.ValidateBlock(block, default);
     }
 
     [Fact]
