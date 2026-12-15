@@ -186,8 +186,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             }
             if(updates.Count!=0)
             {
+                var exactAggregates=changes.Values.Where(c=>c.Target.Entity==SqlWriteEntity.Position &&
+                    c.Target.Field=="qty" && c.Desired.Value is double).ToDictionary(c=>c.Target.Id,c=>(double)c.Desired.Value!);
                 extraPlan=SqlActExtraCommand.BuildFormulaPlan(original.EvidenceExtras.Select(l=>l.NativeLine).ToArray(),
-                    selected,updates,evidence);
+                    selected,updates,evidence,restoredPrivateAggregates:exactAggregates);
                 if(extraPlan.Changes().Any(change=>!changes.TryGetValue(change.Target,out var supplied) || supplied!=change))
                     throw new SqlWriteDependencyException("Exact dependent extra changes required.");
             }
@@ -883,7 +885,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(extraPlan is not null)
             foreach(var edit in extraPlan.Edits)
                 SqlServerActs.ApplyExistingFormulaLineCore(conn,tx,header.ActId,edit.Before.Id,
-                    edit.Before.PositionId,edit.Quantity,edit.AfterLine?.Formula??edit.Before.Formula,true);
+                    edit.Before.PositionId,edit.Quantity,edit.AfterLine?.Formula??edit.Before.Formula,true,
+                    edit.RestoredPrivateAggregate);
 
         // No fallback. The ordinary set-based batch applies the exact graph
         // plan or direct quantities and calls the same positional SMR sync.
