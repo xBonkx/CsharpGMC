@@ -65,8 +65,11 @@ public static partial class SqlServerProcurement
             var orders = ReadExtraOrders(conn, tx, contract, systems, ct);
             if (!MatchesExtraOrders(displayed.Snapshot, systems, orders))
                 throw new SqlWriteDependencyException("Состав или порядок системы изменился. Обновите закупки перед удалением.");
+            var signedHistoryProof = owner.HasSignedActs
+                ? ReadSignedExtraDeletionProof(conn, tx, contract, ids, ct) : null;
             return new OwnedExtraDeletePreview(decisions,
-                new OwnedExtraDelete(nonce, cursor, identity, plan, proof, orders, operation, session, owner.StageTarget));
+                new OwnedExtraDelete(nonce, cursor, identity, plan, proof, orders, operation, session,
+                    owner.StageTarget, signedHistoryProof));
         }, token);
     }
 
@@ -87,7 +90,7 @@ public static partial class SqlServerProcurement
         return identity;
     }
 
-    internal sealed record ExtraDeleteOwner(SqlSectionIdentity Identity, SqlWriteValue StageTarget);
+    internal sealed record ExtraDeleteOwner(SqlSectionIdentity Identity, SqlWriteValue StageTarget, bool HasSignedActs = false);
 
     private static ExtraDeleteOwner ReadIndependentExtraDeleteOwner(SqlConnection conn, SqlTransaction tx, int contract,
         CancellationToken token)
@@ -97,14 +100,16 @@ public static partial class SqlServerProcurement
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         token.ThrowIfCancellationRequested();
-        if (reader.FieldCount != 16 || reader.GetName(15) != "stage_sum" || !reader.Read())
+        if (reader.FieldCount != 17 || reader.GetName(15) != "stage_sum" ||
+            reader.GetName(16) != "has_signed_acts" || reader.GetFieldType(16) != typeof(bool) || !reader.Read())
             throw new SqlWriteDependencyException("Не подтверждён владелец дополнительных закупок.");
         var identity = SqlSectionIdentity.ReadOwnedRow(reader, contract, 0);
         var stageTarget = SqlWriteValue.From(reader.IsDBNull(15) ? null : (object)reader.GetDouble(15));
+        var hasSignedActs = reader.GetBoolean(16);
         if (reader.Read() || reader.NextResult())
             throw new SqlWriteDependencyException("Удаление связанных строк этапа требует отдельного атомарного маршрута.");
         token.ThrowIfCancellationRequested();
-        return new(identity, stageTarget);
+        return new(identity, stageTarget, hasSignedActs);
     }
 
     // Later readback is not a new structural admission. Check the same
@@ -301,13 +306,14 @@ public static partial class SqlServerProcurement
         private readonly ExtraDeleteOwner owner;
         private readonly ExtraInspection[] plan;
         private readonly string proof;
+        private readonly string? signedHistoryProof;
         private readonly IReadOnlyDictionary<long,long> procurementIds;
         private readonly ExtraOrder[] originalOrders, expectedOrders;
         private readonly long[] ids, systems;
 
         internal OwnedExtraDelete(string nonce, SqlWriteFeedCursor cursor, SqlSectionIdentity identity,
             ExtraInspection[] plan, ExtraDeleteNativeProof proof, ExtraOrder[] orders, Guid operation, Guid session,
-            SqlWriteValue? stageTarget = null)
+            SqlWriteValue? stageTarget = null, string? signedHistoryProof = null)
         {
             if (!Guid.TryParseExact(nonce, "N", out _) || cursor.IsPartial ||
                 identity.ProtocolEpoch != cursor.ProtocolEpoch ||
@@ -318,7 +324,11 @@ public static partial class SqlServerProcurement
             FixtureNonce = nonce;
             this.cursor = cursor;
             this.identity = identity;
-            owner = new(identity, stageTarget ?? SqlWriteValue.From(null));
+            if (signedHistoryProof is not null &&
+                (signedHistoryProof.Length != 64 || !signedHistoryProof.All(Uri.IsHexDigit)))
+                throw new SqlWriteDependencyException("Требуется точный исходный состав подписанных КС.");
+            this.signedHistoryProof = signedHistoryProof;
+            owner = new(identity, stageTarget ?? SqlWriteValue.From(null), signedHistoryProof is not null);
             if (owner.StageTarget.Value is not (null or double))
                 throw new SqlWriteDependencyException("Требуется исходная сумма этапа SQL FLOAT или NULL.");
             this.plan = plan.ToArray();
@@ -348,6 +358,10 @@ public static partial class SqlServerProcurement
                     SqlWriteValue.From(ExtraOrderProof(originalOrders)), SqlWriteValue.From(ExtraOrderProof(expectedOrders))));
             var dependencies = identity.Dependencies().Append(new SqlWriteExpectation(
                 new(SqlWriteEntity.Contract, identity.ContractId, "stage_sum"), owner.StageTarget));
+            if (signedHistoryProof is not null)
+                dependencies = dependencies.Append(new SqlWriteExpectation(
+                    new(SqlWriteEntity.Contract, identity.ContractId, "extra_delete_signed_history"),
+                    SqlWriteValue.From(signedHistoryProof)));
             Intent = new(operation, session, Kind, changes, dependencies,
                 atomicGroupId: operation, protocolEpoch: cursor.ProtocolEpoch);
         }
@@ -377,7 +391,8 @@ public static partial class SqlServerProcurement
             if (ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner ||
                 !InspectExtras(conn, tx, contract, plan.Select(p => p.Decision.PositionId).ToArray()).SequenceEqual(plan) ||
                 ReadExtraDeleteProof(conn, tx, contract, plan, default, procurementIds).Digest != proof ||
-                !ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(originalOrders))
+                !ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(originalOrders) ||
+                !MatchesSignedHistory(conn, tx, contract))
                 throw new SqlWriteDependencyException("Исходные строки, связи или порядок изменились. Удаление отменено целиком.");
             ApplyExtraDeletion(conn, tx, contract, plan, procurementIds);
             return new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
@@ -391,9 +406,17 @@ public static partial class SqlServerProcurement
             var contract = checked((int)identity.ContractId);
             if (ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner ||
                 !ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(expectedOrders) ||
-                !ExtraDeletionAbsent(conn, tx, ids, default, procurementIds))
+                !ExtraDeletionAbsent(conn, tx, ids, default, procurementIds) ||
+                !MatchesSignedHistory(conn, tx, contract))
                 throw new InvalidDataException("После записи квитанции не подтверждены удаление, порядок или владелец.");
         }
+
+        // Only local signed owners need this additional bounded proof; the
+        // ordinary route does not read the KS graph. Do not compare it during
+        // reconciliation: a later legitimate edit is not evidence of replay.
+        private bool MatchesSignedHistory(SqlConnection conn, SqlTransaction tx, int contract) =>
+            signedHistoryProof is null ||
+            ReadSignedExtraDeletionProof(conn, tx, contract, ids, default) == signedHistoryProof;
 
         internal bool CaptureConfirmedAbsence(SqlConnection conn, SqlTransaction tx, SqlWriteFeedCursor next,
             SqlWriteExecutionResult result, CancellationToken token)

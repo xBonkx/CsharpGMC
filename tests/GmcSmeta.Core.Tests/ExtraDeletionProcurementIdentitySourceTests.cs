@@ -54,6 +54,11 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
             deletion.IndexOf("internal void VerifyTerminalDeletion(", StringComparison.Ordinal)];
         Assert.Contains("ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner", apply);
         Assert.Contains("new(SqlWriteEntity.Contract, identity.ContractId, \"stage_sum\"), owner.StageTarget", deletion);
+        Assert.Contains("!MatchesSignedHistory(conn, tx, contract)", apply);
+        Assert.Contains("!MatchesSignedHistory(conn, tx, contract)", proof);
+        Assert.Contains("owner.HasSignedActs", deletion);
+        Assert.Contains("ReadSignedExtraDeletionProof(conn, tx, contract, ids, ct)", deletion);
+        Assert.Contains("signedHistoryProof is null ||", deletion);
     }
 
     [Fact]
@@ -67,14 +72,32 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.DoesNotContain("a.signed<>0 OR c.kind=N'kp'", extra);
         Assert.Contains(",c.stage_sum ", extra);
         Assert.Contains("AND c.locked=0", extra);
-        Assert.Contains("WHERE a.contract_id=c.id AND a.signed<>0", extra);
-        Assert.Contains("al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0)", extra);
+        Assert.Contains("WHERE a.contract_id=c.id AND a.signed<>0) THEN 1 ELSE 0 END) AS has_signed_acts", extra);
+        Assert.Contains("al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0)", general);
+        Assert.Contains("al.position_id=p.id AND (a.contract_id<>c.id))))", extra);
         Assert.Contains("c.stage_rest=0 AND o.archived=0", extra);
         Assert.Contains("r.locked=0", extra);
-        // Every structure/ownership/manifest predicate after the isolated
-        // admission clause remains identical, including cross-owner act links.
+        // The signed-line exception is exclusively for the deletion adapter.
+        // Every other ownership, graph and cross-owner act predicate survives.
         const string graph = "AND NOT EXISTS(SELECT 1 FROM dbo.systems sy";
-        Assert.Equal(general[general.IndexOf(graph, StringComparison.Ordinal)..],
+        Assert.Equal(general[general.IndexOf(graph, StringComparison.Ordinal)..]
+                .Replace("a.contract_id<>c.id OR a.signed<>0", "a.contract_id<>c.id", StringComparison.Ordinal),
             extra[extra.IndexOf(graph, StringComparison.Ordinal)..]);
+    }
+
+    [Fact]
+    public void SignedExtraDeletionWitnessIsLocalBoundedAndExcludesOnlySelectedIds()
+    {
+        using var command = GmcSmeta.Core.Db.SqlServerProcurement.BuildSignedExtraDeletionProofQuery(7, [11L, 15L]);
+        Assert.Contains("p.id NOT IN (", command.CommandText);
+        Assert.Contains("11,15", command.CommandText);
+        Assert.Contains("ORDER BY sy.[order],sy.id,p.[order],p.id", command.CommandText);
+        Assert.Contains("a.contract_id=@id ORDER BY al.act_id,al.id", command.CommandText);
+        Assert.Contains("p.qty,p.price,p.work_price,p.out_of_kp,p.basis,p.extra_json", command.CommandText);
+        Assert.Contains("SELECT TOP(@limit) a.*", command.CommandText);
+        Assert.Equal(7, command.Parameters["@id"].Value);
+        Assert.Equal(GmcSmeta.Core.Db.SqlWriteBinaryCodec.MaxItems + 1, command.Parameters["@limit"].Value);
+        Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() =>
+            GmcSmeta.Core.Db.SqlServerProcurement.BuildSignedExtraDeletionProofQuery(7, [11L, 11L]));
     }
 }
