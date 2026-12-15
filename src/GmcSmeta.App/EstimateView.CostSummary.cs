@@ -1510,13 +1510,18 @@ public partial class EstimateView
 
     private async Task ApplyScopedSummaryMarkupAsync(List<long> ids, bool allRows)
     {
-        if (!ScopedSummaryMarkupReady(ids, allRows) || _scopedSummaryNumbers is not { } originals ||
+        if (_estimate is not { } estimate || !ScopedSummaryMarkupReady(ids, allRows) ||
+            _scopedSummaryNumbers is not { } originals ||
             _scopedReadNonce is not { } nonce)
         {
-            SetStatus("Наценка недоступна: нужны точные исходные данные всех позиций (до 32, без неподдерживаемых связей).", true);
+            SetStatus("Наценка недоступна: нужны точные исходные данные всех позиций (без неподдерживаемых связей).", true);
             return;
         }
         var cursor = _scopedSummaryCursor;
+        var owner = _scopedCursor;
+        var session = _scopedSession;
+        var contractId = _contractId;
+        var connection = _sqlConnectionString;
         var data = _costSummaryData;
         var visit = _summaryFeedVisit;
         var load = _summaryLoadVersion;
@@ -1539,7 +1544,9 @@ public partial class EstimateView
         var input = NumberText.QtyText(dialog.Percent) + " %";
         try
         {
-            if (!ScopedSummaryMarkupReady(ids, allRows) || !ReferenceEquals(originals, _scopedSummaryNumbers) ||
+            if (!ScopedSummaryMarkupReady(ids, allRows) || !ReferenceEquals(estimate, _estimate) ||
+                contractId != _contractId || connection != _sqlConnectionString || session != _scopedSession ||
+                !ReferenceEquals(owner, _scopedCursor) || !ReferenceEquals(originals, _scopedSummaryNumbers) ||
                 !ReferenceEquals(cursor, _scopedSummaryCursor) || !ReferenceEquals(data, _costSummaryData) ||
                 nonce != _scopedReadNonce || visit != _summaryFeedVisit || load != _summaryLoadVersion || mode != _summaryMode ||
                 !allRows && !selection.SequenceEqual(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>(), ReferenceEqualityComparer.Instance))
@@ -1574,13 +1581,21 @@ public partial class EstimateView
             return;
         }
         var revision = _summaryRevision;
+        var contractId = _contractId;
+        var connection = _sqlConnectionString;
+        var data = _costSummaryData;
+        var load = _summaryLoadVersion;
+        var mode = _summaryMode;
+        var selection = GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>().ToArray();
         var scope = allRows ? "Все позиции сметы" : "Выбранные позиции";
         var dialog = new SummaryMarkupDialog($"{scope} ({ids.Count}). Цена клиенту за ед. будет пересчитана от закупа СМР.")
         { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
         if (!SummarySnapshotReady || _estimate?.Locked != false || revision != _summaryRevision ||
-            !SummaryWriteReady ||
-            !new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(r => r.Id) : SummarySelectedIds()))
+            !SummaryWriteReady || contractId != _contractId || connection != _sqlConnectionString ||
+            !ReferenceEquals(data, _costSummaryData) || load != _summaryLoadVersion || mode != _summaryMode ||
+            !new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(r => r.Id) : SummarySelectedIds()) ||
+            !allRows && !selection.SequenceEqual(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>(), ReferenceEqualityComparer.Instance))
         {
             SetStatus("Выбор или данные изменились. Откройте диалог снова.", true);
             return;
