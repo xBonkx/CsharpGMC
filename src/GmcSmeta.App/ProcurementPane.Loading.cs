@@ -245,7 +245,9 @@ public partial class ProcurementPane
             var scoped = refresh?.Snapshot ?? (_scopedBuyNonce is { } nonce
                 ? pending is { Command.Adapter: SqlServerProcurement.OwnedExtraCreate creation, Result: { } confirmed }
                     ? await SqlServerProcurement.ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token, displayed)
-                    : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed)
+                    : pending is { Command.Adapter: SqlServerProcurement.OwnedExtraDelete deletion, Result: { } deleted }
+                        ? await SqlServerProcurement.ReadOwnedExtraDeletionAsync(_connectionString, nonce, _contractId, deletion, deleted, token, displayed)
+                        : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed)
                 : null);
             if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
             if (refresh?.Delta is { } delta)
