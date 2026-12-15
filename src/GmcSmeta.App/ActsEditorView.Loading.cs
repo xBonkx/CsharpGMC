@@ -197,7 +197,8 @@ public partial class ActsEditorView
     {
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            var recoveryBasis = ownerCursor ?? displayed ?? probeCursor ?? requiredDisplayed ?? launchCursor;
+            var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(displayed, ownerCursor ?? probeCursor);
+            recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed ?? launchCursor, recoveryBasis);
             var mayReuse = displayed is null && probeCursor is not null &&
                 ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null;
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,
