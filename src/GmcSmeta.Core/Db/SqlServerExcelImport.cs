@@ -1,7 +1,6 @@
 using System.Data;
 using System.Globalization;
 using System.IO;
-using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -60,20 +59,7 @@ public static class SqlServerExcelImport
             ExcelImportAgreementPolicy.Validate(c);
             if (c.Name.Length > 255 || c.Block.Sheet.Length > 255)
                 throw new ArgumentException("Название документа или листа слишком длинное.");
-            foreach (var section in c.Block.Sections)
-            {
-                if (string.IsNullOrWhiteSpace(section.Name) || section.Name.Length > 255 ||
-                    section.Heading.Length > 255 || section.SourceNumber.Length > 32)
-                    throw new ArgumentException("Название/номер раздела слишком длинные.");
-                foreach (var pos in section.Positions.SelectMany(p => new[] { p }.Concat(p.Children)))
-                {
-                    if (string.IsNullOrWhiteSpace(pos.Name) || pos.Name.Length > 2000 ||
-                        pos.Unit.Length > 32 || pos.Number.Length > 32 || pos.Note.Length > 10000 ||
-                        pos.Quantity < 0 || pos.Price < 0 || pos.PurchasePrice < 0 || pos.WorkPrice < 0 ||
-                        Catalog.Key(pos.Name, pos.Unit).Length > 600)
-                        throw new ArgumentException($"Недопустимая строка {pos.SourceRow}: {pos.Name}");
-                }
-            }
+            SqlServerExcelPositionBatch.ValidateBlock(c.Block, cancellationToken);
         }
         cancellationToken.ThrowIfCancellationRequested();
         using var conn = SqlServerDatabase.Open(connectionString);
@@ -161,19 +147,10 @@ public static class SqlServerExcelImport
             }
         var resolvedCompanies = choices.Select(c =>
             ExcelImportAgreementPolicy.ResolveCompany(c, defaultCompanyId, companies)).ToArray();
-        using var temp = new SqlCommand(
-            @"CREATE TABLE #excel_rows (
-                idx INT NOT NULL PRIMARY KEY, parent_idx INT NULL, system_id BIGINT NOT NULL,
-                row_order INT NOT NULL, catalog_key NVARCHAR(600) COLLATE DATABASE_DEFAULT NOT NULL,
-                num NVARCHAR(32) NOT NULL, basis NVARCHAR(64) NOT NULL, name NVARCHAR(MAX) NOT NULL,
-                unit NVARCHAR(32) NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL,
-                purchase_price FLOAT NULL, work_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL,
-                extra_json NVARCHAR(MAX) NOT NULL, source_row INT NOT NULL);
-              CREATE TABLE #excel_ids (idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL);", conn, tx);
-        temp.ExecuteNonQuery();
-        var data = NewPositionTable();
+        SqlServerExcelPositionBatch.CreateStaging(conn, tx);
+        using var data = SqlServerExcelPositionBatch.NewTable();
         var created = new List<long>();
-        var seq = 0;
+        var addedRoots = 0;
         var nextOrder = 0;
         using (var orderCommand = new SqlCommand(
             "SELECT COALESCE(MAX([order]),0) FROM dbo.contracts WHERE object_id=@obj", conn, tx))
@@ -230,93 +207,14 @@ public static class SqlServerExcelImport
             if (choice.Kind == "main" && targetCards is { Length: 0 })
                 createdDraftAgreementId = attached;
             created.Add(contractId);
-            var sections = new Dictionary<string, long>(StringComparer.Ordinal);
-            for (var sIndex = 0; sIndex < b.Sections.Count; sIndex++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var section = b.Sections[sIndex];
-                var parentId = sections.TryGetValue(section.Parent, out var mappedSectionParent) ? (long?)mappedSectionParent : null;
-                using var insertSection = new SqlCommand(
-                    @"INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num,stage_sys_src)
-                      OUTPUT INSERTED.id VALUES (@contract,@parent,@name,@order,@smr,@heading,@source,NULL)", conn, tx);
-                insertSection.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                insertSection.Parameters.Add("@parent", SqlDbType.BigInt).Value = parentId is long sid ? sid : DBNull.Value;
-                insertSection.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = section.Name;
-                insertSection.Parameters.Add("@order", SqlDbType.Int).Value = sIndex;
-                insertSection.Parameters.Add("@smr", SqlDbType.Float).Value = section.Smr is decimal smr ? (double)smr : DBNull.Value;
-                insertSection.Parameters.Add("@heading", SqlDbType.NVarChar, 255).Value = section.Heading;
-                insertSection.Parameters.Add("@source", SqlDbType.NVarChar, 32).Value = section.SourceNumber;
-                var systemId = SqlInteger.RequireInt64(insertSection.ExecuteScalar());
-                if (section.Positions.Count == 0) sections[section.Name] = systemId;
-                var rowOrder = 0;
-                foreach (var p in section.Positions)
-                {
-                    var parentIdx = seq;
-                    AddPosition(data, seq++, null, systemId, rowOrder++, p);
-                    foreach (var child in p.Children)
-                        AddPosition(data, seq++, parentIdx, systemId, rowOrder++, child);
-                }
-            }
+            var sectionOrder = 0;
+            addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
+                conn, tx, data, contractId, b, ref sectionOrder, importSmr: true, cancellationToken));
             Log(conn, tx, "contract", contractId, "import",
                 $"{Path.GetFileName(fileName)} / {b.Sheet} / строки {b.FirstRow}–{b.LastRow}: {choice.Name}", contractId, objectId);
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        using (var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx))
-        {
-            copy.DestinationTableName = "#excel_rows";
-            copy.BatchSize = 500;
-            copy.BulkCopyTimeout = 180;
-            foreach (DataColumn col in data.Columns) copy.ColumnMappings.Add(col.ColumnName, col.ColumnName);
-            copy.WriteToServer(data);
-        }
-        cancellationToken.ThrowIfCancellationRequested();
-        using (var catalog = new SqlCommand(
-            @"WITH source AS (
-                SELECT catalog_key,MIN(name) AS name,MIN(unit) AS unit
-                FROM #excel_rows GROUP BY catalog_key)
-              INSERT dbo.catalog_items ([key],name,unit)
-              SELECT src.catalog_key,src.name,src.unit FROM source src
-              WHERE NOT EXISTS (
-                SELECT 1 FROM dbo.catalog_items ci WITH (UPDLOCK,HOLDLOCK) WHERE ci.[key]=src.catalog_key)", conn, tx))
-            catalog.ExecuteNonQuery();
-
-        // MERGE is used ONLY for INSERT: unlike INSERT..OUTPUT it can reliably output the
-        // source idx, allowing children to reference their actual parent identity.
-        using (var insertTop = new SqlCommand(
-            @"MERGE dbo.positions AS target
-              USING (SELECT r.*,c.id AS catalog_id FROM #excel_rows r
-                     JOIN dbo.catalog_items c ON c.[key]=r.catalog_key WHERE r.parent_idx IS NULL) AS src
-              ON 1=0
-              WHEN NOT MATCHED THEN INSERT
-                (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,purchase_price,
-                 note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual,
-                 work_price,cost_note,cost_color,work_sell,work_cost)
-              VALUES (src.system_id,NULL,src.catalog_id,src.num,src.basis,src.name,src.unit,src.qty,
-                      src.price,src.purchase_price,src.note,src.extra_json,src.source_row,src.row_order,
-                      0,N'',NULL,NULL,src.work_price,N'',N'',NULL,NULL)
-              OUTPUT src.idx,INSERTED.id INTO #excel_ids(idx,id);", conn, tx))
-        {
-            insertTop.CommandTimeout = 180;
-            var expected = choices.Sum(c => c.Block.Sections.Sum(s => s.Positions.Count));
-            if (insertTop.ExecuteNonQuery() != expected)
-                throw new DBConcurrencyException("Не все основные позиции записаны. Транзакция отменена.");
-        }
-        cancellationToken.ThrowIfCancellationRequested();
-        using (var insertChildren = new SqlCommand(
-            @"INSERT dbo.positions
-                (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,purchase_price,
-                 note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual,
-                 work_price,cost_note,cost_color,work_sell,work_cost)
-              SELECT r.system_id,p.id,c.id,r.num,r.basis,r.name,r.unit,r.qty,r.price,r.purchase_price,
-                     r.note,r.extra_json,r.source_row,r.row_order,0,N'',NULL,NULL,r.work_price,N'',N'',NULL,NULL
-              FROM #excel_rows r JOIN #excel_ids p ON p.idx=r.parent_idx
-              JOIN dbo.catalog_items c ON c.[key]=r.catalog_key WHERE r.parent_idx IS NOT NULL", conn, tx))
-        {
-            insertChildren.CommandTimeout = 180;
-            var children = seq - choices.Sum(c => c.Block.Sections.Sum(s => s.Positions.Count));
-            if (insertChildren.ExecuteNonQuery() != children)
-                throw new DBConcurrencyException("Не все комплектующие записаны. Транзакция отменена.");
-        }
+        SqlServerExcelPositionBatch.Write(conn, tx, data, addedRoots, cancellationToken);
+        SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken);
         for (var index = 0; index < choices.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -353,33 +251,6 @@ public static class SqlServerExcelImport
             rows.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),r.GetString(2),
                 r.IsDBNull(3) ? "" : r.GetString(3),r.IsDBNull(4) ? null : SqlInteger.ReadInt64(r,4),SqlFlag.Read(r,5)));
         return rows;
-    }
-
-    private static DataTable NewPositionTable()
-    {
-        var t = new DataTable();
-        foreach (var (name, type) in new (string, Type)[] {
-            ("idx",typeof(int)),("parent_idx",typeof(int)),("system_id",typeof(long)),
-            ("row_order",typeof(int)),("catalog_key",typeof(string)),("num",typeof(string)),
-            ("basis",typeof(string)),("name",typeof(string)),("unit",typeof(string)),
-            ("qty",typeof(double)),("price",typeof(double)),("purchase_price",typeof(double)),
-            ("work_price",typeof(double)),("note",typeof(string)),("extra_json",typeof(string)),
-            ("source_row",typeof(int)) }) t.Columns.Add(name, type);
-        return t;
-    }
-
-    private static void AddPosition(DataTable table, int idx, int? parent, long sectionId, int order,
-        ExcelImportPosition position)
-    {
-        var extra = ExcelSourceIdentity.Initial(JsonSerializer.Serialize(position.Extra),
-            position.Name, position.Quantity);
-        var basis = position.Extra.TryGetValue("basis", out var b) ? b[..Math.Min(64,b.Length)] : "";
-        table.Rows.Add(idx, parent is int id ? id : DBNull.Value, sectionId, order,
-            Catalog.Key(position.Name, position.Unit), position.Number, basis, position.Name,
-            position.Unit, (double)position.Quantity, (double)position.Price,
-            position.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
-            position.WorkPrice is decimal work ? (double)work : DBNull.Value,
-            position.Note, extra, position.SourceRow);
     }
 
     private static void Log(SqlConnection conn, SqlTransaction tx, string entity,

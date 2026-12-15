@@ -74,6 +74,41 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void SharedBatchKeepsPhysicalOrderAndNativeNullableValues()
+    {
+        var section = new ExcelImportSection { Name = "П1" };
+        var root = new ExcelImportPosition { Name = "Root", Unit = "шт", Quantity = 2m, SourceRow = 5, WorkPrice = 0m };
+        root.Children.Add(new ExcelImportPosition { Name = "Kit", Unit = "шт", Quantity = 1m, SourceRow = 6, PurchasePrice = 0m });
+        section.Positions.Add(root);
+        section.Positions.Add(new ExcelImportPosition { Name = "Other", SourceRow = 7 });
+        using var rows = SqlServerExcelPositionBatch.NewTable();
+        Assert.Equal(2, SqlServerExcelPositionBatch.AddSectionRows(rows, 42, section, default));
+        Assert.Equal(3, rows.Rows.Count);
+        Assert.Equal(0, (int)rows.Rows[0]["idx"]);
+        Assert.Equal(DBNull.Value, rows.Rows[0]["parent_idx"]);
+        Assert.Equal(0, (int)rows.Rows[1]["parent_idx"]);
+        Assert.Equal(1, (int)rows.Rows[1]["row_order"]);
+        Assert.Equal(42L, (long)rows.Rows[1]["system_id"]);
+        Assert.Equal(DBNull.Value, rows.Rows[0]["purchase_price"]);
+        Assert.Equal(0d, (double)rows.Rows[1]["purchase_price"]);
+        Assert.Equal(0d, (double)rows.Rows[0]["work_price"]);
+        Assert.Equal(DBNull.Value, rows.Rows[1]["work_price"]);
+        Assert.Equal(6, (int)rows.Rows[1]["source_row"]);
+        Assert.Equal(DBNull.Value, rows.Rows[2]["parent_idx"]);
+        Assert.Equal(2, (int)rows.Rows[2]["row_order"]);
+        var block = new ExcelImportBlock();
+        block.Sections.Add(section);
+        SqlServerExcelPositionBatch.ValidateBlock(block, default);
+        root.Children[0].Children.Add(new ExcelImportPosition { Name = "Nested" });
+        Assert.Throws<ArgumentException>(() => SqlServerExcelPositionBatch.ValidateBlock(block, default));
+        root.Children[0].Children.Clear();
+        section.Parent = "Missing group";
+        Assert.Throws<ArgumentException>(() => SqlServerExcelPositionBatch.ValidateBlock(block, default));
+        block.Sections.Insert(0, new ExcelImportSection { Name = section.Parent });
+        SqlServerExcelPositionBatch.ValidateBlock(block, default);
+    }
+
+    [Fact]
     public void NegativeValues_AreRejectedBeforeOpeningPilotConnection()
     {
         var block = new ExcelImportBlock { Sheet = "Смета", FirstRow = 2, LastRow = 4 };

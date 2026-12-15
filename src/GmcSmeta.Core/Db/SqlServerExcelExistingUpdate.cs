@@ -49,7 +49,7 @@ public static partial class SqlServerExcelExistingUpdate
 
     public static string FileFingerprint(string filePath) => FileFingerprint(filePath, default);
 
-    private static string FileFingerprint(string filePath, CancellationToken token)
+    public static string FileFingerprint(string filePath, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);

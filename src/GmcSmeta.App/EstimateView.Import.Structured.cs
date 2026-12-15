@@ -17,10 +17,12 @@ public partial class EstimateView
         if (baseline is null || baseline.ContractId != _contractId)
         { SetStatus("Дождись сверки сметы с SQL Server.", true); return; }
         ExcelImportResult parsed;
+        string parsedFingerprint;
         try
         {
             SetStatus("Чтение структуры книги Excel…", false);
-            parsed = await Task.Run(() => ExcelWorkbookReader.Read(sourcePath, CancellationToken.None));
+            (parsedFingerprint, parsed) = await Task.Run(
+                () => ExcelWorkbookReader.ReadWithFingerprint(sourcePath, CancellationToken.None));
         }
         catch (Exception ex)
         {
@@ -91,6 +93,13 @@ public partial class EstimateView
         var receiptReceived = false;
         try
         {
+            var currentFingerprint = await Task.Run(
+                () => SqlServerExcelExistingUpdate.FileFingerprint(sourcePath, cancelWrite.Token), cancelWrite.Token);
+            if (currentFingerprint != parsedFingerprint)
+            {
+                SetStatus("Файл Excel изменился после предпросмотра. Импорт отменён.", true);
+                return;
+            }
             if (!CommandWriteCurrent(snapshot, revision))
                 throw new InvalidOperationException("КП изменилось до записи импорта.");
             SetStatus($"Импорт {blocks.Sum(b => b.PositionCount)} строк Excel в новые разделы…", false);
@@ -113,7 +122,8 @@ public partial class EstimateView
         }
         catch (OperationCanceledException)
         {
-            _saveError = "Импорт отменён пользователем. Транзакция SQL откатилась.";
+            _saveError = dispatched ? "Импорт отменён пользователем. Транзакция SQL откатилась."
+                : "Импорт отменён до отправки в SQL Server.";
             SetStatus(_saveError, false);
         }
         catch (Exception ex)
