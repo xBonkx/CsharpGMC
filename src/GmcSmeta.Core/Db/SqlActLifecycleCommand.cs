@@ -24,12 +24,17 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     private readonly SqlServerKsExplicitGroups.DraftDeletionPlan? groupedDeletion;
     private readonly SqlWriteScopePlan scope;
 
+    internal sealed record CreationForm(long ContractId,SqlActChargeOriginal.FormEvidence Evidence);
+
     internal sealed record CreationOriginal(Guid Epoch,long AgreementId,string AgreementVersion,
         SqlServerKsContractScope.Scope Scope,DateTime? ContractStart,string Digest,double ContractDiscount=0d,
         long? ContractVatRateBits=null)
     {
         internal long ContractId=>Scope.SelectedDocumentId;
         internal bool RequiresProtectedIdentity { get; init; }
+        internal IReadOnlyList<CreationForm> Forms { get; init; } = Array.Empty<CreationForm>();
+        internal SqlActChargeOriginal.FormEvidence? SelectedForm =>
+            Forms.SingleOrDefault(form=>form.ContractId==ContractId)?.Evidence;
     }
 
     private SqlActLifecycleCommand(string nonce,CreationOriginal? create,
@@ -63,7 +68,11 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.Contract,doc.Id,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
                 new(new(SqlWriteEntity.Contract,doc.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
             }.Concat(create.Scope.Documents.Select(d=>new SqlWriteScopeRequest(
-                new(SqlWriteEntity.Contract,d.Id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared))));
+                new(SqlWriteEntity.Contract,d.Id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared)))
+                .Concat(create.Forms.Select(form=>new SqlWriteScopeRequest(
+                    new(SqlWriteEntity.Tag,form.Evidence.Id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared)))
+                .Concat(create.Forms.Select(form=>new SqlWriteScopeRequest(
+                    new(SqlWriteEntity.Contract,form.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared))));
         }
         else
         {
@@ -116,25 +125,90 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         }
     }
 
-    private static (Guid Epoch,long Agreement,string Version,double Discount,long? VatRateBits) ReadIdentity(SqlConnection conn,SqlTransaction tx,
+    private const string CreationFormJoin = """
+        LEFT JOIN dbo.tags ft ON DATALENGTH(c.form)>0 AND ft.[key]=c.form
+          AND DATALENGTH(ft.[key])=DATALENGTH(c.form)
+          AND ft.[key] COLLATE Latin1_General_100_BIN2=c.form COLLATE Latin1_General_100_BIN2
+        """;
+
+    // Capture the exact tag evidence even on the first-act capability path.
+    // The creation DML initializes rows_exact=0; unlike an existing act,
+    // the original therefore has no row-rounding bit to read from SQL.
+    private static (Guid Epoch,long Agreement,string Version,double Discount,long? VatRateBits,
+        SqlActChargeOriginal.FormEvidence? Form) ReadIdentity(SqlConnection conn,SqlTransaction tx,
         long contractId,CancellationToken token,bool requireEnabled=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
-        using var cmd=new SqlCommand("SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2),c.discount_percent"+
-            (requireEnabled ? "" : ",c.vat_rate")+" FROM dbo.contracts c "+
-            SqlActChargeOriginal.DocumentJoins+" WHERE c.id=@cid AND 1=1 "+
-            SqlActChargeOriginal.DocumentEligibility+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+")"+
+        using var cmd=new SqlCommand("""
+            SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2),c.discount_percent,
+                c.vat_rate,c.form,o.name,ft.id,ft.[key],
+                CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END
+            FROM dbo.contracts c
+            """+SqlActChargeOriginal.DocumentJoins+" "+CreationFormJoin+" WHERE c.id=@cid "+
+            SqlActChargeOriginal.DirectChargeEligibility+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+")"+
             (requireEnabled ? " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)" : ""),conn,tx);
         if(requireEnabled) cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=FixtureKind;
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@unstaged",SqlDbType.Bit).Value=true;
+        cmd.Parameters.Add("@maxTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength * sizeof(char);
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!reader.Read()) throw new SqlWriteDependencyException("Документ вне проверенного состава КС.");
+        var form=reader.GetString(5);
+        SqlActChargeOriginal.FormEvidence? evidence=null;
+        if(form.Length!=0)
+        {
+            if(reader.IsDBNull(4) || Enumerable.Range(7,3).Any(reader.IsDBNull))
+                throw new SqlWriteDependencyException("Нет точных финансовых правил новой КС.");
+            evidence=SqlActChargeOriginal.RequireSpecialForm(form,SqlInteger.ReadInt64(reader,7),
+                reader.GetString(8),reader.GetString(9),reader.GetDouble(4),rowsExact:false);
+            // R4's special-object creation also changes the deduction ledger.
+            // That distinct metadata operation is not part of this receipt.
+            var objectName=reader.IsDBNull(6)?"":reader.GetString(6);
+            if(form.Equals("r4",StringComparison.OrdinalIgnoreCase) &&
+                objectName.Trim().ToLowerInvariant() is ("р4" or "p4" or "r4"))
+                throw new SqlWriteDependencyException("Создание КС с изменением удержаний Р4 требует отдельного точного допуска.");
+        }
         var result=(reader.GetGuid(0),SqlInteger.ReadInt64(reader,1),reader.GetString(2),reader.GetDouble(3),
-            requireEnabled?null:NativeVatRateBits(reader,4));
+            NativeVatRateBits(reader,4),evidence);
         if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Неоднозначная принадлежность КС.");
         return result;
+    }
+
+    private static IReadOnlyList<CreationForm> ReadCreationForms(SqlConnection conn,SqlTransaction tx,
+        long agreementId,SqlServerKsContractScope.Scope scope,CancellationToken token=default)
+    {
+        var documents=scope.Documents.Where(d=>d.Form.Length!=0).OrderBy(d=>d.Id).ToArray();
+        if(documents.Length==0) return Array.Empty<CreationForm>();
+        // One bounded, ordered read only on special-form creation; the legal
+        // overview alone rounds VAT and omits the native tag rules.
+        using var cmd=new SqlCommand("""
+            SELECT c.id,c.form,ft.id,ft.[key],
+                CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END,c.vat_rate
+            FROM dbo.contracts c
+            """+CreationFormJoin+"""
+            WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND DATALENGTH(c.form)>0
+            ORDER BY c.id
+            """,conn,tx);
+        cmd.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreementId;
+        cmd.Parameters.Add("@maxTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength * sizeof(char);
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        var forms=new List<CreationForm>(documents.Length);
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(forms.Count==documents.Length || Enumerable.Range(0,6).Any(reader.IsDBNull))
+                throw new SqlWriteDependencyException("Не подтверждён состав особых форм договора.");
+            var document=documents[forms.Count];
+            if(SqlInteger.ReadInt64(reader,0)!=document.Id || reader.GetString(1)!=document.Form)
+                throw new SqlWriteDependencyException("Изменился состав особых форм договора.");
+            forms.Add(new(document.Id,SqlActChargeOriginal.RequireSpecialForm(document.Form,
+                SqlInteger.ReadInt64(reader,2),reader.GetString(3),reader.GetString(4),reader.GetDouble(5),rowsExact:false)));
+        }
+        if(forms.Count!=documents.Length || reader.NextResult())
+            throw new SqlWriteDependencyException("Не подтверждён состав особых форм договора.");
+        return forms.AsReadOnly();
     }
 
     private static long? NativeVatRateBits(System.Data.Common.DbDataReader reader,int ordinal)=>
@@ -146,24 +220,31 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         catch(SqlWriteDependencyException) { return false; }
     }
 
-    private static CreationOriginal ReadCreation(SqlConnection conn,SqlTransaction tx,long contractId,
+    internal static CreationOriginal ReadCreation(SqlConnection conn,SqlTransaction tx,long contractId,
         CancellationToken token=default)
     {
         var identity=ReadIdentity(conn,tx,contractId,token);
         var scope=SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true);
-        if(scope.LegalAgreementId!=identity.Agreement || scope.Documents.Any(d=>d.Form!="") ||
+        if(scope.LegalAgreementId!=identity.Agreement ||
             scope.Opening is not null || scope.InitialCosts is not null ||
             scope.OptionalDeductionsActIds.Count!=0)
             throw new SqlWriteDependencyException("Неподдерживаемый состав КС-3.");
+        var forms=ReadCreationForms(conn,tx,identity.Agreement,scope,token);
+        if(forms.SingleOrDefault(form=>form.ContractId==contractId)?.Evidence!=identity.Form)
+            throw new SqlWriteDependencyException("Изменились точные правила новой КС.");
         var start=SqlServerKsRequisites.ReadCreationStart(conn,contractId,token,tx);
         // Hash once on the read worker; the UI submits the bounded digest,
         // not another serialization of the entire agreement on confirmation.
         var digest=SqlActSignatureCommand.Digest(new {
             identity.Agreement,identity.Version,identity.Discount,identity.VatRateBits,scope.SelectedDocumentId,scope.AgreementNumber,
             scope.Documents,scope.Acts,scope.Storage,Start=start });
+        // Do not change the ordinary creation fingerprint. New special
+        // receipts bind the exact native evidence in addition to the old digest.
+        if(forms.Count!=0) digest=SqlActSignatureCommand.Digest(new { Ordinary=digest,Forms=forms });
         return new(identity.Epoch,identity.Agreement,identity.Version,scope,start,digest,identity.Discount,identity.VatRateBits)
         {
-            RequiresProtectedIdentity=SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token)
+            RequiresProtectedIdentity=SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token),
+            Forms=forms
         };
     }
 
@@ -458,7 +539,16 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
+        ApplyCore(conn,tx,intent,recordCreation:false);
+
+    internal SqlWriteReceipt ApplyAndRecordCreation(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        if(!IsCreation) throw new InvalidOperationException("Not a creation command.");
+        return ApplyCore(conn,tx,intent,recordCreation:true);
+    }
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool recordCreation)
     {
         RequireIntent(intent);
         if(creation is not null)
@@ -466,6 +556,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             var current=ReadCreation(conn,tx,creation.ContractId);
             if(current.Epoch!=creation.Epoch || current.Digest!=creation.Digest ||
                 current.RequiresProtectedIdentity!=creation.RequiresProtectedIdentity ||
+                !current.Forms.SequenceEqual(creation.Forms) ||
                 !SqlServerKsContractScope.MatchesGroupWrite(creation.Scope,current.Scope))
                 throw new SqlWriteDependencyException("Состав КС изменился после выбора периода.");
             var numbering=current.Scope.Acts.Select(a=>a with { ExplicitKs3Group=null,ExplicitKs3Date=null,
@@ -483,8 +574,18 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             var peerLines=ReadNativeDeletionLines(conn,tx,0,peerLineCount,agreementId:creation.AgreementId,
                 expectedPeerActs:peerActs);
             var id=SqlServerActs.ApplyCreate(conn,tx,creation.ContractId,true,period,current.Scope,intent.OperationId);
-            // The final legal projection (after creation and audit triggers)
-            // replaces the old conditional membership check and detail read.
+            // Record once before the same terminal readback, so a journal
+            // trigger cannot change the newly created act or its peers after proof.
+            var change=intent.Changes.Single();
+            var receipt=new SqlWriteReceipt(intent,[new(change.Target,change.Expected,change.Desired)])
+            {
+                GeneratedIdentity=creation.RequiresProtectedIdentity
+                    ? SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[id])
+                    : null
+            };
+            if(recordCreation) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+            // The final legal projection follows creation, business audit and
+            // (on the executor route) protected journal insertion.
             var after=SqlServerKsContractScope.Read(conn,creation.ContractId,32,transaction:tx,requireOverview:true);
             var created=after.Acts.SingleOrDefault(a=>a.Id==id);
             if(created is null || created.ContractId!=creation.ContractId || created.Signed ||
@@ -499,8 +600,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                     verifyCreatedFields:true,previousId:previous?.Id,contractVatRateBits:current.ContractVatRateBits)!=id)
                 throw new InvalidDataException("Новая КС не соответствует подтверждённой операции.");
             var createdHeader=SqlActChargeOriginal.ReadGroup(conn,tx,creation.ContractId,id,[SqlActChargeField.Pnr],
-                requireUnstaged:true,captureUnselected:true).Single();
-            if(!createdHeader.Value.Equals(SqlWriteValue.From(0d)) ||
+                requireUnstaged:true,captureUnselected:true,allowSpecialForms:current.SelectedForm is not null).Single();
+            if(createdHeader.Identity.SpecialForm!=current.SelectedForm ||
+                !createdHeader.Value.Equals(SqlWriteValue.From(0d)) ||
                 createdHeader.UnselectedAmounts.Any(amount=>!amount.Equals(SqlWriteValue.From(0d))) ||
                 createdHeader.Identity.Epoch!=current.Epoch ||
                 createdHeader.Identity.AgreementId!=current.AgreementId ||
@@ -525,13 +627,11 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                     current.Scope with { Acts=current.Scope.Acts.Select(NativeOrder).ToArray() },
                     after with { Acts=after.Acts.Where(a=>a.Id!=id).Select(NativeOrder).ToArray() }))
                 throw new InvalidDataException("Создание КС изменило предыдущий состав или суммы КС-3.");
-            var change=intent.Changes.Single();
-            return new(intent,[new(change.Target,change.Expected,change.Desired)])
-            {
-                GeneratedIdentity=creation.RequiresProtectedIdentity
-                    ? SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[id])
-                    : null
-            };
+            if(!current.Forms.SequenceEqual(ReadCreationForms(conn,tx,current.AgreementId,after)))
+                throw new SqlWriteDependencyException("Создание КС-2 изменило исходный тег или НДС особой формы.");
+            if(recordCreation && creation.RequiresProtectedIdentity)
+                _=VerifyProtectedCreatedId(SqlWriteGeneratedIds.Read(conn,tx,intent,count:1,default),receipt.GeneratedIdentity,id);
+            return receipt;
         }
         else
         {
