@@ -164,7 +164,8 @@ internal static class SqlSchema32StructuralChecks
                 SqlTotalsArticlePolicy.Articles.All(a=>faultBasis.Identity.Value(a).Equals(restored.Identity.Value(a))),
                 "Faulted SAFE mode retained business changes.");
         }
-        Pass("s1_schema32_safe_mode_rejects_post_audit_and_journal_native_financial_drift");
+        Pass("s1_schema32_safe_mode_rejects_post_audit_native_financial_drift");
+        Pass("s1_schema32_safe_mode_rejects_terminal_journal_native_financial_drift");
         var ack=Applied(mode.Intent,mode);
         Check(Mode().Snapshot.CurrentMode=="pos" && ack.Receipt?.Changes.Count==1,"SAFE mode did not persist.");
         var refresh=Await(snap.ReadNextOwnedSchema32Async(cs,nonce,gate.TryBegin()!));
