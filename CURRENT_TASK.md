@@ -1,3 +1,5 @@
+15.12.2026 — IN PROGRESS / CLAIM: R60.06 — s01-chat-scope-budget-2213 (main; SqlWriteScopeBatch/Locks/Plan and existing scope tests only; no writer or DDL changes).
+
 15.12.2026 — S-01 R59.06 PARTIAL: КС-3/ВОР проверяют scoped owner, immutable package и поколение выбора до публикации файла. [9240be59](https://github.com/xBonkx/CsharpGMC/commit/9240be59b099f708c220686289fb9e7badbcdde9), [b3b56753](https://github.com/xBonkx/CsharpGMC/commit/b3b567531ed3e9e31fe692a5865427c343287fbc); 13 source/256 JS checks, 2/2 main blobs; SDK/xUnit/SQL/WPF не выполнялись. Claim снят. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026 — IN PROGRESS / CLAIM: R03.03 — s01-r0303-focus-1215 (main; private extra quantity/formula ordinary route, SqlActQuantityCommand.cs, SqlActExtraCommand.cs, SqlActExtraCommand.FormulaDeletion.cs, SqlSchema32ActChargeChecks.cs, existing extra Act source tests and docs; no shared extra R03.04, no special/stage forms R06/R07, no UI redesign).
