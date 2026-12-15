@@ -10,14 +10,14 @@ public static partial class SqlServerStages
     // No meta.rev, full document Undo image or extra materialization of rows.
     internal sealed record ScopedDistribution(long FullId, string FullName, SqlWriteFeedCursor Cursor,
         IReadOnlyList<StageInfo> Stages, IReadOnlyList<StageTableRow> Rows, StageInfo? Remaining,
-        IReadOnlyList<ContractTotals> Totals, string? FullMutationProblem);
+        IReadOnlyList<ContractTotals> Totals, string? FullMutationProblem, bool HistoryLost);
 
     internal static Task<ScopedDistribution> CaptureOwnedStageDistributionAsync(
         string cs, string nonce, long fullId, SqlWriteFeedCursor? displayed = null,
         CancellationToken token = default) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed, out var minimum);
             var (name, problem) = ReadDistributionParent(conn, tx, fullId, ct);
             var (stages, rows, rest) = ReadStageDistributionCore(conn, fullId, tx, ct);
             var ids = stages.Select(stage => checked((int)stage.Id));
@@ -27,7 +27,7 @@ public static partial class SqlServerStages
             if (!totals.Select(t => t.Id).OrderBy(id => id).SequenceEqual(selected.OrderBy(id => id)))
                 throw new SqlWriteDependencyException("Не получены итоги всех этапов и остатка.");
             return new ScopedDistribution(fullId, name, cursor, stages.AsReadOnly(), rows.AsReadOnly(),
-                rest, totals, problem);
+                rest, totals, problem, SqlFeedSnapshot.CannotRetainHistory(cursor, displayed, minimum));
         }, token);
 
     private static (string Name, string? Problem) ReadDistributionParent(SqlConnection conn, SqlTransaction tx, long fullId,
