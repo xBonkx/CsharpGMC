@@ -58,7 +58,20 @@ public sealed class KsSelectedGroupPreviewTests
         Assert.Equal(2, KsWorkspaceProjection.Build(scope.Acts).Count);
         Assert.Equal("12", KsActNumbering.AvoidExplicitGroup("9.2", original.Acts, reread));
         Assert.Single(KsGroupReport.CalculateSingle(scope, 110).Acts); // VOR/PTO stay individual
-        Assert.Empty(reread.Dissolve(scope, ids, "9").Groups);
+        var dissolved = reread.Dissolve(scope, ids, "9");
+        Assert.Empty(dissolved.Groups);
+        var restored = dissolved.Apply(original);
+        Assert.Equal(original.Acts.ToArray(), restored.Acts.ToArray());
+        Assert.Equal(4, KsWorkspaceProjection.Build(restored.Acts).Count);
+        Assert.Throws<InvalidOperationException>(() => reread.Dissolve(scope, new long[] { 109, 110 }, "9"));
+        Assert.Throws<InvalidOperationException>(() => reread.Dissolve(scope with
+        { Acts = scope.Acts.Where(a => a.Id != 111).ToArray() }, ids, "9"));
+        Assert.Throws<InvalidOperationException>(() => reread.Dissolve(scope with
+        { Acts = scope.Acts.Select(a => a.Id == 111 ? a with { ContractId = 1 } : a).ToArray() }, ids, "9"));
+        Assert.Throws<InvalidOperationException>(() => reread.Dissolve(scope with
+        { Acts = scope.Acts.Select(a => a.Id == 111 ? a with { ExplicitKs3Group = null } : a).ToArray() }, ids, "9"));
+        var deducted = reread.WithDeductions(scope, "9", ids, new Ks3Deductions(1m, 0m));
+        Assert.Throws<InvalidOperationException>(() => deducted.Dissolve(deducted.Apply(original), ids, "9"));
         Assert.Throws<InvalidOperationException>(() => reread.Apply(original with
         { Acts = original.Acts.Where(a => a.Id != 111).ToArray() }));
         Assert.Throws<InvalidOperationException>(() => reread.Apply(original with
