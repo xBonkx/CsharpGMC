@@ -16,10 +16,11 @@ internal static class SqlWorkspaceStartupAdmission
     private const string OwnedLaunchPrefix = "--s01";
     private const string OwnedProbeSwitch = OwnedLaunchPrefix + "-owned-startup-check";
 
-    // Reserve the owned selector namespace: invalid owned requests are never
-    // ordinary launches, regardless of argument position or other switches.
+    // Only classify the reserved namespace here. Quoted leading whitespace
+    // must not send a malformed owned request to the ordinary launcher.
+    // The strict parser below still compares the original, untrimmed token.
     internal static bool IsOwnedLaunchRequested(string[] args) =>
-        args.Any(arg => arg.StartsWith(OwnedLaunchPrefix, StringComparison.OrdinalIgnoreCase));
+        args.Any(arg => arg.AsSpan().TrimStart().StartsWith(OwnedLaunchPrefix, StringComparison.OrdinalIgnoreCase));
 
     internal static bool TryParseOwnedProbe(string[] args, out string? nonce, out Guid epoch)
     {

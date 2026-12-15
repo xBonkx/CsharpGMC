@@ -37,6 +37,19 @@ public partial class EstimateView
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
         string localRevision)
     {
+        var visit = _materialsFeedVisit;
+        var load = _materialsLoadVersion;
+        var document = _estimate;
+        var owner = _scopedCursor;
+        var displayed = _scopedMaterialsCursor;
+        var observed = _materialsFeedObserved;
+        bool PublicationCurrent() => !_detached && _visibleEstimateMode == "materials" &&
+            _materialsFeedVisit == visit && _materialsLoadVersion == load &&
+            localRevision == _serverRevision &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
+            ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
+            ReferenceEquals(scoped.Data, _materialsData);
+
         // A refresh may raise synchronous WPF presentation/selection events.
         // Neither the old nor the new SQL originals may authorize edits until
         // the authoritative rows and the current filter have been published.
@@ -47,11 +60,13 @@ public partial class EstimateView
         {
             MaterialsPrepareCache();
             MaterialsRebuild(preserveRows: true);
+            if (!PublicationCurrent()) return;
             PublishScopedMaterialsEvidence(scoped);
             _materialsRevision = localRevision;
         }
         catch (Exception ex)
         {
+            if (!PublicationCurrent()) return;
             // Keep the last observed journal identity for the next explicit
             // reload, but do not admit writes against a partially bound view.
             _scopedMaterialsCells = null;
@@ -158,7 +173,11 @@ public partial class EstimateView
                     _materialsRevision = revision;
                 }
                 else PublishScopedMaterialsSnapshot(snapshot, prepared, revision);
+                // The snapshot path either published once or was superseded
+                // during binding. Do not write its checkpoint a second time.
+                return;
             }
+            if (!result.Checkpoint.Unchanged) return;
             _materialsFeedBasis = _scopedMaterialsCursor;
             _materialsFeedObserved = result.Checkpoint.Cursor;
             _materialsFeedKinds = result.Checkpoint.EnabledKinds;

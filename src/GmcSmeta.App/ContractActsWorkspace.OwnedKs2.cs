@@ -235,11 +235,20 @@ public partial class ContractActsWorkspace
 
     private bool OpenOwnedLinkedKs2(AllContractActsWindow overview, AllContractActsWindow.OwnedReadOnlyActTarget target)
     {
+        if (_ownedKs2LaunchCursor is not { IsPartial: false } launchFloor || target.Cursor.IsPartial)
+            return false;
+        // A proven unchanged tree can retain an earlier published cursor.
+        // Keep its exact member, but read at least the newer admitted floor.
+        var readFloor = target.Cursor.IsCompletedContinuationOf(launchFloor) ? target.Cursor
+            : launchFloor.IsCompletedContinuationOf(target.Cursor) ? launchFloor : null;
+        if (readFloor is null) return false;
+
         bool StaleTarget() => !ReferenceEquals(_allActs, overview) || !IsLoaded || !IsVisible ||
             !ActsPage.IsVisible ||
             target.Nonce != _ownedKs2Nonce || target.Connection != _connectionString ||
             target.OverviewDocumentId != _contractId || target.Act.ContractId <= 0 ||
             target.Act.ContractId > int.MaxValue ||
+            !ReferenceEquals(launchFloor, _ownedKs2LaunchCursor) ||
             !ReferenceEquals(target.Cursor, overview.ScopedOverviewCursor);
         if (StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || StaleTarget()) return false;
         var editor = new ActsEditorView();
@@ -274,7 +283,7 @@ public partial class ContractActsWorkspace
             try
             {
                 await editor.BindOwnedLinkedSchema32ReadOnlyAsync(target.Connection, target.Nonce,
-                    target.OverviewDocumentId, target.AgreementId, target.Act, target.Cursor);
+                    target.OverviewDocumentId, target.AgreementId, target.Act, readFloor);
             }
             catch (Exception ex)
             {

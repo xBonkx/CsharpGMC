@@ -182,9 +182,17 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("!ReferenceEquals(target.Cursor, overview.ScopedOverviewCursor)", host);
         Assert.Contains("StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || StaleTarget()", host);
         Assert.Contains("editor.BindOwnedLinkedSchema32ReadOnlyAsync", host);
-        Assert.Contains("target.OverviewDocumentId, target.AgreementId, target.Act, target.Cursor", host);
+        Assert.Contains("target.OverviewDocumentId, target.AgreementId, target.Act, readFloor", host);
         var linkedPopup = host[host.IndexOf("private bool OpenOwnedLinkedKs2(", StringComparison.Ordinal)
             ..host.IndexOf("private Window CreateOwnedKsWindow(", StringComparison.Ordinal)];
+        Assert.Contains("_ownedKs2LaunchCursor is not { IsPartial: false } launchFloor", linkedPopup);
+        Assert.Contains("target.Cursor.IsCompletedContinuationOf(launchFloor) ? target.Cursor", linkedPopup);
+        Assert.Contains("launchFloor.IsCompletedContinuationOf(target.Cursor) ? launchFloor : null", linkedPopup);
+        Assert.Contains("if (readFloor is null) return false;", linkedPopup);
+        var hostFloor = linkedPopup.IndexOf("!ReferenceEquals(launchFloor, _ownedKs2LaunchCursor)", StringComparison.Ordinal);
+        var beforeShow = linkedPopup.IndexOf("if (StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation()",
+            StringComparison.Ordinal);
+        Assert.True(hostFloor >= 0 && beforeShow > hostFloor);
         var unhook = linkedPopup.IndexOf("StopWatchingLaunch();", StringComparison.Ordinal);
         var recheck = linkedPopup.IndexOf("launchInvalidated || StaleTarget() || !ReferenceEquals(popup.Owner, Window.GetWindow(this))",
             StringComparison.Ordinal);

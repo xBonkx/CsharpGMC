@@ -101,7 +101,7 @@ public sealed class DocumentMenuMutationSourceTests
         Assert.Contains("tx.Commit();", wrapper);
         Assert.DoesNotContain("UPDATE dbo.contracts", wrapper);
         Assert.Contains("RequireKpActive(conn, tx, id)", kernel);
-        Assert.Contains("ReadContractPropertiesRow(conn, tx, id, lockForWrite: true).Display", kernel);
+        Assert.Contains("ReadContractPropertiesRow(conn, tx, id, lockForWrite: true)", kernel);
         Assert.Contains("original.Info != old", kernel);
         Assert.Contains("RequireOriginalDocumentMetadata(conn, tx, original.Document)", kernel);
         Assert.Contains("RequireOriginalTags(conn, tx, old.Form, value.Form, original.Tags)", kernel);
@@ -123,10 +123,23 @@ public sealed class DocumentMenuMutationSourceTests
             "public static ContractInfo ReadContract(", StringSplitOptions.None)[1].Split(
             "public static bool SetKpPhase(", StringSplitOptions.None)[0];
         Assert.Contains("ReadContractPropertiesRow(conn, null, id).Display", route);
-        Assert.Contains("ReadContractPropertiesRow(conn, tx, id, lockForWrite: true).Display", route);
+        Assert.Contains("ReadContractPropertiesRow(conn, tx, id, lockForWrite: true)", route);
         Assert.Single(route.Split("SELECT id,object_id,kind,number,[date],name", StringSplitOptions.None).Skip(1));
         Assert.Contains("lockForWrite ? \"WITH (UPDLOCK,HOLDLOCK) \" : \"\"", route);
         Assert.Contains("return DecodeContractPropertiesRow(reader);", route);
+    }
+
+    [Fact]
+    public void OnlyTheConfirmedOrdinaryContractPathPreservesTheNativeRoundTripName()
+    {
+        var route = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.cs").Split(
+            "private static bool ApplyContractProperties(", StringSplitOptions.None)[1].Split(
+            "public static bool SetKpPhase(", StringSplitOptions.None)[0];
+        var guard = route.IndexOf("original.Info != old", StringComparison.Ordinal);
+        var decision = route.IndexOf("if (original is not null && IsOrdinaryContractHeaderEdit(original, value))", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && decision > guard);
+        Assert.Contains("Compare(\"name\", current.Name, ResolveOrdinaryContractName(current.Name, value.Name))", route);
+        Assert.Contains("else Compare(\"name\", old.Name, value.Name);", route);
     }
 
     [Fact]

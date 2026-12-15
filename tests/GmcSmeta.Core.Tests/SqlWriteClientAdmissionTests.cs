@@ -223,6 +223,8 @@ public sealed class SqlWriteClientAdmissionTests
     [InlineData("--s01", false)]
     [InlineData("--s01-ownd", false)]
     [InlineData("--S01-future-mode", false)]
+    [InlineData(" --s01-owned-startup-check", false)]
+    [InlineData("\t--S01-future-mode", false)]
     public void OwnedStartupIntentNeverFallsThroughOnMalformedSelector(string selector, bool valid)
     {
         const string nonce = "90abcdef1234567890abcdef12345678";

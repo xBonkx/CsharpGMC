@@ -84,10 +84,10 @@ public static partial class SqlServerDatabase
         }
 
         WritePositionOrder(conn, tx, sectionId, ordered, insertAt, rows.Sum(r => 1 + (r.Children?.Count ?? 0)));
-        var insertedIds = InsertRowsAt(conn, tx, contractId, sectionId, insertAt, rows);
+        var insertedCount = WriteCopiedRowsAt(conn, tx, sectionId, insertAt, rows);
         var updated = BumpPositionRevision(conn, tx);
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, updated, before)
-            with { InsertedPositionIds = insertedIds };
+            with { InsertedPositionIds = ReadCopiedRowsAtBoundary(conn, tx, contractId, sectionId, insertAt, insertedCount) };
         tx.Commit();
         return receipt;
     }
@@ -96,10 +96,11 @@ public static partial class SqlServerDatabase
     /// Механика пакетной вставки (общая для буфера и замены): сдвиг хвоста под количество
     /// строк с комплектующими, bulk-copy во временную таблицу, каталог пакета одним
     /// запросом, верхние строки с OUTPUT id → комплектующие ссылаются на свои строки.
-    /// Вызывается после WritePositionOrder с подготовленным промежутком от insertAt.
+    /// Вызывается после WritePositionOrder. Временная карта остаётся в той же
+    /// транзакции до единственной проверки после всех изменений документа.
     /// </summary>
-    private static IReadOnlyList<long> InsertRowsAt(SqlConnection conn, SqlTransaction tx,
-        long contractId, long sectionId, int insertAt, IReadOnlyList<CopiedRow> rows)
+    private static int WriteCopiedRowsAt(SqlConnection conn, SqlTransaction tx,
+        long sectionId, int insertAt, IReadOnlyList<CopiedRow> rows)
     {
         var total = rows.Sum(r => 1 + (r.Children?.Count ?? 0));
         using (var create = new SqlCommand(
@@ -188,9 +189,15 @@ public static partial class SqlServerDatabase
             if (SqlDmlCount.Execute(insertKids) != total - rows.Count)
                 throw new DBConcurrencyException("Вставка комплектующих неполная. Транзакция отменена.");
         }
-        // OUTPUT is pre-trigger. Prove the actual destination and exact parent
-        // edges using those IDs, not a reconstruction from names or row order.
-        var insertedIds = ReadBatchInsertedIds(conn, tx, """
+        return total;
+    }
+
+    private static IReadOnlyList<long> ReadCopiedRowsAtBoundary(SqlConnection conn, SqlTransaction tx,
+        long contractId, long sectionId, int insertAt, int total)
+    {
+        // OUTPUT is pre-trigger. Read once after the last write (including the
+        // revision trigger), before the caller can return IDs or commit.
+        return ReadBatchInsertedIds(conn, tx, """
             WITH made AS (
                 SELECT idx,id,catalog_id FROM #made
                 UNION ALL SELECT idx-@at,id,catalog_id FROM #made_kids
@@ -206,11 +213,9 @@ public static partial class SqlServerDatabase
             WHERE p.stage_src IS NULL AND p.source_row IS NULL AND p.out_of_kp=0
               AND ((expected.parent_idx IS NULL AND p.parent_id IS NULL)
                 OR (expected.parent_idx IS NOT NULL AND p.parent_id=parent.id))
-            ORDER BY m.idx
+            ORDER BY m.idx;
+            DROP TABLE #copy_rows; DROP TABLE #made; DROP TABLE #made_kids;
             """, insertAt, total, sectionId, contractId);
-        using (var cleanup = new SqlCommand("DROP TABLE #copy_rows; DROP TABLE #made; DROP TABLE #made_kids;", conn, tx))
-            cleanup.ExecuteNonQuery();
-        return insertedIds;
     }
 
     // Never infer identity from names, identity allocation order or a later SQL
@@ -326,7 +331,7 @@ public static partial class SqlServerDatabase
 
         // 1) Обновление один-в-один (каждая строка — как update_position: только реальные поля).
         var changed = mismatch;
-        IReadOnlyList<long> insertedIds = Array.Empty<long>();
+        var insertedCount = 0;
         foreach (var u in updates)
         {
             var details = UpdateReplacePosition(conn, tx, contractId, contract.Value.ObjectId,
@@ -339,15 +344,22 @@ public static partial class SqlServerDatabase
         {
             var sections = targetSections.Values.Distinct().ToArray();
             WritePositionOrder(conn, tx, replaceSystemId, ordered, insertAt, insertRows.Sum(r => 1 + (r.Children?.Count ?? 0)));
-            insertedIds = InsertRowsAt(conn, tx, contractId, replaceSystemId, insertAt, insertRows);
+            insertedCount = WriteCopiedRowsAt(conn, tx, replaceSystemId, insertAt, insertRows);
             DeleteReplaced(conn, tx, contractId, deleteIds);
+            // insertAt is before the first removed row (or its direct child)
+            // in the destination. Compacting the tail cannot move the copy.
             foreach (var section in sections)
                 RenumberSection(conn, tx, section);
         }
 
         var updated = changed ? BumpPositionRevision(conn, tx) : rev;
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, updated, before)
-            with { InsertedPositionIds = insertedIds };
+            with
+            {
+                InsertedPositionIds = mismatch
+                    ? ReadCopiedRowsAtBoundary(conn, tx, contractId, replaceSystemId, insertAt, insertedCount)
+                    : Array.Empty<long>()
+            };
         tx.Commit();
         return receipt;
     }

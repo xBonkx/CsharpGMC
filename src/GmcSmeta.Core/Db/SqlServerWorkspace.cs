@@ -588,6 +588,11 @@ public static partial class SqlServerWorkspace
         return value;
     }
 
+    // The dialog always trims its title on submit, even when only another
+    // field was edited. Keep the original native value for that round trip.
+    internal static string? ResolveOrdinaryContractName(string? nativeName,string submittedName) =>
+        StringComparer.Ordinal.Equals(nativeName?.Trim() ?? "",submittedName) ? nativeName : submittedName;
+
     // The caller supplies admission, a transaction and normalized values. Keep
     // dependency checks, DML and audit in this transaction; no protocol or commit.
     private static bool ApplyContractProperties(SqlConnection conn, SqlTransaction tx, long id,
@@ -595,7 +600,8 @@ public static partial class SqlServerWorkspace
     {
         RequireKpActive(conn, tx, id);
 
-        var old = ReadContractPropertiesRow(conn, tx, id, lockForWrite: true).Display;
+        var current = ReadContractPropertiesRow(conn, tx, id, lockForWrite: true);
+        var old = current.Display;
         if (old.Locked)
             throw new InvalidOperationException("Документ подписан. Изменение реквизитов недоступно.");
         if (old.StageOf is not null)
@@ -675,7 +681,9 @@ public static partial class SqlServerWorkspace
         Compare("kind", old.Kind, value.Kind);
         Compare("number", old.Number, value.Number);
         Compare("date", old.Date, value.Date);
-        Compare("name", old.Name, value.Name);
+        if (original is not null && IsOrdinaryContractHeaderEdit(original, value))
+            Compare("name", current.Name, ResolveOrdinaryContractName(current.Name, value.Name));
+        else Compare("name", old.Name, value.Name);
         Compare("company_id", old.CompanyId, value.CompanyId);
         Compare("base_contract_id", old.BaseContractId, value.BaseContractId);
 

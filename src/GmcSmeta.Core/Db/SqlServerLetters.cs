@@ -377,6 +377,9 @@ END;
             LettersRules.SafeArchiveRelative(release.Path, "exports");
             if (release.Fingerprint != LettersRules.Fingerprint(document))
                 throw new InvalidOperationException("Письмо изменилось после формирования выпуска.");
+            if (release.Path.Length > 450 || release.ManifestSha256 is not { Length: 64 } ||
+                !release.ManifestSha256.All(Uri.IsHexDigit))
+                throw new ArgumentException("Некорректный путь или контрольная сумма выпуска.");
             document.Releases.Add(release.Path);
         }
         LettersRules.Validate(document);
@@ -471,18 +474,6 @@ END;
             cmd.Parameters.AddWithValue("@position", i);
             cmd.ExecuteNonQuery();
         }
-        if (release is not null)
-        {
-            using var cmd = new SqlCommand("INSERT INTO dbo.gmc_letter_releases " +
-                "(letter_id,relative_path,fingerprint,manifest_sha256,combined) " +
-                "VALUES (@id,@path,@hash,@manifest,@combined)", conn, tx);
-            cmd.Parameters.AddWithValue("@id", document.Id);
-            cmd.Parameters.AddWithValue("@path", release.Path);
-            cmd.Parameters.AddWithValue("@hash", release.Fingerprint);
-            cmd.Parameters.AddWithValue("@manifest", release.ManifestSha256);
-            cmd.Parameters.AddWithValue("@combined", release.Combined);
-            cmd.ExecuteNonQuery();
-        }
         if (existing?.Sent is null && document.Sent is { } sent)
         {
             var sentDay = LettersRules.ParseDate(sent.Date);
@@ -497,7 +488,10 @@ END;
             cmd.ExecuteNonQuery();
             VerifySendingAfterImage(conn, tx, document.Id, sent, sentDay);
         }
-        VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json);
+        // Release and first sending status are mutually exclusive above.
+        // On the release route, its former final INSERT is now in the verifier batch.
+        if (release is null) VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json);
+        else VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release);
         CommitPreservingArchive(tx);
         document.Revision = rev;
         original.AcceptSaved(document);
@@ -517,12 +511,29 @@ END;
     }
 
     private static void VerifySavedLetterAfterImage(SqlConnection conn, SqlTransaction tx,
-        LetterDocument document, DateTime day, long rev, long historyId, string json)
+        LetterDocument document, DateTime day, long rev, long historyId, string json, LetterRelease? release = null)
     {
-        // The OUTPUT ID identifies only our insert. The physical letter and
-        // history row may have changed in any subsequent trigger. Verify both
-        // by primary key after all DML, before acknowledging the commit.
-        using var cmd = new SqlCommand("""
+        // OUTPUT establishes identity, not proof: triggers can still modify
+        // the release, letter or history before the final native checks.
+        const string insertRelease = """
+            DECLARE @written_release table(id bigint NOT NULL);
+            INSERT INTO dbo.gmc_letter_releases (letter_id,relative_path,fingerprint,manifest_sha256,combined)
+              OUTPUT INSERTED.id INTO @written_release VALUES (@id,@path,@hash,@manifest,@combined);
+            """;
+        const string verifyRelease = """
+             AND (SELECT COUNT_BIG(*) FROM @written_release)=1 AND EXISTS (
+                SELECT 1 FROM @written_release AS w
+                JOIN dbo.gmc_letter_releases AS r ON r.id=w.id
+                WHERE w.id>0 AND r.letter_id=@id AND r.combined=@combined
+                  AND DATALENGTH(r.relative_path)=DATALENGTH(@path)
+                  AND CONVERT(varbinary(max),r.relative_path)=CONVERT(varbinary(max),@path)
+                  AND DATALENGTH(r.fingerprint)=DATALENGTH(@hash)
+                  AND CONVERT(varbinary(max),r.fingerprint)=CONVERT(varbinary(max),@hash)
+                  AND DATALENGTH(r.manifest_sha256)=DATALENGTH(@manifest)
+                  AND CONVERT(varbinary(max),r.manifest_sha256)=CONVERT(varbinary(max),@manifest)
+            )
+            """;
+        using var cmd = new SqlCommand((release is null ? "" : insertRelease + "\n") + """
             SELECT CONVERT(bit, CASE WHEN EXISTS (
                 SELECT 1 FROM dbo.gmc_letters WHERE id=@id AND revision=@rev AND letter_date=@date
                   AND DATALENGTH(outgoing_number)=DATALENGTH(@number)
@@ -541,13 +552,22 @@ END;
                 SELECT 1 FROM dbo.gmc_letter_history WHERE id=@history AND letter_id=@id AND revision=@rev
                   AND DATALENGTH(payload_json)=DATALENGTH(@json)
                   AND CONVERT(varbinary(max),payload_json)=CONVERT(varbinary(max),@json)
-            ) THEN 1 ELSE 0 END) AS letter_after_image;
-            """, conn, tx);
+            )
+            """ + (release is null ? "" : verifyRelease) + " THEN 1 ELSE 0 END) AS letter_after_image;", conn, tx);
         BindLetterAfterImage(cmd, document, day, rev, json);
         cmd.Parameters.Add("@history", SqlDbType.BigInt).Value = historyId;
+        if (release is not null)
+        {
+            cmd.Parameters.Add("@path", SqlDbType.NVarChar, 450).Value = release.Path;
+            cmd.Parameters.Add("@hash", SqlDbType.Char, 64).Value = release.Fingerprint;
+            cmd.Parameters.Add("@manifest", SqlDbType.Char, 64).Value = release.ManifestSha256;
+            cmd.Parameters.Add("@combined", SqlDbType.Bit).Value = release.Combined;
+        }
         using var reader = cmd.ExecuteReader();
         if (!HasExactLetterAfterImage(reader))
-            throw new DBConcurrencyException("Письмо или его история не совпали с внесёнными данными. Запись отменена.");
+            throw new DBConcurrencyException(release is null
+                ? "Письмо или его история не совпали с внесёнными данными. Запись отменена."
+                : "Письмо, его история или выпуск не совпали с внесёнными данными. Запись отменена.");
     }
 
     internal static bool HasExactLetterAfterImage(DbDataReader reader) =>

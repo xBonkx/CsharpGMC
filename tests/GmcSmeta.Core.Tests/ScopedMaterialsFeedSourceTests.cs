@@ -93,6 +93,32 @@ public sealed class ScopedMaterialsFeedSourceTests
     }
 
     [Fact]
+    public void ReentrantMaterialsBindingCannotAdmitOrRevokeAnotherVisitsEvidence()
+    {
+        var route = Source("EstimateView.ScopedMaterialsFeed.cs");
+        var publication = route[route.IndexOf("private void PublishScopedMaterialsSnapshot(", StringComparison.Ordinal)..
+            route.IndexOf("private void PublishScopedMaterialsEvidence(", StringComparison.Ordinal)];
+        Assert.Contains("_materialsFeedVisit == visit && _materialsLoadVersion == load", publication);
+        Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor)", publication);
+        Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved)", publication);
+        Assert.Contains("ReferenceEquals(scoped.Data, _materialsData)", publication);
+        var rebuild = publication.IndexOf("MaterialsRebuild(preserveRows: true);", StringComparison.Ordinal);
+        var guard = publication.IndexOf("if (!PublicationCurrent()) return;", rebuild, StringComparison.Ordinal);
+        var evidence = publication.IndexOf("PublishScopedMaterialsEvidence(scoped);", StringComparison.Ordinal);
+        Assert.True(rebuild >= 0 && guard > rebuild && evidence > guard);
+        var failedBinding = publication.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+        Assert.True(failedBinding > evidence);
+        Assert.Contains("if (!PublicationCurrent()) return;", publication[failedBinding..]);
+
+        var changed = route.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision)", StringComparison.Ordinal);
+        Assert.True(changed >= 0);
+        var unchanged = route.IndexOf("_materialsFeedBasis = _scopedMaterialsCursor;", changed, StringComparison.Ordinal);
+        Assert.True(unchanged > changed);
+        Assert.Contains("return;", route[changed..unchanged]);
+        Assert.Contains("if (!result.Checkpoint.Unchanged) return;", route[changed..unchanged]);
+    }
+
+    [Fact]
     public void SupplierRequestUsesTheEstimateOwnerAndChecksExactAckAndUndo()
     {
         var materials=Source("EstimateView.Materials.cs");

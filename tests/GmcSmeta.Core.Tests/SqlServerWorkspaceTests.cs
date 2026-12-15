@@ -41,6 +41,20 @@ public sealed class SqlServerWorkspaceTests
         }
     }
 
+    [Theory]
+    [InlineData("  Title  ", "Title", "  Title  ")]
+    [InlineData("Title ", "title", "title")]
+    [InlineData("Title ", "", "")]
+    [InlineData("   ", "", "   ")]
+    [InlineData(null, "", null)]
+    [InlineData("", "", "")]
+    [InlineData(null, "New", "New")]
+    public void OrdinaryContractNamePreservesOnlyUnchangedDialogInput(
+        string? nativeName,string submittedName,string? expected)
+    {
+        Assert.Equal(expected,SqlServerWorkspace.ResolveOrdinaryContractName(nativeName,submittedName));
+    }
+
     [Fact]
     public void ContractCopyBindsSectionNameAndOrderAndReturnsInsertedPositionIdentity()
     {

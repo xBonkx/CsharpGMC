@@ -12,7 +12,7 @@ public sealed class SqlCopiedPositionMapTests
         while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
         Assert.NotNull(root);
         var text=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerPaste.cs"));
-        var start=text.IndexOf("private static IReadOnlyList<long> InsertRowsAt",StringComparison.Ordinal);
+        var start=text.IndexOf("private static int WriteCopiedRowsAt",StringComparison.Ordinal);
         var end=text.IndexOf("public sealed record ReplaceUpdate",start,StringComparison.Ordinal);
         var copy=text[start..end];
         Assert.Contains("OUTPUT source.idx, INSERTED.id, INSERTED.catalog_item_id INTO #made",copy);
@@ -29,6 +29,44 @@ public sealed class SqlCopiedPositionMapTests
         var paste=text[text.IndexOf("public static SaveResult PastePositions",StringComparison.Ordinal)..];
         Assert.Contains("CREATE TABLE #paste_made (idx INT PRIMARY KEY, id BIGINT NOT NULL)",paste);
         Assert.Contains("SELECT idx-@at AS idx,id FROM #paste_made ORDER BY idx",paste);
+    }
+
+    [Fact]
+    public void CopiedMapIsReadOnceAfterTerminalWritesAndBeforeCommitInBothCallers()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var text=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerPaste.cs"));
+        var paste=text[text.IndexOf("public static SaveResult InsertCopiedRows",StringComparison.Ordinal)
+            ..text.IndexOf("private static ",text.IndexOf("public static SaveResult InsertCopiedRows",StringComparison.Ordinal),StringComparison.Ordinal)];
+        var replace=text[text.IndexOf("public static SaveResult ReplaceRows",StringComparison.Ordinal)
+            ..text.IndexOf("private static Dictionary<long, long> ReadReplaceTargetSections",StringComparison.Ordinal)];
+        foreach(var route in new[]{paste,replace})
+        {
+            var revision=route.IndexOf("BumpPositionRevision(conn, tx)",StringComparison.Ordinal);
+            var baseline=route.IndexOf("DocumentWriteReceipt(conn, tx",StringComparison.Ordinal);
+            var proof=route.IndexOf("ReadCopiedRowsAtBoundary(conn, tx",StringComparison.Ordinal);
+            var commit=route.IndexOf("tx.Commit()",StringComparison.Ordinal);
+            Assert.True(revision>=0 && baseline>revision && proof>baseline && commit>proof,
+                "The single native ID proof must run after revision triggers but before COMMIT.");
+        }
+        var delete=replace.IndexOf("DeleteReplaced(conn, tx",StringComparison.Ordinal);
+        var renumber=replace.IndexOf("RenumberSection(conn, tx",StringComparison.Ordinal);
+        Assert.True(delete>=0 && renumber>delete &&
+            renumber<replace.IndexOf("BumpPositionRevision(conn, tx)",StringComparison.Ordinal));
+        var write=text.IndexOf("private static int WriteCopiedRowsAt",StringComparison.Ordinal);
+        var read=text.IndexOf("private static IReadOnlyList<long> ReadCopiedRowsAtBoundary",StringComparison.Ordinal);
+        Assert.True(write>=0 && read>write);
+        Assert.DoesNotContain("ReadBatchInsertedIds",text[write..read]);
+        var end=text.IndexOf("private static IReadOnlyList<long> ReadBatchInsertedIds",read,StringComparison.Ordinal);
+        var readBatch=text[read..end];
+        Assert.Contains("return ReadBatchInsertedIds(conn, tx",readBatch);
+        var nativeResult=readBatch.IndexOf("ORDER BY m.idx;",StringComparison.Ordinal);
+        var cleanup=readBatch.IndexOf("DROP TABLE #copy_rows; DROP TABLE #made; DROP TABLE #made_kids;",StringComparison.Ordinal);
+        Assert.True(nativeResult>=0 && cleanup>nativeResult);
+        Assert.Contains("InsertedPositionIds = mismatch",replace);
+        Assert.Contains(": Array.Empty<long>()",replace);
     }
 
     [Fact]
