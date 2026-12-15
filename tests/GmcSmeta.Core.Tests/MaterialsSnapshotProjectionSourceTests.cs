@@ -170,6 +170,16 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("DisplayGroup?.RequireCurrent(connection, transaction)",Read("Db/SqlNoteWriteBatchAdapter.cs"));
         Assert.Contains("displayGroup: _implementation.DisplayGroup",Read("Db/SqlSchema32NoteCommand.cs"));
         Assert.Contains("SqlSchema32NoteCommand.Create",scoped);
+        Assert.Contains("\"Наименование\" => \"name\"",code);
+        Assert.Contains("\"Ед.\" => \"unit\"",code);
+        Assert.Contains("\"name\" => row.Name, \"unit\" => row.Unit",scoped);
+        Assert.Contains("if (row.IsGroup || row.IsSub || !_materialsById.TryGetValue(row.PositionId, out var identitySource)",scoped);
+        Assert.Contains("string.Equals(row.Name, identitySource.Name, StringComparison.Ordinal)",scoped);
+        Assert.Contains("string.Equals(row.Unit, identitySource.Unit, StringComparison.Ordinal)",scoped);
+        Assert.Contains("field = \"price\"; // admission only",scoped);
+        Assert.Contains("if (ids.Length != 1 || groups.Count != 0)",scoped);
+        Assert.Contains("originals.Numbers[(ids[0], \"price\")].Identity.WithProjectedIdentityText(field)",scoped);
+        Assert.Contains("SqlSchema32NoteCommand.Create(nonce, original, operation, _scopedSession, value)",scoped);
         Assert.Contains("target.Field is \"cost_color\" or \"basis\" or \"cost_note\"",shared);
         Assert.Contains("includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is \"cost_note\" or \"cost_color\")",
             Read("EstimateView.ScopedDiscount.cs","GmcSmeta.App"));
