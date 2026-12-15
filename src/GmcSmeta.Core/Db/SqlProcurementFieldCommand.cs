@@ -304,23 +304,25 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         if (desiredSupplier is not null) AddChoice(desiredSupplier);
         foreach(var p in requestProof ?? []) AddChoice(new(p.Native.SupplierId!.Value,p.Supplier,rows[0].ProtocolEpoch));
         var hasStage = SqlProcurementFieldPolicy.HasCompanion(field);
-        var stride = hasStage ? 2 : 1;
-        var changes = new SqlWriteChange[rows.Length * stride];
-        for (var i = 0; i < rows.Length; i++)
+        // SqlWriteIntent enumerates changes before supplier dependencies.
+        // Prepare each row once, charging its payload before moving onward.
+        IEnumerable<SqlWriteChange> PreparedChanges()
         {
-            var row = rows[i];
-            if (supplierAssignment && row.Value.Value is long oldId)
-                AddChoice(new(oldId, row.SupplierName!, row.ProtocolEpoch));
-            var explicitValue = explicitValues?.Invoke(row);
-            var desired = explicitValue?.Value ?? (supplierAssignment ? SqlWriteValue.From(desiredSupplier?.Id) :
-                SqlProcurementFieldPolicy.Prepare(field, inputs[row.PositionId], day));
-            changes[i * stride] = new(row.Target(SqlProcurementFieldPolicy.Column(field)), row.Value, desired);
-            if (hasStage)
-                changes[i * stride + 1] = new(row.Target(SqlProcurementFieldPolicy.CompanionColumn(field)!), row.Companion!,
-                    explicitValue?.Companion ?? SqlProcurementFieldPolicy.DesiredCompanion(field, row.Companion!, desired, desiredSupplier?.Name));
+            foreach (var row in rows)
+            {
+                if (supplierAssignment && row.Value.Value is long oldId)
+                    AddChoice(new(oldId, row.SupplierName!, row.ProtocolEpoch));
+                var explicitValue = explicitValues?.Invoke(row);
+                var desired = explicitValue?.Value ?? (supplierAssignment ? SqlWriteValue.From(desiredSupplier?.Id) :
+                    SqlProcurementFieldPolicy.Prepare(field, inputs[row.PositionId], day));
+                yield return new(row.Target(SqlProcurementFieldPolicy.Column(field)), row.Value, desired);
+                if (hasStage)
+                    yield return new(row.Target(SqlProcurementFieldPolicy.CompanionColumn(field)!), row.Companion!,
+                        explicitValue?.Companion ?? SqlProcurementFieldPolicy.DesiredCompanion(field, row.Companion!, desired, desiredSupplier?.Name));
+            }
         }
         var intent = new SqlWriteIntent(operationId, clientSessionId,
-            fixtureNonce is not null ? FixtureKind : SqlProcurementFieldPolicy.Kind(field), changes,
+            fixtureNonce is not null ? FixtureKind : SqlProcurementFieldPolicy.Kind(field), PreparedChanges(),
             rows.SelectMany(o => o.Dependencies()).Concat(choices.Values.Select(c =>
                 new SqlWriteExpectation(new(SqlWriteEntity.Supplier, c.Id, "name"), SqlWriteValue.From(c.Name))))
                 .Concat((requestProof ?? []).SelectMany(p=>p.Dependencies()))
@@ -518,6 +520,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         receipt.Changes.Any(change => !change.Before.Equals(change.After));
 
     internal bool IsMaterialInvoiceFact => materialInvoiceFact;
+    internal bool IsMaterialSupplier => materialSupplier;
 
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
@@ -527,7 +530,9 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
-        if (!materialInvoiceFact) throw new InvalidOperationException("Expected an owned material invoice fact.");
+        if (materialSupplier)
+            return ApplyCore(connection, transaction, intent, recordMaterialSupplier: true);
+        if (!materialInvoiceFact) throw new InvalidOperationException("Expected an owned material invoice fact or supplier.");
         var receipt = ApplyCore(connection, transaction, intent);
         SqlWriteReceiptStore.Record(connection, transaction, intent, receipt);
 
@@ -539,7 +544,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         return receipt;
     }
 
-    private SqlWriteReceipt ApplyCore(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    private SqlWriteReceipt ApplyCore(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent,
+        bool recordMaterialSupplier = false)
     {
         RequireIntent(intent);
         var receipt=SqlProcurementFieldSql.Apply(connection, transaction, intent, originals);
@@ -552,6 +558,10 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             // Reuse the authoritative receipt reader inside this transaction:
             // a trigger must not detach the target or change its native parent,
             // source, supplier identity or complete root group before COMMIT.
+            // For the standalone executor, make the journal provisional and
+            // perform the same proof after its INSERT, including own inverses
+            // and no-ops. Direct rollback-only Apply still proves the DML.
+            if (recordMaterialSupplier) SqlWriteReceiptStore.Record(connection, transaction, intent, receipt);
             var current = ReadRequestReceiptValues(connection, transaction, ContractId, default);
             if (receipt.Changes.Any(change => !current.TryGetValue(change.Target, out var value) ||
                     !change.After.Equals(value)))

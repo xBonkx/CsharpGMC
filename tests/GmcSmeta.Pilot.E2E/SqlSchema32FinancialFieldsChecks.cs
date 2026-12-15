@@ -833,6 +833,52 @@ internal static class SqlSchema32FinancialFieldsChecks
         SaveP(componentFault.CreateInverse(session,componentRetry,Guid.NewGuid()));
         Check(SameMaterials(materialBefore),"Retried component supplier inverse did not restore original.");
 
+        // A provisional receipt is not a terminal supplier proof. Test both
+        // clear and its own inverse with a rollback-only journal trigger.
+        void RefuseMaterialSupplierJournalFault(SqlProcurementFieldCommand command, string replacement)
+        {
+            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,command.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Material supplier fault needs a fresh operation.");
+            command.Validate(conn,tx,command.Intent);
+            using var trigger=new SqlCommand(FormattableString.Invariant($"""
+                CREATE TRIGGER dbo.s1_fixture_material_supplier_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.procurement SET supplier_id={replacement} WHERE id={materialChild.ProcurementId}
+                        AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{command.Intent.OperationId:D}');
+                END;
+                """),conn,tx);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=command.ApplyAndRecord(conn,tx,command.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Material supplier final native evidence changed.")
+            {
+                refused=SqlWriteReceiptStore.Lookup(conn,tx,command.Intent).State==
+                    SqlWriteJournalState.Recorded;
+            }
+            finally { tx.Rollback(); }
+            Check(refused,"Material supplier accepted a changed value after the exact journal insert.");
+        }
+        var journalClear=ClearMaterials([materialChild],session,false);
+        RefuseMaterialSupplierJournalFault(journalClear,FormattableString.Invariant($"{choice.Id}"));
+        Check(SameMaterials(materialBefore),"Faulted supplier clear left a native value or owner changed.");
+        var journalClearAck=SaveP(journalClear);
+        Check(!journalClearAck.AlreadyRecorded,"Faulted supplier clear left a durable receipt.");
+        var journalCleared=MaterialSuppliers(materialFixture.Document,materialFixture.Ids);
+        Check(journalCleared.Single(o=>o.PositionId==materialChild.PositionId).Value.Value is null,
+            "Retried supplier clear did not preserve SQL NULL.");
+        var journalInverse=journalClear.CreateInverse(session,journalClearAck,Guid.NewGuid());
+        RefuseMaterialSupplierJournalFault(journalInverse,"NULL");
+        Check(SameMaterials(journalCleared),"Faulted supplier inverse changed the cleared material.");
+        Check(!SaveP(journalInverse).AlreadyRecorded,"Faulted supplier inverse left a durable receipt.");
+        Check(SameMaterials(materialBefore),"Retried supplier inverse did not restore native evidence.");
+        Pass("s1_schema32_material_supplier_journal_fault_clear_inverse");
+
         // The already admitted legal component keeps its exact legal owner
         // through the Materials clear and its own inverse as well.
         var legalSupplierBefore=P(component.PositionId,SqlProcurementField.Supplier,legal[0].Document);

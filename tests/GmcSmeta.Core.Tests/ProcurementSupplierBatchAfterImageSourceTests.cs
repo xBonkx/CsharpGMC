@@ -17,15 +17,25 @@ public sealed class ProcurementSupplierBatchAfterImageSourceTests
         Assert.Contains("return ApplyCore(connection, transaction, intent);", source[entryStart..journalStart]);
         Assert.Contains("var receipt = ApplyCore(connection, transaction, intent);", source[journalStart..coreStart]);
 
-        // The invoice-only post-journal proof is distinct from the shared supplier DML checks.
+        // Both normal DML and the standalone provisional-journal path reuse the same supplier proof.
+        var terminal = source[journalStart..coreStart];
+        Assert.Contains("if (materialSupplier)\n            return ApplyCore(connection, transaction, intent, recordMaterialSupplier: true);", terminal);
+        Assert.Contains("internal bool IsMaterialSupplier => materialSupplier;", source);
+        var executor = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlWriteExecutor.cs"));
+        var dispatch = executor.IndexOf("adapter is SqlProcurementFieldCommand { IsMaterialSupplier: true } materialSupplier", StringComparison.Ordinal);
+        var generic = executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent)", StringComparison.Ordinal);
+        Assert.True(dispatch >= 0 && generic > dispatch);
+        Assert.Contains("SqlWriteJournalResult.Recorded(materialSupplier.ApplyAndRecord(conn, tx, intent))", executor[dispatch..generic]);
         var apply = source[coreStart..];
         var write = apply.IndexOf("SqlProcurementFieldSql.Apply(connection, transaction, intent, originals)", StringComparison.Ordinal);
         var gate = apply.IndexOf("if (materialSupplier)", StringComparison.Ordinal);
+        var journal = apply.IndexOf("if (recordMaterialSupplier) SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
         var proof = apply.IndexOf("ReadRequestReceiptValues(connection, transaction, ContractId, default)", StringComparison.Ordinal);
         var exact = apply.IndexOf("!change.After.Equals(value)", StringComparison.Ordinal);
         var ordinary = apply.IndexOf("else if (RequiresOwnedSupplierReadback(Field, FixtureNonce, receipt, supplierChoices.Length))", StringComparison.Ordinal);
         var publish = apply.IndexOf("return receipt;", StringComparison.Ordinal);
-        Assert.True(write >= 0 && gate > write && proof > gate && exact > proof && ordinary > exact && publish > ordinary);
+        Assert.True(write >= 0 && gate > write && journal > gate && proof > journal && exact > proof && ordinary > exact && publish > ordinary);
+        Assert.Single(apply.Split("ReadRequestReceiptValues(", StringSplitOptions.None).Skip(1));
         var native = source[source.IndexOf("internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadRequestReceiptValues", StringComparison.Ordinal)..
             source.IndexOf("internal (long ProcurementId, long PositionId)[] ReadbackKeys", StringComparison.Ordinal)];
         Assert.Contains("materialSupplier: materialSupplier", native);
