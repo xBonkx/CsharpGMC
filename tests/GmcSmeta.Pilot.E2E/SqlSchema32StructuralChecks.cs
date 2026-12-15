@@ -2543,18 +2543,18 @@ internal static class SqlSchema32StructuralChecks
             // The parent UPDATE happens after the first canonical calculation.
             // A trigger can invalidate a different calculated stage without
             // changing any header or the edited stage's system list.
-            var parentId=legalParent.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var restId=legalRest.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var faultParentId=legalParent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var faultRestId=legalRest.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var mutation=lifecycleMode=="systems"
-                ? $"UPDATE dbo.systems SET smr_amount=ISNULL(smr_amount,0)+10 WHERE contract_id={restId};"
-                : $"UPDATE p SET qty=ISNULL(p.qty,0)+10 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id={restId} AND p.parent_id IS NULL;";
+                ? $"UPDATE dbo.systems SET smr_amount=ISNULL(smr_amount,0)+10 WHERE contract_id={faultRestId};"
+                : $"UPDATE p SET qty=ISNULL(p.qty,0)+10 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id={faultRestId} AND p.parent_id IS NULL;";
             var faultCases=new List<(string Mutation,string Error)>
             {
                 (mutation,"Зависимые суммы этапов изменились после пересчёта полного КП.")
             };
             if(lifecycleMode=="percent")
                 foreach(var field in new[]{"pnr_amount","smr_percent"})
-                    faultCases.Add(($"UPDATE dbo.contracts SET {field}=ISNULL({field},0)+10 WHERE id={parentId};",
+                    faultCases.Add(($"UPDATE dbo.contracts SET {field}=ISNULL({field},0)+10 WHERE id={faultParentId};",
                         "Сумма этапа или пересчёт полного КП не подтверждены."));
             foreach(var faultCase in faultCases)
             {
@@ -2573,7 +2573,7 @@ internal static class SqlSchema32StructuralChecks
                         BEGIN
                             SET NOCOUNT ON;
                             IF NOT UPDATE(smr_amount) RETURN;
-                            IF EXISTS(SELECT 1 FROM inserted WHERE id={parentId})
+                            IF EXISTS(SELECT 1 FROM inserted WHERE id={faultParentId})
                             BEGIN
                                 {faultCase.Mutation}
                             END;
