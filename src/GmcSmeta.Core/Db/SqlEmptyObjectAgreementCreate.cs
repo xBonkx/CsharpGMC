@@ -13,6 +13,8 @@ internal static class SqlEmptyObjectAgreementCreate
         new(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
         // The owned original contains the exact object name and form.
         new(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+        // Tag deletion uses shared object Identity and exclusive form Field.
+        SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Object,objectId,"form"),SqlWriteLockMode.Shared),
         new(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)]);
 
     internal static long Apply(SqlConnection conn,SqlTransaction tx,long objectId,SqlServerAgreements.Values raw)
