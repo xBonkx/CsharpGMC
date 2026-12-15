@@ -144,7 +144,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             {
                 // Positive in-place quantities keep both identities and can
                 // be undone exactly. Zero uses the existing deletion command.
-                if(!ActQuantityInput.MatchesIndependentFormula(line.Formula,line.Qty) ||
+                if(original.Lines.Any(l=>l.Formula.Contains('@') &&
+                        !original.Positions.Any(p=>p.Id==l.PositionId && !p.Extra)) ||
+                    original.PeerLines.Any(l=>l.Line.Formula.Contains('@')) ||
+                    !ActQuantityInput.MatchesIndependentFormula(line.Formula,line.Qty) ||
                     !ActQuantityInput.MatchesIndependentFormula(quantityFormula,this.qty) ||
                     qty<=0.000001m || qty>NumberText.MaxNumber ||
                     Money.FromDouble(this.qty)!=qty || line.Qty<=0.000001d ||
@@ -532,9 +535,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             LEFT JOIN dbo.acts a ON a.id=l.act_id
             WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act ORDER BY l.id;
             IF @hasDeletionInputFormula=1 OR EXISTS(SELECT 1 FROM dbo.act_lines WHERE act_id=@act AND DATALENGTH(qty_formula)<>0)
-                OR (@allowLinkedDeletion=1 AND EXISTS(
+                OR EXISTS(
                     SELECT 1 FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
-                    WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act AND DATALENGTH(l.qty_formula)<>0))
+                    WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act AND CHARINDEX(N'@',l.qty_formula)>0)
                 SELECT TOP(@maxOriginalRowsPlusOne) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id;
             ELSE SELECT CONVERT(bigint,NULL) AS id WHERE 1=0;
@@ -543,7 +546,6 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
         cmd.Parameters.Add("@maxOriginalRowsPlusOne",SqlDbType.Int).Value=MaxOriginalRows+1;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=systemId;
-        cmd.Parameters.Add("@allowLinkedDeletion",SqlDbType.Bit).Value=linkedDeletionTarget.HasValue;
         cmd.Parameters.Add("@hasDeletionInputFormula",SqlDbType.Bit).Value=deletionInputFormula.Length!=0;
         if(deletionProof is not null)
         {
@@ -585,7 +587,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             lines.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),r.GetDouble(2),r.GetString(3),r.GetDouble(4),r.GetDouble(5)));
         }
         if(!r.NextResult()) throw new InvalidDataException("Нет состава общих доппозиций.");
-        var peerLines=ReadPeers(r,contractId,token,linkedDeletionTarget.HasValue);
+        var peerLines=ReadPeers(r,contractId,token,allowLinkedFormulas:true);
         if(!r.NextResult()) throw new InvalidDataException("Нет исходных позиций формул КС.");
         var sources=new HashSet<long>();
         while(r.Read())
@@ -612,12 +614,12 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
         if(r.NextResult()) throw new InvalidDataException("Unexpected extra original result.");
         r.Close(); // Only an actual stale graph needs the bounded second read.
-        // A linked extra may be a dependent, but never a source. The
-        // explicit deletion route preserves other formulas verbatim; other
-        // extra mutations retain their existing narrow admission.
+        // Name/price/order edits preserve native formulas verbatim. Validate
+        // their source ownership without recalculating other acts. Quantity
+        // edits with linked extras use the complete quantity graph instead.
         if(lines.Any(line=>line.Formula.Length!=0 && !sources.Contains(line.PositionId) &&
-            !DeletionFormulaAllowed(line,linkedDeletionTarget.HasValue)))
-            throw new SqlWriteDependencyException("Связанные формулы доппозиций требуют отдельной проверки.");
+            !DeletionFormulaAllowed(line,linkedReferencesVerified:true)))
+            throw new SqlWriteDependencyException("Недопустимый исходный текст формулы доппозиции.");
         var stableRemaining=true;
         IReadOnlyList<(long PositionId,decimal Qty,string Formula,bool FromEdit)>? dependentUpdates=null;
         try
@@ -645,9 +647,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                     }
                 }
             }
-            if(linkedDeletionTarget.HasValue)
-                foreach(var peer in peerLines.Where(p=>p.Line.Formula.Contains('@')))
-                    ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);
+            foreach(var peer in peerLines.Where(p=>p.Line.Formula.Contains('@')))
+                ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);
         }
         catch(Exception ex) when(ex is not SqlWriteDependencyException &&
             ex is (InvalidOperationException or FormatException or OverflowException or ArgumentException))
