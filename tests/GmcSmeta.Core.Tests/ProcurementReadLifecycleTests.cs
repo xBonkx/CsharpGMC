@@ -286,25 +286,24 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _historyLoadToken", load);
         Assert.Contains("!LegacyBuyAdmissionCurrent || !IsLoaded", Read("ProcurementPane.Incremental.cs"));
         Assert.Contains("nonce is null ? LegacyBuyAdmissionCurrent : ScopedBuyReportReady", Read("ProcurementPane.Exports.cs"));
-        var historyOpen = load.IndexOf("SqlServerDatabase.OpenAsync(_connectionString, token)", StringComparison.Ordinal);
-        var historyGuard = load.IndexOf("SqlWriteClientAdmission.RequireLegacyWorkspace(conn, token)", historyOpen, StringComparison.Ordinal);
-        var historyRevision = load.IndexOf("SqlServerDatabase.RevisionAsync(conn, token)", historyOpen, StringComparison.Ordinal);
-        Assert.True(historyOpen >= 0 && historyGuard > historyOpen && historyRevision > historyGuard);
+        // All four legacy reads use the same guarded revision command. Do
+        // not add a separate metadata round trip in front of that command.
+        Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", load);
         var db = Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db");
         var sql = File.ReadAllText(Path.Combine(db, "SqlServerProcurement.cs"));
-        var deltaStart = sql.IndexOf("public static IReadOnlyList<BuyRow>? ReadChangedBuyRows(", StringComparison.Ordinal);
-        var deltaGuard = sql.IndexOf("RequireLegacyWorkspace(conn)", deltaStart, StringComparison.Ordinal);
-        var deltaRevision = sql.IndexOf("SqlServerDatabase.Revision(conn)", deltaStart, StringComparison.Ordinal);
-        Assert.True(deltaStart >= 0 && deltaGuard > deltaStart && deltaRevision > deltaGuard);
-        var fullStart = sql.IndexOf("public static BuySnapshot? ReadBuySnapshotIfChanged(", StringComparison.Ordinal);
-        var fullGuard = sql.IndexOf("RequireLegacyWorkspace(conn, token)", fullStart, StringComparison.Ordinal);
-        var fullRevision = sql.IndexOf("string Revision()", fullStart, StringComparison.Ordinal);
-        Assert.True(fullStart >= 0 && fullGuard > fullStart && fullRevision > fullGuard);
+        Assert.Contains("if (SqlServerDatabase.Revision(conn) != committedRevision)", sql);
+        Assert.Contains("string Revision() => token.CanBeCanceled", sql);
+        Assert.DoesNotContain("RequireLegacyWorkspace(conn", sql);
         var report = File.ReadAllText(Path.Combine(db, "ProcurementRequestPlanner.ReportRead.cs"));
-        var reportStart = report.IndexOf("public static ReportSnapshot ReadReport(", StringComparison.Ordinal);
-        var reportGuard = report.IndexOf("RequireLegacyWorkspace(conn, token)", reportStart, StringComparison.Ordinal);
-        var reportRevision = report.IndexOf("string Revision()", reportStart, StringComparison.Ordinal);
-        Assert.True(reportStart >= 0 && reportGuard > reportStart && reportRevision > reportGuard);
+        Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", report);
+        Assert.DoesNotContain("RequireLegacyWorkspace(conn", report);
+        var database = File.ReadAllText(Path.Combine(db, "SqlServerDatabase.cs"));
+        Assert.Contains("cmd.CommandText = SqlWriteClientAdmission.LegacyRevisionSql;", database);
+        var admission = File.ReadAllText(Path.Combine(db, "SqlWriteClientAdmission.cs"));
+        Assert.Contains("IF @footprint=0 BEGIN ", admission);
+        Assert.Contains("SqlServerDatabase.RevisionSql + \"; END ELSE SELECT @footprint;\"", admission);
+        Assert.Contains("internal static string? LockLegacyRevision", admission);
+        Assert.Contains("LegacyLockedRevisionSql", admission);
     }
 
     [Fact]
