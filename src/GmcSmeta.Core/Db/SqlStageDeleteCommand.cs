@@ -51,6 +51,7 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
             [new(Target(h.FullId, "stage_delete_snapshot"), SqlWriteValue.From(SqlActSignatureCommand.Digest(original)))],
             protocolEpoch: h.Epoch);
         var requests = SqlStageRenameCommand.IdentityScopes(h).ToList();
+        requests.Add(new(new(SqlWriteEntity.Object, h.ObjectId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared));
         requests.Add(new(new(SqlWriteEntity.Object, h.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
         if (h.AgreementId is long agreement)
         {

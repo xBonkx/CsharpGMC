@@ -138,6 +138,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var requests = new List<SqlWriteScopeRequest>
         {
             new(new(SqlWriteEntity.Object, g.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Object, g.ObjectId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Object, g.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract, g.FullId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract, g.FullId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
