@@ -1798,14 +1798,22 @@ internal static class SqlSchema32ActChargeChecks
             ExtraBasis().Lines.SequenceEqual(beforeExtraSign.Lines),
             "Sign/reopen changed extra lines.");
         var beforeExtraEdit=ExtraBasis();
-        SqlActExtraCommand EditExtra(string title,decimal price,Guid owner)=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),
-            extraId,title,"шт",price,Guid.NewGuid(),owner);
-        var editExtra=EditExtra("S1 edited",23.75m,session);
-        var staleExtra=EditExtra("S1 stale edit",99m,peer);
+        SqlActExtraCommand EditExtra(string title,string unit,decimal price,Guid owner)=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),
+            extraId,title,unit,price,Guid.NewGuid(),owner);
+        var editExtra=EditExtra("S1 edited","компл.",23.75m,session);
+        var staleExtra=EditExtra("S1 stale edit","м",99m,peer);
         var editExtraAck=ExtraApplied(editExtra);
-        Check(ExtraWrite(staleExtra).State==SqlWriteExecutionState.Rejected &&
-            ExtraBasis().Lines.Single(l=>l.PositionId==extraId).Price==23.75d,
-            "Extra edit price or stale guard failed.");
+        Check(ExtraWrite(staleExtra).State==SqlWriteExecutionState.Rejected,"Stale extra edit was accepted.");
+        var editedExtra=ExtraBasis();
+        var originalPosition=beforeExtraEdit.Positions.Single(p=>p.Id==extraId);
+        var originalLine=beforeExtraEdit.Lines.Single(l=>l.PositionId==extraId);
+        Check(editedExtra.Positions.SequenceEqual(beforeExtraEdit.Positions.Select(p=>p.Id==extraId
+                ? originalPosition with {Name="S1 edited",Unit="компл.",Price=23.75d} : p)) &&
+            editedExtra.Lines.SequenceEqual(beforeExtraEdit.Lines.Select(l=>l.Id==originalLine.Id
+                ? originalLine with {Price=23.75d} : l)) &&
+            editedExtra.PeerLines.SequenceEqual(beforeExtraEdit.PeerLines) &&
+            editedExtra.Smr==beforeExtraEdit.Smr && editedExtra.Transport==beforeExtraEdit.Transport,
+            "Extra edit changed identities, unrelated values, or financial fields.");
         var extraUndo=editExtra.CreateInverse(session,editExtraAck,Guid.NewGuid());
         var extraUndoAck=ExtraApplied(extraUndo);
         Check(ExtraBasis().Positions.SequenceEqual(beforeExtraEdit.Positions) &&
@@ -1813,6 +1821,10 @@ internal static class SqlSchema32ActChargeChecks
         var extraRedo=extraUndo.CreateInverse(session,extraUndoAck,Guid.NewGuid());
         ExtraApplied(extraRedo);
         var oldExtraOrder=ExtraBasis();
+        Check(oldExtraOrder.Positions.SequenceEqual(editedExtra.Positions) &&
+            oldExtraOrder.Lines.SequenceEqual(editedExtra.Lines) &&
+            oldExtraOrder.PeerLines.SequenceEqual(editedExtra.PeerLines),
+            "Extra edit redo did not restore confirmed name, unit, price and identities.");
         var extraMove=SqlActExtraCommand.Move(nonce,oldExtraOrder,secondExtraId,0,extraId,true,Guid.NewGuid(),peer);
         var competingMove=SqlActExtraCommand.Move(nonce,oldExtraOrder,secondExtraId,0,extraId,true,Guid.NewGuid(),session);
         var extraMoveAck=ExtraApplied(extraMove);
