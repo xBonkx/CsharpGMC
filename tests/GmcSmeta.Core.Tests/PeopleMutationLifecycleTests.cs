@@ -17,7 +17,11 @@ public sealed class PeopleMutationLifecycleTests
         Assert.Contains("if (_closed || _loading || _operationBusy) return;",code);
         Assert.Contains("if (_operationBusy || _inlinePending) return false;",code);
         Assert.Contains("return _loading || (CommitChecks() && !_inlinePending);",code);
-        Assert.Contains("return await Task.Run(() => mutation(revision));",code);
+        var submit = code.IndexOf("private async Task<T> MutateAsync<T>", StringComparison.Ordinal);
+        var admission = code.IndexOf("if (_closed || !LegacyAdmissionCurrent || string.IsNullOrWhiteSpace(_revision))", submit, StringComparison.Ordinal);
+        var capture = code.IndexOf("var revision = _revision;", submit, StringComparison.Ordinal);
+        var dispatch = code.IndexOf("return await Task.Run(() => mutation(revision));", submit, StringComparison.Ordinal);
+        Assert.True(submit >= 0 && admission > submit && capture > admission && dispatch > capture);
         Assert.Contains("await Task.Run(() => _db.Load(showInactive))",code);
         Assert.Contains("await MutateAsync(revision => _db.SavePerson(row, revision))",code);
         Assert.Contains("await MutateAsync(revision => _db.SaveCar(row, revision))",code);
@@ -73,7 +77,11 @@ public sealed class PeopleMutationLifecycleTests
     public void AccessExportRetainsValidationAndUnknownRegistrationGuard()
     {
         var code=Source();
-        Assert.Contains("PeopleDocuments.ExportAccessList(path, company, req, intro, people, cars, signer)",code);
+        var export = code.IndexOf("private async void Export_Click", StringComparison.Ordinal);
+        var dialog = code.IndexOf("if (picker.ShowDialog(OwnerWindow) != true) return;", export, StringComparison.Ordinal);
+        var admission = code.IndexOf("if (_closed || !LegacyAdmissionCurrent || _revision != revision)", export, StringComparison.Ordinal);
+        var file = code.IndexOf("PeopleDocuments.ExportAccessList(path, company, req, intro, people, cars, signer)", export, StringComparison.Ordinal);
+        Assert.True(export >= 0 && dialog > export && admission > dialog && file > admission);
         Assert.Contains("_db.Site(objectId) != site || !_db.Companies().SequenceEqual(companies)",code);
         Assert.Contains("await MutateAsync(expected => _db.RegisterExport",code);
         Assert.Contains("_registrationUncertain = true;",code);
