@@ -305,7 +305,8 @@ public partial class EstimateView
             {
                 var current = SqlSystemSmrTransferOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true,
                     directSystemId: smr.DirectSystemId);
-                if (smr.DirectSystemId is not null && !smr.MatchesReadbackScope(current)) return null;
+                // Aggregate transfer and direct edit both require the original source scope.
+                if (!smr.MatchesReadbackScope(current)) return null;
                 var actual = current.Entries.ToDictionary(entry =>
                     new SqlWriteTarget(SqlWriteEntity.System, entry.Id, "smr_amount"), entry => entry.Original);
                 if (smr.DirectSystemId is null)
