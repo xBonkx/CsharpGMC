@@ -178,7 +178,7 @@ public partial class ProcurementPane
     private void ResumeVisibleBuyReads()
     {
         StartScopedBuyPolling();
-        if (!IsLoaded || !IsVisible) return;
+        if (!IsLoaded || !IsVisible || GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;
         // Rebind the live selection before resuming the existing reads.
         // This repaint cannot cancel a history read started by the return.
         if (_buySelectionNeedsResume)
@@ -216,6 +216,18 @@ public partial class ProcurementPane
             if (!preserveStatus) SetStatus("Сначала завершите ввод в закупках.");
             return false;
         }
+        // A row transaction may survive its committed cell. Finish only an idle
+        // row for mandatory readback; never commit live input to unblock refresh.
+        if (requiredReadback && GridEditInteraction.HasLayoutBlockingEdit(BuyGrid))
+        {
+            var pendingBefore = _pendingScopedBuy;
+            var attachmentBefore = _attachmentGeneration;
+            var reloadBefore = _reloadGeneration;
+            if (_buyEditSnapshot is not null || !GridEditInteraction.FinishIdleRowEdit(BuyGrid) ||
+                GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) || !BuyReadAdmissionCurrent || !IsLoaded ||
+                attachmentBefore != _attachmentGeneration || reloadBefore != _reloadGeneration ||
+                !ReferenceEquals(pendingBefore, _pendingScopedBuy)) return false;
+        }
         if (prefetched is null) _scopedBuyPollCancellation?.Cancel();
         var pending = _pendingScopedBuy;
         if (!requiredReadback && !IsVisible)
@@ -248,11 +260,11 @@ public partial class ProcurementPane
         var fullCursor = _scopedBuyFullCursor;
         var displayed = observed ?? _scopedBuyLaunchCursor;
         var attachment = _attachmentGeneration;
-        bool ScopedReloadVisitCurrent() => _scopedBuyNonce is null ||
-            !token.IsCancellationRequested && generation == _reloadGeneration &&
-            attachment == _attachmentGeneration && IsLoaded && (requiredReadback || IsVisible) &&
-            ReferenceEquals(pending, _pendingScopedBuy);
-        bool CanPublishScopedReload() => !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) && ScopedReloadVisitCurrent() &&
+        bool ScopedReloadVisitCurrent() => !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) &&
+            (_scopedBuyNonce is null || !token.IsCancellationRequested && generation == _reloadGeneration &&
+                attachment == _attachmentGeneration && IsLoaded && (requiredReadback || IsVisible) &&
+                ReferenceEquals(pending, _pendingScopedBuy));
+        bool CanPublishScopedReload() => ScopedReloadVisitCurrent() &&
             (_scopedBuyNonce is null || ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
                 ReferenceEquals(fullCursor, _scopedBuyFullCursor));
         _revision = "";
