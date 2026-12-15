@@ -2,13 +2,13 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class CostSummaryCommandScopeSourceTests
 {
-    private static string Source(string file)
+    private static string Source(string file, string project = "GmcSmeta.App")
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file)))
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", project, file)))
             root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", project, file));
     }
 
     [Fact]
@@ -170,6 +170,17 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("writeGuard: ScopedSystemSmrReady", Source("EstimateView.TemporaryView.cs"));
         var history = Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("transfer.CreateInverse(_scopedSession, previous.Result, operation)", history);
+        var nativeRead = Source("Db/SqlSystemSmrTransfer.cs", "GmcSmeta.Core");
+        Assert.Contains("if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)\n            includeTransportNote = true;", nativeRead.Replace("\r\n", "\n"));
+        Assert.Contains("ReadCurrentResult(reader, contractId, token, schema32Fixture, includeTransportNote)", nativeRead);
+        var writer = Source("Db/SqlSystemSmrTransferCommand.cs", "GmcSmeta.Core");
+        var directWrite = writer[writer.IndexOf("private SqlWriteReceipt ApplyDirect", StringComparison.Ordinal)..];
+        var audit = directWrite.IndexOf("SqlSmrModeCommand.ApplyModeAndAudit", StringComparison.Ordinal);
+        var finalRead = directWrite.IndexOf("var final = SqlSystemSmrTransferOriginal.Read", StringComparison.Ordinal);
+        var noteProof = directWrite.IndexOf("!noteBefore.Equals(final.Identity.TransportNote)", StringComparison.Ordinal);
+        var receipt = directWrite.IndexOf("return new(intent, actual);", StringComparison.Ordinal);
+        Assert.True(audit >= 0 && finalRead > audit && noteProof > finalRead && receipt > noteProof);
+        Assert.Contains("current.Identity.TransportNote is not { } noteBefore", directWrite);
     }
 
     [Fact]
