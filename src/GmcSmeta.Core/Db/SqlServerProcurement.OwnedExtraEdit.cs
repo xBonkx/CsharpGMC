@@ -46,7 +46,7 @@ public static partial class SqlServerProcurement
         long position, long system, CancellationToken token)
     {
         var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH(UPDLOCK,HOLDLOCK)";
-        using var cmd = new SqlCommand("SELECT p.name,p.unit,p.qty FROM dbo.positions p" + hint + """
+        using var cmd = new SqlCommand("SELECT p.name,p.unit,p.qty FROM dbo.positions p" + hint + " " + """
             JOIN dbo.systems sy ON sy.id=p.system_id
             WHERE p.id=@position AND p.system_id=@system AND sy.contract_id=@contract
               AND p.out_of_kp=1 AND p.parent_id IS NULL AND p.stage_src IS NULL
