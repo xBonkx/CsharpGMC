@@ -339,7 +339,25 @@ internal static class SqlSchema32StructuralChecks
         var stageUndone=Applied(stageUndo.Intent,stageUndo);
         Check(Stage(0).Name==stageBasis.Name && Stage(1).Name=="S1 stage parent — Second renamed","Stage inverse restored foreign name.");
         var stageRedo=stageUndo.CreateInverse(session,stageUndone,Guid.NewGuid());
-        Applied(stageRedo.Intent,stageRedo);
+        var stageRedone=Applied(stageRedo.Intent,stageRedo);
+        // Only the owner of the actual receipt can invert a stage rename.
+        try
+        {
+            _=stageRedo.CreateInverse(peer,stageRedone,Guid.NewGuid());
+            throw new Exception("Peer accepted own-stage rename receipt.");
+        }
+        catch(InvalidOperationException) { }
+        var delayedRenameUndo=stageRedo.CreateInverse(session,stageRedone,Guid.NewGuid());
+        var peerRename=StageRename(0,"Peer renamed",peer);
+        var peerRenameAck=Applied(peerRename.Intent,peerRename);
+        Check(Execute(delayedRenameUndo.Intent,delayedRenameUndo).State==SqlWriteExecutionState.Rejected &&
+            Stage(0).Name=="S1 stage parent — Peer renamed" &&
+            Stage(1).Name=="S1 stage parent — Second renamed",
+            "Stale stage rename inverse overwrote the peer's name.");
+        var peerRenameUndo=peerRename.CreateInverse(peer,peerRenameAck,Guid.NewGuid());
+        Applied(peerRenameUndo.Intent,peerRenameUndo);
+        Check(Stage(0).Name=="S1 stage parent — First renamed",
+            "Peer rename inverse did not preserve the previous own rename.");
         foreach(var index in new[]{2,3})
         {
             try { _=Stage(index); throw new Exception("Locked or automatic rest rename admitted."); }
@@ -424,6 +442,12 @@ internal static class SqlSchema32StructuralChecks
         var emptyAck=Applied(emptyTarget.Intent,emptyTarget);
         Check(emptyAck.Receipt?.Changes.Count==1 && StageTargetBasis(0).Money.Mode.Equals(SqlWriteValue.From("percent")),
             "NULL target unexpectedly recalculated unsigned parent.");
+        try
+        {
+            _=emptyTarget.CreateInverse(session,emptyAck,Guid.NewGuid());
+            throw new Exception("Unchanged stage target became a history step.");
+        }
+        catch(InvalidOperationException) { }
         var assignTarget=StageTarget(0,123m,session);
         var staleTarget=StageTarget(1,456m,peer);
         Check(assignTarget.PrepareScope(assignTarget.Intent).ConflictsWith(delayedStage.PrepareScope(delayedStage.Intent)) &&
@@ -438,6 +462,12 @@ internal static class SqlSchema32StructuralChecks
             "Stage target and parent money not confirmed atomically.");
         Check(Execute(staleTarget.Intent,staleTarget).State==SqlWriteExecutionState.Rejected,
             "Stale stage-group target accepted.");
+        try
+        {
+            _=assignTarget.CreateInverse(session,targetAck,Guid.NewGuid());
+            throw new Exception("Signed stage target became a reversible cell edit.");
+        }
+        catch(InvalidOperationException) { }
         try { _=StageTargetBasis(0); throw new Exception("Signed stage target editable."); }
         catch(SqlWriteDependencyException) { }
         try { _=Stage(0); throw new Exception("Signed stage name editable."); }
