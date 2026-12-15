@@ -167,7 +167,27 @@ public partial class EstimateView
             if (id <= 0 || !_materialsById.TryGetValue(id, out var source) ||
                 source.Work || source.IsAreaSummary) return false;
             if (field is not ("cost_note" or "cost_color"))
-                return source.ParentId is null && originals.Numbers.ContainsKey((id, field));
+            {
+                if (source.ParentId is not null || !originals.Numbers.TryGetValue((id, field), out var number))
+                    return false;
+                if (field != "purchase_price") return true;
+                // The editor changes the plan, not the effective invoice cost.
+                // Compare the same display conversion as MaterialsDataCore,
+                // retaining native FLOAT/NULL and formula evidence for SQL CAS.
+                return number.Field == SqlPositionNumericField.PurchasePrice &&
+                    number.Identity.ProtocolEpoch == cursor.ProtocolEpoch &&
+                    number.ContractId == _contractId && number.PositionId == id &&
+                    number.Identity.SystemId == source.SystemId &&
+                    number.Identity.ParentId == source.ParentId &&
+                    string.Equals(number.Identity.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) &&
+                    string.Equals(number.Identity.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) &&
+                    (number.Value.Value switch
+                    {
+                        null => source.Plan is null,
+                        double native => source.Plan == Money.FromDouble(native),
+                        _ => false
+                    });
+            }
             if (source.ParentId is long parent &&
                 (!_materialsById.TryGetValue(parent, out var root) || root.ParentId is not null ||
                  root.SystemId != source.SystemId)) return false;
@@ -184,7 +204,11 @@ public partial class EstimateView
         if (!row.IsGroup)
             return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId]) &&
                 row.IsSub == (_materialsById[row.PositionId].ParentId is not null) &&
-                (field != "cost_note" || string.Equals(row.NoteText, _materialsById[row.PositionId].CostNote, StringComparison.Ordinal))
+                (field != "cost_note" || string.Equals(row.NoteText, _materialsById[row.PositionId].CostNote, StringComparison.Ordinal)) &&
+                (field != "purchase_price" || row.Plan == _materialsById[row.PositionId].Plan &&
+                    row.HasFact == (_materialsById[row.PositionId].Fact is not null) &&
+                    row.UnitCost == _materialsById[row.PositionId].UnitCost &&
+                    string.Equals(row.CostRaw, MaterialsPlanInput(_materialsById[row.PositionId]), StringComparison.Ordinal))
                 ? new[] { row.PositionId } : null;
 
         // Filtering changes visibility, never the displayed aggregate's member IDs.
@@ -205,6 +229,13 @@ public partial class EstimateView
             var shown = ids.Any(id => !string.Equals(_materialsById[id].CostNote, first, StringComparison.Ordinal))
                 ? "разные" : first;
             if (!string.Equals(row.NoteText, shown, StringComparison.Ordinal)) return null;
+        }
+        if (field == "purchase_price")
+        {
+            var costs = ids.Select(id => _materialsById[id].UnitCost is decimal unit
+                ? (decimal?)Money.Round2(unit) : null).ToHashSet();
+            if (row.CostRaw.Length != 0 ||
+                !string.Equals(row.CostText, MaterialsMergedCostText(costs), StringComparison.Ordinal)) return null;
         }
         return ids;
     }
@@ -652,7 +683,7 @@ public partial class EstimateView
             PriceRaw = !sub && p.Price != 0m ? NumberText.QtyText(p.Price) : "",
             AmountText = sub ? "" : MatMoney(amount),
             CostText = costText,
-            CostRaw = p.Plan is decimal plan ? NumberText.QtyText(plan) : "",
+            CostRaw = MaterialsPlanInput(p),
             CostSumText = costSumText,
             MarkupText = markupText,
             MarkupRaw = markupRaw,
@@ -797,13 +828,18 @@ public partial class EstimateView
         };
     }
 
+    private static string MaterialsPlanInput(CostMaterialsPosition position) =>
+        position.Plan is decimal plan ? NumberText.QtyText(plan) : "";
+
+    private static string MaterialsMergedCostText(IReadOnlySet<decimal?> costs) =>
+        costs.Count == 1 ? costs.First() is decimal value ? MatMoney(value) : "" : "разные";
+
     private static MaterialsRow MaterialsMergedHeader(IReadOnlyList<CostMaterialsPosition> ps,
         Dictionary<long, string> labels, MaterialsRow? parent)
     {
         var p0 = ps[0];
         var merged = GmcSmeta.Core.Domain.MaterialsMerge.Summarize(ps);
         var (qty, sum, costSum, cov, prices, costs, suppliers, notes, oneMarkup, markupValues) = merged;
-        string Same(decimal? v) => v is decimal value ? MatMoney(value) : "";
         return new MaterialsRow
         {
             IsGroup = true,
@@ -816,7 +852,7 @@ public partial class EstimateView
             PriceText = prices.Count == 1 ? MatMoney(prices.First()) : "разные",
             PriceRaw = "",
             AmountText = MatMoney(sum),
-            CostText = costs.Count == 1 ? Same(costs.First()) : "разные",
+            CostText = MaterialsMergedCostText(costs),
             CostRaw = "",
             CostMissing = costs.Any(c => c is null),
             CostSumText = costSum != 0m ? MatMoney(Money.Round2(costSum)) : "",
