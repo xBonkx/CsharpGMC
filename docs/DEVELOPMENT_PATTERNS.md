@@ -110,6 +110,8 @@
 
 **Для полного procurement input (R32/R60):** logical cap2500, physical reads <=256, inline staging <64 / typed SqlBulkCopy >=64 в caller transaction, exact count и общие CAS/audit/post-audit receipt. Не делить бизнес-операцию на commits; общий scope budget998/1000 и legacy/mixed32 остаются. [PR #112](https://github.com/xBonkx/CsharpGMC/pull/112). 2500 — размер входного набора, не допуск на запись; порог64 и runtime не проверены.
 
+**Для native receipt text (R60.01):** `SqlNativeValueWitness` сравнивает фактический SQL scalar с immutable expected, проверяет NULL/type, длину и exact UTF-16 chunks1024; возвращать уже известные immutable значения в receipt только после полного доказательства. Не заменять итоговые identity joins, полный состав или durable receipt. Provider-side buffering не изменён. [PR #113](https://github.com/xBonkx/CsharpGMC/pull/113). Runtime и экономия не измерены.
+
 
 ## Добавление Excel через общую scoped транзакцию
 
