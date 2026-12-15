@@ -354,7 +354,13 @@ public partial class EstimateView
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;
-        var publishedBaseline = CapturePublishedCostBaseline(expected, force);
+        var readNonce = _scopedReadNonce;
+        if (readNonce is not null && (_visibleEstimateMode != "materials" ||
+            _scopedCursor is not { IsPartial: false })) return;
+        // A foreground request supersedes a pending idle Materials observation.
+        if (readNonce is not null && ReferenceEquals(_scopedEstimatePollOwner, MaterialsPanel))
+            _scopedEstimatePollCancellation?.Cancel();
+        var publishedBaseline = readNonce is null ? CapturePublishedCostBaseline(expected, force) : null;
         var ownRevision = _materialsData is not null && _materialsCellBaseline is not null &&
             _materialsCellBaselineRevision == _materialsRevision ? _materialsRevision : "";
         CancelMaterialsSearchProjection();
@@ -374,13 +380,14 @@ public partial class EstimateView
             // Only a cold view has no live rows to reuse or disclosure to preserve.
             var initialFilter = _materialsBuilt.Count == 0 && MaterialsGrid?.ItemsSource is null
                 ? CaptureMaterialsFilter() : null;
-            if (_scopedReadNonce is { } nonce)
+            if (readNonce is { } nonce)
             {
                 var owner = _scopedCursor;
                 var observed = _materialsFeedObserved;
                 var displayed = _estimate;
                 var kind = _doc.Kind;
-                if (owner is null || displayed is null) return;
+                var visit = _materialsFeedVisit;
+                if (_scopedReadNonce != nonce || owner is not { IsPartial: false } || displayed is null) return;
                 var stageGroupHint = _doc.IsStage || displayed.MoneyFromStages;
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
@@ -394,12 +401,14 @@ public partial class EstimateView
                     PrepareMaterialsProjection(scoped.Data, options, token, initialFilter), token);
                 if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                     _detached || _visibleEstimateMode != "materials" || expected != _serverRevision ||
+                    _scopedReadNonce != nonce || visit != _materialsFeedVisit ||
                     !ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor) ||
                     !ReferenceEquals(observed, _materialsFeedObserved) ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)) return;
                 PublishScopedMaterialsSnapshot(scoped, prepared, expected);
                 return;
             }
+            if (_scopedReadNonce is not null) return;
             var snapshot = await Task.Run(async () =>
             {
                 using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
