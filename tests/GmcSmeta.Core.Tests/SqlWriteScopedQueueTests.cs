@@ -99,6 +99,12 @@ public sealed class SqlWriteScopedQueueTests
     [InlineData("rejected-recorded")]
     [InlineData("rejected-sql-conflict")]
     [InlineData("rejected-transport-conflict")]
+    [InlineData("foreign-conflict-target")]
+    [InlineData("foreign-conflict-original")]
+    [InlineData("foreign-conflict-input")]
+    [InlineData("unchanged-conflict-value")]
+    [InlineData("missing-conflict-current")]
+    [InlineData("missing-conflict-target")]
     [InlineData("unconfirmed-conflict")]
     [InlineData("invalid-state")]
     [InlineData("worker-exception")]
@@ -138,6 +144,18 @@ public sealed class SqlWriteScopedQueueTests
                     SqlWriteExecutionState.Rejected, sqlErrorNumber: 1205, conflict: conflict)),
                 "rejected-transport-conflict" => Task.FromResult(new SqlWriteExecutionResult(
                     SqlWriteExecutionState.Rejected, errorType: "IOException", conflict: conflict)),
+                "foreign-conflict-target" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.Rejected, conflict: conflict with { Target = second.Intent.Changes[0].Target, Isolated = false })),
+                "foreign-conflict-original" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.Rejected, conflict: conflict with { Expected = SqlWriteValue.From("not original") })),
+                "foreign-conflict-input" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.Rejected, conflict: conflict with { Entered = SqlWriteValue.From("not entered") })),
+                "unchanged-conflict-value" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.Rejected, conflict: conflict with { Current = change.Expected })),
+                "missing-conflict-current" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.Rejected, conflict: conflict with { Current = null! })),
+                "missing-conflict-target" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.Rejected, conflict: conflict with { Target = null! })),
                 "unconfirmed-conflict" => Task.FromResult(new SqlWriteExecutionResult(
                     SqlWriteExecutionState.Unconfirmed, conflict: conflict)),
                 "invalid-state" => Task.FromResult(new SqlWriteExecutionResult((SqlWriteExecutionState)99)),
@@ -165,6 +183,35 @@ public sealed class SqlWriteScopedQueueTests
         Assert.True(queue.Blocked);
         Assert.True(queue.FirstFailure!.Value.UnknownCommit);
         Assert.Throws<InvalidOperationException>(queue.ResumeAfterReadback);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExactConflictRemainsRejectedWithOriginalEvidence(bool sqlNull)
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var gate = new OrderedWriteGate();
+        // SQL NULL is an ordinary native value, not missing CLR evidence.
+        var first = sqlNull
+            ? SqlWriteExecutor.Prepare(new(Guid.NewGuid(), session, "queue_probe",
+                [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From("old"), SqlWriteValue.From("new"))],
+                protocolEpoch: epoch), new Adapter())
+            : Command(session, epoch, 1);
+        var change = first.Intent.Changes[0];
+        var conflict = new SqlWriteConflict(change.Target, change.Expected,
+            SqlWriteValue.From(sqlNull ? null : "foreign"), change.Desired, false);
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch, _ =>
+            Task.FromResult(new SqlWriteExecutionResult(SqlWriteExecutionState.Rejected, conflict: conflict))));
+        var receipt = await queue.EnqueueScoped(first, gate.Reserve()).WaitAsync(TimeSpan.FromSeconds(5));
+        await queue.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(receipt.Saved);
+        Assert.False(receipt.UnknownCommit);
+        Assert.Same(first.Intent, receipt.ScopedIntent);
+        Assert.Equal(SqlWriteExecutionState.Rejected, receipt.ScopedResult!.State);
+        Assert.Same(conflict, receipt.ScopedResult.Conflict);
+        Assert.True(queue.Blocked);
     }
 
     [Fact]
