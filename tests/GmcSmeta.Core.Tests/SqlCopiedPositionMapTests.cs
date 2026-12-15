@@ -21,6 +21,17 @@ public sealed class SqlCopiedPositionMapTests
         Assert.Contains("sy.id=p.system_id AND sy.contract_id=@contract",copy);
         Assert.Contains("p.stage_src IS NULL AND p.source_row IS NULL AND p.out_of_kp=0",copy);
         Assert.Contains("(expected.parent_idx IS NOT NULL AND p.parent_id=parent.id)",copy);
+        var boundary=copy[copy.IndexOf("private static IReadOnlyList<long> ReadCopiedRowsAtBoundary",StringComparison.Ordinal)
+            ..copy.IndexOf("private static IReadOnlyList<long> ReadBatchInsertedIds",StringComparison.Ordinal)];
+        Assert.Contains("EXCEPT SELECT expected.qty,expected.price,expected.purchase_price,expected.work_price",boundary);
+        Assert.Contains("SELECT p.qty,p.price,p.purchase_price,p.work_price",boundary);
+        Assert.Contains("stray.[order]=@at+m.idx AND stray.id<>m.id",boundary);
+        Assert.Contains("ownChild.id IS NULL",boundary);
+        foreach (var column in new[]{"name","unit","note","formulas"})
+        {
+            Assert.Contains($"DATALENGTH(expected.{column}),CONVERT(varbinary(max),expected.{column})",boundary);
+            Assert.Contains($"DATALENGTH(p.{column}),CONVERT(varbinary(max),p.{column})",boundary);
+        }
         Assert.Contains("return DecodeBatchInsertedIds(reader, expectedCount)",copy);
         Assert.Contains("reader.NextResult()",copy);
         Assert.Contains("CREATE TABLE #made (idx INT PRIMARY KEY, id BIGINT NOT NULL",copy);

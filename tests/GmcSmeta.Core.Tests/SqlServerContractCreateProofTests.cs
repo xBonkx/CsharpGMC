@@ -27,6 +27,9 @@ public sealed class SqlServerContractCreateProofTests
             audit < revision && revision < proof && proof < commit);
         Assert.Contains("WHERE c.id=@id", code);
         Assert.Contains("c.agreement_id,c.annex_number", code);
+        Assert.Contains("a.number,a.agreement_date,a.company_id", code);
+        Assert.Contains("p.agreement_id=c.agreement_id", code);
+        Assert.Contains("p.company_id IS NULL AND c.company_id IS NULL", code);
     }
 
     [Fact]
@@ -78,13 +81,43 @@ public sealed class SqlServerContractCreateProofTests
             SqlServerWorkspace.RequireCreatedContract(row, 11, 22, data, 20d, "form", 60, true));
     }
 
+    [Theory]
+    [InlineData(22, "A ")]
+    [InlineData(23, "16.12.2026")]
+    [InlineData(24, 46L)]
+    [InlineData(24, null)]
+    public void LegalAgreementMustStillMatchTheNewAnnexAtCommit(int column, object? mutation)
+    {
+        var data = new SqlServerWorkspace.NewContractData("main", "A", "15.12.2026", "Work", 45, null)
+            { AgreementId = 60, AnnexNumber = "2" };
+        if (column == 23) mutation = SqlServerAgreements.Date((string)mutation!);
+        using var row = Row(data, legal: true, column, mutation);
+        Assert.Throws<DBConcurrencyException>(() =>
+            SqlServerWorkspace.RequireCreatedContract(row, 11, 22, data, 20d, "form", 60, true));
+    }
+
+    [Fact]
+    public void SupplementCannotConfirmDetachedOrUpdatedBase()
+    {
+        var data = new SqlServerWorkspace.NewContractData("dop", "A", "15.12.2026", "Work", 45, 70);
+        using var changedParent = Row(data, legal: true, 21, false);
+        Assert.Throws<DBConcurrencyException>(() =>
+            SqlServerWorkspace.RequireCreatedContract(changedParent, 11, 22, data, 20d, "form", 60, true));
+        using var detached = Row(data, legal: true, 19, null);
+        Assert.Throws<DBConcurrencyException>(() =>
+            SqlServerWorkspace.RequireCreatedContract(detached, 11, 22, data, 20d, "form", null, true));
+    }
+
     private static DataTableReader Row(SqlServerWorkspace.NewContractData data, bool legal,
         int column=-1, object? mutation=null)
     {
         object?[] values=[11L,22L,data.Kind,data.Name,data.Number,data.Date,20d,data.CompanyId,data.BaseContractId,
             data.Kind == "kp" ? "volumes" : "", "form", null, false, false, "sum", 0d, 0d, 0d, 0d,
             legal && data.Kind != "kp" ? 60L : null,
-            legal ? data.AnnexNumber : "", true];
+            legal ? data.AnnexNumber : "", true,
+            legal && data.Kind == "main" ? data.Number : null,
+            legal && data.Kind == "main" ? SqlServerAgreements.Date(data.Date) : null,
+            legal && data.Kind == "main" ? data.CompanyId : null];
         if(column>=0) values[column]=mutation;
         var table=new DataTable();
         for(var i=0;i<values.Length;i++) table.Columns.Add(new DataColumn("c"+i,typeof(object)));

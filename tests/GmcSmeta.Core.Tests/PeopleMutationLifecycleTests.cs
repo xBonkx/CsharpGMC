@@ -14,14 +14,15 @@ public sealed class PeopleMutationLifecycleTests
     public void MutationsUseCapturedRevisionAndGuardWindowUntilReadback()
     {
         var code=Source();
-        Assert.Contains("if (_closed || _loading || _operationBusy) return;",code);
+        Assert.Contains("if (_closed || _loading || _operationBusy || !LegacyAdmissionCurrent) return;",code);
         Assert.Contains("if (_operationBusy || _inlinePending) return false;",code);
         Assert.Contains("return _loading || (CommitChecks() && !_inlinePending);",code);
         var submit = code.IndexOf("private async Task<T> MutateAsync<T>", StringComparison.Ordinal);
         var admission = code.IndexOf("if (_closed || !LegacyAdmissionCurrent || string.IsNullOrWhiteSpace(_revision))", submit, StringComparison.Ordinal);
         var capture = code.IndexOf("var revision = _revision;", submit, StringComparison.Ordinal);
+        var invalidate = code.IndexOf("_revision = \"\";", capture, StringComparison.Ordinal);
         var dispatch = code.IndexOf("return await Task.Run(() => mutation(revision));", submit, StringComparison.Ordinal);
-        Assert.True(submit >= 0 && admission > submit && capture > admission && dispatch > capture);
+        Assert.True(submit >= 0 && admission > submit && capture > admission && invalidate > capture && dispatch > invalidate);
         Assert.Contains("await Task.Run(() => _db.Load(showInactive))",code);
         Assert.Contains("await MutateAsync(revision => _db.SavePerson(row, revision))",code);
         Assert.Contains("await MutateAsync(revision => _db.SaveCar(row, revision))",code);
@@ -64,6 +65,18 @@ public sealed class PeopleMutationLifecycleTests
         var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPeopleAccess.cs"));
         Assert.Contains("if (!IsSameReadRevision(expected, rev))", sql);
         Assert.Equal(6, sql.Split("SqlDmlCount.Execute(cmd) != 1", StringSplitOptions.None).Length - 1);
+        foreach (var (command, proof) in new[]
+        {
+            ("SavePerson", "VerifySavedPerson(conn, tx, row with { Id = id })"),
+            ("SaveCar", "VerifySavedCar(conn, tx, row with { Id = id })")
+        })
+        {
+            var start = sql.IndexOf($"public (long Id, string Revision) {command}(", StringComparison.Ordinal);
+            var bump = sql.IndexOf("var rev = Bump(conn, tx);", start, StringComparison.Ordinal);
+            var verify = sql.IndexOf(proof, start, StringComparison.Ordinal);
+            var commit = sql.IndexOf("tx.Commit();", start, StringComparison.Ordinal);
+            Assert.True(start >= 0 && bump > start && verify > bump && commit > verify);
+        }
         var import = sql[sql.IndexOf("public PeopleImportResult Import(", StringComparison.Ordinal)..];
         import = import[..import.IndexOf("private static void Bulk(", StringComparison.Ordinal)];
         Assert.Equal(2, import.Split("SqlDmlCount.Execute(update) != 1", StringSplitOptions.None).Length - 1);

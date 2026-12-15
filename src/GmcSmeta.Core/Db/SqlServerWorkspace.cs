@@ -260,19 +260,28 @@ public static partial class SqlServerWorkspace
         // Pre-legal schemas still create contracts, but have no link or annex columns.
         var legal = legalEnabled
             ? """
-              ,c.agreement_id,c.annex_number,CASE WHEN c.agreement_id IS NULL OR EXISTS(
-                  SELECT 1 FROM dbo.agreements a WHERE a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0)
-                  THEN CONVERT(bit,1) ELSE CONVERT(bit,0) END
+              ,c.agreement_id,c.annex_number,CASE
+                WHEN c.agreement_id IS NULL THEN CONVERT(bit,1)
+                WHEN a.id IS NOT NULL AND (c.kind<>N'dop' OR EXISTS(
+                  SELECT 1 FROM dbo.contracts p
+                  WHERE p.id=c.base_contract_id AND p.object_id=c.object_id
+                    AND p.kind IN (N'main',N'kp') AND p.stage_of IS NULL
+                    AND p.agreement_id=c.agreement_id
+                    AND (p.company_id=c.company_id OR (p.company_id IS NULL AND c.company_id IS NULL))
+                )) THEN CONVERT(bit,1) ELSE CONVERT(bit,0) END
+              ,a.number,a.agreement_date,a.company_id
               """
-            : ",CONVERT(bigint,NULL),N'',CONVERT(bit,1)";
+            : ",CONVERT(bigint,NULL),N'',CONVERT(bit,1),CONVERT(nvarchar(200),NULL),CONVERT(date,NULL),CONVERT(bigint,NULL)";
+        var legalJoin = legalEnabled
+            ? " LEFT JOIN dbo.agreements a ON a.id=c.agreement_id AND a.object_id=c.object_id AND a.archived=0"
+            : "";
         using var proof = new SqlCommand("""
             SELECT c.id,c.object_id,c.kind,c.name,c.number,c.[date],c.vat_rate,c.company_id,c.base_contract_id,
               c.kp_phase,c.form,c.stage_of,c.stage_rest,c.locked,c.smr_mode,c.smr_percent,c.smr_amount,
               c.transport_amount,c.pnr_amount
             """ + legal + """
              FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id AND o.archived=0
-             WHERE c.id=@id;
-            """, conn, tx);
+            """ + legalJoin + " WHERE c.id=@id;", conn, tx);
         proof.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         using var reader = proof.ExecuteReader();
         RequireCreatedContract(reader, id, objectId, value, vat, form, agreementId, legalEnabled);
@@ -285,7 +294,7 @@ public static partial class SqlServerWorkspace
         long? OptionalId(int i) => row.IsDBNull(i) ? null : SqlInteger.ReadInt64(row, i);
         double Number(int i) => Convert.ToDouble(row.GetValue(i), CultureInfo.InvariantCulture);
         string phase = expected.Kind == "kp" ? "volumes" : "";
-        if (row.FieldCount != 22 || !row.Read() || id <= 0 ||
+        if (row.FieldCount != 25 || !row.Read() || id <= 0 ||
             SqlInteger.ReadInt64(row, 0) != id || SqlInteger.ReadInt64(row, 1) != objectId ||
             Text(2) != expected.Kind || Text(3) != expected.Name || Text(4) != expected.Number ||
             Text(5) != expected.Date || Number(6) != vat || OptionalId(7) != expected.CompanyId ||
@@ -293,7 +302,13 @@ public static partial class SqlServerWorkspace
             !row.IsDBNull(11) || SqlFlag.Read(row, 12) || SqlFlag.Read(row, 13) || Text(14) != "sum" ||
             Number(15) != 0d || Number(16) != 0d || Number(17) != 0d || Number(18) != 0d ||
             OptionalId(19) != agreementId || Text(20) != (legalEnabled ? expected.AnnexNumber : "") ||
-            !SqlFlag.Read(row, 21) || row.Read() || row.NextResult())
+            !SqlFlag.Read(row, 21) ||
+            (legalEnabled && expected.Kind == "dop" && agreementId is null) ||
+            (legalEnabled && expected.Kind == "main" &&
+                (agreementId is null || (Text(22) ?? "") != expected.Number ||
+                 (row.IsDBNull(23) ? (DateTime?)null : row.GetDateTime(23)) != SqlServerAgreements.Date(expected.Date) ||
+                 OptionalId(24) != expected.CompanyId)) ||
+            row.Read() || row.NextResult())
             throw new DBConcurrencyException("Созданный документ или его юридическая привязка не подтверждены.");
     }
 

@@ -213,6 +213,26 @@ public static partial class SqlServerDatabase
             WHERE p.stage_src IS NULL AND p.source_row IS NULL AND p.out_of_kp=0
               AND ((expected.parent_idx IS NULL AND p.parent_id IS NULL)
                 OR (expected.parent_idx IS NOT NULL AND p.parent_id=parent.id))
+              -- Compare against the exact normalized copy batch, including nullable
+              -- prices and empty child formulas. OUTPUT alone is pre-trigger.
+              AND NOT EXISTS (
+                SELECT p.qty,p.price,p.purchase_price,p.work_price,
+                    DATALENGTH(p.name),CONVERT(varbinary(max),p.name),
+                    DATALENGTH(p.unit),CONVERT(varbinary(max),p.unit),
+                    DATALENGTH(p.note),CONVERT(varbinary(max),p.note),
+                    DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas)
+                EXCEPT SELECT expected.qty,expected.price,expected.purchase_price,expected.work_price,
+                    DATALENGTH(expected.name),CONVERT(varbinary(max),expected.name),
+                    DATALENGTH(expected.unit),CONVERT(varbinary(max),expected.unit),
+                    DATALENGTH(expected.note),CONVERT(varbinary(max),expected.note),
+                    DATALENGTH(expected.formulas),CONVERT(varbinary(max),expected.formulas))
+              AND NOT EXISTS (
+                SELECT 1 FROM dbo.positions stray
+                WHERE stray.system_id=@section AND stray.[order]=@at+m.idx AND stray.id<>m.id)
+              AND NOT EXISTS (
+                SELECT 1 FROM dbo.positions child
+                LEFT JOIN #made_kids ownChild ON ownChild.id=child.id
+                WHERE child.parent_id=p.id AND ownChild.id IS NULL)
             ORDER BY m.idx;
             DROP TABLE #copy_rows; DROP TABLE #made; DROP TABLE #made_kids;
             """, insertAt, total, sectionId, contractId);

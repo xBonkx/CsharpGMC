@@ -124,6 +124,7 @@ public sealed partial class SqlServerPeopleAccess
         if (fio.Length == 0 || fio.Length > 255 || row.Post.Length > 128 ||
             row.FioGen.Length > 255 || row.PostGen.Length > 128 || row.Birth.Length > 32)
             throw new ArgumentException("Проверьте ФИО, должность и допустимую длину полей.");
+        row = row with { Fio = fio, Post = PeopleRules.Clean(row.Post), Birth = PeopleRules.BirthNorm(row.Birth), Selected = false };
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
@@ -140,8 +141,8 @@ public sealed partial class SqlServerPeopleAccess
             using var cmd = Command(conn, tx, """
                 INSERT dbo.people(fio,fio_gen,post,post_gen,birth,note,active,created_at,sort_order)
                 OUTPUT INSERTED.id VALUES(@fio,@fg,@post,@pg,@birth,@note,@active,SYSUTCDATETIME(),@ord)
-                """, ("@fio", fio), ("@fg", row.FioGen), ("@post", PeopleRules.Clean(row.Post)),
-                ("@pg", row.PostGen), ("@birth", PeopleRules.BirthNorm(row.Birth)),
+                """, ("@fio", row.Fio), ("@fg", row.FioGen), ("@post", row.Post),
+                ("@pg", row.PostGen), ("@birth", row.Birth),
                 ("@note", row.Note), ("@active", row.Active), ("@ord", row.SortOrder));
             id = SqlInteger.RequireInt64(cmd.ExecuteScalar());
         }
@@ -150,12 +151,13 @@ public sealed partial class SqlServerPeopleAccess
             using var cmd = Command(conn, tx, """
                 UPDATE dbo.people SET fio=@fio,fio_gen=@fg,post=@post,post_gen=@pg,
                 birth=@birth,note=@note,active=@active,sort_order=@ord WHERE id=@id
-                """, ("@fio", fio), ("@fg", row.FioGen), ("@post", PeopleRules.Clean(row.Post)),
-                ("@pg", row.PostGen), ("@birth", PeopleRules.BirthNorm(row.Birth)),
+                """, ("@fio", row.Fio), ("@fg", row.FioGen), ("@post", row.Post),
+                ("@pg", row.PostGen), ("@birth", row.Birth),
                 ("@note", row.Note), ("@active", row.Active), ("@ord", row.SortOrder), ("@id", row.Id));
             if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Сотрудник удалён другим пользователем.");
         }
         var rev = Bump(conn, tx);
+        VerifySavedPerson(conn, tx, row with { Id = id });
         tx.Commit();
         return (id, rev);
     }
@@ -166,6 +168,7 @@ public sealed partial class SqlServerPeopleAccess
         var plate = PeopleRules.Clean(row.Plate).ToUpperInvariant();
         if (model.Length > 128 || plate.Length > 32 || (model.Length == 0 && plate.Length == 0))
             throw new ArgumentException("Укажите марку или госномер (не более 128/32 символов).");
+        row = row with { Model = model, Plate = plate, Selected = false };
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
@@ -185,7 +188,7 @@ public sealed partial class SqlServerPeopleAccess
             using var cmd = Command(conn, tx, """
                 INSERT dbo.cars(model,plate,note,active,created_at,sort_order)
                 OUTPUT INSERTED.id VALUES(@model,@plate,@note,@active,SYSUTCDATETIME(),@ord)
-                """, ("@model", model), ("@plate", plate), ("@note", row.Note),
+                """, ("@model", row.Model), ("@plate", row.Plate), ("@note", row.Note),
                 ("@active", row.Active), ("@ord", row.SortOrder));
             id = SqlInteger.RequireInt64(cmd.ExecuteScalar());
         }
@@ -193,11 +196,12 @@ public sealed partial class SqlServerPeopleAccess
         {
             using var cmd = Command(conn, tx,
                 "UPDATE dbo.cars SET model=@model,plate=@plate,note=@note,active=@active,sort_order=@ord WHERE id=@id",
-                ("@model", model), ("@plate", plate), ("@note", row.Note), ("@active", row.Active),
+                ("@model", row.Model), ("@plate", row.Plate), ("@note", row.Note), ("@active", row.Active),
                 ("@ord", row.SortOrder), ("@id", row.Id));
             if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Автомобиль удалён другим пользователем.");
         }
         var rev = Bump(conn, tx);
+        VerifySavedCar(conn, tx, row with { Id = id });
         tx.Commit();
         return (id, rev);
     }

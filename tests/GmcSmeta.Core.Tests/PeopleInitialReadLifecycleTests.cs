@@ -22,10 +22,15 @@ public sealed class PeopleInitialReadLifecycleTests
         Assert.Contains("var db = new SqlServerPeopleAccess(connectionString, token);", source);
         Assert.Contains("db.ReadInitialSnapshot(_objectId, showInactive, token)", source);
         Assert.Contains("if (_closed || token.IsCancellationRequested) return;", source);
+        var worker = source.IndexOf("var snapshot = await Task.Run", StringComparison.Ordinal);
+        var closed = source.IndexOf("if (_closed || token.IsCancellationRequested) return;", worker, StringComparison.Ordinal);
+        var admission = source.IndexOf("if (!LegacyAdmissionCurrent)", closed, StringComparison.Ordinal);
+        var publish = source.IndexOf("_db = snapshot.Db;", closed, StringComparison.Ordinal);
+        Assert.True(worker >= 0 && closed > worker && admission > closed && publish > admission);
         Assert.Contains("ApplyHistory(snapshot.History);", source);
         Assert.Contains("ApplyDirectory(snapshot.Directory.People, snapshot.Directory.Cars, snapshot.Directory.Revision, null, null);", source);
         Assert.Contains("content.IsEnabled = true;", source);
-        Assert.Contains("if (_closed || _loading || _operationBusy) return;", source);
+        Assert.Contains("if (_closed || _loading || _operationBusy || !LegacyAdmissionCurrent) return;", source);
         Assert.Contains("finally { _loading = wasLoading; }", source);
     }
     [Theory]
@@ -62,8 +67,10 @@ public sealed class PeopleInitialReadLifecycleTests
         var directoryRead = source[source.IndexOf(" ReadDirectory(", StringComparison.Ordinal)..
             source.IndexOf("ReadInitialSnapshot(", StringComparison.Ordinal)];
         Assert.Equal(1, directoryRead.Split("using (var cmd = Command(conn, null,").Length - 1);
-        Assert.Contains("FROM dbo.people", directoryRead);
-        Assert.Contains("FROM dbo.cars", directoryRead);
+        Assert.Contains("FROM dbo.people", source);
+        Assert.Contains("PersonRows +", directoryRead);
+        Assert.Contains("FROM dbo.cars", source);
+        Assert.Contains("CarRows +", directoryRead);
         Assert.Contains("active + \"ORDER BY sort_order,id;\"", directoryRead);
         Assert.Contains("var hasCars = reader.NextResult();", directoryRead);
         Assert.Contains("if (!hasCars) throw", directoryRead);
