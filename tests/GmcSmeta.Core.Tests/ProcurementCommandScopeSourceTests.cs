@@ -120,6 +120,16 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("command.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid())", owner);
         Assert.Contains("RecordScopedBuyHistory(pending);", owner);
         Assert.Contains("var historyRetained = continuation && matches;", owner);
+        Assert.Contains("var irreversible = !HasScopedBuyInverse(pending.Command.Adapter);", owner);
+        Assert.Contains("HasScopedBuyInverse(step.Command.Adapter)", owner);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedBuySession, step.Command.Intent, step.Result)", owner);
+        var inverseStart = owner.IndexOf("private static bool HasScopedBuyInverse(", StringComparison.Ordinal);
+        var inverseEnd = owner.IndexOf("private bool CanScopedBuyHistory", inverseStart, StringComparison.Ordinal);
+        var inversePolicy = owner[inverseStart..inverseEnd];
+        Assert.Contains("SqlProcurementFieldCommand or SqlMixedCellWriteCommand or", inversePolicy);
+        Assert.Contains("SqlServerProcurement.OwnedSheetInvoiceWrite", inversePolicy);
+        Assert.DoesNotContain("OwnedExtraCreate", inversePolicy);
+        Assert.DoesNotContain("OwnedExtraDelete", inversePolicy);
         Assert.Contains("catch (InvalidOperationException) { historyRetained = false; }", owner);
         var settle = owner.IndexOf("private void CompleteScopedBuyReadback(", StringComparison.Ordinal);
         var clearHistory = owner.IndexOf("if (!historyRetained || irreversible)", settle, StringComparison.Ordinal);
