@@ -273,7 +273,10 @@ public sealed class SqlTotalsArticleOriginal
         FROM dbo.contracts c
         """ + " " + SqlActChargeOriginal.DocumentJoins + """
          WHERE c.id=@id AND c.kind IN(N'main',N'dop') AND c.annex_number IS NOT NULL
-        """ + " " + SqlActChargeOriginal.DocumentOwnerEligibility.Replace("@unstaged", "1", StringComparison.Ordinal) +
+        """ + " " + SqlActChargeOriginal.DocumentOwnerEligibility.Replace("@unstaged", "0", StringComparison.Ordinal) +
+        // An annex's articles do not depend on allocation of its base
+        // document. Its own stages still require the group-specific route.
+        " AND NOT EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id)" +
         " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");";
 
     // Explicit linked/special KP and stage-group ownership. Share the
@@ -632,11 +635,13 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         Add("@ksDeductions", SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement));
     }
 
-    private static Dictionary<string, string?> ReadLegalStorage(System.Data.Common.DbDataReader reader)
+    private static string ReadLegalStorage(System.Data.Common.DbDataReader reader)
     {
         var values = SqlServerKsContractScope.ReadStorageValues(reader, default);
         if (reader.NextResult()) throw new InvalidDataException("Unexpected KS storage witness result.");
-        return values;
+        // Keep only a deterministic witness across DML, not copies of
+        // potentially large group/act-order JSON in the command or history.
+        return SqlActSignatureCommand.Digest(values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
     }
 
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
@@ -693,7 +698,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             (current.LegalHasActs || verifyStorage);
         var verifyActDetails = verifyActs && current.Form.Value is string { Length: > 0 };
         (double Rate, SqlContractDiscountCommand.ActRate[] Acts, SqlContractDiscountCommand.DependentMoney Money) dependentBefore = default;
-        Dictionary<string, string?>? storageBefore = null;
+        string? storageBefore = null;
         if (verifyActs)
         {
             using var dependent = new SqlCommand(SqlContractDiscountCommand.RatesSql(lockForArticle: true, includeArticleDetails: verifyActDetails) +
@@ -806,9 +811,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             if (verifyStorage)
             {
                 var storageAfter = ReadLegalStorage(reader);
-                if (storageBefore!.Count != storageAfter.Count ||
-                    storageBefore.Any(pair => !storageAfter.TryGetValue(pair.Key, out var value) ||
-                        !string.Equals(pair.Value, value, StringComparison.Ordinal)))
+                if (!string.Equals(storageBefore, storageAfter, StringComparison.Ordinal))
                     throw new SqlWriteDependencyException("KS group storage changed during direct article write.");
             }
         }
