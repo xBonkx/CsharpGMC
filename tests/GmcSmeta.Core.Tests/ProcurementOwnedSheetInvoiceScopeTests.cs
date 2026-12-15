@@ -77,18 +77,31 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Assert.Equal("BLOCKED",PlanSheet([row with { PositionId=null }],[target,unrelated],false).Single().State);
     }
 
-    [Fact]
-    public void InvoiceInputPlanningUsesSharedRowBoundButNeverDropsAnInvalidRow()
+    [Theory]
+    [InlineData(SqlProcurementFieldBatch.BulkThreshold - 1)]
+    [InlineData(SqlProcurementFieldBatch.BulkThreshold)]
+    [InlineData(SqlNoteWriteBaseline.MaxRefreshPositions)]
+    [InlineData(SqlNoteWriteBaseline.MaxRefreshPositions + 1)]
+    [InlineData(MaxOwnedSheetRows)]
+    [InlineData(MaxOwnedSheetRows + 1)]
+    public void InvoiceInputPlanningUsesSharedRowBoundButNeverDropsAnInvalidRow(int count)
     {
         var plan=Plan();
-        var count=SqlProcurementFieldBatch.BulkThreshold;
         var rows=Enumerable.Range(1,count).Select(id=>plan.Rows[0] with { PositionId=id,InvoiceRef=$"IN-{id}" }).ToArray();
         var targets=Enumerable.Range(1,count).Select(id=>plan.Targets[0] with { Id=id }).ToArray();
         var decisions=PlanSheet(rows,targets,false);
+        Assert.All(decisions,d=>Assert.Equal("READY",d.State));
         var large=plan with { Rows=rows,Targets=targets,Decisions=decisions };
+        if (count > MaxOwnedSheetRows)
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(large));
+            return;
+        }
+
+        // These are logical intake limits only; the transaction has a separate scope budget.
         var inputs=RequireOwnedInvoiceInputs(large);
         Assert.Equal(count,inputs.Count);
-        Assert.Equal($"IN-{count}",inputs[count]);
+        Assert.All(rows,row=>Assert.Equal(row.InvoiceRef,inputs[row.PositionId!.Value]));
         var invalid=rows.ToArray();
         invalid[^1]=invalid[^1] with { CostPrice=1m };
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(large with { Rows=invalid }));

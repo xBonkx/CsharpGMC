@@ -826,8 +826,9 @@ public partial class MainWindow
                 metadata.Where(d => !d.IsStage && (d.Kind is "main" or "kp"))
                     .ToDictionary(d => (long)d.Id, d => d.CompanyId)) { Owner = this };
             var legalCards = SqlServerAgreements.Read(_serverConn, doc.ObjectId);
-            var legalId = SqlServerAgreements.DocumentAgreementId(_serverConn, doc.Id);
-            var annexNumber = SqlServerAgreements.AnnexNumber(_serverConn, doc.Id);
+            // DocumentMatchesServer already confirmed this metadata at the dialog revision.
+            var legalId = doc.LegalIdentity?.AgreementId;
+            var annexNumber = doc.LegalIdentity?.AnnexNumber ?? "";
             dialog.ConfigureAgreements(legalCards, legalId, annexNumber);
             var original = new SqlServerWorkspace.ContractHeaderScope(revision, info, doc, tags, legalId, annexNumber);
             if (revision != SqlServerDatabase.Revision(_serverConn))

@@ -50,6 +50,19 @@ public sealed class DocumentMenuMutationSourceTests
     }
 
     [Fact]
+    public void ContractPropertiesUsesTheSameConfirmedDocumentForLegalBaselineAndDialog()
+    {
+        var ui = Source("GmcSmeta.App", "MainWindow.SqlServer.cs").Split(
+            "private void EditSqlServerContractProperties(", StringSplitOptions.None)[1];
+        Assert.Contains("var legalId = doc.LegalIdentity?.AgreementId;", ui);
+        Assert.Contains("var annexNumber = doc.LegalIdentity?.AnnexNumber ?? \"\";", ui);
+        Assert.DoesNotContain("SqlServerAgreements.DocumentAgreementId(", ui);
+        Assert.DoesNotContain("SqlServerAgreements.AnnexNumber(", ui);
+        Assert.Contains("dialog.ConfigureAgreements(legalCards, legalId, annexNumber)", ui);
+        Assert.Contains("new SqlServerWorkspace.ContractHeaderScope(revision, info, doc, tags, legalId, annexNumber)", ui);
+    }
+
+    [Fact]
     public void RatePreviewDoesNotReadNewRevisionAtApply()
     {
         var code = Source("GmcSmeta.App", "RateTransferDialog.xaml.cs");

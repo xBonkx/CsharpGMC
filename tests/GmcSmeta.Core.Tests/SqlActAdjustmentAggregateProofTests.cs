@@ -40,7 +40,7 @@ public sealed class SqlActAdjustmentAggregateProofTests
             expected with { ContractId=9 }, expected with { AgreementId=9 },
             expected with { BaseContractId=9 }, expected with { Signed=true },
             expected with { Form="dns" }, expected with { GroupFingerprint="different" },
-            expected with { ContractDiscount=4d }, expected with { PeriodTo=date.AddDays(1) },
+            expected with { ContractDiscount=4d }, expected with { To=date.AddDays(1) },
             expected with { Discount=2d }, expected with { SectionJson="" } })
             Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedIdentity(
                 original,desired,changed));
