@@ -99,6 +99,8 @@ public static class SqlWriteExecutor
             adapter.Validate(conn, tx, intent);
             if (adapter is SqlSectionCreateCommand creation)
                 return (SqlWriteJournalResult.Recorded(creation.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlRootPositionInsertCommand root)
+                return (SqlWriteJournalResult.Recorded(root.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlProcurementFieldCommand { IsMaterialInvoiceFact: true } fact)
                 return (SqlWriteJournalResult.Recorded(fact.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlExcelAppendCommand append)

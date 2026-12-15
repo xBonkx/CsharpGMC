@@ -5,6 +5,33 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlRootPositionInsertProjectionTests
 {
+    [Fact]
+    public void ProtectedRootIdentityBindsExactOperationAndOwnInverse()
+    {
+        var identity=new SqlSectionIdentity(41,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var zero=SqlWriteValue.From(0);
+        var basis=new SqlRootPositionInsertCommand.Original(identity,17,"Section","Estimate",zero,zero,zero);
+        var nonce=Guid.NewGuid().ToString("N"); var operation=Guid.NewGuid(); var owner=Guid.NewGuid();
+        var historical=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,basis,operation,owner);
+        var command=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,basis with { RequiresProtectedIdentity=true },operation,owner);
+        Assert.NotEqual(historical.Intent.RequestFingerprint,command.Intent.RequestFingerprint);
+        Assert.DoesNotContain(historical.Intent.Expectations,x=>x.Target.Field=="root_protected_identity");
+        Assert.Contains(command.Intent.Expectations,x=>x.Target.Field=="root_protected_identity" && x.Expected.Equals(SqlWriteValue.From(true)));
+        var payload=SqlWriteGeneratedIds.Encode(command.Intent,nonce,[72]);
+        Assert.Equal(72L,command.VerifyProtectedCreatedId(command.Intent,payload,null,72));
+        Assert.Equal(72L,command.VerifyProtectedCreatedId(command.Intent,payload,payload,72));
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(command.Intent,null,null,72));
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(command.Intent,payload,null,73));
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(historical.Intent,payload,null,72));
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(command.Intent,payload,
+            SqlWriteGeneratedIds.Encode(command.Intent,nonce,[73]),72));
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            { GeneratedIdentity=payload };
+        var undo=command.CreateUndo(owner,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid(),72);
+        Assert.Contains(undo.Intent.Expectations,x=>x.Target.Field=="root_history_fingerprint" &&
+            x.Expected.Equals(SqlWriteValue.From(command.Intent.RequestFingerprint)));
+    }
+
     [Theory]
     [InlineData(false, "exact", true)]
     [InlineData(true, "exact", true)]

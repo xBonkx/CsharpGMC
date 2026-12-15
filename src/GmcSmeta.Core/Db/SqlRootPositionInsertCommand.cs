@@ -11,7 +11,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     internal const string FixtureKind = "fixture32_root_position_insert";
     internal sealed record Original(SqlSectionIdentity Identity,long SystemId,string Name,string ContractName,
         SqlWriteValue Smr,SqlWriteValue Transport,SqlWriteValue Pnr,long? ParentSystemId=null,
-        IReadOnlyList<SqlSectionOrderOriginal.Entry>? Members=null);
+        IReadOnlyList<SqlSectionOrderOriginal.Entry>? Members=null,bool RequiresProtectedIdentity=false);
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
@@ -20,7 +20,10 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     private readonly Reverse? reverse;
     private readonly long? afterId,parentPositionId;
     private readonly int insertionOrder;
-    private sealed record Reverse(Guid ConfirmedOperation,long PositionId,bool Delete);
+    private sealed record Reverse(SqlWriteIntent ConfirmedIntent,long PositionId,bool Delete)
+    {
+        internal Guid ConfirmedOperation => ConfirmedIntent.OperationId;
+    }
 
     private SqlRootPositionInsertCommand(string nonce,Original original,Guid operation,Guid session,Reverse? reverse=null,
         long? afterId=null,long? parentPositionId=null)
@@ -43,6 +46,13 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             new SqlWriteExpectation(new(SqlWriteEntity.System,original.SystemId,"root_history_position"),
                 SqlWriteValue.From(reverse.PositionId))
         };
+        // Preserve the historical fixture's exact intent bytes. The explicitly
+        // installed protected slot is a capability of the displayed snapshot.
+        IEnumerable<SqlWriteExpectation> protectedEvidence=original.RequiresProtectedIdentity
+            ? [new(new(SqlWriteEntity.System,original.SystemId,"root_protected_identity"),SqlWriteValue.From(true))] : [];
+        if(original.RequiresProtectedIdentity && reverse is { Delete:true } own)
+            protectedEvidence=protectedEvidence.Append(new(new(SqlWriteEntity.System,original.SystemId,"root_history_fingerprint"),
+                SqlWriteValue.From(own.ConfirmedIntent.RequestFingerprint)));
         var orderChanges=members.Where(e=>e.Order>=insertionOrder).Select(e=>new SqlWriteChange(new(SqlWriteEntity.Position,e.Id,"order"),
             SqlWriteValue.From(reverse is { Delete:true }?ShiftedOrder(e):e.Order),
             SqlWriteValue.From(reverse is { Delete:true }?e.Order:ShiftedOrder(e))));
@@ -58,7 +68,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.System,original.SystemId,"name"),SqlWriteValue.From(original.Name)),
                 new(new(SqlWriteEntity.System,original.SystemId,"root_creation_after"),SqlWriteValue.From(afterId)),
                 new(new(SqlWriteEntity.System,original.SystemId,"root_creation_parent"),SqlWriteValue.From(parentPositionId))
-            ]).Concat(reverseEvidence).Concat(members.SelectMany(e=>new SqlWriteExpectation[] {
+            ]).Concat(reverseEvidence).Concat(protectedEvidence).Concat(members.SelectMany(e=>new SqlWriteExpectation[] {
                 new(new(SqlWriteEntity.Position,e.Id,"system_id"),SqlWriteValue.From(original.SystemId)),
                 new(new(SqlWriteEntity.Position,e.Id,"parent_id"),SqlWriteValue.From(e.ParentId)),
                 new(new(SqlWriteEntity.Position,e.Id,"stage_src"),SqlWriteValue.From(e.StageSource)),
@@ -103,7 +113,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         // Select the fixed query shape instead of optional-parameter OR predicates.
         var sectionFilter=system is null?"":"AND sy.id=@system";
         var emptyFilter=expectEmpty?"AND NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.system_id=sy.id)":"";
-        using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql+"\n"+$"""
+        using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql+"\n"+SqlWriteGeneratedIds.FixtureColumnProbeSql+"\n"+$"""
             SELECT name,smr_amount,transport_amount,pnr_amount FROM dbo.contracts WHERE id=@id;
             SELECT TOP(@limit) sy.name,sy.id,sy.parent_id
             FROM dbo.systems sy
@@ -122,8 +132,12 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         var owner=SqlSectionIdentity.ReadOwned(reader,contract,token);
-        if(!Admitted(owner) || !reader.NextResult() || !reader.Read())
+        if(!Admitted(owner) || !reader.NextResult() || reader.FieldCount!=1 ||
+            reader.GetFieldType(0)!=typeof(int) || !reader.Read())
             throw new SqlWriteDependencyException("The section is no longer in an independent draft.");
+        var requiresProtectedIdentity=SqlWriteGeneratedIds.DecodeFixtureColumnState(reader.GetValue(0));
+        if(reader.Read() || !reader.NextResult() || !reader.Read())
+            throw new InvalidDataException("Missing exact root owner or protected identity capability.");
         SqlWriteValue Field(int index)=>SqlWriteValue.From(reader.IsDBNull(index)?null:reader.GetValue(index));
         var contractName=reader.GetString(0);
         var smr=Field(1); var transport=Field(2); var pnr=Field(3);
@@ -136,7 +150,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Complete insertion section capture exceeds its bound or is invalid.");
             var id=SqlInteger.ReadInt64(reader,1);
             if(!images.TryAdd(id,new(owner,id,reader.GetString(0),contractName,smr,transport,pnr,
-                reader.IsDBNull(2)?null:SqlInteger.ReadInt64(reader,2))))
+                reader.IsDBNull(2)?null:SqlInteger.ReadInt64(reader,2),RequiresProtectedIdentity:requiresProtectedIdentity)))
                 throw new InvalidDataException("Ambiguous insertion section.");
         }
         if(system is not null)
@@ -156,10 +170,16 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+        ApplyCore(conn,tx,intent,record:false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+        ApplyCore(conn,tx,intent,record:true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
     {
         RequireIntent(intent);
-        if(reverse is { Delete:true } removal) return RemoveExactOwnRoot(conn,tx,intent,removal);
+        if(reverse is { Delete:true } removal) return RemoveExactOwnRoot(conn,tx,intent,removal,record);
         if(!SameOriginal(Read(conn,tx,original.Identity.ContractId,original.SystemId,expectEmpty:false),original))
             throw new SqlWriteDependencyException("The displayed section membership or native order changed.");
         if(reverse is { } redo && ReadRemovedId(conn,tx,redo.ConfirmedOperation)!=redo.PositionId)
@@ -167,9 +187,17 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         var item=SqlServerDatabase.ApplyAddPosition(conn,tx,original.Identity.ContractId,
             original.SystemId,afterId,parentPositionId,false,intent.OperationId);
         if(item.Error is not null) throw new SqlWriteDependencyException(item.Error);
-        if(item.SystemId!=original.SystemId || item.Order!=insertionOrder || ReadCreatedId(conn,tx)!=item.PositionId)
+        if(item.SystemId!=original.SystemId || item.Order!=insertionOrder || item.PositionId<=0)
             throw new InvalidDataException("Inserted root did not match its own native receipt.");
-        return ExactReceipt(intent);
+        var receipt=ExactReceipt(intent,original.RequiresProtectedIdentity
+            ? SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[item.PositionId]) : null);
+        // The real executor verifies the same native graph after the journal
+        // INSERT, before COMMIT. Direct rollback-only Apply still verifies it.
+        if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+        if(ReadCreatedId(conn,tx,intent,requireProtected:record && original.RequiresProtectedIdentity,
+            emitted:record?receipt.GeneratedIdentity:null)!=item.PositionId)
+            throw new InvalidDataException("Inserted root did not match its own native receipt.");
+        return receipt;
     }
 
     internal const string BlankPositionMatchesSql = """
@@ -192,10 +220,12 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         """;
 
     internal long ReadCreatedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default) =>
-        ReadCreatedId(conn,tx,Intent.OperationId,token);
+        ReadCreatedId(conn,tx,Intent,token,requireProtected:original.RequiresProtectedIdentity);
 
-    private long ReadCreatedId(SqlConnection conn,SqlTransaction tx,Guid operation,CancellationToken token=default,bool lockForRemoval=false)
+    private long ReadCreatedId(SqlConnection conn,SqlTransaction tx,SqlWriteIntent source,CancellationToken token=default,
+        bool lockForRemoval=false,bool requireProtected=false,byte[]? emitted=null)
     {
+        var readProtected=requireProtected || emitted is not null;
         // The inverse must pin the verified physical row until DELETE; an
         // uncommitted item edit isn't covered just by the section's address.
         using var cmd=new SqlCommand($"""
@@ -214,23 +244,38 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             """ + " " + BlankPositionMatchesSql + "\n" + """
               AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer
                     WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>l.id);
-            """,conn,tx);
+            """ + (readProtected?"\n"+SqlWriteGeneratedIds.ReadPayloadSql:""),conn,tx);
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.Identity.ObjectId;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=original.SystemId;
         cmd.Parameters.Add("@parent",SqlDbType.BigInt).Value=(object?)parentPositionId??DBNull.Value;
         cmd.Parameters.Add("@order",SqlDbType.Int).Value=insertionOrder;
-        cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=SqlActLifecycleCommand.CreationMarker(operation);
+        cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=SqlActLifecycleCommand.CreationMarker(source.OperationId);
+        if(readProtected) SqlWriteGeneratedIds.BindPayloadRead(cmd,source,SqlWriteGeneratedIds.PayloadBytes(1));
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         long id;
         using(var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token))
         {
             if(!reader.Read()) throw new SqlWriteDependencyException("Missing exact created position ID.");
             id=SqlInteger.ReadInt64(reader,0);
-            if(id<=0 || SqlInteger.ReadInt64(reader,1)!=1 || reader.Read() || reader.NextResult())
+            if(id<=0 || SqlInteger.ReadInt64(reader,1)!=1 || reader.Read())
                 throw new InvalidDataException("Ambiguous position insertion ID.");
+            if(readProtected)
+            {
+                if(!reader.NextResult()) throw new InvalidDataException("Missing protected root creation result.");
+                VerifyProtectedCreatedId(source,SqlWriteGeneratedIds.DecodePayloadRow(reader,SqlWriteGeneratedIds.PayloadBytes(1)),emitted,id);
+            }
+            if(reader.NextResult()) throw new InvalidDataException("Ambiguous position insertion ID.");
         }
         RequireInsertedTree(conn,tx,id,token);
+        return id;
+    }
+
+    internal long VerifyProtectedCreatedId(SqlWriteIntent source,byte[]? payload,byte[]? emitted,long id)
+    {
+        if(payload is null || emitted is not null && !emitted.AsSpan().SequenceEqual(payload) ||
+            SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,1)[0]!=id)
+            throw new InvalidDataException("Root creation marker differs from its protected operation ID.");
         return id;
     }
 
@@ -239,7 +284,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         if(reverse is { Delete:true } || createdId<=0 || operation==Intent.OperationId)
             throw new ArgumentException("Expected a confirmed new own root and a fresh operation.");
         _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-        return new(FixtureNonce,original,operation,owner,new(Intent.OperationId,createdId,Delete:true),afterId,parentPositionId);
+        return new(FixtureNonce,original,operation,owner,new(Intent,createdId,Delete:true),afterId,parentPositionId);
     }
 
     internal SqlRootPositionInsertCommand CreateRedo(Guid owner,SqlWriteExecutionResult result,Guid operation)
@@ -248,12 +293,13 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             operation==removal.ConfirmedOperation)
             throw new ArgumentException("Expected a confirmed own root removal and a fresh operation.");
         _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-        return new(FixtureNonce,original,operation,owner,new(Intent.OperationId,removal.PositionId,Delete:false),afterId,parentPositionId);
+        return new(FixtureNonce,original,operation,owner,new(Intent,removal.PositionId,Delete:false),afterId,parentPositionId);
     }
 
-    private SqlWriteReceipt RemoveExactOwnRoot(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,Reverse removal)
+    private SqlWriteReceipt RemoveExactOwnRoot(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,Reverse removal,bool record)
     {
-        if(ReadCreatedId(conn,tx,removal.ConfirmedOperation,lockForRemoval:true)!=removal.PositionId)
+        if(ReadCreatedId(conn,tx,removal.ConfirmedIntent,lockForRemoval:true,
+            requireProtected:original.RequiresProtectedIdentity)!=removal.PositionId)
             throw new SqlWriteDependencyException("The own created root was replaced.");
         using var cmd=new SqlCommand("""
             SET NOCOUNT ON;
@@ -281,9 +327,11 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=SqlActLifecycleCommand.CreationMarker(intent.OperationId);
         cmd.ExecuteNonQuery();
         RestoreOriginalOrders(conn,tx,intent);
+        var receipt=ExactReceipt(intent);
+        if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         if(ReadRemovedId(conn,tx,intent.OperationId)!=removal.PositionId)
             throw new InvalidDataException("Removed root did not match its own native receipt.");
-        return ExactReceipt(intent);
+        return receipt;
     }
 
     internal long ReadRemovedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
@@ -345,13 +393,14 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     internal Task<long> ResolveConfirmedNativeIdAsync(string cs,Guid owner,SqlWriteExecutionResult result,
         SqlWriteFeedCursor displayed,CancellationToken token=default)
     {
-        _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+        var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
         {
             var current=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             if(current.ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("The historical root journal generation changed.");
-            return RemovesRoot?ReadRemovedId(conn,tx,ct):ReadCreatedId(conn,tx,ct);
+            return RemovesRoot?ReadRemovedId(conn,tx,ct):ReadCreatedId(conn,tx,Intent,ct,
+                requireProtected:original.RequiresProtectedIdentity,emitted:receipt.GeneratedIdentity);
         },token);
     }
 

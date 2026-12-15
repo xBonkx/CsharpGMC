@@ -259,6 +259,61 @@ internal static class SqlSchema32RootPositionInsertChecks
             finally { fault.Rollback(); }
             Check(refused,"Unexpected procurement dependency was accepted as a blank position receipt.");
         }
+        // Explicit protected-slot proof in the existing synthetic fixture only.
+        // Keep both the optional slot and the test operation rollback-only, so
+        // the later file fixture can still exercise its original installation.
+        foreach(var journalFault in new[]{false,true})
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            if(!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,default))
+            {
+                using var install=new SqlCommand(SqlWriteGeneratedIds.FixtureColumnDdl,conn,tx);
+                install.ExecuteNonQuery();
+            }
+            var doc=EstimateReader.LoadSqlAsync(conn,checked((int)poisonId.Contract),default,tx,
+                includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();
+            var protectedBasis=SqlRootPositionInsertCommand.ReadDisplayedSections(conn,tx,doc,default)[poisonId.Section];
+            Check(protectedBasis.RequiresProtectedIdentity,"Root snapshot omitted installed protected identity slot.");
+            var exact=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,protectedBasis,Guid.NewGuid(),owner);
+            var plan=SqlWriteExecutor.Prepare(exact.Intent,exact);
+            Check(SqlWritePreparation.Read(conn,tx,plan.ExecutionScope,plan.Intent,admitMissing:true,
+                schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,"Protected root test intent was not fresh.");
+            if(journalFault)
+            {
+                using var trigger=new SqlCommand($"""
+                    CREATE TRIGGER dbo.pilot_r56_root_terminal_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE dbo.contracts SET transport_amount=19
+                        WHERE id={poisonId.Contract.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+                    END;
+                    """,conn,tx);
+                trigger.ExecuteNonQuery();
+            }
+            try
+            {
+                var receipt=exact.ApplyAndRecord(conn,tx,exact.Intent);
+                Check(!journalFault,"Journal-trigger collateral write escaped root terminal proof.");
+                var proof=receipt.GeneratedIdentity ?? throw new InvalidOperationException("Protected root ACK omitted native ID.");
+                var physical=SqlWriteGeneratedIds.Decode(proof,exact.Intent,nonce,1)[0];
+                var values=exact.ReadReceiptValues(conn,tx,default,out var readId);
+                Check(readId==physical && receipt.Changes.All(c=>values[c.Target].Equals(c.After)),
+                    "Protected root receipt did not match its authoritative native readback.");
+                var recovered=SqlWriteReceiptStore.Lookup(conn,tx,exact.Intent);
+                Check(recovered.State==SqlWriteJournalState.Recorded && recovered.Receipt!.GeneratedIdentity is null &&
+                    SqlWriteGeneratedIds.Read(conn,tx,exact.Intent,1,default) is { } stored &&
+                    proof.AsSpan().SequenceEqual(stored),"Journal-only protected root ID proof was lost.");
+            }
+            catch(SqlWriteDependencyException ex) when(journalFault && ex.Message=="Inserted position or surrounding native hierarchy changed.")
+            {
+                Check(SqlWriteReceiptStore.Lookup(conn,tx,exact.Intent).State==SqlWriteJournalState.Recorded,
+                    "Root journal fault was rejected before the terminal native proof.");
+            }
+            finally { tx.Rollback(); }
+        }
         var after=Await(SqlRootPositionInsertCommand.CaptureOwnedSchema32Async(cs,nonce,poisonId.Contract,poisonId.Section));
         Check(after==poisonBaseline,"Poisoned header amount survived rollback.");
         var audit=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>

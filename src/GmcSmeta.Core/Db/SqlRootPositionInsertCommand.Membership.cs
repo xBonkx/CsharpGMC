@@ -16,8 +16,9 @@ internal sealed partial class SqlRootPositionInsertCommand
     private int ShiftedOrder(SqlSectionOrderOriginal.Entry entry) =>
         entry.Order>=insertionOrder?checked(entry.Order+1):entry.Order;
 
-    private static SqlWriteReceipt ExactReceipt(SqlWriteIntent intent) =>
-        new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,change.Desired)));
+    private static SqlWriteReceipt ExactReceipt(SqlWriteIntent intent,byte[]? generatedIdentity=null) =>
+        new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,change.Desired)))
+        { GeneratedIdentity=generatedIdentity };
 
     internal static IReadOnlyDictionary<long,Original> ReadDisplayedSections(SqlConnection conn,SqlTransaction tx,
         EstimateDocument document,CancellationToken token)
