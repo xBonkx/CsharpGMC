@@ -1225,6 +1225,47 @@ internal static class SqlSchema32StructuralChecks
             fullAllocation.Rows.Single().Rest==0m,"Batch transfer did not use remaining quantity.");
         // A bulk return retains existing sections. Its exact own inverse may
         // recreate ordinary copies with new IDs, without restoring a snapshot.
+        var removalBasis=Selection([]);
+        var physicalIds=removalBasis.Rows.SelectMany(r=>r.Destinations.Values)
+            .SelectMany(nodes=>nodes).Select(n=>n.Id).OrderBy(id=>id).ToArray();
+        // A protected dependency on the last stage/component must block the
+        // entire two-stage return, before any earlier root can be removed.
+        var protectedId=removalBasis.Rows.Single().Destination(secondId).Last().Id;
+        var blockedReturn=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,removalBasis,
+            StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),session)
+            ?? throw new InvalidOperationException("Missing protected return batch.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var seed=new SqlCommand("INSERT dbo.procurement(position_id,cost_price,note) VALUES(@id,7,N'peer protected allocation');",conn,tx);
+            seed.Parameters.Add("@id",SqlDbType.BigInt).Value=protectedId;
+            seed.ExecuteNonQuery();
+            var refused=false;
+            try { _=blockedReturn.Apply(conn,tx,blockedReturn.Intent); }
+            catch(SqlException ex) when(ex.Number==51007 && ex.Message.Contains("Stage deletion has dependent data",StringComparison.Ordinal))
+            { refused=true; }
+            finally { tx.Rollback(); }
+            Check(refused,"Bulk stage return admitted protected auxiliary data.");
+        }
+        Check(Selection([]).Rows.SelectMany(r=>r.Destinations.Values).SelectMany(nodes=>nodes)
+            .Select(n=>n.Id).OrderBy(id=>id).SequenceEqual(physicalIds),
+            "Rejected bulk return changed the original physical allocation graph.");
+
+        // Logical absence of a stage link is not physical deletion.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var detach=new SqlCommand("UPDATE dbo.positions SET stage_src=NULL WHERE id=@id",conn,tx);
+            detach.Parameters.Add("@id",SqlDbType.BigInt).Value=protectedId;
+            Check(detach.ExecuteNonQuery()==1,"Missing synthetic allocation component.");
+            var refused=false;
+            try { SqlServerStages.VerifyScopedRemovedAllocationRows(conn,tx,[protectedId]); }
+            catch(SqlWriteDependencyException) { refused=true; }
+            finally { tx.Rollback(); }
+            Check(refused,"Physical readback accepted a detached but surviving stage component.");
+        }
         var returning=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,Selection([]),
             StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),session)
             ?? throw new InvalidOperationException("Missing multi-stage return batch.");
@@ -1232,8 +1273,11 @@ internal static class SqlSchema32StructuralChecks
             StageBatchPlanner.Action.ReturnSelected,null,Guid.NewGuid(),peer)
             ?? throw new InvalidOperationException("Missing stale return batch.");
         var returnAck=Applied(returning.Intent,returning);
-        var returnReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
-            (conn,tx,ct)=>returning.ReadReceiptValues(conn,tx,ct),default));
+        var returnReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            SqlServerStages.VerifyScopedRemovedAllocationRows(conn,tx,physicalIds,ct);
+            return returning.ReadReceiptValues(conn,tx,ct);
+        },default));
         Check(returnAck.Receipt!.Changes.All(c=>returnReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)),
             "Native stage batch readback differs from confirmed receipt.");
         var returned=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
@@ -1265,6 +1309,84 @@ internal static class SqlSchema32StructuralChecks
             Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
                 .Rows.Single().PerStage.SequenceEqual(new[]{0m,0m}),
             "Whole-stage clear did not preserve the linked-allocation boundary.");
+        // Real SQL bulk fixture, without a calculated remainder document:
+        // isolate the large delete/receipt from the separate rest-clone cost.
+        // Everything, including seed, DML and audit, rolls back in this tx.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            const int largeRoots=2500;
+            try
+            {
+                using var seed=new SqlCommand("""
+                    INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,
+                        smr_amount,transport_amount,source_file,source_sheet,[order],created_at,
+                        company_id,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                        pnr_amount,transport_note,locked,locked_by)
+                    SELECT object_id,N'kp',N'S1 large allocation return',N'',N'',N'',vat_rate,
+                        0,0,N'',N'',0,SYSUTCDATETIME(),company_id,N'sum',0,N'',N'',0,form,m2_mode,0,N'',0,N''
+                    FROM dbo.contracts WHERE id=@full;
+                    DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                    INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@doc,N'S1 large source',0,N'',N'');
+                    DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                    WITH seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<@roots)
+                    INSERT dbo.positions(system_id,name,qty,price,[order])
+                    SELECT @sys,N'S1 bulk root',10,1,2*n FROM seq OPTION(MAXRECURSION 0);
+                    INSERT dbo.positions(system_id,parent_id,name,qty,price,[order])
+                    SELECT @sys,id,N'S1 bulk component',5,1,[order]+1 FROM dbo.positions
+                    WHERE system_id=@sys AND parent_id IS NULL;
+                    SELECT @doc,@sys;
+                    """,conn,tx);
+                seed.Parameters.Add("@full",SqlDbType.BigInt).Value=creationParent;
+                seed.Parameters.Add("@roots",SqlDbType.Int).Value=largeRoots;
+                long doc,sourceSystem;
+                using(var reader=seed.ExecuteReader())
+                {
+                    Check(reader.Read(),"Missing bulk source fixture.");
+                    doc=SqlInteger.ReadInt64(reader,0);sourceSystem=SqlInteger.ReadInt64(reader,1);
+                    Check(!reader.Read()&&!reader.NextResult(),"Ambiguous bulk source fixture.");
+                }
+                var largeStage=SqlServerStages.ApplyCreateStage(conn,tx,doc);
+                using(var allocate=new SqlCommand("""
+                    INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                    SELECT @stage,name,[order],heading,N'',id FROM dbo.systems WHERE id=@system;
+                    DECLARE @target bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                    INSERT dbo.positions(system_id,stage_src,name,qty,price,[order])
+                    SELECT @target,id,name,4,price,[order] FROM dbo.positions
+                    WHERE system_id=@system AND parent_id IS NULL;
+                    INSERT dbo.positions(system_id,parent_id,stage_src,name,qty,price,[order])
+                    SELECT @target,d.id,c.id,c.name,2,c.price,c.[order] FROM dbo.positions c
+                    JOIN dbo.positions d ON d.system_id=@target AND d.stage_src=c.parent_id
+                    WHERE c.system_id=@system AND c.parent_id IS NOT NULL;
+                    """,conn,tx))
+                {
+                    allocate.Parameters.Add("@stage",SqlDbType.BigInt).Value=largeStage;
+                    allocate.Parameters.Add("@system",SqlDbType.BigInt).Value=sourceSystem;
+                    allocate.ExecuteNonQuery();
+                }
+                var largeBasis=SqlStageAllocationCommand.Read(conn,tx,doc,[largeStage],null);
+                Check(largeBasis.Rows.Count==largeRoots && largeBasis.Rows.All(r=>
+                    r.Source.Count==2 && r.Destination(largeStage).Count==2),
+                    "Missing native bulk root/component fixture.");
+                var largeClear=SqlStageAllocationCommand.CreateClearOwnedSchema32(
+                    nonce,largeBasis,largeStage,Guid.NewGuid(),session)
+                    ?? throw new InvalidOperationException("Missing large clear command.");
+                var largeReceipt=largeClear.Apply(conn,tx,largeClear.Intent);
+                var largeReadback=largeClear.ReadReceiptValues(conn,tx,default);
+                var largeDistribution=SqlServerStages.ReadStageDistributionCore(conn,doc,tx,default);
+                Check(largeReceipt.Changes.Count==4*largeRoots && largeReceipt.Changes.All(c=>
+                    largeReadback.TryGetValue(c.Target,out var value) && value.Equals(c.After)) &&
+                    largeDistribution.Rows.Count==largeRoots &&
+                    largeDistribution.Rows.All(r=>r.PerStage.Single()==0m && r.Rest==10m),
+                    "Large clear lost a root, component, receipt or derived remainder.");
+                Check(SqlStageAllocationCommand.Read(conn,tx,doc,[largeStage],null).Sections.Count==2,
+                    "Bulk clear removed a section that must survive.");
+            }
+            finally { tx.Rollback(); }
+        }
+        Pass("s1_schema32_stage_large_atomic_clear_exact_receipt");
         // A populated stage must be removed with its exact restorable trash
         // snapshot, while all derived remainder quantities return atomically.
         var deleteAllocation=SqlStageAllocationCommand.CreateOwnedSchema32(nonce,

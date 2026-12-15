@@ -42,6 +42,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     private readonly Original original;
     private readonly Input[] inputs;
     private readonly SqlWriteScopePlan scope;
+    private readonly long[] removedPhysicalIds;
     private Original? confirmedReadback;
 
     private SqlStageAllocationCommand(string nonce, Original original, IEnumerable<Input> requested,
@@ -96,6 +97,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 changes.Add(new(Target(input.StageId, node.Id, "formulas"), old?.Formulas ?? SqlWriteValue.From(null), wantedFormula));
             }
         }
+        // Bind the physical identity of every deleted allocation/component
+        // to the already frozen original graph; no later source-ID lookup.
+        removedPhysicalIds = inputs.Where(Removes)
+            .SelectMany(x => rows[x.SourceId].Destination(x.StageId).Select(n => n.Id))
+            .OrderBy(id => id).ToArray();
+        if (removedPhysicalIds.Any(id => id <= 0) ||
+            removedPhysicalIds.Distinct().Count() != removedPhysicalIds.Length)
+            throw new SqlWriteDependencyException("Некорректный состав удаляемого распределения.");
         var perSource = inputs.ToLookup(x => x.SourceId);
         foreach (var row in original.Rows)
             dependencies.Add(new(new(SqlWriteEntity.Position, row.Id, "stage_allocation_original"),
@@ -533,6 +542,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 }
             }
         }
+        SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds);
         var receipt = new SqlWriteReceipt(intent, applied);
         // A private post-DML original becomes usable only with the exact
         // confirmed receipt. Never substitute a later database snapshot.
@@ -549,6 +559,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             original.WholeDocument ? null : original.Rows.Select(r => r.Id).ToArray(), token);
         var rows = current.Rows.ToDictionary(r => r.Id);
         var before = original.Rows.ToDictionary(r => r.Id);
+        var committed = confirmedReadback?.Rows.ToDictionary(r => r.Id);
+        SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds, token);
         var values = new Dictionary<SqlWriteTarget, SqlWriteValue>();
         var missing = SqlWriteValue.From(null);
         foreach (var input in inputs)
@@ -558,8 +570,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             var saved = row.Destination(input.StageId).ToDictionary(n => n.SourceId!.Value);
             var sourceIds = row.Source.Select(n => n.Id).ToHashSet();
             if (!row.Source.Select(n => n.Id).SequenceEqual(before[input.SourceId].Source.Select(n => n.Id)) ||
-                saved.Keys.Any(id => !sourceIds.Contains(id)))
-                throw new SqlWriteDependencyException("Состав комплектующих изменился после записи.");
+                saved.Keys.Any(id => !sourceIds.Contains(id)) ||
+                !MatchesReceiptIdentity(before[input.SourceId], row, input,
+                    committed?.GetValueOrDefault(input.SourceId)))
+                throw new SqlWriteDependencyException("Состав или принадлежность комплектующих изменились после записи.");
             foreach (var node in before[input.SourceId].Source)
             {
                 saved.TryGetValue(node.Id, out var actual);
@@ -570,9 +584,28 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         return values;
     }
 
+    // Normal ACK has the exact physical post-DML graph. On journal-only
+    // reconciliation preserve known pre-existing identities, but do not
+    // claim to know the newly created SQL IDs. A removal must stay absent.
+    internal static bool MatchesReceiptIdentity(Row before, Row current, Input input, Row? committed)
+    {
+        if (before.Id != input.SourceId || current.Id != input.SourceId ||
+            committed is not null && committed.Id != input.SourceId) return false;
+        var saved = current.Destination(input.StageId);
+        if (Removes(input)) return saved.Count == 0;
+        var expected = (committed ?? before).Destination(input.StageId);
+        if (committed is not null && saved.Count != expected.Count) return false;
+        var bySource = saved.ToDictionary(n => n.SourceId!.Value);
+        return expected.All(n => n.SourceId is long id &&
+            bySource.TryGetValue(id, out var actual) && n.Id == actual.Id &&
+            n.ParentId == actual.ParentId && n.SystemId == actual.SystemId &&
+            n.SourceSystem == actual.SourceSystem);
+    }
+
     internal sealed record ReadbackCell(long StageId, long SourceId, IReadOnlyList<long> NativeSourceIds,
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Expected,
-        IReadOnlyDictionary<long, long>? DestinationIds)
+        IReadOnlyDictionary<long, long>? DestinationIds,
+        IReadOnlyList<long> RemovedPhysicalIds)
     {
         internal bool Matches(Original current, bool requireNativeIdentity = false)
         {
@@ -606,7 +639,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             .Destination(input.StageId).ToDictionary(n => n.SourceId!.Value, n => n.Id);
         return new(input.StageId, input.SourceId,
             original.Rows.Single(r => r.Id == input.SourceId).Source.Select(n => n.Id).ToArray(),
-            receipt.Changes.ToDictionary(c => c.Target, c => c.After), destinationIds);
+            receipt.Changes.ToDictionary(c => c.Target, c => c.After), destinationIds,
+            removedPhysicalIds);
     }
 
     internal static bool VerifyReadbackCells(SqlConnection conn, SqlTransaction tx, long fullId,
@@ -628,6 +662,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             {
                 token.ThrowIfCancellationRequested();
                 var current = Read(conn, tx, fullId, stages, roots.OrderBy(id => id).ToArray(), token);
+                SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx,
+                    batch.SelectMany(cell => cell.RemovedPhysicalIds).Distinct().ToArray(), token);
                 return batch.All(cell => cell.Matches(current));
             }
             foreach (var row in group)
