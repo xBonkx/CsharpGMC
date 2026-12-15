@@ -48,6 +48,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
                 new(SqlWriteEntity.Act,original.ActId,"section_limits"),SqlWriteValue.From(sections.Digest))}),
             protocolEpoch:h.Epoch);
         scope=new(SqlActChargeCommand.SharedScopeRequests(h,original.ActId)
+            // Object rename can change the existing R4/Dneprovsky discount policy.
+            .Append(new(new(SqlWriteEntity.Object,h.ObjectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared))
             .Append(new(new(SqlWriteEntity.Contract,h.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
             .Append(new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)));
     }
