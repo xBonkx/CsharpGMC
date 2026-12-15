@@ -297,7 +297,7 @@ public partial class ActsEditorView
                 if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
                     throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
                 var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,target.ScopedNonce!,
-                    target.ContractId,target.ActId,sheet,target.ScopedCursor!.ProtocolEpoch,row.PositionId);
+                    target.ContractId,target.ActId,sheet,target.ScopedCursor!.ProtocolEpoch,[row.PositionId]);
                 if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
                     GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput())
                     throw new InvalidOperationException("Появился новый ввод или изменился контекст; объём доппозиции не отправлен.");
@@ -354,6 +354,43 @@ public partial class ActsEditorView
         var command=SqlActQuantityCommand.CreateOwnedSchema32(_scopedReadNonce!,combined,Guid.NewGuid(),_scopedSession,
             edits.ToDictionary(edit=>edit.PositionId,edit=>edit.Qty),edits.Count>1 ? Guid.NewGuid() : null);
         return SqlWriteExecutor.Prepare(command.Intent,command);
+    }
+
+    // Mixed clear must be a single graph operation, not a series of
+    // individual extra deletions followed by ordinary quantity saves.
+    private bool CanClearScopedSelection(IReadOnlyCollection<KsRowVm> rows)
+    {
+        if(!ScopedCanSubmit || ScopedChargeHasPendingInput()) return false;
+        var active=rows.Where(row=>!row.IsSection && row.InAct).ToArray();
+        if(active.Length==0) return false;
+        if(active.Length==1 && active[0].OutOfKp) return ScopedExtraRowAvailable(active[0]);
+        return active.All(row=>row.OutOfKp ? ScopedExtraRowAvailable(row) && _scopedInputs!.FormulaGraph is not null :
+            _scopedInputs!.Quantities.ContainsKey(row.PositionId));
+    }
+
+    private async Task ClearScopedMixedAsync(ActCommandTarget target,SqlServerActs.ActSheetData sheet,
+        KsRowVm[] selection,List<(long PositionId,decimal Qty)> edits)
+    {
+        bool Current()=>IsCurrentReadCommand(target) && ReferenceEquals(_sheet,sheet) &&
+            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection) &&
+            CanClearScopedSelection(selection) && _scopedInputs?.FormulaGraph is not null;
+        try
+        {
+            if(!Current() || !GridEditInteraction.TryCommitEditor(ActGrid) || !Current()) return;
+            var ids=selection.Where(row=>row.OutOfKp && edits.Any(edit=>edit.PositionId==row.PositionId))
+                .Select(row=>row.PositionId).Distinct().ToArray();
+            if(ids.Length==0) return;
+            var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,target.ScopedNonce!,
+                target.ContractId,target.ActId,sheet,target.ScopedCursor!.ProtocolEpoch,ids);
+            if(!Current() || GridEditInteraction.HasPendingEdit(ActGrid)) return;
+            var command=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
+                Guid.NewGuid(),_scopedSession,edits.Select(edit=>new SqlServerActs.ActQuantityEdit(
+                    edit.PositionId,edit.Qty,"",false)).ToArray(),Guid.NewGuid());
+            if(!Confirm("Удаление строк из КС-2","Убрать выделенные строки из КС-2?") ||
+                !Current() || GridEditInteraction.HasPendingEdit(ActGrid)) return;
+            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),"Удаление выделенных строк: "+edits.Count);
+        }
+        catch(Exception ex) { ShowActBatchWarning(ex.Message); }
     }
 
     private async Task SaveScopedBatchAsync(List<(long PositionId,decimal Qty)> edits)
