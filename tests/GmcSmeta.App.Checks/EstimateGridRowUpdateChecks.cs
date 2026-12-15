@@ -13,6 +13,7 @@ internal static class EstimateGridRowUpdateChecks
         CheckDependentDraftDelete();
         CheckLargeDeleteSnapshots();
         CheckMoveSelection();
+        CheckReentrantSelectionRestore();
         foreach (var count in new[] { 0, 300, 2500, 10000, 25000 })
         {
             var rows = Enumerable.Range(1, count).Select(id =>
@@ -101,6 +102,52 @@ internal static class EstimateGridRowUpdateChecks
                 throw new Exception("Pending financial label leaked into an authoritative row.");
         }
         Console.WriteLine("Estimate grid incremental readback checks OK (0–25000 rows).");
+    }
+
+    private static void CheckReentrantSelectionRestore()
+    {
+        foreach (var sparse in new[] { true, false })
+        {
+            var rows = Enumerable.Range(1, 3).Select(id =>
+                new EditableEstimateRow(new EstimateRow(RowKind.Position, 1, id, id,
+                    false, id.ToString(), "Позиция", "шт", 1m, 1m, 1m, null, false, "")
+                { SystemId = 1 })).ToArray();
+            var grid = new DataGrid
+            {
+                AutoGenerateColumns = false, CanUserAddRows = false,
+                SelectionMode = DataGridSelectionMode.Extended,
+                SelectionUnit = DataGridSelectionUnit.FullRow
+            };
+            var column = new DataGridTextColumn();
+            grid.Columns.Add(column);
+            var source = EstimateGridRowUpdates.CreateSource(rows);
+            grid.ItemsSource = source;
+            grid.SelectedItem = rows[0];
+            grid.CurrentCell = new DataGridCellInfo(rows[0], column);
+            var first = rows.ToArray();
+            first[0] = new EditableEstimateRow(rows[0].Source with { Name = "Первый снимок" });
+            var newer = rows.Select(row => new EditableEstimateRow(row.Source)).ToList();
+            var nested = false;
+            source.CollectionChanged += (_, _) =>
+            {
+                if (nested) return;
+                nested = true;
+                EstimateGridRowUpdates.PublishFull(grid, newer, reuseSource: false);
+                grid.SelectedItems.Clear();
+                grid.SelectedItem = newer[1];
+                grid.CurrentCell = new DataGridCellInfo(newer[1], column);
+            };
+            if (sparse)
+            {
+                if (!EstimateGridRowUpdates.TryReplace(grid, first))
+                    throw new Exception("Eligible estimate sparse refresh unexpectedly required fallback.");
+            }
+            else EstimateGridRowUpdates.PublishFull(grid, first.ToList(), reuseSource: true, preserveViewport: true);
+            if (!nested || ReferenceEquals(grid.ItemsSource, source) ||
+                grid.SelectedItems.Count != 1 || !ReferenceEquals(grid.SelectedItem, newer[1]) ||
+                !ReferenceEquals(grid.CurrentCell.Item, newer[1]) || !ReferenceEquals(grid.CurrentCell.Column, column))
+                throw new Exception("Obsolete estimate selection was restored over a nested publication.");
+        }
     }
 
     private static void CheckMoveSelection()
