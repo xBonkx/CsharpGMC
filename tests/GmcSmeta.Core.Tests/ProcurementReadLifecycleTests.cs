@@ -199,10 +199,12 @@ public sealed class ProcurementReadLifecycleTests
         var scoped = sql[sql.IndexOf("internal static Task<ScopedBuySnapshot> ReadBuySnapshotOwnedSchema32Async", StringComparison.Ordinal)..
             sql.IndexOf("private static BuySnapshot ReadBuyProjection", StringComparison.Ordinal)];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", scoped);
-        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed, out var minimum)", scoped);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(displayed, historyBasis)", scoped);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, recoveryBasis, out var minimum)", scoped);
         Assert.Contains("SqlFeedSnapshot.CannotRetainHistory(cursor, displayed, minimum)", scoped);
         Assert.Contains("SqlFeedSnapshot.CannotRetainHistory(cursor, historyBasis, minimum)", scoped);
-        Assert.Contains("if (SqlFeedSnapshot.CannotRetainHistory(current, displayed, minimum)) return null;", scoped);
+        Assert.Contains("SqlFeedSnapshot.CannotRetainHistory(current, displayed, minimum) ||", scoped);
+        Assert.Contains("SqlFeedSnapshot.CannotRetainHistory(current, historyBasis, minimum)) return null;", scoped);
         Assert.Contains("HistoryLost = historyLost", scoped);
         Assert.Contains("ReadBuyProjection(conn, tx, contractId, day, ct, includeProcurementIdentity: true)", scoped);
         Assert.Contains("ReadCompleteWindow(conn, tx, basis.Cursor, token: ct)", scoped);
@@ -227,6 +229,8 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("builder.ToImmutable()", scoped);
         var incremental = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementPane.Incremental.cs"));
         Assert.Contains("TryMergeOwnedBuyDelta(basis, delta)", incremental);
+        Assert.Contains("historyBasis: basis.Cursor", incremental);
+        Assert.DoesNotContain("_scopedBuyFullCursor =", incremental);
         Assert.Contains("if (merged is null) return false;", incremental);
         Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
         Assert.DoesNotContain("ReadCellWriteBaseline", scoped);
