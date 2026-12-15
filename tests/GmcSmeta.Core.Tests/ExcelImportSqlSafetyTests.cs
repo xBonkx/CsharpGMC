@@ -237,6 +237,49 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void MissingSpecificationRowsCannotEnterTheWriteSetEvenWithAValidEdit()
+    {
+        var original = new ExcelExistingDbRow(1, 7, null, "П1", "", "1", "Клапан", "шт",
+            2m, 150m, 90m, 10m, "Примечание", "", 15, "", false, false, true);
+        var omitted = new[]
+        {
+            original with { Id = 2, Number = "2", Name = "Нет в Excel", Quantity = 5m },
+            original with { Id = 3, Number = "3", Name = "Ручная", IsImported = false, SourceRow = null },
+            original with { Id = 4, Number = "4", Name = "Связана с КС", HasDependencies = true, HasSignedAct = true },
+            original with { Id = 5, Number = "5", Name = "Комплектующая", ParentId = 2, ParentName = "Нет в Excel" }
+        };
+        var incoming = new ExcelExistingSourceRow(1, null, "П1", "", "1", "Клапан", "шт",
+            3m, 150m, 90m, 10m, "Примечание", 15, 1);
+        var plan = ExcelExistingUpdatePlan.Build(123, "rev", new string('A', 64),
+            new[] { original }.Concat(omitted).ToArray(), new[] { incoming }, new[] { "П1" });
+        var missing = plan.Differences.Where(d => d.Kind == ExcelExistingChangeKind.DeletedInSource).ToArray();
+        Assert.Equal(omitted.Select(r => r.Id), missing.Select(d => d.Existing!.Id));
+        var edit = Assert.Single(plan.Differences.Where(d => d.Source is not null));
+        edit.Apply = true;
+        Assert.Equal(ExcelExistingAction.ApplyQuantity, edit.Action);
+        foreach (var row in missing)
+        {
+            Assert.Null(row.Source);
+            Assert.False(row.SafeToApply);
+            Assert.False(row.SafeForBulk);
+            Assert.False(row.CanMap);
+            row.Apply = true;
+            Assert.Equal(ExcelExistingAction.Skip, row.Action);
+            foreach (var action in new[] { ExcelExistingAction.ApplyQuantity, ExcelExistingAction.AddPosition })
+            {
+                row.Action = action; // Even a direct API assignment must fail closed before SQL or file access.
+                var refused = Assert.Throws<InvalidOperationException>(() =>
+                    SqlServerExcelExistingUpdate.Apply(
+                        "Server=localhost;Database=GmcSmetaPilot_Unreachable;Integrated Security=true",
+                        "missing-file.xlsx", plan));
+                Assert.Contains("Запрещено применять", refused.Message);
+                row.Action = ExcelExistingAction.Skip;
+            }
+        }
+        Assert.Same(edit, Assert.Single(plan.Selected()));
+    }
+
+    [Fact]
     public void CompatibilityUpdateRechecksCompositionBeforeAnyBusinessWrite()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
