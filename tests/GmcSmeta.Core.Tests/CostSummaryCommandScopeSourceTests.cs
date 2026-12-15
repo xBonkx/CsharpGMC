@@ -145,7 +145,8 @@ public sealed class CostSummaryCommandScopeSourceTests
         // Direct system amount uses the same admitted adapter and readback
         // but owns a single system, not the aggregate transfer or its mode.
         Assert.Contains("directSystemId: smr.DirectSystemId", readback);
-        Assert.Contains("smr.DirectSystemId is not null && !smr.MatchesReadbackScope(current)", readback);
+        Assert.Contains("if (!smr.MatchesReadbackScope(current)) return null;", readback);
+        Assert.DoesNotContain("smr.DirectSystemId is not null && !smr.MatchesReadbackScope(current)", readback);
         Assert.Contains("if (smr.DirectSystemId is null)", readback);
         var directStart = readback.IndexOf("private async Task EditScopedSystemAmountAsync", StringComparison.Ordinal);
         var directEnd = readback.IndexOf("private async Task RenameScopedSectionAsync", directStart, StringComparison.Ordinal);
