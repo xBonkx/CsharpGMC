@@ -471,6 +471,39 @@ internal static class SqlPlainPositionRead
         }, null, token).Single();
     }
 
+    // An explicitly selected, unsigned Summary supplier group can edit only
+    // position work_cost. Procurement identity is verified by its group proof.
+    // The global plain eligibility and MaterialFactMarkup remain unchanged.
+    private static readonly string SummarySupplierWorkCostEligibility = PlainPositionEligibility.Replace(
+        NoProcurement, "AND EXISTS(SELECT 1 FROM dbo.procurement sg WHERE sg.position_id=p.id AND sg.cost_price IS NULL AND sg.supplier_id IS NOT NULL)",
+        StringComparison.Ordinal);
+
+    internal static readonly string SummarySupplierWorkCostReceiptEligibility =
+        SummarySupplierWorkCostEligibility + " " + ActiveKpArchive + " " + NoAgreementMapping;
+
+    internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadSummarySupplierWorkCosts(
+        SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
+        CancellationToken token, SqlFeedProjectionBudget budget, bool allowIneligible = false)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
+            allowIneligible && tx.IsolationLevel != IsolationLevel.Snapshot)
+            throw new ArgumentException("Active owned Summary transaction required.");
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        var sql = WithSchema32Eligibility(CandidateSql)
+            .Replace(PlainPositionEligibility, SummarySupplierWorkCostEligibility, StringComparison.Ordinal)
+            .Replace("{{value}}", "p.work_cost", StringComparison.Ordinal)
+            .Replace("{{extra}}", "", StringComparison.Ordinal)
+            .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
+        return ReadCore(conn, tx, targets, sql, (reader, contract, position) =>
+        {
+            budget.ChargeIdentity(reader);
+            return new SqlPurchasePriceOriginal(new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture: true),
+                SqlWriteValue.From(reader.IsDBNull(6) ? null : reader.GetDouble(6)),
+                SqlWriteValue.From(null), SqlPositionNumericField.WorkCost);
+        }, null, token, allowIneligible);
+    }
+
     internal static string WithSchema32Eligibility(string template)
     {
         const string marker="AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')";

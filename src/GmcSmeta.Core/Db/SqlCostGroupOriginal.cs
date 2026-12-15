@@ -35,6 +35,9 @@ public sealed class SqlCostGroupOriginal
     private readonly HashSet<(string Name, string Unit)>? materialKeys;
     private readonly IReadOnlyList<long>? materialGroupIds;
     private readonly IReadOnlyList<long>? summaryFullGroupIds;
+    internal sealed record SummarySupplierMember(long ProcurementId, long SupplierId, string Source);
+    private readonly IReadOnlyDictionary<long, SummarySupplierMember>? summarySupplierMembers;
+    internal bool IsOwnedSummarySupplierWorkCost => summarySupplierMembers is not null;
     private readonly HashSet<string>? estimateColorKeys;
     private readonly HashSet<long>? estimateColorSystems;
     private readonly IReadOnlyList<long>? estimateColorGroupIds;
@@ -46,7 +49,8 @@ public sealed class SqlCostGroupOriginal
         string? name, string? unit, string? supplier, IEnumerable<long> displayedIds, bool ownedMaterials = false, bool ownedMaterialsUnsigned = true,
         (string Name, string Unit)[]? selectedMaterialKeys = null, long[]? selectedGroupIds = null,
         bool ownedSummary = false, bool summaryUnsigned = true, IEnumerable<long>? fullSummaryIds = null,
-        string[]? colorKeys = null, long[]? colorSystems = null, long[]? colorGroupIds = null)
+        string[]? colorKeys = null, long[]? colorSystems = null, long[]? colorGroupIds = null,
+        IReadOnlyDictionary<long, SummarySupplierMember>? supplierMembers = null)
     {
         this.ownedMaterials = ownedMaterials;
         this.ownedMaterialsUnsigned = ownedMaterialsUnsigned;
@@ -109,7 +113,23 @@ public sealed class SqlCostGroupOriginal
             estimateColorSystems = colorSystems!.ToHashSet();
             estimateColorGroupIds = Array.AsReadOnly(colorGroupIds!);
         }
-        var evidence = colorKeys is not null
+        summarySupplierMembers = supplierMembers;
+        var evidence = supplierMembers is not null
+            ? "summary_supplier_work_cost_v1:" + SqlWriteFingerprint.ComputeEvidence(writer =>
+            {
+                SqlWriteBinaryCodec.Text(writer, Supplier);
+                writer.Write(ids.Length);
+                foreach (var id in ids) writer.Write(id);
+                writer.Write(supplierMembers.Count);
+                foreach (var (position, member) in supplierMembers.OrderBy(pair => pair.Key))
+                {
+                    writer.Write(position);
+                    writer.Write(member.ProcurementId);
+                    writer.Write(member.SupplierId);
+                    SqlWriteBinaryCodec.Text(writer, member.Source);
+                }
+            })
+            : colorKeys is not null
             ? "estimate_color_v1:" + SqlWriteFingerprint.ComputeEvidence(writer =>
             {
                 // Canonical, bounded binary proof avoids escaping/allocating
@@ -472,6 +492,26 @@ public sealed class SqlCostGroupOriginal
         return result;
     }
 
+    internal static SqlCostGroupOriginal FromOwnedSummarySupplierWorkCost(
+        IReadOnlyList<SqlScopedNumericCell> rows, string supplier,
+        IReadOnlyDictionary<long, SummarySupplierMember> fullMembers)
+    {
+        const int max = SqlPurchasePriceWriteCommand.MaxPositions;
+        if (rows.Count is < 1 or > max || fullMembers.Count is < 1 or > max ||
+            string.IsNullOrEmpty(supplier) || fullMembers.Any(p => p.Key <= 0 ||
+                p.Value.ProcurementId <= 0 || p.Value.SupplierId <= 0 || p.Value.Source.Length > MaxKeyChars) ||
+            fullMembers.Values.Select(v => v.ProcurementId).Distinct().Count() != fullMembers.Count ||
+            fullMembers.Values.Select(v => v.SupplierId).Distinct().Count() != 1)
+            throw new SqlWriteDependencyException("Exact bounded supplier group required.");
+        var first = rows[0].Identity;
+        var frozen = fullMembers.ToDictionary(p => p.Key, p => p.Value);
+        var result = new SqlCostGroupOriginal(first.ContractId, SqlCostGroupMode.Supplier, null, null, null,
+            supplier, rows.Select(row => row.PositionId), ownedSummary: true, summaryUnsigned: true,
+            fullSummaryIds: frozen.Keys, supplierMembers: frozen) { ProtocolEpoch = first.ProtocolEpoch };
+        result.RequireOwnedTargets(rows);
+        return result;
+    }
+
     // The toolbar may select several full "same" groups, including singleton
     // groups. Reuse the same key-set evidence and single membership scan.
     internal static SqlCostGroupOriginal FromOwnedSummarySameSelection(IReadOnlyList<SqlScopedNumericCell> rows,
@@ -509,9 +549,12 @@ public sealed class SqlCostGroupOriginal
                     row.Identity.ProtocolEpoch != ProtocolEpoch ||
                     row.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice or
                         SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
-                    !Matches(row.Identity.SystemId, row.Identity.Name.Value as string, row.Identity.Unit.Value as string, "")) ||
+                    !Matches(row.Identity.SystemId, row.Identity.Name.Value as string, row.Identity.Unit.Value as string,
+                        IsOwnedSummarySupplierWorkCost ? Supplier : "") ||
+                    IsOwnedSummarySupplierWorkCost && (row.Field != SqlPositionNumericField.WorkCost ||
+                        !summarySupplierMembers!.ContainsKey(row.PositionId))) ||
                 (rows[0].Field == SqlPositionNumericField.Quantity && (Mode != SqlCostGroupMode.Same || rows.Count != 1)) ||
-                RequiresUnsigned != rows.Any(row => SqlPositionNumericPolicy.RequiresUnsigned(row.Field)))
+                RequiresUnsigned != (IsOwnedSummarySupplierWorkCost || rows.Any(row => SqlPositionNumericPolicy.RequiresUnsigned(row.Field))))
                 throw new SqlWriteDependencyException("Originals do not exactly cover the displayed Summary selector.");
             return;
         }
@@ -636,6 +679,22 @@ public sealed class SqlCostGroupOriginal
             throw new ArgumentException("Numeric originals do not exactly cover the captured group.");
     }
 
+    internal IEnumerable<SqlWriteScopeRequest> SummarySupplierScopes()
+    {
+        if (summarySupplierMembers is null) yield break;
+        foreach (var member in summarySupplierMembers.Values)
+        {
+            yield return new(new(SqlWriteEntity.Procurement, member.ProcurementId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared);
+            foreach (var field in new[] { "supplier_id", "source", "cost_price" })
+                yield return SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Procurement, member.ProcurementId, field), SqlWriteLockMode.Shared);
+        }
+        foreach (var supplier in summarySupplierMembers.Values.Select(member => member.SupplierId).Distinct())
+        {
+            yield return new(new(SqlWriteEntity.Supplier, supplier, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared);
+            yield return SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Supplier, supplier, "name"), SqlWriteLockMode.Shared);
+        }
+    }
+
     internal Guid RequireCurrent(SqlConnection connection, SqlTransaction transaction)
     {
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction };
@@ -686,12 +745,13 @@ public sealed class SqlCostGroupOriginal
         cmd.Parameters.Add("@unsigned", SqlDbType.Bit).Value = RequiresUnsigned;
         cmd.Parameters.Add("@supplierDependent", SqlDbType.Bit).Value =
             Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame;
-        return query;
+        return IsOwnedSummarySupplierWorkCost ? query.Replace("sup.name,pm.epoch",
+            "sup.name,pm.epoch,pr.id,pr.supplier_id,pr.source,pr.cost_price", StringComparison.Ordinal) : query;
     }
 
     internal Guid ReadCurrentResult(SqlDataReader reader)
     {
-        if (reader.FieldCount != 6) throw new InvalidDataException("Unexpected cost group result shape.");
+        if (reader.FieldCount != (IsOwnedSummarySupplierWorkCost ? 10 : 6)) throw new InvalidDataException("Unexpected cost group result shape.");
         var colorSystemsOnly = IsOwnedEstimateColor && estimateColorKeys!.Count == 0;
         var expectedIds = estimateColorGroupIds ?? summaryFullGroupIds ?? materialGroupIds ?? PositionIds;
         var index = 0;
@@ -718,6 +778,13 @@ public sealed class SqlCostGroupOriginal
             var system = SqlInteger.ReadInt64(reader, 1);
             if (!(colorSystemsOnly ? estimateColorSystems!.Contains(system) :
                 Matches(system, Text(2), Text(3), Text(4)))) continue;
+            if (summarySupplierMembers is not null &&
+                (!summarySupplierMembers.TryGetValue(id, out var member) ||
+                 reader.IsDBNull(6) || SqlInteger.ReadInt64(reader, 6) != member.ProcurementId ||
+                 reader.IsDBNull(7) || SqlInteger.ReadInt64(reader, 7) != member.SupplierId ||
+                 reader.IsDBNull(8) || !string.Equals(Text(8), member.Source, StringComparison.Ordinal) ||
+                 !reader.IsDBNull(9)))
+                throw new SqlWriteDependencyException("Displayed native supplier evidence changed.");
             if (index >= expectedIds.Count || expectedIds[index++] != id)
                 throw new SqlWriteDependencyException("Displayed cost group membership changed.");
         }

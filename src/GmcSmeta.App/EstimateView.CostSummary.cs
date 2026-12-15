@@ -950,6 +950,32 @@ public partial class EstimateView
         originals.Numbers.TryGetValue((id, field), out var number) &&
         number.Identity.ProtocolEpoch == summary.ProtocolEpoch;
 
+    private IReadOnlyDictionary<long, SqlCostGroupOriginal.SummarySupplierMember>? ScopedSummarySupplierWorkCostMembers(
+        SummaryRow row, string column, ScopedCells originals)
+    {
+        if (column != "w_ucost" || _summaryMode != "sup" || row.Kind != "system" ||
+            row.SupplierGroupKey is not { Length: > 0 } supplier || _scopedSummarySuppliers is not { } native)
+            return null;
+        var entries = SummaryRecs.Where(entry => string.Equals(entry.Supplier, supplier, StringComparison.Ordinal))
+            .Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray();
+        if (entries.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions) return null;
+        var full = new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>(entries.Length);
+        foreach (var entry in entries)
+        {
+            if (entry.Fact || entry.Kids || !originals.Numbers.TryGetValue((entry.Id, "work_cost"), out var number) ||
+                !native.TryGetValue(entry.Id, out var witness) || witness.SupplierId is not long supplierId ||
+                !string.Equals(witness.SupplierName, supplier, StringComparison.Ordinal) ||
+                witness.SystemId != number.Identity.SystemId || witness.ObjectId != number.Identity.ObjectId ||
+                !number.Identity.Name.Equals(SqlWriteValue.From(witness.PositionName)) ||
+                !number.Identity.Unit.Equals(SqlWriteValue.From(witness.Unit)) ||
+                !number.Identity.Form.Equals(SqlWriteValue.From(witness.Form)) ||
+                !number.Identity.CatalogId.Equals(SqlWriteValue.From(witness.CatalogId)) ||
+                !full.TryAdd(entry.Id, new(witness.ProcurementId, supplierId, witness.Source))) return null;
+        }
+        return full.Values.Select(member => member.SupplierId).Distinct().Count() == 1 &&
+            row.MemberIds.All(full.ContainsKey) ? full : null;
+    }
+
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
     {
         if (ScopedSummaryNumericField(column) is not { } field ||
@@ -961,6 +987,11 @@ public partial class EstimateView
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             !row.MemberIds.All(id => ScopedSummaryHasNumber(id, field, summary, originals) &&
                 (column != "markup" || ScopedSummaryHasNumber(id, "work_cost", summary, originals)))) return false;
+        // Supplier-backed originals belong only to the scoped supplier group.
+        if (row.SupplierGroupKey is { Length: > 0 })
+            return !estimate.Locked && ScopedSummarySupplierWorkCostMembers(row, column, originals) is not null;
+        if (column == "w_ucost" && _scopedSummarySuppliers is { } suppliers &&
+            row.MemberIds.Any(suppliers.ContainsKey)) return false;
         // A merged row, even a singleton in "same" mode, represents a selector.
         // A filtered selector writes only displayed IDs, with separate evidence
         // for its complete original membership from the same SQL Snapshot.
@@ -987,7 +1018,10 @@ public partial class EstimateView
             throw new SqlWriteDependencyException("Недоступны точные исходные данные сводной S-01.");
         var rows = row.MemberIds.Select(id => originals.Numbers[(id, field)]).ToArray();
         var operation = Guid.NewGuid();
-        SqlCostGroupOriginal? group = row.Kind == "system"
+        var supplierMembers = ScopedSummarySupplierWorkCostMembers(row, column, originals);
+        SqlCostGroupOriginal? group = supplierMembers is not null
+            ? SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(rows, row.SupplierGroupKey!, supplierMembers)
+            : row.Kind == "system"
             ? row.SupplierGroupKey is { } supplier
                 ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Supplier, supplier: supplier,
                     fullGroupIds: ScopedSummaryUnfiltered ? null : SummaryRecs.Where(r => r.Supplier == supplier).Select(r => r.Id))

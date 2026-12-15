@@ -24,6 +24,8 @@ internal sealed class SqlActChargeOriginal
         // intents explicitly bind the newly admitted nonzero operand.
         [System.Text.Json.Serialization.JsonIgnore]
         internal long GrossAdjustmentCents { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal string? LinkedInitialNet { get; init; }
         // Record equality alone considers +0 and -0 equal. Match the exact
         // native scalar contract used for expectations and receipts.
         internal bool SameNative(Scope other) => this==other &&
@@ -174,6 +176,31 @@ internal sealed class SqlActChargeOriginal
                   N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(COALESCE(b.number,c.number)))))
         """;
 
+    // This opt-in belongs to exactly one existing editor: PNR on an ordinary
+    // legal annex with initial net. Do not relax the shared owner/financial
+    // predicates for quantity, lifecycle, other charges or mixed metadata.
+    private const string LinkedInitialNetJoin = """
+        LEFT JOIN dbo.meta initial_net ON initial_net.[key]=N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id)
+        """;
+    private const string LinkedInitialNetEligibility = """
+        AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
+            (N'ks3_optional_deductions:v1:'+CONVERT(nvarchar(32),g.id),
+             N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(COALESCE(b.number,c.number)))))
+        AND (initial_net.[key] IS NULL OR (
+            c.kind=N'dop' AND DATALENGTH(c.form)=0 AND DATALENGTH(a.section_amounts_json)=0
+            AND a.manual_total_cents=-1 AND a.discount_override=0
+            AND initial_net.[value] IS NOT NULL AND DATALENGTH(initial_net.[value])<=@maxTextBytes
+            AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
+                (N'ks3_explicit:v1:'+CONVERT(nvarchar(32),g.id),
+                 N'ks3_act_order:v1:'+CONVERT(nvarchar(32),g.id)))
+            AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
+                AND d.kind IN (N'main',N'dop') AND d.id NOT IN(c.id,b.id))
+            AND NOT EXISTS(SELECT 1 FROM dbo.acts protected_act
+                WHERE protected_act.contract_id IN(c.id,b.id)
+                AND (protected_act.signed IS NULL OR protected_act.signed<>0))
+        ))
+        """;
+
     internal static SqlActChargeOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         SqlActChargeField field,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
         bool allowExtras=false,bool allowSpecialForms=false) =>
@@ -187,27 +214,30 @@ internal sealed class SqlActChargeOriginal
         long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token=default,long expectedGrossAdjustmentCents=0) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged:expectedGrossAdjustmentCents!=0,expectedSigned:false,
             currentInTransaction:null,allowExtras:true,captureUnselected:false,independentEditors:true,allowSpecialForms:true,
-            expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0);
+            expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0,
+            allowLinkedInitialNet:expectedGrossAdjustmentCents==0);
 
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
         SqlActChargeOriginal? currentInTransaction=null,bool allowExtras=false,bool captureUnselected=false,
         bool allowSpecialForms=false,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
-        bool allowAdjustedSpecialForms=false) =>
+        bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged,expectedSigned,currentInTransaction,
             allowExtras,captureUnselected,independentEditors:false,allowSpecialForms:allowSpecialForms,
             captureNativeLineCount:captureNativeLineCount,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
-            allowAdjustedSpecialForms:allowAdjustedSpecialForms);
+            allowAdjustedSpecialForms:allowAdjustedSpecialForms,allowLinkedInitialNet:allowLinkedInitialNet);
 
     private static SqlActChargeOriginal[] ReadGroupCore(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token,bool requireUnstaged,
         bool expectedSigned,SqlActChargeOriginal? currentInTransaction,bool allowExtras,bool captureUnselected,
         bool independentEditors,bool allowSpecialForms,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
-        bool allowAdjustedSpecialForms=false)
+        bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
         var selection=RequireFields(fields);
+        var linkedInitialNet=allowLinkedInitialNet && expectedGrossAdjustmentCents==0 &&
+            selection.Contains(SqlActChargeField.Pnr) && (independentEditors || selection.Length==1);
         // Witness unchanged native amounts in the same row read, without
         // applying field edit eligibility to unselected/derived charges.
         var unselected=captureUnselected ? UnselectedFields(selection) : [];
@@ -227,7 +257,11 @@ internal sealed class SqlActChargeOriginal
         // transaction header read. Do not count lines on every editor load.
         if(captureNativeLineCount)
             formProjection+=", (SELECT COUNT_BIG(*) FROM dbo.act_lines l WHERE l.act_id=a.id)";
-        var eligibility=allowSpecialForms?DirectChargeEligibility:DocumentEligibility;
+        var eligibility=linkedInitialNet
+            ? DocumentOwnerEligibility + (allowSpecialForms ? " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) " :
+                " AND DATALENGTH(c.form)=0 ") + LinkedInitialNetEligibility
+            : allowSpecialForms ? DirectChargeEligibility : DocumentEligibility;
+        if(linkedInitialNet) formProjection+=",initial_net.[value]";
         using var cmd=new SqlCommand("""
             SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
                    c.number,c.form,a.number,a.[date],a.period_from,a.period_to,
@@ -237,7 +271,8 @@ internal sealed class SqlActChargeOriginal
             c.discount_percent,a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json,a.smr_by_system
             """ + extraProjection + formProjection + " " + """
             FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
-            """ + " " + DocumentJoins + " " + formJoin + " " + """
+            """ + " " + DocumentJoins + " " + formJoin + " " +
+            (linkedInitialNet ? LinkedInitialNetJoin : "") + " " + """
             WHERE a.id=@act AND c.id=@cid
               AND a.signed=@signed
             """ + " " + eligibility + " " + """
@@ -293,6 +328,9 @@ internal sealed class SqlActChargeOriginal
                 scope=scope with { SpecialForm=RequireSpecialForm(scope.Form,SqlInteger.ReadInt64(reader,tag),
                     reader.GetString(tag+1),reader.GetString(tag+2),reader.GetDouble(tag+3),reader.GetBoolean(tag+4)) };
             }
+            var initialOrdinal=financial+6+unselected.Length+(allowSpecialForms?5:0)+(captureNativeLineCount?1:0);
+            if(linkedInitialNet && !reader.IsDBNull(initialOrdinal))
+                scope=scope with { LinkedInitialNet=RequireLinkedInitialNet(reader.GetString(initialOrdinal)) };
             if(independentEditors && expectedGrossAdjustmentCents!=0 && scope.SpecialForm is null)
                 throw new SqlWriteDependencyException("Нет проверенной особой формы корректировки КС.");
             var nativeLineCount=captureNativeLineCount?
@@ -312,6 +350,7 @@ internal sealed class SqlActChargeOriginal
             }
             for(var i=0;i<selection.Length;i++)
             {
+                if(scope.LinkedInitialNet is not null && selection[i]!=SqlActChargeField.Pnr) continue;
                 var amount=reader.IsDBNull(15+i)? double.NaN : reader.GetDouble(15+i);
                 if(!SupportsMode(selection[i],scope.SmrMode,scope.SectionJson.Length>0) ||
                     !double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d)
@@ -374,6 +413,16 @@ internal sealed class SqlActChargeOriginal
         return resultCount==result.Length? result : result[..resultCount];
     }
 
+    internal static string RequireLinkedInitialNet(string value)
+    {
+        if(value.Length>SqlWriteBinaryCodec.MaxTextLength)
+            throw new SqlWriteDependencyException("Начальная стоимость КС-3 превышает допустимый размер.");
+        try { _=SqlServerKsInitialCosts.Parse(value); }
+        catch(Exception ex) when(ex is InvalidOperationException or ArgumentException or System.Text.Json.JsonException)
+        { throw new SqlWriteDependencyException("Некорректная исходная начальная стоимость КС-3."); }
+        return value;
+    }
+
     internal IEnumerable<SqlWriteExpectation> Dependencies(bool bindGrossAdjustment=false)
     {
         var s=Identity;
@@ -384,6 +433,9 @@ internal sealed class SqlActChargeOriginal
         yield return new(new(SqlWriteEntity.Agreement,s.AgreementId,"object_id"),SqlWriteValue.From(s.ObjectId));
         yield return new(new(SqlWriteEntity.Agreement,s.AgreementId,"archived"),SqlWriteValue.From(false));
         yield return new(new(SqlWriteEntity.Agreement,s.AgreementId,"row_version"),SqlWriteValue.From(s.AgreementVersion));
+        if(s.LinkedInitialNet is { } initial)
+            yield return new(new(SqlWriteEntity.Agreement,s.AgreementId,"ks3_initial_net"),SqlWriteValue.From(initial));
+
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"agreement_id"),SqlWriteValue.From(s.AgreementId));
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"object_id"),SqlWriteValue.From(s.ObjectId));
         yield return new(new(SqlWriteEntity.Contract,s.ContractId,"kind"),SqlWriteValue.From(s.DocumentKind));
@@ -434,6 +486,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     private readonly SqlActChargeOriginal[] originals;
     private readonly SqlWriteScopePlan scope;
     internal long ReceiptGrossAdjustmentCents=>originals[0].Identity.GrossAdjustmentCents;
+    internal string? ReceiptLinkedInitialNet=>originals[0].Identity.LinkedInitialNet;
 
     private SqlActChargeCommand(string nonce,SqlActChargeOriginal[] originals,SqlWriteIntent intent)
     {
@@ -442,6 +495,12 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             // A special form's historical financial lines must remain intact
             // during the write. Use the existing act quantity-graph fence,
             // not a document-wide/global lock or per-line lock list.
+            .Concat(originals[0].Identity.LinkedInitialNet is not null ? new SqlWriteScopeRequest[]
+            {
+                new(new(SqlWriteEntity.Agreement,originals[0].Identity.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive),
+                new(new(SqlWriteEntity.Contract,originals[0].Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
+                new(new(SqlWriteEntity.Contract,originals[0].Identity.BaseContractId!.Value,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)
+            } : Array.Empty<SqlWriteScopeRequest>())
             .Concat(originals[0].Identity.SpecialForm is null ? Array.Empty<SqlWriteScopeRequest>() : new SqlWriteScopeRequest[]
             {
                 new(new(SqlWriteEntity.Act,originals[0].ActId,SqlWriteScopeRole.Aggregate,"quantity_graph"),SqlWriteLockMode.Exclusive)
@@ -569,10 +628,14 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         var linked=original.Identity.BaseContractId.HasValue;
         var allowSpecialForms=original.Identity.SpecialForm is not null;
         var grossAdjustment=original.Identity.GrossAdjustmentCents;
+        var linkedInitialNet=original.Identity.LinkedInitialNet is not null;
+        if(linkedInitialNet && (record is null || originals.Length!=1 || original.Field!=SqlActChargeField.Pnr))
+            throw new SqlWriteDependencyException("Начальная стоимость требует точного собственного журнала начисления.");
+
         var current=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
             originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),allowSpecialForms:allowSpecialForms,
-            captureNativeLineCount:allowSpecialForms,requireUnstaged:grossAdjustment!=0,
-            expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0);
+            captureNativeLineCount:allowSpecialForms,captureUnselected:linkedInitialNet,requireUnstaged:grossAdjustment!=0,
+            expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,allowLinkedInitialNet:linkedInitialNet);
         if(current.Any(o=>!o.Identity.SameNative(original.Identity)))
             throw new SqlWriteDependencyException("Act or legal identity changed.");
         var actual=new List<SqlWriteAppliedChange>(originals.Length);
@@ -585,6 +648,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             if(change.Expected.Equals(change.Desired)) actual.Add(new(change.Target,row.Value,row.Value));
             else changed.Add(change);
         }
+        var initialGraph=linkedInitialNet ? ReadLinkedInitialNativeGraph(conn,tx,original) : null;
         if(changed.Count==0)
         {
             record?.Invoke(actual);
@@ -595,12 +659,15 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             {
                 var verified=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
                     originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),
-                    allowSpecialForms:allowSpecialForms,requireUnstaged:grossAdjustment!=0,
-                    expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0);
+                    allowSpecialForms:allowSpecialForms,requireUnstaged:grossAdjustment!=0,captureUnselected:linkedInitialNet,
+                    expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,allowLinkedInitialNet:linkedInitialNet);
                 if(verified.Any(row=>!row.Identity.SameNative(original.Identity) ||
-                    !row.Value.Equals(actual.Single(change=>change.Target==Target(row)).After)))
+                    !row.Value.Equals(actual.Single(change=>change.Target==Target(row)).After)) ||
+                    linkedInitialNet && !verified[0].UnselectedAmounts.SequenceEqual(current[0].UnselectedAmounts))
                     throw new InvalidDataException("Изменились привязка или фактические суммы КС приложения.");
             }
+            if(initialGraph is not null && initialGraph!=ReadLinkedInitialNativeGraph(conn,tx,original))
+                throw new SqlWriteDependencyException("Изменились исторические строки КС приложения или соседние акты.");
             return actual;
         }
 
@@ -686,7 +753,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         var persisted=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
             originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),captureUnselected:true,
             allowSpecialForms:allowSpecialForms,requireUnstaged:grossAdjustment!=0,
-            expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0);
+            expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,allowLinkedInitialNet:linkedInitialNet);
         foreach(var row in persisted)
         {
             var receipt=actual.Single(change=>change.Target==Target(row));
@@ -702,6 +769,72 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         if(nativeLines is not null && nativeLines!=SqlActLifecycleCommand.ReadNativeDeletionLines(
             conn,tx,original.ActId,lineCount!.Value))
             throw new SqlWriteDependencyException("При начислении особой формы изменились исторические строки КС.");
+        if(initialGraph is not null && initialGraph!=ReadLinkedInitialNativeGraph(conn,tx,original))
+            throw new SqlWriteDependencyException("Изменились исторические строки КС приложения или соседние акты.");
         return actual;
+    }
+
+    private sealed record LinkedInitialNativeGraph(string LocalFinancialHeaders,string OwnLines,string PeerLinesAndHeaders);
+
+    private static LinkedInitialNativeGraph ReadLinkedInitialNativeGraph(SqlConnection conn,SqlTransaction tx,
+        SqlActChargeOriginal original)
+    {
+        const int maxLines=4096, maxPeerActs=128;
+        using var count=new SqlCommand("""
+            SELECT (SELECT COUNT(*) FROM (SELECT TOP (@lineLimit+1) id FROM dbo.act_lines WHERE act_id=@act) own_lines),
+                (SELECT COUNT(*) FROM (SELECT TOP (@lineLimit+1) l.id FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
+                    JOIN dbo.contracts c ON c.id=a.contract_id WHERE c.agreement_id=@agreement
+                    AND c.kind IN (N'main',N'dop') AND a.id<>@act) peer_lines),
+                (SELECT COUNT(*) FROM (SELECT TOP (@actLimit+1) a.id FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+                    WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act) peer_acts);
+            -- Only PNR of this draft is mutable. Preserve the remaining
+            -- physical act operands and both documents' native report inputs.
+            SELECT id,contract_id,number,[date],period_from,period_to,signed,ds_no,ds_date,ds_extra,
+                smr_amount,transport_amount,rows_exact,gross_adjustment_cents,note,smr_by_system,
+                discount_percent,discount_override,manual_total_cents,section_amounts_json
+            FROM dbo.acts WHERE id=@act AND contract_id=@annex;
+            SELECT id,object_id,agreement_id,kind,base_contract_id,stage_of,stage_rest,company_id,
+                number,annex_number,ks_site_part,form,vat_rate,smr_mode,smr_percent,smr_amount,
+                transport_amount,pnr_amount,discount_percent
+            FROM dbo.contracts WHERE id IN (@main,@annex) ORDER BY id;
+            """,conn,tx);
+        count.Parameters.Add("@lineLimit",SqlDbType.Int).Value=maxLines;
+        count.Parameters.Add("@actLimit",SqlDbType.Int).Value=maxPeerActs;
+        count.Parameters.Add("@act",SqlDbType.BigInt).Value=original.ActId;
+        count.Parameters.Add("@agreement",SqlDbType.BigInt).Value=original.Identity.AgreementId;
+        count.Parameters.Add("@annex",SqlDbType.BigInt).Value=original.Identity.ContractId;
+        count.Parameters.Add("@main",SqlDbType.BigInt).Value=original.Identity.BaseContractId!.Value;
+        int own,peer,acts;
+        string localHeaders;
+        using(var reader=count.ExecuteReader())
+        {
+            if(!reader.Read()) throw new SqlWriteDependencyException("Нет полного исходного состава КС.");
+            own=reader.GetInt32(0); peer=reader.GetInt32(1); acts=reader.GetInt32(2);
+            if(own+peer>maxLines || acts>maxPeerActs || reader.Read())
+                throw new SqlWriteDependencyException("Состав КС приложения превышает допустимый объём.");
+            localHeaders=SqlWriteFingerprint.ComputeEvidence(writer=>
+            {
+                SqlWriteBinaryCodec.Text(writer,"linked-initial-net-local-headers-v1");
+                ReadHeaders(20,1);
+                ReadHeaders(19,2);
+
+                void ReadHeaders(int fields,int rows)
+                {
+                    if(!reader.NextResult() || reader.FieldCount!=fields)
+                        throw new SqlWriteDependencyException("Нет точных финансовых реквизитов КС приложения.");
+                    for(var row=0;row<rows;row++)
+                    {
+                        if(!reader.Read()) throw new SqlWriteDependencyException("Неполный состав КС приложения.");
+                        for(var field=0;field<fields;field++)
+                            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(field)?null:reader.GetValue(field)));
+                    }
+                    if(reader.Read()) throw new SqlWriteDependencyException("Неоднозначный состав КС приложения.");
+                }
+            });
+            if(reader.NextResult()) throw new SqlWriteDependencyException("Лишний ответ для финансовых реквизитов КС.");
+        }
+        return new(localHeaders,SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,original.ActId,own),
+            SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,original.ActId,peer,
+                agreementId:original.Identity.AgreementId,expectedPeerActs:acts));
     }
 }

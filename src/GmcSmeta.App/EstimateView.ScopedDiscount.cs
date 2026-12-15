@@ -82,7 +82,7 @@ public partial class EstimateView
         long? CreatedPosition = null, SqlExcelAppendCommand.Original? ExcelAppendOriginal = null,
         Guid? ContractHeaderReadbackOperation = null, Guid? MaterialFactMarkupReadbackOperation = null,
         SqlSectionCreateCommand.Original? SystemCreateOriginal = null, (Guid Operation, long Id)? CreatedSystem = null,
-        Guid? MaterialNoteReadbackOperation = null);
+        Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -186,7 +186,7 @@ public partial class EstimateView
             }
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
-            if (pending?.Adapter is SqlPurchasePriceKeyCommand planning &&
+            if (pending?.Adapter is SqlPurchasePriceKeyCommand planning && !planning.IsOwnedSummarySupplierWorkCost &&
                 planning.Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell)
             {
                 var field = planning.Field == SqlPositionNumericField.WorkCost
@@ -262,6 +262,11 @@ public partial class EstimateView
                 }
                 catch (SqlWriteDependencyException) { /* a peer changed the exact note group or owner */ }
             }
+            Guid? supplierWorkCostReadback = null;
+            if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { IsOwnedSummarySupplierWorkCost: true } supplierCost } confirmedSupplierCost &&
+                supplierCost.FixtureNonce == nonce && supplierCost.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
+                supplierCost.MatchesSummarySupplierWorkCostReadback(conn, tx, confirmedSupplierCost.Receipt, ct))
+                supplierWorkCostReadback = confirmedSupplierCost.Receipt.OperationId;
             Guid? materialMarkupReadback = null;
             if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { HasMaterialFactMarkupDependency: true } markup } confirmedMarkup &&
                 markup.MatchesMaterialFactMarkupReadback(conn, tx, confirmedMarkup.Receipt, ct))
@@ -271,7 +276,7 @@ public partial class EstimateView
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
                 PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
-                MaterialNoteReadbackOperation: materialNoteReadback);
+                MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback);
         }, token);
     }
 
@@ -885,7 +890,9 @@ public partial class EstimateView
                 ? loaded.DiscountOriginal is { } discount && discount.ContractId == _contractId &&
                     discountCommand.MatchesReadback(discount, pending.Receipt)
                 : pending.Command.Adapter is SqlPurchasePriceKeyCommand number
-                    ? number.HasMaterialFactMarkupDependency
+                    ? number.IsOwnedSummarySupplierWorkCost
+                        ? loaded.SummarySupplierWorkCostReadbackOperation == pending.Receipt.OperationId
+                        : number.HasMaterialFactMarkupDependency
                         ? loaded.MaterialFactMarkupReadbackOperation == pending.Receipt.OperationId
                         : loaded.Cells is { } cells && number.MatchesOwnedReadback(pending.Receipt, cells.Numbers)
                     : pending.Receipt.Changes.All(Matches)))

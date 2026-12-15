@@ -34,7 +34,7 @@ internal static class SqlPurchasePriceWriteSql
 
     internal static SqlWriteReceipt ApplyPhysical(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey,
-        SqlCostGroupOriginal? terminalGroup = null, bool recordOwnedMaterials = false)
+        SqlCostGroupOriginal? terminalGroup = null, bool recordTerminalGroup = false)
     {
         if (edits.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
             throw new ArgumentException("Exact bounded numeric group required.");
@@ -53,10 +53,12 @@ internal static class SqlPurchasePriceWriteSql
             markup && field != SqlPositionNumericField.WorkSell)
             throw new ArgumentException("Exact homogeneous markup cost evidence required.");
         if (terminalGroup is not null && (!logicalKey ||
-            !markup && (field != SqlPositionNumericField.PurchasePrice || !terminalGroup.IsOwnedMaterials)))
+            !markup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
+            !(field == SqlPositionNumericField.WorkCost && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
-        if (recordOwnedMaterials && (field != SqlPositionNumericField.PurchasePrice || terminalGroup?.IsOwnedMaterials != true))
-            throw new ArgumentException("Only an owned Materials price group can record here.");
+        if (recordTerminalGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
+            !(field == SqlPositionNumericField.WorkCost && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
+            throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
             "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";
         if (markup) exactBefore += " AND (p.work_cost=r.bc OR (p.work_cost IS NULL AND r.bc IS NULL))";
@@ -138,7 +140,8 @@ internal static class SqlPurchasePriceWriteSql
         sql.AppendLine(";");
         // Only this journal-owning path needs to replay the bounded input
         // parameters in a later batch; the original OUTPUT proof stays in place.
-        var terminalInput = recordOwnedMaterials && changedCount > 0 ? sql.ToString() : null;
+        var verifyUnchangedSummary = recordTerminalGroup && terminalGroup?.IsOwnedSummarySupplierWorkCost == true;
+        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary) ? sql.ToString() : null;
         if (changedCount > 0)
         {
             sql.Append("UPDATE p SET [").Append(column).Append("]=r.ap")
@@ -195,6 +198,8 @@ internal static class SqlPurchasePriceWriteSql
             sql.Append(" INNER JOIN dbo.procurement mf WITH (HOLDLOCK) ON mf.id=@mf_id AND mf.position_id=p.id");
         if (materialFact is not null)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility);
+        else if (terminalGroup?.IsOwnedSummarySupplierWorkCost == true)
+            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.SummarySupplierWorkCostReceiptEligibility);
         else if (field == SqlPositionNumericField.ManualArea && !componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.ManualAreaReceiptEligibility);
         else if (componentNumeric)
@@ -203,7 +208,7 @@ internal static class SqlPurchasePriceWriteSql
         // A grouped markup or owned Materials price edit must retain its full membership after
         // business and audit triggers. Reuse the preflight query/decoder as a
         // second result in this batch, rather than a new SQL round trip.
-        var verifyTerminalGroup = terminalGroup is not null && changedCount > 0;
+        var verifyTerminalGroup = terminalGroup is not null && changedCount > 0 || verifyUnchangedSummary;
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
@@ -212,7 +217,7 @@ internal static class SqlPurchasePriceWriteSql
         using (var reader = cmd.ExecuteReader())
             receipt = new SqlWriteReceipt(intent, Actual(reader, groupInBusinessBatch));
 
-        if (recordOwnedMaterials)
+        if (recordTerminalGroup)
         {
             SqlWriteReceiptStore.Record(connection, transaction, intent, receipt);
             if (terminalInput is not null)

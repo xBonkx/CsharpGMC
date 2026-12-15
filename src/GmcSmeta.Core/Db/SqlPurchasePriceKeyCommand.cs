@@ -48,6 +48,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             .Concat(intent.Expectations.Where(e => e.Target.Entity == SqlWriteEntity.Procurement)
                 .Select(e => new SqlWriteScopeRequest(new(SqlWriteEntity.Procurement, e.Target.Id,
                     SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)))
+            .Concat(displayGroup?.SummarySupplierScopes() ?? [])
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
         if (scope.Requests.Count + 2 > SqlWriteScopeLocks.MaxRequests)
@@ -202,6 +203,31 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             new Dictionary<long, string> { [sale.PositionId] = price.ToString("0.##", CultureInfo.InvariantCulture) },
             null, null, null, nonce, requireInEstimate: true, materialFact: fact);
     }
+
+    internal bool IsOwnedSummarySupplierWorkCost => displayGroup?.IsOwnedSummarySupplierWorkCost == true;
+
+    internal bool MatchesSummarySupplierWorkCostReadback(SqlConnection conn, SqlTransaction tx,
+        SqlWriteReceipt receipt, CancellationToken token)
+    {
+        if (!IsOwnedSummarySupplierWorkCost) return false;
+        try
+        {
+            displayGroup!.RequireCurrent(conn, tx);
+            var cells = ReadCurrentSummarySupplierWorkCosts(conn, tx, token)
+                .ToDictionary(row => (row.PositionId, "work_cost"), SqlScopedNumericCell.From);
+            return MatchesOwnedReadback(receipt, cells);
+        }
+        catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    private IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSummarySupplierWorkCosts(
+        SqlConnection conn, SqlTransaction tx, CancellationToken token = default) =>
+        SqlPlainPositionRead.ReadSummarySupplierWorkCosts(conn, tx,
+            originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray(),
+            token, new SqlFeedProjectionBudget());
 
     internal bool HasMaterialFactMarkupDependency => Intent.Expectations.Any(e =>
         e.Target.Entity == SqlWriteEntity.Procurement && e.Target.Field == "cost_price");
@@ -506,7 +532,16 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true;
 
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) =>
-        ApplyCore(connection, transaction, intent, record: false);
+        IsOwnedSummarySupplierWorkCost
+            ? throw new InvalidOperationException("Exact scoped supplier WorkCost requires terminal journal proof.")
+            : ApplyCore(connection, transaction, intent, record: false);
+
+    internal SqlWriteReceipt ApplyAndRecordOwnedSummarySupplier(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    {
+        if (!IsOwnedSummarySupplierWorkCost)
+            throw new InvalidOperationException("Exact scoped supplier WorkCost group required.");
+        return ApplyCore(connection, transaction, intent, record: true);
+    }
 
     internal SqlWriteReceipt ApplyAndRecordOwnedMaterials(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
@@ -524,6 +559,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var targets = originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray();
         IReadOnlyList<SqlPurchasePriceOriginal> current = HasMaterialFactMarkupDependency
             ? [ReadCurrentMaterialFactMarkup(connection, transaction).Sale]
+            : IsOwnedSummarySupplierWorkCost ? ReadCurrentSummarySupplierWorkCosts(connection, transaction)
             : FixtureNonce is not null
             ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field,
                 requireInEstimate: RequiresInEstimate, includeMarkupCost: markup,
@@ -564,6 +600,6 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (firstConflict is not null)
             throw new SqlWriteConflictException(firstConflict with { Isolated = conflicts == 1 });
         return SqlPurchasePriceWriteSql.ApplyPhysical(connection, transaction, Intent, edits, logicalKey: true,
-            terminalGroup: markup || RequiresOwnedMaterialsJournalProof ? displayGroup : null, recordOwnedMaterials: record);
+            terminalGroup: markup || RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record);
     }
 }
