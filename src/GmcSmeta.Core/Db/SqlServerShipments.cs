@@ -892,11 +892,13 @@ public static partial class SqlServerShipments
                 throw new DBConcurrencyException("Не удалось провести все строки ведомости.");
         }
         using (var mark = new SqlCommand(
-            "UPDATE dbo.shipments SET fixed=1, fixed_at=SYSDATETIME(), fixed_by=@user WHERE id=@id", conn, tx))
+            "UPDATE dbo.shipments SET fixed=1, fixed_at=SYSDATETIME(), fixed_by=@user WHERE id=@id AND object_id=@object AND fixed=0", conn, tx))
         {
             mark.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
             mark.Parameters.AddWithValue("@id", shipmentId);
-            mark.ExecuteNonQuery();
+            mark.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+            if (SqlDmlCount.Execute(mark) != 1)
+                throw new DBConcurrencyException("Не удалось зафиксировать ведомость.");
         }
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,object_id) " +
@@ -907,7 +909,8 @@ public static partial class SqlServerShipments
             log.Parameters.AddWithValue("@id", shipmentId);
             log.Parameters.AddWithValue("@details", $"{objectName}: {doc}, строк {lines.Count}");
             log.Parameters.AddWithValue("@object", objectId);
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не удалось записать проведение ведомости в журнал.");
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected);
