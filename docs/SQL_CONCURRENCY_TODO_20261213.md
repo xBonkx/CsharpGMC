@@ -1,3 +1,5 @@
+15.12.2026 — S-01 R60.02 PARTIAL: [PR #192](https://github.com/xBonkx/CsharpGMC/pull/192) — bounded scoped SMR root and formula transport; прежние лимиты и расчёт сохранены, без новых SQL-команд. 29 source checks, 56 independent model cases; build/xUnit/live SQL/WPF unavailable. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026 — R63.07 PARTIAL: [PR #190](https://github.com/xBonkx/CsharpGMC/pull/190) — consume legacy reference revision before dispatch, clear on denied admission; SQL unchanged. 10/10 source checks, no build/xUnit/live SQL/WPF; [критерии и остаток](S1_REMAINING_STEPS_20261214.md). Claim снят.
 
 **16.12.2026 — R62.03 PARTIAL / внешний блокер.** [PR #189 / 582003fd](https://github.com/xBonkx/CsharpGMC/pull/189): отдельная read-only диагностика полномочий server/runtime principal и дополнение DB permission checks в SqlWriteSchemaReview; неизвестный результат блокирует готовность, не выдаёт writer admission. 17/17 статических проверок, расширены существующие xUnit/Pilot проверки; сборка и реальные SQL/WPF проверки недоступны. Рабочая БД, DDL, релиз и переключение не затронуты. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md).
