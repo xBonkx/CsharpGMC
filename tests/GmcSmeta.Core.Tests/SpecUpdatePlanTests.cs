@@ -72,7 +72,7 @@ public sealed class SpecUpdatePlanTests
         Assert.Equal(8, leave.PositionId);
         Assert.Contains("удаление запрещено", leave.Warning);
         Assert.Equal(100, arrive.Price);
-        Assert.Equal(8, arrive.PositionId);
+        Assert.Null(arrive.PositionId); // historical move_in pos_id remains unset
         Assert.Equal(leave.MatchingIds.ToArray(), arrive.MatchingIds.ToArray());
         Assert.Equal("В1", leave.OldSystem);
         Assert.Equal("П1", arrive.OldSystem);
@@ -184,7 +184,7 @@ public sealed class SpecUpdatePlanTests
             new SpecIncomingSystem("В1", new[] { N("Клапан", 5) }) });
         var move = Assert.Single(diff.Changes.Where(c => c.Kind == "move_in"));
         var leave = Assert.Single(diff.Changes.Where(c => c.Kind == "move_out"));
-        Assert.Equal(12, move.PositionId);
+        Assert.Null(move.PositionId);
         Assert.Equal(123m, move.Price);
         Assert.Equal(new long[] { 12 }, move.MatchingIds);
         Assert.Equal(move.MatchingIds.ToArray(), leave.MatchingIds.ToArray());
