@@ -176,19 +176,32 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         {
             stream.WriteByte(0x1e);
             var fields = new object[r.FieldCount];
+            var textOrdinals = Enumerable.Range(0, r.FieldCount)
+                .Where(i => r.GetFieldType(i) == typeof(string)).ToArray();
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
                 if (++count > 100000) throw new SqlWriteDependencyException("Состав остатка превышает проверенный предел.");
-                r.GetValues(fields);
-                for (var i = 0; i < fields.Length; i++)
-                    if (fields[i] is DBNull) fields[i] = null!;
+                ReadRestDigestRow(r, fields, textOrdinals);
                 System.Text.Json.JsonSerializer.Serialize(stream, fields);
                 stream.WriteByte(0x0a);
+                Array.Clear(fields);
             }
         } while (r.NextResult());
         stream.FlushFinalBlock();
         return Convert.ToHexString(sha.Hash!);
+    }
+
+    // Only one row is serialized at a time; do not cap the total streamed
+    // document at a single retained-row budget or change its digest format.
+    internal static void ReadRestDigestRow(IDataRecord reader, object[] fields, IReadOnlyList<int> textOrdinals)
+    {
+        var budget = new SqlFeedProjectionBudget();
+        foreach (var ordinal in textOrdinals) budget.Charge(reader, ordinal);
+        if (reader.GetValues(fields) != fields.Length)
+            throw new InvalidDataException("Incomplete stage digest row.");
+        for (var i = 0; i < fields.Length; i++)
+            if (fields[i] is DBNull) fields[i] = null!;
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, bool rest,
