@@ -1017,6 +1017,12 @@ internal static class SqlSchema32ActChargeChecks
             var sheet=SqlServerActs.ActSheet(conn,act,contract,ct,rules,totals!.Form,tx);
             var details=SqlServerActs.ReadDetails(conn,act,ct,tx,32);
             var (summary,extras)=SqlServerActs.SummaryWithExtras(conn,contract,ct,acts,rules,totals.Form,tx,32);
+            var standaloneClosed=SqlServerActs.ClosedByActs(conn,contract,act,tx,ct);
+            var standaloneIssued=SqlServerActs.ReadIssued(conn,contract,tx,ct);
+            Check(sheet.Positions.All(row=>row.ClosedByOthers==standaloneClosed.GetValueOrDefault(row.PositionId) &&
+                row.Issued==standaloneIssued.GetValueOrDefault(row.PositionId)) &&
+                summary.Positions.All(row=>row.Issued==standaloneIssued.GetValueOrDefault(row.PositionId)),
+                "Batched KS reads changed standalone closed or issued quantities.");
             return (cursor,acts,sheet,details,summary,extras);
         },default));
         var displayed=view.sheet.Positions.Single(row=>row.PositionId==positions.Single());
