@@ -128,4 +128,42 @@ public sealed class ProcurementRequestPlannerTests
         Assert.Equal(2, counts[0].Count);
         Assert.Equal("Цех", counts[1].Supplier);
     }
+
+    [Fact]
+    public void MarkingRequiresCompleteSupplierSetEvenWhenPreviewMerged()
+    {
+        var data=new[]{Row(1,"Клапан",2m,10m),Row(2,"Клапан",3m,10m),
+            Row(3,"Иной",1m,20m,"Другой"),Row(4,"Старый",1m,10m,status:"ordered"),
+            Row(5,"Комплект",1m,10m)};
+        var snapshot=new ProcurementRequestPlanner.ReportSnapshot(new("Объект","","КП",""),
+            data,new HashSet<long>{5},"1",new Dictionary<long,string>(),"");
+        var marked=ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot,"Поставщик",true,[2,1]);
+        Assert.Equal(new long[]{1,2},marked.Select(r=>r.PositionId));
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot,"Поставщик",true,[1]));
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot,"Поставщик",true,[1,1]));
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot,"Поставщик",true,[1,3]));
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot,"Поставщик",false,[1,2]));
+        Assert.Equal(3,ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot,"Поставщик",false,[1,2,4]).Count);
+    }
+
+    [Fact]
+    public void RequestProofRetainsNativeQuantityAndSupplierNotRoundedDisplay()
+    {
+        var row=Row(10,"Клапан",2m,10m) with { SystemId=1,ProcurementId=20,
+            RequestValues=new(SqlWriteValue.From(2d),SqlWriteValue.From(0d),SqlWriteValue.From(0d),30,
+                SqlWriteValue.From(10d)) };
+        var first=SqlSupplierRequestProof.Capture(row);
+        var changed=SqlSupplierRequestProof.Capture(row with
+        { RequestValues=row.RequestValues! with { Qty=SqlWriteValue.From(2.00000000001d) } });
+        Assert.NotEqual(first,changed);
+        Assert.Contains(first.Dependencies(),e=>e.Target.Field=="qty" && e.Expected.Equals(SqlWriteValue.From(2d)));
+        Assert.Contains(first.Dependencies(),e=>e.Target.Field=="supplier_id" && e.Expected.Equals(SqlWriteValue.From(30L)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSupplierRequestProof.Capture(row with {ParentPositionId=8}));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSupplierRequestProof.Capture(row with {RequestValues=null}));
+    }
+
 }
