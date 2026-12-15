@@ -110,6 +110,13 @@ public sealed class StageMoneyAllocationTests
             Assert.True(apply >= 0);
             Assert.Contains("!after.PreservesIndependentParentMoney(", source[apply..]);
         }
+        var creation = Source("SqlStageCreationCommand.cs");
+        Assert.Contains("original.Rest, allocationMoney: beforeMoney", creation);
+        Assert.Contains("original.Rest, distribution, beforeMoney", creation);
+        var created = Source("SqlServerStages.CreatedReadback.cs");
+        Assert.Contains("id=@full OR (@rest=1 AND stage_of=@full AND id<>@stage)", created);
+        Assert.Contains("beforeMoney.Where(s => rest || s.Id == fullId)", created);
+        Assert.Contains("SqlStageTargetCommand.ReadStageMoneyRow(r) != expected", created);
     }
 
     [Fact]
