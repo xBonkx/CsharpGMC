@@ -15,10 +15,15 @@ internal static class SqlWriteFeedChecks
             using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
             var value = SqlWriteNotificationFeed.CaptureCursor(conn, tx); tx.Commit(); return value;
         }
-        SqlWriteFeedPage Poll(SqlWriteFeedCursor cursor, int size = 64)
+        SqlWriteFeedPage Poll(SqlWriteFeedCursor cursor, int size = 64, bool reconnect = false)
         {
-            using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
-            var value = SqlWriteNotificationFeed.Read(conn, tx, cursor, size); tx.Commit(); return value;
+            // Keep the original connection open so a resumed cursor is tested
+            // against another SQL session, not only an in-memory round trip.
+            using var replacement = reconnect ? new SqlConnection(cs) : null;
+            replacement?.Open();
+            var readerConnection = replacement ?? conn;
+            using var tx = readerConnection.BeginTransaction(IsolationLevel.Snapshot);
+            var value = SqlWriteNotificationFeed.Read(readerConnection, tx, cursor, size); tx.Commit(); return value;
         }
         SqlWriteIntent Save(long target, string value)
         {
@@ -97,19 +102,19 @@ internal static class SqlWriteFeedChecks
             throw new Exception("Partial commit page advanced a completed watermark or replay changed identity.");
         var later = Save(row + 150, "after frozen feed window");
         var seen = new List<SqlWriteNotification>(page1.Notifications);
-        // Simulate persistence of a partial page together with the already-applied view.
-        // The serialized continuation must keep the same-commit operation tie-break.
+        // Persist the partial cursor with the already-applied view. Resume
+        // in another SQL session without changing the same-commit tie-break.
         var cursor = SqlWriteFeedCheckpointCodec.Decode(SqlWriteFeedCheckpointCodec.Encode(page1.Cursor));
         for (var index = 0; index < 3 && cursor.IsPartial; index++)
         {
-            var page = Poll(cursor, 1);
+            var page = Poll(cursor, 1, reconnect: true);
             if (page.RequiresResync) throw new Exception("Valid partial commit page requested resync.");
             seen.AddRange(page.Notifications); cursor = page.Cursor;
         }
         if (cursor.IsPartial || seen.Count != 3 || seen.Select(e => e.CommitVersion).Distinct().Count() != 1 ||
             !seen.Select(e => e.OperationId).ToHashSet().SetEquals(together))
             throw new Exception("Same-commit pagination skipped/duplicated evidence or leaked a newer window.");
-        var nextWindow = Poll(cursor);
+        var nextWindow = Poll(cursor, reconnect: true);
         if (nextWindow.RequiresResync || nextWindow.Notifications.Single().OperationId != later.OperationId)
             throw new Exception("New commit after frozen page window was lost.");
         Pass("journal_feed_pages_same_commit_by_operation_and_keeps_later_window_without_loss");
@@ -185,9 +190,20 @@ internal static class SqlWriteFeedChecks
         gate.Close();
         Pass("journal_feed_scoped_readback_defers_pending_input_and_replays_after_generation_change");
 
-        if (!Poll(new(Guid.NewGuid(), cursor.Version, cursor.TrackingStartVersion, cursor.JournalTableObjectId)).RequiresResync ||
-            !Poll(new(epoch, long.MaxValue, cursor.TrackingStartVersion, cursor.JournalTableObjectId)).RequiresResync || !Poll(new(epoch, 0, cursor.TrackingStartVersion, cursor.JournalTableObjectId)).RequiresResync)
-            throw new Exception("Wrong epoch, future or expired cursor returned plausible empty success.");
+        foreach (var invalid in new[]
+        {
+            new SqlWriteFeedCursor(Guid.NewGuid(), cursor.Version, cursor.TrackingStartVersion, cursor.JournalTableObjectId),
+            new SqlWriteFeedCursor(epoch, cursor.Version, cursor.TrackingStartVersion + 1, cursor.JournalTableObjectId),
+            new SqlWriteFeedCursor(epoch, cursor.Version, cursor.TrackingStartVersion, cursor.JournalTableObjectId == 1 ? 2 : 1),
+            new SqlWriteFeedCursor(epoch, long.MaxValue, cursor.TrackingStartVersion, cursor.JournalTableObjectId),
+            new SqlWriteFeedCursor(epoch, 0, cursor.TrackingStartVersion, cursor.JournalTableObjectId)
+        })
+        {
+            var refused = Poll(invalid, reconnect: true);
+            if (!refused.RequiresResync || refused.MoreInWindow || refused.Notifications.Count != 0 ||
+                !ReferenceEquals(refused.Cursor, invalid))
+                throw new Exception("Invalid journal identity or watermark advanced on reconnect.");
+        }
         using (var wrongTx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             try { SqlWriteNotificationFeed.Read(conn, wrongTx, cursor); throw new Exception("Non-Snapshot feed accepted."); }

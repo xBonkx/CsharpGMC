@@ -488,7 +488,7 @@ public static partial class SqlServerProcurement
         out long[] ids, CancellationToken token = default)
     {
         ids = [];
-        if (page.RequiresResync || page.MoreInWindow || !page.Cursor.IsCompletedContinuationOf(basis.Cursor))
+        if (basis.Cursor.IsPartial || page.MoreInWindow || !page.HasValidContinuationFrom(basis.Cursor))
             return false;
         // Build exact membership only when a procurement field actually
         // changes. All rows (including read-only/work rows) were captured.
@@ -497,9 +497,7 @@ public static partial class SqlServerProcurement
         foreach (var notification in page.Notifications)
         {
             token.ThrowIfCancellationRequested();
-            if (notification.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
-                notification.CommitVersion <= basis.Cursor.Version || notification.CommitVersion > page.Cursor.Version)
-                return false;
+            if (!page.ContainsNotificationAfter(basis.Cursor, notification)) return false;
             foreach (var target in notification.Targets)
             {
                 token.ThrowIfCancellationRequested();

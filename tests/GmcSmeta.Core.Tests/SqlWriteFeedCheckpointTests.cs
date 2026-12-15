@@ -32,6 +32,36 @@ public sealed class SqlWriteFeedCheckpointTests
     }
 
     [Fact]
+    public void ReconnectedPartialPageRetainsSqlGuidTieBreakAndFrozenWindow()
+    {
+        var epoch = Guid.NewGuid();
+        // SQL orders the last six bytes first; Guid.CompareTo gives the opposite order.
+        var lower = Guid.Parse("2aaaaaaa-bbbb-cccc-dddd-1eeeeeeeeeee");
+        var higher = Guid.Parse("1aaaaaaa-bbbb-cccc-dddd-3eeeeeeeeeee");
+        Assert.True(lower.CompareTo(higher) > 0);
+        SqlWriteFeedCursor Partial(long upper, long after, Guid operation) =>
+            new(epoch, 10, 2, 123, upper, after, operation);
+        var previous = SqlWriteFeedCheckpointCodec.Decode(SqlWriteFeedCheckpointCodec.Encode(Partial(20, 15, lower)));
+        var forward = new SqlWriteFeedPage(Partial(20, 15, higher), [], more: true);
+        Assert.True(forward.HasValidContinuationFrom(previous));
+        Assert.False(new SqlWriteFeedPage(Partial(20, 15, lower), [], more: true).HasValidContinuationFrom(previous));
+        Assert.False(new SqlWriteFeedPage(Partial(21, 16, higher), [], more: true).HasValidContinuationFrom(previous));
+        Assert.False(new SqlWriteFeedPage(Partial(20, 14, higher), [], more: true).HasValidContinuationFrom(previous));
+        Assert.False(new SqlWriteFeedPage(new(epoch, 19, 2, 123), []).HasValidContinuationFrom(previous));
+        Assert.False(new SqlWriteFeedPage(new(epoch, 21, 2, 123), []).HasValidContinuationFrom(previous));
+        Assert.True(new SqlWriteFeedPage(new(epoch, 20, 2, 123), []).HasValidContinuationFrom(previous));
+
+        SqlWriteNotification Event(long version, Guid operation) =>
+            new(operation, Guid.NewGuid(), epoch, new string('A', 64), version, [new(SqlWriteEntity.Position, 17, "note")]);
+        Assert.True(forward.ContainsNotificationAfter(previous, Event(15, higher)));
+        Assert.False(forward.ContainsNotificationAfter(previous, Event(15, lower)));
+        Assert.False(forward.ContainsNotificationAfter(previous, Event(16, higher)));
+        Assert.False(forward.ContainsNotificationAfter(previous, Event(14, higher)));
+        Assert.False(forward.ContainsNotificationAfter(previous,
+            new(higher, Guid.NewGuid(), Guid.NewGuid(), new string('A', 64), 15, [new(SqlWriteEntity.Position, 17, "note")])));
+    }
+
+    [Fact]
     public void InvalidContinuationAndUnknownCheckpointVersionAreRejectedEvenWithValidChecksum()
     {
         var epoch = Guid.NewGuid();

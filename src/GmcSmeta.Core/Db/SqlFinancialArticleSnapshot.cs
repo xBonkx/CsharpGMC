@@ -316,16 +316,12 @@ public sealed class SqlFinancialArticleSnapshot
     {
         token.ThrowIfCancellationRequested();
         rows = new();
-        if (cursor.IsPartial || page.RequiresResync || page.MoreInWindow || page.Cursor.IsPartial ||
-            page.Cursor.ProtocolEpoch != cursor.ProtocolEpoch ||
-            page.Cursor.TrackingStartVersion != cursor.TrackingStartVersion ||
-            page.Cursor.JournalTableObjectId != cursor.JournalTableObjectId || page.Cursor.Version < cursor.Version)
+        if (cursor.IsPartial || page.MoreInWindow || !page.HasValidContinuationFrom(cursor))
             return false;
         foreach (var notification in page.Notifications)
         {
             token.ThrowIfCancellationRequested();
-            if (notification.ProtocolEpoch != cursor.ProtocolEpoch || notification.CommitVersion <= cursor.Version ||
-                notification.CommitVersion > page.Cursor.Version) return false;
+            if (!page.ContainsNotificationAfter(cursor, notification)) return false;
             foreach (var target in notification.Targets)
             {
                 token.ThrowIfCancellationRequested();

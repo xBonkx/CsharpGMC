@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.SqlTypes;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -19,10 +20,29 @@ public sealed class SqlWriteFeedCursor
     // not inherit Undo/receipt evidence from a different journal generation.
     internal bool IsCompletedContinuationOf(SqlWriteFeedCursor? previous) =>
         previous is not null && !previous.IsPartial && !IsPartial &&
+        SameGeneration(previous) && Version >= previous.Version;
+
+    private bool SameGeneration(SqlWriteFeedCursor previous) =>
         ProtocolEpoch == previous.ProtocolEpoch &&
         TrackingStartVersion == previous.TrackingStartVersion &&
-        JournalTableObjectId == previous.JournalTableObjectId &&
-        Version >= previous.Version;
+        JournalTableObjectId == previous.JournalTableObjectId;
+
+    // A paged feed cannot jump to a new window before completing the frozen
+    // one. Same-version operation keys use SQL uniqueidentifier ordering.
+    internal bool IsPageContinuationOf(SqlWriteFeedCursor previous)
+    {
+        if (!SameGeneration(previous)) return false;
+        if (!previous.IsPartial)
+            return IsPartial ? Version == previous.Version : Version >= previous.Version;
+        if (!IsPartial) return Version == previous.WindowUpper;
+        return Version == previous.Version && WindowUpper == previous.WindowUpper &&
+            IsAfter(previous, AfterVersion, AfterOperation!.Value);
+    }
+
+    internal static bool IsAfter(SqlWriteFeedCursor cursor, long version, Guid operation) =>
+        version > cursor.AfterVersion || (version == cursor.AfterVersion &&
+            cursor.AfterOperation is Guid previous &&
+            new SqlGuid(operation).CompareTo(new SqlGuid(previous)) > 0);
 
     public SqlWriteFeedCursor(Guid protocolEpoch, long version, long trackingStartVersion, int journalTableObjectId)
         : this(protocolEpoch, version, trackingStartVersion, journalTableObjectId, null, version, null) { }
@@ -48,6 +68,19 @@ public sealed record SqlWriteFeedPage
     public bool MoreInWindow { get; }
     public bool RequiresResync { get; }
     public string? Reason { get; }
+
+    internal bool HasValidContinuationFrom(SqlWriteFeedCursor basis) =>
+        !RequiresResync && MoreInWindow == Cursor.IsPartial && Cursor.IsPageContinuationOf(basis);
+
+    // Check bounds once in planning (not for every UI publication mutation).
+    // No-op/fenced journal rows may advance the key without a notification.
+    internal bool ContainsNotificationAfter(SqlWriteFeedCursor basis, SqlWriteNotification notification) =>
+        notification.ProtocolEpoch == basis.ProtocolEpoch &&
+        SqlWriteFeedCursor.IsAfter(basis, notification.CommitVersion, notification.OperationId) &&
+        (Cursor.IsPartial
+            ? !SqlWriteFeedCursor.IsAfter(Cursor, notification.CommitVersion, notification.OperationId)
+            : notification.CommitVersion <= Cursor.Version);
+
     internal SqlWriteFeedPage(SqlWriteFeedCursor cursor, IEnumerable<SqlWriteNotification> notifications,
         bool more = false, string? reason = null)
     { Cursor = cursor; Notifications = Array.AsReadOnly(notifications.ToArray()); MoreInWindow = more; RequiresResync = reason is not null; Reason = reason; }
@@ -81,9 +114,8 @@ public static class SqlWriteNotificationFeed
     // unknown targets must not silently advance the cursor.
     internal static bool CanReuseUnchangedProjection(SqlWriteFeedCursor basis, SqlWriteFeedPage page,
         Func<SqlWriteTarget, bool> canIgnore) =>
-        !page.RequiresResync && !page.MoreInWindow && page.Cursor.IsCompletedContinuationOf(basis) &&
-        page.Notifications.All(notification => notification.ProtocolEpoch == basis.ProtocolEpoch &&
-            notification.CommitVersion > basis.Version && notification.CommitVersion <= page.Cursor.Version &&
+        page.HasValidContinuationFrom(basis) && !basis.IsPartial && !page.MoreInWindow &&
+        page.Notifications.All(notification => page.ContainsNotificationAfter(basis, notification) &&
             notification.Targets.All(canIgnore));
 
     // Aggregate views cannot publish a partial window. Read a bounded larger
@@ -204,7 +236,10 @@ public static class SqlWriteNotificationFeed
         // Never advance to a partially consumed commit version: SQL may commit many journal rows together.
         var next = more ? new SqlWriteFeedCursor(metadata.Epoch, cursor.Version, metadata.Begin, metadata.Table, upper, afterVersion, afterOperation)
             : new SqlWriteFeedCursor(metadata.Epoch, upper, metadata.Begin, metadata.Table);
-        return new(next, events, more);
+        var page = new SqlWriteFeedPage(next, events, more);
+        if (!page.HasValidContinuationFrom(cursor) || events.Any(e => !page.ContainsNotificationAfter(cursor, e)))
+            return new(cursor, [], reason: "InvalidFeedContinuation");
+        return page;
     }
 
     private sealed record Metadata(Guid Epoch, long Minimum, long Current, bool Ready, long Begin = 0, int Table = 0);
@@ -234,11 +269,28 @@ public static class SqlWriteNotificationFeed
         using var registration = SqlReadCancellation.Register(command, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(command, token);
         token.ThrowIfCancellationRequested();
-        if (!reader.Read()) return new(Guid.Empty, 0, 0, false);
+        var metadata = new Metadata(Guid.Empty, 0, 0, false);
+        if (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var epoch = reader.GetGuid(0);
+            var ready = epoch != Guid.Empty && !reader.IsDBNull(1) && !reader.IsDBNull(2) &&
+                reader.GetInt32(3) == 1 && !reader.IsDBNull(4) && !reader.IsDBNull(5);
+            if (ready)
+            {
+                var minimum = reader.GetInt64(1);
+                var current = reader.GetInt64(2);
+                var begin = reader.GetInt64(4);
+                var table = reader.GetInt32(5);
+                if (minimum >= 0 && current >= minimum && begin >= 0 && current >= begin && table > 0)
+                    metadata = new(epoch, minimum, current, true, begin, table);
+            }
+            if (reader.Read()) throw new InvalidDataException("Unexpected notification metadata row.");
+        }
+        // Surface a late SQL failure before accepting a new watermark, even
+        // on the empty-window/initial-bootstrap shortcut.
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected notification metadata result.");
         token.ThrowIfCancellationRequested();
-        var epoch = reader.GetGuid(0);
-        var ready = epoch != Guid.Empty && !reader.IsDBNull(1) && !reader.IsDBNull(2) && reader.GetInt32(3) == 1 && !reader.IsDBNull(4) && !reader.IsDBNull(5);
-        return new(epoch, ready ? reader.GetInt64(1) : 0, ready ? reader.GetInt64(2) : 0, ready,
-            ready ? reader.GetInt64(4) : 0, ready ? reader.GetInt32(5) : 0);
+        return metadata;
     }
 }
