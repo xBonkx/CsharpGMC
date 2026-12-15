@@ -180,7 +180,10 @@ public sealed class SqlCostGroupOriginal
         if (keys.Length == 0 || keys.Length > rows.Count / 2 || keys.Distinct().Count() != keys.Length ||
             keys.Any(key => key.Name.Length > MaxKeyChars || key.Unit.Length > MaxKeyChars))
             throw new ArgumentException("Exact material group keys required.");
-        var byKey = rows.ToLookup(row => MaterialsMerge.IdentityKey(row.Name.Value as string, row.Unit.Value as string));
+        // The displayed aggregate contains roots only. A component with
+        // the same name/unit is an explicit target, never a group member.
+        var byKey = rows.Where(row => row.ParentId is null)
+            .ToLookup(row => MaterialsMerge.IdentityKey(row.Name.Value as string, row.Unit.Value as string));
         if (keys.Any(key => byKey[key].Count() < 2))
             throw new SqlWriteDependencyException("Displayed group is missing original members.");
         var groupIds = keys.SelectMany(key => byKey[key]).Select(row => row.PositionId).Order().ToArray();
@@ -195,8 +198,8 @@ public sealed class SqlCostGroupOriginal
     private static SqlCostGroupOriginal FromOwnedMaterialIdentities(IReadOnlyList<SqlNoteWriteBaseline> rows,
         string name, string unit, bool requiresUnsigned = true)
     {
-        if (rows.Count is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions)
-            throw new ArgumentException("Exact displayed material group required.");
+        if (rows.Count is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions || rows.Any(row => row.ParentId is not null))
+            throw new ArgumentException("Exact displayed root material group required.");
         return new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.Same, null,
             name, unit, null, rows.Select(row => row.PositionId), ownedMaterials: true, ownedMaterialsUnsigned: requiresUnsigned)
         { ProtocolEpoch = rows[0].ProtocolEpoch };
@@ -285,7 +288,8 @@ public sealed class SqlCostGroupOriginal
             rows.Count < 2 || !rows.Select(row => row.PositionId).Order().SequenceEqual(PositionIds) ||
             rows.Any(row => !row.Schema32Fixture || row.ContractId != ContractId ||
                 row.ProtocolEpoch != ProtocolEpoch) ||
-            !rows.Where(row => Matches(row.SystemId, row.Name.Value as string, row.Unit.Value as string, null))
+            !rows.Where(row => row.ParentId is null &&
+                Matches(row.SystemId, row.Name.Value as string, row.Unit.Value as string, null))
                 .Select(row => row.PositionId).Order().SequenceEqual(materialGroupIds ?? PositionIds))
             throw new SqlWriteDependencyException("Originals do not exactly cover the displayed materials group.");
     }
