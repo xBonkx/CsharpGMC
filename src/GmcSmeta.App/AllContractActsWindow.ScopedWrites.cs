@@ -88,22 +88,28 @@ public partial class AllContractActsWindow
                 // A failed reserve/pre-admission cannot be an unknown COMMIT.
                 // Release only an unused ticket; a transferred one belongs to
                 // the common queue until it drains.
+                reservation?.DiscardIfUnused();
                 if(reservation is null || !reservation.HasQueueAdmission)
-                {
-                    reservation?.DiscardIfUnused();
                     _pendingScopedGroup=null;
-                }
                 throw;
             }
             finally { await queue.SealScopedAndDrainAsync(); }
-            if(result is null || result.State==SqlWriteExecutionState.Unconfirmed)
+            var queriedJournal=result is not {HasConsistentEvidence:true} ||
+                result.State==SqlWriteExecutionState.Unconfirmed ||
+                result.State==SqlWriteExecutionState.ConfirmedApplied &&
+                    !SqlWriteReceipt.IsConfirmed(_groupSession,command.Intent,result);
+            if(queriedJournal)
                 result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString,nonce,command.Intent));
             if(SqlWriteReceipt.IsConfirmed(_groupSession,command.Intent,result))
             {
                 RememberConfirmedGroup(command,result);
                 return;
             }
-            if(result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
+            // A rejected journal query does not prove that the earlier COMMIT failed.
+            // Retain the pending owner/Closing guard until exact terminal evidence.
+            if(result is {HasConsistentEvidence:true} &&
+                (result.State==SqlWriteExecutionState.ConfirmedFenced ||
+                    !queriedJournal && result.State==SqlWriteExecutionState.Rejected))
                 _pendingScopedGroup=null;
             throw new InvalidOperationException(failure ?? "Операция КС-3 не подтверждена.");
         }
@@ -162,7 +168,7 @@ public partial class AllContractActsWindow
             {
                 RememberConfirmedGroup((SqlKsGroupCommand)pending.Adapter,result);
             }
-            else if(result.State==SqlWriteExecutionState.ConfirmedFenced)
+            else if(result is {HasConsistentEvidence:true,State:SqlWriteExecutionState.ConfirmedFenced})
             {
                 _pendingScopedGroup=null;
                 status="Операция не была записана. Обновлён список КС.";
