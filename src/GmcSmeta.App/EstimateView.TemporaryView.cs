@@ -475,18 +475,27 @@ public partial class EstimateView
         var ids = EstimateColorIds(snapshot, selection);
         var connection = _sqlConnectionString;
         var contract = _contractId;
+        var nonce = _scopedReadNonce;
+        var cursor = _scopedCursor;
+        var originals = _scopedCells;
         bool Current() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
             contract == _contractId && connection == _sqlConnectionString && revision == _serverRevision &&
+            nonce == _scopedReadNonce &&
             selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids);
         bool CanApply() => ids.Length > 0 && Current() &&
-            (_scopedReadNonce is not null
-                ? EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid) &&
+            (nonce is not null
+                ? ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells) &&
+                    EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid) &&
                     ScopedColorReady(snapshot, ids)
                 : CanAppendImport(revision) && !HasUnsettledCacheWrites);
         FillRowColorItems(items, async color =>
         {
-            if (!CanApply()) return;
-            if (_scopedReadNonce is not null)
+            if (!CanApply())
+            {
+                SetStatus("Выбор или исходный цвет изменились. Откройте меню снова.", true);
+                return;
+            }
+            if (nonce is not null)
             {
                 await SaveScopedColorAsync(snapshot, ids, color);
                 return;
