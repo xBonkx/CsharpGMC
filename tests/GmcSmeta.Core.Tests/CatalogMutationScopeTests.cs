@@ -40,6 +40,15 @@ public sealed class CatalogMutationScopeTests
         Assert.Equal(2, sql.Split("RequireUsageCount(conn, tx, itemId, expectedUses);").Length - 1);
         Assert.Equal(2, sql.Split("DeleteRoot(conn, tx, itemId);").Length - 1);
         Assert.Contains("COUNT_BIG(*) FROM dbo.positions WITH (UPDLOCK,HOLDLOCK)", sql);
+        Assert.Contains("SqlDmlCount.Execute(prices,", sql);
+        Assert.Contains("Catalog price history was not redirected.", sql);
+        Assert.Contains("SqlDmlCount.Execute(redirect,", sql);
+        Assert.Contains("expectedUses is long uses && redirected != uses", sql);
+        Assert.Contains("SqlDmlCount.Execute(detach,", sql);
+        Assert.Contains("expectedUses is long uses && detached != uses", sql);
+        Assert.Contains("Catalog item was not deleted.", sql);
+        Assert.Contains("SqlDmlCount.Execute(update) != 1", sql);
+        Assert.Contains("SqlDmlCount.Execute(cmd) != 1", sql);
     }
     [Fact]
     public void MergeConfirmationBindsExactDestinationAndExplicitAbsence()
