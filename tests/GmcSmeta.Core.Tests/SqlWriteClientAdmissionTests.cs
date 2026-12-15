@@ -220,6 +220,9 @@ public sealed class SqlWriteClientAdmissionTests
     [InlineData("--s01-owned-startup-check=value", false)]
     [InlineData("--s01-owned-startup-chek", false)]
     [InlineData("--s01-owned", false)]
+    [InlineData("--s01", false)]
+    [InlineData("--s01-ownd", false)]
+    [InlineData("--S01-future-mode", false)]
     public void OwnedStartupIntentNeverFallsThroughOnMalformedSelector(string selector, bool valid)
     {
         const string nonce = "90abcdef1234567890abcdef12345678";
@@ -238,6 +241,15 @@ public sealed class SqlWriteClientAdmissionTests
             [selector, nonce, Guid.Empty.ToString("N")], out _, out _));
         Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
             [selector, "not-a-nonce", epochText], out _, out _));
+        Assert.True(SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(["--demo", selector]));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, Guid.Empty.ToString("N"), epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce.ToUpperInvariant(), epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, " " + nonce, epochText], out _, out _));
+        Assert.False(SqlWorkspaceStartupAdmission.TryParseOwnedProbe(
+            [selector, nonce, epochText + " "], out _, out _));
     }
 
     [Fact]
@@ -260,6 +272,14 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Throws<InvalidOperationException>(() =>
             SqlWorkspaceStartupAdmission.RequireTarget(cs.Replace("Integrated Security=True", "Integrated Security=False"),
                 SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs + "Failover Partner=other;", SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs.Replace(nonce[..12], "000000000000"),
+                SqlWorkspaceStartupProtocol.OwnedSchema32, Guid.Empty.ToString("N"), epoch));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs.Replace(nonce[..12], nonce[..12].ToUpperInvariant()),
+                SqlWorkspaceStartupProtocol.OwnedSchema32, nonce.ToUpperInvariant(), epoch));
         SqlWorkspaceStartupAdmission.RequireEpoch(epoch, epoch);
         Assert.Throws<InvalidOperationException>(() => SqlWorkspaceStartupAdmission.RequireEpoch(epoch, Guid.NewGuid()));
         Assert.Throws<InvalidOperationException>(() => SqlWorkspaceStartupAdmission.RequireEpoch(Guid.Empty, Guid.Empty));
