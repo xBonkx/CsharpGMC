@@ -83,7 +83,8 @@ public partial class EstimateView
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
     private Task<EstimateLoad> ReadOwnedEstimateSnapshotAsync(string nonce, CancellationToken token,
-        SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null, string publishedRevision = "")
+        SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null, string publishedRevision = "",
+        SqlWriteFeedCursor? requiredDisplayed = null, SqlWriteFeedCursor? requiredObserved = null)
     {
         var pending = _scopedConfirmedReadback?.Command;
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
@@ -97,8 +98,13 @@ public partial class EstimateView
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: mayReuse ? probeCursor : null, probeKinds: probeKinds);
             var cursor = checkpoint.Cursor;
-            if (_scopedLaunchCursor is not null && !cursor.IsCompletedContinuationOf(_scopedLaunchCursor))
-                throw new SqlWriteDependencyException("Изменилось поколение исходного протокола S-01.");
+            // A full read (including a fallback after lost feed history) must
+            // not regress the last observed cursor merely because reuse is off.
+            if (cursor.IsPartial ||
+                (_scopedLaunchCursor is not null && !cursor.IsCompletedContinuationOf(_scopedLaunchCursor)) ||
+                (requiredDisplayed is not null && !cursor.IsCompletedContinuationOf(requiredDisplayed)) ||
+                (requiredObserved is not null && !cursor.IsCompletedContinuationOf(requiredObserved)))
+                throw new SqlWriteDependencyException("Изменилось поколение истории S-01. Повторно откройте документ.");
             var enabled = checkpoint.EnabledKinds;
             if (checkpoint.Unchanged)
                 return new EstimateLoad(null, publishedRevision, null, null, null, null, null,
