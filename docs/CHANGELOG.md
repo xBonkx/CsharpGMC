@@ -1,3 +1,7 @@
+## 15.12.2026 — S-01 R06.03: защита исторических строк начислений особой формы
+
+15.12.2026 — R06.03 PARTIAL: direct special-form charge под прежним per-act quantity_graph fence сверяет exact historical native line digest до/после DML/audit, без глобальной блокировки и нового экранного снимка. [Доказательства](S1_KS_SPECIAL_FORM_COVERAGE_20261215.md), [R-ID/claim снят](S1_REMAINING_STEPS_20261214.md). 27/27 статических сверок, positive control и три rollback fault cases подготовлены; SDK/xUnit/live SQL/WPF/замеры не выполнялись. Formula/pos graph PR #93, manual allocations/linked forms открыты. Рабочая БД/версия/релиз без изменений.
+
 ## 15.12.2026 — S-01 R40.02: терминальная проверка создания системы
 
 15.12.2026 — R40.02 PARTIAL: общий AddSection для системы/раздела после аудита и revision bump сверяет полный native ID/parent/order, неизменяемые поля, пустоту нового раздела и исходный owner одним дополнительным streaming readback. [Доказательства](S1_STRUCTURAL_ORDER_20261213.md), [R-ID и снятие claim](S1_REMAINING_STEPS_20261214.md). 27/27 статических сверок, три fault cases подготовлены; SDK/xUnit/live SQL/WPF не выполнялись. Scoped UI/adapter/FIFO/receipt/Undo остаются. Рабочая БД/версия/релиз без изменений.
