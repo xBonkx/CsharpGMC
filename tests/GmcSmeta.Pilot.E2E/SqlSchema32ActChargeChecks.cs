@@ -2323,19 +2323,19 @@ internal static class SqlSchema32ActChargeChecks
             "Extra lifecycle changed other rows or SMR.");
         var retainedExtra=AddExtra("R04 protected linked extra",session);
         var retainedId=Await(retainedExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(retainedExtra)));
-        void RetainedFixtureSql(string sql)
+        void RetainedFixtureSql(string sql,long? positionId=null)
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
             using var cmd=new SqlCommand(sql,conn,tx);
-            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=retainedId;
+            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=positionId??retainedId;
             cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=sectionId;
             cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=linked[1];
             cmd.ExecuteNonQuery();
             tx.Commit();
         }
-        RetainedFixtureSql("""
+        const string protectedSeed="""
             INSERT dbo.procurement(position_id,note) VALUES(@pos,N'keep purchase');
             DECLARE @shipment bigint;
             INSERT dbo.shipments(object_id,number,fixed)
@@ -2347,7 +2347,8 @@ internal static class SqlSchema32ActChargeChecks
                 VALUES(@pos,N'out',1,@shipment,N'keep movement');
             INSERT dbo.positions(system_id,parent_id,name,qty,out_of_kp)
                 VALUES(@system,@pos,N'keep child',1,1);
-            """);
+            """;
+        RetainedFixtureSql(protectedSeed);
         var retainedBasis=LinkedDeleteBasis(retainedId);
         Check(retainedBasis.Positions.Single(p=>p.Id==retainedId) is {Unsafe:true,RetainOnDelete:true} &&
             retainedBasis.ProtectedDeletion is {Count:5},"Missing native protected link and fixed shipment header proof.");
@@ -2379,7 +2380,7 @@ internal static class SqlSchema32ActChargeChecks
                 c.Target.Id==retainedId && c.Target.Field=="qty" && Equals(c.After.Value,0d)),
             "Deletion changed linked procurement, fixed shipment, movement or child instead of retaining the position.");
         Pass("s1_schema32_act_extra_retains_protected_native_references");
-        RetainedFixtureSql("""
+        const string protectedCleanup="""
             DECLARE @shipment bigint=(SELECT shipment_id FROM dbo.shipment_lines WHERE position_id=@pos);
             DELETE FROM dbo.movements WHERE position_id=@pos;
             DELETE FROM dbo.shipment_lines WHERE position_id=@pos;
@@ -2387,7 +2388,8 @@ internal static class SqlSchema32ActChargeChecks
             DELETE FROM dbo.procurement WHERE position_id=@pos;
             DELETE FROM dbo.positions WHERE parent_id=@pos;
             DELETE FROM dbo.positions WHERE id=@pos;
-            """);
+            """;
+        RetainedFixtureSql(protectedCleanup);
         // A numeric or linked expression evaluating to zero follows the
         // old graph recalculation policy. The explicit menu command does not.
         var graphTarget=CreateMovementProbe("R04 graph target");
@@ -2543,6 +2545,9 @@ internal static class SqlSchema32ActChargeChecks
         var wholeExtra=AddExtra("Whole act owned extra",session);
         var wholeAck=ExtraApplied(wholeExtra);
         var wholeId=Await(wholeExtra.ReadConfirmedCreatedIdAsync(cs,session,wholeAck));
+        var wholeProtected=AddExtra("Whole act protected extra",session);
+        var wholeProtectedId=Await(wholeProtected.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(wholeProtected)));
+        RetainedFixtureSql(protectedSeed,wholeProtectedId);
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -2559,8 +2564,9 @@ internal static class SqlSchema32ActChargeChecks
         }
         var wholeBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId));
         var wholeCascade=Await(SqlActLifecycleCommand.CaptureDeletionExtrasAsync(cs,nonce,wholeBasis));
-        Check(wholeCascade.Ids.Count==2 && wholeCascade.Ids.Contains(wholeId) && wholeCascade.Ids.Contains(sharedId),
-            "Whole-act deletion missed extra membership.");
+        Check(wholeCascade.Ids.Count==3 && wholeCascade.Ids.Contains(wholeId) && wholeCascade.Ids.Contains(sharedId) &&
+            wholeCascade.Ids.Contains(wholeProtectedId) && wholeCascade.ProtectedLinks is { Count:5 },
+            "Whole-act deletion missed extra or protected membership.");
         var wholeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,wholeBasis,Guid.NewGuid(),session,wholeCascade);
         // A changed signed peer must invalidate the reviewed cascade, even when the current draft is untouched.
         void SeedWholePeerPrice(double price)
@@ -2575,6 +2581,10 @@ internal static class SqlSchema32ActChargeChecks
             Check(seed.ExecuteNonQuery()==1,"Missing signed peer in whole deletion fixture.");
             tx.Commit();
         }
+        RetainedFixtureSql("UPDATE dbo.procurement SET note=N'changed whole purchase' WHERE position_id=@pos;",wholeProtectedId);
+        Check(Lifecycle(wholeDelete).State==SqlWriteExecutionState.Rejected,
+            "Same-count protected reference change admitted whole-act deletion.");
+        RetainedFixtureSql("UPDATE dbo.procurement SET note=N'keep purchase' WHERE position_id=@pos;",wholeProtectedId);
         SeedWholePeerPrice(8.75d);
         Check(Lifecycle(wholeDelete).State==SqlWriteExecutionState.Rejected && ExtraBasis().Positions.Any(p=>p.Id==wholeId),
             "Stale whole-act extra cascade deleted the draft.");
@@ -2587,8 +2597,15 @@ internal static class SqlSchema32ActChargeChecks
         var wholeAfter=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
             SqlActExtraCommand.ReadDeletionCascade(conn,tx,linked[1],extraActId,wholeCascade.Ids,ct),default));
         wholeCascade.VerifyAfter(wholeAfter);
-        Check(wholeAfter.Positions.Single().Id==sharedId && wholeAfter.Positions.Single().Qty==3d &&
-            wholeAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines),"Whole-act deletion damaged signed history.");
+        Check(wholeAfter.Positions.Count==2 && wholeAfter.Positions.Single(p=>p.Id==sharedId).Qty==3d &&
+            wholeAfter.Positions.Single(p=>p.Id==wholeProtectedId) is { Qty:0d,RetainOnDelete:true } &&
+            wholeAfter.Positions.All(p=>p.Id!=wholeId) &&
+            wholeAfter.PeerLines.SequenceEqual(sharedBasis.PeerLines) &&
+            wholeAfter.ProtectedLinks==wholeCascade.ProtectedLinks &&
+            wholeDeleteAck.Receipt!.Changes.Any(ch=>ch.Target.Id==wholeProtectedId &&
+                ch.Target.Entity==SqlWriteEntity.Position && ch.Target.Field=="qty" && Equals(ch.After.Value,0d)),
+            "Whole-act deletion damaged signed history or protected linked rows.");
+        RetainedFixtureSql(protectedCleanup,wholeProtectedId);
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
