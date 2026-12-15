@@ -70,7 +70,7 @@ public partial class CostSummaryPane
         {
             if (!_attached || generation != _loadGeneration || !ReferenceEquals(grid.ItemsSource, source) ||
                 grid.SelectionUnit != selectionUnit) return false;
-            return !GridEditInteraction.HasPendingEdit(grid) && !GridEditInteraction.HasActiveCellEditor(grid);
+            return !GridEditInteraction.HasLayoutBlockingEdit(grid);
         }
         bool CanScroll() => grid.IsVisible && IsCurrent();
         // The same unique identities serve selection, current cell and pixel anchors.

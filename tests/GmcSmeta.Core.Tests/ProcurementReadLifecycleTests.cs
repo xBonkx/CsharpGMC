@@ -210,7 +210,7 @@ public sealed class ProcurementReadLifecycleTests
         foreach (var viewportGuard in new[] { "generation == _buyViewportGeneration", "attachment == _attachmentGeneration",
             "reload == _reloadGeneration", "visit == _controlExportVisibilityGeneration", "BuyReadAdmissionCurrent",
             "ReferenceEquals(BuyGrid.ItemsSource, expectedView)", "ReferenceEquals(expectedView.SourceCollection, _buyDisplay)",
-            "!GridEditInteraction.HasPendingEdit(BuyGrid)", "!GridEditInteraction.HasActiveCellEditor(BuyGrid)" })
+            "!GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)" })
             Assert.Contains(viewportGuard, restore);
         Assert.Contains("if (CurrentView())", restore);
         Assert.Contains("GridSelectionScope.RestoreKeyedCellsAndCurrent(BuyGrid, expectedView.OfType<ProcurementPreviewRow>()", restore);

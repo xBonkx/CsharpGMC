@@ -70,7 +70,7 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
         var source = grid.ItemsSource;
         bool CanRestore() => (isCurrent?.Invoke() ?? true) &&
             ReferenceEquals(grid.ItemsSource, source) &&
-            !GridEditInteraction.HasPendingEdit(grid) && !GridEditInteraction.HasActiveCellEditor(grid);
+            !GridEditInteraction.HasLayoutBlockingEdit(grid);
         if (!CanRestore() || FindScrollViewer(grid) is not { } scroll) return;
         scroll.ScrollToVerticalOffset(Vertical);
         // A scroll callback can synchronously rebind the view or begin an edit.

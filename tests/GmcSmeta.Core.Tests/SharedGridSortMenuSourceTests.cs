@@ -74,6 +74,8 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("_items.CollectionChanged -= Changed;", scope);
         Assert.Contains("grid.Columns.CollectionChanged += Changed;", scope);
         Assert.Contains("ReferenceEquals(_grid.ItemsSource, _source)", scope);
+        Assert.Contains("_isCurrent?.Invoke() != false && !GridEditInteraction.HasLayoutBlockingEdit(_grid)", scope);
+        Assert.Contains("if (!fence.IsCurrent) return false;\n        grid.UnselectAllCells();", scope.Replace("\r\n", "\n"));
         Assert.Contains("ToHashSet(CellReferenceComparer.Instance)", scope);
         Assert.Contains("GridRowSequence.MissingReferences(grid.Items.Cast<object>(), rows)", scope);
         Assert.DoesNotContain("grid.Items.Cast<object>().ToHashSet", scope);
@@ -131,13 +133,16 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("FindOuterViewer(grid)", viewport);
         Assert.Contains("if (child is DataGrid or DataGridRow or DataGridCell) continue;", viewport);
         Assert.Contains("Restore(grid, () => isCurrent() && ReferenceEquals(grid.ItemsSource, source))", viewport);
-        Assert.Contains("!GridEditInteraction.HasPendingEdit(grid) && !GridEditInteraction.HasActiveCellEditor(grid)", viewport);
+        Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(grid)", viewport);
         var vertical = viewport.IndexOf("scroll.ScrollToVerticalOffset(Vertical);", StringComparison.Ordinal);
         var horizontal = viewport.IndexOf("scroll.ScrollToHorizontalOffset(Horizontal);", StringComparison.Ordinal);
         Assert.True(vertical >= 0 && horizontal > vertical);
         Assert.Contains("if (!CanRestore() || !ReferenceEquals(FindScrollViewer(grid), scroll)) return;",
             viewport[vertical..horizontal]);
         Assert.Contains("viewport?.Restore(grid, IsCurrent);", Read("EstimateView.Materials.cs"));
+        var edit = Read("GridEditInteraction.cs");
+        Assert.Contains("HasPendingEdit(grid) || EditingCellContent(grid) is not null", edit);
+        Assert.Contains("Ancestor<DataGridCell>(element) is not { IsEditing: true } cell", edit);
     }
 
     [Fact]

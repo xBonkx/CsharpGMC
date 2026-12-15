@@ -167,7 +167,7 @@ public partial class ProcurementPane
             reload == _reloadGeneration && visit == _controlExportVisibilityGeneration &&
             ReferenceEquals(BuyGrid.ItemsSource, expectedView) &&
             ReferenceEquals(expectedView.SourceCollection, _buyDisplay) &&
-            !GridEditInteraction.HasPendingEdit(BuyGrid) && !GridEditInteraction.HasActiveCellEditor(BuyGrid);
+            !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid);
 
         var wasRestoring = _restoringBuySelection;
         _restoringBuySelection = true;

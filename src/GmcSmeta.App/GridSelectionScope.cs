@@ -86,6 +86,7 @@ internal static class GridSelectionScope
         if (!GridEditInteraction.TryCommitEditor(grid)) return false;
         if (!IsCurrentVisibleCell(grid, cell)) return false;
         using var fence = new CellRestoreFence(grid);
+        if (!fence.IsCurrent) return false;
         grid.UnselectAllCells();
         if (!fence.IsCurrent || !IsCurrentVisibleCell(grid, cell)) return false;
         grid.CurrentCell = cell;
@@ -236,7 +237,7 @@ internal static class GridSelectionScope
         }
 
         internal bool IsCurrent => !_changed && ReferenceEquals(_grid.ItemsSource, _source) &&
-            _isCurrent?.Invoke() != false;
+            _isCurrent?.Invoke() != false && !GridEditInteraction.HasLayoutBlockingEdit(_grid);
         private void Changed(object? sender, NotifyCollectionChangedEventArgs e) => _changed = true;
         public void Dispose()
         {
