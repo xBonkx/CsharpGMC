@@ -292,13 +292,14 @@ public partial class ActsEditorView
             // explicit extra witness not already present in the ordinary load.
             var linked=parsed.Formula.Contains('@') ||
                 sheet.Positions.Any(p=>p.LineFormula?.Contains('@')==true);
-            if(linked && _scopedInputs?.FormulaGraph is not null)
+            if(linked && _scopedInputs?.FormulaGraph is { } displayedGraph)
             {
                 if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
                     throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
                 var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,target.ScopedNonce!,
-                    target.ContractId,target.ActId,sheet,target.ScopedCursor!.ProtocolEpoch,[row.PositionId]);
+                    target.ContractId,target.ActId,sheet,displayedGraph,target.ScopedCursor!.ProtocolEpoch,[row.PositionId]);
                 if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
+                    !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
                     GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput())
                     throw new InvalidOperationException("Появился новый ввод или изменился контекст; объём доппозиции не отправлен.");
                 var formulaCommand=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
@@ -376,18 +377,21 @@ public partial class ActsEditorView
             CanClearScopedSelection(selection) && _scopedInputs?.FormulaGraph is not null;
         try
         {
-            if(!Current() || !GridEditInteraction.TryCommitEditor(ActGrid) || !Current()) return;
+            if(!Current() || !GridEditInteraction.TryCommitEditor(ActGrid) || !Current() ||
+                _scopedInputs?.FormulaGraph is not { } displayedGraph) return;
             var ids=selection.Where(row=>row.OutOfKp && edits.Any(edit=>edit.PositionId==row.PositionId))
                 .Select(row=>row.PositionId).Distinct().ToArray();
             if(ids.Length==0) return;
             var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,target.ScopedNonce!,
-                target.ContractId,target.ActId,sheet,target.ScopedCursor!.ProtocolEpoch,ids);
-            if(!Current() || GridEditInteraction.HasPendingEdit(ActGrid)) return;
+                target.ContractId,target.ActId,sheet,displayedGraph,target.ScopedCursor!.ProtocolEpoch,ids);
+            if(!Current() || !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
+                GridEditInteraction.HasPendingEdit(ActGrid)) return;
             var command=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
                 Guid.NewGuid(),_scopedSession,edits.Select(edit=>new SqlServerActs.ActQuantityEdit(
                     edit.PositionId,edit.Qty,"",false)).ToArray(),Guid.NewGuid());
             if(!Confirm("Удаление строк из КС-2","Убрать выделенные строки из КС-2?") ||
-                !Current() || GridEditInteraction.HasPendingEdit(ActGrid)) return;
+                !Current() || !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
+                GridEditInteraction.HasPendingEdit(ActGrid)) return;
             await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),"Удаление выделенных строк: "+edits.Count);
         }
         catch(Exception ex) { ShowActBatchWarning(ex.Message); }
