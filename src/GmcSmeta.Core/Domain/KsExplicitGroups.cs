@@ -97,6 +97,7 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
     {
         _ = KsSelectedGroupPreview.Create(source, ids, number);
         var selected = ids.ToHashSet();
+        RequireExactProjectedMembership(source.Acts.Where(a => selected.Contains(a.Id)).ToArray());
         if (source.Acts.Any(a => selected.Contains(a.Id) && a.ExplicitKs3Date is not null))
             throw new InvalidOperationException("Для КС-3 с заданной датой используйте перенос в дереве.");
         var result = new KsExplicitGroups(1, Groups.Where(g => !g.Members.Any(m => selected.Contains(m.ActId)))
@@ -157,15 +158,9 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         if (origin.Acts.Count(a => selected.Contains(a.Id)) != ids.Count ||
             (rename && origin.Acts.Count != ids.Count))
             throw new InvalidOperationException("Состав исходной КС-3 изменился.");
-        // Metadata changes must not rebuild a persisted group from a stale projection.
-        var originEntry = rename ? Groups.SingleOrDefault(g => g.Number == from) : null;
-        if (rename && (originEntry is not null
-            ? originEntry.Members.Length != origin.Acts.Count ||
-              !originEntry.Members.ToHashSet().SetEquals(origin.Acts.Select(a => new KsExplicitGroupMember(a.Id, a.ContractId))) ||
-              origin.Acts.Any(a => a.ExplicitKs3Group != from || a.ExplicitKs3Date != originEntry.Date?.Date)
-            : origin.Acts.Any(a => a.ExplicitKs3Group is not null || a.ExplicitKs3Date is not null)))
-            throw new InvalidOperationException("Состав или дата сохранённой КС-3 изменились.");
         var affected = origin.Acts.Concat(target?.Acts ?? Array.Empty<SqlServerActs.ActInfo>()).ToArray();
+        RequireExactProjectedMembership(affected);
+        var originEntry = rename ? Groups.SingleOrDefault(g => g.Number == from) : null;
         if (affected.Any(a => a.Signed))
             throw new InvalidOperationException("Нельзя менять состав или номер КС-3, содержащей подписанные акты.");
         var remainder = origin.Acts.Where(a => !selected.Contains(a.Id)).ToArray();
@@ -197,6 +192,34 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         var proposed = result.Apply(unassigned);
         RequireSignedHistoryUnchanged(source, proposed);
         return result;
+    }
+
+    // Never reconstruct a saved group from only the visible subset or a
+    // coincidentally matching number. Validate every affected persisted group
+    // before replacing its ledger entry, including a split into a new KS-3.
+    private void RequireExactProjectedMembership(SqlServerActs.ActInfo[] affected)
+    {
+        var ids = affected.Select(a => a.Id).ToHashSet();
+        if (ids.Count != affected.Length || affected.Any(a => a.PreviewKs3Group is not null))
+            throw new InvalidOperationException("Состав или дата сохранённой КС-3 изменились.");
+        var projected = affected.GroupBy(KsWorkspaceProjection.GroupKey, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in Groups)
+        {
+            if (!projected.TryGetValue(entry.Number, out var acts))
+            {
+                if (entry.Members.Any(m => ids.Contains(m.ActId)))
+                    throw new InvalidOperationException("Состав или дата сохранённой КС-3 изменились.");
+                continue;
+            }
+            if (entry.Members.Length != acts.Length ||
+                !entry.Members.ToHashSet().SetEquals(acts.Select(a => new KsExplicitGroupMember(a.Id, a.ContractId))) ||
+                acts.Any(a => a.ExplicitKs3Group != entry.Number || a.ExplicitKs3Date != entry.Date?.Date))
+                throw new InvalidOperationException("Состав или дата сохранённой КС-3 изменились.");
+            projected.Remove(entry.Number);
+        }
+        if (projected.Values.SelectMany(a => a).Any(a => a.ExplicitKs3Group is not null || a.ExplicitKs3Date is not null))
+            throw new InvalidOperationException("Состав или дата сохранённой КС-3 изменились.");
     }
 
     /// <summary>Remove exactly one draft from its persisted group. A surviving
