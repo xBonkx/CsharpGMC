@@ -1169,7 +1169,8 @@ public static partial class SqlServerProcurement
         var blocker = IndependentMovementError(movement?.Id, movement?.PositionId, movement?.Kind,
             movement?.ShipmentId, positionId);
         if (blocker is not null) return blocker;
-        var name = movement!.PositionName ?? "";
+        if (movement is null) throw new InvalidDataException("Missing movement original.");
+        var name = movement.PositionName ?? "";
 
         using (var delete = new SqlCommand(
             "DELETE FROM dbo.movements WHERE id=@mid AND position_id=@position " +
