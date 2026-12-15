@@ -305,7 +305,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         ArgumentNullException.ThrowIfNull(ids);
         var limit=fullFormulaScope ? MaxFormulaRows : MaxSelectionRows;
         var selected = ids.Take(limit + 1).ToArray();
-        if (selected.Length < 1 || selected.Length > limit ||
+        // An act consisting solely of extras still has an exact complete
+        // ordinary root set (empty). A narrow direct command never does.
+        if ((!fullFormulaScope && selected.Length < 1) || selected.Length > limit ||
             selected.Any(id => id <= 0) || selected.Distinct().Count() != selected.Length)
             throw new ArgumentException("Exact bounded KS quantity selection required.", nameof(ids));
         return selected;
@@ -715,6 +717,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(!Guid.TryParseExact(nonce,"N",out _) || !captured.FullFormulaScope || group==Guid.Empty)
             throw new ArgumentException("Exact owned full formula graph required.");
         var ids=Selection(captured.Rows.Select(row=>row.PositionId),true);
+        if(ids.Length==0 && captured.FixedExtras.Count==0)
+            throw new SqlWriteDependencyException("Complete quantity graph has no editable positions.");
         var sources=ids.ToHashSet();
         var extraIds=captured.EvidenceExtras.Select(l=>l.PositionId).ToHashSet();
         if((edits.Count==0 && !allowEmpty) || edits.Count>ids.Length+extraIds.Count || edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count ||
