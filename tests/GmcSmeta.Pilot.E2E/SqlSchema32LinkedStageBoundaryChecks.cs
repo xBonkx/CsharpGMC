@@ -131,6 +131,7 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
             var restored=ReadDependentAmounts();
             if(restored.Act!=before.Act || !restored.ContractMoney.SequenceEqual(before.ContractMoney))
                 throw new InvalidOperationException("Staged linked own inverse did not restore canonical amounts.");
+            VerifyStageRead();
             try { _=Read(true); }
             catch(SqlWriteDependencyException) { return; }
             throw new InvalidOperationException("Unstaged admission accepted a linked draft with a child stage.");
@@ -149,6 +150,72 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
             var unblocked=Read(true);
             if(unblocked.Identity!=original.Identity || !unblocked.Value.Equals(original.Value))
                 throw new InvalidOperationException("Removing only the stage edge did not restore admission.");
+        }
+
+        void VerifyStageRead()
+        {
+            SqlServerActs.ActDetails Exact(long doc,long id)=>
+                SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                    SqlServerActs.ReadDetails(conn,id,ct,tx,32,expectedContractId:doc),
+                    default).GetAwaiter().GetResult();
+            void Reject(long doc,long id)
+            {
+                try { _=Exact(doc,id); }
+                catch(SqlWriteDependencyException) { return; }
+                throw new InvalidOperationException("Inexact scoped act read was admitted.");
+            }
+            if(Exact(annex,act).ContractId!=annex)
+                throw new InvalidOperationException("Linked annex act read lost its owner.");
+            Reject(stage,act);
+            var ids=Fixture("""
+                UPDATE dbo.contracts SET agreement_id=(SELECT agreement_id FROM dbo.contracts WHERE id=@annex)
+                WHERE id=@stage AND stage_of=@annex;
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                    SELECT @stage,N'S1 stage read system',0,N'',N'',system_id FROM dbo.positions WHERE id=@pos;
+                DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
+                    VALUES(@sys,N'S1 stage read row',1,20,0,0,@pos);
+                DECLARE @row bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                    VALUES(@stage,N'S1-stage-read','2026-12-14','2026-12-01','2026-12-14',0);
+                DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price) VALUES(@act,@row,1,20,0);
+                SELECT @sys,@row,@act;
+                """,cmd=>
+                {
+                    cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=stage;
+                    cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
+                    cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
+                },3);
+            try
+            {
+                if(Exact(stage,ids[2]).ContractId!=stage)
+                    throw new InvalidOperationException("Stage act read lost its owner.");
+                Reject(annex,ids[2]);
+                _=Fixture("""
+                    UPDATE dbo.positions SET stage_src=id WHERE id=@row;
+                    SELECT @row;
+                    """,cmd=>cmd.Parameters.Add("@row",SqlDbType.BigInt).Value=ids[1],1);
+                Reject(stage,ids[2]);
+            }
+            finally
+            {
+                _=Fixture("""
+                    DELETE dbo.act_lines WHERE act_id=@act;
+                    DELETE dbo.acts WHERE id=@act AND contract_id=@stage;
+                    DELETE dbo.positions WHERE id=@row AND system_id=@sys;
+                    DELETE dbo.systems WHERE id=@sys AND contract_id=@stage;
+                    UPDATE dbo.contracts SET agreement_id=NULL WHERE id=@stage AND stage_of=@annex;
+                    SELECT @stage;
+                    """,cmd=>
+                    {
+                        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=ids[2];
+                        cmd.Parameters.Add("@row",SqlDbType.BigInt).Value=ids[1];
+                        cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=ids[0];
+                        cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=stage;
+                        cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
+                    },1);
+            }
         }
 
         (SqlServerActs.ActInfo Act,SqlWriteValue[] ContractMoney) ReadDependentAmounts()=>
