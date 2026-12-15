@@ -23,6 +23,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         IReadOnlyList<PeerLine> PeerLines,long? LinkedDeletionTarget=null,bool RemainingFormulaValuesExact=true,
         ProtectedDeletionEvidence? ProtectedDeletion=null,FormulaDeletionPlan? FormulaDeletion=null,string DeletionInputFormula="")
     {
+        internal bool HasLinkedExtras {get;init;}
         internal string Digest => SqlActSignatureCommand.Digest(new
         { Header.Identity,Header.Value,SystemId,SystemDigest,Smr,Transport,Positions,Lines,PeerLines,ProtectedDeletion,FormulaDeletion,DeletionInputFormula });
     }
@@ -144,9 +145,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             {
                 // Positive in-place quantities keep both identities and can
                 // be undone exactly. Zero uses the existing deletion command.
-                if(original.Lines.Any(l=>l.Formula.Contains('@') &&
-                        !original.Positions.Any(p=>p.Id==l.PositionId && !p.Extra)) ||
-                    original.PeerLines.Any(l=>l.Line.Formula.Contains('@')) ||
+                if(original.HasLinkedExtras ||
                     !ActQuantityInput.MatchesIndependentFormula(line.Formula,line.Qty) ||
                     !ActQuantityInput.MatchesIndependentFormula(quantityFormula,this.qty) ||
                     qty<=0.000001m || qty>NumberText.MaxNumber ||
@@ -656,7 +655,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         var formulaDeletion=dependentUpdates is {Count:>0}
             ? CaptureFormulaDeletion(conn,tx,h,lines,sources,dependentUpdates,token):null;
         return new(h,systemId,systemDigest,smr,transport,positions,lines.AsReadOnly(),peerLines,linkedDeletionTarget,
-            stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula);
+            stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula)
+            {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId))};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
@@ -764,7 +764,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             linkedDeletionTarget:original.LinkedDeletionTarget,
             captureFormulaEffects:original.FormulaDeletion is not null || original.DeletionInputFormula.Length!=0,
             deletionInputFormula:original.DeletionInputFormula);
-        if(current.Digest!=original.Digest)
+        if(current.Digest!=original.Digest || current.HasLinkedExtras!=original.HasLinkedExtras)
             throw new SqlWriteDependencyException("КС или выбранный раздел изменились после подтверждения.");
         long id=positionId;
         if(action==Action.Add)
