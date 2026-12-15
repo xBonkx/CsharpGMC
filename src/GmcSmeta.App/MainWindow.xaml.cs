@@ -394,9 +394,12 @@ public partial class MainWindow : Window
 
     private DirectorView CreateDirectorView(string? nonce, SqlWriteFeedCursor? displayed)
     {
-        var view = new DirectorView(_sqlConnectionString!, nonce, displayed);
+        var connection = _sqlConnectionString!;
+        var view = new DirectorView(connection, nonce, displayed, nonce is null ? null : () =>
+            !_startupClosed && connection == _sqlConnectionString && ScopedShellNonce == nonce ? ScopedShellCursor : null);
         view.ObjectOpenRequested += id =>
         {
+            if (!ReferenceEquals(PageHost.Content, view)) return;
             var obj = _objects.FirstOrDefault(o => o.Id == id);
             if (obj is not null) ShowObject(obj);
         };

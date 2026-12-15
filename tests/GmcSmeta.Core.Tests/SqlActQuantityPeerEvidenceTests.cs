@@ -17,9 +17,6 @@ public sealed class SqlActQuantityPeerEvidenceTests
         var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
         var apply=source[source.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal)..];
         Assert.Contains("if(rows.Count==ids.Length",source);
-        Assert.Contains("ReadBoundedFormula(reader,9,formulaBudget)",source);
-        Assert.Contains("ReadBoundedFormula(reader,6,formulaBudget)",source);
-        Assert.Contains("ReadBoundedFormula(reader,5,formulaBudget)",source);
         var read=apply.IndexOf("var current=Read(conn,tx,",StringComparison.Ordinal);
         Assert.True(read>=0 && read<apply.IndexOf("SqlActChargeCommand.ApplySelected(conn,tx,",StringComparison.Ordinal));
         Assert.True(read<apply.IndexOf("SqlServerActs.TryApplyPlainQuantityBatch(conn,tx,",StringComparison.Ordinal));
@@ -59,6 +56,22 @@ public sealed class SqlActQuantityPeerEvidenceTests
         });
     }
 
+    [Fact]
+    public void NativeFormulaResultSetsUseOnlyTheDefaultBufferedReaderPath()
+    {
+        const string relative="src/GmcSmeta.Core/Db/SqlActQuantityCommand.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        var cancellation=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.Core/Db/SqlReadCancellation.cs"));
+        Assert.Contains("SqlReadCancellation.ExecuteReader(cmd, token)",source);
+        Assert.Contains("command.ExecuteReaderAsync(token)",cancellation);
+        Assert.Contains("command.ExecuteReader()",cancellation);
+        foreach(var ordinal in new[] {9,6,5})
+            Assert.Contains($"ReadBoundedFormula(reader,{ordinal},formulaBudget,alreadyBuffered:true)",source);
+    }
+
     [Theory]
     [InlineData(1023,true)]
     [InlineData(1024,true)]
@@ -73,7 +86,17 @@ public sealed class SqlActQuantityPeerEvidenceTests
     public void FormulaUsesRemainingBytesAcrossResultSets(int remaining,bool fits) =>
         CheckFormula(1024,remaining,fits);
 
-    private static void CheckFormula(int characters,int remaining,bool fits)
+    [Theory]
+    [InlineData(1023,0,true)]
+    [InlineData(1024,0,true)]
+    [InlineData(1025,0,false)]
+    [InlineData(1024,1023,false)]
+    [InlineData(1024,1024,true)]
+    [InlineData(1024,1025,true)]
+    public void BufferedFormulaChargesExactUtf16WithoutACharacterArrayProbe(int characters,int remaining,bool fits) =>
+        CheckFormula(characters,remaining,fits,alreadyBuffered:true);
+
+    private static void CheckFormula(int characters,int remaining,bool fits,bool alreadyBuffered=false)
     {
         var budget=new SqlFeedProjectionBudget();
         if(remaining>0)
@@ -87,26 +110,31 @@ public sealed class SqlActQuantityPeerEvidenceTests
         }
         var reader=DispatchProxy.Create<IDataRecord,FormulaRecord>();
         var fake=(FormulaRecord)reader;
-        fake.Value="@" + new string('я',characters-2) + " ";
+        fake.Value="@🙂" + new string('я',characters-4) + " ";
+        var before=budget.Bytes;
         if(!fits)
         {
-            var before=budget.Bytes;
-            Assert.Throws<SqlWriteDependencyException>(()=>SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget));
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget,alreadyBuffered));
             Assert.Equal(before,budget.Bytes);
-            Assert.Equal(0,fake.StringReads);
+            Assert.Equal(alreadyBuffered ? 1 : 0,fake.StringReads);
         }
         else
         {
-            Assert.Equal(fake.Value,SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget));
+            Assert.Equal(fake.Value,SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget,alreadyBuffered));
             Assert.Equal(1,fake.StringReads);
+            Assert.Equal(before+2L*characters,budget.Bytes);
         }
-        Assert.Equal(1,fake.Probes);
+        Assert.Equal(alreadyBuffered ? 0 : 1,fake.Probes);
+        var after=budget.Bytes;
+        var reads=fake.StringReads;
         fake.Value=null;
-        Assert.Null(SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget));
-        Assert.Equal(1,fake.Probes);
+        Assert.Null(SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget,alreadyBuffered));
+        Assert.Equal(alreadyBuffered ? 0 : 1,fake.Probes);
+        Assert.Equal(reads,fake.StringReads);
         fake.Value="";
-        Assert.Equal("",SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget));
-        Assert.Equal(2,fake.Probes);
+        Assert.Equal("",SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget,alreadyBuffered));
+        Assert.Equal(alreadyBuffered ? 0 : 2,fake.Probes);
+        Assert.Equal(after,budget.Bytes);
     }
 
     public class FormulaRecord : DispatchProxy

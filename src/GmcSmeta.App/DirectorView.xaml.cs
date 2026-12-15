@@ -62,6 +62,7 @@ public partial class DirectorView : UserControl
     private readonly string _connectionString;
     internal string? OwnedNonce { get; }
     private SqlWriteFeedCursor? _ownedCursor;
+    private readonly Func<SqlWriteFeedCursor?>? _currentOwnerCursor;
     private readonly System.Threading.SemaphoreSlim _readGate = new(1, 1);
     private long _loadGeneration;
     private bool _snapshotReady;
@@ -71,11 +72,15 @@ public partial class DirectorView : UserControl
     private DispatcherTimer? _ownedPollTimer;
     public event Action<int>? ObjectOpenRequested;
 
-    public DirectorView(string connectionString, string? ownedNonce = null, SqlWriteFeedCursor? displayed = null)
+    public DirectorView(string connectionString) : this(connectionString, null, null, null) { }
+
+    internal DirectorView(string connectionString, string? ownedNonce, SqlWriteFeedCursor? displayed,
+        Func<SqlWriteFeedCursor?>? currentOwnerCursor)
     {
         _connectionString = connectionString;
         OwnedNonce = ownedNonce;
         _ownedCursor = displayed;
+        _currentOwnerCursor = currentOwnerCursor;
         InitializeComponent();
         Loaded += (_, _) =>
         {
@@ -134,6 +139,14 @@ public partial class DirectorView : UserControl
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
         Mouse.LeftButton == MouseButtonState.Released;
 
+    private SqlWriteFeedCursor RequireCurrentOwnerCursor() =>
+        _currentOwnerCursor?.Invoke() is { IsPartial: false } current ? current :
+            throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
+
+    private bool OwnsCurrentProjection(SqlWriteFeedCursor? projection) =>
+        OwnedNonce is null || (_currentOwnerCursor?.Invoke() is { IsPartial: false } current &&
+            projection?.IsCompletedContinuationOf(current) == true);
+
     private async Task ReloadAsync(bool poll = false)
     {
         if (poll && (_readCancellation is not null || !CanPublishOwnedPoll())) return;
@@ -185,11 +198,16 @@ public partial class DirectorView : UserControl
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             StartupTrace.Mark("director_load_begin");
             var cached = _snapshots.GetValueOrDefault(mode);
-            var displayed = _ownedCursor;
+            // The retained Director may have been detached while another owner
+            // advanced the shell. Its own observed cursor is an independent floor.
+            var displayed = OwnedNonce is null ? null :
+                SqlFeedSnapshot.RequireRecoveryBasis(_ownedCursor, RequireCurrentOwnerCursor());
             var data = await Task.Run(() => BuildSnapshot(_connectionString, mode, cached, token,
                 OwnedNonce, displayed), token);
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             if (poll && !CanPublishOwnedPoll()) return;
+            if (!OwnsCurrentProjection(data.Cursor))
+                throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
             if (data.Day != DateTime.Today)
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите сводку.");
             if (OwnedNonce is not null)
@@ -221,6 +239,8 @@ public partial class DirectorView : UserControl
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             ExportButton.IsEnabled = _exportCancellation is null;
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+            if (!OwnsCurrentProjection(data.Cursor))
+                throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
             _snapshots[mode] = data;
             _snapshotReady = true;
             StartupTrace.Mark("director_load_end");
@@ -342,7 +362,7 @@ public partial class DirectorView : UserControl
     {
         // Like Python cellDoubleClicked: only the row actually clicked may open.
         // Header, scrollbar and empty background must not open an old selection.
-        if (!_snapshotReady || e.ChangedButton != MouseButton.Left ||
+        if (!_snapshotReady || !OwnsCurrentProjection(_ownedCursor) || e.ChangedButton != MouseButton.Left ||
             e.OriginalSource is not DependencyObject source ||
             ItemsControl.ContainerFromElement(DirectorGrid, source) is not DataGridRow container ||
             container.Item is not DirectorPreviewRow row)
@@ -353,7 +373,7 @@ public partial class DirectorView : UserControl
     /// <summary>Экспорт сводки — xlsx, из зафиксированного порядка строк.</summary>
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
-        if (!_snapshotReady || _exportCancellation is not null) return;
+        if (!_snapshotReady || _exportCancellation is not null || !OwnsCurrentProjection(_ownedCursor)) return;
         var generation = _loadGeneration;
         var displayed = _ownedCursor;
         var source = DirectorGrid.ItemsSource;
@@ -365,7 +385,8 @@ public partial class DirectorView : UserControl
         bool CurrentExport() => !token.IsCancellationRequested && IsLoaded && IsVisible &&
             _snapshotReady && generation == _loadGeneration &&
             ReferenceEquals(source, DirectorGrid.ItemsSource) &&
-            displayed is { IsPartial: false } && ReferenceEquals(displayed, _ownedCursor);
+            displayed is { IsPartial: false } && ReferenceEquals(displayed, _ownedCursor) &&
+            OwnsCurrentProjection(displayed);
         try
         {
             ExportButton.IsEnabled = false;

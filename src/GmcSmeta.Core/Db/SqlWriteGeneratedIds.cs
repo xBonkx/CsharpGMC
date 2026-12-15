@@ -57,14 +57,31 @@ internal static class SqlWriteGeneratedIds
     internal const string FixtureColumnDdl =
         "ALTER TABLE dbo.gmc_write_operations ADD generated_identity varbinary(max) NULL;";
 
-    private const string FixtureColumnExists = """
-        EXISTS(SELECT 1 FROM sys.columns
-            WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U') AND name=N'generated_identity'
-              AND system_type_id=TYPE_ID(N'varbinary') AND user_type_id=system_type_id
-              AND max_length=-1 AND is_nullable=1 AND is_computed=0)
+    private const string FixtureColumnLookup = """
+        FROM sys.columns
+        WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U') AND name=N'generated_identity'
+        """;
+    private const string FixtureColumnExists = "EXISTS(SELECT 1 " + FixtureColumnLookup + """
+         AND system_type_id=TYPE_ID(N'varbinary') AND user_type_id=system_type_id
+         AND max_length=-1 AND is_nullable=1 AND is_computed=0)
         """;
     internal const string RequireFixtureColumnSql = "IF NOT " + FixtureColumnExists +
         " THROW 51006,'Generated identity slot is not installed for this fixture',1; ";
+
+    internal static bool IsFixtureColumnInstalled(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        using var cmd = new SqlCommand("SELECT CASE WHEN " + FixtureColumnExists + " THEN 1 WHEN EXISTS(SELECT 1 " +
+            FixtureColumnLookup + ") THEN -1 ELSE 0 END;", conn, tx);
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        return DecodeFixtureColumnState(SqlReadCancellation.Scalar(cmd, token));
+    }
+
+    internal static bool DecodeFixtureColumnState(object? raw) => SqlInteger.RequireInt64(raw) switch
+    {
+        0 => false,
+        1 => true,
+        _ => throw new InvalidDataException("Malformed generated identity slot in the owned fixture.")
+    };
 
     internal static byte[]? Read(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, int count,
         CancellationToken token) => ReadPayload(conn, tx, intent, PayloadBytes(count), token);

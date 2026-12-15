@@ -158,6 +158,8 @@ Scoped прямой ввод этапа ([PR #132](https://github.com/xBonkx/Csh
 
 ## Проверять связи по исходной принадлежности и после записи
 
+Различайте отсутствие optional artifact slot, неверную физическую форму и валидный slot. Exact opt-in записывайте в намерение; после него не смешивайте повреждённую/пропавшую квитанцию со старым v1. ID из разных таблиц могут численно совпадать, храните роли. Используйте default SqlClient buffered GetString как explicit fast path only для уже подтверждённых non-sequential readers. [Доказательства](S1_REMAINING_STEPS_20261214.md).
+
 Проверку старых прав и исходной graph доводите до terminal afterimage после последней записи, не только DML OUTPUT. Для сохранения существующего документа сравнивайте bounded ожидаемый состав с exact active owner; для структуры reuse keyed OUTPUT temp map, для интерфейса держите результата записи на исходном owner, пока подтверждает свежая проекция нужного ID. [Доказательства](S1_REMAINING_STEPS_20261214.md).
 
 Перед добавлением opt-in adapter registry поддерживайте каждую точно перечисленную предыдущую схему ключей, не разрешайте произвольные лишние записи по одному счётчику. Старый complete набор не открывает новый маршрут; только новый exact enabled ordinal key плюс native owned capability и typed slot дают допуск. Первую связанную закупку создавайте из frozen absence по тому же FIFO и храните её физический ID в protected operation receipt. [Доказательства](S1_REMAINING_STEPS_20261214.md).

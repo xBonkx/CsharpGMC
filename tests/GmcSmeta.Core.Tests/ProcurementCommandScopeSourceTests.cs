@@ -28,7 +28,8 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("_snapshotCanWrite = _scopedBuyNonce is null && accepted.CanWrite;", load);
         Assert.Contains("BuyGrid.IsReadOnly = !_snapshotCanWrite;", load);
         var sql = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
-        Assert.Contains("SystemChoicesQuery + \";\\n\" + BuyWriteScope", sql);
+        Assert.Contains("SystemChoicesQuery + \";\\n\"", sql);
+        Assert.Contains("(includeProcurementIdentity ? OwnedBuyWriteScope : BuyWriteScope), conn, tx)", sql);
         Assert.Contains("var canWrite = snapshot.CanWrite && SqlSchemaCompatibility.IsWritablePilot", sql);
         Assert.Contains("CanWrite = canWrite, WriteBaseline = baseline", sql);
         Assert.Contains("captureWriteBaseline: true", load);
@@ -449,7 +450,8 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("MessageBoxImage.Warning, MessageBoxResult.No", extras);
         Assert.Contains("deleteSelection == _scopedBuySelectionVersion", navigation);
         Assert.Contains("await DeleteScopedExtrasAsync(selected)", navigation);
-        Assert.Contains("if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate) return false;", incremental);
+        Assert.Contains("if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate", incremental);
+        Assert.Contains("or SqlServerProcurement.OwnedLinkedNoteCreate) return false;", incremental);
         Assert.Contains("deletion.MatchesReadback(current, _scopedBuySession, result)", owner);
         Assert.Contains("if (!historyRetained || irreversible)", owner);
         Assert.Contains("ReadExtraDeleteProof(conn, tx, contract, plan, default, procurementIds).Digest != proof", deletion);
@@ -695,4 +697,56 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("CONVERT(varbinary(max),w.details)=CONVERT(varbinary(max),pair.audit_details)", creation);
         Assert.Contains("CONVERT(nvarchar(20),pr.id)+N']'+@marker", creation);
     }
+    [Fact]
+    public void OwnedExtraCreationBindsProtectedIdentityToIntentAndNeverFallsBackForThatIntent()
+    {
+        var creation = Source("GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraCreate.cs");
+        Assert.Contains("SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct)", creation);
+        Assert.Contains("Field(\"extra_protected_identity\", true)", creation);
+        Assert.Contains("GeneratedIdentity = requiresProtectedIdentity", creation);
+        Assert.Contains("new ExtraGeneratedIdentity(result.Id.Value, result.CreatedSystemId.Value, result.CreatedProcurementId)", creation);
+        var branch = creation[creation.IndexOf("if (requiresProtectedIdentity || receipt.GeneratedIdentity is not null)", StringComparison.Ordinal)
+                              ..creation.IndexOf("// Compatibility only", StringComparison.Ordinal)];
+        Assert.Contains("if (payload is null || receipt.GeneratedIdentity is { } emitted", branch);
+        Assert.Contains("ReadCreatedId(conn, tx, token, proof.SystemId, proof.ProcurementId) == proof.PositionId", branch);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(42L)]
+    public void OwnedExtraCreationProofKeepsNativeRolesAndRejectsOtherOperations(long? procurement)
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        SqlWriteIntent Intent(Guid operation, Guid client, Guid protocol, string desired = "create_extra") =>
+            new(operation, client, SqlServerProcurement.OwnedExtraCreate.FixtureKind,
+                [new(new(SqlWriteEntity.Contract, 1, "extra_create"), SqlWriteValue.From(null), SqlWriteValue.From(desired))],
+                protocolEpoch: protocol);
+        var intent = Intent(Guid.NewGuid(), session, epoch);
+        var keys = new SqlServerProcurement.ExtraGeneratedIdentity(42, 42, procurement);
+        var payload = keys.Encode(intent, nonce);
+        Assert.Equal(keys, SqlServerProcurement.ExtraGeneratedIdentity.Decode(payload, intent, nonce));
+        Assert.Throws<InvalidDataException>(() => SqlServerProcurement.ExtraGeneratedIdentity.Decode(payload, intent, Guid.NewGuid().ToString("N")));
+        Assert.Throws<InvalidDataException>(() => SqlServerProcurement.ExtraGeneratedIdentity.Decode(payload, Intent(Guid.NewGuid(), session, epoch), nonce));
+        Assert.Throws<InvalidDataException>(() => SqlServerProcurement.ExtraGeneratedIdentity.Decode(payload, Intent(intent.OperationId, Guid.NewGuid(), epoch), nonce));
+        Assert.Throws<InvalidDataException>(() => SqlServerProcurement.ExtraGeneratedIdentity.Decode(payload, Intent(intent.OperationId, session, Guid.NewGuid()), nonce));
+        Assert.Throws<InvalidDataException>(() => SqlServerProcurement.ExtraGeneratedIdentity.Decode(payload, Intent(intent.OperationId, session, epoch, "different"), nonce));
+        Assert.Throws<InvalidDataException>(() => SqlServerProcurement.ExtraGeneratedIdentity.Decode(payload[..^1], intent, nonce));
+        Assert.Throws<InvalidDataException>(() => (keys with { ProcurementId = 0 }).Encode(intent, nonce));
+    }
+
+    [Fact]
+    public void ExtraGeneratedIdentityAdmissionDoesNotConfuseMalformedSlotWithLegacyAbsence()
+    {
+        var helper = Source("GmcSmeta.Core/Db/SqlWriteGeneratedIds.cs");
+        Assert.Contains("FixtureColumnExists + \" THEN 1 WHEN EXISTS(SELECT 1 \"", helper);
+        Assert.Contains("FixtureColumnLookup + \") THEN -1 ELSE 0 END;\"", helper);
+        Assert.False(SqlWriteGeneratedIds.DecodeFixtureColumnState(0));
+        Assert.True(SqlWriteGeneratedIds.DecodeFixtureColumnState(1));
+        Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.DecodeFixtureColumnState(-1));
+        Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.DecodeFixtureColumnState(2));
+        Assert.Throws<InvalidCastException>(() => SqlWriteGeneratedIds.DecodeFixtureColumnState(null));
+    }
+
 }

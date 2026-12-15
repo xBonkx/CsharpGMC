@@ -1,4 +1,5 @@
 using System.Data;
+using System.IO;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -48,7 +49,8 @@ public static partial class SqlServerProcurement
                 checked((long)displayed.Snapshot.Systems.Select(s => (int?)s.Order).Max().GetValueOrDefault(-1) + 1))
                 throw new SqlWriteDependencyException("Состав разделов изменился. Обновите закупки.");
             return new OwnedExtraCreate(nonce, cursor, identity, selectedSystem, destination,
-                name, unit, quantity, cost, operation, session);
+                name, unit, quantity, cost, operation, session,
+                SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct));
         }, token);
     }
 
@@ -124,11 +126,12 @@ public static partial class SqlServerProcurement
         private readonly string name, unit;
         private readonly decimal quantity;
         private readonly decimal? cost;
+        private readonly bool requiresProtectedIdentity;
         private long? confirmedPositionId, confirmedSystemId, confirmedProcurementId;
 
         internal OwnedExtraCreate(string nonce, SqlWriteFeedCursor cursor, SqlSectionIdentity identity,
             long? selectedSystem, ExtraDestination destination, string name, string unit, decimal quantity,
-            decimal? cost, Guid operation, Guid session)
+            decimal? cost, Guid operation, Guid session, bool requiresProtectedIdentity)
         {
             if (ValidateExtra(name, unit, quantity, cost) is { } problem) throw new ArgumentException(problem);
             if (!Guid.TryParseExact(nonce, "N", out _) || cursor.IsPartial ||
@@ -149,6 +152,7 @@ public static partial class SqlServerProcurement
             this.unit = unit.Trim();
             this.quantity = quantity;
             this.cost = cost;
+            this.requiresProtectedIdentity = requiresProtectedIdentity;
             SqlWriteExpectation Field(string field, object? value) =>
                 new(new(SqlWriteEntity.Contract, identity.ContractId, field), SqlWriteValue.From(value));
             Intent = new(operation, session, Kind,
@@ -160,7 +164,9 @@ public static partial class SqlServerProcurement
                     Field("extra_system_order", destination.System?.Order), Field("extra_new_system_order", destination.NewSystemOrder),
                     Field("extra_position_order", destination.NextPositionOrder), Field("extra_name", this.name),
                     Field("extra_unit", this.unit), Field("extra_qty", (double)quantity), Field("extra_cost", (double?)cost)
-                ]), protocolEpoch: cursor.ProtocolEpoch);
+                ]).Concat(requiresProtectedIdentity
+                    ? [Field("extra_protected_identity", true)]
+                    : Array.Empty<SqlWriteExpectation>()), protocolEpoch: cursor.ProtocolEpoch);
         }
 
         private void RequireIntent(SqlWriteIntent intent)
@@ -193,7 +199,13 @@ public static partial class SqlServerProcurement
                 ReadExtraDeleteOwner(conn, tx, contract, default) != identity)
                 throw new InvalidDataException("Созданная строка не соответствует точным исходным реквизитам.");
             var change = intent.Changes.Single();
-            var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)]);
+            var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
+            {
+                GeneratedIdentity = requiresProtectedIdentity
+                    ? new ExtraGeneratedIdentity(result.Id.Value, result.CreatedSystemId.Value, result.CreatedProcurementId)
+                        .Encode(intent, FixtureNonce)
+                    : null
+            };
             confirmedPositionId = result.Id;
             confirmedSystemId = result.CreatedSystemId;
             confirmedProcurementId = result.CreatedProcurementId;
@@ -286,9 +298,23 @@ public static partial class SqlServerProcurement
         internal long? CaptureConfirmedId(SqlConnection conn, SqlTransaction tx, SqlWriteFeedCursor next,
             SqlWriteExecutionResult result, CancellationToken token)
         {
-            SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
+            var receipt = SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
             if (!next.IsCompletedContinuationOf(cursor) || !ExtraReadbackOwnerMatches(conn, tx, identity, token))
                 return null;
+            if (requiresProtectedIdentity || receipt.GeneratedIdentity is not null)
+            {
+                var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent, ExtraGeneratedIdentity.PayloadBytes,
+                    token);
+                if (payload is null || receipt.GeneratedIdentity is { } emitted && !emitted.AsSpan().SequenceEqual(payload))
+                    return null;
+                var proof = ExtraGeneratedIdentity.Decode(payload, Intent, FixtureNonce);
+                if (cost.HasValue != proof.ProcurementId.HasValue)
+                    return null;
+                return ReadCreatedId(conn, tx, token, proof.SystemId, proof.ProcurementId) == proof.PositionId
+                    ? proof.PositionId : null;
+            }
+
+            // Compatibility only for a v1 command prepared on a slotless fixture.
             // Normal ACK carries the captured keys. A fresh cost-bearing recovery
             // must match the durable pair in the audit; old marker-only audits
             // cannot prove a procurement PK and must not accept a replacement row.
@@ -304,4 +330,55 @@ public static partial class SqlServerProcurement
                 evidence.PositionId is long id && current.Snapshot.Rows.Count(r => r.PositionId == id) == 1;
         }
     }
+    // Ordered roles, not a set: a position, system and procurement row may
+    // have the same numeric key in three independent SQL namespaces.
+    internal readonly record struct ExtraGeneratedIdentity(long PositionId, long SystemId, long? ProcurementId)
+    {
+        private const int Version = 3;
+        internal static int PayloadBytes => SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch: true)
+            - sizeof(int) + 16 + 3 * sizeof(long);
+
+        internal byte[] Encode(SqlWriteIntent intent, string nonce)
+        {
+            Validate();
+            if (intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty)
+                throw new InvalidDataException("Generated extra identity requires an admitted epoch.");
+            using var buffer = new MemoryStream(PayloadBytes);
+            using var writer = new BinaryWriter(buffer);
+            SqlWriteBinaryCodec.WriteJournalIdentity(writer, Version, intent.OperationId, intent.ClientSessionId,
+                epoch, intent.RequestFingerprint);
+            SqlWriteBinaryCodec.WriteGuid(writer, Owner(nonce));
+            writer.Write(PositionId);
+            writer.Write(SystemId);
+            writer.Write(ProcurementId.GetValueOrDefault());
+            return buffer.ToArray();
+        }
+
+        internal static ExtraGeneratedIdentity Decode(byte[] payload, SqlWriteIntent intent, string nonce)
+        {
+            if (payload.Length != PayloadBytes || intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty)
+                throw new InvalidDataException("Invalid generated extra identity size or epoch.");
+            using var reader = new BinaryReader(new MemoryStream(payload, writable: false));
+            if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, Version, intent.OperationId, intent.ClientSessionId,
+                    epoch, intent.RequestFingerprint) || SqlWriteBinaryCodec.ReadGuid(reader) != Owner(nonce))
+                throw new InvalidDataException("Generated extra identity belongs to another operation or fixture.");
+            var position = reader.ReadInt64();
+            var system = reader.ReadInt64();
+            var procurement = reader.ReadInt64();
+            var value = new ExtraGeneratedIdentity(position, system, procurement == 0 ? null : procurement);
+            value.Validate();
+            return value;
+        }
+
+        private void Validate()
+        {
+            if (PositionId <= 0 || SystemId <= 0 || ProcurementId is <= 0)
+                throw new InvalidDataException("Invalid generated extra native keys.");
+        }
+
+        private static Guid Owner(string nonce) => SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)
+            ? Guid.ParseExact(nonce, "N")
+            : throw new InvalidDataException("Generated extra identity requires a canonical fixture owner.");
+    }
+
 }

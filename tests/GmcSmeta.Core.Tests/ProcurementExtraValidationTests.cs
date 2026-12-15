@@ -48,9 +48,13 @@ public sealed class ProcurementExtraValidationTests
         var destination = new SqlServerProcurement.ExtraDestination(system, 2, null);
         var session = Guid.NewGuid();
         var operation = Guid.NewGuid();
-        SqlServerProcurement.OwnedExtraCreate Create(string name = "Extra", decimal? cost = null) =>
-            new(nonce, cursor, identity, 3, destination, name, "шт", 2m, cost, operation, session);
+        SqlServerProcurement.OwnedExtraCreate Create(string name = "Extra", decimal? cost = null, bool protectedIdentity = false) =>
+            new(nonce, cursor, identity, 3, destination, name, "шт", 2m, cost, operation, session, protectedIdentity);
         var command = Create();
+        var protectedCommand = Create(protectedIdentity: true);
+        Assert.NotEqual(command.Intent.RequestFingerprint, protectedCommand.Intent.RequestFingerprint);
+        Assert.DoesNotContain(command.Intent.Expectations, x => x.Target.Field == "extra_protected_identity");
+        Assert.Contains(protectedCommand.Intent.Expectations, x => x.Target.Field == "extra_protected_identity");
         Assert.NotEqual(command.Intent.RequestFingerprint, Create("Peer").Intent.RequestFingerprint);
         Assert.NotEqual(command.Intent.RequestFingerprint, Create(cost: 0m).Intent.RequestFingerprint);
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);

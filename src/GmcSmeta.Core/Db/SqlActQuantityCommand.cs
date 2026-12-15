@@ -102,14 +102,18 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(original.OtherLines.Length>PeerEvidenceRowBudget(original.Rows,original.FullFormulaScope))
             throw new SqlWriteDependencyException("Complete KS quantity exceeds the exact receipt target budget.");
     }
-    internal static string? ReadBoundedFormula(IDataRecord reader,int ordinal,SqlFeedProjectionBudget budget)
+    internal static string? ReadBoundedFormula(IDataRecord reader,int ordinal,SqlFeedProjectionBudget budget,
+        bool alreadyBuffered=false)
     {
         if(reader.IsDBNull(ordinal)) return null;
-        var characters=reader.GetChars(ordinal,0,null,0,0);
+        // SqlClient 6.1.7 normally creates a char[] even for a null-buffer GetChars probe.
+        // Our default reader already has the string; keep the length-first path for other callers.
+        var buffered=alreadyBuffered ? reader.GetString(ordinal) : null;
+        var characters=buffered?.Length ?? reader.GetChars(ordinal,0,null,0,0);
         if(characters>1024)
             throw new SqlWriteDependencyException("Formula outside exact reviewed graph.");
         budget.Charge(characters);
-        return reader.GetString(ordinal);
+        return buffered ?? reader.GetString(ordinal);
     }
 
     internal sealed record OtherLine(long LineId,long ActId,long PositionId,SqlWriteValue Quantity,
@@ -617,7 +621,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 if(reader.IsDBNull(3)||reader.IsDBNull(7)||reader.IsDBNull(8))
                     throw new SqlWriteDependencyException("Exact native line evidence unavailable.");
                 quantity=Native(3);
-                formula=ReadBoundedFormula(reader,9,formulaBudget) ??
+                formula=ReadBoundedFormula(reader,9,formulaBudget,alreadyBuffered:true) ??
                     throw new SqlWriteDependencyException("Exact native line formula unavailable.");
                 if(!fullFormulaScope && formula.Length!=0)
                     throw new SqlWriteDependencyException("Formula outside exact reviewed graph.");
@@ -662,7 +666,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 if(!double.IsFinite(value)) throw new SqlWriteDependencyException("Other-act native money is invalid.");
                 return SqlWriteValue.From(value);
             }
-            var formula=ReadBoundedFormula(reader,6,formulaBudget);
+            var formula=ReadBoundedFormula(reader,6,formulaBudget,alreadyBuffered:true);
             otherLines.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
                 SqlInteger.ReadInt64(reader,2),SqlWriteValue.From(amount),NativeMoney(4),NativeMoney(5),SqlWriteValue.From(formula)));
         }
@@ -678,7 +682,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 if(extras.Count==MaxFixedExtras || Enumerable.Range(2,3).Any(reader.IsDBNull))
                     throw new SqlWriteDependencyException("Extra formulas or incomplete fixed-extra evidence.");
                 var qty=reader.GetDouble(2);
-                var formula=ReadBoundedFormula(reader,5,formulaBudget);
+                var formula=ReadBoundedFormula(reader,5,formulaBudget,alreadyBuffered:true);
                 if(formula is null || (!ActQuantityInput.MatchesIndependentFormula(formula,qty) && !formula.Contains('@')))
                     throw new SqlWriteDependencyException("Extra formulas or incomplete fixed-extra evidence.");
                 var price=reader.GetDouble(3);

@@ -37,6 +37,12 @@ public sealed class DirectorReadLifecycleTests
             root = root.Parent;
         Assert.NotNull(root);
         var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "DirectorView.xaml.cs"));
+        var shell = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.xaml.cs"));
+        Assert.Contains("ScopedShellNonce == nonce ? ScopedShellCursor : null", shell);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(_ownedCursor, RequireCurrentOwnerCursor())", code);
+        Assert.Contains("!OwnsCurrentProjection(data.Cursor)", code);
+        Assert.Contains("OwnsCurrentProjection(_ownedCursor)", code);
+        Assert.Contains("OwnsCurrentProjection(displayed)", code);
         Assert.Contains("_snapshots.GetValueOrDefault(mode)", code);
         Assert.Contains("_snapshots.Clear();", code);
         Assert.Contains("SqlServerDirector.ReadOwned(connectionString, nonce, mode, displayed, token,", code);
