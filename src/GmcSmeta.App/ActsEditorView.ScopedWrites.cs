@@ -97,19 +97,18 @@ public partial class ActsEditorView
             try
             {
                 var original=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
-                    acts.Single(a=>a.Id==actId),details,sheet,token);
+                    acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false);
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind)) signature=original;
                 if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
-                {
-                    if(original.Header.Identity.ExplicitGroup is null) deletion=original;
-                    else if(original.LegalScope is { } legal)
-                        try
-                        {
-                            _=SqlServerKsExplicitGroups.PlanDraftDeletion(legal,contractId,actId);
-                            deletion=original;
-                        }
-                        catch(InvalidOperationException) { /* group or signed history prevents deletion */ }
-                }
+                    try
+                    {
+                        if(original.Header.Identity.ExplicitGroup is not null)
+                            _=SqlServerKsExplicitGroups.PlanDraftDeletion(original.LegalScope ??
+                                throw new SqlWriteDependencyException("Нет проверенного состава КС-3."),contractId,actId);
+                        deletion=original with { DeletionLinesDigest=SqlActLifecycleCommand.ReadNativeDeletionLines(
+                            conn,tx,actId,original.LineCount,token) };
+                    }
+                    catch(InvalidOperationException) { /* unsupported deletion must not disable signing */ }
             }
             catch(SqlWriteDependencyException) { /* unsupported lifecycle scope */ }
         if(!details.Signed && enabled.Contains(SqlActChargeCommand.FixtureKind))
