@@ -530,6 +530,25 @@ public static partial class SqlServerWorkspace
     public static bool UpdateContract(string connectionString, long id,
         ContractProperties properties, string expectedRevision, ContractHeaderScope? original = null)
     {
+        var value = NormalizeContractProperties(id, properties);
+        RequirePilotDatabase(connectionString);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        // Only ordinary title/note/tag edits have a narrow scope. Changes
+        // to legal/financial identity retain the strict global guard.
+        var scoped = original is not null && IsOrdinaryContractHeaderEdit(original, value);
+        if (scoped) LockHeaderRevision(conn, tx, expectedRevision, original!.Revision);
+        else CheckRevision(conn, tx, expectedRevision);
+        if (original is not null && original.Revision != expectedRevision)
+            throw new DBConcurrencyException("Свойства этого документа изменились. Откройте их заново.");
+        if (!ApplyContractProperties(conn, tx, id, value, original)) return false;
+        BumpRevision(conn, tx);
+        tx.Commit();
+        return true;
+    }
+
+    private static ContractProperties NormalizeContractProperties(long id, ContractProperties properties)
+    {
         if (properties is null) throw new ArgumentNullException(nameof(properties));
         if (properties.Kind is not ("kp" or "main" or "dop"))
             throw new ArgumentException("Недопустимый тип документа.");
@@ -542,14 +561,14 @@ public static partial class SqlServerWorkspace
             value.Date.Length > 32 || value.Name.Length > 255 || value.Form.Length > 32 ||
             value.VatRate is < 0m or > 100m)
             throw new ArgumentException("Некорректные реквизиты документа.");
-        RequirePilotDatabase(connectionString);
-        using var conn = SqlServerDatabase.Open(connectionString);
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        // Only ordinary title/note/tag edits have a narrow scope. Changes
-        // to legal/financial identity retain the strict global guard.
-        var scoped = original is not null && IsOrdinaryContractHeaderEdit(original, value);
-        if (scoped) LockHeaderRevision(conn, tx, expectedRevision, original!.Revision);
-        else CheckRevision(conn, tx, expectedRevision);
+        return value;
+    }
+
+    // The caller supplies admission, a transaction and normalized values. Keep
+    // dependency checks, DML and audit in this transaction; no protocol or commit.
+    private static bool ApplyContractProperties(SqlConnection conn, SqlTransaction tx, long id,
+        ContractProperties value, ContractHeaderScope? original)
+    {
         RequireKpActive(conn, tx, id);
 
         ContractInfo old;
@@ -581,7 +600,7 @@ public static partial class SqlServerWorkspace
 
         if (original is not null)
         {
-            if (original.Revision != expectedRevision || original.Info != old ||
+            if (original.Info != old ||
                 original.Document.Id != id || original.Document.ObjectId != old.ObjectId)
                 throw new DBConcurrencyException("Свойства этого документа изменились. Откройте их заново.");
             RequireOriginalDocumentMetadata(conn, tx, original.Document);
@@ -697,8 +716,6 @@ public static partial class SqlServerWorkspace
                 validateNewAnnex: old.Kind != "main" && value.Kind == "main" ||
                     linkChanged && value.Kind == "dop");
         Log(conn, tx, "contract", id, "update", string.Join("; ", details), id, old.ObjectId);
-        BumpRevision(conn, tx);
-        tx.Commit();
         return true;
     }
 

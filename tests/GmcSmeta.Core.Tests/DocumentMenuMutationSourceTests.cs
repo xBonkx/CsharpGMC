@@ -84,6 +84,39 @@ public sealed class DocumentMenuMutationSourceTests
     }
 
     [Fact]
+    public void ContractPropertiesUsesOneCallerOwnedTransactionKernel()
+    {
+        var route = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.cs").Split(
+            "public static bool UpdateContract(", StringSplitOptions.None)[1].Split(
+            "public static bool SetKpPhase(", StringSplitOptions.None)[0];
+        var boundary = route.IndexOf("private static bool ApplyContractProperties(", StringComparison.Ordinal);
+        Assert.True(boundary >= 0);
+        var wrapper = route[..boundary];
+        var kernel = route[boundary..];
+        Assert.Contains("BeginTransaction(IsolationLevel.Serializable)", wrapper);
+        Assert.Contains("LockHeaderRevision(conn, tx, expectedRevision", wrapper);
+        Assert.Contains("CheckRevision(conn, tx, expectedRevision)", wrapper);
+        Assert.Contains("if (!ApplyContractProperties(conn, tx, id, value, original)) return false;", wrapper);
+        Assert.Contains("BumpRevision(conn, tx);", wrapper);
+        Assert.Contains("tx.Commit();", wrapper);
+        Assert.DoesNotContain("UPDATE dbo.contracts", wrapper);
+        Assert.Contains("RequireKpActive(conn, tx, id)", kernel);
+        Assert.Contains("WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", kernel);
+        Assert.Contains("original.Info != old", kernel);
+        Assert.Contains("RequireOriginalDocumentMetadata(conn, tx, original.Document)", kernel);
+        Assert.Contains("RequireOriginalTags(conn, tx, old.Form, value.Form, original.Tags)", kernel);
+        Assert.Contains("CompanyVat(conn, tx, newCompany)", kernel);
+        Assert.Contains("SqlServerKsExplicitGroups.Read(conn, tx", kernel);
+        Assert.Contains("SqlServerAgreements.AttachNewDocument(conn, tx", kernel);
+        Assert.Contains("if (changes.Count == 0) return false;", kernel);
+        Assert.Contains("UPDATE dbo.contracts", kernel);
+        Assert.DoesNotContain("BeginTransaction", kernel);
+        Assert.DoesNotContain("expectedRevision", kernel);
+        Assert.DoesNotContain("BumpRevision", kernel);
+        Assert.DoesNotContain("Commit()", kernel);
+    }
+
+    [Fact]
     public void RatePreviewDoesNotReadNewRevisionAtApply()
     {
         var code = Source("GmcSmeta.App", "RateTransferDialog.xaml.cs");

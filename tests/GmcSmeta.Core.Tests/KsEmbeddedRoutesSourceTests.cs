@@ -142,6 +142,10 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("expectedCursor.IsPartial", admission);
         Assert.Contains("exactAct: true, scopedReadNonce: nonce", admission);
         Assert.DoesNotContain("scopedEditable: true", admission);
+        Assert.Contains("SqlServerActs.ActInfo expectedAct", admission);
+        Assert.Contains("expectedAct.ContractId", admission);
+        Assert.Contains("expectedAct.Id", admission);
+
 
         var snapshot = source.IndexOf("private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync", StringComparison.Ordinal);
         Assert.True(snapshot >= 0);
@@ -152,6 +156,13 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("cursor.IsCompletedContinuationOf(target.Cursor)", gate);
         Assert.Contains("scope.LegalAgreementId != target.AgreementId", gate);
         Assert.Contains("a.ContractId == target.SourceDocumentId && a.Id == target.ActId", gate);
+        var readResult = source.IndexOf("var loaded = prefetched ??", StringComparison.Ordinal);
+        var exactOriginal = source.IndexOf("loaded.Acts.SingleOrDefault(a => a.Id == linked.ExpectedAct.Id) != linked.ExpectedAct",
+            StringComparison.Ordinal);
+        var publish = source.IndexOf("ApplyActSnapshot(loaded);", StringComparison.Ordinal);
+        Assert.True(readResult >= 0 && exactOriginal > readResult && publish > exactOriginal);
+        Assert.Contains("if (linked is not null && _publishedActId == 0)", source[readResult..publish]);
+
     }
 
     [Fact]
@@ -165,6 +176,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("!ReferenceEquals(target.Cursor, overview.ScopedOverviewCursor)", host);
         Assert.Contains("StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || StaleTarget()", host);
         Assert.Contains("editor.BindOwnedLinkedSchema32ReadOnlyAsync", host);
+        Assert.Contains("target.OverviewDocumentId, target.AgreementId, target.Act, target.Cursor", host);
         Assert.DoesNotContain("editor.Bind(", host);
         Assert.DoesNotContain("BindOwnedSchema32ReadOnlyAsync", host);
         var view = Source("AllContractActsWindow.xaml.cs");

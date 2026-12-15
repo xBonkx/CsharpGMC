@@ -63,7 +63,8 @@ public sealed class SqlServerSectionsTests
         Assert.NotNull(plan);
         Assert.Equal(expectedParent, plan.ParentId);
         Assert.Equal(expectedParentName, plan.ParentName);
-        Assert.Equal<long>([10, 40, 50, 20, 30], plan.ExistingIds);
+        Assert.Equal<long>([10, 40, 50, 20, 30], plan.ExistingRows.Select(row => row.Id));
+        Assert.Equal<long?>([null, 10, 10, null, 20], plan.ExistingRows.Select(row => row.ParentId));
         Assert.Equal(expectedIndex, plan.InsertionIndex);
     }
 
@@ -73,7 +74,7 @@ public sealed class SqlServerSectionsTests
         Assert.True(SqlServerDatabase.TryPlanSectionInsertion([], false, null, out var first, out var error), error);
         Assert.NotNull(first);
         Assert.Null(first.ParentId);
-        Assert.Empty(first.ExistingIds);
+        Assert.Empty(first.ExistingRows);
         Assert.Equal(0, first.InsertionIndex);
         Assert.False(SqlServerDatabase.TryPlanSectionInsertion([], true, 99, out var missing, out error));
         Assert.Null(missing);
@@ -113,11 +114,11 @@ public sealed class SqlServerSectionsTests
             .ToArray();
         Assert.True(SqlServerDatabase.TryPlanSectionInsertion(source, true, roots * 2 - 1, out var plan, out var error), error);
         Assert.NotNull(plan);
-        Assert.Equal(roots * 2, plan.ExistingIds.Count);
+        Assert.Equal(roots * 2, plan.ExistingRows.Count);
         Assert.Equal(roots - 1L, plan.ParentId);
         Assert.Equal(roots * 2 - 2, plan.InsertionIndex);
-        Assert.Equal(roots * 2 - 1L, plan.ExistingIds[plan.InsertionIndex - 1]);
-        Assert.Equal((long)roots, plan.ExistingIds[plan.InsertionIndex]);
+        Assert.Equal(roots * 2 - 1L, plan.ExistingRows[plan.InsertionIndex - 1].Id);
+        Assert.Equal((long)roots, plan.ExistingRows[plan.InsertionIndex].Id);
     }
 
     [Fact]
@@ -131,8 +132,44 @@ public sealed class SqlServerSectionsTests
             sql.IndexOf("public static SaveResult RenameSection(", StringComparison.Ordinal)];
         var plan = route.IndexOf("TryPlanSectionInsertion(original, subsection, anchorSystemId", StringComparison.Ordinal);
         Assert.True(plan >= 0);
-        Assert.True(plan < route.IndexOf("INSERT INTO dbo.systems", StringComparison.Ordinal));
+        Assert.True(plan < route.IndexOf("InsertSectionInTransaction(conn, tx, contractId, cleanName, plan)", StringComparison.Ordinal));
         Assert.DoesNotContain("groups.FirstOrDefault", route);
+    }
+
+    [Fact]
+    public void SectionInsertUsesTransactionOwnedKernelAndChecksFinalNativeRows()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerSections.cs"));
+        var legacy = sql.IndexOf("public static InsertSectionResult AddSection(", StringComparison.Ordinal);
+        var kernel = sql.IndexOf("internal static SectionInsertionEvidence InsertSectionInTransaction(", StringComparison.Ordinal);
+        var rename = sql.IndexOf("public static SaveResult RenameSection(", StringComparison.Ordinal);
+        Assert.True(0 <= legacy && legacy < kernel && kernel < rename);
+        var wrapper = sql[legacy..kernel];
+        Assert.Contains("InsertSectionInTransaction(conn, tx, contractId, cleanName, plan)", wrapper);
+        Assert.Contains("RequireDocumentBaseline(conn, tx", wrapper);
+        Assert.Contains("KpArchiveExistsForContractSql", wrapper);
+        Assert.Contains("INSERT INTO dbo.change_log", wrapper);
+        Assert.Contains("DocumentWriteReceipt(conn, tx", wrapper);
+        Assert.Contains("tx.Commit()", wrapper);
+        Assert.DoesNotContain("INSERT INTO dbo.systems", wrapper);
+        var dml = sql[kernel..rename];
+        Assert.Contains("ReferenceEquals(tx.Connection, conn)", dml);
+        Assert.Contains("OUTPUT INSERTED.id INTO @created", dml);
+        Assert.Contains("reader.NextResult()", dml);
+        Assert.Contains("SqlDmlCount.Execute(renumber, VerifyInsertedSectionSql)", dml);
+        Assert.Contains("sy.[order]<>o.ord", dml);
+        Assert.Contains("parent_id BIGINT NULL", dml);
+        Assert.Contains("sy.parent_id<>o.parent_id", dml);
+        Assert.Contains("sy.parent_id IS NULL AND o.parent_id IS NOT NULL", dml);
+        Assert.Contains("sy.parent_id IS NOT NULL AND o.parent_id IS NULL", dml);
+        Assert.Contains("sy.id=@id", dml);
+        Assert.Contains("CONVERT(varbinary(max),CONVERT(nvarchar(max),sy.name))", dml);
+        Assert.Contains("sy.parent_id IS NULL AND @parent IS NULL", dml);
+        Assert.DoesNotContain("Commit(", dml);
+        Assert.DoesNotContain("meta.rev", dml);
     }
 
     [Fact]
