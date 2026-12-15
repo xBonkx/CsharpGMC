@@ -1005,9 +1005,17 @@ internal static class SqlSchema32FinancialFieldsChecks
             "Exact calculator note seed missing or normalized.");
         Refuse<ArgumentException>(()=>ManualTransport(A(),-15m));
         var staleNote=ManualTransport(transportOriginal,-15m);
+        var independentBasis=A();
+        var independentArticle=Article(independentBasis,SqlTotalsArticle.OtherCost,937m);
         var peerClear=ManualTransport(transportOriginal,120m,peer); // cost unchanged, only the note changes
         var peerClearAck=SaveA(peerClear);
         Check(Transport().TransportNote!.Equals(SqlWriteValue.From("")),"Manual cost did not clear the calculator note.");
+        var independentArticleAck=SaveA(independentArticle);
+        AV(SqlTotalsArticle.OtherCost,937d);
+        Check(Transport().TransportNote!.Equals(SqlWriteValue.From("")),"Independent article overwrote the peer calculator note.");
+        SaveA(independentArticle.CreateInverse(session,independentArticleAck,Guid.NewGuid()));
+        AV(SqlTotalsArticle.OtherCost,independentBasis.Value(SqlTotalsArticle.OtherCost).Value);
+        Check(Transport().TransportNote!.Equals(SqlWriteValue.From("")),"Independent article inverse overwrote the peer calculator note.");
         Check(Execute(staleNote.Intent,staleNote).State==SqlWriteExecutionState.Rejected,
             "Manual cost accepted a changed calculator note.");
         AV(SqlTotalsArticle.TransportCost,120d);
