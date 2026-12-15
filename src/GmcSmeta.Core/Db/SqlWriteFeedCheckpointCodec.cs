@@ -40,11 +40,13 @@ public static class SqlWriteFeedCheckpointCodec
         ArgumentNullException.ThrowIfNull(checkpoint);
         if (checkpoint.Length != BodySize + ChecksumSize)
             throw new InvalidDataException("Invalid feed checkpoint size.");
+        // Verify and decode the same bounded image, even if the caller reuses its array.
+        var image = (byte[])checkpoint.Clone();
         Span<byte> checksum = stackalloc byte[ChecksumSize];
-        SHA256.HashData(checkpoint.AsSpan(0, BodySize), checksum);
-        if (!CryptographicOperations.FixedTimeEquals(checksum, checkpoint.AsSpan(BodySize)))
+        SHA256.HashData(image.AsSpan(0, BodySize), checksum);
+        if (!CryptographicOperations.FixedTimeEquals(checksum, image.AsSpan(BodySize)))
             throw new InvalidDataException("Invalid feed checkpoint checksum.");
-        using var buffer = new MemoryStream(checkpoint, writable: false);
+        using var buffer = new MemoryStream(image, writable: false);
         using var reader = new BinaryReader(buffer);
         if (reader.ReadInt32() != Version) throw new InvalidDataException("Unknown feed checkpoint version.");
         var epoch = SqlWriteBinaryCodec.ReadGuid(reader);
