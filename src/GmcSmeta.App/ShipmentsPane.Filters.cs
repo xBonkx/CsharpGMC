@@ -32,7 +32,7 @@ public partial class ShipmentsPane
 
     private void ShipmentSegment_Click(object sender, RoutedEventArgs e)
     {
-        if (_building || _quantityBusy || !IsEditable ||
+        if (_building || _quantityBusy || !IsEditable || HasShipmentGridEdit() ||
             LinesGrid?.ItemsSource is not ListCollectionView { IsEditingItem: false })
         {
             SyncShipmentFilter(Current is not null, IsEditable);

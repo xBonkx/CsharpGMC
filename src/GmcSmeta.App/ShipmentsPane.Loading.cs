@@ -30,8 +30,8 @@ public partial class ShipmentsPane
     private readonly SemaphoreSlim _scopedShipmentReadGate = new(1, 1);
 
     // A realized editor can outlive keyboard focus or the collection edit flag.
-    private bool HasShipmentGridEdit() => GridEditInteraction.HasPendingEdit(LinesGrid) ||
-        GridEditInteraction.EditingCellContent(LinesGrid) is not null;
+    private bool HasShipmentGridEdit() => LinesGrid is not null &&
+        GridEditInteraction.HasLayoutBlockingEdit(LinesGrid);
 
     private bool CanPublishShipmentPoll() => _scopedNonce is not null && ReadAdmissionCurrent &&
         IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy && !_shipmentExportBusy &&
@@ -140,7 +140,8 @@ public partial class ShipmentsPane
 
     private void ResumeShipmentReadIfNeeded()
     {
-        if (!IsLoaded || !IsVisible || !ReadAdmissionCurrent || _quantityBusy || _building || !_needsReloadAfterAttach) return;
+        if (!IsLoaded || !IsVisible || !ReadAdmissionCurrent || _quantityBusy || _building || !_needsReloadAfterAttach ||
+            HasShipmentGridEdit()) return;
         _ = ReloadAsync(requestedId: _resumeShipmentId, reuseObject: true, requiredReadback: false);
     }
 
@@ -302,8 +303,25 @@ public partial class ShipmentsPane
         bool reuseObject = false, bool allowUnchanged = false, bool requiredReadback = true)
     {
         if (!IsLoaded || _building) return;
-        if (_scopedNonce is not null && !requiredReadback &&
-            (HasHeaderDraft() || HasShipmentGridEdit())) return;
+        if (!requiredReadback && (HasShipmentGridEdit() || _scopedNonce is not null && HasHeaderDraft())) return;
+        // Never finish a live cell to unblock a mandatory receipt. A completed
+        // cell can leave an idle WPF row transaction; settle only that row.
+        if (requiredReadback && HasShipmentGridEdit())
+        {
+            var pendingBefore = _shipmentReadback;
+            var attachmentBefore = _attachmentGeneration;
+            var loadBefore = _loadGeneration;
+            var selectionBefore = _shipmentSelectionGeneration;
+            if (_quantityEditSnapshot is not null || GridEditInteraction.EditingCellContent(LinesGrid) is not null ||
+                !GridEditInteraction.FinishIdleRowEdit(LinesGrid) || HasShipmentGridEdit())
+            {
+                _needsReloadAfterAttach = true;
+                SetStatus("Завершите редактирование строки и обновите ведомость. Не повторяйте подтверждённую запись.");
+                return;
+            }
+            if (!IsLoaded || _building || attachmentBefore != _attachmentGeneration || loadBefore != _loadGeneration ||
+                selectionBefore != _shipmentSelectionGeneration || !ReferenceEquals(pendingBefore, _shipmentReadback)) return;
+        }
         CancelScopedShipmentPoll();
         if (!ReadAdmissionCurrent)
         {
@@ -348,7 +366,7 @@ public partial class ShipmentsPane
             _objectSnapshot?.Revision, _revision, _revision, _shipmentId, targetId,
             !_shipmentSnapshotMayReuse || _needsReloadAfterAttach || _quantityBusy ||
             editingFixedId != 0 || (Current?.Id ?? 0) != _shipmentId || HasHeaderDraft() ||
-            LinesGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
+            HasShipmentGridEdit())
             ? _revision : "";
         _shipmentSnapshotMayReuse = false;
         _revision = string.Empty;
@@ -368,6 +386,12 @@ public partial class ShipmentsPane
                 !IsVisible && (!requiredReadback || readback is not null)) return;
             if (nonce is not null && !ReferenceEquals(displayed, _scopedShipmentCursor)) return;
             if (!ReceiptVisitCurrent()) return;
+            if (HasShipmentGridEdit())
+            {
+                _needsReloadAfterAttach = true;
+                SetStatus("Завершите редактирование строки и обновите ведомость.");
+                return;
+            }
             // Programmatic selection changes still raise events while controls are disabled.
             // Retain the receipt; only a fresh read of its target may settle it.
             if (readback is not null && readbackSelectionGeneration != _shipmentSelectionGeneration) return;
@@ -386,7 +410,7 @@ public partial class ShipmentsPane
                     reusableRevision, _shipmentId, targetId,
                     _needsReloadAfterAttach || _quantityBusy || _editingFixedId != 0 ||
                     (Current?.Id ?? 0) != _shipmentId || HasHeaderDraft() ||
-                    LinesGrid.ItemsSource is ListCollectionView { IsEditingItem: true }))
+                    HasShipmentGridEdit()))
                 {
                     SetStatus("Данные ведомости требуют сверки. Нажмите «Обновить».");
                     return;
@@ -400,10 +424,10 @@ public partial class ShipmentsPane
             if (!snapshot.ReusePublished && reusableRevision.Length > 0) ++_viewportGeneration;
             bool CurrentVisit() => !token.IsCancellationRequested &&
                 generation == _loadGeneration && attachment == _attachmentGeneration &&
-                IsLoaded && IsVisible && ReadAdmissionCurrent && ReceiptVisitCurrent() &&
+                IsLoaded && (IsVisible || requiredReadback && readback is null && nonce is null) &&
+                ReadAdmissionCurrent && ReceiptVisitCurrent() && !HasShipmentGridEdit() &&
                 ReferenceEquals(displayed, _scopedShipmentCursor);
-            if (!PublishShipmentSnapshot(snapshot, gridState, targetId,
-                    nonce is null && readback is null ? null : CurrentVisit)) return;
+            if (!PublishShipmentSnapshot(snapshot, gridState, targetId, CurrentVisit)) return;
             if (readback is not null && CurrentVisit() && ReferenceEquals(_shipmentReadback, readback))
             {
                 if (!readback.Committed)
@@ -429,6 +453,12 @@ public partial class ShipmentsPane
             _snapshotCanWrite = false;
             _revision = "";
             _needsReloadAfterAttach = true;
+            // A failed refresh must not clear a live editor or consume a receipt.
+            if (HasShipmentGridEdit())
+            {
+                SetStatus(ShipmentReadbackFailure(readback, ex));
+                return;
+            }
             ClearShipment(ShipmentReadbackFailure(readback, ex));
             _shipmentId = targetId;
             NewShipmentButton.IsEnabled = false;
@@ -448,7 +478,7 @@ public partial class ShipmentsPane
     private bool PublishShipmentSnapshot(ShipmentSnapshot snapshot, GridState? gridState, long targetId,
         Func<bool>? scopedVisitCurrent)
     {
-        bool CurrentVisit() => scopedVisitCurrent?.Invoke() ?? true;
+        bool CurrentVisit() => !HasShipmentGridEdit() && (scopedVisitCurrent?.Invoke() ?? true);
         if (!CurrentVisit()) return false;
         if (_scopedNonce is not null &&
             (snapshot.Object.Cursor is not { IsPartial: false } incoming ||
@@ -458,14 +488,12 @@ public partial class ShipmentsPane
 
         if (!snapshot.ReusePublished)
         {
-            if (_scopedNonce is not null)
-            {
-                // Invalidate the old read admission before binding a changed
-                // projection. Advance the journal only after the bind succeeds.
-                _needsReloadAfterAttach = true;
-                _shipmentSnapshotMayReuse = false;
-                ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = false;
-            }
+            // Invalidate the old read admission before binding a changed
+            // projection. Advance revision/journal only after the bind succeeds.
+            _needsReloadAfterAttach = true;
+            _shipmentSnapshotMayReuse = false;
+            ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = false;
+            if (!CurrentVisit()) return false;
             _snapshotCanWrite = snapshot.Object.CanWrite;
             if (!_snapshotCanWrite) _editingFixedId = 0;
             _shipments = snapshot.Object.Shipments.ToList();
@@ -489,10 +517,10 @@ public partial class ShipmentsPane
         if (!snapshot.ReusePublished)
         {
             if (Current is not null)
-                ApplyShipment(snapshot, snapshot.ShipmentId == targetId ? gridState : null, scopedVisitCurrent is null ? null : CurrentBind);
+                ApplyShipment(snapshot, snapshot.ShipmentId == targetId ? gridState : null, CurrentBind);
             else
                 ClearShipment(_scopedNonce is null ? "Ведомостей пока нет — создайте «+ Ведомость»." :
-                    "Ведомостей пока нет. Создание в S-01 ещё не подключено.", scopedVisitCurrent is null ? null : CurrentBind);
+                    "Ведомостей пока нет. Создание в S-01 ещё не подключено.", CurrentBind);
         }
         // WPF selection and binding can synchronously retire this visit.
         // Never admit the old projection or advance its journal in that case.

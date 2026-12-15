@@ -132,8 +132,7 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("if (!CurrentPoll()) return;", poll);
         var editGuard = loader[loader.IndexOf("private bool HasShipmentGridEdit", StringComparison.Ordinal)..
             loader.IndexOf("private void StartScopedShipmentTimer", StringComparison.Ordinal)];
-        Assert.Contains("GridEditInteraction.HasPendingEdit(LinesGrid)", editGuard);
-        Assert.Contains("GridEditInteraction.EditingCellContent(LinesGrid) is not null", editGuard);
+        Assert.Contains("GridEditInteraction.HasLayoutBlockingEdit(LinesGrid)", editGuard);
         Assert.Contains("!HasShipmentGridEdit();", editGuard);
         Assert.Contains("ReferenceEquals(view, LinesGrid.ItemsSource)", poll);
 
@@ -152,7 +151,7 @@ public sealed class ShipmentReadLifecycleTests
             recheck < poll.IndexOf("publishing = true;", StringComparison.Ordinal));
         Assert.Contains("if (nonce is not null && !ReferenceEquals(displayed, _scopedShipmentCursor)) return;", loader);
         Assert.Contains("attachment != _attachmentGeneration || !IsLoaded", loader);
-        Assert.Contains("(HasHeaderDraft() || HasShipmentGridEdit())) return;", loader);
+        Assert.Contains("(HasShipmentGridEdit() || _scopedNonce is not null && HasHeaderDraft())) return;", loader);
         var revoke = publication.IndexOf("_needsReloadAfterAttach = true;", StringComparison.Ordinal);
         var bind = publication.IndexOf("ApplyShipment(snapshot", StringComparison.Ordinal);
         var admit = publication.IndexOf("_needsReloadAfterAttach = false;", StringComparison.Ordinal);
@@ -166,7 +165,7 @@ public sealed class ShipmentReadLifecycleTests
         Assert.True(enable > ownerFence && finalFence > enable && publish > finalFence);
         Assert.Contains("if (!CurrentVisit()) return false;", publication[selected..bind]);
         Assert.Contains("if (generation == _loadGeneration && attachment == _attachmentGeneration)", poll);
-        Assert.Contains("nonce is null && readback is null ? null : CurrentVisit", loader);
+        Assert.Contains("PublishShipmentSnapshot(snapshot, gridState, targetId, CurrentVisit)", loader);
         Assert.Contains("IsLoaded && IsVisible && ReadAdmissionCurrent", loader);
         Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor);", loader);
         Assert.Contains("CaptureGridState()", poll);

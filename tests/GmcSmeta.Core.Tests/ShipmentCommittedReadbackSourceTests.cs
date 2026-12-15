@@ -22,7 +22,7 @@ public sealed class ShipmentCommittedReadbackSourceTests
         Assert.Contains("if (_shipmentReadback is not null)", source);
         Assert.Contains("readback?.ShipmentId ?? requestedId", loading);
         Assert.Contains("!IsVisible && (!requiredReadback || readback is not null)", loading);
-        Assert.Contains("nonce is null && readback is null ? null : CurrentVisit", loading);
+        Assert.Contains("PublishShipmentSnapshot(snapshot, gridState, targetId, CurrentVisit)", loading);
         Assert.Contains("ReferenceEquals(_shipmentReadback, readback)", loading);
         var unknown = loading.IndexOf("if (!readback.Committed)", StringComparison.Ordinal);
         var missingCreation = loading.IndexOf("readback.MustMatchTarget && snapshot.ShipmentId != readback.ShipmentId", StringComparison.Ordinal);
@@ -30,6 +30,33 @@ public sealed class ShipmentCommittedReadbackSourceTests
         Assert.True(unknown >= 0 && missingCreation > unknown && settle > missingCreation);
         Assert.Contains("MustMatchTarget: outcome.ShipmentId.HasValue", source);
         Assert.Contains("не подтверждён", loading);
+    }
+
+    [Fact]
+    public void LiveEditorBlocksReadbackBeforeMutationAndPreservesReceipt()
+    {
+        var loading = Source("ShipmentsPane.Loading.cs");
+        var reload = loading[loading.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal)..];
+        var editor = reload.IndexOf("GridEditInteraction.EditingCellContent(LinesGrid) is not null", StringComparison.Ordinal);
+        var idle = reload.IndexOf("!GridEditInteraction.FinishIdleRowEdit(LinesGrid)", StringComparison.Ordinal);
+        var invalidate = reload.IndexOf("_revision = string.Empty;", StringComparison.Ordinal);
+        Assert.True(editor >= 0 && idle > editor && invalidate > idle);
+        Assert.Contains("!ReferenceEquals(pendingBefore, _shipmentReadback)) return;", reload[idle..invalidate]);
+        Assert.DoesNotContain("_shipmentReadback = null;", reload[..invalidate]);
+        Assert.Contains("bool CurrentVisit() => !HasShipmentGridEdit() && (scopedVisitCurrent?.Invoke() ?? true);", reload);
+        var failure = reload.IndexOf("// A failed refresh must not clear a live editor", StringComparison.Ordinal);
+        var clear = reload.IndexOf("ClearShipment(ShipmentReadbackFailure(readback, ex));", StringComparison.Ordinal);
+        Assert.True(failure >= 0 && clear > failure);
+        Assert.Contains("if (HasShipmentGridEdit())", reload[failure..clear]);
+        var pane = Source("ShipmentsPane.xaml.cs");
+        var delta = pane[pane.IndexOf("private async Task<bool> TryApplyChangedRowsAsync", StringComparison.Ordinal)..];
+        var read = delta.IndexOf("await Task.Run", StringComparison.Ordinal);
+        var guard = delta.IndexOf("if (!CurrentProjection() || selection != _shipmentSelectionGeneration", StringComparison.Ordinal);
+        var replace = delta.IndexOf("_rows[index] = row;", StringComparison.Ordinal);
+        var revision = delta.IndexOf("_revision = changes.Revision;", StringComparison.Ordinal);
+        Assert.True(read >= 0 && guard > read && replace > guard && revision > replace);
+        Assert.Contains("!HasShipmentGridEdit();", delta[..read]);
+        Assert.Contains("if (!CurrentProjection() || !Equals(Current, changes.Shipment)) return false;", delta[replace..revision]);
     }
 
     [Fact]
