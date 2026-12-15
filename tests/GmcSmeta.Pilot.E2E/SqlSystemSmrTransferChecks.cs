@@ -124,6 +124,14 @@ internal static class SqlSystemSmrTransferChecks
         var redo = inverse.CreateInverse(session, undone, Guid.NewGuid());
         var redone = Applied(Execute(redo));
         CheckCurrent(basis, true);
+        if (!redo.MatchesReadbackScope(Read()))
+            throw new Exception("Own transfer readback rejected its exact source.");
+        WorkSell("13");
+        if (redo.MatchesReadbackScope(Read()))
+            throw new Exception("Transfer readback accepted a changed aggregate source.");
+        WorkSell("12.5");
+        if (!redo.MatchesReadbackScope(Read()))
+            throw new Exception("Transfer readback rejected restored aggregate source.");
         Applied(Execute(redo.CreateInverse(session, redone, Guid.NewGuid())));
         CheckCurrent(basis, false);
         Pass("system_smr_transfer_repeat_noop_and_own_atomic_undo_redo");
