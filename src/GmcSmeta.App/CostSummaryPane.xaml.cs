@@ -388,7 +388,8 @@ public partial class CostSummaryPane : UserControl
                         materials = BuildMaterialRows(summary, rows, materialOptions, token);
                 // The footer needs the same canonical breakdown, not four
                 // full Summary calculations on the Dispatcher at publication.
-                var amounts = same?.Amounts ?? CostSummaryAmounts.CalculateForTotals(summary, token, out _);
+                var amounts = same is not null && ReferenceEquals(same.Summary, summary)
+                    ? same.Amounts : CostSummaryAmounts.CalculateForTotals(summary, token, out _);
                 token.ThrowIfCancellationRequested();
                 return new CostLoadSnapshot(summary, totals, rows, expenses, mode, after,
                     missing, materials, workRows, materialOptions, CultureInfo.CurrentCulture.Name, amounts);
