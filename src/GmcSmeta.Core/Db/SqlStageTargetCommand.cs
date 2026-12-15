@@ -336,6 +336,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             displayed.LegalOwner.CompanyId != h.CompanyId ||
             !displayed.Form.Equals(SqlWriteValue.From(stage.Form)) ||
             !displayed.SmrMode.Equals(stage.Mode) || stage.Locked || stage.Rest || stage.Target.Value is not null ||
+            !displayed.Value(SqlTotalsArticle.SmrPercent).Equals(stage.Percent) ||
             !displayed.Value(SqlTotalsArticle.SmrAmount).Equals(stage.Smr) ||
             !displayed.Value(SqlTotalsArticle.TransportAmount).Equals(stage.Transport))
             throw new SqlWriteDependencyException("Показанные суммы или принадлежность этапа изменились.");
@@ -346,11 +347,21 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             !original.Money.Transport.Equals(SqlWriteValue.From((double)original.ParentTransport)))
             throw new SqlWriteDependencyException("Сначала сверить денежные итоги полного КП.");
         var desired = SqlTotalsArticlePolicy.Prepare(article, amount);
-        var wantedStage = article == SqlTotalsArticle.SmrAmount
-            ? stage with { Smr = desired } : stage with { Transport = desired };
+        var wantedStage = article switch
+        {
+            SqlTotalsArticle.SmrAmount => stage with { Smr = desired },
+            SqlTotalsArticle.SmrPercent => stage with { Percent = desired },
+            _ => stage with { Transport = desired }
+        };
         var part = original.Parts.Single(p => p.Id == h.StageId);
         var native = desired.Value is double value ? Money.FromDouble(value) : 0m;
-        part = article == SqlTotalsArticle.SmrAmount ? part with { Smr = native } : part with { Transport = native };
+        part = article switch
+        {
+            SqlTotalsArticle.SmrAmount => part with { Smr = native },
+            SqlTotalsArticle.SmrPercent => part with { Smr = StageMoneyAllocation.ParentPercent(
+                original.Finance!.Display.Materials, native) },
+            _ => part with { Transport = native }
+        };
         var parts = original.Parts.Select(p => p.Id == part.Id ? part : p).ToArray();
         var parent = SqlServerStages.TotalParentMoney(parts);
         var wantedMoney = original.Money with
@@ -360,15 +371,18 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         };
         var wanted = original with { Money = wantedMoney, Parts = parts,
             ParentSmr = parent.Smr, ParentTransport = parent.Transport };
-        var intent = new SqlWriteIntent(operation, session, FixtureKind,
-            [
+        var changes = new List<SqlWriteChange>
+            {
                 new(Target(h.StageId, "smr_mode"), stage.Mode, wantedStage.Mode),
                 new(Target(h.StageId, "smr_amount"), stage.Smr, wantedStage.Smr),
                 new(Target(h.StageId, "transport_amount"), stage.Transport, wantedStage.Transport),
                 new(Target(h.FullId, "smr_mode"), original.Money.Mode, wantedMoney.Mode),
                 new(Target(h.FullId, "smr_amount"), original.Money.Smr, wantedMoney.Smr),
                 new(Target(h.FullId, "transport_amount"), original.Money.Transport, wantedMoney.Transport)
-            ], protocolEpoch: h.Epoch);
+            };
+        if (article == SqlTotalsArticle.SmrPercent)
+            changes.Add(new(Target(h.StageId, "smr_percent"), stage.Percent, wantedStage.Percent));
+        var intent = new SqlWriteIntent(operation, session, FixtureKind, changes, protocolEpoch: h.Epoch);
         return new(nonce, original, wanted, intent);
     }
 
@@ -395,7 +409,8 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Состав этапов или суммы изменились после подтверждения.");
         IReadOnlyList<SqlServerStages.ParentMoneyPart>? actualParts = null;
         if (restoring)
-            actualParts = SqlServerStages.RestoreStageMoneyCore(conn, tx, h.FullId, h.StageId, expectedStage, restoreSystems);
+            actualParts = SqlServerStages.RestoreStageMoneyCore(conn, tx, h.FullId, h.StageId, expectedStage, restoreSystems,
+                restorePercent: intent.Changes.Any(c => c.Target == Target(h.StageId, "smr_percent")));
         else if (proportional is not null)
             SqlServerStages.ApplyProportionalStageMoney(conn, tx, h.FullId, current.Proportional!);
         else if (moneyEdit is { } edit)
@@ -437,7 +452,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             c.Target.Id == h.StageId ? c.Target.Field switch
             {
                 "stage_sum" => savedStage.Target, "smr_mode" => savedStage.Mode, "smr_amount" => savedStage.Smr,
-                "transport_amount" => savedStage.Transport, "pnr_amount" => savedStage.Pnr,
+                "transport_amount" => savedStage.Transport, "pnr_amount" => savedStage.Pnr, "smr_percent" => savedStage.Percent,
                 _ => throw new InvalidDataException("Unexpected stage receipt target.")
             } : c.Target.Field switch { "smr_mode" => after.Mode, "smr_amount" => after.Smr,
                 "transport_amount" => after.Transport, _ => throw new InvalidDataException("Unexpected parent receipt target.") })));
@@ -464,7 +479,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             : c.Target.Id == h.StageId ? c.Target.Field switch
             {
                 "stage_sum" => stage.Target, "smr_mode" => stage.Mode, "smr_amount" => stage.Smr,
-                "transport_amount" => stage.Transport, "pnr_amount" => stage.Pnr,
+                "transport_amount" => stage.Transport, "pnr_amount" => stage.Pnr, "smr_percent" => stage.Percent,
                 _ => throw new InvalidDataException("Unexpected stage receipt target.")
             } : c.Target.Field switch
             {
