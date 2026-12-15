@@ -196,6 +196,8 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
             "; work_price/work_sell/formulas/smr_amount untouched; op=" + intent.OperationId.ToString("N"));
         // Record only the exact OUTPUT receipt. It remains provisional until
         // the same bounded postimage reader proves the final business state.
+        if (!actual.Before.Equals(change.Expected) || !actual.After.Equals(change.Desired))
+            throw new SqlWriteDependencyException("SAFE SMR verification changed native mode or protected financial evidence.");
         var receipt = new SqlWriteReceipt(intent, [actual]);
         if (recordTerminal) SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         // OUTPUT is pre-trigger. Reuse the same bounded original reader once
