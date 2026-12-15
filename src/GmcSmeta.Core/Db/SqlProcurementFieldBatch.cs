@@ -18,6 +18,7 @@ internal static class SqlProcurementFieldBatch
         SqlProcurementField field)
     {
         var storage = SqlProcurementFieldPolicy.Storage(field);
+        var columnName = SqlProcurementFieldPolicy.Column(field);
         var companion = SqlProcurementFieldPolicy.CompanionColumn(field);
         var companionSize = SqlProcurementFieldPolicy.CompanionSize(field);
         var shape = "(id bigint PRIMARY KEY,position_id bigint NOT NULL,b " + storage.SqlType +
@@ -36,7 +37,7 @@ internal static class SqlProcurementFieldBatch
             var (change, stageChange) = SqlProcurementFieldCommand.Changes(intent, o, i);
             var changed = !change.Expected.Equals(change.Desired) ||
                 stageChange is not null && !stageChange.Expected.Equals(stageChange.Desired);
-            var details = changed ? $"{SqlProcurementFieldPolicy.Column(field)}: {change.Desired.Value}" +
+            var details = changed ? $"{columnName}: {change.Desired.Value}" +
                 (stageChange is not null && !stageChange.Expected.Equals(stageChange.Desired)
                     ? $"; {companion} → {stageChange.Desired.Value}" : "") : null;
             if (changed) changedCount++;
