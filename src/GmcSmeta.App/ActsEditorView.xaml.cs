@@ -1159,7 +1159,7 @@ public partial class ActsEditorView : UserControl
 
     // -------------------------------------------------------------- заполнение акта
 
-    private List<KsBatchPosition> SelectedPositionStates()
+    private List<KsBatchPosition> SelectedPositionStates(IEnumerable<KsRowVm>? selection=null)
     {
         if (_sheet is null || _rows is null) return new List<KsBatchPosition>();
         static KsBatchSelectionRow Row(KsRowVm vm) => new(vm.IsSection, vm.SystemId, vm.PositionId);
@@ -1167,7 +1167,7 @@ public partial class ActsEditorView : UserControl
             _sheet.Positions.Select(p => new KsBatchPosition(p.PositionId, p.QtyByKp,
                 p.ClosedByOthers, p.LineQty, p.Price, p.OutOfKp, (p.LineFormula ?? "").Contains('@'))),
             _rows.Select(Row),
-            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Select(Row));
+            (selection??GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>()).Select(Row));
     }
 
     /// <summary>«Закрыть выделенное» (acts.fill mode=rest): вписать весь остаток выделенных строк.</summary>
@@ -1226,27 +1226,34 @@ public partial class ActsEditorView : UserControl
         {
             if(CaptureReadCommand(sender,selectionRequired:true) is not { } scopedTarget) return;
             var scopedSelection=GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
-            var scopedEdits=KsBatchQuantities.Clear(SelectedPositionStates());
-            if(scopedEdits.Count==1 && scopedSelection.FirstOrDefault(r=>r.PositionId==scopedEdits[0].PositionId)
+            var scopedStates=SelectedPositionStates(scopedSelection);
+            var scopedEdits=KsBatchQuantities.Clear(scopedStates);
+            var extraIds=scopedStates.Where(row=>row.OutOfKp && row.LineQty!=0m).Select(row=>row.PositionId).ToHashSet();
+            if(!CanClearScopedSelection(scopedSelection)) return;
+            if(scopedEdits.Count==1 && extraIds.Contains(scopedEdits[0].PositionId) &&
+                _rows?.FirstOrDefault(r=>!r.IsSection && r.PositionId==scopedEdits[0].PositionId)
                 is { OutOfKp:true,InAct:true } extra && _sheet is { } scopedSheet)
             {
                 bool SameSelection()=>IsCurrentReadCommand(scopedTarget) && ReferenceEquals(_sheet,scopedSheet) &&
                     GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(scopedSelection);
                 try
                 {
-                    if(!ScopedExtraRowAvailable(extra) || !SameSelection()) return;
+                    if(!ScopedExtraRowAvailable(extra) || !SameSelection() ||
+                        !GridEditInteraction.TryCommitEditor(ActGrid) || !SameSelection() ||
+                        !ScopedExtraRowAvailable(extra)) return;
                     var basis=await ReadScopedExtraAsync(scopedTarget,scopedSheet,extra.SystemId,extra.PositionId,
                         captureFormulaEffects:true);
                     if(!SameSelection() || !ScopedExtraRowAvailable(extra) ||
                         !Confirm("Удаление строк из КС-2","Убрать из КС-2 позицию «"+extra.Name+"»?") ||
-                        !SameSelection() || !ScopedExtraRowAvailable(extra)) return;
+                        !SameSelection() || !ScopedExtraRowAvailable(extra) ||
+                        GridEditInteraction.HasPendingEdit(ActGrid)) return;
                     await SubmitScopedExtraAsync(SqlActExtraCommand.SetQuantity(scopedTarget.ScopedNonce!,basis,
                         extra.PositionId,0m,Guid.NewGuid(),_scopedSession),"Удаление доппозиции: "+extra.Name);
                 }
                 catch(Exception ex) { ShowActBatchWarning(ex.Message); }
                 return;
             }
-            if(scopedEdits.Any(edit=>scopedSelection.Any(row=>row.PositionId==edit.PositionId && row.OutOfKp)))
+            if(extraIds.Count!=0)
             {
                 if(_sheet is { } mixedSheet)
                     await ClearScopedMixedAsync(scopedTarget,mixedSheet,scopedSelection,scopedEdits);
