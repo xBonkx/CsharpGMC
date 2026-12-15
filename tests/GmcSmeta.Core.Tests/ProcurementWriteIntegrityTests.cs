@@ -247,7 +247,15 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("counts[i * 3 + 1] != 1 || counts[i * 3 + 2] != 1", source);
         Assert.Contains("SqlInteger.ReadInt64(reader, 11)", source);
         Assert.Contains("WHERE ch.parent_id=p.id OR ch.stage_src=p.id", source);
-        Assert.Contains("После удаления остались позиции или закупочные строки.", source);
+        Assert.Contains("После удаления остались позиции, закупки или зависимые записи.", source);
+        Assert.Contains("OBJECT_ID(N'dbo.positions'),OBJECT_ID(N'dbo.procurement')", source);
+        Assert.Contains("WHERE parent_id IN (", source);
+        Assert.Contains("OR stage_src IN (", source);
+        Assert.Contains("FROM dbo.act_lines WHERE position_id IN (", source);
+        Assert.Contains("FROM dbo.movements WHERE position_id IN (", source);
+        Assert.Contains("FROM dbo.shipment_lines WHERE position_id IN (", source);
+        Assert.Contains("reader.GetName(0) != \"gmc_extra_absent\"", source);
+        Assert.Contains("reader.GetInt32(0) != 1 || reader.Read() || reader.NextResult()", source);
         Assert.Contains("p.system_id=@sys AND sy.contract_id=@contract", source);
         Assert.Contains("delete_referential_action<>0", source);
         Assert.Contains("WHERE ch.parent_id=p.id", source);
@@ -262,7 +270,9 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.DoesNotContain("BumpPositionRevision", shared);
         Assert.DoesNotContain("tx.Commit()", shared);
         Assert.True(shared.IndexOf("SqlDmlCount.ExecuteBatch", StringComparison.Ordinal) <
-            shared.IndexOf("После удаления остались позиции или закупочные строки.", StringComparison.Ordinal));
+            shared.IndexOf("После удаления остались позиции, закупки или зависимые записи.", StringComparison.Ordinal));
+        Assert.True(shared.IndexOf("renumber.ExecuteNonQuery()", StringComparison.Ordinal) <
+            shared.IndexOf("END AS gmc_extra_absent", StringComparison.Ordinal));
         Assert.DoesNotContain("SELECT p.system_id FROM dbo.positions", source);
     }
 
