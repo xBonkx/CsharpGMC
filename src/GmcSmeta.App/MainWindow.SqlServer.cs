@@ -325,53 +325,53 @@ public partial class MainWindow
     private static void FillEstimateExport(IXLWorksheet sheet, EstimateDocument estimate)
     {
         var title = estimate.Title;
-            sheet.Cell(1, 1).Value = title;
-            sheet.Cell(1, 1).Style.Font.Bold = true;
-            if (!string.IsNullOrWhiteSpace(estimate.Company))
+        sheet.Cell(1, 1).Value = title;
+        sheet.Cell(1, 1).Style.Font.Bold = true;
+        if (!string.IsNullOrWhiteSpace(estimate.Company))
+        {
+            sheet.Cell(2, 1).Value = estimate.Company;
+            sheet.Cell(2, 1).Style.Font.Italic = true;
+        }
+        XlsxExport.Header(sheet, 4, new[] { "№", "Наименование", "Ед.", "Кол-во", "Цена", "Сумма" });
+        var row = 5;
+        foreach (var r in estimate.Rows)
+        {
+            if (r.IsSystem)
             {
-                sheet.Cell(2, 1).Value = estimate.Company;
-                sheet.Cell(2, 1).Style.Font.Italic = true;
-            }
-            XlsxExport.Header(sheet, 4, new[] { "№", "Наименование", "Ед.", "Кол-во", "Цена", "Сумма" });
-            var row = 5;
-            foreach (var r in estimate.Rows)
-            {
-                if (r.IsSystem)
-                {
-                    var cell = sheet.Cell(row, 2);
-                    cell.Value = r.Name;
-                    cell.Style.Font.Bold = true;
-                    cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#F1F6FD");
-                    row++;
-                    continue;
-                }
-                sheet.Cell(row, 1).Value = r.Num;
-                sheet.Cell(row, 2).Value = r.Name;
-                sheet.Cell(row, 3).Value = r.Unit;
-                sheet.Cell(row, 4).Value = (double)r.Qty;
-                if (r.Price != 0m) sheet.Cell(row, 5).Value = (double)r.Price;
-                if (r.Amount != 0m) sheet.Cell(row, 6).Value = (double)r.Amount;
-                sheet.Range(row, 5, row, 6).Style.NumberFormat.Format = "#,##0.00";
+                var cell = sheet.Cell(row, 2);
+                cell.Value = r.Name;
+                cell.Style.Font.Bold = true;
+                cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#F1F6FD");
                 row++;
+                continue;
             }
-            var totals = estimate.Totals;
+            sheet.Cell(row, 1).Value = r.Num;
+            sheet.Cell(row, 2).Value = r.Name;
+            sheet.Cell(row, 3).Value = r.Unit;
+            sheet.Cell(row, 4).Value = (double)r.Qty;
+            if (r.Price != 0m) sheet.Cell(row, 5).Value = (double)r.Price;
+            if (r.Amount != 0m) sheet.Cell(row, 6).Value = (double)r.Amount;
+            sheet.Range(row, 5, row, 6).Style.NumberFormat.Format = "#,##0.00";
             row++;
-            foreach (var (label, value, bold) in new[]
-            {
-                ("Материалы", totals.Materials, true),
-                ("СМР", totals.Smr, false),
-                ("ИТОГО", totals.Total, true),
-            })
-            {
-                sheet.Cell(row, 5).Value = label;
-                sheet.Cell(row, 5).Style.Font.Bold = bold;
-                sheet.Cell(row, 6).Value = (double)value;
-                sheet.Cell(row, 6).Style.NumberFormat.Format = "#,##0.00";
-                sheet.Cell(row, 6).Style.Font.Bold = bold;
-                row++;
-            }
-            sheet.Columns(1, 6).AdjustToContents();
-            sheet.Column(2).Width = 55;
+        }
+        var totals = estimate.Totals;
+        row++;
+        foreach (var (label, value, bold) in new[]
+        {
+            ("Материалы", totals.Materials, true),
+            ("СМР", totals.Smr, false),
+            ("ИТОГО", totals.Total, true),
+        })
+        {
+            sheet.Cell(row, 5).Value = label;
+            sheet.Cell(row, 5).Style.Font.Bold = bold;
+            sheet.Cell(row, 6).Value = (double)value;
+            sheet.Cell(row, 6).Style.NumberFormat.Format = "#,##0.00";
+            sheet.Cell(row, 6).Style.Font.Bold = bold;
+            row++;
+        }
+        sheet.Columns(1, 6).AdjustToContents();
+        sheet.Column(2).Width = 55;
     }
 
     /// <summary>Закупки — контроль оборудования по документу (proc_view).</summary>
