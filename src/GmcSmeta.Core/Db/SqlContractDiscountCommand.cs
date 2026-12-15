@@ -18,6 +18,8 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     internal sealed record ActRate(long Id,bool Signed,bool Override,long ManualCents,double Rate)
     {
         public DependentMoney Money { get; init; }
+        // Transaction-local witness only for special-form article writes.
+        internal string? ArticleDetails { get; init; }
         internal bool Inherits=>DiscountPolicy.InheritsContractRate(Signed,Override,ManualCents);
     }
     internal readonly record struct DependentMoney(double? Smr,double? Transport,double? Pnr);
@@ -82,11 +84,12 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     // Direct articles with existing acts reuse this native money witness.
     // Pin the contract row before the dependent act range only on that write
     // path. Ordinary discount already owns its exclusive lifecycle fence.
-    internal static string RatesSql(bool lockForArticle=false) =>
+    internal static string RatesSql(bool lockForArticle=false,bool includeArticleDetails=false) =>
         "SELECT discount_percent,smr_amount,transport_amount,pnr_amount FROM dbo.contracts" +
         (lockForArticle?" WITH (UPDLOCK,HOLDLOCK)":"") + " WHERE id=@id; "+
-        "SELECT id,signed,discount_override,manual_total_cents,discount_percent,smr_amount,transport_amount,pnr_amount "+
-        "FROM dbo.acts" + (lockForArticle?" WITH (HOLDLOCK)":"") + " WHERE contract_id=@id ORDER BY id;";
+        "SELECT id,signed,discount_override,manual_total_cents,discount_percent,smr_amount,transport_amount,pnr_amount" +
+        (includeArticleDetails ? ",smr_by_system,section_amounts_json,rows_exact,gross_adjustment_cents,ds_extra" : "") +
+        " FROM dbo.acts" + (lockForArticle?" WITH (HOLDLOCK)":"") + " WHERE contract_id=@id ORDER BY id;";
 
     internal static (double Rate,ActRate[] Acts,DependentMoney Money) ReadRates(SqlConnection conn,SqlTransaction tx,long contract,
         CancellationToken token,bool lockForArticle=false)
@@ -99,7 +102,8 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     }
 
     internal static (double Rate,ActRate[] Acts,DependentMoney Money) ReadRatesResult(
-        System.Data.Common.DbDataReader reader,CancellationToken token,bool expectAdditionalResult=false)
+        System.Data.Common.DbDataReader reader,CancellationToken token,bool expectAdditionalResult=false,
+        bool includeArticleDetails=false)
     {
         if(!reader.Read() || reader.IsDBNull(0))
             throw new SqlWriteDependencyException("Нет точной ставки договора.");
@@ -114,7 +118,14 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
             if(result.Count>=4096 || Enumerable.Range(0,5).Any(reader.IsDBNull))
                 throw new SqlWriteDependencyException("Нет полного исходного состава ставок КС.");
             var row=new ActRate(SqlInteger.ReadInt64(reader,0),reader.GetBoolean(1),reader.GetBoolean(2),
-                SqlInteger.ReadInt64(reader,3),reader.GetDouble(4)) { Money=ReadMoney(reader,5) };
+                SqlInteger.ReadInt64(reader,3),reader.GetDouble(4))
+            {
+                Money=ReadMoney(reader,5),
+                // Do not retain large section JSON for every saved act.
+                // Preserve NULL and exact text in the native digest.
+                ArticleDetails=includeArticleDetails ? SqlActSignatureCommand.Digest(
+                    Enumerable.Range(8,5).Select(i=>reader.IsDBNull(i)?null:reader.GetValue(i)).ToArray()) : null
+            };
             if(!double.IsFinite(row.Rate) || row.Rate is <0 or >100 ||
                 row.ManualCents is <-1 or >100000000000000L)
                 throw new SqlWriteDependencyException("Некорректная ставка КС.");
