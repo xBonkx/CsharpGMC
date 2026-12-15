@@ -10,6 +10,7 @@ namespace GmcSmeta.App;
 public partial class ContractActsWorkspace
 {
     private string? _ownedKs2Nonce;
+    private SqlWriteFeedCursor? _ownedKs2LaunchCursor;
     private Window? _ownedKs2Host;
     private DispatcherTimer? _ownedProgressTimer;
     private SqlWriteFeedCursor? _ownedProgressCursor;
@@ -114,13 +115,16 @@ public partial class ContractActsWorkspace
 
     // This is the explicitly admitted owned schema32 mode only. It must not
     // mount the legacy overview, settings, or progress readers alongside KS2.
-    internal void BindOwnedKs2(string connection, string nonce, int contractId, string title)
+    internal void BindOwnedKs2(string connection, string nonce, int contractId, string title, SqlWriteFeedCursor launchCursor)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, nonce);
-        if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
+        ArgumentNullException.ThrowIfNull(launchCursor);
+        if (launchCursor.IsPartial || contractId <= 0) throw new ArgumentException("Требуется исходный снимок договора КС-2.");
         if (_bound)
         {
-            if (_ownedKs2Nonce != nonce || _contractId != contractId || _connectionString != connection)
+            if (_ownedKs2Nonce != nonce || _contractId != contractId || _connectionString != connection ||
+                _ownedKs2LaunchCursor is not { } prior ||
+                !prior.IsCompletedContinuationOf(launchCursor) && !launchCursor.IsCompletedContinuationOf(prior))
                 throw new InvalidOperationException("Контекст КС-2 изменился. Откройте договор заново.");
             if (ActsPage.IsVisible) EmbeddedEditor.RefreshOnTabReturn();
             else ResumeSummaryIfNeeded();
@@ -128,6 +132,7 @@ public partial class ContractActsWorkspace
         }
 
         _ownedKs2Nonce = nonce;
+        _ownedKs2LaunchCursor = launchCursor;
         _bound = true;
         _connectionString = connection;
         _contractId = contractId;
@@ -148,7 +153,7 @@ public partial class ContractActsWorkspace
 
         // The editor obtains its own authoritative Snapshot and verified
         // cursor before exposing writes; no revision is synthesized here.
-        _ = EmbeddedEditor.BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, 0);
+        _ = EmbeddedEditor.BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, 0, launchCursor);
     }
 
     private void EnsureOwnedKs3(string nonce)
