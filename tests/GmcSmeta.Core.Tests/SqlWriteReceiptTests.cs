@@ -113,6 +113,8 @@ public sealed class SqlWriteReceiptTests
         rows.Columns.Add("outcome", typeof(byte));
         rows.Columns.Add("receipt_length", typeof(long));
         rows.Columns.Add("receipt_payload", typeof(byte[]));
+        rows.Columns.Add("notification_length", typeof(long));
+        rows.Columns.Add("notification_hash", typeof(byte[]));
         var hash = Convert.FromHexString(intent.RequestFingerprint);
         var noMatchProven = false;
         void Observe() => noMatchProven = true;
@@ -185,8 +187,11 @@ public sealed class SqlWriteReceiptTests
         Assert.False(noMatchProven);
 
         var encoded = SqlWriteReceiptCodec.Encode(Actual(intent));
+        var notification = SqlWriteNotificationCodec.Encode(Actual(intent), intent.ProtocolEpoch);
+        var notificationHash = System.Security.Cryptography.SHA256.HashData(notification);
         rows.Clear();
-        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)1, (long)encoded.Length, encoded);
+        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)1, (long)encoded.Length, encoded,
+            (long)notification.Length, notificationHash);
         using (var recorded = rows.CreateDataReader())
         {
             var result = SqlWriteReceiptStore.ReadLookup(recorded, intent, Observe);
@@ -195,15 +200,54 @@ public sealed class SqlWriteReceiptTests
             Assert.Equal(Actual(intent).Changes, result.Receipt.Changes);
         }
         Assert.False(noMatchProven);
-        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)1, (long)encoded.Length, encoded);
+        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)1, (long)encoded.Length, encoded,
+            (long)notification.Length, notificationHash);
         using (var duplicate = rows.CreateDataReader())
             Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(duplicate, intent, Observe));
         Assert.False(noMatchProven);
 
         rows.Clear();
-        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)1, (long)encoded.Length, encoded[..^1]);
+        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)1, (long)encoded.Length, encoded[..^1],
+            (long)notification.Length, notificationHash);
         using (var truncated = rows.CreateDataReader())
             Assert.ThrowsAny<IOException>(() => SqlWriteReceiptStore.ReadLookup(truncated, intent, Observe));
+        Assert.False(noMatchProven);
+
+        // A valid receipt alone is not sufficient: the matching immutable row
+        // must carry its canonical notification, even for an empty target set.
+        foreach (var invalid in new (object Length, object Hash)[]
+        {
+            (DBNull.Value, DBNull.Value),
+            (0L, DBNull.Value),
+            ((long)SqlWriteReceiptCodec.MaxPayloadBytes + 1, DBNull.Value),
+            ((long)notification.Length, new byte[31]),
+            ((long)notification.Length, new byte[32]),
+            ((long)notification.Length + 1, notificationHash)
+        })
+        {
+            rows.Clear();
+            rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)1, (long)encoded.Length, encoded,
+                invalid.Length, invalid.Hash);
+            using var invalidNotification = rows.CreateDataReader();
+            Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(invalidNotification, intent, Observe));
+            Assert.False(noMatchProven);
+        }
+        rows.Clear();
+        rows.Rows.Add(intent.ClientSessionId, hash, 1, (byte)2, DBNull.Value, DBNull.Value,
+            (long)notification.Length, notificationHash);
+        using (var invalidFence = rows.CreateDataReader())
+            Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(invalidFence, intent, Observe));
+        Assert.False(noMatchProven);
+
+        var noOp = Intent("unchanged", "unchanged");
+        var noOpReceipt = SqlWriteReceiptCodec.Encode(Actual(noOp));
+        var noOpNotification = SqlWriteNotificationCodec.Encode(Actual(noOp), noOp.ProtocolEpoch);
+        rows.Clear();
+        rows.Rows.Add(noOp.ClientSessionId, Convert.FromHexString(noOp.RequestFingerprint), 1, (byte)1,
+            (long)noOpReceipt.Length, noOpReceipt, (long)noOpNotification.Length,
+            System.Security.Cryptography.SHA256.HashData(noOpNotification));
+        using var validNoOp = rows.CreateDataReader();
+        Assert.Equal(SqlWriteJournalState.Recorded, SqlWriteReceiptStore.ReadLookup(validNoOp, noOp, Observe).State);
         Assert.False(noMatchProven);
     }
 
