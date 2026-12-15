@@ -18,7 +18,6 @@ internal static class SqlProcurementFieldSql
         var storage = SqlProcurementFieldPolicy.Storage(field);
         var companion = SqlProcurementFieldPolicy.CompanionColumn(field);
         var stage = companion is not null;
-        var companionSize = SqlProcurementFieldPolicy.CompanionSize(field);
         if (originals.Any(o => o.Field != field) || intent.Changes.Count != originals.Count * (stage ? 2 : 1))
             throw new ArgumentException("Exact procurement evidence required.");
         string Exact(string left, string right, bool text) => text
@@ -28,45 +27,11 @@ internal static class SqlProcurementFieldSql
             Exact("p.[" + column + "]", "r.b", storage.Type == SqlDbType.NVarChar) +
             (stage ? " AND " + Exact("p.[" + companion + "]", "r.bs", true) : "");
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
-        var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @requested TABLE(id bigint PRIMARY KEY,position_id bigint NOT NULL,b ")
-            .Append(storage.SqlType).Append(",a ").Append(storage.SqlType)
-            .Append(",bs nvarchar(16),as_ nvarchar(16),changed bit NOT NULL,details nvarchar(max)); ")
+        var staged = SqlProcurementFieldBatch.Bind(cmd, intent, originals, field);
+        var sql = new StringBuilder("SET NOCOUNT ON; ").Append(staged.Input)
             .Append("DECLARE @actual TABLE(id bigint PRIMARY KEY,b ").Append(storage.SqlType)
-            .Append(",bs nvarchar(16)); ")
-            .Append("INSERT @requested(id,position_id,b,a,bs,as_,changed,details) VALUES ");
-        var changedCount = 0;
-        for (var i = 0; i < originals.Count; i++)
-        {
-            var o = originals[i];
-            var (change, stageChange) = SqlProcurementFieldCommand.Changes(intent, o, i);
-            var suffix = i.ToString(CultureInfo.InvariantCulture);
-            var changed = !change.Expected.Equals(change.Desired) ||
-                stageChange is not null && !stageChange.Expected.Equals(stageChange.Desired);
-            if (i != 0) sql.Append(',');
-            sql.Append("(@id").Append(suffix).Append(",@position").Append(suffix).Append(",@b").Append(suffix)
-                .Append(",@a").Append(suffix);
-            cmd.Parameters.Add("@id" + suffix, SqlDbType.BigInt).Value = o.ProcurementId;
-            cmd.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = o.PositionId;
-            cmd.Parameters.Add("@b" + suffix, storage.Type, storage.Size).Value = change.Expected.Value ?? DBNull.Value;
-            cmd.Parameters.Add("@a" + suffix, storage.Type, storage.Size).Value = change.Desired.Value ?? DBNull.Value;
-            if (stageChange is not null)
-            {
-                sql.Append(",@bs").Append(suffix).Append(",@as").Append(suffix);
-                cmd.Parameters.Add("@bs" + suffix, SqlDbType.NVarChar, companionSize).Value = stageChange.Expected.Value ?? DBNull.Value;
-                cmd.Parameters.Add("@as" + suffix, SqlDbType.NVarChar, companionSize).Value = stageChange.Desired.Value ?? DBNull.Value;
-            }
-            else sql.Append(",NULL,NULL");
-            if (changed)
-            {
-                changedCount++;
-                sql.Append(",1,@details").Append(suffix).Append(')');
-                cmd.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value =
-                    $"{column}: {change.Desired.Value}" + (stageChange is not null && !stageChange.Expected.Equals(stageChange.Desired)
-                        ? $"; {companion} → {stageChange.Desired.Value}" : "");
-            }
-            else sql.Append(",0,NULL)");
-        }
-        sql.AppendLine(";");
+            .Append(",bs nvarchar(16)); ");
+        var changedCount = staged.ChangedCount;
         if (changedCount > 0)
         {
             cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
@@ -103,7 +68,11 @@ internal static class SqlProcurementFieldSql
             .Append(stage ? "p.[" + companion + "]" : "NULL")
             .AppendLine(" FROM @actual a JOIN @requested r ON r.id=a.id " +
                 "JOIN dbo.procurement p ON p.id=a.id AND p.position_id=r.position_id ORDER BY a.id;");
-        cmd.CommandText = sql.ToString();
+        var mutation = sql.ToString();
+        cmd.CommandText = staged.Bulk
+            ? mutation.Replace("@requested", SqlProcurementFieldBatch.TableName, StringComparison.Ordinal) +
+                " DROP TABLE " + SqlProcurementFieldBatch.TableName + ";"
+            : mutation;
         using var reader = cmd.ExecuteReader();
         return new SqlWriteReceipt(intent, Actual());
 
@@ -134,34 +103,41 @@ internal static class SqlProcurementFieldSql
             keys.Select(k => k.PositionId).Distinct().Count() != keys.Count ||
             expected.Keys.Any(t => t.Entity != SqlWriteEntity.Procurement || !fields.Contains(t.Field)))
             throw new InvalidOperationException("Exact bounded order readback required.");
-        using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
-        var sql = new StringBuilder("SELECT p.id,p.order_ref,p.stage,CONVERT(bigint,p.supplier_id),p.source,p.invoice_ref,p.paid_date " +
-            "FROM dbo.procurement p JOIN (VALUES ");
-        for (var i = 0; i < keys.Count; i++)
+        // Keep each physical read below the provider bound, with one shared
+        // expected set. Every batch is inside the same caller transaction.
+        foreach (var batch in keys.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
         {
-            if (i != 0) sql.Append(',');
-            var suffix = i.ToString(CultureInfo.InvariantCulture);
-            sql.Append("(@id").Append(suffix).Append(",@position").Append(suffix).Append(')');
-            cmd.Parameters.Add("@id" + suffix, SqlDbType.BigInt).Value = keys[i].ProcurementId;
-            cmd.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = keys[i].PositionId;
-        }
-        sql.Append(") r(id,position_id) ON p.id=r.id AND p.position_id=r.position_id ORDER BY p.id;");
-        cmd.CommandText = sql.ToString();
-        using var reader = cmd.ExecuteReader();
-        var rows = 0;
-        while (reader.Read())
-        {
-            rows++;
-            var id = SqlInteger.ReadInt64(reader, 0);
-            for (var i = 0; i < fields.Length; i++)
+            using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
+            var sql = new StringBuilder("SELECT p.id,p.order_ref,p.stage,CONVERT(bigint,p.supplier_id),p.source,p.invoice_ref,p.paid_date " +
+                "FROM dbo.procurement p JOIN (VALUES ");
+            for (var i = 0; i < batch.Length; i++)
             {
-                var target = new SqlWriteTarget(SqlWriteEntity.Procurement, id, fields[i]);
-                if (!expected.Remove(target, out var desired)) continue;
-                if (!desired.Equals(SqlWriteValue.From(reader.IsDBNull(i + 1) ? null : reader.GetValue(i + 1))))
-                    throw new InvalidDataException("Сохранённые реквизиты заказа / оплаты отличаются от операции.");
+                if (i != 0) sql.Append(',');
+                var suffix = i.ToString(CultureInfo.InvariantCulture);
+                sql.Append("(@id").Append(suffix).Append(",@position").Append(suffix).Append(')');
+                cmd.Parameters.Add("@id" + suffix, SqlDbType.BigInt).Value = batch[i].ProcurementId;
+                cmd.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = batch[i].PositionId;
             }
+            sql.Append(") r(id,position_id) ON p.id=r.id AND p.position_id=r.position_id ORDER BY p.id;");
+            cmd.CommandText = sql.ToString();
+            using var reader = cmd.ExecuteReader();
+            var rows = 0;
+            while (reader.Read())
+            {
+                rows++;
+                var id = SqlInteger.ReadInt64(reader, 0);
+                for (var i = 0; i < fields.Length; i++)
+                {
+                    var target = new SqlWriteTarget(SqlWriteEntity.Procurement, id, fields[i]);
+                    if (!expected.Remove(target, out var desired)) continue;
+                    if (!desired.Equals(SqlWriteValue.From(reader.IsDBNull(i + 1) ? null : reader.GetValue(i + 1))))
+                        throw new InvalidDataException("Сохранённые реквизиты заказа / оплаты отличаются от операции.");
+                }
+            }
+            if (rows != batch.Length || reader.NextResult())
+                throw new InvalidDataException("Не получен полный итог заказа / оплаты.");
         }
-        if (rows != keys.Count || expected.Count != 0 || reader.NextResult())
+        if (expected.Count != 0)
             throw new InvalidDataException("Не получен полный итог заказа / оплаты.");
     }
 }
