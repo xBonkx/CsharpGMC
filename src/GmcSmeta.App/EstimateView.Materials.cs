@@ -960,6 +960,7 @@ public partial class EstimateView
         // rows. Restore only those exact references; never select a deleted row.
         var selected = GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid);
         var current = grid.CurrentCell;
+        var currentItem = GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as MaterialsRow : null;
         var viewport = GridViewportOffsets.Capture(grid);
         // The shared restore checks only the captured live references.
         // No full-result hash set is needed, even for large projections.
@@ -969,8 +970,8 @@ public partial class EstimateView
         bool IsCurrent() => !_detached && _contractId == contract &&
             ReferenceEquals(grid.ItemsSource, source) && !HasGridEdit(grid);
         if (!GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent)) return;
-        if (current.Item is MaterialsRow item)
-            GridSelectionScope.RestoreCurrentCell(grid, item, current.Column);
+        if (currentItem is not null)
+            GridSelectionScope.RestoreCurrentCell(grid, currentItem, current.Column);
         if (IsCurrent()) viewport?.Restore(grid);
     }
 
@@ -1199,15 +1200,23 @@ public partial class EstimateView
             FlushMaterialsCellFilter();
         }));
         var scoped = _scopedMaterialsEditor;
-        _scopedMaterialsEditor = null;
-        if (e.EditAction != DataGridEditAction.Commit) return;
+        if (e.EditAction != DataGridEditAction.Commit)
+        {
+            _scopedMaterialsEditor = null;
+            return;
+        }
         if (scoped is not null || _scopedReadNonce is not null)
         {
             e.Cancel = scoped is null || e.Row.Item is not MaterialsRow scopedRow ||
                 MaterialsEditorTextBox(e.EditingElement) is not { } scopedEditor ||
                 !TrySubmitScopedMaterialsCell(scoped, scopedRow, e.Column, scopedEditor.Text);
+            // WPF keeps the same editor alive after a canceled commit. Keep
+            // its original intent context too, so correction of invalid input
+            // needs no new baseline. A stale context still fails every guard.
+            if (!e.Cancel) _scopedMaterialsEditor = null;
             return;
         }
+        _scopedMaterialsEditor = null;
         if (!MaterialsCellReady) { e.Cancel = true; return; }
         if (e.Row.Item is not MaterialsRow row) return;
         if (row.IsSystemHeader) { e.Cancel = true; return; }

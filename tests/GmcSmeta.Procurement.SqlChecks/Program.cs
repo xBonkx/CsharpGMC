@@ -140,24 +140,34 @@ internal static partial class Program
                     UPDATE m SET [user]=N'tampered'
                     FROM dbo.movements m JOIN inserted i ON i.id=m.id
                     WHERE i.doc=N'QA-FAULT-EDIT' AND i.[user]<>N'tampered';
+                UPDATE m SET created_at=CONVERT(datetime2,'20000101',112)
+                FROM dbo.movements m JOIN inserted i ON i.id=m.id
+                WHERE i.doc=N'QA-FAULT-CREATED' AND
+                      (i.created_at IS NULL OR i.created_at<>CONVERT(datetime2,'20000101',112));
             END;
             """);
         var originalMovement = SqlServerProcurement.MovementsForPosition(connection, 1, 1).Single(m => m.Id == originalId);
+        var createdAtProof = $"SELECT created_at FROM dbo.movements WHERE id={originalId}";
+        var originalCreatedAt = Scalar(connection, createdAtProof);
         try
         {
-            var refused = false;
-            try
+            foreach (var faultDoc in new[] { "QA-FAULT-EDIT", "QA-FAULT-CREATED" })
             {
-                var result = SqlServerProcurement.EditMovement(connection, 1, 1, originalId,
-                    4m, null, "QA-FAULT-EDIT", "", faultRevision);
-                refused = !result.Saved;
+                var refused = false;
+                try
+                {
+                    var result = SqlServerProcurement.EditMovement(connection, 1, 1, originalId,
+                        4m, null, faultDoc, "", faultRevision);
+                    refused = !result.Saved;
+                }
+                catch (DBConcurrencyException ex) when (ex.Message.Contains("SQL не подтвердил точное изменение движения.", StringComparison.Ordinal))
+                { refused = true; }
+                Check(refused && Revision(connection) == faultRevision &&
+                    SqlServerProcurement.MovementsForPosition(connection, 1, 1).Single(m => m.Id == originalId) == originalMovement &&
+                    Equals(originalCreatedAt, Scalar(connection, createdAtProof)) &&
+                    Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log") == faultAudit,
+                    "Movement edit changed original fields or audit despite mismatched readback");
             }
-            catch (DBConcurrencyException ex) when (ex.Message.Contains("SQL не подтвердил точное изменение движения.", StringComparison.Ordinal))
-            { refused = true; }
-            Check(refused && Revision(connection) == faultRevision &&
-                SqlServerProcurement.MovementsForPosition(connection, 1, 1).Single(m => m.Id == originalId) == originalMovement &&
-                Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log") == faultAudit,
-                "Movement edit changed original fields or audit despite mismatched readback");
         }
         finally { Execute(connection, "DROP TRIGGER dbo.qa_movement_edit_mismatch"); }
 
@@ -184,6 +194,37 @@ internal static partial class Program
                 "Movement delete falsely acknowledged a retained row or wrote audit");
         }
         finally { Execute(connection, "DROP TRIGGER dbo.qa_movement_delete_mismatch"); }
+
+        const string deleteOwnerProof =
+            "SELECT CONVERT(varchar(max),CONVERT(varbinary(max),name),2) FROM dbo.positions WHERE id=1";
+        var originalDeleteOwner = Scalar(connection, deleteOwnerProof);
+        Execute(connection, """
+            CREATE TRIGGER dbo.qa_movement_delete_owner ON dbo.movements AFTER DELETE AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE p SET name=p.name+N' '
+                FROM dbo.positions p JOIN deleted d ON d.position_id=p.id
+                WHERE d.position_id=1;
+            END;
+            """);
+        try
+        {
+            var refused = false;
+            try
+            {
+                var result = SqlServerProcurement.DeleteMovement(connection, 1, 1, originalId, faultRevision);
+                refused = !result.Saved;
+            }
+            catch (DBConcurrencyException ex) when (ex.Message.Contains("SQL не подтвердил удаление движения.", StringComparison.Ordinal))
+            { refused = true; }
+            Check(refused && Revision(connection) == faultRevision &&
+                SqlServerProcurement.MovementsForPosition(connection, 1, 1).Single(m => m.Id == originalId) == originalMovement &&
+                Equals(originalDeleteOwner, Scalar(connection, deleteOwnerProof)) &&
+                Equals(originalCreatedAt, Scalar(connection, createdAtProof)) &&
+                Count(connection, "SELECT COUNT_BIG(*) FROM dbo.change_log") == faultAudit,
+                "Movement deletion committed with changed owner or audit");
+        }
+        finally { Execute(connection, "DROP TRIGGER dbo.qa_movement_delete_owner"); }
 
         var shipment = SqlServerProcurement.IssueViaListBatch(connection, 1,
             new[]

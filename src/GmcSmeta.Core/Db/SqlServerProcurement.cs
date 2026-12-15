@@ -89,6 +89,8 @@ public static partial class SqlServerProcurement
     {
         // Native procurement membership is captured only by the owned full/delta readers.
         internal long? ProcurementId { get; init; }
+        // Exact SQL FLOAT for reversible edits of extra root rows; the display quantity can be rounded.
+        internal double? NativeExtraQuantity { get; init; }
         internal SqlSupplierRequestProof.NativeValues? RequestValues { get; init; }
         public BuyRowStructure Structure => new(PositionId, SystemId, ParentSystemId,
             ParentPositionId, SystemOrder, PositionOrder);
@@ -733,6 +735,9 @@ public static partial class SqlServerProcurement
             r.FieldCount > 28 && !r.IsDBNull(28) ? SqlInteger.ReadInt64(r, 28) : null)
         {
             ProcurementId = r.FieldCount > 29 && !r.IsDBNull(29) ? SqlInteger.ReadInt64(r, 29) : null,
+            NativeExtraQuantity = r.FieldCount > 29 && outOfKp && r.IsDBNull(25) &&
+                !r.IsDBNull(2) && !r.IsDBNull(3) && r.GetValue(4) is double nativeQty && double.IsFinite(nativeQty)
+                ? nativeQty : null,
             RequestValues = r.FieldCount > 30 ? new(
                 SqlWriteValue.From(r.IsDBNull(4) ? null : r.GetValue(4)),
                 SqlWriteValue.From(r.GetValue(7)), SqlWriteValue.From(r.GetValue(8)),
@@ -1202,13 +1207,29 @@ public static partial class SqlServerProcurement
                 throw new DBConcurrencyException("Не удалось записать аудит удаления движения.");
         }
 
-        // Query by the global identity, not by the former owner: moving a row
-        // out of the selected position must never masquerade as deletion.
-        using (var verify = new SqlCommand(
-            "SELECT COUNT_BIG(*) FROM dbo.movements WITH (HOLDLOCK) WHERE id=@mid", conn, tx))
+        // Global ID absence and the unchanged original owner must both hold
+        // after deletion and audit, even if a trigger changed the position.
+        using (var verify = new SqlCommand("""
+            SELECT p.name,p.system_id,c.object_id
+            FROM dbo.positions p WITH (HOLDLOCK)
+            JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=p.system_id
+            JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id
+            JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id
+            WHERE p.id=@position AND sy.contract_id=@contract
+              AND c.locked=0 AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0
+              AND NOT EXISTS (SELECT 1 FROM dbo.movements WITH (HOLDLOCK) WHERE id=@mid);
+            """, conn, tx))
         {
             verify.Parameters.Add("@mid", SqlDbType.BigInt).Value = movementId;
-            if (SqlInteger.RequireInt64(verify.ExecuteScalar()) != 0)
+            verify.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
+            verify.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            using var reader = verify.ExecuteReader();
+            if (!reader.Read() ||
+                !string.Equals(reader.IsDBNull(0) ? null : reader.GetString(0),
+                    movement.PositionName, StringComparison.Ordinal) ||
+                SqlInteger.ReadInt64(reader, 1) != movement.SystemId ||
+                SqlInteger.ReadInt64(reader, 2) != movement.ObjectId ||
+                reader.Read() || reader.NextResult())
                 throw new DBConcurrencyException("SQL не подтвердил удаление движения.");
         }
         return null;

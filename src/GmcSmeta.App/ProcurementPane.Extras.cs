@@ -101,6 +101,11 @@ public partial class ProcurementPane
 
     private async void ProcurementEditExtra_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is not null)
+        {
+            await EditScopedExtraAsync(GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray());
+            return;
+        }
         using var operation = TryBeginOperation();
         if (operation is null) return;
 
@@ -137,6 +142,52 @@ public partial class ProcurementPane
             await TryReloadAsync(preserveStatus: true);
         }
 
+    }
+
+    private bool CanEditScopedExtra(ProcurementPreviewRow[] selected) =>
+        CanStartScopedExtraDeletion && ScopedBuyReportReady && selected.Length == 1 &&
+        selected[0].OutOfKp && !selected[0].IsSub &&
+        selected[0].SnapshotRow?.NativeExtraQuantity is not null && CurrentBuyingSelection(selected);
+
+    private async Task EditScopedExtraAsync(ProcurementPreviewRow[] selected)
+    {
+        if (!CanEditScopedExtra(selected) || _scopedBuySnapshot is not { } basis ||
+            _scopedBuyNonce is not { } nonce) return;
+        var row = selected[0];
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var selection = _scopedBuySelectionVersion;
+        bool Current() => ReferenceEquals(basis, _scopedBuySnapshot) &&
+            attachment == _attachmentGeneration && generation == _reloadGeneration &&
+            selection == _scopedBuySelectionVersion && CanEditScopedExtra(selected);
+        try
+        {
+            SqlServerProcurement.ExtraEditOriginal original;
+            _batchBusy = true;
+            try
+            {
+                UpdateScopedBuyGrid();
+                SetStatus("Проверка исходной дополнительной закупки…");
+                original = await SqlServerProcurement.CaptureOwnedExtraEditAsync(_connectionString, nonce, basis, row.PositionId);
+            }
+            finally
+            {
+                _batchBusy = false;
+                UpdateScopedBuyGrid();
+                UpdateHistoryButtons();
+            }
+            if (!Current()) { SetStatus("Данные или выбор изменились. Обновите закупки."); return; }
+            if (!GmcSmeta.Core.Domain.ProcurementDisplay.TryParseNumber(row.Qty, out var initialQuantity))
+            { SetStatus("Нет корректного отображённого количества."); return; }
+            var dialog = new ProcurementExtraDialog(row, original.Values.Name) { Owner = Window.GetWindow(this) };
+            if (dialog.ShowDialog() != true) return;
+            if (!Current()) { SetStatus("Данные или выбор изменились. Изменение не отправлено."); return; }
+            var command = SqlServerProcurement.OwnedExtraEdit.Create(nonce, original,
+                dialog.PositionName, dialog.Unit, dialog.Quantity, initialQuantity, Guid.NewGuid(), _scopedBuySession);
+            if (!SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis))
+                SetStatus("Данные или выбор изменились. Изменение не отправлено.");
+        }
+        catch (Exception ex) { SetStatus("Изменение не отправлено: " + ex.Message); }
     }
 
     private void ProcurementDeleteExtra_Click(object sender, RoutedEventArgs e) =>

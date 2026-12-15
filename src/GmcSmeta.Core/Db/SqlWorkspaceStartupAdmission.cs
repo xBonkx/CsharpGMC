@@ -16,10 +16,11 @@ internal static class SqlWorkspaceStartupAdmission
     private const string OwnedLaunchPrefix = "--s01";
     private const string OwnedProbeSwitch = OwnedLaunchPrefix + "-owned-startup-check";
 
-    // Reserve the owned selector namespace: invalid owned requests are never
-    // ordinary launches, regardless of argument position or other switches.
+    // Only classify the reserved namespace here. Quoted leading whitespace
+    // must not send a malformed owned request to the ordinary launcher.
+    // The strict parser below still compares the original, untrimmed token.
     internal static bool IsOwnedLaunchRequested(string[] args) =>
-        args.Any(arg => arg.StartsWith(OwnedLaunchPrefix, StringComparison.OrdinalIgnoreCase));
+        args.Any(arg => arg.AsSpan().TrimStart().StartsWith(OwnedLaunchPrefix, StringComparison.OrdinalIgnoreCase));
 
     internal static bool TryParseOwnedProbe(string[] args, out string? nonce, out Guid epoch)
     {
@@ -27,20 +28,13 @@ internal static class SqlWorkspaceStartupAdmission
         epoch = Guid.Empty;
         if (args is not [var selector, var candidate, var expected] ||
             !string.Equals(selector, OwnedProbeSwitch, StringComparison.OrdinalIgnoreCase) ||
-            !IsCanonicalOwnedNonce(candidate) ||
+            !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(candidate) ||
             expected.Length != 32 || !Guid.TryParseExact(expected, "N", out var parsed) || parsed == Guid.Empty)
             return false;
         nonce = candidate;
         epoch = parsed;
         return true;
     }
-
-    // The fixture generator writes a nonempty lowercase N-format token
-    // into the database name and provenance. Do not normalize user input into
-    // a different fixture identity or accept the all-zero placeholder.
-    private static bool IsCanonicalOwnedNonce(string candidate) =>
-        candidate.Length == 32 && Guid.TryParseExact(candidate, "N", out var value) &&
-        value != Guid.Empty && string.Equals(candidate, value.ToString("N"), StringComparison.Ordinal);
 
     internal static void RequireTarget(string connectionString, SqlWorkspaceStartupProtocol protocol,
         string? ownedNonce, Guid? expectedEpoch)
@@ -50,7 +44,7 @@ internal static class SqlWorkspaceStartupAdmission
             case SqlWorkspaceStartupProtocol.Legacy when ownedNonce is null && expectedEpoch is null:
                 return; // Normal legacy storage/schema and footprint checks still run on the opened connection.
             case SqlWorkspaceStartupProtocol.OwnedSchema32 when ownedNonce is not null &&
-                IsCanonicalOwnedNonce(ownedNonce) && expectedEpoch is Guid epoch && epoch != Guid.Empty:
+                expectedEpoch is Guid epoch && epoch != Guid.Empty:
                 SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedNonce);
                 return;
             default:

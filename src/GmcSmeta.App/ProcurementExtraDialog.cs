@@ -18,7 +18,7 @@ public sealed class ProcurementExtraDialog : Window
     public decimal Quantity { get; private set; }
     public decimal? PurchaseCost { get; private set; }
 
-    public ProcurementExtraDialog(ProcurementPreviewRow? item = null)
+    public ProcurementExtraDialog(ProcurementPreviewRow? item = null, string? originalPositionName = null)
     {
         Title = item is null ? "Добавить докупленное (вне КП)" :
             "Редактировать дополнительную закупку";
@@ -44,7 +44,7 @@ public sealed class ProcurementExtraDialog : Window
             container.Children.Add(box);
             return box;
         }
-        _name = Field(pane, "Наименование", item?.BuyName ?? "Новая позиция (докупили)");
+        _name = Field(pane, "Наименование", originalPositionName ?? item?.BuyName ?? "Новая позиция (докупили)");
         _name.TextWrapping = TextWrapping.Wrap;
         _name.MinHeight = 54;
         _name.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;

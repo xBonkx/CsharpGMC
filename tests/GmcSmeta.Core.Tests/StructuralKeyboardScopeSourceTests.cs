@@ -15,13 +15,31 @@ public sealed class StructuralKeyboardScopeSourceTests
     public void InsertAndBracketRoutesShareExactKeyboardGate()
     {
         var source = Source("EstimateView.Undo.cs");
-        Assert.Contains("if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;", source);
-        Assert.Contains("if (CanRunStructuralKeyboardCommand(positionInsert: false, allowEmptyRoot: false))", source);
-        Assert.Contains("AddRow_Click(sender, e);", source);
-        Assert.Contains("AddComponent_Click(sender, e);", source);
-        Assert.Contains("AddSection_Click(sender, e);", source);
-        Assert.Contains("AddSubsection_Click(sender, e);", source);
-        Assert.Contains("IndentSelectedAsync(key == Key.Oem6)", source);
+        var bracketAt=source.IndexOf("if (inTable && ctrl && (e.Key == Key.Oem6 || e.Key == Key.Oem4))",StringComparison.Ordinal);
+        var insertAt=source.IndexOf("if (inTable && key == Key.Insert)",StringComparison.Ordinal);
+        var altAt=source.IndexOf("if (inTable && modifiers == ModifierKeys.Alt)",insertAt,StringComparison.Ordinal);
+        Assert.True(bracketAt>=0 && insertAt>bracketAt && altAt>insertAt);
+        var bracket=source[bracketAt..insertAt];
+        Assert.Contains("if (_scopedReadNonce is not null",bracket);
+        Assert.Contains("? EstimateGrid.IsKeyboardFocusWithin && CanStartScopedIndent(EstimateGrid.SelectedItem as EditableEstimateRow, key == Key.Oem6)",bracket);
+        Assert.Contains(": CanRunStructuralKeyboardCommand(positionInsert: false, allowEmptyRoot: false))",bracket);
+        Assert.Contains("IndentSelectedAsync(key == Key.Oem6)",bracket);
+
+        var insert=source[insertAt..altAt];
+        var firstDispatch=insert.IndexOf("AddRow_Click(sender, e);",StringComparison.Ordinal);
+        Assert.True(firstDispatch>0);
+        var gate=insert[..firstDispatch];
+        Assert.Contains("if (_scopedReadNonce is not null)",gate);
+        Assert.Contains("ContextMenuTarget.KeyboardCell(EstimateGrid)",gate);
+        Assert.Contains("modifiers is not (ModifierKeys.None or ModifierKeys.Shift) || !cell.IsValid || cell.Item is not EditableEstimateRow anchor",gate);
+        Assert.Contains("!ReferenceEquals(EstimateGrid.SelectedItem, anchor)",gate);
+        Assert.Contains("!CanStartScopedPositionInsert(anchor,component:modifiers==ModifierKeys.Shift)) return;",gate);
+        Assert.Contains("else if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;",gate);
+        Assert.Contains("if (modifiers == ModifierKeys.None) { AddRow_Click(sender, e);",insert);
+        Assert.Contains("if (modifiers == ModifierKeys.Shift) { AddComponent_Click(sender, e);",insert);
+        Assert.Contains("if (ctrlShift) { AddSection_Click(sender, e);",insert);
+        Assert.Contains("if (modifiers == (ModifierKeys.Control | ModifierKeys.Alt))",insert);
+        Assert.Contains("AddSubsection_Click(sender, e);",insert);
     }
 
     [Fact]
@@ -96,6 +114,23 @@ public sealed class StructuralKeyboardScopeSourceTests
         Assert.Contains("var connectionString = _sqlConnectionString;", source[entry..wait]);
         Assert.Contains("baseline.ContractId != contractId", source[guard..write]);
         Assert.Contains("connectionString, contractId, systemId, realAfterId, realParentId", source[write..]);
+    }
+
+    [Fact]
+    public void OwnedPositionFocusRequiresTheExactPublishedNativeRowAndOwner()
+    {
+        var route=Source("EstimateView.ScopedRootInsert.cs");
+        var focus=route[route.IndexOf("private void PrepareScopedInsertedPositionSelection",StringComparison.Ordinal)
+            ..route.IndexOf("private bool CanStartScopedPositionInsert",StringComparison.Ordinal)];
+        var setting=focus.IndexOf("_focusAfterReload=",StringComparison.Ordinal);
+        Assert.True(setting>0);
+        var guard=focus[..setting];
+        Assert.Contains("pending.Command.Intent.ClientSessionId!=_scopedSession",guard);
+        Assert.Contains("root.FixtureNonce!=_scopedReadNonce",guard);
+        Assert.Contains("loaded.Estimate is not { } displayed || displayed.ContractId!=_contractId",guard);
+        Assert.Contains("root.MatchesCreatedPositionProjection(displayed,createdId)",guard);
+        Assert.Contains("MatchesScopedStructuralChange(loaded,change)",guard);
+        Assert.Contains("_focusAfterReload=(int)createdId",focus);
     }
 
     [Fact]

@@ -233,6 +233,15 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("pending.Intent.Changes.Select(change => change.Target.Id), field, ct, expectedEpoch: cursor.ProtocolEpoch",readback);
         Assert.Contains("requireInEstimate: RequiresInEstimate",Read("Db/SqlPurchasePriceKeyCommand.cs"));
         Assert.Contains("!TrySubmitScopedMaterialsCell(scoped, scopedRow, e.Column, scopedEditor.Text)",code);
+        // WPF keeps the editor alive on Cancel. Retain the immutable
+        // original through validation failure, but retire it on commit/escape.
+        var editEnd = code[code.IndexOf("private void MaterialsGrid_CellEditEnding",StringComparison.Ordinal)..];
+        var scopedEnd = editEnd[..editEnd.IndexOf("if (!MaterialsCellReady)",StringComparison.Ordinal)];
+        Assert.Contains("if (!e.Cancel) _scopedMaterialsEditor = null;",scopedEnd);
+        var submit = scopedEnd.IndexOf("!TrySubmitScopedMaterialsCell",StringComparison.Ordinal);
+        var clear = scopedEnd.IndexOf("if (!e.Cancel) _scopedMaterialsEditor = null;",StringComparison.Ordinal);
+        Assert.True(submit >= 0 && clear > submit);
+        Assert.Contains("if (e.EditAction != DataGridEditAction.Commit)",scopedEnd);
         Assert.Contains("ReferenceEquals(editor.Originals, _scopedMaterialsCells)",scoped);
         Assert.Contains("ids.SequenceEqual(editor.Ids)",scoped);
         Assert.Contains("if (scoped is not null || _scopedReadNonce is not null)",code);

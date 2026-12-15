@@ -105,13 +105,13 @@ public partial class AgreementCardView
         }
         _=SqlWriteReceipt.RequireConfirmed(_legalCreateSession,command.Intent,result);
         _ownedLegalCreateResult=result;
-        var id=await command.ReadConfirmedIdAsync(_connection,_legalCreateSession,result);
-        if(await LoadCard(id, fresh =>
+        if(await LoadCard(null, fresh =>
         {
-            if(fresh.ScopedCursor is not { IsPartial:false } cursor || cursor.ProtocolEpoch!=command.Intent.ProtocolEpoch ||
-                fresh.SelectedLegal is not { } legal || legal.Id!=id || legal.ObjectId!=_objectId)
+            if(!ReferenceEquals(_ownedLegalCreatePending,pending) ||
+                fresh.ScopedCursor is not { IsPartial:false } cursor || cursor.ProtocolEpoch!=command.Intent.ProtocolEpoch ||
+                fresh.SelectedLegal is not { } legal || legal.ObjectId!=_objectId)
                 throw new SqlWriteDependencyException("Созданный юридический договор не принадлежит карточке.");
-        }))
+        }, readScopedCard:()=>command.ReadConfirmedCardAsync(_connection,_legalCreateSession,result,_scopedLaunchCursor)))
         {
             _ownedLegalCreatePending=null;
             _ownedLegalCreateResult=null;

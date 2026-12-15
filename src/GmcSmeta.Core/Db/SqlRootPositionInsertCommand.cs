@@ -172,6 +172,25 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         return ExactReceipt(intent);
     }
 
+    internal const string BlankPositionMatchesSql = """
+        (p.parent_id=@parent OR (p.parent_id IS NULL AND @parent IS NULL))
+        AND p.stage_src IS NULL AND p.catalog_item_id IS NULL
+        AND p.[order]=@order AND p.out_of_kp=0 AND p.qty=1 AND p.price=0
+        AND DATALENGTH(p.name)=0 AND DATALENGTH(p.num)=0 AND DATALENGTH(p.basis)=0
+        AND p.unit COLLATE Latin1_General_100_BIN2=N'шт' AND DATALENGTH(p.unit)=DATALENGTH(N'шт')
+        AND DATALENGTH(p.note)=0 AND DATALENGTH(p.formulas)=0 AND DATALENGTH(p.extra_json)=0
+        AND p.purchase_price IS NULL AND p.work_price IS NULL AND p.work_sell IS NULL
+        AND p.work_cost IS NULL AND p.source_row IS NULL AND p.area_manual IS NULL
+        AND DATALENGTH(p.cost_note)=0 AND DATALENGTH(p.cost_color)=0
+        -- A blank insertion owns exactly the new position and its audit.
+        -- No dependent business row may be introduced by DML/audit triggers.
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.parent_id=p.id OR linked.stage_src=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s WHERE s.position_id=p.id)
+        """;
+
     internal long ReadCreatedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default) =>
         ReadCreatedId(conn,tx,Intent.OperationId,token);
 
@@ -191,22 +210,8 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             SELECT TOP(2) p.id,l.witnesses FROM exact_marker l
             JOIN dbo.positions p {(lockForRemoval ? "WITH (UPDLOCK,HOLDLOCK)" : "")}
               ON p.id=l.entity_id AND p.system_id=@system
-            WHERE (p.parent_id=@parent OR (p.parent_id IS NULL AND @parent IS NULL))
-              AND p.stage_src IS NULL AND p.catalog_item_id IS NULL
-              AND p.[order]=@order AND p.out_of_kp=0 AND p.qty=1 AND p.price=0
-              AND DATALENGTH(p.name)=0 AND DATALENGTH(p.num)=0 AND DATALENGTH(p.basis)=0
-              AND p.unit COLLATE Latin1_General_100_BIN2=N'шт' AND DATALENGTH(p.unit)=DATALENGTH(N'шт')
-              AND DATALENGTH(p.note)=0 AND DATALENGTH(p.formulas)=0 AND DATALENGTH(p.extra_json)=0
-              AND p.purchase_price IS NULL AND p.work_price IS NULL AND p.work_sell IS NULL
-              AND p.work_cost IS NULL AND p.source_row IS NULL AND p.area_manual IS NULL
-              AND DATALENGTH(p.cost_note)=0 AND DATALENGTH(p.cost_color)=0
-              -- A blank insertion owns exactly the new position and its audit.
-              -- No dependent business row may be introduced by DML/audit triggers.
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.parent_id=p.id OR linked.stage_src=p.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=p.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s WHERE s.position_id=p.id)
+            WHERE
+            """ + " " + BlankPositionMatchesSql + "\n" + """
               AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer
                     WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>l.id);
             """,conn,tx);

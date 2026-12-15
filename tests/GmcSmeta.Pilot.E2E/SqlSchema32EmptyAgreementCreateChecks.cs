@@ -69,6 +69,11 @@ internal static class SqlSchema32EmptyAgreementCreateChecks
             _=SqlWriteReceipt.RequireConfirmed(session,active.Intent,result);
             var id=Await(active.ReadConfirmedIdAsync(cs,session,result));
             Check(id>0,"Generated agreement ID was not recovered.");
+            var card=Await(active.ReadConfirmedCardAsync(cs,session,result,displayed:null));
+            Check(card.SelectedLegal is { } selected && selected.Id==id && selected.ObjectId==ids[Good] &&
+                card.ScopedCursor is { IsPartial:false } cursor && cursor.ProtocolEpoch==active.Intent.ProtocolEpoch &&
+                card.LegalCards.Count==1 && card.Documents.Count==0,
+                "Same-snapshot proof must publish the exact created standalone agreement.");
             try
             {
                 _=Await(active.ReadConfirmedIdAsync(cs,peer,result));

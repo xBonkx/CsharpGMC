@@ -119,9 +119,10 @@ public sealed class SmrModeSwitchPlanTests
     [Fact]
     public void NativeRootProofPreservesIdentityNullAndFormulaSpelling()
     {
-        static string Proof(long id, double? qty, double? price, double? sell, string? formula) =>
+        static string Proof(long id, double? qty, double? price, double? sell, string? formula,
+            bool? outsideKp = false) =>
             SqlWriteFingerprint.ComputeEvidence(w =>
-                SqlServerSmrMode.WriteNativeRootProof(w,id,7L,qty,price,sell,formula));
+                SqlServerSmrMode.WriteNativeRootProof(w,id,7L,qty,price,sell,formula,outsideKp));
         var original=Proof(11,2,0,null,"{}");
         Assert.Equal(original,Proof(11,2,0,null,"{}"));
         Assert.NotEqual(original,Proof(12,2,0,null,"{}"));
@@ -129,6 +130,7 @@ public sealed class SmrModeSwitchPlanTests
         Assert.NotEqual(original,Proof(11,2,0,0,"{}"));
         Assert.NotEqual(original,Proof(11,2,0,null,"{ }"));
         Assert.NotEqual(original,Proof(11,3,0,null,"{}"));
+        Assert.NotEqual(original,Proof(11,2,0,null,"{}",null));
     }
 
     [Fact]

@@ -118,11 +118,13 @@ public static partial class SqlServerExcelExistingUpdate
             old.Formulas, old.SourceRow, old.ExtraJson);
 
     private static ExcelExistingQuantityUndoRow[] PrepareAreaEdits(SqlConnection conn, SqlTransaction tx,
-        long contractId, string areaMode, IReadOnlyList<ExcelExistingDifference> edits, CancellationToken token)
+        long contractId, string areaMode, IReadOnlyList<ExcelExistingDifference> edits, CancellationToken token,
+        Action<ExcelExistingAreaProjection>? captureAdditionTargets = null)
     {
         if (areaMode == "")
             return edits.Select(d => WithSourceIdentity(QuantityEdit(d.Existing!, d.Source!.Quantity), d)).ToArray();
         var projection = ReadSpecificationRows(conn, tx, contractId, areaMode, token);
+        captureAdditionTargets?.Invoke(projection);
         var live = projection.Rows.ToDictionary(r => r.Id);
         if (edits.Any(d => !live.TryGetValue(d.Existing!.Id, out var current) || current != d.Existing))
             throw new DBConcurrencyException("Состав или значения свёрнутого КП изменились. Повтори сравнение.");

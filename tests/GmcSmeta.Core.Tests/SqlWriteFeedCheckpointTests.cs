@@ -87,6 +87,20 @@ public sealed class SqlWriteFeedCheckpointTests
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 2, 123, 20, 21, op));
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 2, 123, 20, 15, Guid.Empty));
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 2, 123, null, 11, null));
+        Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 11, 123));
+        Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 11, 123, 20, 15, op));
+        Assert.Equal(10L, new SqlWriteFeedCursor(epoch, 10, 10, 123).Version);
+        // A valid checksum is not enough: a checkpoint cannot claim a
+        // completed watermark before the start of its own journal generation.
+        foreach (var original in new[] {
+            new SqlWriteFeedCursor(epoch, 10, 2, 123),
+            new SqlWriteFeedCursor(epoch, 10, 2, 123, 20, 15, op) })
+        {
+            var impossible = SqlWriteFeedCheckpointCodec.Encode(original);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(impossible.AsSpan(28, 8), 11);
+            SHA256.HashData(impossible.AsSpan(0, 73)).CopyTo(impossible, 73);
+            Assert.Throws<InvalidDataException>(() => SqlWriteFeedCheckpointCodec.Decode(impossible));
+        }
         // Equal or newer complete watermark in the same journal is reusable.
         var previous = new SqlWriteFeedCursor(epoch, 10, 2, 123);
         Assert.True(previous.IsCompletedContinuationOf(previous));
@@ -99,6 +113,18 @@ public sealed class SqlWriteFeedCheckpointTests
         Assert.False(partial.IsCompletedContinuationOf(previous));
         Assert.False(previous.IsCompletedContinuationOf(partial));
         Assert.False(previous.IsCompletedContinuationOf(null));
+
+        // A full reload does not make expired or incomplete local history
+        // reusable, even when the adapter-kind probe was skipped.
+        var current = new SqlWriteFeedCursor(epoch, 21, 2, 123);
+        Assert.False(SqlFeedSnapshot.CannotRetainHistory(current, null, 11));
+        Assert.False(SqlFeedSnapshot.CannotRetainHistory(current, previous, 10));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, previous, 11));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, partial, 2));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, new(epoch, 22, 2, 123), 2));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, new(epoch, 10, 3, 123), 3));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, new(epoch, 10, 2, 124), 2));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, new(Guid.NewGuid(), 10, 2, 123), 2));
 
         var next = new SqlWriteFeedCursor(epoch, 11, 2, 123);
         SqlWriteNotification Event(SqlWriteTarget target, long version = 11) =>

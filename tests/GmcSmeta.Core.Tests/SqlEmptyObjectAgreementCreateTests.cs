@@ -19,6 +19,20 @@ public sealed class SqlEmptyObjectAgreementCreateTests
     }
 
     [Fact]
+    public void PrecommitProofRejectsEvenAnUnlinkedContractWithoutWideningRecovery()
+    {
+        const string unlinked = "OR EXISTS(SELECT 1 FROM dbo.contracts WHERE object_id=@object)";
+        var beforeCommit=SqlEmptyObjectAgreementCreate.CreatedProofSql(requireEmptyObject:true);
+        var recovery=SqlEmptyObjectAgreementCreate.CreatedProofSql(requireEmptyObject:false);
+        Assert.Contains(unlinked,beforeCommit);
+        Assert.DoesNotContain(unlinked,recovery);
+        Assert.Equal(recovery,beforeCommit.Replace(unlinked+" ", "", StringComparison.Ordinal));
+        Assert.Contains("EXISTS(SELECT 1 FROM dbo.contracts WHERE agreement_id=a.id)",recovery);
+        Assert.Contains("EXISTS(SELECT 1 FROM dbo.agreement_migration_links WHERE agreement_id=a.id)",recovery);
+        Assert.Contains("EXISTS(SELECT 1 FROM dbo.agreement_files WHERE agreement_id=a.id)",recovery);
+    }
+
+    [Fact]
     public void NativeExpectedValuesPreserveNullDatesCompanyAndOrdinalText()
     {
         var print=new SqlServerKsRequisites.Values(17,"object","customer","site","org","post",

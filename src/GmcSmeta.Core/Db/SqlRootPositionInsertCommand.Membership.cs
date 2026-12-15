@@ -69,6 +69,17 @@ internal sealed partial class SqlRootPositionInsertCommand
         originals[pair.Key]=pair.Value with { Members=members.Count==0?null:Array.AsReadOnly(members.ToArray()) };
     }
 
+    // Auto-open only the created SQL row that the published projection actually
+    // represents. The SQL receipt remains the authority for commit and Undo.
+    internal bool MatchesCreatedPositionProjection(EstimateDocument document,long createdId) =>
+        !RemovesRoot && createdId is >0 and <=int.MaxValue && document.ContractId==original.Identity.ContractId &&
+        !Members(original).Any(entry=>entry.Id==createdId) &&
+        document.NativePositionOrders is { } orders && orders.TryGetValue((int)createdId,out var native) &&
+        native.SystemId==original.SystemId && native.ParentId==parentPositionId && native.Order==insertionOrder &&
+        native.StageSource is null && native.Outside==false &&
+        document.PositionsInOrder.Any(row=>row.Id==createdId && !row.IsSystem && !row.IsAreaSummary &&
+            row.SystemId==original.SystemId && row.ParentPositionId==parentPositionId && !row.OutOfKp);
+
     private void RequireInsertedTree(SqlConnection conn,SqlTransaction tx,long created,CancellationToken token)
     {
         var current=Read(conn,tx,original.Identity.ContractId,original.SystemId,expectEmpty:false,token:token);

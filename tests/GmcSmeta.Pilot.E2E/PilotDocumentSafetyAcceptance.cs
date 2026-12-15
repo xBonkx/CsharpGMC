@@ -92,6 +92,30 @@ internal static class PilotDocumentSafetyAcceptance
                 .Select(t => PilotRunner.Text(c, "SELECT * FROM dbo.[" + t + "] FOR JSON PATH, INCLUDE_NULL_VALUES")));
         }
         var originalData = Data();
+        var key = "gmc_kp_archived:" + kp.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        void ArchiveFault(bool archive, string body)
+        {
+            var action = archive ? "archive_kp" : "unarchive_kp";
+            using var c = p.Conn();
+            PilotRunner.Execute(c, $@"CREATE TRIGGER dbo.pilot_kp_archive_fault ON dbo.change_log AFTER INSERT AS
+                BEGIN SET NOCOUNT ON;
+                IF EXISTS(SELECT 1 FROM inserted WHERE entity=N'contract' AND entity_id={kp} AND action=N'{action}')
+                BEGIN {body} END; END;");
+            try
+            {
+                var beforeFault = State(p);
+                var rejected = false;
+                try { SqlServerWorkspace.SetKpArchived(cs, kp, archive, p.Revision()); }
+                catch (System.Data.DBConcurrencyException) { rejected = true; }
+                PilotRunner.Check(rejected && State(p) == beforeFault && Data() == originalData,
+                    "Archive post-audit fault rolls back marker, owner, log and revision");
+            }
+            finally { PilotRunner.Execute(c, "DROP TRIGGER dbo.pilot_kp_archive_fault"); }
+        }
+        // The row count alone cannot detect an audit trigger that changes
+        // the intended marker (including a trailing space) or the KP owner header.
+        ArchiveFault(true, $"UPDATE dbo.meta SET [value]=[value]+N' ' WHERE [key]=N'{key}';");
+        ArchiveFault(true, $"UPDATE dbo.contracts SET name=N'Unexpected archive edit' WHERE id={kp};");
         var originalRevision = p.Revision();
         PilotRunner.Check(SqlServerWorkspace.SetKpArchived(cs, kp, true, originalRevision), "Archive one KP");
         PilotRunner.Check(Data() == originalData, "Archive must not change any original rows");
@@ -113,6 +137,7 @@ internal static class PilotDocumentSafetyAcceptance
         var archivedState = State(p);
         PilotRunner.Check(!SqlServerWorkspace.SetKpArchived(cs, kp, true, p.Revision()) && State(p) == archivedState,
             "Repeated KP archive is no-op");
+        ArchiveFault(false, $"INSERT dbo.meta ([key],[value]) VALUES (N'{key}',N'2000-01-01');");
         PilotRunner.Check(SqlServerWorkspace.SetKpArchived(cs, kp, false, p.Revision()), "Restore KP");
         PilotRunner.Check(Data() == originalData, "Restore must not change any original rows");
         using (var c = p.Conn())

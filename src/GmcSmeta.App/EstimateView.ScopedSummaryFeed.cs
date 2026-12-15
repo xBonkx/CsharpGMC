@@ -56,6 +56,16 @@ public partial class EstimateView
         OwnedSummarySnapshot? owned = null, IReadOnlySet<string>? kinds = null)
     {
         using var bind = StartupTrace.Measure("embedded_summary_bind");
+        var visit = _summaryFeedVisit;
+        var load = _summaryLoadVersion;
+        var document = _estimate;
+        var observed = _summaryFeedObserved;
+        bool PublicationCurrent() => owner is null ||
+            !_detached && _visibleEstimateMode == "summary" &&
+            _summaryFeedVisit == visit && _summaryLoadVersion == load &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
+            ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData);
+
         // Do not admit edits during synchronous row/selection notifications.
         _summaryRevision = "";
         _costSummaryData = data;
@@ -64,17 +74,23 @@ public partial class EstimateView
         _summaryLabels = prepared.Input.Labels;
         _summarySearchIndex = prepared.Input.Index;
         _summaryIndexedData = data;
-        if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
         try
         {
+            if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
+            if (!PublicationCurrent()) return;
             SummaryFillSystemFilter();
+            if (!PublicationCurrent()) return;
             SummaryRebuild();
+            // WPF can synchronously switch or invalidate the view during binding.
+            if (!PublicationCurrent()) return;
             PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);
+            observed = cursor;
             _summaryRevision = revision;
             SummaryUpdateTransferButton();
         }
         catch (Exception ex) when (owner is not null)
         {
+            if (!PublicationCurrent()) return;
             RevokeScopedSummaryRead();
             SetStatus("Сводная: ошибка публикации данных — " + ex.Message, true);
             throw;
@@ -183,7 +199,11 @@ public partial class EstimateView
                     SummaryUpdateTransferButton();
                 }
                 else PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds);
+                // The snapshot path either published its own complete evidence
+                // or was superseded while binding. Never overwrite either here.
+                return;
             }
+            if (!result.Checkpoint.Unchanged) return;
             _summaryFeedBasis = _scopedSummaryCursor;
             _summaryFeedObserved = result.Checkpoint.Cursor;
             _summaryFeedKinds = result.Checkpoint.EnabledKinds;

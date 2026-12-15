@@ -140,7 +140,8 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("var irreversible = !HasScopedBuyInverse(pending.Command.Adapter);", owner);
         Assert.Contains("HasScopedBuyInverse(step.Command.Adapter)", owner);
         Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedBuySession, step.Command.Intent, step.Result)", owner);
-        Assert.Contains("!CanStartScopedBuyCell || !ScopedBuyReportReady", owner);
+        Assert.Contains("if (!ScopedBuyReportReady ||", owner);
+        Assert.Contains("step.Command.Adapter is SqlServerProcurement.OwnedExtraEdit ? CanStartScopedExtraDeletion : CanStartScopedBuyCell", owner);
         Assert.Contains("observed.IsCompletedContinuationOf(step.Cursor)", owner);
         Assert.Contains("basis.ContractId != _contractId", owner);
         Assert.Contains("!ReferenceEquals(ScopedBuyHistoryTop(undo), previous)", owner);
@@ -169,6 +170,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var inversePolicy = owner[inverseStart..inverseEnd];
         Assert.Contains("SqlProcurementFieldCommand or SqlMixedCellWriteCommand or", inversePolicy);
         Assert.Contains("SqlServerProcurement.OwnedSheetInvoiceWrite", inversePolicy);
+        Assert.Contains("SqlServerProcurement.OwnedExtraEdit", inversePolicy);
         Assert.DoesNotContain("OwnedExtraCreate", inversePolicy);
         Assert.DoesNotContain("OwnedExtraDelete", inversePolicy);
         Assert.Contains("catch (InvalidOperationException) { historyRetained = false; }", owner);
@@ -202,6 +204,46 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("result.State == SqlWriteExecutionState.Rejected", branch);
         Assert.Contains("result.Conflict?.MatchesIntent(pending.Command.Intent) == true", branch);
         Assert.Contains("if (inverseConflict) ClearScopedBuyHistory();", branch);
+    }
+
+    [Fact]
+    public void ConfirmedProcurementInverseFallsBackAfterSparseSqlReadFailure()
+    {
+        var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        var retained = owner.IndexOf("_pendingScopedBuy = confirmed;", StringComparison.Ordinal);
+        Assert.True(retained >= 0);
+        var rejected = owner.IndexOf("else if (result.State is SqlWriteExecutionState.Rejected", retained, StringComparison.Ordinal);
+        Assert.True(rejected > retained);
+        var branch = owner[retained..rejected];
+        Assert.Contains("catch (SqlException) when (confirmed.Direction != 0 &&", branch);
+        Assert.Contains("ReferenceEquals(confirmed, _pendingScopedBuy) && ReferenceEquals(beforePatch, _scopedBuySnapshot)", branch);
+        var sparse = branch.IndexOf("await TryPatchScopedBuyRowsAsync(confirmed)", StringComparison.Ordinal);
+        var fallback = branch.IndexOf("await ReloadAsync(preserveStatus: true)", StringComparison.Ordinal);
+        Assert.True(sparse >= 0 && fallback > sparse);
+        Assert.DoesNotContain("ClearScopedBuyPending()", branch);
+        Assert.DoesNotContain("SubmitScopedBuy", branch);
+        var fullRead = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
+        Assert.Contains("var displayed = observed ?? _scopedBuyLaunchCursor;", fullRead);
+        Assert.Contains("token, displayed: displayed)", fullRead);
+        Assert.Contains("scoped!.Cursor.IsCompletedContinuationOf(pending.Cursor)", fullRead);
+    }
+
+    [Fact]
+    public void ProcurementHistoryRejectsKnownNativeMismatchBeforePreparingInverse()
+    {
+        var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        var run = owner.IndexOf("private void RunScopedBuyHistory", StringComparison.Ordinal);
+        Assert.True(run >= 0);
+        var prepare = owner.IndexOf("command.CreateInverse(", run, StringComparison.Ordinal);
+        Assert.True(prepare > run);
+        var guard = owner[run..prepare];
+        Assert.Contains("ReferenceEquals(basis.Cursor, _scopedBuyHistoryCursor)", guard);
+        Assert.Contains("!ScopedBuyFieldsMatch(previous.Command, previous.Result, basis, requireAll: false)", guard);
+        Assert.Contains("ClearScopedBuyHistory();", guard);
+        var proof = owner.IndexOf("private bool ScopedBuyFieldsMatch(", StringComparison.Ordinal);
+        Assert.True(proof > prepare);
+        Assert.Contains("o.SameEvidence(actual) : !requireAll", owner[proof..]);
+        Assert.Contains("return ScopedBuyFieldsMatch(pending.Command, result, current, requireAll: true);", owner);
     }
 
     [Fact]
@@ -303,7 +345,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
         var incremental = Source("GmcSmeta.App/ProcurementPane.Incremental.cs");
         var sql = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
-        Assert.Contains("!await TryPatchScopedBuyRowsAsync(confirmed) && !await ReloadAsync", owner);
+        Assert.Contains("await TryPatchScopedBuyRowsAsync(confirmed)", owner);
         Assert.Contains("ReadBuyDeltaOwnedSchema32Async", incremental);
         Assert.Contains("_scopedBuyHistoryCursor is not { } observed", incremental);
         Assert.Contains("_contractId, ids, observed, _snapshotDay", incremental);
@@ -383,6 +425,25 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.DoesNotContain("LockRevision", creation);
         Assert.DoesNotContain("BumpPositionRevision", creation);
         Assert.DoesNotContain("tx.Commit()", creation);
+        var edit = Source("GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraEdit.cs");
+        Assert.Contains("CaptureOwnedExtraEditAsync(_connectionString, nonce, basis, row.PositionId)", createUi);
+        Assert.Contains("new ProcurementExtraDialog(row, original.Values.Name)", createUi);
+        Assert.Contains("await EditScopedExtraAsync(selected)", navigation);
+        Assert.Contains("editSelection == _scopedBuySelectionVersion", navigation);
+        Assert.Contains("SqlServerProcurement.OwnedExtraEdit edit => new[] { edit.PositionId }", incremental);
+        Assert.Contains("edit.MatchesReadback(current, _scopedBuySession, result)", owner);
+        Assert.Contains("edit.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid())", owner);
+        Assert.Contains("NativeExtraQuantity = r.FieldCount > 29", sql);
+        Assert.Contains("quantity == displayedQuantity ? original.Values.Quantity", edit);
+        Assert.Contains("new ExtraEditOriginal(displayed.Cursor, identity, position, row.SystemId, expected)", edit);
+        Assert.Contains("ReadExtraEditValues(conn, tx, contract, PositionId, original.SystemId, default) != original.Values", edit);
+        Assert.Contains("ReadExtraEditValues(conn, tx, contract, PositionId, original.SystemId, default) != desired", edit);
+        Assert.Contains("ApplyEditExtra(conn, tx, contract, PositionId", edit);
+        Assert.Contains("original with { Values = desired }, original.Values", edit);
+        Assert.Contains("SqlDmlCount.Execute(cmd) != 1", legacyCreate);
+        Assert.DoesNotContain("LockRevision", edit);
+        Assert.DoesNotContain("BumpPositionRevision", edit);
+        Assert.DoesNotContain("tx.Commit()", edit);
     }
 
     [Fact]

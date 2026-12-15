@@ -74,6 +74,38 @@ public sealed class SqlObjectHeaderModalSourceTests
     }
 
     [Fact]
+    public void ObjectHeaderHistoryUsesConfirmedOwnInverseAndSameQueue()
+    {
+        var shell=Source("MainWindow.xaml.cs");
+        var file=Source("MainWindow.OwnedObjectHeader.cs");
+        Assert.Contains("GetOwnedObjectHeaderHistory(selected,historyNonce,undo:true)",shell);
+        Assert.Contains("GetOwnedObjectHeaderHistory(selected,historyNonce,undo:false)",shell);
+        Assert.Contains("entry.Connection==connection && entry.Nonce==nonce && entry.ObjectId==id",file);
+        Assert.Contains("context.Route.Cursor?.IsCompletedContinuationOf(entry.Cursor)==true",file);
+        Assert.Contains("!ReferenceEquals(GetOwnedObjectHeaderHistory(target,nonce,undo),source)",file);
+        Assert.Contains("source.Command.CreateInverse(_objectHeaderSession,source.Result,Guid.NewGuid())",file);
+        Assert.Contains("await SubmitOwnedObjectHeaderAsync(context,cursor,inverse,undo ? -1 : 1,source)",file);
+        Assert.Contains("Direction:direction,HistorySource:historySource",file);
+        Assert.Contains("!ReferenceEquals(source[index],pending.HistorySource)",file);
+        Assert.Contains("if (target.Count>100) target.RemoveAt(0);",file);
+        Assert.Contains("result.Conflict?.MatchesIntent(command.Intent)==true",file);
+        Assert.Contains("SettleOwnedObjectHeaderHistory(pending,result,read.Cursor,current)",file);
+        Assert.Contains("SettleOwnedObjectHeaderHistory(pending,result,ScopedShellCursor,current)",file);
+        var settle=file.IndexOf("private void SettleOwnedObjectHeaderHistory",StringComparison.Ordinal);
+        var close=file.IndexOf("private void GuardOwnedObjectHeaderClose",settle,StringComparison.Ordinal);
+        Assert.True(settle>=0 && close>settle);
+        var settlement=file[settle..close];
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed",settlement);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(pending.Cursor)",settlement);
+        Assert.Contains("ClearOwnedObjectHeaderHistory(pending)",settlement);
+        Assert.DoesNotContain("ExecutePrepared",settlement);
+        Assert.DoesNotContain("EnqueueScoped",settlement);
+        Assert.Equal(1,file.Split("new ContractCellSaveQueue").Length-1);
+        var core=Source("../GmcSmeta.Core/Db/SqlServerWorkspace.ObjectHeaderCommand.cs");
+        Assert.Contains("new SqlWriteConflictException(new(change.Target,change.Expected,before,change.Desired,Isolated:false))",core);
+    }
+
+    [Fact]
     public void OwnedRenameUsesExistingInlineAndTreeInputAndSharedReceiptOwner()
     {
         var shell=Source("MainWindow.xaml.cs");

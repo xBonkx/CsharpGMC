@@ -448,7 +448,8 @@ public partial class EstimateView
             .Where(cell => cell.Key is not null)
             .Select(cell => (cell.Key!, cell.Column)).ToArray();
         var current = grid.CurrentCell;
-        var currentKey = current.Item is SummaryRow row ? SummarySelectionKey(row) : null;
+        var currentKey = current.Item is SummaryRow row && GridSelectionScope.IsCurrentVisibleCell(grid, current)
+            ? SummarySelectionKey(row) : null;
         var scroll = GridViewportOffsets.FindScrollViewer(grid);
         SummaryViewportAnchor.Row? currentAnchor = null, topAnchor = null;
         if (grid.IsVisible && scroll is not null &&
@@ -462,7 +463,7 @@ public partial class EstimateView
                 if (topAnchor is null || y < topAnchor.Value.Y)
                     topAnchor = new(key, y);
                 // Like Python view_anchor: prefer the current row when its top is visible.
-                if (key == currentKey && y >= 0) currentAnchor = new(key, y);
+                if (key == currentKey && ReferenceEquals(item, current.Item) && y >= 0) currentAnchor = new(key, y);
             }
         }
         return new(selected, currentKey, current.Column, scroll?.VerticalOffset ?? 0,

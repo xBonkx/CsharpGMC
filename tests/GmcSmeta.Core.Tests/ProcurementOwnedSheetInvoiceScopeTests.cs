@@ -108,6 +108,29 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Fact]
+    public void InvoiceWritePreflightChecksActualScopeBeforeRepeatingFullSheetProof()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db",
+            "SqlServerProcurement.SheetInvoiceWrite.cs"));
+        var actualScope=source.IndexOf("SqlWriteScopeLocks.RequireDomainBudget(Scope)",StringComparison.Ordinal);
+        Assert.True(actualScope>=0);
+        var prepare=source[source.IndexOf("internal static Task<OwnedSheetInvoiceWrite> PrepareOwnedSheetInvoicesAsync(",
+            StringComparison.Ordinal)..source.IndexOf("private static void RequireInvoiceImportAdmitted(",StringComparison.Ordinal)];
+        var admission=prepare.IndexOf("RequireInvoiceImportAdmitted(conn,tx,ct);",StringComparison.Ordinal);
+        var originals=prepare.IndexOf("var originals=ReadInvoiceOriginals(",StringComparison.Ordinal);
+        var writer=prepare.IndexOf("SqlProcurementFieldCommand.CreateOwnedSchema32Group(",StringComparison.Ordinal);
+        var scope=prepare.IndexOf("var prepared=new OwnedSheetInvoiceWrite(",StringComparison.Ordinal);
+        var proof=prepare.IndexOf("var latest=CaptureOwnedSheetPlan(",StringComparison.Ordinal);
+        var compare=prepare.IndexOf("RequireSameInvoiceSheet(displayed,latest);",StringComparison.Ordinal);
+        var publish=prepare.IndexOf("return prepared;",StringComparison.Ordinal);
+        Assert.True(admission>=0 && originals>admission && writer>originals && scope>writer &&
+            proof>scope && compare>proof && publish>compare);
+    }
+
+    [Fact]
     public void OwnedSheetTextBudgetCountsAllInputFieldsAndRemainsSharedForReadback()
     {
         var row=Plan().Rows[0] with { System="S",Name="N",Unit="U",Supplier="P",Stage="T",

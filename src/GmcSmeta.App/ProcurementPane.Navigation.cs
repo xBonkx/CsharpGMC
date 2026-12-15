@@ -315,7 +315,21 @@ public partial class ProcurementPane
                 else SetStatus("Данные или выбор изменились. Откройте меню заново.");
             }, "Plus", enabled: CanAddScopedExtra(selected));
         }
-        MenuAction(menu, "Изменить докупленное…", Guard(ProcurementEditExtra_Click), "Edit", enabled: canWrite && singleExtra);
+        if (_scopedBuyNonce is null)
+            MenuAction(menu, "Изменить докупленное…", Guard(ProcurementEditExtra_Click), "Edit", enabled: canWrite && singleExtra);
+        else
+        {
+            var editBasis = _scopedBuySnapshot;
+            var editSelection = _scopedBuySelectionVersion;
+            MenuAction(menu, "Изменить докупленное…", async (_, _) =>
+            {
+                if (ReferenceEquals(editBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                    generation == _reloadGeneration && editSelection == _scopedBuySelectionVersion &&
+                    CanEditScopedExtra(selected))
+                    await EditScopedExtraAsync(selected);
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "Edit", enabled: CanEditScopedExtra(selected));
+        }
         if (_scopedBuyNonce is null)
             MenuAction(menu, "Удалить докупленное…", Guard(ProcurementDeleteExtra_Click), "Trash", danger: true,
                 enabled: canWrite && extraSelected);

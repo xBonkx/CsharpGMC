@@ -833,8 +833,19 @@ public partial class MainWindow
             var original = new SqlServerWorkspace.ContractHeaderScope(revision, info, doc, tags, legalId, annexNumber);
             if (revision != SqlServerDatabase.Revision(_serverConn))
                 throw new InvalidOperationException("Данные изменились во время чтения договоров.");
-            if (dialog.ShowDialog() != true || dialog.Result is not { } value ||
-                !ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
+            // The modal dispatcher can navigate away and return to the same cached page.
+            var sourcePage = PageHost.Content;
+            var navigationGeneration = _estimateOpenGeneration;
+            var sourceConnection = _serverConn;
+            if (dialog.ShowDialog() != true || dialog.Result is not { } value || _startupClosed) return;
+            if (navigationGeneration != _estimateOpenGeneration ||
+                !ReferenceEquals(sourcePage, PageHost.Content) ||
+                !ReferenceEquals(sourceConnection, _serverConn))
+            {
+                StatusText.Text = "Рабочая вкладка изменилась. Откройте свойства документа заново.";
+                return;
+            }
+            if (!ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
                 !CanStartDocumentMutation(doc)) return;
 
             // Python: make_contract при выборе «КП» превращает документ в договор.
