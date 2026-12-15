@@ -53,7 +53,7 @@ public partial class EstimateView
         (session.Nonce is { } nonce
             ? _scopedReadNonce == nonce && IsLoaded && IsVisible && IsEnabled && !_detached &&
                 _estimate is { Locked: false } && ReferenceEquals(session.Document, _estimate) &&
-                session.Snapshot.ScopedCursor is { } cursor && cursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
+                session.Snapshot.ScopedCursor is { } cursor && cursor.IsCompletedContinuationOf(_scopedCursor) &&
                 _scopedUnresolved is null && _scopedQueue?.Blocked != true
             : _scopedReadNonce is null && ActiveEstimateDeleteWriter()) &&
         _visibleEstimateMode == "estimate" &&
