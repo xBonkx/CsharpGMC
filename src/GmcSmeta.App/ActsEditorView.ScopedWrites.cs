@@ -430,7 +430,8 @@ public partial class ActsEditorView
             SqlActSignatureCommand=>ScopedSignatureCanSubmit,
             SqlActPropertiesCommand=>ScopedPropertiesCanSubmit,
             SqlActAdjustmentCommand=>ScopedAdjustmentCanSubmit,
-            SqlActExtraCommand extra when extra.IsDeletion || extra.IsQuantity=>ScopedExtraDeleteCanSubmit,
+            SqlActExtraCommand { IsDeletion:true }=>ScopedExtraDeleteCanSubmit,
+            SqlActExtraCommand { IsQuantity:true }=>ScopedExtraDeleteCanSubmit,
             SqlActExtraCommand=>ScopedExtraCanSubmit,
             SqlActLifecycleCommand lifecycle=>lifecycle.IsCreation ? ScopedCreateCanSubmit : ScopedDeleteCanSubmit,
             _=>ScopedCanSubmit
