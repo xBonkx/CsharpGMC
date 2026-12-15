@@ -40,10 +40,19 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.True(start >= 0 && end > start);
         var group = stages[start..end];
         var scoped = group.IndexOf("if (verifyMoney)", StringComparison.Ordinal);
-        var parent = group.IndexOf("afterRestMoney: () => SyncParentMoney(conn, tx, fullId) is not null", StringComparison.Ordinal);
+        var parent = group.IndexOf("var wroteParent = SyncParentMoney(conn, tx, fullId) is not null;", StringComparison.Ordinal);
+        var completion = group.IndexOf("afterRefresh?.Invoke();", parent, StringComparison.Ordinal);
+        var proofAfterCompletion = group.IndexOf("return wroteParent || afterRefresh is not null;", completion, StringComparison.Ordinal);
         var exit = group.IndexOf("return;", StringComparison.Ordinal);
         var legacy = group.IndexOf("SyncParentMoney(conn, tx, fullId);", StringComparison.Ordinal);
-        Assert.True(scoped >= 0 && parent > scoped && exit > parent && legacy > exit);
+        Assert.True(scoped >= 0 && parent > scoped && completion > parent &&
+            proofAfterCompletion > completion && exit > proofAfterCompletion && legacy > exit);
+        var restore = File.ReadAllText(Path.Combine(Path.GetDirectoryName(stagesPath)!, "SqlServerTrashRestore.cs"));
+        var restoreRefresh = restore.IndexOf("afterRefresh: scoped ? CompleteRestore : null", StringComparison.Ordinal);
+        var verifyRestored = restore.IndexOf("VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns);", StringComparison.Ordinal);
+        Assert.True(restoreRefresh >= 0 && verifyRestored > restoreRefresh);
+        Assert.Contains("if (!scoped || stageParent is null)\n            CompleteRestore();", restore);
+        Assert.Contains("void CompleteRestore()", restore);
         Assert.Contains("RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney, componentPlan!, deferredMoney)", stages);
         var capture = stages.IndexOf("ReadRestRootsAndComponents(conn, tx, fullId, restId, rows, out componentPlan)", StringComparison.Ordinal);
         var firstWrite = stages.IndexOf("componentPlan?.Prepare(row.SrcId);", capture, StringComparison.Ordinal);
