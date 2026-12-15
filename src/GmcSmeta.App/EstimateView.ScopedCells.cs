@@ -525,19 +525,32 @@ public partial class EstimateView
             // only missing eligible colors (including direct components), in
             // this same Snapshot, without fetching unrelated cost-note text.
             if (colorAdmitted && !pairedPalette)
-                foreach (var chunk in colorIds.Where(id => !additionalText.ContainsKey((id, "cost_color")))
-                    .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            {
+                // Optional colors must not exhaust the required note/numeric
+                // originals or publish an incomplete fallback after a later chunk fails.
+                var colorBudget = budget.Fork();
+                var missingColors = new List<SqlNoteWriteBaseline>();
+                try
                 {
-                    token.ThrowIfCancellationRequested();
-                    foreach (var color in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
-                        chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget,
-                        field: "cost_color", allowIneligible: true, requireUnsignedColor: true))
+                    foreach (var chunk in colorIds.Where(id => !additionalText.ContainsKey((id, "cost_color")))
+                        .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                     {
-                        if (color.ProtocolEpoch != expectedEpoch)
-                            throw new SqlWriteDependencyException("Изменилось поколение исходных цветов S-01.");
-                        additionalText.Add((color.PositionId, color.Field), color);
+                        token.ThrowIfCancellationRequested();
+                        foreach (var color in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
+                            chunk.Select(id => ((long)contractId, id)).ToArray(), token, colorBudget,
+                            field: "cost_color", allowIneligible: true, requireUnsignedColor: true))
+                        {
+                            if (color.ProtocolEpoch != expectedEpoch)
+                                throw new SqlWriteDependencyException("Изменилось поколение исходных цветов S-01.");
+                            missingColors.Add(color);
+                        }
                     }
+                    foreach (var color in missingColors)
+                        additionalText.Add((color.PositionId, color.Field), color);
+                    budget = colorBudget;
                 }
+                catch (SqlWriteDependencyException) { /* retain exact colors already captured; no fallback publication */ }
+            }
             // Manual m² of an ordinary component does not change its root.
             // Optional area evidence must not consume the budget required
             // by the already supported note/color/financial projections.
@@ -706,8 +719,10 @@ public partial class EstimateView
         ScopedInlineNoteReady && _scopedCells is { } originals &&
         _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) == true &&
         ids.Count is >= 1 and <= SqlNoteWriteBatchAdapter.MaxEstimateColorPositions &&
+        originals.AdditionalText.TryGetValue((ids[0], "cost_color"), out var first) &&
         ids.All(id => originals.AdditionalText.TryGetValue((id, "cost_color"), out var original) &&
-            original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch);
+            original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch &&
+            original.EstimateScalarOnly == first.EstimateScalarOnly);
 
     private async Task SaveScopedColorAsync(EstimateDocument snapshot, IReadOnlyList<long> ids, string color,
         IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds, Func<bool> current)
