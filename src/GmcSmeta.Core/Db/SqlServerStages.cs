@@ -1302,7 +1302,7 @@ public static partial class SqlServerStages
         // source/destination pairs, both document memberships and row links
         // are verified before the set-based update; no inferred IDs.
         update.CommandText = "SET NOCOUNT ON; DECLARE @pairs TABLE(dst bigint PRIMARY KEY,src bigint NOT NULL UNIQUE); " +
-            "INSERT @pairs(dst,src) VALUES " + string.Join(",", values) + ";" + """
+            "INSERT @pairs(dst,src) VALUES " + string.Join(",", values) + ";" + $"""
             IF (SELECT COUNT_BIG(*) FROM @pairs v JOIN dbo.positions dst ON dst.id=v.dst
                 JOIN dbo.positions src ON src.id=v.src JOIN dbo.systems d ON d.id=dst.system_id
                 JOIN dbo.systems s ON s.id=src.system_id
@@ -1314,10 +1314,7 @@ public static partial class SqlServerStages
                 dst.purchase_price=src.purchase_price, dst.note=src.note, dst.work_price=src.work_price,
                 dst.area_manual=src.area_manual, dst.num=src.num
             FROM @pairs v JOIN dbo.positions dst ON dst.id=v.dst JOIN dbo.positions src ON src.id=v.src
-            WHERE (dst.name<>src.name OR dst.unit<>src.unit OR dst.price<>src.price
-                OR ISNULL(dst.purchase_price,0)<>ISNULL(src.purchase_price,0) OR dst.note<>src.note
-                OR ISNULL(dst.work_price,0)<>ISNULL(src.work_price,0)
-                OR ISNULL(dst.area_manual,0)<>ISNULL(src.area_manual,0) OR dst.num<>src.num);
+            WHERE {{RestFieldsDifferSql}};
             """;
         var affected = SqlDmlCount.Execute(update);
         if (affected > pairs.Count) throw new DBConcurrencyException("Не подтверждён состав обновления остатка.");
