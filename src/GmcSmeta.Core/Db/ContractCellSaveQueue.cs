@@ -26,6 +26,15 @@ public sealed class ContractCellSaveQueue
         // Candidate protocol keeps identity and recovery input, even for an unsent operation.
         internal SqlWriteIntent? ScopedIntent { get; init; }
         internal SqlWriteExecutionResult? ScopedResult { get; init; }
+        // Never turn a contradictory ACK or a different immutable input into
+        // a definitive failure. Only the exact queue refusal can skip SQL
+        // reconciliation without a terminal execution result.
+        internal bool RequiresScopedReconciliation(Guid ownerSession, SqlWriteIntent intent) =>
+            ownerSession == Guid.Empty || ownerSession != intent.ClientSessionId ||
+            !ReferenceEquals(ScopedIntent, intent) || UnknownCommit ||
+            (Saved ? !SqlWriteReceipt.IsConfirmed(ownerSession, intent, ScopedResult) :
+                ScopedResult is not null &&
+                !SqlWriteReceipt.IsConfirmedNonApplication(ownerSession, intent, ScopedResult, journalOnly: false));
         public static Receipt Success(string revision) => new(true, revision, null);
         public static Receipt Reject(string error, string revision = "", bool unknownCommit = false) =>
             new(false, revision, error, unknownCommit);
