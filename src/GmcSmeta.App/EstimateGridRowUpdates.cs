@@ -136,17 +136,22 @@ internal static class EstimateGridRowUpdates
     /// <summary>Restore stable identities on full rebind, not temporary
     /// sort keys or recycled virtual row numbers. Bound restoration work
     /// for very large selections to the primary row.</summary>
-    internal static void PublishFull(DataGrid grid, List<EditableEstimateRow> next, bool observable = true,
+    internal static bool PublishFull(DataGrid grid, List<EditableEstimateRow> next, bool observable = true,
         bool preserveViewport = false, bool selectNeighbor = false, bool reuseSource = false,
         bool preserveAllSelection = false)
     {
+        // A refused delta is not permission to reset a live editor.
+        if (GridEditInteraction.HasLayoutBlockingEdit(grid)) return false;
+        var previousSource = grid.ItemsSource;
+        var version = PublicationVersions.GetValue(grid, static _ => new PublicationVersion());
+        var generation = version.Value;
         // A truly unchanged source has no state to restore. Test the exact
         // live references before allocating identity maps or reading the viewport.
         var reusable = reuseSource && grid.ItemsSource is EstimateBatchRowCollection &&
             grid.Items.SortDescriptions.Count == 0 && grid.Items.GroupDescriptions?.Count is not > 0 &&
-            grid.Items.Filter is null && !GridEditInteraction.HasPendingEdit(grid)
+            grid.Items.Filter is null && !GridEditInteraction.HasLayoutBlockingEdit(grid)
             ? (EstimateBatchRowCollection)grid.ItemsSource : null;
-        if (reusable is not null && GridRowSequence.SameReferences(reusable, next)) return;
+        if (reusable is not null && GridRowSequence.SameReferences(reusable, next)) return true;
 
         var viewport = preserveViewport ? GridViewportOffsets.Capture(grid) : null;
         var primary = grid.SelectedItem is EditableEstimateRow selectedPrimary &&
@@ -165,6 +170,8 @@ internal static class EstimateGridRowUpdates
             ? NeighborAfterRemoval(oldRows, next, primaryIndex) : null;
         IEnumerable<EditableEstimateRow> expected = reusable is not null
             ? reusable : observable ? CreateSource(next) : next;
+        if (generation != version.Value || !ReferenceEquals(grid.ItemsSource, previousSource) ||
+            GridEditInteraction.HasLayoutBlockingEdit(grid)) return false;
         var canRestore = BeginSelectionPublication(grid, expected);
         if (reusable is not null)
             reusable.ReplaceSnapshot(next);
@@ -172,6 +179,10 @@ internal static class EstimateGridRowUpdates
             grid.ItemsSource = expected;
         if (RestoreDeleteSelection(grid, targets, neighbor, previousCell.Column, canRestore))
             viewport?.Restore(grid, canRestore);
+        // Another publication may supersede this one in a synchronous WPF
+        // callback. Its selection and source must not be overwritten.
+        return ReferenceEquals(grid.ItemsSource, expected) && version.Value == generation + 1 &&
+            !GridEditInteraction.HasLayoutBlockingEdit(grid);
     }
 
     // Prefer the next surviving row in the old visual order, then the
