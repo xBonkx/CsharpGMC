@@ -224,6 +224,109 @@ internal static class SqlSchema32FinancialFieldsChecks
         var peerLegalCostConfirmed=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,peerLegalCost.Intent);
         SaveA(peerLegalCost.CreateInverse(peer,peerLegalCostConfirmed,Guid.NewGuid()));
 
+        // Existing legal acts are historical sums, not copies of today's
+        // contract articles. Use the already seeded linked KS main/annex
+        // with a signed act and a draft in the annex.
+        var linkedKs=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT b.id,c.id FROM dbo.contracts c JOIN dbo.contracts b ON b.id=c.base_contract_id
+                WHERE c.name=N'S1 linked KS annex'
+                """,conn,tx);
+            using var r=cmd.ExecuteReader();
+            Check(r.Read(),"Missing linked KS article fixture.");
+            var ids=(Main:SqlInteger.ReadInt32(r,0),Annex:SqlInteger.ReadInt32(r,1));
+            Check(!r.Read(),"Ambiguous linked KS article fixture.");
+            return ids;
+        },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var ksBefore=ReadLegalFinance(linkedKs.Main,"main");
+        var annexBefore=ReadLegalFinance(linkedKs.Annex,"dop");
+        Check(ksBefore.Original.LegalHasActs && annexBefore.Original.LegalHasActs &&
+            annexBefore.Acts.Any(a=>a.Signed) && annexBefore.Acts.Any(a=>!a.Signed),
+            "Dependent act fixture is incomplete.");
+        var mainPnr=Article(ksBefore.Original,SqlTotalsArticle.PnrAmount,66m);
+        var annexTr=Article(annexBefore.Original,SqlTotalsArticle.TransportAmount,85m,peer);
+        Check(!mainPnr.PrepareScope(mainPnr.Intent).ConflictsWith(annexTr.PrepareScope(annexTr.Intent)),
+            "Direct articles of different legal documents acquired a shared exclusive group scope.");
+        var annexTrAck=SaveA(annexTr);
+        var mainPnrAck=SaveA(mainPnr);
+        var mainAfter=ReadLegalFinance(linkedKs.Main,"main");
+        var annexAfter=ReadLegalFinance(linkedKs.Annex,"dop");
+        Check(mainAfter.Totals.Pnr==66m && annexAfter.Totals.Transport==85m &&
+            mainAfter.NativeActs.SequenceEqual(ksBefore.NativeActs) &&
+            annexAfter.NativeActs.SequenceEqual(annexBefore.NativeActs) &&
+            mainAfter.Acts.SequenceEqual(ksBefore.Acts) && annexAfter.Acts.SequenceEqual(annexBefore.Acts),
+            "Contract article edit modified saved KS amounts or failed to update canonical totals.");
+        var percentEdit=Article(annexAfter.Original,SqlTotalsArticle.SmrPercent,25m,peer);
+        var percentAck=SaveA(percentEdit);
+        var percentAfter=ReadLegalFinance(linkedKs.Annex,"dop");
+        Check(percentAfter.Totals.Smr==60m && percentAfter.Acts.SequenceEqual(annexBefore.Acts),
+            "Legal percent repricing modified historical act totals.");
+        SaveA(percentEdit.CreateInverse(peer,percentAck,Guid.NewGuid()));
+        var mainInverse=mainPnr.CreateInverse(session,mainPnrAck,Guid.NewGuid());
+        var mainInverseAck=SaveA(mainInverse);
+        Check(ReadLegalFinance(linkedKs.Main,"main").Totals==ksBefore.Totals &&
+            ReadLegalFinance(linkedKs.Annex,"dop").Totals.Transport==85m,
+            "Direct legal article undo touched annex money.");
+        var mainRedo=mainInverse.CreateInverse(session,mainInverseAck,Guid.NewGuid());
+        var mainRedoAck=SaveA(mainRedo);
+        SaveA(mainRedo.CreateInverse(session,mainRedoAck,Guid.NewGuid()));
+        SaveA(annexTr.CreateInverse(peer,annexTrAck,Guid.NewGuid()));
+        Check(ReadLegalFinance(linkedKs.Main,"main").Totals==ksBefore.Totals &&
+            ReadLegalFinance(linkedKs.Annex,"dop").Totals==annexBefore.Totals,
+            "Legal article history did not restore original canonical totals.");
+
+        // Inject a change to an already signed act from a contract audit
+        // trigger after ordinary admission. The adapter must reject it and
+        // the transaction must leave both the estimate and act intact.
+        var dependentFault=Article(ReadLegalFinance(linkedKs.Annex,"dop").Original,
+            SqlTotalsArticle.TransportAmount,91m);
+        var dependentPrepared=SqlWriteExecutor.Prepare(dependentFault.Intent,dependentFault);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        {
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,dependentPrepared.ExecutionScope,dependentPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Dependent audit fault requires a fresh operation.");
+            var docLiteral=linkedKs.Annex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_legal_article_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE a SET pnr_amount=COALESCE(a.pnr_amount,0)+1 FROM dbo.acts a
+                    WHERE a.contract_id={docLiteral} AND a.signed=1 AND EXISTS(
+                        SELECT 1 FROM inserted i WHERE i.contract_id=a.contract_id AND i.entity=N'contract');
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=dependentFault.Apply(conn,fault,dependentFault.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Dependent act amounts or discount changed during direct article write.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Dependent act amount mutation was accepted after audit.");
+        }
+        Check(ReadLegalFinance(linkedKs.Annex,"dop").NativeActs.SequenceEqual(annexBefore.NativeActs) &&
+            ReadLegalFinance(linkedKs.Annex,"dop").Totals==annexBefore.Totals,
+            "Faulted legal article left a dependent amount or contract sum changed.");
+        var retryDependent=SaveA(dependentFault);
+        Check(!retryDependent.AlreadyRecorded,"Faulted legal article left a receipt.");
+        SaveA(dependentFault.CreateInverse(session,retryDependent,Guid.NewGuid()));
+
+        (SqlTotalsArticleOriginal Original,GmcSmeta.Core.Domain.ContractTotals Totals,
+            SqlContractDiscountCommand.ActRate[] NativeActs,List<SqlServerActs.ActInfo> Acts)
+            ReadLegalFinance(int doc,string kind) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var articles=SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,doc,kind,ct);
+                var (totals,_)=GmcSmeta.Core.Domain.Totals.ReadOneWithRules(conn,doc,ct,tx,32);
+                var rates=SqlContractDiscountCommand.ReadRates(conn,tx,doc,ct);
+                return (articles,totals??throw new InvalidOperationException("Missing legal totals."),
+                    rates.Acts,SqlServerActs.ActsOfVersion(conn,doc,tx,32,ct));
+            },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+
+
         var component=mainBuy.Snapshot.Rows.Single(r=>r.Name=="Procurement legal component");
         var extra=mainBuy.Snapshot.Rows.Single(r=>r.Name=="Procurement legal extra");
         var componentNote=mainBuy.Originals[(component.PositionId,SqlProcurementField.Note)];
