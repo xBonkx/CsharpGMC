@@ -251,8 +251,11 @@ public sealed class SqlTotalsArticleOriginal
         // a second provider call on every legal document or excluded form.
         if (displayedKind is not ("kp" or "main" or "dop"))
             throw new SqlWriteDependencyException("Document kind is outside direct article scope.");
-        return Read(conn, tx, contractId, token, schema32Fixture: true,
+        var original = Read(conn, tx, contractId, token, schema32Fixture: true,
             includeTransportNote: includeTransportNote, legalDocument: displayedKind is "main" or "dop");
+        if ((original.LegalOwner?.Kind ?? "kp") != displayedKind)
+            throw new SqlWriteDependencyException("Displayed document kind changed.");
+        return original;
     }
 
     internal static string ReadSql(bool schema32Fixture, bool includeTransportNote, bool legalDocument = false)
