@@ -257,82 +257,62 @@ public partial class MainWindow
                 throw new InvalidOperationException("Сначала завершите сохранение сметы.");
             var route = CaptureDocumentFileRoute(connection);
             if (route is null || !DocumentFileRouteCurrent(route)) return;
-            EstimateDocument estimate;
             if (route.Nonce is { } nonce)
             {
                 var displayed = route.Cursor;
-                estimate = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, token) =>
+                SqlWriteFeedCursor? renderedCursor = null;
+                var page = PageHost.Content;
+                var mode = CurrentMode;
+                bool IsCurrent()
                 {
-                    _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
-                    var metadata = Workspace.ReadDocumentMetadata(conn, doc.Id, token, tx);
-                    if (metadata is null || !Equals(DocumentMetadata(doc), DocumentMetadata(metadata)))
-                        throw new InvalidOperationException("Документ изменился. Обновите список перед экспортом.");
-                    return EstimateReader.LoadSqlAsync(conn, doc.Id, token, tx, includeDiscount: true)
-                        .GetAwaiter().GetResult();
-                }, System.Threading.CancellationToken.None);
-                if (!DocumentFileRouteCurrent(route) || !CanStartDocumentMutation(doc) ||
-                    !DocumentLocallyCurrent(doc)) return;
-            }
-            else
-            {
-                var revision = SqlServerDatabase.Revision(_serverConn);
-                if (!DocumentMatchesServer(doc, revision))
-                    throw new InvalidOperationException("Документ изменился. Обновите список перед экспортом.");
-                estimate = EstimateReader.Load(_serverConn, doc.Id);
-                if (revision != SqlServerDatabase.Revision(_serverConn))
-                    throw new InvalidOperationException("Данные изменились во время чтения сметы. Повторите экспорт.");
-            }
-            var title = estimate.Title;
-            XlsxExport.Save(this, $"Смета — {title}", sheet =>
-            {
-                sheet.Cell(1, 1).Value = title;
-                sheet.Cell(1, 1).Style.Font.Bold = true;
-                if (!string.IsNullOrWhiteSpace(estimate.Company))
-                {
-                    sheet.Cell(2, 1).Value = estimate.Company;
-                    sheet.Cell(2, 1).Style.Font.Italic = true;
+                    if (!DocumentFileRouteCurrent(route) || !ReferenceEquals(page, PageHost.Content) ||
+                        mode != CurrentMode || !CanStartDocumentMutation(doc) || !DocumentLocallyCurrent(doc))
+                        return false;
+                    var live = ScopedShellCursor;
+                    if (renderedCursor is not null)
+                        return renderedCursor.IsCompletedContinuationOf(live);
+                    if (live?.IsCompletedContinuationOf(displayed) != true) return false;
+                    displayed = live;
+                    return true;
                 }
-                XlsxExport.Header(sheet, 4, new[] { "№", "Наименование", "Ед.", "Кол-во", "Цена", "Сумма" });
-                var row = 5;
-                foreach (var r in estimate.Rows)
+
+                await ContractDocumentSave.XlsxAsync(this, $"Смета — {doc.Title}", () =>
                 {
-                    if (r.IsSystem)
+                    var snapshot = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, token) =>
                     {
-                        var cell = sheet.Cell(row, 2);
-                        cell.Value = r.Name;
-                        cell.Style.Font.Bold = true;
-                        cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#F1F6FD");
-                        row++;
-                        continue;
+                        var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
+                        var metadata = Workspace.ReadDocumentMetadata(conn, doc.Id, token, tx);
+                        if (metadata is null || !Equals(DocumentMetadata(doc), DocumentMetadata(metadata)))
+                            throw new InvalidOperationException("Документ изменился. Обновите список перед экспортом.");
+                        var estimate = EstimateReader.LoadSqlAsync(conn, doc.Id, token, tx, includeDiscount: true)
+                            .GetAwaiter().GetResult();
+                        return (Estimate: estimate, Cursor: cursor);
+                    }, System.Threading.CancellationToken.None);
+                    renderedCursor = snapshot.Cursor;
+                    var workbook = new XLWorkbook();
+                    try
+                    {
+                        var sheet = workbook.Worksheets.Add("Лист1");
+                        FillEstimateExport(sheet, snapshot.Estimate);
+                        sheet.Columns().AdjustToContents(1, Math.Min(sheet.LastRowUsed()?.RowNumber() ?? 1, 200));
+                        return workbook;
                     }
-                    sheet.Cell(row, 1).Value = r.Num;
-                    sheet.Cell(row, 2).Value = r.Name;
-                    sheet.Cell(row, 3).Value = r.Unit;
-                    sheet.Cell(row, 4).Value = (double)r.Qty;
-                    if (r.Price != 0m) sheet.Cell(row, 5).Value = (double)r.Price;
-                    if (r.Amount != 0m) sheet.Cell(row, 6).Value = (double)r.Amount;
-                    sheet.Range(row, 5, row, 6).Style.NumberFormat.Format = "#,##0.00";
-                    row++;
-                }
-                var totals = estimate.Totals;
-                row++;
-                foreach (var (label, value, bold) in new[]
-                {
-                    ("Материалы", totals.Materials, true),
-                    ("СМР", totals.Smr, false),
-                    ("ИТОГО", totals.Total, true),
-                })
-                {
-                    sheet.Cell(row, 5).Value = label;
-                    sheet.Cell(row, 5).Style.Font.Bold = bold;
-                    sheet.Cell(row, 6).Value = (double)value;
-                    sheet.Cell(row, 6).Style.NumberFormat.Format = "#,##0.00";
-                    sheet.Cell(row, 6).Style.Font.Bold = bold;
-                    row++;
-                }
-                sheet.Columns(1, 6).AdjustToContents();
-                sheet.Column(2).Width = 55;
-            });
+                    catch
+                    {
+                        workbook.Dispose();
+                        throw;
+                    }
+                }, System.Threading.CancellationToken.None, IsCurrent);
+                return;
+            }
+
+            var revision = SqlServerDatabase.Revision(_serverConn);
+            if (!DocumentMatchesServer(doc, revision))
+                throw new InvalidOperationException("Документ изменился. Обновите список перед экспортом.");
+            var legacyEstimate = EstimateReader.Load(_serverConn, doc.Id);
+            if (revision != SqlServerDatabase.Revision(_serverConn))
+                throw new InvalidOperationException("Данные изменились во время чтения сметы. Повторите экспорт.");
+            XlsxExport.Save(this, $"Смета — {legacyEstimate.Title}", sheet => FillEstimateExport(sheet, legacyEstimate));
         }
         catch (Exception ex)
         {
@@ -340,6 +320,58 @@ public partial class MainWindow
             MessageBox.Show(this, ex.Message, "Экспорт сметы", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally { _kpExportInProgress = false; }
+    }
+
+    private static void FillEstimateExport(IXLWorksheet sheet, EstimateDocument estimate)
+    {
+        var title = estimate.Title;
+            sheet.Cell(1, 1).Value = title;
+            sheet.Cell(1, 1).Style.Font.Bold = true;
+            if (!string.IsNullOrWhiteSpace(estimate.Company))
+            {
+                sheet.Cell(2, 1).Value = estimate.Company;
+                sheet.Cell(2, 1).Style.Font.Italic = true;
+            }
+            XlsxExport.Header(sheet, 4, new[] { "№", "Наименование", "Ед.", "Кол-во", "Цена", "Сумма" });
+            var row = 5;
+            foreach (var r in estimate.Rows)
+            {
+                if (r.IsSystem)
+                {
+                    var cell = sheet.Cell(row, 2);
+                    cell.Value = r.Name;
+                    cell.Style.Font.Bold = true;
+                    cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#F1F6FD");
+                    row++;
+                    continue;
+                }
+                sheet.Cell(row, 1).Value = r.Num;
+                sheet.Cell(row, 2).Value = r.Name;
+                sheet.Cell(row, 3).Value = r.Unit;
+                sheet.Cell(row, 4).Value = (double)r.Qty;
+                if (r.Price != 0m) sheet.Cell(row, 5).Value = (double)r.Price;
+                if (r.Amount != 0m) sheet.Cell(row, 6).Value = (double)r.Amount;
+                sheet.Range(row, 5, row, 6).Style.NumberFormat.Format = "#,##0.00";
+                row++;
+            }
+            var totals = estimate.Totals;
+            row++;
+            foreach (var (label, value, bold) in new[]
+            {
+                ("Материалы", totals.Materials, true),
+                ("СМР", totals.Smr, false),
+                ("ИТОГО", totals.Total, true),
+            })
+            {
+                sheet.Cell(row, 5).Value = label;
+                sheet.Cell(row, 5).Style.Font.Bold = bold;
+                sheet.Cell(row, 6).Value = (double)value;
+                sheet.Cell(row, 6).Style.NumberFormat.Format = "#,##0.00";
+                sheet.Cell(row, 6).Style.Font.Bold = bold;
+                row++;
+            }
+            sheet.Columns(1, 6).AdjustToContents();
+            sheet.Column(2).Width = 55;
     }
 
     /// <summary>Закупки — контроль оборудования по документу (proc_view).</summary>
