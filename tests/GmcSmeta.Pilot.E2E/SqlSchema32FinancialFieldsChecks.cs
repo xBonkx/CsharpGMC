@@ -474,8 +474,8 @@ internal static class SqlSchema32FinancialFieldsChecks
         var extra=mainBuy.Snapshot.Rows.Single(r=>r.Name=="Procurement legal extra");
         var componentNote=mainBuy.Originals[(component.PositionId,SqlProcurementField.Note)];
         var extraCost=mainBuy.Originals[(extra.PositionId,SqlProcurementField.FactCost)];
-        Check(componentNote.LegalParentId==legal[0].Position && componentNote.LegalOutOfKp==false &&
-            extraCost.LegalParentId is null && extraCost.LegalOutOfKp==true &&
+        Check(componentNote.NativeParentId==legal[0].Position && componentNote.LegalOutOfKp==false &&
+            extraCost.NativeParentId is null && extraCost.LegalOutOfKp==true &&
             componentNote.SameEvidence(P(component.PositionId,SqlProcurementField.Note,legal[0].Document)),
             "Existing legal component/extra did not capture native parent and outside flags.");
         var componentEdit=Proc(componentNote,"component note");
@@ -678,6 +678,121 @@ internal static class SqlSchema32FinancialFieldsChecks
             var supplierId=Convert.ToInt64(cmd.ExecuteScalar());
             return SqlSupplierChoice.Capture(conn,tx,supplierId);
         },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        // Exact Materials projection for a dedicated ordinary KP with two
+        // equal-name roots and an explicit component of the same group key.
+        var materialFixture=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT c.id,p.id FROM dbo.contracts c JOIN dbo.systems sy ON sy.contract_id=c.id
+                JOIN dbo.positions p ON p.system_id=sy.id WHERE c.name=N'S1 material clear KP' ORDER BY p.id;
+                """,conn,tx);
+            using var reader=cmd.ExecuteReader();
+            var ids=new List<long>(); int doc=0;
+            while(reader.Read())
+            {
+                var currentDoc=checked((int)SqlInteger.ReadInt64(reader,0));
+                Check(doc==0 || doc==currentDoc,"Material clear fixture has multiple owners.");
+                doc=currentDoc; ids.Add(SqlInteger.ReadInt64(reader,1));
+            }
+            Check(ids.Count==3,"Missing material clear root/component fixture.");
+            return (Document:doc,Ids:ids.ToArray());
+        },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        SqlProcurementFieldOriginal[] MaterialSuppliers(int doc,long[] ids) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                SqlProcurementFeedProjection.CaptureEligibleOwned(conn,tx,doc,ids,ct,new SqlFeedProjectionBudget(),
+                    SqlPositionFeedFields.Supplier,materialSupplier:true).ToArray(),default)
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var materialBefore=MaterialSuppliers(materialFixture.Document,materialFixture.Ids);
+        var materialChild=materialBefore.Single(o=>o.NativeParentId is not null);
+        var materialRoots=materialBefore.Where(o=>o.NativeParentId is null).ToArray();
+        Check(materialBefore.Length==3 && materialRoots.Length==2 &&
+            materialRoots.Any(o=>o.PositionId==materialChild.NativeParentId) &&
+            materialBefore.All(o=>Equals(o.Value.Value,choice.Id)) && Equals(materialChild.Companion?.Value,"shop"),
+            "Material projection lost the exact ordinary root/component supplier or source.");
+        Refuse<SqlWriteDependencyException>(()=>P(materialChild.PositionId,SqlProcurementField.Supplier,materialFixture.Document));
+        Refuse<SqlWriteDependencyException>(()=>SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
+            [materialChild],Guid.NewGuid(),session,choice,Guid.NewGuid(),[]));
+        SqlProcurementFieldCommand ClearMaterials(SqlProcurementFieldOriginal[] originals,Guid owner,bool group) =>
+            SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,originals,Guid.NewGuid(),owner,null,Guid.NewGuid(),
+                group ? new[]{("S1 clear material","шт")} : []);
+        bool SameMaterials(SqlProcurementFieldOriginal[] before) =>
+            before.Zip(MaterialSuppliers(materialFixture.Document,materialFixture.Ids)).All(p=>p.First.SameEvidence(p.Second));
+        var staleMaterialClear=ClearMaterials(materialBefore,session,true);
+        var peerMaterialClear=ClearMaterials([materialChild],peer,false);
+        var peerMaterialAck=SaveP(peerMaterialClear);
+        Check(Execute(staleMaterialClear.Intent,staleMaterialClear).State==SqlWriteExecutionState.Rejected &&
+            MaterialSuppliers(materialFixture.Document,materialFixture.Ids).Where(o=>o.NativeParentId is null)
+                .Zip(materialRoots).All(p=>p.First.SameEvidence(p.Second)),
+            "Stale whole group cleared an unaffected root after a peer component edit.");
+        SaveP(peerMaterialClear.CreateInverse(peer,peerMaterialAck,Guid.NewGuid()));
+        Check(SameMaterials(materialBefore),"Peer component inverse did not restore exact source and supplier.");
+        var materialClear=ClearMaterials(materialBefore,session,true);
+        var materialAck=SaveP(materialClear);
+        var clearedMaterials=MaterialSuppliers(materialFixture.Document,materialFixture.Ids);
+        Check(clearedMaterials.Length==3 && materialAck.Receipt?.Changes.Count==6 &&
+            materialBefore.Zip(clearedMaterials).All(p=>p.First.SameOwnership(p.Second) &&
+                p.Second.Value.Value is null && Equals(p.First.Companion,p.Second.Companion)),
+            "Atomic group/explicit component clear lost NULL, source or physical ownership.");
+        SaveP(materialClear.CreateInverse(session,materialAck,Guid.NewGuid()));
+        Check(SameMaterials(materialBefore),"Material supplier inverse lost native group/component evidence.");
+
+        // Fault after the business audit: the selected procurement ID and
+        // NULL still match, but its physical parent was silently replaced.
+        var componentFault=ClearMaterials([materialChild],session,false);
+        var componentPrepared=SqlWriteExecutor.Prepare(componentFault.Intent,componentFault);
+        var otherMaterialRoot=materialRoots.Single(o=>o.PositionId!=materialChild.NativeParentId).PositionId;
+        using(var componentConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var componentTx=componentConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(componentConn,componentTx,nonce);
+            var prior=SqlWritePreparation.Read(componentConn,componentTx,componentPrepared.ExecutionScope,componentPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Material component fault needs a fresh operation.");
+            componentFault.Validate(componentConn,componentTx,componentFault.Intent);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_material_supplier_parent ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE p SET parent_id={otherMaterialRoot} FROM dbo.positions p
+                    WHERE p.id={materialChild.PositionId} AND EXISTS(
+                        SELECT 1 FROM inserted i WHERE i.entity=N'procurement' AND i.entity_id=p.id);
+                END;
+                """,componentConn,componentTx);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=componentFault.Apply(componentConn,componentTx,componentFault.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Изменился исходный состав заявки.") { refused=true; }
+            finally { componentTx.Rollback(); }
+            Check(refused,"Supplier clear accepted a post-audit component parent replacement.");
+        }
+        Check(SameMaterials(materialBefore),"Faulted supplier clear left a partial group or changed parent.");
+        var componentRetry=SaveP(componentFault);
+        Check(!componentRetry.AlreadyRecorded,"Faulted supplier clear left a durable receipt.");
+        SaveP(componentFault.CreateInverse(session,componentRetry,Guid.NewGuid()));
+        Check(SameMaterials(materialBefore),"Retried component supplier inverse did not restore original.");
+
+        // The already admitted legal component keeps its exact legal owner
+        // through the Materials clear and its own inverse as well.
+        var legalSupplierBefore=P(component.PositionId,SqlProcurementField.Supplier,legal[0].Document);
+        var legalRootSupplier=P(legal[0].Position,SqlProcurementField.Supplier,legal[0].Document);
+        var legalSupplierAssign=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[legalSupplierBefore],
+            Guid.NewGuid(),session,choice,Guid.NewGuid());
+        var legalSupplierAck=SaveP(legalSupplierAssign);
+        var legalMaterial=MaterialSuppliers(legal[0].Document,[component.PositionId]).Single();
+        Check(legalMaterial.NativeParentId==legal[0].Position && legalMaterial.LegalOwner is not null,
+            "Material supplier did not retain the legal component owner.");
+        var legalMaterialClear=ClearMaterials([legalMaterial],session,false);
+        var legalMaterialAck=SaveP(legalMaterialClear);
+        Check(MaterialSuppliers(legal[0].Document,[component.PositionId]).Single().Value.Value is null &&
+            legalRootSupplier.SameEvidence(P(legal[0].Position,SqlProcurementField.Supplier,legal[0].Document)),
+            "Legal component clear changed its parent supplier.");
+        SaveP(legalMaterialClear.CreateInverse(session,legalMaterialAck,Guid.NewGuid()));
+        Check(legalMaterial.SameEvidence(MaterialSuppliers(legal[0].Document,[component.PositionId]).Single()),
+            "Legal component inverse lost the exact owner or source.");
+        SaveP(legalSupplierAssign.CreateInverse(session,legalSupplierAck,Guid.NewGuid()));
+        Check(legalSupplierBefore.SameEvidence(P(component.PositionId,SqlProcurementField.Supplier,legal[0].Document)),
+            "Legal component supplier fixture did not restore the original state.");
+        Pass("s1_schema32_material_supplier_clear_component_group_and_native_parent_inverse");
         var supplier=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[P(id,SqlProcurementField.Supplier)],
             Guid.NewGuid(),session,choice,Guid.NewGuid());
         var supplierAck=SaveP(supplier);
