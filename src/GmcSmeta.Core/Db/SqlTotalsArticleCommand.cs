@@ -272,7 +272,7 @@ public sealed class SqlTotalsArticleOriginal
         FROM dbo.contracts c
         """ + " " + SqlActChargeOriginal.DocumentJoins + """
          WHERE c.id=@id AND c.kind IN(N'main',N'dop') AND c.annex_number IS NOT NULL
-        """ + " " + SqlActChargeOriginal.DocumentEligibility.Replace("@unstaged", "1", StringComparison.Ordinal) +
+        """ + " " + SqlActChargeOriginal.DocumentOwnerEligibility.Replace("@unstaged", "1", StringComparison.Ordinal) +
         " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");";
 
     // Internal expenses are local to the selected contract even in a stage
@@ -605,6 +605,33 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         // Apply reads/validates once, under the same already acquired scopes.
     }
 
+    // Only actual legal client-money changes need this transaction-local
+    // witness. Read the five agreement-local keys in the existing dependent
+    // batch, without loading an agreement's acts, lines or parsed KS tree.
+    private static string LegalStorageSql(bool lockForWrite) =>
+        "SELECT [key],[value] FROM dbo.meta" + (lockForWrite ? " WITH (HOLDLOCK)" : "") +
+        " WHERE [key] IN (@ksLedger,@ksOrder,@ksInitial,@ksOpening,@ksDeductions);";
+
+    private static void BindLegalStorage(SqlCommand command, SqlSectionIdentity owner)
+    {
+        var agreement = owner.AgreementId!.Value;
+        var number = (owner.BaseNumber ?? owner.Number ?? "").Trim();
+        void Add(string parameter, string key) =>
+            command.Parameters.Add(parameter, SqlDbType.NVarChar, 512).Value = key;
+        Add("@ksLedger", SqlServerKsExplicitGroups.Key(agreement));
+        Add("@ksOrder", SqlServerKsExplicitGroups.OrderKey(agreement));
+        Add("@ksInitial", SqlServerKsInitialCosts.Key(agreement));
+        Add("@ksOpening", SqlServerKsContractScope.OpeningKey(owner.ObjectId, number));
+        Add("@ksDeductions", SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement));
+    }
+
+    private static Dictionary<string, string?> ReadLegalStorage(System.Data.Common.DbDataReader reader)
+    {
+        var values = SqlServerKsContractScope.ReadStorageValues(reader, default);
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected KS storage witness result.");
+        return values;
+    }
+
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
@@ -652,14 +679,26 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         // charges are derived at read time. For a real client change, pin the
         // native act amounts in this transaction, not in the old UI snapshot.
         // This permits already confirmed peer act edits and preserves them.
-        var verifyActs = current.LegalOwner is not null && current.LegalHasActs &&
-            articleChanges.Where((change, index) => SqlTotalsArticlePolicy.IsClient(articles[index]))
-                .Any(change => !change.Expected.Equals(change.Desired));
-        var dependentBefore = verifyActs
-            ? SqlContractDiscountCommand.ReadRates(conn, tx, original.ContractId, default, lockForArticle: true)
-            : default;
-        if (verifyActs && dependentBefore.Acts.Length == 0)
-            throw new SqlWriteDependencyException("Dependent act membership changed.");
+        var changesClientMoney = articleChanges.Where((change, index) => SqlTotalsArticlePolicy.IsClient(articles[index]))
+            .Any(change => !change.Expected.Equals(change.Desired));
+        var verifyStorage = changesClientMoney && current.LegalOwner is { Kind: "main" or "dop", AgreementId: not null };
+        var verifyActs = changesClientMoney && current.LegalOwner is not null &&
+            (current.LegalHasActs || verifyStorage);
+        (double Rate, SqlContractDiscountCommand.ActRate[] Acts, SqlContractDiscountCommand.DependentMoney Money) dependentBefore = default;
+        Dictionary<string, string?>? storageBefore = null;
+        if (verifyActs)
+        {
+            using var dependent = new SqlCommand(SqlContractDiscountCommand.RatesSql(lockForArticle: true) +
+                (verifyStorage ? LegalStorageSql(lockForWrite: true) : ""), conn, tx);
+            dependent.Parameters.Add("@id", SqlDbType.BigInt).Value = original.ContractId;
+            if (verifyStorage) BindLegalStorage(dependent, current.LegalOwner!);
+            using var proof = dependent.ExecuteReader();
+            dependentBefore = SqlContractDiscountCommand.ReadRatesResult(proof, default, expectAdditionalResult: verifyStorage);
+            if ((dependentBefore.Acts.Length != 0) != current.LegalHasActs)
+                throw new SqlWriteDependencyException("Dependent act membership changed.");
+            if (verifyStorage)
+                storageBefore = ReadLegalStorage(proof);
+        }
         RequireSupplierBasis();
         if (noChange)
             return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
@@ -669,6 +708,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.ObjectId;
         cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
         cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+        if (verifyStorage) BindLegalStorage(cmd, current.LegalOwner!);
         var setters = new List<string>();
         var guards = new List<string>();
         var output = new List<string>();
@@ -725,7 +765,8 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before" + noteSelect + " FROM @actual;" +
             SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null,
                 original.LegalOwner is not null && !original.StageGroup, original.StageGroup) +
-            (verifyActs ? SqlContractDiscountCommand.RatesSql() : "");
+            (verifyActs ? SqlContractDiscountCommand.RatesSql() : "") +
+            (verifyStorage ? LegalStorageSql(lockForWrite: false) : "");
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("Missing totals article receipt.");
         var actual = new SqlWriteAppliedChange[articles.Length];
@@ -748,10 +789,18 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         {
             if (!reader.NextResult())
                 throw new InvalidDataException("Missing dependent act financial verification.");
-            var dependentAfter = SqlContractDiscountCommand.ReadRatesResult(reader, default);
+            var dependentAfter = SqlContractDiscountCommand.ReadRatesResult(reader, default, expectAdditionalResult: verifyStorage);
             if (dependentAfter.Rate != dependentBefore.Rate ||
                 !dependentAfter.Acts.SequenceEqual(dependentBefore.Acts))
                 throw new SqlWriteDependencyException("Dependent act amounts or discount changed during direct article write.");
+            if (verifyStorage)
+            {
+                var storageAfter = ReadLegalStorage(reader);
+                if (storageBefore!.Count != storageAfter.Count ||
+                    storageBefore.Any(pair => !storageAfter.TryGetValue(pair.Key, out var value) ||
+                        !string.Equals(pair.Value, value, StringComparison.Ordinal)))
+                    throw new SqlWriteDependencyException("KS group storage changed during direct article write.");
+            }
         }
         else if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article verification result.");
         if (!current.SameIdentity(final) || !lockedBefore.Equals(final.Locked) || !modeBefore.Equals(final.SmrMode) ||
