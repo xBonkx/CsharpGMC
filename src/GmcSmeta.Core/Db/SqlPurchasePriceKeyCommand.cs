@@ -51,9 +51,15 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         {
             var o = originals[i];
             var (_, price) = Changes(i);
-            static string Display(SqlWriteValue v) => v.Value is null ? "" :
-                Convert.ToDecimal(v.Value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
-            details[i] = $"{o.Identity.ContractName} / {o.Identity.SystemName} / {o.Identity.Name.Value}: {SqlPositionNumericPolicy.Column(Field)}: «{Display(price.Expected)}» → «{Display(price.Desired)}»";
+            // Manual area is geometric SQL FLOAT, not money. Its historical value
+            // may predate the current input limit or decimal precision. Audit text
+            // must not prevent clearing it or restoring it from an exact receipt.
+            static string Display(SqlPositionNumericField field, SqlWriteValue v) =>
+                field == SqlPositionNumericField.ManualArea
+                    ? SqlScopedNumericCell.DisplayEvidence(v, null)
+                    : v.Value is null ? "" :
+                        Convert.ToDecimal(v.Value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+            details[i] = $"{o.Identity.ContractName} / {o.Identity.SystemName} / {o.Identity.Name.Value}: {SqlPositionNumericPolicy.Column(Field)}: «{Display(Field, price.Expected)}» → «{Display(Field, price.Desired)}»";
         }
     }
 
