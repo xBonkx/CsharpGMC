@@ -309,6 +309,46 @@ public sealed class ProcurementWriteIntegrityTests
     }
 
     [Fact]
+    public void ExtraAgreementTransferKeepsOneTransactionAndBoundedHierarchyPreflight()
+    {
+        var source = Source("SqlServerProcurement.Extras.cs");
+        var start = source.IndexOf("public static ExtraResult CreateDopFromExtras(", StringComparison.Ordinal);
+        var coreStart = source.IndexOf("private static ExtraResult ApplyCreateDopFromExtras(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && coreStart > start);
+        var wrapper = source[start..coreStart];
+        var core = source[coreStart..];
+        Assert.Contains("ApplyCreateDopFromExtras(conn, tx, sourceContractId, expectedRoots)", wrapper);
+        Assert.True(wrapper.IndexOf("if (!applied.Saved)", StringComparison.Ordinal) <
+            wrapper.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
+        Assert.Contains("tx.Commit();", wrapper);
+        Assert.DoesNotContain("LockRevision", core);
+        Assert.DoesNotContain("BumpPositionRevision", core);
+        Assert.DoesNotContain("BeginTransaction", core);
+        Assert.DoesNotContain("tx.Commit()", core);
+        Assert.Contains("tx.IsolationLevel != IsolationLevel.Serializable", core);
+        Assert.Contains("SELECT TOP(2501)", core);
+        Assert.Contains("ch.parent_id=p.id AND (ch.system_id<>p.system_id", core);
+        Assert.Contains("al.position_id=p.id OR", core);
+        Assert.Contains("SequenceEqual(expectedRoots.OrderBy(id => id))", core);
+        Assert.True(core.IndexOf("if (root.BadHierarchy)", StringComparison.Ordinal) <
+            core.IndexOf("INSERT dbo.contracts", StringComparison.Ordinal));
+        Assert.True(core.IndexOf("if (root.HasAct)", StringComparison.Ordinal) <
+            core.IndexOf("INSERT dbo.contracts", StringComparison.Ordinal));
+        Assert.DoesNotContain("hierarchy.ExecuteScalar()", core);
+        Assert.DoesNotContain("check.ExecuteScalar()", core);
+        Assert.Equal(2, core.Split("OUTPUT INSERTED.id INTO @created").Length - 1);
+        Assert.Contains("WHERE id=@id AND system_id=@source AND out_of_kp=1 AND parent_id IS NULL", core);
+        Assert.Contains("WHERE id=@id AND parent_id=@parent AND system_id=@source", core);
+        Assert.Contains("SqlDmlCount.Execute(relocate)", core);
+        Assert.Contains("SqlDmlCount.Execute(move)", core);
+        Assert.Contains("SqlDmlCount.Execute(log)", core);
+        Assert.DoesNotContain("INSERT dbo.positions", core);
+        Assert.DoesNotContain("UPDATE dbo.procurement", core);
+        Assert.DoesNotContain("UPDATE dbo.movements", core);
+        Assert.DoesNotContain("UPDATE dbo.shipment_lines", core);
+    }
+
+    [Fact]
     public void ExistingBulkWritesUseOnlyExplicitChangedFieldsAndExactCost()
     {
         var source = Source("SqlServerProcurement.cs");

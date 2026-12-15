@@ -211,6 +211,21 @@ public static partial class SqlServerProcurement
         if (rev is null) return ExtraResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return ExtraResult.Fail("Данные изменены. Обновите закупки.", rev);
+        var applied = ApplyCreateDopFromExtras(conn, tx, sourceContractId, expectedRoots);
+        if (!applied.Saved) return applied with { Revision = rev };
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return applied with { Revision = updated };
+    }
+
+    // Keep the existing business move independent of revision ownership.
+    // The full linked graph still requires a serializable transaction until
+    // the scoped lifecycle adapter proves its exact cross-document fences.
+    private static ExtraResult ApplyCreateDopFromExtras(SqlConnection conn, SqlTransaction tx,
+        int sourceContractId, IReadOnlyList<long>? expectedRoots)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Serializable)
+            throw new InvalidOperationException("Перенос докупленного требует активной Serializable-транзакции.");
 
         long objectId;
         long? companyId;
@@ -223,21 +238,26 @@ public static partial class SqlServerProcurement
         {
             source.Parameters.Add("@contract", SqlDbType.BigInt).Value = sourceContractId;
             using var reader = source.ExecuteReader();
-            if (!reader.Read()) return ExtraResult.Fail("Договор не найден.", rev);
+            if (!reader.Read()) return ExtraResult.Fail("Договор не найден.", "");
             objectId = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
             var kind = reader.GetString(1);
             if (kind is not ("main" or "kp"))
-                return ExtraResult.Fail("Допсоглашение создаётся только из основного договора или КП.", rev);
+                return ExtraResult.Fail("Допсоглашение создаётся только из основного договора или КП.", "");
             companyId = reader.IsDBNull(2) ? null :
                 Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture);
             vat = Convert.ToDecimal(reader.GetValue(3), CultureInfo.InvariantCulture);
             form = reader.GetString(4);
             if (Convert.ToBoolean(reader.GetValue(5), CultureInfo.InvariantCulture))
-                return ExtraResult.Fail("Подписанный документ нельзя изменять: перенос отменён.", rev);
+                return ExtraResult.Fail("Подписанный документ нельзя изменять: перенос отменён.", "");
         }
-        var roots = new List<(long Id, long SystemId, string System, long? CatalogId)>();
+        var roots = new List<(long Id, long SystemId, string System, long? CatalogId, bool BadHierarchy, bool HasAct)>();
         using (var select = new SqlCommand(
-            "SELECT p.id,p.system_id,sy.name,p.catalog_item_id " +
+            "SELECT TOP(2501) p.id,p.system_id,sy.name,p.catalog_item_id, " +
+            "CAST(CASE WHEN EXISTS(SELECT 1 FROM dbo.positions ch WITH (UPDLOCK,HOLDLOCK) " +
+            "WHERE ch.parent_id=p.id AND (ch.system_id<>p.system_id OR " +
+            "EXISTS(SELECT 1 FROM dbo.positions g WHERE g.parent_id=ch.id))) THEN 1 ELSE 0 END AS bit), " +
+            "CAST(CASE WHEN EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id OR " +
+            "al.position_id IN (SELECT id FROM dbo.positions WHERE parent_id=p.id)) THEN 1 ELSE 0 END AS bit) " +
             "FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE sy.contract_id=@contract AND p.out_of_kp=1 AND p.parent_id IS NULL " +
@@ -250,48 +270,37 @@ public static partial class SqlServerProcurement
                     Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
                     Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture),
                     reader.GetString(2),
-                    reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture)));
+                    reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
+                    reader.GetBoolean(4), reader.GetBoolean(5)));
         }
         if (expectedRoots is not null && !roots.Select(root => root.Id).OrderBy(id => id)
             .SequenceEqual(expectedRoots.OrderBy(id => id)))
-            return ExtraResult.Fail("Состав докупленного изменился. Обновите подтверждение.", rev);
-        if (roots.Count == 0) return ExtraResult.Fail("Вне КП нет докупленных позиций для ДС.", rev);
-        if (roots.Count > 2500) return ExtraResult.Fail("Слишком много дополнительных позиций.", rev);
+            return ExtraResult.Fail("Состав докупленного изменился. Обновите подтверждение.", "");
+        if (roots.Count == 0) return ExtraResult.Fail("Вне КП нет докупленных позиций для ДС.", "");
+        if (roots.Count > 2500) return ExtraResult.Fail("Слишком много дополнительных позиций.", "");
 
-        // Validate the complete supported hierarchy before creating the destination.
-        // A cross-system child or deeper nesting must never move another document's rows.
+        // Validate the same complete hierarchy and act exclusions before
+        // creating the destination, without two SQL commands per root.
         foreach (var root in roots)
         {
-            using (var hierarchy = new SqlCommand(
-                "SELECT TOP(1) ch.id FROM dbo.positions ch WITH (UPDLOCK,HOLDLOCK) " +
-                "WHERE ch.parent_id=@id AND (ch.system_id<>@system OR " +
-                "EXISTS(SELECT 1 FROM dbo.positions g WHERE g.parent_id=ch.id))", conn, tx))
-            {
-                hierarchy.Parameters.Add("@id", SqlDbType.BigInt).Value = root.Id;
-                hierarchy.Parameters.Add("@system", SqlDbType.BigInt).Value = root.SystemId;
-                if (hierarchy.ExecuteScalar() is not null)
-                    return ExtraResult.Fail("Некорректная иерархия комплектующих; перенос отменён.", rev);
-            }
-            // Don't corrupt already drafted/signed KS documents by moving their base position.
-            using var check = new SqlCommand(
-                "SELECT TOP(1) al.position_id FROM dbo.act_lines al WHERE al.position_id=@id OR " +
-                "al.position_id IN (SELECT id FROM dbo.positions WHERE parent_id=@id)", conn, tx);
-            check.Parameters.Add("@id", SqlDbType.BigInt).Value = root.Id;
-            if (check.ExecuteScalar() is not null)
-                return ExtraResult.Fail("Докупленная позиция участвует в КС-2; перенос отменён.", rev);
+            if (root.BadHierarchy)
+                return ExtraResult.Fail("Некорректная иерархия комплектующих; перенос отменён.", "");
+            if (root.HasAct)
+                return ExtraResult.Fail("Докупленная позиция участвует в КС-2; перенос отменён.", "");
         }
 
         long dopId;
         using (var insert = new SqlCommand(
-            @"INSERT dbo.contracts
+            @"SET NOCOUNT ON; DECLARE @created TABLE(id bigint NOT NULL);
+              INSERT dbo.contracts
               (object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,
                transport_amount,source_file,source_sheet,[order],created_at,
                company_id,base_contract_id,smr_mode,smr_percent,note,kp_phase,
                stage_rest,form,m2_mode,pnr_amount,transport_note,locked,locked_by)
-              OUTPUT INSERTED.id
+              OUTPUT INSERTED.id INTO @created
               VALUES (@obj,N'dop',N'докупленное',N'',N'',N'',@vat,0,
                       0,N'',N'',(SELECT COALESCE(MAX([order]),0)+1 FROM dbo.contracts WHERE object_id=@obj),
-                      SYSDATETIME(),@company,@base,N'sum',0,N'',N'',0,@form,N'',0,N'',0,N'')", conn, tx))
+                      SYSDATETIME(),@company,@base,N'sum',0,N'',N'',0,@form,N'',0,N'',0,N''); SELECT id FROM @created;", conn, tx))
         {
             insert.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
             insert.Parameters.Add("@vat", SqlDbType.Float).Value = (double)vat;
@@ -310,9 +319,11 @@ public static partial class SqlServerProcurement
             if (!destinations.TryGetValue(name, out var destination))
             {
                 using var add = new SqlCommand(
+                    "SET NOCOUNT ON; DECLARE @created TABLE(id bigint NOT NULL); " +
                     "INSERT dbo.systems " +
                     "(contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src) " +
-                    "OUTPUT INSERTED.id VALUES (@contract,@name,@ord,NULL,NULL,N'',N'',NULL)", conn, tx);
+                    "OUTPUT INSERTED.id INTO @created VALUES (@contract,@name,@ord,NULL,NULL,N'',N'',NULL); " +
+                    "SELECT id FROM @created;", conn, tx);
                 add.Parameters.Add("@contract", SqlDbType.BigInt).Value = dopId;
                 add.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name;
                 add.Parameters.Add("@ord", SqlDbType.Int).Value = destinations.Count;
@@ -352,7 +363,7 @@ public static partial class SqlServerProcurement
                 relocate.Parameters.Add("@ord", SqlDbType.Int).Value = nextOrder++;
                 relocate.Parameters.Add("@id", SqlDbType.BigInt).Value = extra.Id;
                 relocate.Parameters.Add("@source", SqlDbType.BigInt).Value = extra.SystemId;
-                if (relocate.ExecuteNonQuery() != 1)
+                if (SqlDmlCount.Execute(relocate) != 1)
                     throw new DBConcurrencyException("Дополнительная позиция изменилась.");
             }
             using (var children = new SqlCommand(
@@ -374,7 +385,7 @@ public static partial class SqlServerProcurement
                     move.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
                     move.Parameters.Add("@parent", SqlDbType.BigInt).Value = extra.Id;
                     move.Parameters.Add("@source", SqlDbType.BigInt).Value = extra.SystemId;
-                    if (move.ExecuteNonQuery() != 1)
+                    if (SqlDmlCount.Execute(move) != 1)
                         throw new DBConcurrencyException("Комплектующая изменилась.");
                 }
             }
@@ -389,11 +400,10 @@ public static partial class SqlServerProcurement
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
                 $"ДС из докупленного: {roots.Count} позиций из договора {sourceContractId}";
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Запись журнала переноса не подтверждена.");
         }
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return new ExtraResult(true, dopId, null, updated);
+        return new ExtraResult(true, dopId, null, "");
     }
 
 }
