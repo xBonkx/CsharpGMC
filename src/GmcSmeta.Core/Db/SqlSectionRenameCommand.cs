@@ -29,7 +29,9 @@ public sealed class SqlSectionRenameOriginal
             document.NativeSectionSources is not { } sources || !sources.TryGetValue(systemId,out var stageSource))
             throw new SqlWriteDependencyException("Exact displayed section original is unavailable.");
         var row = document.Rows.SingleOrDefault(r => r.IsSystem && r.SystemId == systemId);
-        if (row is null || row.Name.Length is < 1 or > 255)
+        // The reviewed native column is NOT NULL, but historical empty names are legal.
+        // Forward input still requires a nonempty name; an own inverse must restore the exact original.
+        if (row is null || row.Name.Length > 255)
             throw new SqlWriteDependencyException("Exact displayed section name is unavailable.");
         return new(identity, systemId, row.ParentSystemId, order.Value, row.Name,stageSource);
     }
@@ -74,7 +76,7 @@ public sealed class SqlSectionRenameOriginal
         var order = SqlInteger.ReadInt32(reader, 1);
         var name = reader.GetString(2);
         var stageSource=reader.IsDBNull(3)?(long?)null:SqlInteger.ReadInt64(reader,3);
-        if (name.Length is < 1 or > 255 || reader.Read() || reader.NextResult())
+        if (name.Length > 255 || reader.Read() || reader.NextResult())
             throw new SqlWriteDependencyException("Exact reversible section name unavailable.");
         token.ThrowIfCancellationRequested();
         return new(identity, systemId, parent, order, name,stageSource);
@@ -205,6 +207,7 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
             UPDATE dbo.systems SET name=@next
                 OUTPUT deleted.name,inserted.name INTO @actual
                 WHERE id=@system AND contract_id=@contract
+                  AND DATALENGTH(name)=DATALENGTH(@old)
                   AND CONVERT(varbinary(max),name)=CONVERT(varbinary(max),@old)
                   AND ([order]=@order) AND (parent_id=@parent OR (parent_id IS NULL AND @parent IS NULL))
                   AND (stage_sys_src=@source OR (stage_sys_src IS NULL AND @source IS NULL));

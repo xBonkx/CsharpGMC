@@ -123,6 +123,58 @@ internal static class SqlSchema32SectionOrderChecks
         Check(Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(reordered),"Redo failed.");
         Pass("s1_schema32_section_order_exact_own_history_preserves_name_and_note");
 
+        // A historical empty (not NULL) name is valid native storage. The
+        // regular prompt must repair it, and Undo must restore it exactly.
+        var historicalId=roots[1].Id;
+        SqlSectionRenameOriginal ReadHistorical()=>Await(SqlSectionRenameOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,historicalId));
+        var retainedName=ReadHistorical().Name;
+        void SeedHistoricalName(string name)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("UPDATE dbo.systems SET name=@name WHERE id=@id AND contract_id=@doc",conn,tx);
+            seed.Parameters.Add("@name",SqlDbType.NVarChar,255).Value=name;
+            seed.Parameters.Add("@id",SqlDbType.BigInt).Value=historicalId;
+            seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            Check(seed.ExecuteNonQuery()==1,"Missing historical-name fixture.");
+            tx.Commit();
+        }
+        try
+        {
+            foreach(var historicalName in new[]{"","  "})
+            {
+                SeedHistoricalName(historicalName);
+                var historical=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                {
+                    var document=EstimateReader.LoadSqlAsync(conn,contract,ct,tx,includeDiscount:true,captureNativeSectionOrders:true)
+                        .GetAwaiter().GetResult();
+                    var identity=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,ct);
+                    return SqlSectionRenameOriginal.FromDisplayed(identity,document,checked((int)historicalId));
+                },default));
+                Check(historical.Name==historicalName && ReadHistorical().Name==historicalName,
+                    "Historical name normalized before capture.");
+                Refuse<ArgumentException>(()=>SqlSectionRenameCommand.CreateOwnedSchema32(nonce,historical,Guid.NewGuid(),session," "));
+                var repair=SqlSectionRenameCommand.CreateOwnedSchema32(nonce,historical,Guid.NewGuid(),session,"repaired historical name");
+                var repairAck=SqlWriteExecutor.Execute(cs,repair.Intent,repair);
+                Check(SqlWriteReceipt.IsConfirmed(session,repair.Intent,repairAck) &&
+                    repairAck.Receipt!.Changes.Single().Before.Equals(SqlWriteValue.From(historicalName)) &&
+                    ReadHistorical().Name=="repaired historical name","Historical name repair lost exact original.");
+                var repairUndo=repair.CreateInverse(session,repairAck,Guid.NewGuid());
+                var repairUndoAck=SqlWriteExecutor.Execute(cs,repairUndo.Intent,repairUndo);
+                Check(SqlWriteReceipt.IsConfirmed(session,repairUndo.Intent,repairUndoAck) &&
+                    ReadHistorical().Name==historicalName,"Historical name Undo lost native empty/space value.");
+                var repairRedo=repairUndo.CreateInverse(session,repairUndoAck,Guid.NewGuid());
+                var repairRedoAck=SqlWriteExecutor.Execute(cs,repairRedo.Intent,repairRedo);
+                Check(SqlWriteReceipt.IsConfirmed(session,repairRedo.Intent,repairRedoAck) &&
+                    ReadHistorical().Name=="repaired historical name","Historical name Redo failed.");
+            }
+        }
+        finally { SeedHistoricalName(retainedName); }
+        Check(Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(reordered),
+            "Historical name repair changed section ordering.");
+        Pass("s1_schema32_section_historical_empty_name_exact_undo_redo");
+
         var stale=redo.CreateInverse(session,redone,Guid.NewGuid());
         var peerOrder=Make(Capture(),normal,peer);
         Applied(peerOrder);
