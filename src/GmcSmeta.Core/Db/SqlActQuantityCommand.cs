@@ -291,7 +291,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     // Only explicitly selected extra rows need an additional native witness.
     // The full ordinary graph otherwise captures only existing linked dependents.
     internal static Task<Original> CaptureForExtraSheetAsync(string cs,string nonce,long contractId,long actId,
-        SqlServerActs.ActSheetData displayed,Guid epoch,IReadOnlyCollection<long> extraTargets,CancellationToken token=default)
+        SqlServerActs.ActSheetData displayed,Original displayedGraph,Guid epoch,
+        IReadOnlyCollection<long> extraTargets,CancellationToken token=default)
         =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             if(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=epoch ||
@@ -299,8 +300,63 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     SqlActSignatureCommand.Digest(displayed))
                 throw new SqlWriteDependencyException("Отображаемая КС изменилась. Обновите её перед правкой.");
             var ids=displayed.Positions.Where(p=>!p.OutOfKp).Select(p=>p.PositionId).ToArray();
-            return Read(conn,tx,contractId,actId,ids,ct,fullFormulaScope:true,extraTargets:extraTargets);
+            var current=Read(conn,tx,contractId,actId,ids,ct,fullFormulaScope:true);
+            RequireDisplayedGraph(displayedGraph,current);
+            // The already captured linked evidence is sufficient when all
+            // selected extras belong to it. Otherwise extend that evidence
+            // on this same Snapshot without reading the whole graph again.
+            var witnessed=current.EvidenceExtras.Select(l=>l.PositionId).ToHashSet();
+            return extraTargets.All(witnessed.Contains) ? current :
+                CaptureExtraEvidence(conn,tx,current,ids,ct,extraTargets:extraTargets);
         },token);
+
+    internal static void RequireDisplayedGraph(Original displayed,Original current)
+    {
+        if(!displayed.FullFormulaScope || !current.FullFormulaScope ||
+            displayed.Header.ActId!=current.Header.ActId || displayed.Header.Identity!=current.Header.Identity ||
+            !displayed.Rows.SequenceEqual(current.Rows) ||
+            !displayed.OtherLines.SequenceEqual(current.OtherLines) ||
+            !displayed.FixedExtras.SequenceEqual(current.FixedExtras) ||
+            !Equals(displayed.PositionalSmr,current.PositionalSmr) ||
+            SqlActSignatureCommand.Digest(displayed.LinkedExtraEvidence)!=
+                SqlActSignatureCommand.Digest(current.LinkedExtraEvidence))
+            throw new SqlWriteDependencyException("Исходные значения графа КС изменились. Обновите КС перед правкой.");
+    }
+
+    private static Original CaptureExtraEvidence(SqlConnection conn,SqlTransaction tx,Original original,long[] ids,
+        CancellationToken token,Original? priorExtraGraph=null,IReadOnlyCollection<long>? extraTargets=null)
+    {
+        var header=original.Header;
+        var requested=extraTargets?.ToHashSet();
+        if(requested is not null && (!original.FullFormulaScope || !requested.IsSubsetOf(original.FixedExtras.Select(l=>l.PositionId))))
+            throw new SqlWriteDependencyException("Explicit extra target is missing from the current act.");
+        var linked=(priorExtraGraph is not null ? priorExtraGraph.EvidenceExtras :
+            original.FixedExtras.Where(l=>l.Formula.Contains('@') || requested?.Contains(l.PositionId)==true))
+            .Select(l=>l.NativeLine).ToArray();
+        if(linked.Length==0) return original;
+        if(header.Identity.SectionJson.Length!=0 || header.Identity.SmrBySystem || header.Identity.ManualTotalCents!=-1)
+            throw new SqlWriteDependencyException("Linked extra graph requires ordinary legal financial scope.");
+        var sources=ids.ToHashSet();
+        var evidence=SqlActExtraCommand.ReadFormulaEvidence(conn,tx,header,linked,
+            priorExtraGraph?.LinkedExtraEvidence?.Positions.ToDictionary(p=>p.Id,p=>p.SystemId),token,sources);
+        if(priorExtraGraph is null)
+        {
+            if(evidence.Positions.Count!=linked.Length ||
+                !evidence.ExistingLineIds.SequenceEqual(linked.Select(l=>l.Id).Order()))
+                throw new SqlWriteDependencyException("Linked extra membership is incomplete.");
+            try
+            {
+                foreach(var line in linked.Where(l=>l.Formula.Contains('@')))
+                    ActQuantityFormulas.RequireAllowedStoredReferences(line.Formula,sources);
+                _=SqlActExtraCommand.BuildFormulaPlan(linked,sources,linked.Select(l=>
+                    (l.PositionId,NativeAmount(SqlWriteValue.From(l.Qty)),l.Formula,false)).ToArray(),evidence,token);
+            }
+            catch(Exception ex) when(ex is not SqlWriteDependencyException &&
+                ex is (InvalidOperationException or FormatException or ArgumentException or OverflowException))
+            { throw new SqlWriteDependencyException("Linked extra formula original is invalid."); }
+        }
+        return original with {LinkedExtraEvidence=evidence};
+    }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         long[] ids, CancellationToken token = default,bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null,
@@ -488,40 +544,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         }
         var original=new Original(header,rows.ToArray(),otherLines.ToArray(),fullFormulaScope,smr,
             fullFormulaScope?extras.ToArray():null);
-        // Keep the existing fast path for independent extras. Only linked
-        // dependents need native aggregate/peer/protected-link evidence.
-        var requested=extraTargets?.ToHashSet();
-        if(requested is not null && (!fullFormulaScope || !requested.IsSubsetOf(extras.Select(l=>l.PositionId))))
-            throw new SqlWriteDependencyException("Explicit extra target is missing from the current act.");
-        var linked=(priorExtraGraph is not null ? priorExtraGraph.EvidenceExtras :
-            original.FixedExtras.Where(l=>l.Formula.Contains('@') || requested?.Contains(l.PositionId)==true))
-            .Select(l=>l.NativeLine).ToArray();
-        if(linked.Length!=0)
-        {
-            if(header.Identity.SectionJson.Length!=0 || header.Identity.SmrBySystem || header.Identity.ManualTotalCents!=-1)
-                throw new SqlWriteDependencyException("Linked extra graph requires ordinary legal financial scope.");
-            reader.Close();
-            var sources=ids.ToHashSet();
-            var evidence=SqlActExtraCommand.ReadFormulaEvidence(conn,tx,header,linked,
-                priorExtraGraph?.LinkedExtraEvidence?.Positions.ToDictionary(p=>p.Id,p=>p.SystemId),token,sources);
-            if(priorExtraGraph is null)
-            {
-                if(evidence.Positions.Count!=linked.Length ||
-                    !evidence.ExistingLineIds.SequenceEqual(linked.Select(l=>l.Id).Order()))
-                    throw new SqlWriteDependencyException("Linked extra membership is incomplete.");
-                try
-                {
-                    foreach(var line in linked.Where(l=>l.Formula.Contains('@')))
-                        ActQuantityFormulas.RequireAllowedStoredReferences(line.Formula,sources);
-                    _=SqlActExtraCommand.BuildFormulaPlan(linked,sources,linked.Select(l=>
-                        (l.PositionId,NativeAmount(SqlWriteValue.From(l.Qty)),l.Formula,false)).ToArray(),evidence,token);
-                }
-                catch(Exception ex) when(ex is not SqlWriteDependencyException &&
-                    ex is (InvalidOperationException or FormatException or ArgumentException or OverflowException))
-                { throw new SqlWriteDependencyException("Linked extra formula original is invalid."); }
-            }
-            original=original with {LinkedExtraEvidence=evidence};
-        }
+        // Only linked or explicitly selected extras need a native aggregate
+        // witness. Close the prior result set before the optional second read.
+        reader.Close();
+        original=CaptureExtraEvidence(conn,tx,original,ids,token,priorExtraGraph,extraTargets);
         var closed=original.ClosedTotals();
         if(rows.Any(row=>ActQuantityPolicy.ExceedsKp(Amount(row.Quantity),
             Amount(row.Limit),closed.GetValueOrDefault(row.PositionId),0m)))
