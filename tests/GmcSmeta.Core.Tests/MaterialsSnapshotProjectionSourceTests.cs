@@ -162,7 +162,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.DoesNotContain("rows.Length > 1 && rows.Any(row => row.IsGroup)",scoped);
         Assert.Contains("selection.Where(row => row.IsGroup).ToArray()",scoped);
         var groupProof=Read("Db/SqlCostGroupOriginal.cs");
-        Assert.Contains("var expectedIds = materialGroupIds ?? PositionIds",groupProof);
+        Assert.Contains("var expectedIds = summaryFullGroupIds ?? materialGroupIds ?? PositionIds",groupProof);
         Assert.Contains("GroupIds = materialGroupIds",groupProof);
         Assert.Contains("materialKeys.Contains(MaterialsMerge.IdentityKey(name, unit))",groupProof);
         Assert.Contains("!ReferenceEquals(originals, _scopedMaterialsCells)",code);
