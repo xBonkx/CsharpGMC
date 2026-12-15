@@ -118,6 +118,22 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("TryPrepareBuyReplacements(delta.Rows, delta.Rows.Count", loader);
         Assert.Contains("if (replacements.Count != 0) PublishBuyReplacements(replacements);", loader);
         Assert.Contains("_scopedBuyHistoryCursor = scoped.Cursor;", loader);
+        // A synchronous WPF rebind must not publish the old visit's cursor or consume its pending receipt.
+        Assert.Contains("if (_scopedBuyNonce is not null && _applyingBuySnapshot) return false;", loader);
+        Assert.Contains("attachment == _attachmentGeneration && IsLoaded && (requiredReadback || IsVisible)", loader);
+        Assert.Contains("ReferenceEquals(pending, _pendingScopedBuy)", loader);
+        Assert.Contains("ReferenceEquals(observed, _scopedBuyHistoryCursor)", loader);
+        foreach (var call in new[] { "PublishBuyReplacements(replacements);", "RebuildScopeFilters();",
+            "UpdateCategoryCounts();", "ApplyProcurementFilters();" })
+        {
+            var boundary = loader.IndexOf(call, loader.IndexOf("private async Task<bool> ReloadAsync", StringComparison.Ordinal), StringComparison.Ordinal);
+            Assert.True(boundary >= 0);
+            Assert.StartsWith("if (!CanPublishScopedReload()) return false;", loader[(boundary + call.Length)..].TrimStart());
+        }
+        var selection = loader.IndexOf("GridSelectionScope.SelectRows(BuyGrid, new[] { created });", StringComparison.Ordinal);
+        var completion = loader.IndexOf("CompleteScopedBuyReadback(pending, pendingContinuation, matches);", StringComparison.Ordinal);
+        Assert.True(selection >= 0 && completion > selection);
+        Assert.Equal(2, loader[selection..completion].Split("if (!ScopedReloadVisitCurrent() || !ReferenceEquals(scoped, _scopedBuySnapshot)) return false;", StringSplitOptions.None).Length - 1);
         var delay = loader.IndexOf("await Task.Delay(150, token)", StringComparison.Ordinal);
         var historySql = loader.IndexOf("SqlServerDatabase.OpenAsync(_connectionString, token)", delay, StringComparison.Ordinal);
         Assert.True(delay >= 0 && historySql > delay);
