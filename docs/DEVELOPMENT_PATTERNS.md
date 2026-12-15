@@ -16,6 +16,8 @@
 
 **Прямой inverse распределения (R15.05):** проверенный `SqlStageAllocationCommand.CreateInverse` берёт собственный confirmed postimage; in-place Evidence исключает destination CopyDigest из CAS неизменяемых qty/formulas, а post-DML проверяет сохранение актуальных чужих реквизитов. Пересечение распределения того же source и structural dependency запрещает inverse целиком; прямое удаление/создание обратимо только для canonical copies/sections. Не подменять native inverse новым snapshot. Existing Pilot расширен: peer quantity/formula conflict, независимая note и direct delete history; static-only. [Доказательства](S1_REMAINING_STEPS_20261214.md).
 
+**Retained legacy owners (R63.06):** при открытии CompanyWindow/TagsWindow/PeopleView передавать frozen connection + единый shell admission callback. Проверять перед DML, после модального подтверждения и перед публикацией прочитанного legacy snapshot; не обращать scoped route в legacy при смене admission. Существующий TryLeave сохраняет pending input при смене подключения. UI callback не заменяет серверную admission в транзакции. Static-only.
+
 ## Как пополнять памятку
 
 Добавлять запись, когда решение действительно повторяется или найденная ошибка может повториться. Указывать: проблему, границы применения, существующие файлы/методы, обязательные гарантии, ограничения, существенную причину отказа от другого подхода и фактически выполненные проверки. Обновлять существующую тему вместо создания копии. Доказательства и подробную историю оставлять в профильном документе/CHANGELOG и коммитах; здесь давать ссылки.

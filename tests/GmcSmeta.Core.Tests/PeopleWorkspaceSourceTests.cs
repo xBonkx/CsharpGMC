@@ -35,7 +35,7 @@ public sealed class PeopleWorkspaceSourceTests
         Assert.Contains("if (_peopleWorkspace is null)", host);
         Assert.Contains("!view.TryLeave()", host);
         Assert.Contains("if (!SqlWritesEnabled || _sqlConnectionString is not { } connection || _startupClosed) return;", host);
-        var reentry = host.IndexOf("if (showPeople && !SqlWritesEnabled)", StringComparison.Ordinal);
+        var reentry = host.IndexOf("if (showPeople && (_peopleWorkspaceConnection is not { } connection ||", StringComparison.Ordinal);
         Assert.True(reentry >= 0);
         var publish = host.IndexOf("PeopleWorkspaceHost.Visibility = showPeople ?", StringComparison.Ordinal);
         Assert.True(publish > reentry);
@@ -46,7 +46,10 @@ public sealed class PeopleWorkspaceSourceTests
         Assert.Contains("PeopleWorkspaceHost.Visibility = Visibility.Collapsed;", denied);
         Assert.Contains("DocumentsWorkspaceSurface.Visibility = Visibility.Visible;", denied);
         Assert.Contains("return;", denied);
-        Assert.Contains("legacyAdmission: () => SqlWritesEnabled", host);
+        Assert.Contains("legacyAdmission: () => LegacyReferenceContextCurrent(connection)", host);
+        Assert.Contains("_peopleWorkspaceConnection != connection", host);
+        Assert.Contains("!LegacyReferenceContextCurrent(connection)", host);
+        Assert.Contains("_peopleWorkspaceConnection = null;", host);
         var people = Source("PeopleWindow.xaml.cs");
         var close = people.IndexOf("internal bool TryLeave()", StringComparison.Ordinal);
         var guard = people.IndexOf("if (!LegacyAdmissionCurrent)", close, StringComparison.Ordinal);

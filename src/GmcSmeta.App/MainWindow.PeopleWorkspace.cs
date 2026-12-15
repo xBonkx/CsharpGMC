@@ -6,14 +6,22 @@ namespace GmcSmeta.App;
 public partial class MainWindow
 {
     private PeopleView? _peopleWorkspace;
+    private string? _peopleWorkspaceConnection;
     private bool _restoringWorkspaceTab;
 
     private void OpenPeopleWorkspace()
     {
         if (!SqlWritesEnabled || _sqlConnectionString is not { } connection || _startupClosed) return;
+        // A retained directory belongs to the connection on which it was opened.
+        if (_peopleWorkspace is not null && _peopleWorkspaceConnection != connection)
+        {
+            ClosePeopleWorkspace();
+            if (_peopleWorkspace is not null) return;
+        }
         if (_peopleWorkspace is null)
         {
-            var view = new PeopleView(connection, legacyAdmission: () => SqlWritesEnabled);
+            var view = new PeopleView(connection, legacyAdmission: () => LegacyReferenceContextCurrent(connection));
+            _peopleWorkspaceConnection = connection;
             view.CloseRequested += ClosePeopleWorkspace;
             _peopleWorkspace = view;
             PeopleWorkspaceHost.Content = view;
@@ -36,7 +44,8 @@ public partial class MainWindow
             _peopleWorkspace is not null;
         // A retained legacy directory can be selected without its menu command.
         // Recheck admission before showing it again.
-        if (showPeople && !SqlWritesEnabled)
+        if (showPeople && (_peopleWorkspaceConnection is not { } connection ||
+            !LegacyReferenceContextCurrent(connection)))
         {
             _restoringWorkspaceTab = true;
             try { AuxWorkspaceTabs.SelectedItem = DocumentsWorkspaceTab; }
@@ -64,6 +73,7 @@ public partial class MainWindow
         view.CloseRequested -= ClosePeopleWorkspace;
         view.CloseView();
         _peopleWorkspace = null;
+        _peopleWorkspaceConnection = null;
         AuxWorkspaceTabs.SelectedItem = DocumentsWorkspaceTab;
         PeopleWorkspaceHost.Visibility = Visibility.Collapsed;
         PeopleWorkspaceHost.Content = null;

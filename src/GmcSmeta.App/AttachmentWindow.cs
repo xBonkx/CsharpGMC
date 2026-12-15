@@ -63,7 +63,7 @@ public sealed class AttachmentWindow : Window
     private string _objectFolder = "";
     private bool _archived = true;
     private readonly List<(Button Button, Func<bool> Available)> _commands = new();
-    private bool CanWriteLegacy => !_loading && !string.IsNullOrWhiteSpace(_revision) &&
+    private bool CanWriteLegacy => !_closed && !_ownerRevoked && !_loading && !string.IsNullOrWhiteSpace(_revision) &&
         !_archived && SqlSchemaCompatibility.IsWritablePilot(new SqlConnectionStringBuilder(_connectionString).InitialCatalog,
             new SqlConnectionStringBuilder(_connectionString).DataSource);
     private bool CanWrite => _scopedNonce is null ? CanWriteLegacy :

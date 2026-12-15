@@ -38,6 +38,16 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("string.IsNullOrWhiteSpace(before)", source);
         Assert.DoesNotContain("MessageBoxButton.YesNo, MessageBoxImage.Warning)", source);
         Assert.Contains("Запись не подтверждена.", source);
+        Assert.Contains("private bool LegacyContextCurrent => !_closed && (_legacyAdmission?.Invoke() ?? true);", source);
+        var deleteStart = source.IndexOf("private async Task DeleteAsync()", StringComparison.Ordinal);
+        var deleteGuard = source.IndexOf("if (!LegacyContextCurrent || revision != _revision) return;", deleteStart, StringComparison.Ordinal);
+        var deleteWriter = source.IndexOf("SqlServerWorkspaceReferenceWrites." + delete + "(", deleteStart, StringComparison.Ordinal);
+        Assert.True(deleteStart >= 0 && deleteGuard > deleteStart && deleteWriter > deleteGuard);
+        Assert.Contains("if (!LegacyContextCurrent) return;", source);
+        Assert.Contains("if (!LegacyContextCurrent)", source);
+        var navigation = Source("GmcSmeta.App/MainWindow.Navigation.cs");
+        Assert.Contains("LegacyReferenceContextCurrent(connection)", navigation);
+        Assert.Contains("string.Equals(connection, _sqlConnectionString, StringComparison.Ordinal)", navigation);
     }
 
     [Fact]
