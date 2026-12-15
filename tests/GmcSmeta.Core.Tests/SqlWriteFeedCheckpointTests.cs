@@ -87,6 +87,20 @@ public sealed class SqlWriteFeedCheckpointTests
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 2, 123, 20, 21, op));
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 2, 123, 20, 15, Guid.Empty));
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 2, 123, null, 11, null));
+        Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 11, 123));
+        Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(epoch, 10, 11, 123, 20, 15, op));
+        Assert.Equal(10L, new SqlWriteFeedCursor(epoch, 10, 10, 123).Version);
+        // A valid checksum is not enough: a checkpoint cannot claim a
+        // completed watermark before the start of its own journal generation.
+        foreach (var original in new[] {
+            new SqlWriteFeedCursor(epoch, 10, 2, 123),
+            new SqlWriteFeedCursor(epoch, 10, 2, 123, 20, 15, op) })
+        {
+            var impossible = SqlWriteFeedCheckpointCodec.Encode(original);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(impossible.AsSpan(28, 8), 11);
+            SHA256.HashData(impossible.AsSpan(0, 73)).CopyTo(impossible, 73);
+            Assert.Throws<InvalidDataException>(() => SqlWriteFeedCheckpointCodec.Decode(impossible));
+        }
         // Equal or newer complete watermark in the same journal is reusable.
         var previous = new SqlWriteFeedCursor(epoch, 10, 2, 123);
         Assert.True(previous.IsCompletedContinuationOf(previous));
