@@ -40,7 +40,12 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.True(admission >= 0 && binding > admission);
         Assert.Contains("host.Closing += GuardOwnedKs2Close", ownedWorkspace);
         Assert.Contains("host.Closing -= GuardOwnedKs2Close", ownedWorkspace);
-        Assert.Contains("ActWritePending || _scopedPending is not null", ownedWorkspace);
+        Assert.Contains("host.Closed += OwnedKs2HostClosed", ownedWorkspace);
+        Assert.Contains("host.Closed -= OwnedKs2HostClosed", ownedWorkspace);
+        Assert.Contains("Unloaded += (_, _) => ReleaseOwnedKs2CloseGuardIfSettled();", ownedWorkspace);
+        Assert.Contains("if (!IsLoaded) ReleaseOwnedKs2CloseGuardIfSettled();", ownedWorkspace);
+        Assert.Contains("if (!EmbeddedEditor.HasPendingOwnedKs2Outcome) DetachOwnedKs2CloseGuard();", ownedWorkspace);
+        Assert.Contains("ActWritePending || _scopedPending is not null || _actLoadRequired", ownedWorkspace);
         Assert.Contains("args.Cancel = true;", ownedWorkspace);
     }
 
