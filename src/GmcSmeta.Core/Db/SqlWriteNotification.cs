@@ -50,7 +50,8 @@ internal static class SqlWriteNotificationCodec
     internal static byte[] Digest(SqlWriteReceipt receipt, Guid? epoch, out int encodedBytes)
     {
         var (size, count) = Measure(receipt);
-        var digest = SqlWriteFingerprint.ComputeEvidenceBytes(writer => Write(writer, receipt, epoch, count), out encodedBytes);
+        var digest = SqlWriteFingerprint.ComputeEvidenceBytes((Receipt: receipt, Epoch: epoch, Count: count),
+            static (writer, state) => Write(writer, state.Receipt, state.Epoch, state.Count), out encodedBytes);
         if (encodedBytes != size) throw new InvalidOperationException("Notification encoding size mismatch.");
         return digest;
     }
