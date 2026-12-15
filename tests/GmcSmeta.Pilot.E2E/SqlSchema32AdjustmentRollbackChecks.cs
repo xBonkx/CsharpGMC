@@ -33,10 +33,13 @@ internal static class SqlSchema32AdjustmentRollbackChecks
         if(before.LineCount<=0) throw new InvalidOperationException("Historical line fault requires a populated draft.");
         var lineFault=SqlActAdjustmentCommand.Discount(nonce,before,"percent",10.25m,Guid.NewGuid(),session);
         VerifyRejected(lineFault.Intent,lineFault,"При сохранении корректировки изменились строки или исторические цены КС-2.",historicalLineFault:true);
+        var headerFault=SqlActAdjustmentCommand.Discount(nonce,before,"percent",10.25m,Guid.NewGuid(),session);
+        VerifyRejected(headerFault.Intent,headerFault,"При сохранении корректировки изменились защищённые реквизиты КС-2.",protectedHeaderFault:true);
         var inherited=SqlContractDiscountCommand.CreateOwnedSchema32(nonce,group,11.25m,Guid.NewGuid(),session);
         VerifyRejected(inherited.Intent,inherited,"Ставки или зависимые суммы КС не подтверждены.");
 
-        void VerifyRejected(SqlWriteIntent intent,ISqlWriteAdapter adapter,string expectedMessage,bool historicalLineFault=false)
+        void VerifyRejected(SqlWriteIntent intent,ISqlWriteAdapter adapter,string expectedMessage,
+            bool historicalLineFault=false,bool protectedHeaderFault=false)
         {
             // Normal owned admission inspects the protected schema; injecting the
             // trigger first would test refusal at admission, not native readback.
@@ -49,7 +52,11 @@ internal static class SqlSchema32AdjustmentRollbackChecks
                     admitMissing:true,schema32FixtureNonce:nonce);
                 if(journal.State!=SqlWriteJournalState.NotRecorded)
                     throw new InvalidOperationException("Adjustment fault required a new exact admitted operation.");
-                var mutation=historicalLineFault ? $"""
+                var mutation=protectedHeaderFault ? $"""
+                        UPDATE a SET ds_extra=CONCAT(COALESCE(a.ds_extra,N''),N' ')
+                        FROM dbo.acts a JOIN inserted i ON i.id=a.id
+                        WHERE i.id={target} AND i.discount_override=1 AND i.discount_percent=10.25;
+                    """ : historicalLineFault ? $"""
                         UPDATE l SET price=COALESCE(l.price,0)+0.01
                         FROM dbo.act_lines l JOIN inserted i ON i.id=l.act_id
                         WHERE i.id={target} AND i.discount_override=1 AND i.discount_percent=10.25;
