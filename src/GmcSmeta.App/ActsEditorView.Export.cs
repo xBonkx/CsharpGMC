@@ -22,7 +22,8 @@ public partial class ActsEditorView
     // Separate read-only target. Never hand a scoped target to a legacy writer.
     private ActCommandTarget? CaptureScopedReadTarget()
     {
-        if(_scopedReadNonce is not { } nonce || ScopedReadCursor is not { } cursor ||
+        if(_scopedReadNonce is not { } nonce || ScopedReadCursor is not { IsPartial:false } cursor ||
+            _scopedActFeedCursor is not { IsPartial:false } observed || !observed.IsCompletedContinuationOf(cursor) ||
             Current is not { } act || !IsLoaded || _building || _loadingAct || _loadFailed ||
             ActWritePending || _scopedPending is not null || _actId<=0 ||
             GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput()) return null;
@@ -153,12 +154,17 @@ public partial class ActsEditorView
         var attachment = target.AttachmentGeneration;
         bool IsSameView() => IsLoaded && IsVisible &&
             generation == _actLoadGeneration && attachment == _exportAttachmentGeneration;
+        SqlWriteFeedCursor? exportCursor = null;
         void RequireExportContext()
         {
             token.ThrowIfCancellationRequested();
             if (!IsSameView()) throw new OperationCanceledException();
             if(target.ScopedNonce is null) RequireCurrentActCommand(target);
-            else if(!IsCurrentReadCommand(target)) throw new OperationCanceledException();
+            else if(!IsCurrentReadCommand(target) ||
+                _scopedActFeedCursor is not { IsPartial:false } observed ||
+                !observed.IsCompletedContinuationOf(target.ScopedCursor) ||
+                exportCursor is not null && !exportCursor.IsCompletedContinuationOf(observed))
+                throw new OperationCanceledException();
         }
 
         ExportFilePublication.PreparedExport? prepared = null;
@@ -170,6 +176,18 @@ public partial class ActsEditorView
             timings.Start();
             var snapshot = await read(token);
             var sqlMs = timings.ElapsedMilliseconds;
+            if (target.ScopedNonce is not null)
+            {
+                // Every package in an owned export must come from the same complete SQL Snapshot.
+                exportCursor = snapshot switch
+                {
+                    SqlServerKsPrintData.Package { ReadCursor: { } singleCursor } => singleCursor,
+                    IReadOnlyList<SqlServerKsPrintData.Package> { Count: > 0 } many
+                        when many[0].ReadCursor is { } batchCursor &&
+                            many.All(p => ReferenceEquals(p.ReadCursor, batchCursor)) => batchCursor,
+                    _ => throw new InvalidOperationException("Нет подтверждённого снимка экспорта КС S-01.")
+                };
+            }
             RequireExportContext();
             if (checkRequisites)
             {
