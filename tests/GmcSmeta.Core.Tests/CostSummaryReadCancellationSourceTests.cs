@@ -80,7 +80,7 @@ public sealed class CostSummaryReadCancellationSourceTests
     [InlineData("GridViewportOffsets.cs", "GridEditInteraction.HasLayoutBlockingEdit(grid)")]
     [InlineData("ProcurementPane.Loading.cs", "GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)")]
     [InlineData("ProcurementPane.Filtering.cs", "GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)")]
-    [InlineData("ShipmentsPane.xaml.cs", "GridEditInteraction.HasPendingEdit(LinesGrid)")]
+    [InlineData("ShipmentsPane.xaml.cs", "HasShipmentGridEdit()")]
     [InlineData("ActsEditorView.xaml.cs", "GridEditInteraction.HasPendingEdit(ActGrid)")]
     [InlineData("StagesDialog.xaml.cs", "GridEditInteraction.HasPendingEdit(StagesGrid)")]
     [InlineData("CostSummaryPane.xaml.cs", "SqlServerDatabase.OpenAsync(connectionString, token)")]
