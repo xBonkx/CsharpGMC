@@ -579,7 +579,7 @@ public partial class ProcurementPane
                 // Only a proven direct CAS conflict invalidates this exact inverse chain.
                 // Keep history on unrelated refusals; never rebase an inverse on peer data.
                 var inverseConflict = pending.Direction != 0 &&
-                    result!.State == SqlWriteExecutionState.Rejected &&
+                    result.State == SqlWriteExecutionState.Rejected &&
                     result.Conflict?.MatchesIntent(pending.Command.Intent) == true;
                 if (inverseConflict) ClearScopedBuyHistory();
                 ClearScopedBuyPending();
