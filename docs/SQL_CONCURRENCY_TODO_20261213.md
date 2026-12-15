@@ -1,3 +1,5 @@
+16.12.2026 — R22.02 PARTIAL: [PR #196](https://github.com/xBonkx/CsharpGMC/pull/196), [PR #198](https://github.com/xBonkx/CsharpGMC/pull/198) — exact editor generation/source before numbered pick registration, stable row/column across WPF recycling, reuse parsed arithmetic; SQL/FIFO unchanged. 31 source checks, 128 JS model combinations; no build/xUnit/live SQL/WPF. Linked/derived eligibility unchanged. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md). Claim снят.
+
 16.12.2026 — S-01 R11.05 PARTIAL: [PR #197 / 20b33e25](https://github.com/xBonkx/CsharpGMC/pull/197) — точный legacy zero-cost skip, повторное доказательство полного состава группы после business DML/audit в том же SQL-пакете, bounded membership transport. 30 source checks, 14 independent model cases; сборка/xUnit/live SQL/WPF/замеры недоступны. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026, 07:00-WAIT — S-01 PARTIAL: R16.04, R22.06, R25.02, R27.02, R36.06, R44.05. Семь независимых доработок зафиксированы, ждут сверки поверх новой версии main. [Проверки](S1_REMAINING_STEPS_20261214.md#s01-check-1612-07-00-wait).
