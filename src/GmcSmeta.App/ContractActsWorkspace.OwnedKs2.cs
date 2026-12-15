@@ -111,6 +111,10 @@ public partial class ContractActsWorkspace
             _ownedProgressObserved = result.Checkpoint.Cursor;
             if (result.Summary is { } summary)
                 PublishProgress(summary, result.Extras!, result.Totals, "");
+            // Binding WPF rows can synchronously switch the active mode.
+            // A superseded request cannot authorize export or overwrite a
+            // newer owner's cursor.
+            if (!SameRequest() || !ReferenceEquals(_ownedProgressObserved,result.Checkpoint.Cursor)) return;
             _ownedProgressCursor = result.Checkpoint.Cursor;
             _ownedProgressKinds = result.Checkpoint.EnabledKinds;
             _ownedProgressEpoch = result.Checkpoint.Cursor.ProtocolEpoch;
