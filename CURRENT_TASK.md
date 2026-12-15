@@ -1,3 +1,5 @@
+﻿15.12.2026 — IN PROGRESS / CLAIM: R06.05, R08.05, R08.06 — s01-r0605-r080506-special-close-2310 (main; special-form admission for SmrBySystem toggle and closing evidence; SqlActAdjustmentCommand.cs, SqlServerActs.Parity.cs, ActsEditorView.xaml.cs, checklist/CURRENT_TASK only; no stage forms, legacy writer or live SQL/WPF/Pilot).
+
 16.12.2026 — IN PROGRESS / CLAIM: R58.06 — s01-r5806-feed116-1612 (main; estimate КП and КС-2 forced/idle changed-window refresh history-basis guard: HistoryLost must clear the local scoped Undo/Redo only after settled publication and before new originals/cursor, no new SQL round trips/DDL/writer; focused source/unit test only, no other agents' owners, no live SQL/WPF/Pilot run).
 
 15.12.2026 — R49.02 PARTIAL / RELEASED (s01-chat-r4902-meta-b7e4): [PR #185](https://github.com/xBonkx/CsharpGMC/pull/185) merged `894c6d26`. Native exact metadata terminal proof now follows journal INSERT before COMMIT, without extra SQL commands. +13/-5 product, +57/-0 tests. 15/15 static, 5/5 main blobs; SDK/checkout/live SQL/WPF unavailable. Scoped object deletion cleanup and runtime remain open. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
