@@ -68,6 +68,8 @@ public sealed class SqlSmrModeOriginal
         yield return new(new(SqlWriteEntity.Contract, ContractId, "smr_amount"), Evidence.RawStored);
         yield return Fact("smr_position_sum", Snapshot.PositionSmrAmount);
         yield return Fact("smr_canonical_position_sum", Evidence.CanonicalPositionSmr!.Value);
+        yield return Fact("smr_native_root_proof", Evidence.NativeRootProof ??
+            throw new SqlWriteDependencyException("Exact native SMR root evidence unavailable."));
         yield return Fact("smr_reprice_count", Snapshot.PricesThatWouldBeOverwritten);
         yield return Fact("smr_formula_risk_count", Snapshot.WorkPriceFormulasAtRisk);
         yield return Fact("smr_stage_money", Snapshot.StageMoney);
@@ -168,6 +170,15 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
         var actual = ApplyModeAndAudit(conn, tx, original.Identity, change,
             "SAFE metadata-only SMR: " + plan.CurrentMode + " → " + plan.TargetMode +
             "; work_price/work_sell/formulas/smr_amount untouched; op=" + intent.OperationId.ToString("N"));
+        // OUTPUT is pre-trigger. Reuse the same bounded original reader once
+        // after mode UPDATE and audit, in the same still-protected transaction.
+        // Compare with the transaction-local preimage, not the older UI article
+        // values, so unrelated committed article changes remain admissible.
+        var final = SqlSmrModeOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null);
+        if (!current.WithConfirmedMode(mode).SameEvidence(final) ||
+            !actual.Before.Equals(change.Expected) || !actual.After.Equals(change.Desired) ||
+            SqlTotalsArticlePolicy.Articles.Any(article => !current.Identity.Value(article).Equals(final.Identity.Value(article))))
+            throw new SqlWriteDependencyException("SAFE SMR verification changed native mode or protected financial evidence.");
         return new(intent, [actual]);
     }
 
