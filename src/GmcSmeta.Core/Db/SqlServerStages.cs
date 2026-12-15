@@ -25,17 +25,31 @@ public static partial class SqlServerStages
         SqlTransaction? tx = null) =>
         ReadStagesOf(conn, fullId, rest, tx, CancellationToken.None);
 
+    private const string StageHeadersSql =
+        "SELECT id,stage_no,stage_rest,name,stage_sum,locked FROM dbo.contracts " +
+        "WHERE stage_of=@full ORDER BY stage_no,id";
+
     private static List<StageInfo> ReadStagesOf(SqlConnection conn, long fullId, bool rest,
         SqlTransaction? tx, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var list = new List<StageInfo>();
-        using var cmd = new SqlCommand(
-            "SELECT id,stage_no,stage_rest,name,stage_sum,locked FROM dbo.contracts " +
-            "WHERE stage_of=@id ORDER BY stage_no,id", conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = fullId;
+        using var cmd = new SqlCommand(StageHeadersSql, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        var list = new List<StageInfo>();
+        ReadStageHeaders(r, list, token);
+        if (r.NextResult()) throw new InvalidDataException("Неоднозначный список этапов.");
+        token.ThrowIfCancellationRequested();
+        return rest ? list.OrderBy(x => x.Rest).ToList() : list.Where(x => !x.Rest).ToList();
+    }
+
+    private static void ReadStageHeaders(IDataReader r, List<StageInfo> list, CancellationToken token)
+    {
+        if (r.FieldCount != 6 || r.GetName(0) != "id" || r.GetName(1) != "stage_no" ||
+            r.GetName(2) != "stage_rest" || r.GetName(3) != "name" ||
+            r.GetName(4) != "stage_sum" || r.GetName(5) != "locked")
+            throw new InvalidDataException("Неверный список этапов.");
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
@@ -52,8 +66,6 @@ public static partial class SqlServerStages
                 });
         }
         token.ThrowIfCancellationRequested();
-        var ordered = list.OrderBy(x => x.Rest).ToList();
-        return rest ? ordered : ordered.Where(x => !x.Rest).ToList();
     }
 
     /// <summary>Полное КП этапа (stages.full_of): сам документ или его stage_of.</summary>
@@ -634,6 +646,16 @@ public static partial class SqlServerStages
         SqlConnection conn, long fullId, SqlTransaction? transaction, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (transaction?.IsolationLevel == IsolationLevel.Snapshot)
+        {
+            // Header, quantities and full KP roots share one read-only batch.
+            // Legacy and writer transactions retain their established reads.
+            var headers = new List<StageInfo>();
+            var selected = new List<StageInfo>();
+            var rows = ReadStageTableRows(conn, fullId, selected, transaction, token,
+                requireCompleteMembership: true, snapshotHeaders: headers);
+            return (selected, rows, headers.FirstOrDefault(stage => stage.Rest));
+        }
         var all = ReadStagesOf(conn, fullId, true, transaction, token);
         if (transaction is not null && all.Count(stage => stage.Rest) > 1)
             throw new SqlWriteDependencyException("Неоднозначный документ остатка.");
@@ -644,11 +666,20 @@ public static partial class SqlServerStages
 
     private static List<StageTableRow> ReadStageTableRows(SqlConnection conn, long fullId,
         List<StageInfo> stages, SqlTransaction? tx, CancellationToken token = default,
-        bool requireCompleteMembership = false)
+        bool requireCompleteMembership = false, List<StageInfo>? snapshotHeaders = null)
     {
         token.ThrowIfCancellationRequested();
-        var maps = stages.Select(_ => new Dictionary<long, decimal>()).ToList();
-        var formulas = stages.ToDictionary(s => s.Id, _ => new Dictionary<long, string>());
+        var maps = new List<Dictionary<long, decimal>>();
+        var formulas = new Dictionary<long, Dictionary<long, string>>();
+        void InitMaps()
+        {
+            foreach (var stage in stages)
+            {
+                maps.Add(new Dictionary<long, decimal>());
+                formulas.Add(stage.Id, new Dictionary<long, string>());
+            }
+        }
+        if (snapshotHeaders is null) InitMaps();
         const string allocationsSql =
             "SELECT sy.contract_id, p.stage_src, p.qty, p.formulas FROM dbo.positions p " +
             "JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id " +
@@ -720,9 +751,28 @@ public static partial class SqlServerStages
             token.ThrowIfCancellationRequested();
         }
 
-        // Snapshot sees the same version across both SELECTs. Preserve
-        // separate executions for legacy and mutation transactions.
-        if (stages.Count > 0 && tx?.IsolationLevel == IsolationLevel.Snapshot)
+        // A complete read-only distribution uses one batch, including
+        // stage headers. Never merge these reads in mutation transactions.
+        if (snapshotHeaders is not null)
+        {
+            Read(StageHeadersSql + ";\n" + allocationsSql + ";\n" + rootsSql, r =>
+            {
+                ReadStageHeaders(r, snapshotHeaders, token);
+                if (snapshotHeaders.Count(stage => stage.Rest) > 1)
+                    throw new SqlWriteDependencyException("Неоднозначный документ остатка.");
+                stages.AddRange(snapshotHeaders.Where(stage => !stage.Rest));
+                InitMaps();
+                if (!r.NextResult())
+                    throw new InvalidOperationException("Неполный пакет распределения этапов.");
+                token.ThrowIfCancellationRequested();
+                ReadAllocations(r);
+                if (!r.NextResult())
+                    throw new InvalidOperationException("Неполный пакет распределения этапов.");
+                token.ThrowIfCancellationRequested();
+                ReadRoots(r);
+            });
+        }
+        else if (stages.Count > 0 && tx?.IsolationLevel == IsolationLevel.Snapshot)
         {
             Read(allocationsSql + ";\n" + rootsSql, r =>
             {
