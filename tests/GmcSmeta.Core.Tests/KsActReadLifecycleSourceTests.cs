@@ -119,6 +119,9 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("command.Intent.ProtocolEpoch!=cursor.ProtocolEpoch",begin);
         Assert.True(begin.IndexOf("_scopedPending=pending;",StringComparison.Ordinal)<
             begin.IndexOf("RunScopedActWriteAsync(pending,reconcileOnly:false)",StringComparison.Ordinal));
+        var inline=scoped[scoped.IndexOf("private void CommitScopedQuantity",StringComparison.Ordinal)..
+            scoped.IndexOf("private async Task CommitScopedExtraQuantityAsync",StringComparison.Ordinal)];
+        Assert.Contains("box.Text=raw;",inline[inline.IndexOf("catch(Exception ex)",StringComparison.Ordinal)..]);
         Assert.Contains("previousHistory?.IsCompletedContinuationOf(pending.Cursor)!=true", scoped);
         var historyMethod=scoped[scoped.IndexOf("internal Task ApplyScopedHistoryAsync",StringComparison.Ordinal)..
             scoped.IndexOf("private Task BeginScopedActWrite",StringComparison.Ordinal)];
