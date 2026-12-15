@@ -23,13 +23,22 @@ from collections import OrderedDict
 READS = "19"
 WRITE_EVIDENCE = ("ExecuteNonQuery", "BulkWrite", "SqlWriteLiteralCandidate", "SchemaLiteralCandidate")
 GENERIC_SINKS = {"Execute", "Add", "Register"}
+# The only reviewed false positives are trace messages. Keep the exception tied
+# to the exact owner signature and scanner evidence, not the containing file.
+# Line numbers may move; new evidence or a different table requires review.
+FALSE_POSITIVE_EVIDENCE = {
+    ("src/GmcSmeta.App/UpdateRestartCoordinator.cs",
+     "UpdateRestartCoordinator/Tick(object? sender,EventArgs e)"): ("close",),
+    ("src/GmcSmeta.App/EstimateView.BulkInsertPreview.cs",
+     "EstimateView/RestoreRejectedBulkInsert()"): ("rollback",),
+}
 # file pattern, owner names (None = whole file), family, owner, extra cross tags of write paths,
 # assignment of every row (exclusions and shared mechanism are not write operations).
 RULES = [
     # Justified exclusions.
     ("tools/sql-migrations/*", None, "schema-migration", "X-SCHEMA", "", "X-SCHEMA"),
     ("tools/*", None, "tooling", "X-TOOL", "", "X-TOOL"),
-    ("src/GmcSmeta.App/UpdateRestartCoordinator.cs", None, "no-sql", "X-FALSEPOSITIVE", "", "X-FALSEPOSITIVE"),
+    ("src/GmcSmeta.App/UpdateRestartCoordinator.cs", {"Tick"}, "no-sql", "X-FALSEPOSITIVE", "", "X-FALSEPOSITIVE"),
     ("src/GmcSmeta.App/EstimateView.BulkInsertPreview.cs", {"RestoreRejectedBulkInsert"}, "no-sql", "X-FALSEPOSITIVE", "", "X-FALSEPOSITIVE"),
     ("src/GmcSmeta.Core/Db/SqlServerMetal*", None, "deferred", "X-DEFERRED", "", "X-DEFERRED"),
     ("src/GmcSmeta.Core/Db/SqlServerPassports*", None, "deferred", "X-DEFERRED", "", "X-DEFERRED"),
@@ -238,6 +247,14 @@ def rule_for(method):
     return None
 
 
+def matches_false_positive(method):
+    expected_tables = FALSE_POSITIVE_EVIDENCE.get((method["File"], method["Owner"]))
+    return (expected_tables is not None
+            and tuple(method["DirectTables"]) == expected_tables
+            and [(item["Kind"], item["Name"]) for item in method["Evidence"]]
+                == [("SqlWriteLiteralCandidate", "DML")])
+
+
 def main(inventory_path, registry_path, output_path):
     with open(inventory_path, encoding="utf-8-sig") as source:
         methods = json.load(source)["Methods"]
@@ -261,6 +278,13 @@ def main(inventory_path, registry_path, output_path):
         for path, owner in unassigned:
             print("UNASSIGNED %s :: %s" % (path, owner))
         print("Coverage refused: %d inventory owners have no rule." % len(unassigned))
+        return 1
+    changed_exclusions = [method for method, rule in zip(methods, rules)
+                          if rule[3] == "X-FALSEPOSITIVE" and not matches_false_positive(method)]
+    if changed_exclusions:
+        for method in changed_exclusions:
+            print("REVIEW FALSE POSITIVE %s :: %s" % (method["File"], method["Owner"]))
+        print("Coverage refused: reviewed false-positive evidence changed.")
         return 1
     writes = write_paths(methods)
     fields = ["File", "Owner", "Line", "Category", "Kind", "Family", "Assignment", "Cross"]
