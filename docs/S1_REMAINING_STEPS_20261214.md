@@ -324,7 +324,7 @@
   - [ ] R33.03 — Удаление движения выдачи.
   - [ ] R33.04 — Точная принадлежность движения и пересчёт остатка.
 - [ ] R34 (S-1.28) — Перенести действующую выдачу AddRows/RemoveRows/Fix/Unfix с атомарным реестром и подтверждением.
-  - [ ] R34.01 — Штатный AddRows.
+  - [ ] R34.01 — Штатный AddRows. **В РАБОТЕ / CLAIM: s01-r34-01-addrows-1728 (shipment AddRows route, shipment-specific adapter and existing regressions; no movement core).**
   - [ ] R34.02 — Штатный RemoveRows.
   - [ ] R34.03 — Fix с точным составом реестра.
   - [ ] R34.04 — Unfix с защитой зависимостей.
