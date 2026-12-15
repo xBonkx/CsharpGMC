@@ -633,12 +633,13 @@ public static partial class SqlServerShipments
 
         long objectId;
         bool fixedList;
-        using (var command = new SqlCommand(
-            "SELECT object_id, fixed FROM dbo.shipments WHERE id=@id", conn, tx))
+        SqlWriteValue[] header;
+        using (var command = new SqlCommand(ShipmentHeaderSql, conn, tx))
         {
             command.Parameters.AddWithValue("@id", shipmentId);
             using var reader = command.ExecuteReader();
             if (!reader.Read()) return SqlServerDatabase.SaveResult.Fail("Ведомость не найдена.", rev);
+            header = ReadNativeRow(reader, ShipmentHeaderCount);
             objectId = SqlInteger.ReadInt64(reader, 0);
             fixedList = SqlFlag.Read(reader, 1);
             if (fixedList != expectedFixed)
@@ -686,12 +687,13 @@ public static partial class SqlServerShipments
             log.Parameters.AddWithValue("@id", shipmentId);
             log.Parameters.AddWithValue("@details", $"Добавлено строк в {(fixedList ? "выданную ведомость" : "черновик")}: {rows.Count}");
             log.Parameters.AddWithValue("@obj", objectId);
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не удалось записать добавление строк ведомости в журнал.");
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         // Verify persisted native quantities after all DML/audit, not only affected-row counts.
         var expectedNative = rows.ToDictionary(row => row.PositionId, row => (double)row.Qty);
-        ReadLinkedLineQuantities(conn, tx, shipmentId, ids, fixedList, expectedNative);
+        ReadLinkedLineQuantities(conn, tx, shipmentId, ids, fixedList, expectedNative, header);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };
@@ -805,20 +807,20 @@ public static partial class SqlServerShipments
         bool alreadyFixed;
         string number = "", objectName = "", recipient = "";
         DateTime date = DateTime.Today;
-        long objectId = 0;
-        using (var read = new SqlCommand(
-            "SELECT sh.fixed, sh.number, sh.[date], ISNULL(sh.recipient,N''), o.name, sh.object_id " +
-            "FROM dbo.shipments sh JOIN dbo.objects o ON o.id=sh.object_id WHERE sh.id=@id", conn, tx))
+        long objectId;
+        SqlWriteValue[] header;
+        using (var read = new SqlCommand("SELECT " + ShipmentHeaderColumns + ",o.name" + ShipmentHeaderFrom, conn, tx))
         {
             read.Parameters.AddWithValue("@id", shipmentId);
             using var r = read.ExecuteReader();
             if (!r.Read()) return SqlServerDatabase.SaveResult.Fail("Ведомость не найдена.", rev);
-            alreadyFixed = SqlFlag.Read(r, 0);
-            number = r.GetString(1);
-            date = r.IsDBNull(2) ? DateTime.Today : Convert.ToDateTime(r.GetValue(2), CultureInfo.InvariantCulture);
-            recipient = r.GetString(3);
-            objectName = r.GetString(4);
-            objectId = SqlInteger.ReadInt64(r, 5);
+            header = ReadNativeRow(r, ShipmentHeaderCount);
+            objectId = SqlInteger.ReadInt64(r, 0);
+            alreadyFixed = SqlFlag.Read(r, 1);
+            number = r.GetString(4);
+            date = r.IsDBNull(5) ? DateTime.Today : Convert.ToDateTime(r.GetValue(5), CultureInfo.InvariantCulture);
+            recipient = r.IsDBNull(6) ? "" : r.GetString(6);
+            objectName = r.GetString(10);
         }
         if (alreadyFixed)
         {
@@ -837,17 +839,20 @@ public static partial class SqlServerShipments
         var user = ChangeLog.CurrentUser;
         var lines = new List<(long PositionId, decimal Qty, double NativeQty, long LineId, SqlWriteValue Note, long SystemId, long ContractId)>();
         using (var read = new SqlCommand(
-            "SELECT sl.position_id,sl.qty,sl.id,sl.note,p.system_id,sy.contract_id " +
+            "SELECT sl.position_id,sl.qty,sl.id,sl.note,p.system_id,sy.contract_id," +
+            "CASE WHEN c.object_id=@obj AND c.kind IN (N'main',N'dop') THEN 1 ELSE 0 END " +
             "FROM dbo.shipment_lines sl LEFT JOIN dbo.positions p ON p.id=sl.position_id " +
-            "LEFT JOIN dbo.systems sy ON sy.id=p.system_id WHERE sl.shipment_id=@id", conn, tx))
+            "LEFT JOIN dbo.systems sy ON sy.id=p.system_id LEFT JOIN dbo.contracts c ON c.id=sy.contract_id " +
+            "WHERE sl.shipment_id=@id", conn, tx))
         {
             read.Parameters.AddWithValue("@id", shipmentId);
+            read.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
             using var r = read.ExecuteReader();
             while (r.Read())
             {
                 var native = Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture);
-                if (r.IsDBNull(4) || r.IsDBNull(5))
-                    return SqlServerDatabase.SaveResult.Fail("В ведомости есть позиция без действующей системы или договора.", rev);
+                if (!SqlFlag.Read(r, 6))
+                    return SqlServerDatabase.SaveResult.Fail("В ведомости есть позиции другого объекта или недоступного документа.", rev);
                 lines.Add((SqlInteger.ReadInt64(r, 0), Money.FromDouble(native), native,
                     SqlInteger.ReadInt64(r, 2), SqlWriteValue.From(r.IsDBNull(3) ? null : r.GetValue(3)),
                     SqlInteger.ReadInt64(r, 4), SqlInteger.ReadInt64(r, 5)));
@@ -857,16 +862,6 @@ public static partial class SqlServerShipments
             return SqlServerDatabase.SaveResult.Fail("Нельзя провести пустую ведомость.", rev);
         if (lines.Any(l => l.Qty <= Eps) || lines.Select(l => l.PositionId).Distinct().Count() != lines.Count)
             return SqlServerDatabase.SaveResult.Fail("В ведомости есть неверные количества или повторные позиции.", rev);
-        using (var check = new SqlCommand(
-            "SELECT COUNT_BIG(*) FROM dbo.shipment_lines sl JOIN dbo.positions p ON p.id=sl.position_id " +
-            "JOIN dbo.systems s ON s.id=p.system_id JOIN dbo.contracts c ON c.id=s.contract_id " +
-            "WHERE sl.shipment_id=@id AND c.object_id=@obj AND c.kind IN (N'main',N'dop')", conn, tx))
-        {
-            check.Parameters.AddWithValue("@id", shipmentId);
-            check.Parameters.AddWithValue("@obj", objectId);
-            if (SqlInteger.RequireInt64(check.ExecuteScalar()) != lines.Count)
-                return SqlServerDatabase.SaveResult.Fail("В ведомости есть позиции другого объекта или недоступного документа.", rev);
-        }
         // Validate all selected identities and the same hierarchy/work rule before any DML.
         var evidence = ReadIssuableEvidence(conn, tx, objectId,
             lines.Select(line => line.PositionId).ToArray(), includeQuantities: false);
@@ -923,7 +918,9 @@ public static partial class SqlServerShipments
                 throw new DBConcurrencyException("Не удалось записать проведение ведомости в журнал.");
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected, date, doc, recipient, user);
+        header[1] = SqlWriteValue.From(true);
+        header[3] = SqlWriteValue.From(user);
+        RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected, date, doc, recipient, user, header);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };
@@ -1191,10 +1188,12 @@ public static partial class SqlServerShipments
     internal static Dictionary<long, decimal> ReadLinkedLineQuantities(
         SqlConnection conn, SqlTransaction tx, long shipmentId,
         IReadOnlyList<long> positionIds, bool fixedList,
-        IReadOnlyDictionary<long, double>? expectedNative = null)
+        IReadOnlyDictionary<long, double>? expectedNative = null, SqlWriteValue[]? expectedHeader = null)
     {
         const string mismatch = "Строка ведомости не соответствует движениям. Изменение отменено; требуется сверка.";
         var quantities = new Dictionary<long, decimal>(positionIds.Count);
+        var checkHeader = expectedHeader is not null;
+        if (checkHeader && positionIds.Count == 0) throw new DBConcurrencyException(mismatch);
         foreach (var chunk in positionIds.Chunk(256))
         {
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
@@ -1204,6 +1203,11 @@ public static partial class SqlServerShipments
             cmd.CommandText =
                 "SELECT position_id,qty FROM dbo.shipment_lines WHERE shipment_id=@sid AND position_id IN (" + ids + ");" +
                 "SELECT position_id,kind,qty FROM dbo.movements WHERE shipment_id=@sid AND position_id IN (" + ids + ");";
+            if (checkHeader)
+            {
+                cmd.CommandText += ShipmentHeaderSql;
+                cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
+            }
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
@@ -1232,6 +1236,13 @@ public static partial class SqlServerShipments
             }
             if (fixedList && chunk.Any(id => quantities.ContainsKey(id) && !matched.Contains(id)))
                 throw new InvalidOperationException(mismatch);
+            if (checkHeader)
+            {
+                if (!reader.NextResult()) throw new DBConcurrencyException(mismatch);
+                RequireNativeShipmentRow(reader, expectedHeader!, mismatch);
+                if (reader.Read() || reader.NextResult()) throw new DBConcurrencyException(mismatch);
+                checkHeader = false;
+            }
         }
         if (expectedNative is not null && quantities.Count != expectedNative.Count)
             throw new InvalidOperationException(mismatch);

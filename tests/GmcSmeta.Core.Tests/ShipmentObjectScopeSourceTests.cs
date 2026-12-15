@@ -43,7 +43,7 @@ public sealed class ShipmentObjectScopeSourceTests
         var transaction = route.IndexOf("BeginTransaction(IsolationLevel.Serializable)", StringComparison.Ordinal);
         var audit = route.IndexOf("INSERT INTO dbo.change_log", StringComparison.Ordinal);
         var bump = route.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
-        var proof = route.IndexOf("ReadLinkedLineQuantities(conn, tx, shipmentId, ids, fixedList, expectedNative)", StringComparison.Ordinal);
+        var proof = route.IndexOf("ReadLinkedLineQuantities(conn, tx, shipmentId, ids, fixedList, expectedNative, header)", StringComparison.Ordinal);
         var commit = route.IndexOf("tx.Commit()", StringComparison.Ordinal);
         Assert.True(freeze >= 0 && transaction > freeze && audit > transaction && bump > audit && proof > bump && commit > proof);
         Assert.Contains("rows.ToDictionary(row => row.PositionId, row => (double)row.Qty)", route);
@@ -56,6 +56,11 @@ public sealed class ShipmentObjectScopeSourceTests
         Assert.Contains("!matched.Add(id)", reader);
         Assert.Contains("!fixedList || !quantities.TryGetValue", reader);
         Assert.Contains("!matched.Contains(id)", reader);
+        Assert.Contains("header = ReadNativeRow(reader, ShipmentHeaderCount)", route);
+        Assert.Contains("SqlDmlCount.Execute(log) != 1", route);
+        Assert.Contains("cmd.CommandText += ShipmentHeaderSql", reader);
+        Assert.Contains("RequireNativeShipmentRow(reader, expectedHeader!, mismatch)", reader);
+        Assert.Contains("checkHeader = false", reader);
     }
 
     [Fact]
