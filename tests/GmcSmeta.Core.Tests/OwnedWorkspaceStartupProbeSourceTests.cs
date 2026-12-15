@@ -16,6 +16,13 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         Assert.True(parse >= 0 && admission > parse);
         Assert.DoesNotContain("new MainWindow", probe);
         Assert.DoesNotContain("SqlServerDatabase.Open(", probe);
+        var app = Source("App.xaml.cs");
+        var directGate = app.IndexOf("SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(e.Args)", StringComparison.Ordinal);
+        Assert.True(directGate >= 0);
+        Assert.True(directGate < app.IndexOf("DemoMode.IsRequested(e.Args)", StringComparison.Ordinal));
+        Assert.True(directGate < app.IndexOf("InstallWindowBranding(demo", StringComparison.Ordinal));
+        Assert.True(directGate < app.IndexOf("window = new MainWindow();", StringComparison.Ordinal));
+        Assert.Contains("Shutdown(2);", app[directGate..app.IndexOf("DemoMode.IsRequested(e.Args)", StringComparison.Ordinal)]);
     }
 
     [Fact]
