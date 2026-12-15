@@ -205,7 +205,9 @@ public static class SqlWriteClientAdmission
         RequireOwnedFixtureTarget(connectionString, nonce);
         var conn = new SqlConnection(new SqlConnectionStringBuilder(connectionString)
         {
-            ConnectTimeout = 5, Pooling = false, ApplicationName = "GMC S1 owned fixture"
+            // A lost owned transport must return to the explicit admission/recovery path.
+            // Do not let idle connection resiliency obscure a physical reconnect in the Pilot.
+            ConnectTimeout = 5, ConnectRetryCount = 0, Pooling = false, ApplicationName = "GMC S1 owned fixture"
         }.ConnectionString);
         try { conn.Open(); RequireScopedPilot(conn); return conn; }
         catch { conn.Dispose(); throw; }
