@@ -641,7 +641,8 @@ public partial class ActsEditorView
                     // A synchronous refusal without a SQL result never crossed
                     // the transport, even if the FIFO already owns the ticket.
                     if(completion.IsCompletedSuccessfully &&
-                        completion.Result is { Saved:false,UnknownCommit:false,ScopedResult:null })
+                        completion.Result is { Saved:false,UnknownCommit:false,ScopedResult:null } refusal &&
+                        !refusal.RequiresScopedReconciliation(_scopedSession,pending.Command.Intent))
                         unknown=false;
                 }
                 catch(Exception ex)
@@ -664,10 +665,8 @@ public partial class ActsEditorView
             {
                 var receipt=await completion!;
                 result=receipt.ScopedResult;
-                applied=receipt.Saved && !receipt.UnknownCommit && result is not null &&
-                    SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,result);
-                unknown=receipt.UnknownCommit || result?.State==SqlWriteExecutionState.Unconfirmed ||
-                    receipt.Saved && !applied;
+                unknown=receipt.RequiresScopedReconciliation(_scopedSession,pending.Command.Intent);
+                applied=receipt.Saved && !unknown;
                 if(!receipt.Saved || unknown)
                 {
                     await queue!.SealScopedAndDrainAsync();
@@ -680,7 +679,7 @@ public partial class ActsEditorView
             {
                 // Journal read/fence only. Never replay a possibly committed edit.
                 result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,pending.Command.Intent));
-                unknown=result.State!=SqlWriteExecutionState.ConfirmedFenced &&
+                unknown=!SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession,pending.Command.Intent,result,journalOnly:true) &&
                     !SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,result);
             }
             if(result is not null && SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,result))
