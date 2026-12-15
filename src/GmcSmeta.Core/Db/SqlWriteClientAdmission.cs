@@ -149,8 +149,11 @@ public static class SqlWriteClientAdmission
         var builder = new SqlConnectionStringBuilder(connection.ConnectionString);
         RequireScopedPilot(builder);
         var configured = builder.InitialCatalog;
+        // Instance collation may distinguish database names by case. A
+        // caller-owned connection switched to a differently cased catalog
+        // must not inherit the original test admission.
         if (connection.State != ConnectionState.Open ||
-            !string.Equals(configured, connection.Database, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(configured, connection.Database, StringComparison.Ordinal) ||
             connection.Database.StartsWith("GmcSmetaPilot_Cutover", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("S-1 requires the original admitted open database.");
     }
