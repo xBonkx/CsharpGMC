@@ -1,3 +1,5 @@
+15.12.2026 — IN PROGRESS / CLAIM: R45.06 — s01-r4506-excel-membership-2253 (main; ExcelExistingUpdatePlan, SqlServerExcelExistingUpdate composition validation and dedicated existing tests; native section identity and stale composition before DML; no changes to Undo, area recalculation or other import routes; no live SQL/WPF/Pilot).
+
 15.12.2026, 22:51 — S-01 PARTIAL: R31.01, R27.02, R33.03, R42.03, R06.04, R52.04. Две последовательные группы: 328/328 выбранных xUnit; App.Checks cross-target 104 предупреждения, 0 ошибок. Не включались прежняя source-проверка ThirdClickGridSortResetIsDeferredUntilSortingEventHasReturned и Python parity, требующая стенда. Product +140/−42, tests +124/−6, документы отдельно. Context7 quota, официальные Microsoft Learn сверены. Не выполнялись живые SQL/WPF, нагрузка, cutover и выпуск. [Результаты и остаток](docs/S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026 — IN PROGRESS / CLAIM: R58.03 — s01-r5803-redo1215 (main; ordinary undo/redo excludes unchanged/no-op local steps so redo cannot resurrect a no-op, SqlWriteUndoStep admission, undo/redo source/unit tests and docs; no other agents' writers, no live SQL/WPF/Pilot run).
