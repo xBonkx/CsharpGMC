@@ -36,6 +36,8 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         Assert.Contains("ReadNavigationMetadata(conn, null, totals, token, tx)", workspace[projection..refresh]);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", workspace[refresh..startup]);
         Assert.Contains("ReadOwnedNavigationProjection(conn, tx, ct)", workspace[refresh..startup]);
+        Assert.Contains("ArgumentNullException.ThrowIfNull(displayed);", workspace[refresh..startup]);
+        Assert.Contains("return (navigation.Objects, navigation.Documents, cursor);", workspace[refresh..startup]);
         Assert.Contains("SqlWorkspaceStartupAdmission.ReadOwnedSchema32Async(connection, nonce, expectedEpoch", workspace[startup..end]);
         Assert.Contains("ReadOwnedNavigationProjection(conn, tx, ct)", workspace[startup..end]);
         Assert.Contains("return (navigation.Objects, navigation.Documents, cursor);", workspace[startup..end]);
