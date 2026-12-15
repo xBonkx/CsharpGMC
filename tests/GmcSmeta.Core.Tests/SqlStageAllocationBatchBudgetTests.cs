@@ -9,6 +9,40 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlStageAllocationBatchBudgetTests
 {
     [Fact]
+    public void RemovalProofRequiresExactSingleResult()
+    {
+        static DataTable Proof(string name = "gmc_stage_proof", Type? type = null, params object[] values)
+        {
+            var table = new DataTable();
+            table.Columns.Add(name, type ?? typeof(int));
+            foreach (var value in values) table.Rows.Add(value);
+            return table;
+        }
+
+        using var success = Proof(values: [1]);
+        using var rejected = Proof(values: [0]);
+        using (var reader = success.CreateDataReader())
+            Assert.True(SqlServerStages.ReadScopedAllocationProof(reader));
+        using (var reader = rejected.CreateDataReader())
+            Assert.False(SqlServerStages.ReadScopedAllocationProof(reader));
+
+        foreach (var table in new[]
+        {
+            Proof("unrelated", values: [1]), Proof(type: typeof(long), values: [1L]),
+            Proof(), Proof(values: [DBNull.Value]), Proof(values: [2]),
+            Proof(values: [1, 1])
+        })
+        {
+            using (table)
+            using (var reader = table.CreateDataReader())
+                Assert.Throws<InvalidDataException>(() => SqlServerStages.ReadScopedAllocationProof(reader));
+        }
+
+        using var trailing = new DataTableReader([success, rejected]);
+        Assert.Throws<InvalidDataException>(() => SqlServerStages.ReadScopedAllocationProof(trailing));
+    }
+
+    [Fact]
     public void BudgetReservesEverySeparateDependencyAndCountsBothNativeFields()
     {
         const int dependencies=2; // source row + full group
