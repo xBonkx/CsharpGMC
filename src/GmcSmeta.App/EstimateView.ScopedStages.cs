@@ -258,16 +258,22 @@ public partial class EstimateView
                     original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
                     !MatchesScopedAllocation(snapshot, original, null) || !MatchesScopedBatchSource(original))
                     throw new SqlWriteDependencyException("Распределение изменилось.");
-                var command = action == "put"
+                var session = _scopedSession;
+                var estimate = _estimate;
+                var command = await PrepareScopedStageBatchAsync(() => action == "put"
                     ? SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, StageBatchPlanner.Action.PutRemaining,
-                        stage.Id, Guid.NewGuid(), _scopedSession)
-                    : SqlStageAllocationCommand.CreateClearOwnedSchema32(nonce, original, stage.Id, Guid.NewGuid(), _scopedSession);
+                        stage.Id, Guid.NewGuid(), session)
+                    : SqlStageAllocationCommand.CreateClearOwnedSchema32(nonce, original, stage.Id, Guid.NewGuid(), session));
+                if (_scopedReadNonce != nonce || _scopedSession != session ||
+                    !ReferenceEquals(estimate, _estimate) || !CanRunInlineStageCommand(snapshot))
+                    throw new SqlWriteDependencyException("Распределение изменилось при подготовке.");
                 if (command is null) { RequestRefresh(); return; }
                 if (!ConfirmStageCommand(action == "put" ? "Перенести весь положительный остаток в этот этап?"
                     : "Убрать все распределённые строки из этапа?")) return;
-                if (_scopedReadNonce != nonce || !ScopedStageReady(snapshot))
+                if (_scopedReadNonce != nonce || _scopedSession != session ||
+                    !ReferenceEquals(estimate, _estimate) || !CanRunInlineStageCommand(snapshot))
                     throw new SqlWriteDependencyException("Распределение изменилось.");
-                await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
+                await SubmitScopedStageAsync(snapshot, command,
                     "Распределение этапа", "stage_allocation", action);
             }
         }
@@ -402,17 +408,33 @@ public partial class EstimateView
                 !MatchesScopedAllocation(snapshot, original, selected) || !MatchesScopedBatchSource(original) ||
                 !SelectedStageSourceIds().SequenceEqual(selected))
                 throw new SqlWriteDependencyException("Выделение или распределение изменилось.");
-            var command = SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, action, stageId, Guid.NewGuid(), _scopedSession);
+            var session = _scopedSession;
+            var estimate = _estimate;
+            bool Current() => _scopedReadNonce == nonce && _scopedSession == session &&
+                ReferenceEquals(estimate, _estimate) && CanRunInlineStageCommand(snapshot) &&
+                SelectedStageSourceIds().SequenceEqual(selected);
+            var command = await PrepareScopedStageBatchAsync(() =>
+                SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, action, stageId, Guid.NewGuid(), session));
+            if (!Current())
+                throw new SqlWriteDependencyException("Выделение или распределение изменилось при подготовке.");
             if (command is null) { RequestRefresh(); return; }
             if (!confirm()) return;
-            if (_scopedReadNonce != nonce || !BulkStageAllowed || !ScopedStageReady(snapshot) ||
-                !SelectedStageSourceIds().SequenceEqual(selected))
+            if (!Current())
                 throw new SqlWriteDependencyException("Выделение или распределение изменилось.");
-            await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
+            await SubmitScopedStageAsync(snapshot, command,
                 "Массовое распределение", "stage_allocation", string.Join(", ", selected));
         }
         catch (Exception ex) { SetStatus("Этапы: " + ex.Message, true); }
     }
+
+    // Hashing and scope preparation can cover thousands of native fields.
+    // The delegate closes over the frozen SQL graph/session only, not WPF.
+    private static Task<SqlWritePreparedCommand?> PrepareScopedStageBatchAsync(
+        Func<SqlStageAllocationCommand?> create) => Task.Run<SqlWritePreparedCommand?>(() =>
+    {
+        var command = create();
+        return command is null ? null : SqlWriteExecutor.Prepare(command.Intent, command);
+    });
 
     private static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadScopedStageReceipt(
         SqlConnection conn, SqlTransaction tx, int fullId, SqlWritePreparedCommand pending, CancellationToken token)

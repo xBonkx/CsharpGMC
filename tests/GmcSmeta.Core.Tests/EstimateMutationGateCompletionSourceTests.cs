@@ -498,20 +498,29 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var plan = selected.IndexOf("CreateBatchOwnedSchema32(", StringComparison.Ordinal);
         var noOp = selected.IndexOf("if (command is null) { RequestRefresh(); return; }", StringComparison.Ordinal);
         var confirm = selected.IndexOf("if (!confirm()) return;", StringComparison.Ordinal);
-        var guard = selected.IndexOf("if (_scopedReadNonce != nonce || !BulkStageAllowed || !ScopedStageReady(snapshot)", confirm, StringComparison.Ordinal);
+        var guard = selected.IndexOf("if (!Current())", confirm, StringComparison.Ordinal);
         var submit = selected.IndexOf("await SubmitScopedStageAsync(", StringComparison.Ordinal);
         Assert.True(capture >= 0 && plan > capture && noOp > plan && confirm > noOp && guard > confirm && submit > guard);
-        Assert.Contains("!SelectedStageSourceIds().SequenceEqual(selected)", selected[guard..submit]);
+        Assert.Contains("SelectedStageSourceIds().SequenceEqual(selected)", selected[..plan]);
+        Assert.Contains("_scopedSession == session", selected[..plan]);
+        Assert.Contains("ReferenceEquals(estimate, _estimate)", selected[..plan]);
+        Assert.Contains("await PrepareScopedStageBatchAsync", selected[..plan]);
+        Assert.Contains("if (!Current())", selected[plan..noOp]);
         Assert.DoesNotContain("CaptureOwnedSelectionAsync(", selected[confirm..submit]);
 
         var whole = scoped[scoped.IndexOf("else if (action is \"put\" or \"clear\")", StringComparison.Ordinal)..];
         capture = whole.IndexOf("CaptureOwnedSelectionAsync(", StringComparison.Ordinal);
         plan = whole.IndexOf("CreateClearOwnedSchema32(", StringComparison.Ordinal);
         confirm = whole.IndexOf("if (!ConfirmStageCommand(", StringComparison.Ordinal);
-        guard = whole.IndexOf("if (_scopedReadNonce != nonce || !ScopedStageReady(snapshot))", confirm, StringComparison.Ordinal);
+        guard = whole.IndexOf("if (_scopedReadNonce != nonce || _scopedSession != session", confirm, StringComparison.Ordinal);
         submit = whole.IndexOf("await SubmitScopedStageAsync(", StringComparison.Ordinal);
         Assert.True(capture >= 0 && plan > capture && confirm > plan && guard > confirm && submit > guard);
         Assert.DoesNotContain("CaptureOwnedSelectionAsync(", whole[confirm..submit]);
+        Assert.Contains("await PrepareScopedStageBatchAsync", whole[..plan]);
+        Assert.Contains("!ReferenceEquals(estimate, _estimate) || !CanRunInlineStageCommand(snapshot)", whole[plan..confirm]);
+        Assert.Contains("!ReferenceEquals(estimate, _estimate) || !CanRunInlineStageCommand(snapshot)", whole[guard..submit]);
+        Assert.Contains("Task.Run<SqlWritePreparedCommand?>(() =>", scoped);
+        Assert.Contains("return command is null ? null : SqlWriteExecutor.Prepare(command.Intent, command);", scoped);
 
         var owned = source.IndexOf("await RunScopedStageBatchAsync(data, action, stageId, selected, Confirm);", StringComparison.Ordinal);
         var legacyConfirm = source.IndexOf("if (!Confirm()) return;", StringComparison.Ordinal);

@@ -13,10 +13,17 @@ public sealed class ScopedStageSourceOwnershipTests
         var witness = source.IndexOf("var inPlaceSections = inputs.Where(x => !Removes(x)", StringComparison.Ordinal);
         var dml = source.IndexOf("SqlServerStages.ApplyScopedAllocations(", StringComparison.Ordinal);
         var preDml = source.LastIndexOf("Evidence(current, current.Rows[i]", dml, StringComparison.Ordinal);
-        var postDml = source.IndexOf("InPlaceSectionEvidence(current, before, input) != InPlaceSectionEvidence(after, saved, input)", dml, StringComparison.Ordinal);
+        var postDml = source.IndexOf("!PreservesSectionEdges(InPlaceSectionEvidence(current, before, input)", dml, StringComparison.Ordinal);
         var receipt = source.IndexOf("var receipt = new SqlWriteReceipt", dml, StringComparison.Ordinal);
         Assert.True(witness >= 0 && preDml > witness && dml > preDml && postDml > dml && receipt > postDml);
         Assert.Contains("inPlaceSections.Length == 0 ? SqlActSignatureCommand.Digest(existing)", source[witness..preDml]);
+        Assert.Contains("dp.contract_id=sy.contract_id", source);
+        Assert.Contains("dp.stage_sys_src=sp.id", source);
+        Assert.Contains("destinationSection.Id != d[0].SystemId", source);
+        Assert.Contains("sourceSection.Id != a[0].SystemId", source);
+        Assert.Contains("r.GetInt32(r.FieldCount - 1) != 1", source);
+        Assert.Contains("new object?[r.FieldCount - 5]", source);
+        Assert.Contains("var byStage = quantities.ToDictionary(q => q.Stage)", source);
     }
 
     [Fact]
