@@ -38,6 +38,7 @@ public static partial class SqlServerKsPrintData
     {
         public IReadOnlyDictionary<long, KsLegalRequisites.Agreement> LegalAgreements { get; init; } = new Dictionary<long, KsLegalRequisites.Agreement>();
         public IReadOnlyList<Section> Sections {get;init;}=Array.Empty<Section>();
+        internal SqlWriteFeedCursor? ReadCursor { get; init; }
 
         // External cache uses reference identity, so a record 'with' copy with
         // different Lines/Sections/Scope never inherits the original index.
@@ -155,9 +156,9 @@ public static partial class SqlServerKsPrintData
         var selected=selectedActIds?.ToArray();
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             var scope=SqlServerKsContractScope.Read(conn,contractId,32,ct,tx);
-            return ReadGroupCore(conn,contractId,scope,groupKey,ct,tx,selected);
+            return ReadGroupCore(conn,contractId,scope,groupKey,ct,tx,selected) with { ReadCursor = cursor };
         },token);
     }
 
@@ -186,24 +187,24 @@ public static partial class SqlServerKsPrintData
     internal static Task<Package> ReadOwnedActAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
         long contractId,long actId,string number,DateTime date,bool single,CancellationToken token=default,bool forceGroup=false,
         string? expectedGroup=null) =>
-        ReadOwnedAsync(cs,nonce,displayed,contractId,actId,number,date,(conn,tx,scope,ct)=>
-            single ? ReadSingleCore(conn,contractId,actId,scope,ct,tx) :
-                ReadForActCore(conn,contractId,actId,scope,ct,forceGroup,tx),token,expectedGroup);
+        ReadOwnedAsync(cs,nonce,displayed,contractId,actId,number,date,(conn,tx,scope,cursor,ct)=>
+            (single ? ReadSingleCore(conn,contractId,actId,scope,ct,tx) :
+                ReadForActCore(conn,contractId,actId,scope,ct,forceGroup,tx)) with { ReadCursor = cursor },token,expectedGroup);
 
     internal static Task<IReadOnlyList<Package>> ReadOwnedAllAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
         long contractId,long actId,string number,DateTime date,CancellationToken token=default) =>
         ReadOwnedAsync(cs,nonce,displayed,contractId,actId,number,date,
-            (conn,tx,scope,ct)=>ReadAllCore(conn,contractId,scope,ct,tx),token);
+            (conn,tx,scope,cursor,ct)=>ReadAllCore(conn,contractId,scope,ct,tx,cursor),token);
 
     private static Task<T> ReadOwnedAsync<T>(string cs,string nonce,SqlWriteFeedCursor displayed,
         long contractId,long actId,string number,DateTime date,
-        Func<SqlConnection,SqlTransaction,SqlServerKsContractScope.Scope,CancellationToken,T> read,
+        Func<SqlConnection,SqlTransaction,SqlServerKsContractScope.Scope,SqlWriteFeedCursor,CancellationToken,T> read,
         CancellationToken token,string? expectedGroup=null)
     {
         ArgumentNullException.ThrowIfNull(displayed);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             var scope=SqlServerKsContractScope.Read(conn,contractId,32,ct,tx);
             var act=scope.Acts.SingleOrDefault(a=>a.Id==actId && a.ContractId==contractId);
             if(act is null || act.Number!=number || act.Date!=date)
@@ -211,12 +212,13 @@ public static partial class SqlServerKsPrintData
             if(expectedGroup is not null &&
                 !string.Equals(KsWorkspaceProjection.GroupKey(act),expectedGroup,StringComparison.Ordinal))
                 throw new InvalidOperationException("КС-2 перенесена в другую КС-3. Обновите список актов.");
-            return read(conn,tx,scope,ct);
+            return read(conn,tx,scope,cursor,ct);
         },token);
     }
 
     private static IReadOnlyList<Package> ReadAllCore(SqlConnection conn,long contractId,
-        SqlServerKsContractScope.Scope scope,CancellationToken token,SqlTransaction? transaction=null)
+        SqlServerKsContractScope.Scope scope,CancellationToken token,SqlTransaction? transaction=null,
+        SqlWriteFeedCursor? readCursor=null)
     {
         var local = scope.Acts.Where(a => a.ContractId == contractId)
             .OrderBy(a => a.Date).ThenBy(a => a.Id).ToArray();
@@ -248,7 +250,7 @@ public static partial class SqlServerKsPrintData
             foreach (var report in reports)
                 KsLegalRequisites.RequirePrintAgreement(scope, report, snapshot.LegalAgreements, grouped || report.Acts.Count > 1);
         token.ThrowIfCancellationRequested();
-        return ScopeReports(snapshot, reports, token);
+        return ScopeReports(readCursor is null ? snapshot : snapshot with { ReadCursor = readCursor }, reports, token);
     }
 
     /// <summary>
