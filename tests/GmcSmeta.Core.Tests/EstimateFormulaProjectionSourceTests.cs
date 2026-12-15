@@ -33,6 +33,20 @@ public sealed class EstimateFormulaProjectionSourceTests
     }
 
     [Fact]
+    public void NumberedPickClampsBothSelectionEndpointsAfterFormulaMarker()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Formulas.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Formulas.cs"));
+        Assert.Contains("var minimumStart = editor.Text.Length - trimmed.Length + 1;", code);
+        Assert.Contains("var start = Math.Max(minimumStart, editor.SelectionStart);", code);
+        Assert.Contains("var end = Math.Max(start, editor.SelectionStart + editor.SelectionLength);", code);
+        Assert.Contains("editor.Select(start, end - start);", code);
+    }
+
+    [Fact]
     public void FormulaAdornerReusesFrozenPaletteAndSkipsUnchangedReferences()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

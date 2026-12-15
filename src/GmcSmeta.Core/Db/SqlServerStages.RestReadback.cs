@@ -129,7 +129,7 @@ public static partial class SqlServerStages
                         THEN 1 ELSE 0 END,p.qty,p.price,p.work_price,p.formulas,s.formulas,
                     CASE WHEN d.id IS NULL THEN s.price ELSE d.price END,
                     CASE WHEN d.id IS NULL THEN s.purchase_price ELSE d.purchase_price END,
-                    CASE WHEN d.id IS NULL THEN s.work_price ELSE d.work_price END
+                    CASE WHEN d.id IS NULL THEN s.work_price ELSE d.work_price END,p.purchase_price
                 FROM dbo.positions p JOIN dbo.systems ps ON ps.id=p.system_id
                 LEFT JOIN dbo.positions s ON s.parent_id=p.stage_src AND s.out_of_kp=0
                 LEFT JOIN dbo.systems ss ON ss.id=s.system_id
@@ -176,7 +176,8 @@ public static partial class SqlServerStages
                     var inputs = new RestMoneyInputs(SqlInteger.ReadInt64(reader, 2), reader.GetDouble(9),
                         reader.IsDBNull(10) ? null : reader.GetDouble(10),
                         reader.IsDBNull(11) ? null : reader.GetDouble(11),
-                        reader.IsDBNull(12) ? null : reader.GetString(12));
+                        reader.IsDBNull(12) ? null : reader.GetString(12),
+                        reader.IsDBNull(17) ? null : reader.GetDouble(17));
                     if (!MatchesNativeStageChildQuantity(inputs.Quantity,
                         (double)StageAllocationCommandPolicy.ComputedRest(row.Rest)) ||
                         !RestComponentFormulaIsDerived(inputs.Formula))
@@ -247,11 +248,12 @@ public static partial class SqlServerStages
     }
 
     internal readonly record struct RestMoneyInputs(long SystemId, double Quantity, double? Price,
-        double? WorkPrice, string? Formula)
+        double? WorkPrice, string? Formula, double? PurchasePrice)
     {
         internal bool MatchesNative(RestMoneyInputs other) =>
             SystemId == other.SystemId && MatchesNativeStageChildQuantity(Quantity, other.Quantity) &&
             SameNullableRestInput(Price, other.Price) && SameNullableRestInput(WorkPrice, other.WorkPrice) &&
+            SameNullableRestInput(PurchasePrice, other.PurchasePrice) &&
             string.Equals(Formula, other.Formula, StringComparison.Ordinal);
 
     }

@@ -74,6 +74,20 @@ public sealed class SearchAndExcelPreviewCancellationTests
     }
 
     [Fact]
+    public void ScopedPositionSearchChecksReusedEditorIdentityBeforeDispatch()
+    {
+        var shell = Source("GmcSmeta.App/MainWindow.Navigation.cs");
+        var reload = shell.IndexOf("await ReloadNavigationDataAsync(Current, dialog.SearchCursor);", StringComparison.Ordinal);
+        var guard = shell.IndexOf("!editor.MatchesDocumentIdentity(doc)", StringComparison.Ordinal);
+        var clear = shell.IndexOf("ObjectSearch.Clear();", reload, StringComparison.Ordinal);
+        Assert.True(reload >= 0 && guard > reload && clear > guard);
+        var fence = shell[reload..clear];
+        Assert.Contains("route.Nonce is not null && position is not null && _openDocumentId == doc.Id", fence);
+        Assert.Contains("editor.ScopedNonce == route.Nonce", fence);
+        Assert.Contains("return;", fence);
+    }
+
+    [Fact]
     public void CancelledPreviewStopsBeforeSqlOrHashing()
     {
         using var cancellation = new CancellationTokenSource();

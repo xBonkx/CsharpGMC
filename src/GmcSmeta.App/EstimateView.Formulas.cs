@@ -158,10 +158,14 @@ public partial class EstimateView
         }
         var token = $"[{index}]";
         editor.Focus();
-        var start = editor.SelectionStart;
-        var count = editor.SelectionLength;
-        if (start == 0 && count > 0) { start = 1; count = Math.Max(0, count - 1); }
-        editor.Select(start, count);
+        if (!ReferenceEquals(editor, _formulaEditor)) return;
+        var trimmed = editor.Text.TrimStart();
+        if (!trimmed.StartsWith("=")) return;
+        // A pick may replace the expression, but never its leading '='.
+        var minimumStart = editor.Text.Length - trimmed.Length + 1;
+        var start = Math.Max(minimumStart, editor.SelectionStart);
+        var end = Math.Max(start, editor.SelectionStart + editor.SelectionLength);
+        editor.Select(start, end - start);
         editor.SelectedText = token;
         editor.CaretIndex = start + token.Length;
         editor.SelectionLength = 0;

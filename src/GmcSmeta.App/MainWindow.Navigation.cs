@@ -311,10 +311,20 @@ public partial class MainWindow
             StatusText.Text = "Документ больше недоступен";
             return;
         }
+        var position = hit.Kind == "position" && hit.PositionId is > 0 and <= int.MaxValue
+            ? (int?)hit.PositionId : null;
+        // OpenEstimate focuses the attached editor immediately on a same-ID hit.
+        // Do not hand it a position from a document whose native identity changed.
+        if (route.Nonce is not null && position is not null && _openDocumentId == doc.Id &&
+            PageHost.Content is EstimateView editor && editor.ScopedNonce == route.Nonce &&
+            !editor.MatchesDocumentIdentity(doc))
+        {
+            StatusText.Text = "Документ изменился. Обновите список и повторите поиск.";
+            return;
+        }
         ObjectSearch.Clear();
         SynchronizeNavigation(doc, rebuildTree: true);
-        OpenEstimate(doc.Id, hit.Kind == "position" && hit.PositionId is > 0 and <= int.MaxValue
-            ? (int)hit.PositionId : null);
+        OpenEstimate(doc.Id, position);
     }
 
     // Manual F5 reads on its own guarded SQL connection. Keep the existing

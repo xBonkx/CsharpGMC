@@ -82,7 +82,7 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.Contains("componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula,", proof);
         Assert.Contains("seenChildren.Count == componentPlan.Count", proof);
         Assert.Contains("var inputs = new RestMoneyInputs(SqlInteger.ReadInt64(reader, 2), reader.GetDouble(9)", proof);
-        Assert.Contains("reader.IsDBNull(12) ? null : reader.GetString(12));", proof);
+        Assert.Contains("reader.IsDBNull(12) ? null : reader.GetString(12),", proof);
         Assert.Contains("SystemId == other.SystemId", proof);
         Assert.Contains("string.Equals(Formula, other.Formula, StringComparison.Ordinal)", proof);
 
@@ -117,9 +117,28 @@ public sealed class RestComponentFormulaReadbackTests
     }
 
     [Fact]
+    public void TerminalRootScanChecksNativePurchasePriceAfterMoneyWrites()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerStages.RestReadback.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        Assert.Contains("END,p.purchase_price", source);
+        Assert.Contains("reader.IsDBNull(17) ? null : reader.GetDouble(17)", source);
+        Assert.Contains("SameNullableRestInput(PurchasePrice, other.PurchasePrice)", source[source.IndexOf("record struct RestMoneyInputs", StringComparison.Ordinal)..]);
+    }
+
+    [Fact]
     public void RootInputProofUsesNativeQuantityAndRatesRatherThanDisplayedAmounts()
     {
-        var original = new SqlServerStages.RestMoneyInputs(20, 7d, 12d, null, null);
+        var original = new SqlServerStages.RestMoneyInputs(20, 7d, 12d, null, null, null);
+        var purchased = original with { PurchasePrice = 120d };
+        Assert.True(purchased.MatchesNative(purchased));
+        Assert.False(purchased.MatchesNative(purchased with { PurchasePrice = Math.BitIncrement(120d) }));
+        Assert.False(original.MatchesNative(original with { PurchasePrice = 0d }));
+        Assert.Throws<InvalidDataException>(() =>
+            SqlServerStages.RequireFinalRestVerification(0, original.MatchesNative(original with { PurchasePrice = 0d })));
         Assert.NotEqual(original, original with { Quantity = Math.BitIncrement(7d) });
         Assert.NotEqual(original, original with { Price = Math.BitIncrement(12d) });
         Assert.NotEqual(original, original with { WorkPrice = 0d });
