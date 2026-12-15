@@ -717,18 +717,13 @@ public sealed class TagsWindow : Window
         }
         finally { await queue.SealScopedAndDrainAsync(); }
         var result = ack.ScopedResult;
-        if (!ack.Saved && !ack.UnknownCommit && result is null)
+        var unknown = ack.RequiresScopedReconciliation(_tagSession, command.Intent);
+        if (!unknown && !ack.Saved)
         {
             _pendingTag = null;
-            throw new InvalidOperationException(ack.Error ?? "Запись не отправлена.");
+            throw new InvalidOperationException(ack.Error ?? (result is null ? "Запись не отправлена." : "Запись отклонена."));
         }
-        if (!ack.UnknownCommit && result is { HasConsistentEvidence: true } && result.State is
-            (SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced))
-        {
-            _pendingTag = null;
-            throw new InvalidOperationException(ack.Error ?? "Запись отклонена.");
-        }
-        if (result is not null && SqlWriteReceipt.IsConfirmed(_tagSession, command.Intent, result))
+        if (!unknown && result is not null && SqlWriteReceipt.IsConfirmed(_tagSession, command.Intent, result))
             _pendingTag = new(command,result);
         await ResolveScopedTagAsync(_pendingTag!);
     }
@@ -738,7 +733,7 @@ public sealed class TagsWindow : Window
         var nonce = _scopedNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
-        if (result is { HasConsistentEvidence: true, State: SqlWriteExecutionState.ConfirmedFenced })
+        if (SqlWriteReceipt.IsConfirmedNonApplication(_tagSession, pending.Command.Intent, result, journalOnly: true))
         {
             _pendingTag = null;
             _scopedBasis = null;
