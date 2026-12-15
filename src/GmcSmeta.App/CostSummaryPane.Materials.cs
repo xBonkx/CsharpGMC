@@ -40,11 +40,13 @@ public partial class CostSummaryPane
         if (!_attached || _summaryData is null) return;
         _materialSearchDirty = true;
         if (CostTabs.SelectedIndex != 0) return;
+        MaterialProjectionDebounce().Schedule(MaterialSearch.Text);
+    }
+
+    private GridSearchDebounce MaterialProjectionDebounce() =>
         _materialSearchDebounce ??= GridSearchDebounce.Create(ReloadMaterialView,
             () => _attached && CostTabs.SelectedIndex == 0,
-            () => _operationActive || _loadingCosts || GridEditInteraction.HasPendingEdit(MaterialsGrid));
-        _materialSearchDebounce.Schedule(MaterialSearch.Text);
-    }
+            () => _operationActive || _loadingCosts || HasCostGridEdit());
 
     /// <summary>
     /// Empty systems, supplier sections, equal-material groups and Python ordering.
@@ -56,10 +58,21 @@ public partial class CostSummaryPane
         if (_summaryData is null || MaterialsGrid is null ||
             CostViewMode is null || CostSortMode is null || !_attached || CostTabs.SelectedIndex != 0)
             return;
-        _materialSearchDirty = false;
+        if (HasCostGridEdit())
+        {
+            _materialSearchDirty = true;
+            MaterialProjectionDebounce().Restart();
+            return;
+        }
+        var generation = _loadGeneration;
+        var basis = _summaryData;
         var options = CaptureMaterialOptions();
         if (_lastMaterialOptions == options && Equals(_lastMaterialCulture, CultureInfo.CurrentCulture) &&
-            _lastMaterialSource is not null && ReferenceEquals(MaterialsGrid.ItemsSource, _lastMaterialSource)) return;
+            _lastMaterialSource is not null && ReferenceEquals(MaterialsGrid.ItemsSource, _lastMaterialSource))
+        {
+            _materialSearchDirty = false;
+            return;
+        }
         using var operationTiming = StartupTrace.BeginOperation();
         using var planTiming = StartupTrace.Measure("cost_material_filter_group_plan");
         var groups = _materialGroups.Get(_summaryData, options.Mode, options.Sort);
@@ -69,9 +82,18 @@ public partial class CostSummaryPane
         filterTiming?.Dispose();
         using var bindTiming = StartupTrace.Measure("cost_material_filter_bind");
         ReplaceCostRows(MaterialsGrid, result);
+        if (!_attached || generation != _loadGeneration || CostTabs.SelectedIndex != 0 ||
+            !ReferenceEquals(basis, _summaryData)) return;
+        if (options != CaptureMaterialOptions() || !ReferenceEquals(MaterialsGrid.ItemsSource, result) || HasCostGridEdit())
+        {
+            _materialSearchDirty = true;
+            MaterialProjectionDebounce().Restart();
+            return;
+        }
         _lastMaterialOptions = options;
         _lastMaterialSource = result;
         _lastMaterialCulture = CultureInfo.CurrentCulture;
+        _materialSearchDirty = false;
     }
 
     private sealed record MaterialOptions(string Mode, string Sort, string Search, bool NoCost, bool NoPrice);
