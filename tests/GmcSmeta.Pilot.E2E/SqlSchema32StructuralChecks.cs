@@ -293,6 +293,38 @@ internal static class SqlSchema32StructuralChecks
         Check(Direct(unpricedSystem).Entries.Single().Original.Value is null &&
             Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original),
             "Direct history did not restore native NULL/float.");
+        // Clear is SQL NULL, not zero. A peer can independently replace it;
+        // the original owner's stale inverse must never overwrite that peer.
+        var directClear=DirectEdit(Direct(pricedSystem),null,session);
+        var directCleared=Applied(directClear.Intent,directClear);
+        Check(directCleared.Receipt is { } clearReceipt &&
+            clearReceipt.Changes.Single().After.Value is null &&
+            Direct(pricedSystem).Entries.Single().Original.Value is null,
+            "Direct clear did not preserve SQL NULL.");
+        var directZero=DirectEdit(Direct(pricedSystem),0m,peer);
+        var directZeroed=Applied(directZero.Intent,directZero);
+        Check(directZeroed.Receipt is { } zeroReceipt &&
+            zeroReceipt.Changes.Single().Before.Value is null &&
+            zeroReceipt.Changes.Single().After.Equals(SqlWriteValue.From(0d)) &&
+            Direct(pricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(0d)),
+            "Direct zero was not distinguished from SQL NULL.");
+        var staleClearUndo=directClear.CreateInverse(session,directCleared,Guid.NewGuid());
+        Check(Execute(staleClearUndo.Intent,staleClearUndo).State==SqlWriteExecutionState.Rejected &&
+            Direct(pricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(0d)),
+            "Direct stale inverse overwrote the peer amount.");
+        var directZeroNoOp=DirectEdit(Direct(pricedSystem),0m,session);
+        var directZeroNoOpAck=Applied(directZeroNoOp.Intent,directZeroNoOp);
+        Check(directZeroNoOpAck.Receipt is { } noOpReceipt &&
+            noOpReceipt.Changes.Single().Before.Equals(noOpReceipt.Changes.Single().After),
+            "Direct zero no-op changed the native amount.");
+        var directZeroUndo=directZero.CreateInverse(peer,directZeroed,Guid.NewGuid());
+        Applied(directZeroUndo.Intent,directZeroUndo);
+        var directClearUndo=directClear.CreateInverse(session,directCleared,Guid.NewGuid());
+        Applied(directClearUndo.Intent,directClearUndo);
+        Check(Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original) &&
+            Direct(unpricedSystem).Entries.Single().Original.Value is null &&
+            Transfer().Identity.SmrMode.Equals(SqlWriteValue.From("systems")),
+            "Direct clear/zero inverses changed another system or mode.");
         // Audit fault must not manufacture a correct receipt before triggers.
         var directFault=DirectEdit(Direct(pricedSystem),42m,session);
         var directPrepared=SqlWriteExecutor.Prepare(directFault.Intent,directFault);
