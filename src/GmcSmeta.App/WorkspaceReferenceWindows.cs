@@ -485,6 +485,9 @@ public sealed class TagsWindow : Window
             }
             Show(tag);
         };
+        if (_scopedNonce is not null)
+            ReferenceWindowOperation.ProtectOwnerCloseWhile(this,
+                () => _pendingTag is not null || _operation.IsBusy && _readCancellation is null);
         Closing += (_, e) =>
         {
             if (_pendingTag is not null) { e.Cancel = true; return; }

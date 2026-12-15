@@ -124,6 +124,15 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32",ui);
         Assert.Contains("pending.Command.AssessReadback(fresh, result)",ui);
         Assert.Contains("_pendingTag is not null) { e.Cancel = true; return; }",ui);
+        Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this,",ui);
+        Assert.Contains("() => _pendingTag is not null || _operation.IsBusy && _readCancellation is null",ui);
+        var guard=Source("GmcSmeta.App/ReferenceWindowOperation.cs");
+        Assert.Contains("for (var owner = window.Owner; owner is not null; owner = owner.Owner)",guard);
+        Assert.Contains("owner.Closing += Guard;",guard);
+        Assert.Contains("foreach (var owner in owners) owner.Closing -= Guard;",guard);
+        Assert.Contains("window.Closed += Detach;",guard);
+        Assert.Contains("if (!pending()) return;",guard);
+        Assert.Contains("e.Cancel = true;",guard);
         Assert.Contains("SqlTagUpdateCommand.CreateNew(",ui);
         Assert.Contains("SqlTagUpdateCommand.CreateDelete(",ui);
         Assert.Contains("SqlTagUpdateCommand.CaptureDeleteOwnedSchema32Async",ui);

@@ -12,6 +12,9 @@ public partial class ProcurementWindow : Window
     internal ProcurementWindow(string connectionString, int contractId, string title, string? scopedNonce, SqlWriteFeedCursor? displayed = null)
     {
         InitializeComponent();
-        InlinePaneHost.Content = new ProcurementPane(connectionString, contractId, title, scopedNonce, displayed);
+        var pane = new ProcurementPane(connectionString, contractId, title, scopedNonce, displayed);
+        InlinePaneHost.Content = pane;
+        if (scopedNonce is not null)
+            ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => pane.HasPendingScopedBuyOutcome);
     }
 }

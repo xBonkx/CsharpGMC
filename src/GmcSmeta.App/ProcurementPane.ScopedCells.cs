@@ -19,6 +19,7 @@ public partial class ProcurementPane
     private readonly List<ScopedBuyHistory> _scopedBuyUndo = new();
     private readonly List<ScopedBuyHistory> _scopedBuyRedo = new();
     private ScopedBuyPending? _pendingScopedBuy;
+    internal bool HasPendingScopedBuyOutcome => _pendingScopedBuy is not null;
 
     private bool HasPublishedBuySnapshot => _scopedBuyNonce is null ? !string.IsNullOrEmpty(_revision) : _scopedBuySnapshot is not null;
     private bool CanStartScopedBuyAction => _scopedBuyNonce is not null && IsLoaded && IsVisible && IsEnabled &&
