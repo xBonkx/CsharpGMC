@@ -9,25 +9,25 @@ internal static class SqlWriteFingerprint
     internal static string Compute(SqlWriteIntent intent) => Compute(intent, out _);
 
     internal static string Compute(SqlWriteIntent intent, out int encodedBytes) =>
-        Convert.ToHexString(ComputeEvidenceBytes(intent, static (writer, intent) =>
+        Convert.ToHexString(ComputeEvidenceBytes(intent, static (writer, request) =>
         {
             // Existing v1 intents retain their encoding; admitted execution requires the epoch-bound v2 form.
-            writer.Write(intent.ProtocolEpoch.HasValue ? (byte)2 : (byte)1);
-            writer.Write(intent.OperationId.ToByteArray());
-            writer.Write(intent.ClientSessionId.ToByteArray());
-            if (intent.ProtocolEpoch is Guid epoch) writer.Write(epoch.ToByteArray());
-            writer.Write(intent.AtomicGroupId.HasValue);
-            if (intent.AtomicGroupId is Guid group) writer.Write(group.ToByteArray());
-            SqlWriteBinaryCodec.Text(writer, intent.Kind);
-            writer.Write(intent.Changes.Count);
-            foreach (var change in intent.Changes)
+            writer.Write(request.ProtocolEpoch.HasValue ? (byte)2 : (byte)1);
+            writer.Write(request.OperationId.ToByteArray());
+            writer.Write(request.ClientSessionId.ToByteArray());
+            if (request.ProtocolEpoch is Guid epoch) writer.Write(epoch.ToByteArray());
+            writer.Write(request.AtomicGroupId.HasValue);
+            if (request.AtomicGroupId is Guid group) writer.Write(group.ToByteArray());
+            SqlWriteBinaryCodec.Text(writer, request.Kind);
+            writer.Write(request.Changes.Count);
+            foreach (var change in request.Changes)
             {
                 SqlWriteBinaryCodec.Target(writer, change.Target);
                 SqlWriteBinaryCodec.Scalar(writer, change.Expected);
                 SqlWriteBinaryCodec.Scalar(writer, change.Desired);
             }
-            writer.Write(intent.Expectations.Count);
-            foreach (var expected in intent.Expectations)
+            writer.Write(request.Expectations.Count);
+            foreach (var expected in request.Expectations)
             {
                 SqlWriteBinaryCodec.Target(writer, expected.Target);
                 SqlWriteBinaryCodec.Scalar(writer, expected.Expected);
