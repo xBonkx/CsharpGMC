@@ -59,14 +59,16 @@ internal sealed class SqlActChargeOriginal
     // opt in; full graphs separately prove fixed native extra membership.
     internal bool AllowExtras { get; }
     internal IReadOnlyList<SqlWriteValue> UnselectedAmounts { get; }
+    // Transaction-local witness count, never a displayed CAS or Undo dependency.
+    internal int? NativeLineCount { get; }
 
     private static readonly SqlActChargeField[] ChargeFields = Enum.GetValues<SqlActChargeField>();
 
     private SqlActChargeOriginal(Scope identity,long actId,SqlActChargeField field,SqlWriteValue value,
-        bool allowExtras,IReadOnlyList<SqlWriteValue> unselectedAmounts)
+        bool allowExtras,IReadOnlyList<SqlWriteValue> unselectedAmounts,int? nativeLineCount=null)
     {
         Identity=identity; ActId=actId; Field=field; Value=value; AllowExtras=allowExtras;
-        UnselectedAmounts=unselectedAmounts;
+        UnselectedAmounts=unselectedAmounts; NativeLineCount=nativeLineCount;
     }
 
     internal static string Column(SqlActChargeField field)=>SqlServerActs.ChargeColumn(field.ToString());
@@ -184,14 +186,15 @@ internal sealed class SqlActChargeOriginal
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
         SqlActChargeOriginal? currentInTransaction=null,bool allowExtras=false,bool captureUnselected=false,
-        bool allowSpecialForms=false) =>
+        bool allowSpecialForms=false,bool captureNativeLineCount=false) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged,expectedSigned,currentInTransaction,
-            allowExtras,captureUnselected,independentEditors:false,allowSpecialForms:allowSpecialForms);
+            allowExtras,captureUnselected,independentEditors:false,allowSpecialForms:allowSpecialForms,
+            captureNativeLineCount:captureNativeLineCount);
 
     private static SqlActChargeOriginal[] ReadGroupCore(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token,bool requireUnstaged,
         bool expectedSigned,SqlActChargeOriginal? currentInTransaction,bool allowExtras,bool captureUnselected,
-        bool independentEditors,bool allowSpecialForms)
+        bool independentEditors,bool allowSpecialForms,bool captureNativeLineCount=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
@@ -211,6 +214,10 @@ internal sealed class SqlActChargeOriginal
         // NULL evidence is rejected below, not filtered into a valid duplicate.
         var formProjection=allowSpecialForms?
             ",ft.id,ft.[key],CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END,c.vat_rate,a.rows_exact":"";
+        // Only a direct special-form write requests this count, in its existing
+        // transaction header read. Do not count lines on every editor load.
+        if(captureNativeLineCount)
+            formProjection+=", (SELECT COUNT_BIG(*) FROM dbo.act_lines l WHERE l.act_id=a.id)";
         var eligibility=allowSpecialForms?DirectChargeEligibility:DocumentEligibility;
         using var cmd=new SqlCommand("""
             SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
@@ -270,6 +277,8 @@ internal sealed class SqlActChargeOriginal
                 scope=scope with { SpecialForm=RequireSpecialForm(scope.Form,SqlInteger.ReadInt64(reader,tag),
                     reader.GetString(tag+1),reader.GetString(tag+2),reader.GetDouble(tag+3),reader.GetBoolean(tag+4)) };
             }
+            var nativeLineCount=captureNativeLineCount?
+                (int?)SqlInteger.ReadInt32(reader,financial+6+unselected.Length+(allowSpecialForms?5:0)):null;
             if(!double.IsFinite(scope.ContractDiscount) || !double.IsFinite(scope.Discount) ||
                 scope.SectionJson.Length>SqlWriteBinaryCodec.MaxTextLength)
                 throw new SqlWriteDependencyException("Некорректные финансовые реквизиты КС-2.");
@@ -292,7 +301,7 @@ internal sealed class SqlActChargeOriginal
                     if(independentEditors) continue;
                     throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
                 }
-                result[resultCount++]=new(scope,actId,selection[i],SqlWriteValue.From(amount),allowExtras,unselectedAmounts);
+                result[resultCount++]=new(scope,actId,selection[i],SqlWriteValue.From(amount),allowExtras,unselectedAmounts,nativeLineCount);
             }
             ledger=reader.IsDBNull(15+selection.Length)?null:reader.GetString(15+selection.Length);
             if(reader.Read() || reader.NextResult())
@@ -338,7 +347,7 @@ internal sealed class SqlActChargeOriginal
                 var identity=result[0].Identity with { ExplicitGroup=group.Number,
                     GroupFingerprint=SqlActSignatureCommand.Digest(group) };
                 for(var i=0;i<resultCount;i++)
-                    result[i]=new(identity,actId,result[i].Field,result[i].Value,allowExtras,result[i].UnselectedAmounts);
+                    result[i]=new(identity,actId,result[i].Field,result[i].Value,allowExtras,result[i].UnselectedAmounts,result[i].NativeLineCount);
             }
         }
         if(currentInTransaction is not null && !result[0].Identity.SameNative(currentInTransaction.Identity))
@@ -408,6 +417,13 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     {
         FixtureNonce=nonce; this.originals=originals; Intent=intent;
         scope=new(SharedScopeRequests(originals[0])
+            // A special form's historical financial lines must remain intact
+            // during the write. Use the existing act quantity-graph fence,
+            // not a document-wide/global lock or per-line lock list.
+            .Concat(originals[0].Identity.SpecialForm is null ? Array.Empty<SqlWriteScopeRequest>() : new SqlWriteScopeRequest[]
+            {
+                new(new(SqlWriteEntity.Act,originals[0].ActId,SqlWriteScopeRole.Aggregate,"quantity_graph"),SqlWriteLockMode.Exclusive)
+            })
             .Concat(intent.Expectations.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
     }
@@ -510,7 +526,8 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         var linked=original.Identity.BaseContractId.HasValue;
         var allowSpecialForms=original.Identity.SpecialForm is not null;
         var current=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
-            originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),allowSpecialForms:allowSpecialForms);
+            originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),allowSpecialForms:allowSpecialForms,
+            captureNativeLineCount:allowSpecialForms);
         if(current.Any(o=>!o.Identity.SameNative(original.Identity)))
             throw new SqlWriteDependencyException("Act or legal identity changed.");
         var actual=new List<SqlWriteAppliedChange>(originals.Length);
@@ -524,6 +541,16 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             else changed.Add(change);
         }
         if(changed.Count==0) return actual;
+
+        // A direct charge is not a historical line edit. Reuse the existing
+        // exact streaming native-line witness (including qty/formula and both
+        // historical prices), using the transaction's current preimage rather
+        // than a stale displayed sheet. Only real special-form DML needs it.
+        var lineCount=current[0].NativeLineCount;
+        var nativeLines=allowSpecialForms
+            ? SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,original.ActId,
+                lineCount??throw new InvalidDataException("Missing native act line count."))
+            : null;
 
         // Only changed whitelisted columns are assigned; unchanged selected
         // fields remain exact original guards. One SQL row/OUTPUT, one audit
@@ -590,6 +617,9 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         if(!persisted[0].UnselectedAmounts.SequenceEqual(untouched))
             throw new InvalidDataException(linked ? "При сохранении КС приложения изменилась соседняя сумма." :
                 "При сохранении КС основного договора изменилась соседняя сумма.");
+        if(nativeLines is not null && nativeLines!=SqlActLifecycleCommand.ReadNativeDeletionLines(
+            conn,tx,original.ActId,lineCount!.Value))
+            throw new SqlWriteDependencyException("При начислении особой формы изменились исторические строки КС.");
         return actual;
     }
 }
