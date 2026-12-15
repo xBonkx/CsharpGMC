@@ -63,6 +63,11 @@ internal static class SqlSystemSmrTransfer
               OR EXISTS(SELECT 1 FROM dbo.systems sy WHERE sy.contract_id=@id AND sy.stage_sys_src IS NOT NULL)
               THEN 1 ELSE 0 END;
             """;
+        // Preserve the unrelated transport calculator note across the direct
+        // write and its audit. It is transaction-local evidence, not an edit
+        // expectation: a peer may change it before this transaction begins.
+        if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
+            includeTransportNote = true;
         var identitySql = SqlTotalsArticleOriginal.ReadSql(schema32Fixture, includeTransportNote);
         // Keep the transaction's native article preimage stable for the
         // post-audit check without an exclusive contract applock. Other
