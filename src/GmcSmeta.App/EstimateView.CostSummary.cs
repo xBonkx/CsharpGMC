@@ -647,7 +647,7 @@ public partial class EstimateView
         var smrContract = data.SmrContract;
         SummaryTileMatValue.Text = Money.Format(filtered ? mSell : amounts.DocumentMaterialSell);
         SummaryTileMatDetail.Text = "Закупка: " + Money.Format(mCost);
-        SummaryTileMat.ToolTip = $"Маржа на материалах: {Money.Format(mSell - mCost)}";
+        SummaryTileMat.ToolTip = $"Маржа на материалах: {Money.Format(filtered ? mSell - mCost : amounts.MaterialMargin)}";
         SummaryTileWorkValue.Text = Money.Format(wSell);
         SummaryTileWorkDetail.Text = $"Закупка: {Money.Format(wCost)}\nСМР по смете: {Money.Format(smrContract)}\nРазница: {Money.Format(smrContract - wSell)}";
         SummaryTileWork.ToolTip = $"Маржа на работах: {Money.Format(wSell - wCost)}\n" +
@@ -657,10 +657,10 @@ public partial class EstimateView
         SummaryView!.SummaryTileCost.ToolTip = filtered ? "Себестоимость позиций по фильтру" :
             $"Материалы + СМР + отдельные статьи: {Money.Format(amounts.OtherCost)}";
         SummaryView!.SummaryTileSell.ToolTip = filtered ? "Продажа позиций по фильтру" :
-            $"Материалы по смете + СМР по смете + отдельные статьи: {Money.Format(amounts.OtherSell)}\n" +
+            $"Сумма статей документа до добавления НДС сверху и скидки; отдельные статьи: {Money.Format(amounts.OtherSell)}\n" +
             $"Общая маржа: {Money.Format(amounts.Margin)}";
         SummaryView!.SummaryTileCostDetail.Text = filtered ? "По фильтру, без общих расходов" : "Все статьи, как во вкладке «Итоги»";
-        SummaryView.SummaryTileSellDetail.Text = filtered ? "По позициям фильтра" : "По документу, как во вкладке «Итоги»";
+        SummaryView.SummaryTileSellDetail.Text = filtered ? "По позициям фильтра" : "Сумма статей, до НДС сверху и скидки";
         SummaryTileMatMarginValue.Text = Money.Format(filtered ? mSell - mCost : amounts.MaterialMargin);
         SummaryTileWorkMarginValue.Text = Money.Format(filtered ? wSell - wCost : amounts.WorkMargin);
 
