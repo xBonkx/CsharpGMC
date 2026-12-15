@@ -144,7 +144,7 @@ public static partial class SqlServerExcelImport
             var annexes = choices.Where(x => x.Kind == "main").ToArray();
             foreach (var choice in annexes)
                 ExcelImportAgreementPolicy.ValidateLegalTarget(choice, targetCards);
-            if (targetCards.Length == 0)
+            if (targetCards.Count == 0)
                 ExcelImportAgreementPolicy.ValidateNewDraftBatch(annexes);
         }
         // Validate every parent and every duplicate before inserting any document.
@@ -210,7 +210,7 @@ public static partial class SqlServerExcelImport
             var attached = SqlServerAgreements.AttachNewDocument(conn, tx, contractId,
                 choice.AgreementId ?? (choice.Kind == "main" ? createdDraftAgreementId : null),
                 validateNewAnnex: true);
-            if (choice.Kind == "main" && targetCards is { Length: 0 })
+            if (choice.Kind == "main" && targetCards is { Count: 0 })
                 createdDraftAgreementId = attached;
             created.Add(contractId);
             expectedHeaders.Add(header with { Id = contractId, AgreementId = attached });
@@ -221,7 +221,11 @@ public static partial class SqlServerExcelImport
                 $"{Path.GetFileName(fileName)} / {b.Sheet} / строки {b.FirstRow}–{b.LastRow}: {choice.Name}", contractId, objectId);
         }
         SqlServerExcelPositionBatch.Write(conn, tx, data, addedRoots, cancellationToken);
-        SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken);
+        var hasArea = choices.Any(choice => choice.M2Mode.Length != 0);
+        // Verify the exact original SQL-native graph before applying any area
+        // transformations. A noncollapsed import needs only its final proof.
+        if (hasArea) SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken, completeContracts: true);
+        using var areaWitness = new SqlExcelAreaWitness();
         for (var index = 0; index < choices.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -229,9 +233,11 @@ public static partial class SqlServerExcelImport
             if (choice.M2Mode.Length == 0) continue;
             var collapsed = SqlServerDatabase.CollapseAreaInTransaction(conn, tx, created[index],
                 Area.IsWholeCollapseMode(choice.M2Mode), "", objectId, choice.Name,
-                Area.IsRectangularCollapseMode(choice.M2Mode));
+                Area.IsRectangularCollapseMode(choice.M2Mode), areaWitness, cancellationToken);
             if (!collapsed.Saved) throw new InvalidOperationException(collapsed.Error);
         }
+        areaWitness.Flush(conn, tx, cancellationToken);
+        SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken, completeContracts: true);
         // All area transformations and business audit DML have run. Compare
         // actual document metadata with the original requested native values.
         foreach (var header in expectedHeaders)

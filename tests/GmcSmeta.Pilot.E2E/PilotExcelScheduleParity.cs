@@ -102,6 +102,39 @@ internal static class PilotExcelScheduleParity
             PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.contracts") == count, "Failed collapse left a partial import");
         }
         finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_excel_mode_failure"); }
+
+        // A non-throwing trigger may alter a source row only when it is
+        // moved under its m² summary. Initial insertion proof cannot see it.
+        var oldRevision = p.Revision();
+        var oldObjects = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.objects");
+        var oldPositions = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.positions");
+        var oldSystems = PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.systems");
+        PilotRunner.Execute(conn, """
+            CREATE TRIGGER dbo.qa_excel_area_after_image ON dbo.positions AFTER UPDATE AS
+            BEGIN
+                SET NOCOUNT ON;
+                IF UPDATE(parent_id)
+                    UPDATE p SET note=N'QA altered after collapse'
+                    FROM dbo.positions p JOIN inserted i ON i.id=p.id
+                    WHERE i.parent_id IS NOT NULL AND i.name=N'Воздуховод 200x100';
+            END
+            """);
+        try
+        {
+            try
+            {
+                SqlServerExcelImport.Import(p.PilotConnection, null, "QA area fault", "area-fault.xlsx",
+                    [new(block, "kp", "", "", "QA area fault") { M2Mode = "all" }], oldRevision);
+                throw new InvalidOperationException("Altered Excel source after area collapse was accepted");
+            }
+            catch (SqlException ex) when (ex.Number == 51007) { }
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.objects") == oldObjects &&
+                PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.contracts") == count &&
+                PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.systems") == oldSystems &&
+                PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.positions") == oldPositions &&
+                p.Revision() == oldRevision, "Rejected final area graph left a partial Excel import");
+        }
+        finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_excel_area_after_image"); }
     }
 
     private static void CheckMappedBatch(PilotRunner p, SqlConnection conn, long appendTarget)

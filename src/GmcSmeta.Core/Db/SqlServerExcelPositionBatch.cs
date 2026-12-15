@@ -43,7 +43,8 @@ internal static class SqlServerExcelPositionBatch
         if (string.IsNullOrWhiteSpace(p.Name) || p.Name.Length > 2000 ||
             p.Unit.Length > 32 || p.Number.Length > 32 || p.Note.Length > 10_000 ||
             p.Quantity < 0 || p.Price < 0 || p.PurchasePrice < 0 || p.WorkPrice < 0 ||
-            Catalog.Key(p.Name, p.Unit).Length > 600)
+            Catalog.Key(p.Name, p.Unit).Length > 600 ||
+            p.Extra.ContainsKey("m2") || p.Extra.ContainsKey("m2_sys") || p.Extra.ContainsKey("m2_order"))
             throw new ArgumentException($"Недопустимые данные строки Excel {p.SourceRow}.");
     }
 
@@ -109,7 +110,14 @@ internal static class SqlServerExcelPositionBatch
                 id BIGINT NOT NULL PRIMARY KEY,contract_id BIGINT NOT NULL,parent_id BIGINT NULL,
                 name NVARCHAR(255) NOT NULL,row_order INT NOT NULL,smr_amount FLOAT NULL,
                 heading NVARCHAR(255) NOT NULL,source_num NVARCHAR(32) NOT NULL,
-                UNIQUE(contract_id,row_order));", conn, tx);
+                UNIQUE(contract_id,row_order));
+              CREATE TABLE #excel_area_moves (
+                id BIGINT NOT NULL PRIMARY KEY,source_system_id BIGINT NOT NULL,source_order INT NOT NULL,
+                system_id BIGINT NOT NULL,parent_id BIGINT NOT NULL,extra_json NVARCHAR(MAX) NOT NULL);
+              CREATE TABLE #excel_area_summaries (
+                id BIGINT NOT NULL PRIMARY KEY,system_id BIGINT NOT NULL,row_order INT NOT NULL,
+                name NVARCHAR(MAX) NOT NULL,qty FLOAT NOT NULL,price FLOAT NOT NULL,purchase_price FLOAT NULL,
+                note NVARCHAR(MAX) NOT NULL,extra_json NVARCHAR(MAX) NOT NULL);", conn, tx);
         temp.ExecuteNonQuery();
     }
 
@@ -237,7 +245,8 @@ internal static class SqlServerExcelPositionBatch
 
     // OUTPUT identifies rows, but it does not certify their state after triggers.
     // Compare the staged payload in SQL without another workbook-sized client image.
-    internal static void Verify(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    internal static void Verify(SqlConnection conn, SqlTransaction tx, CancellationToken token,
+        bool completeContracts = false)
     {
         token.ThrowIfCancellationRequested();
         using var command = new SqlCommand("""
@@ -255,6 +264,51 @@ internal static class SqlServerExcelPositionBatch
                             CONVERT(varbinary(max),e.source_num),DATALENGTH(e.source_num)
                 )
             ) THROW 51007,'Excel section differs from source after DML',1;
+            IF @complete=1 AND EXISTS (
+                SELECT 1 FROM dbo.systems s
+                JOIN (SELECT DISTINCT contract_id FROM #excel_sections) scope ON scope.contract_id=s.contract_id
+                LEFT JOIN #excel_sections e ON e.id=s.id WHERE e.id IS NULL
+            ) THROW 51007,'Unexpected section in newly imported Excel document',1;
+            IF EXISTS (
+                SELECT 1 FROM #excel_area_moves m
+                LEFT JOIN #excel_ids root ON root.id=m.id
+                LEFT JOIN #excel_rows r ON r.idx=root.idx
+                LEFT JOIN #excel_area_summaries a ON a.id=m.parent_id
+                LEFT JOIN #excel_sections src ON src.id=m.source_system_id
+                LEFT JOIN #excel_sections dst ON dst.id=m.system_id
+                WHERE root.id IS NULL OR r.idx IS NULL OR r.parent_idx IS NOT NULL
+                   OR r.system_id<>m.source_system_id OR r.row_order<>m.source_order
+                   OR a.id IS NULL OR a.system_id<>m.system_id OR src.id IS NULL OR dst.id IS NULL
+                   OR src.contract_id<>dst.contract_id
+                   OR EXISTS(SELECT 1 FROM #excel_rows kit WHERE kit.parent_idx=r.idx)
+            ) THROW 51007,'Unexpected Excel area source mapping',1;
+            IF EXISTS (
+                SELECT 1 FROM #excel_area_summaries a
+                LEFT JOIN #excel_sections s ON s.id=a.system_id
+                LEFT JOIN dbo.positions p ON p.id=a.id
+                WHERE s.id IS NULL OR p.id IS NULL OR p.id<=0
+                   OR EXISTS(SELECT 1 FROM #excel_ids r WHERE r.id=a.id)
+                   OR EXISTS(SELECT 1 FROM #excel_child_ids r WHERE r.id=a.id)
+                   OR NOT EXISTS(SELECT 1 FROM #excel_area_moves m WHERE m.parent_id=a.id)
+                   OR EXISTS(
+                      SELECT p.system_id,p.[order],p.qty,p.price,p.purchase_price,
+                             p.parent_id,p.catalog_item_id,p.source_row,p.out_of_kp,p.stage_src,p.area_manual,
+                             p.work_price,p.work_sell,p.work_cost,
+                             DATALENGTH(p.num),DATALENGTH(p.basis),DATALENGTH(p.formulas),
+                             DATALENGTH(p.cost_note),DATALENGTH(p.cost_color),
+                             CONVERT(varbinary(max),CONVERT(nvarchar(max),p.name)),DATALENGTH(CONVERT(nvarchar(max),p.name)),
+                             CONVERT(varbinary(max),CONVERT(nvarchar(max),p.unit)),DATALENGTH(CONVERT(nvarchar(max),p.unit)),
+                             CONVERT(varbinary(max),CONVERT(nvarchar(max),p.note)),DATALENGTH(CONVERT(nvarchar(max),p.note)),
+                             CONVERT(varbinary(max),CONVERT(nvarchar(max),p.extra_json)),DATALENGTH(CONVERT(nvarchar(max),p.extra_json))
+                      EXCEPT
+                      SELECT a.system_id,a.row_order,a.qty,a.price,a.purchase_price,
+                             NULL,NULL,NULL,0,NULL,NULL,NULL,NULL,NULL,0,0,0,0,0,
+                             CONVERT(varbinary(max),a.name),DATALENGTH(a.name),
+                             CONVERT(varbinary(max),N'м2'),DATALENGTH(N'м2'),
+                             CONVERT(varbinary(max),a.note),DATALENGTH(a.note),
+                             CONVERT(varbinary(max),a.extra_json),DATALENGTH(a.extra_json)
+                   )
+            ) THROW 51007,'Excel area summary differs from calculated values',1;
             IF (SELECT COUNT_BIG(*) FROM #excel_rows) <>
                  (SELECT COUNT_BIG(*) FROM #excel_ids) + (SELECT COUNT_BIG(*) FROM #excel_child_ids)
                 THROW 51007,'Incomplete Excel source identity map',1;
@@ -267,6 +321,7 @@ internal static class SqlServerExcelPositionBatch
                 LEFT JOIN #excel_child_ids child ON child.idx=r.idx
                 LEFT JOIN #excel_ids parent ON parent.idx=r.parent_idx
                 LEFT JOIN dbo.positions p ON p.id=COALESCE(root.id,child.id)
+                LEFT JOIN #excel_area_moves m ON m.id=p.id
                 LEFT JOIN dbo.catalog_items c ON c.[key]=r.catalog_key
                 WHERE sy.id IS NULL OR p.id IS NULL OR p.id<=0 OR c.id IS NULL
                    OR (r.parent_idx IS NULL AND (root.id IS NULL OR child.id IS NOT NULL))
@@ -283,7 +338,7 @@ internal static class SqlServerExcelPositionBatch
                             CONVERT(varbinary(max),CONVERT(nvarchar(max),p.note)),DATALENGTH(CONVERT(nvarchar(max),p.note)),
                             CONVERT(varbinary(max),CONVERT(nvarchar(max),p.extra_json)),DATALENGTH(CONVERT(nvarchar(max),p.extra_json))
                      EXCEPT
-                     SELECT r.system_id,parent.id,c.id,r.row_order,r.source_row,
+                     SELECT COALESCE(m.system_id,r.system_id),COALESCE(m.parent_id,parent.id),c.id,r.row_order,r.source_row,
                             r.qty,r.price,r.purchase_price,r.work_price,0,
                             NULL,NULL,NULL,NULL,0,0,0,
                             CONVERT(varbinary(max),r.num),DATALENGTH(r.num),
@@ -291,7 +346,7 @@ internal static class SqlServerExcelPositionBatch
                             CONVERT(varbinary(max),r.name),DATALENGTH(r.name),
                             CONVERT(varbinary(max),r.unit),DATALENGTH(r.unit),
                             CONVERT(varbinary(max),r.note),DATALENGTH(r.note),
-                            CONVERT(varbinary(max),r.extra_json),DATALENGTH(r.extra_json)
+                            CONVERT(varbinary(max),COALESCE(m.extra_json,r.extra_json)),DATALENGTH(COALESCE(m.extra_json,r.extra_json))
                    )
             ) THROW 51007,'Excel inserted row differs from source after DML',1;
             IF EXISTS (
@@ -299,9 +354,11 @@ internal static class SqlServerExcelPositionBatch
                 JOIN #excel_sections sy ON sy.id=p.system_id
                 LEFT JOIN #excel_ids root ON root.id=p.id
                 LEFT JOIN #excel_child_ids child ON child.id=p.id
-                WHERE root.id IS NULL AND child.id IS NULL
+                LEFT JOIN #excel_area_summaries summary ON summary.id=p.id
+                WHERE root.id IS NULL AND child.id IS NULL AND summary.id IS NULL
             ) THROW 51007,'Unexpected row in new Excel section',1;
             """, conn, tx) { CommandTimeout = 180 };
+        command.Parameters.Add("@complete", SqlDbType.Bit).Value = completeContracts;
         command.ExecuteNonQuery();
         token.ThrowIfCancellationRequested();
     }

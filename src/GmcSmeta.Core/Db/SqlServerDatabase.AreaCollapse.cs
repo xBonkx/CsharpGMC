@@ -67,11 +67,15 @@ public static partial class SqlServerDatabase
     // transaction and revision. Import must never commit a half-created KP.
     internal static AreaTransformResult CollapseAreaInTransaction(SqlConnection conn, SqlTransaction tx,
         long contractId, bool wholeContract, string revision, long objectId, string title,
-        bool rectangularOnly = false)
+        bool rectangularOnly = false, SqlExcelAreaWitness? excelWitness = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var rows = ReadCollapsePositions(conn, tx, contractId);
         var modeName = Area.CollapseMode(wholeContract, rectangularOnly);
         var summaries = ExistingAreaSummaries(conn, tx, contractId);
+        if (excelWitness is not null && summaries.Count != 0)
+            throw new DBConcurrencyException("Новый Excel уже содержит сводные строки м².");
         using (var readMode = new SqlCommand(
             "SELECT m2_mode FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
         {
@@ -87,11 +91,13 @@ public static partial class SqlServerDatabase
             return new AreaTransformResult(true, 0, 0, plan.Excluded, plan.NoArea, null, revision)
                 { ModeChanged = modeChanged };
 
-        var target = wholeContract ? FindOrCreateAreaSystem(conn, tx, contractId) : 0;
+        var target = wholeContract ? FindOrCreateAreaSystem(conn, tx, contractId, excelWitness) : 0;
+        var rowsById = rows.ToDictionary(row => row.Id);
         var groupsChanged = 0;
         var rowsChanged = 0;
         foreach (var group in plan.Groups)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var destination = wholeContract ? target : group.OriginalSystemId!.Value;
             var key = (destination, group.Key);
             if (!summaries.TryGetValue(key, out var summary))
@@ -114,7 +120,8 @@ public static partial class SqlServerDatabase
             foreach (var child in group.Rows)
             {
                 // Use the exact server-side copy of extra_json (not a UI string).
-                var original = rows.First(x => x.Id == child.Id);
+                cancellationToken.ThrowIfCancellationRequested();
+                var original = rowsById[child.Id];
                 var extras = AreaCollapsePlan.CollapsedMetadata(
                     original.ExtraJson, child.SystemId, child.Order);
                 using var move = new SqlCommand(
@@ -124,8 +131,9 @@ public static partial class SqlServerDatabase
                 move.Parameters.Add("@parent", SqlDbType.BigInt).Value = summary.Id;
                 move.Parameters.Add("@extra", SqlDbType.NVarChar, -1).Value = extras;
                 move.Parameters.Add("@id", SqlDbType.BigInt).Value = child.Id;
-                if (move.ExecuteNonQuery() != 1)
+                if (SqlDmlCount.Execute(move) != 1)
                     throw new DBConcurrencyException("Состав исходных позиций изменился.");
+                excelWitness?.RecordMove(child.Id, child.SystemId, child.Order, destination, summary.Id, extras);
                 rowsChanged++;
             }
 
@@ -142,8 +150,15 @@ public static partial class SqlServerDatabase
                 update.Parameters.Add("@purchase", SqlDbType.Float).Value =
                     merged.PurchasePrice is decimal p ? (object)(double)p : DBNull.Value;
                 update.Parameters.Add("@id", SqlDbType.BigInt).Value = summary.Id;
-                if (update.ExecuteNonQuery() != 1)
+                if (SqlDmlCount.Execute(update) != 1)
                     throw new DBConcurrencyException("Сводная строка м² исчезла.");
+            }
+            if (excelWitness is not null)
+            {
+                if (summary.Order is not int order)
+                    throw new DBConcurrencyException("Нет точного исходного порядка новой сводной строки м².");
+                excelWitness.RecordSummary(summary.Id, destination, order, group.Title, merged.Qty,
+                    merged.Price, merged.PurchasePrice, AreaSummaryNote, AreaSummaryMetadata(group.Key));
             }
             summaries[key] = summary with
             {
@@ -152,6 +167,7 @@ public static partial class SqlServerDatabase
             groupsChanged++;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         AreaLog(conn, tx, contractId, objectId,
             $"{title}: свёрнуто в м² — {rowsChanged} строк в {groupsChanged} групп" +
             (wholeContract ? " (на всё КП)" : " (по системам)") +
@@ -166,7 +182,9 @@ public static partial class SqlServerDatabase
             "UPDATE dbo.contracts SET m2_mode=@mode WHERE id=@id AND m2_mode<>@mode", conn, tx);
         mode.Parameters.Add("@mode", SqlDbType.NVarChar, 8).Value = value;
         mode.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-        return mode.ExecuteNonQuery() != 0;
+        var affected = SqlDmlCount.Execute(mode);
+        if (affected > 1) throw new DBConcurrencyException("Режим м² изменён неоднозначно.");
+        return affected == 1;
     }
 
     public static AreaTransformResult ExpandArea(string connectionString,
@@ -357,7 +375,23 @@ public static partial class SqlServerDatabase
     }
 
     private sealed record AreaSummaryRow(long Id, decimal Qty,
-        decimal Price, decimal? Purchase);
+        decimal Price, decimal? Purchase, int? Order = null);
+
+    private const string AreaSummaryNote = "свёрнуто: строки внутри (▸)";
+    private static string AreaSummaryMetadata(string key) =>
+        JsonSerializer.Serialize(new Dictionary<string, string> { ["m2"] = key });
+
+    private static (long Id, int Order) ReadAreaCreatedIdentity(SqlCommand command)
+    {
+        using var reader = command.ExecuteReader();
+        if (reader.FieldCount != 2 || !reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(1))
+            throw new DBConcurrencyException("Нет точного ID и порядка сводной строки/раздела м².");
+        var id = SqlInteger.ReadInt64(reader, 0);
+        var order = SqlInteger.ReadInt32(reader, 1);
+        if (id <= 0 || reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("Неоднозначный ID сводной строки/раздела м².");
+        return (id, order);
+    }
     private static bool AreaPilotAllowed(string connectionString)
     {
         try
@@ -442,7 +476,7 @@ public static partial class SqlServerDatabase
     }
 
     internal static long FindOrCreateAreaSystem(SqlConnection conn, SqlTransaction tx,
-        long contractId)
+        long contractId, SqlExcelAreaWitness? excelWitness = null)
     {
         using (var find = new SqlCommand(
             "SELECT TOP(1) id FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) " +
@@ -455,13 +489,16 @@ public static partial class SqlServerDatabase
                 return Convert.ToInt64(id, CultureInfo.InvariantCulture);
         }
         using var insert = new SqlCommand(
+            "DECLARE @made TABLE(id bigint NOT NULL PRIMARY KEY,[order] bigint NOT NULL); " +
             "INSERT INTO dbo.systems (contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src) " +
-            "OUTPUT INSERTED.id VALUES (@contract,@name," +
+            "OUTPUT INSERTED.id,INSERTED.[order] INTO @made VALUES (@contract,@name," +
             "(SELECT ISNULL(MAX([order]),-1)+1 FROM dbo.systems WHERE contract_id=@contract)," +
-            "NULL,NULL,N'',N'',NULL)", conn, tx);
+            "NULL,NULL,N'',N'',NULL); SELECT id,[order] FROM @made;", conn, tx);
         insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = Area.AllSystems;
-        return SqlInteger.RequireInt64(insert.ExecuteScalar());
+        var made = ReadAreaCreatedIdentity(insert);
+        excelWitness?.RecordSystem(made.Id, contractId, made.Order, Area.AllSystems);
+        return made.Id;
     }
 
     private static Dictionary<(long SystemId, string Key), AreaSummaryRow> ExistingAreaSummaries(
@@ -501,24 +538,26 @@ public static partial class SqlServerDatabase
         long systemId, string title, string key, decimal price, decimal? purchase)
     {
         using var insert = new SqlCommand(
-            @"INSERT INTO dbo.positions
+            @"DECLARE @made TABLE(id bigint NOT NULL PRIMARY KEY,[order] bigint NOT NULL);
+             INSERT INTO dbo.positions
              (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,
               purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,
               stage_src,area_manual,work_price,cost_note,cost_color,work_sell,work_cost)
-              OUTPUT INSERTED.id
+              OUTPUT INSERTED.id,INSERTED.[order] INTO @made
               VALUES (@system,NULL,NULL,N'',N'',@name,N'м2',0,@price,
-              @purchase,N'свёрнуто: строки внутри (▸)',@extra,NULL,
+              @purchase,@note,@extra,NULL,
               (SELECT ISNULL(MAX([order]),-1)+1 FROM dbo.positions WHERE system_id=@system),
-              0,N'',NULL,NULL,NULL,N'',N'',NULL,NULL)", conn, tx);
+              0,N'',NULL,NULL,NULL,N'',N'',NULL,NULL);
+              SELECT id,[order] FROM @made;", conn, tx);
         insert.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
         insert.Parameters.Add("@name", SqlDbType.NVarChar, -1).Value = title;
         insert.Parameters.Add("@price", SqlDbType.Float).Value = (double)price;
         insert.Parameters.Add("@purchase", SqlDbType.Float).Value =
             purchase is decimal p ? (object)(double)p : DBNull.Value;
-        insert.Parameters.Add("@extra", SqlDbType.NVarChar, -1).Value =
-            JsonSerializer.Serialize(new Dictionary<string, string> { ["m2"] = key });
-        var id = SqlInteger.RequireInt64(insert.ExecuteScalar());
-        return new AreaSummaryRow(id, 0m, price, purchase);
+        insert.Parameters.Add("@note", SqlDbType.NVarChar, -1).Value = AreaSummaryNote;
+        insert.Parameters.Add("@extra", SqlDbType.NVarChar, -1).Value = AreaSummaryMetadata(key);
+        var made = ReadAreaCreatedIdentity(insert);
+        return new AreaSummaryRow(made.Id, 0m, price, purchase, made.Order);
     }
 
     private static AreaCollapsePlan.SummaryValues ReadAreaSummaryTotals(
