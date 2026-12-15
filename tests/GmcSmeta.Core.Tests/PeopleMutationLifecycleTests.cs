@@ -66,10 +66,15 @@ public sealed class PeopleMutationLifecycleTests
         var start=code.IndexOf("private async void Import_Click",StringComparison.Ordinal);
         var end=code.IndexOf("private async Task RefreshHistoryAsync",start,StringComparison.Ordinal);
         Assert.True(start>=0&&end>start);
-        var import=code[start..end];
+        var import=code[start..end].ReplaceLineEndings("\n");
         Assert.Contains("await Task.Run(() => PeopleDocuments.ReadImport(path))",import);
         Assert.Contains("await MutateAsync(revision => _db.Import(preview, revision))",import);
         Assert.Equal(1,import.Split("await ReloadMutationAsync()").Length-1);
+        const string guard = "if (_closed || !LegacyAdmissionCurrent) return;";
+        Assert.Contains("if (picker.ShowDialog(OwnerWindow) != true) return;\n        " + guard, import);
+        Assert.Contains("PeopleDocuments.ReadImport(path));\n        " + guard, import);
+        Assert.Contains("_db.Import(preview, revision));\n        // One authoritative readback; apply imported checkmarks locally below.\n        " + guard, import);
+        Assert.Contains("await ReloadMutationAsync();\n        " + guard, import);
         Assert.Contains("p.Selected = _checkedPeople.Contains(p.Id)",import);
     }
 
@@ -111,6 +116,8 @@ public sealed class PeopleMutationLifecycleTests
             import.IndexOf("existingP++;", StringComparison.Ordinal));
         Assert.True(import.LastIndexOf("SqlDmlCount.Execute(update) != 1", StringComparison.Ordinal) <
             import.IndexOf("existingC++;", StringComparison.Ordinal));
+        Assert.Contains("post=CASE WHEN DATALENGTH(post)=0 THEN @post ELSE post END", import);
+        Assert.Contains("birth=CASE WHEN DATALENGTH(birth)=0 THEN @birth ELSE birth END", import);
         var register = sql[sql.IndexOf("public (long Id, string Revision) RegisterExport(", StringComparison.Ordinal)..];
         var revision = register.IndexOf("CheckRevision(conn, tx, expectedRevision)", StringComparison.Ordinal);
         var receipt = register.IndexOf("!MatchesExportReceipt(", StringComparison.Ordinal);

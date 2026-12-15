@@ -377,8 +377,8 @@ public sealed partial class SqlServerPeopleAccess
                 // Never overwrite an existing manual value.
                 using var update = Command(conn, tx, """
                     UPDATE dbo.people SET active=1,
-                    post=CASE WHEN post=N'' THEN @post ELSE post END,
-                    birth=CASE WHEN birth=N'' THEN @birth ELSE birth END WHERE id=@id
+                    post=CASE WHEN DATALENGTH(post)=0 THEN @post ELSE post END,
+                    birth=CASE WHEN DATALENGTH(birth)=0 THEN @birth ELSE birth END WHERE id=@id
                     """, ("@post", post), ("@birth", birth), ("@id", id));
                 if (SqlDmlCount.Execute(update) != 1)
                     throw new DBConcurrencyException("Сотрудник больше не существует.");

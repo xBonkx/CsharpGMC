@@ -588,14 +588,18 @@ public partial class PeopleView : UserControl
     {
         var picker = new OpenFileDialog { Filter = "Excel (*.xlsx;*.xlsm)|*.xlsx;*.xlsm" };
         if (picker.ShowDialog(OwnerWindow) != true) return;
+        if (_closed || !LegacyAdmissionCurrent) return;
         var path = picker.FileName;
         var detected = await Task.Run(() => PeopleDocuments.ReadImport(path));
+        if (_closed || !LegacyAdmissionCurrent) return;
         var review = new PeopleImportPreviewWindow(picker.FileName, detected) { Owner = OwnerWindow };
         if (review.ShowDialog() != true) return;
         var preview = review.Preview;
         var resultImport = await MutateAsync(revision => _db.Import(preview, revision));
         // One authoritative readback; apply imported checkmarks locally below.
+        if (_closed || !LegacyAdmissionCurrent) return;
         await ReloadMutationAsync();
+        if (_closed || !LegacyAdmissionCurrent) return;
         HintText.Text = $"Импорт: новых {resultImport.NewPeople} чел., {resultImport.NewCars} авто; " +
             $"существующих {resultImport.ExistingPeople} чел., {resultImport.ExistingCars} авто.";
         if (IsAccess)
