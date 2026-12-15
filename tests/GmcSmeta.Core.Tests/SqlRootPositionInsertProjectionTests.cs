@@ -18,13 +18,17 @@ public sealed class SqlRootPositionInsertProjectionTests
         Assert.DoesNotContain(historical.Intent.Expectations,x=>x.Target.Field=="root_protected_identity");
         Assert.Contains(command.Intent.Expectations,x=>x.Target.Field=="root_protected_identity" && x.Expected.Equals(SqlWriteValue.From(true)));
         var payload=SqlWriteGeneratedIds.Encode(command.Intent,nonce,[72]);
-        Assert.Equal(72L,command.VerifyProtectedCreatedId(command.Intent,payload,null,72));
-        Assert.Equal(72L,command.VerifyProtectedCreatedId(command.Intent,payload,payload,72));
-        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(command.Intent,null,null,72));
-        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(command.Intent,payload,null,73));
-        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(historical.Intent,payload,null,72));
-        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(command.Intent,payload,
+        var request=new SqlWriteGeneratedIds.RequestIdentity(command.Intent);
+        Assert.Equal(72L,command.VerifyProtectedCreatedId(request,payload,null,72));
+        Assert.Equal(72L,command.VerifyProtectedCreatedId(request,payload,payload,72));
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(request,null,null,72));
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(request,payload,null,73));
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(new(historical.Intent),payload,null,72));
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(request,payload,
             SqlWriteGeneratedIds.Encode(command.Intent,nonce,[73]),72));
+        var oversizedId=(long)int.MaxValue+1;
+        Assert.Throws<InvalidDataException>(()=>command.VerifyProtectedCreatedId(request,
+            SqlWriteGeneratedIds.Encode(command.Intent,nonce,[oversizedId]),null,oversizedId));
         var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
             { GeneratedIdentity=payload };
         var undo=command.CreateUndo(owner,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid(),72);

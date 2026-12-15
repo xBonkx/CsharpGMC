@@ -10,6 +10,13 @@ internal static class SqlWriteGeneratedIds
     internal const int MaxCount = SqlWriteBinaryCodec.MaxItems;
     private const int NonceSize = 16;
 
+    // History retains just the journal identity, not a second large intent graph.
+    internal readonly record struct RequestIdentity(Guid OperationId, Guid ClientSessionId, Guid? ProtocolEpoch, string RequestFingerprint)
+    {
+        internal RequestIdentity(SqlWriteIntent intent) : this(intent.OperationId, intent.ClientSessionId,
+            intent.ProtocolEpoch, intent.RequestFingerprint) { }
+    }
+
     internal static byte[] Encode(SqlWriteIntent intent, string nonce, IReadOnlyList<long> ids)
     {
         if (intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty)
@@ -46,15 +53,18 @@ internal static class SqlWriteGeneratedIds
         return SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch: true) + NonceSize + count * sizeof(long);
     }
 
-    internal static long[] Decode(byte[] payload, SqlWriteIntent intent, string nonce, int expectedCount)
+    internal static long[] Decode(byte[] payload, SqlWriteIntent intent, string nonce, int expectedCount) =>
+        Decode(payload, new RequestIdentity(intent), nonce, expectedCount);
+
+    internal static long[] Decode(byte[] payload, RequestIdentity identity, string nonce, int expectedCount)
     {
         if (payload.Length != PayloadBytes(expectedCount) ||
-            intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty)
+            identity.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty)
             throw new InvalidDataException("Invalid generated identity size or epoch.");
         using var buffer = new MemoryStream(payload, writable: false);
         using var reader = new BinaryReader(buffer);
-        if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, Version, intent.OperationId,
-                intent.ClientSessionId, epoch, intent.RequestFingerprint) ||
+        if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, Version, identity.OperationId,
+                identity.ClientSessionId, epoch, identity.RequestFingerprint) ||
             SqlWriteBinaryCodec.ReadGuid(reader) != RequireOwner(nonce))
             throw new InvalidDataException("Generated identity does not belong to this operation and owner.");
         var count = SqlWriteBinaryCodec.ReadJournalCount(reader, sizeof(long), expectedCount);
@@ -132,20 +142,27 @@ internal static class SqlWriteGeneratedIds
                     @operation=@op,@session=@owner,@hash=@fingerprint,@size=@length;
             """;
 
-    internal static void BindPayloadRead(SqlCommand cmd, SqlWriteIntent intent, int payloadBytes)
+    internal static void RequirePayloadSize(int payloadBytes)
     {
         if (payloadBytes is <= 0 or > SqlWriteBinaryCodec.MaxPayloadBytes)
             throw new InvalidDataException("Invalid generated identity payload size.");
-        cmd.Parameters.Add("@op", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
-        cmd.Parameters.Add("@owner", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
-        cmd.Parameters.Add("@fingerprint", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
+    }
+
+    internal static void BindPayloadRead(SqlCommand cmd, SqlWriteIntent intent, int payloadBytes) =>
+        BindPayloadRead(cmd, new RequestIdentity(intent), payloadBytes);
+
+    internal static void BindPayloadRead(SqlCommand cmd, RequestIdentity identity, int payloadBytes)
+    {
+        RequirePayloadSize(payloadBytes);
+        cmd.Parameters.Add("@op", SqlDbType.UniqueIdentifier).Value = identity.OperationId;
+        cmd.Parameters.Add("@owner", SqlDbType.UniqueIdentifier).Value = identity.ClientSessionId;
+        cmd.Parameters.Add("@fingerprint", SqlDbType.Binary, 32).Value = Convert.FromHexString(identity.RequestFingerprint);
         cmd.Parameters.Add("@length", SqlDbType.Int).Value = payloadBytes;
     }
 
     internal static byte[]? DecodePayloadRow(System.Data.Common.DbDataReader reader, int payloadBytes)
     {
-        if (payloadBytes is <= 0 or > SqlWriteBinaryCodec.MaxPayloadBytes)
-            throw new InvalidDataException("Invalid generated identity payload size.");
+        RequirePayloadSize(payloadBytes);
         if (reader.FieldCount != 1 || reader.GetName(0) != "generated_identity" || reader.GetFieldType(0) != typeof(byte[]))
             throw new InvalidDataException("Invalid generated identity result shape.");
         if (!reader.Read()) return null;

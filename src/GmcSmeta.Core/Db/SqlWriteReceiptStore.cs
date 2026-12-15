@@ -141,8 +141,10 @@ public static class SqlWriteReceiptStore
         if (receipt.OperationId != intent.OperationId || receipt.ClientSessionId != intent.ClientSessionId ||
             receipt.RequestFingerprint != intent.RequestFingerprint)
             throw new InvalidOperationException("Receipt does not belong to this submitted intent.");
+        var generatedIdentity = receipt.GeneratedIdentity;
+        if (generatedIdentity is not null) SqlWriteGeneratedIds.RequirePayloadSize(generatedIdentity.Length);
         InsertTerminal(connection, transaction, intent, SqlWriteReceiptCodec.Encode(receipt),
-            SqlWriteNotificationCodec.Encode(receipt, intent.ProtocolEpoch), receipt.GeneratedIdentity);
+            SqlWriteNotificationCodec.Encode(receipt, intent.ProtocolEpoch), generatedIdentity);
     }
 
     /// <summary>

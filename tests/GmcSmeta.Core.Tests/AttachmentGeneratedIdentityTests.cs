@@ -80,6 +80,10 @@ public sealed class AttachmentGeneratedIdentityTests
     public void GeneratedPayloadRowRequiresExactNativeShapeAndLength()
     {
         var payload = SqlWriteGeneratedIds.Encode(Intent(), Nonce, [53, 11]);
+        SqlWriteGeneratedIds.RequirePayloadSize(1);
+        SqlWriteGeneratedIds.RequirePayloadSize(SqlWriteBinaryCodec.MaxPayloadBytes);
+        Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.RequirePayloadSize(0));
+        Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.RequirePayloadSize(SqlWriteBinaryCodec.MaxPayloadBytes + 1));
         using var rows = new System.Data.DataTable();
         rows.Columns.Add("generated_identity", typeof(byte[]));
         byte[]? Read(int length)
