@@ -77,9 +77,10 @@ public static partial class SqlServerWorkspace
         tx.Commit();
         return true;
     }
+
     private sealed record KpArchiveState(long ObjectId, string? Name, string Kind,
         long? StageOf, bool? StageRest, long? BaseContractId, bool? ObjectArchived,
-        bool MarkerExists, string? Marker);
+        bool? Locked, bool MarkerExists, string? Marker);
 
     private static KpArchiveState ReadKpArchiveState(SqlConnection conn, SqlTransaction tx,
         long documentId, string key, bool archive)
@@ -89,7 +90,7 @@ public static partial class SqlServerWorkspace
         // restoration deliberately permits existing dependencies.
         using var cmd = new SqlCommand(
             @"SELECT c.object_id,c.name,c.kind,c.stage_of,c.stage_rest,c.base_contract_id,o.archived,
-                     km.[key],km.[value]"
+                     km.[key],km.[value],c.locked"
             + (archive
                 ? @",CASE WHEN EXISTS (SELECT 1 FROM dbo.contracts d WITH (UPDLOCK,HOLDLOCK)
                     WHERE d.stage_of=@id OR d.base_contract_id=@id) THEN 1 ELSE 0 END"
@@ -108,7 +109,7 @@ public static partial class SqlServerWorkspace
             throw new InvalidOperationException("Папка в архиве. Сначала верните папку в работу.");
         if (archive && !r.IsDBNull(5))
             throw new InvalidOperationException("КП связано с другим документом. Отдельное архивирование недоступно.");
-        if (r.GetInt32(9) != 0)
+        if (r.GetInt32(10) != 0)
             throw new InvalidOperationException("У КП есть связанные этапы или документы. Отдельное архивирование пока недоступно.");
         var state = new KpArchiveState(SqlInteger.RequireInt64(r.GetValue(0)),
             r.IsDBNull(1) ? null : r.GetString(1), r.GetString(2),
@@ -116,6 +117,7 @@ public static partial class SqlServerWorkspace
             r.IsDBNull(4) ? null : Convert.ToBoolean(r.GetValue(4)),
             r.IsDBNull(5) ? null : SqlInteger.RequireInt64(r.GetValue(5)),
             r.IsDBNull(6) ? null : Convert.ToBoolean(r.GetValue(6)),
+            r.IsDBNull(9) ? null : Convert.ToBoolean(r.GetValue(9)),
             !r.IsDBNull(7), r.IsDBNull(8) ? null : r.GetString(8));
         if (r.Read()) throw new DBConcurrencyException("Неоднозначное состояние архива КП.");
         return state;
