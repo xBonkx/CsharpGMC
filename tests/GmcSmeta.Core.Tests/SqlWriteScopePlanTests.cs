@@ -41,6 +41,23 @@ public sealed class SqlWriteScopePlanTests
         inputs[0] = Field(999);
         Assert.DoesNotContain(first.Requests, r => r.Key == Field(999).Key);
         Assert.Throws<NotSupportedException>(() => ((IList<SqlWriteScopeRequest>)first.Requests).Clear());
+
+        // Every entity/role uses the same canonical ordering, including
+        // cross-document groups. The reserved journal/protocol prefix must
+        // always precede the complete domain regardless of caller order.
+        var operation = new SqlWriteScopeRequest(SqlWriteScopeKey.ForOperation(Guid.NewGuid()), SqlWriteLockMode.Exclusive);
+        var protocol = new SqlWriteScopeRequest(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared);
+        var mixed = (from entity in Enum.GetValues<SqlWriteEntity>()
+                     from role in Enum.GetValues<SqlWriteScopeRole>()
+                     select new SqlWriteScopeRequest(new(entity, 17, role,
+                         role == SqlWriteScopeRole.Field ? "note" : null), SqlWriteLockMode.Shared))
+            .Append(operation).Append(protocol).ToArray();
+        var canonical = new SqlWriteScopePlan(mixed);
+        Assert.Equal(operation, canonical.Requests[0]);
+        Assert.Equal(protocol, canonical.Requests[1]);
+        Assert.Equal(mixed.Length, canonical.Requests.Count);
+        Assert.Equal(canonical.Requests, new SqlWriteScopePlan(mixed.Reverse()).Requests);
+        Assert.Equal(canonical.Requests, new SqlWriteScopePlan(mixed.Skip(11).Concat(mixed.Take(11))).Requests);
     }
 
     [Fact]
