@@ -3,6 +3,30 @@ namespace GmcSmeta.Core.Tests;
 public sealed class EstimateScalarReceiptWitnessSourceTests
 {
     [Fact]
+    public void OrdinaryNumericOnlySnapshotDoesNotRequireOrPublishNoteCapability()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root.FullName, "src", "GmcSmeta.App");
+        var checkpoint = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));
+        Assert.Contains("noteAdapterEnabled: enabled.Contains(SqlSchema32NoteCommand.CommandKind)", checkpoint);
+        var source = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedCells.cs"));
+        var start = source.IndexOf("if (!noteAdapterEnabled)", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = source.IndexOf("var ordinaryAreaParents", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var numericOnly = source[start..end];
+        Assert.Contains("if (noteOnly) return null;", numericOnly);
+        Assert.Contains("ReadScopedCellsForIds(conn, tx, nonce, contractId, ordinaryIds,", numericOnly);
+        Assert.Contains("document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.FormulaNumeric", numericOnly);
+        Assert.Contains("expectedEpoch: expectedEpoch", numericOnly);
+        Assert.DoesNotContain("SqlPositionFeedFields.Note", numericOnly);
+        Assert.DoesNotContain("includeEstimateFields:", numericOnly);
+        Assert.DoesNotContain("includeCostNote:", numericOnly);
+    }
+
+    [Fact]
     public void ExpandedReceiptVerifiesNativeAfterValueBeforeReusingTheSubmittedReference()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

@@ -291,17 +291,27 @@ public partial class EstimateView
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false,
         Guid? expectedEpoch = null, bool noteOnly = false, IReadOnlyCollection<long>? componentNumericIds = null,
-        bool includeEstimateColor = false)
+        bool includeEstimateColor = false, bool noteAdapterEnabled = true)
     {
         if (document is null || noteOnly && document.Locked) return null;
+        var ordinaryIds = document.Rows
+            .Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id);
+        if (!noteAdapterEnabled)
+        {
+            if (noteOnly) return null;
+            // Do not require the separate note adapter for ordinary numeric cells.
+            // Use the same bounded Snapshot reader without any optional text or component projection.
+            return ReadScopedCellsForIds(conn, tx, nonce, contractId, ordinaryIds,
+                document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.FormulaNumeric,
+                token, expectedEpoch: expectedEpoch, maxRows: EstimateDragPlan.MaxPositions);
+        }
         // The displayed parent role is a cheap prefilter; the native reader
         // still checks both exact roles in the same SQL Snapshot.
         var ordinaryAreaParents = noteOnly || document.Locked ? null : document.PositionsInOrder
             .Where(r => !r.IsSystem && !r.IsSub && !r.IsAreaSummary && !r.OutOfKp)
             .Select(r => r.Id).ToHashSet();
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
-            noteOnly ? Array.Empty<long>() : document.Rows
-                .Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
+            noteOnly ? Array.Empty<long>() : ordinaryIds,
             noteOnly ? SqlPositionFeedFields.Note : document.Locked ? SqlPositionFeedFields.PurchasePrice :
                 SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
             includeEstimateFields: !document.Locked, includeCostNote: includeCostNote, expectedEpoch: expectedEpoch,

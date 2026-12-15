@@ -15,15 +15,22 @@ public static class SqlServerAttachments
     }
     public sealed record NewFile(string Name, string Path, long Size);
     internal sealed record ScopedSnapshot(long ContractId, long ObjectId, string Folder, bool Archived,
-        IReadOnlyList<Entry> Entries, SqlWriteFeedCursor Cursor);
+        IReadOnlyList<Entry> Entries, SqlWriteFeedCursor Cursor)
+    {
+        internal byte[]? RegistrationIdentity { get; init; }
+    }
 
     internal static Task<ScopedSnapshot> CaptureOwnedSchema32Async(string cs, string nonce, long contractId,
-        CancellationToken token = default, SqlWriteFeedCursor? displayed = null) =>
+        CancellationToken token = default, SqlWriteFeedCursor? displayed = null,
+        (SqlAttachmentRegisterCommand Command, SqlWriteExecutionResult Result)? registration = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
             var (context, entries) = ReadProjection(conn, tx, contractId, ct);
-            return new ScopedSnapshot(contractId, context.ObjectId, context.Folder, context.Archived, entries, cursor);
+            var snapshot = new ScopedSnapshot(contractId, context.ObjectId, context.Folder, context.Archived, entries, cursor);
+            return registration is { } proof
+                ? snapshot with { RegistrationIdentity = proof.Command.ReadConfirmedIdentity(conn, tx, nonce, snapshot, proof.Result, ct) }
+                : snapshot;
         }, token);
 
     internal static Task PreflightRegistrationOwnedSchema32Async(string cs, string nonce,
@@ -31,7 +38,7 @@ public static class SqlServerAttachments
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, original.Cursor);
-            using var cmd = new SqlCommand(ContextSql("") + (signed ? "; " + SignedPrimaryIdsSql("") : ""), conn, tx);
+            using var cmd = new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql + ContextSql("") + (signed ? "; " + SignedPrimaryIdsSql("") : ""), conn, tx);
             cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = original.ContractId;
             using var registration = SqlReadCancellation.Register(cmd, ct);
             using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
@@ -189,10 +196,11 @@ public static class SqlServerAttachments
     }
 
     internal static (string Folder, bool Archived, long ObjectId) ReadContext(SqlConnection conn, SqlTransaction? tx,
-        long contractId, CancellationToken token = default)
+        long contractId, CancellationToken token = default, bool requireGeneratedIdentity = false)
     {
         var hint = tx is null ? "" : " WITH (HOLDLOCK)";
-        using var cmd = new SqlCommand(ContextSql(hint), conn, tx);
+        using var cmd = new SqlCommand((requireGeneratedIdentity ? SqlWriteGeneratedIds.RequireFixtureColumnSql : "") +
+            ContextSql(hint), conn, tx);
         cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
         token.ThrowIfCancellationRequested();
         using var registration = SqlReadCancellation.Register(cmd, token);

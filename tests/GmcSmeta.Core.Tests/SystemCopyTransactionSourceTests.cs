@@ -31,6 +31,20 @@ public sealed class SystemCopyTransactionSourceTests
     }
 
     [Fact]
+    public void TerminalProofChecksRemappedPositionEdgesAndSectionOwnership()
+    {
+        var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
+        var proof = physical[physical.IndexOf("internal static void VerifyCrossDocumentMap", StringComparison.Ordinal)
+            ..physical.IndexOf("private static void CopyCore", StringComparison.Ordinal)];
+        Assert.Contains("LEFT JOIN #cross_copy_sections section ON section.src=k.src_system AND section.dst=k.dst_system", proof);
+        Assert.Contains("LEFT JOIN #cross_copy_positions parent ON parent.src=k.src_parent AND parent.dst=k.dst_parent", proof);
+        Assert.Contains("OR section.src IS NULL", proof);
+        Assert.Contains("(k.src_parent IS NULL AND k.dst_parent IS NOT NULL)", proof);
+        Assert.Contains("(k.src_parent IS NOT NULL AND (parent.src IS NULL OR parent.src_parent IS NOT NULL", proof);
+        Assert.Contains("OR parent.src_system<>k.src_system OR parent.dst_system<>k.dst_system", proof);
+    }
+
+    [Fact]
     public void CopyTransactionChecksSameObjectAndExcludesPurchaseOnlyRows()
     {
         var code = Source("GmcSmeta.Core", "Db/SqlServerSystemCopy.cs");

@@ -75,7 +75,13 @@ internal static class SqlPositionCopy
                OR EXISTS(SELECT 1 FROM #cross_copy_positions k
                   LEFT JOIN dbo.positions s ON s.id=k.src
                   LEFT JOIN dbo.positions d ON d.id=k.dst
-                  WHERE s.id IS NULL OR d.id IS NULL OR EXISTS(
+                  LEFT JOIN #cross_copy_sections section ON section.src=k.src_system AND section.dst=k.dst_system
+                  LEFT JOIN #cross_copy_positions parent ON parent.src=k.src_parent AND parent.dst=k.dst_parent
+                  WHERE s.id IS NULL OR d.id IS NULL OR section.src IS NULL
+                     OR (k.src_parent IS NULL AND k.dst_parent IS NOT NULL)
+                     OR (k.src_parent IS NOT NULL AND (parent.src IS NULL OR parent.src_parent IS NOT NULL
+                        OR parent.src_system<>k.src_system OR parent.dst_system<>k.dst_system))
+                     OR EXISTS(
                       SELECT k.src_system,k.dst_system,k.src_parent,k.dst_parent,k.[order],k.[order],
                              DATALENGTH(k.formula),k.formula,DATALENGTH(k.formula),k.formula,0,0
                       EXCEPT SELECT s.system_id,d.system_id,s.parent_id,d.parent_id,s.[order],d.[order],

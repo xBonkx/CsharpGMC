@@ -1,0 +1,107 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Optional terminal artifact, ordered by command input ordinal. Never inferred from target rows.</summary>
+internal static class SqlWriteGeneratedIds
+{
+    private const int Version = 1;
+    internal const int MaxCount = SqlWriteBinaryCodec.MaxItems;
+    private const int NonceSize = 16;
+
+    internal static byte[] Encode(SqlWriteIntent intent, string nonce, IReadOnlyList<long> ids)
+    {
+        if (intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty)
+            throw new InvalidDataException("Generated identity requires an admitted protocol epoch.");
+        var owner = RequireOwner(nonce);
+        ValidateIds(ids);
+        var bytes = new byte[SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch: true) + NonceSize + ids.Count * sizeof(long)];
+        using var buffer = new MemoryStream(bytes, writable: true);
+        using var writer = new BinaryWriter(buffer);
+        SqlWriteBinaryCodec.WriteJournalIdentity(writer, Version, intent.OperationId, intent.ClientSessionId,
+            epoch, intent.RequestFingerprint);
+        SqlWriteBinaryCodec.WriteGuid(writer, owner);
+        writer.Write(ids.Count);
+        foreach (var id in ids) writer.Write(id);
+        if (buffer.Position != bytes.Length) throw new InvalidDataException("Invalid generated identity size.");
+        return bytes;
+    }
+
+    internal static int PayloadBytes(int count)
+    {
+        if (count is < 1 or > MaxCount) throw new InvalidDataException("Invalid generated identity count.");
+        return SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch: true) + NonceSize + count * sizeof(long);
+    }
+
+    internal static long[] Decode(byte[] payload, SqlWriteIntent intent, string nonce, int expectedCount)
+    {
+        if (payload.Length != PayloadBytes(expectedCount) ||
+            intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty)
+            throw new InvalidDataException("Invalid generated identity size or epoch.");
+        using var buffer = new MemoryStream(payload, writable: false);
+        using var reader = new BinaryReader(buffer);
+        if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, Version, intent.OperationId,
+                intent.ClientSessionId, epoch, intent.RequestFingerprint) ||
+            SqlWriteBinaryCodec.ReadGuid(reader) != RequireOwner(nonce))
+            throw new InvalidDataException("Generated identity does not belong to this operation and owner.");
+        var count = SqlWriteBinaryCodec.ReadJournalCount(reader, sizeof(long), expectedCount);
+        var ids = new long[count];
+        for (var i = 0; i < ids.Length; i++) ids[i] = reader.ReadInt64();
+        ValidateIds(ids);
+        return ids;
+    }
+
+    // Explicit, fixture-only opt-in. The existing journal PK and immutable
+    // UPDATE/DELETE guard also protect this nullable auxiliary versioned slot.
+    internal const string FixtureColumnDdl =
+        "ALTER TABLE dbo.gmc_write_operations ADD generated_identity varbinary(max) NULL;";
+
+    private const string FixtureColumnExists = """
+        EXISTS(SELECT 1 FROM sys.columns
+            WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U') AND name=N'generated_identity'
+              AND system_type_id=TYPE_ID(N'varbinary') AND user_type_id=system_type_id
+              AND max_length=-1 AND is_nullable=1 AND is_computed=0)
+        """;
+    internal const string RequireFixtureColumnSql = "IF NOT " + FixtureColumnExists +
+        " THROW 51006,'Generated identity slot is not installed for this fixture',1; ";
+
+    internal static byte[]? Read(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, int count,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var cmd = new SqlCommand("IF NOT " + FixtureColumnExists + " " + """
+                SELECT CONVERT(varbinary(max),NULL) AS generated_identity;
+            ELSE
+                EXEC sys.sp_executesql N'SELECT CASE WHEN DATALENGTH(generated_identity)=@size
+                    THEN generated_identity END AS generated_identity FROM dbo.gmc_write_operations
+                    WHERE operation_id=@operation AND client_session_id=@session
+                      AND request_hash=@hash AND receipt_version=1 AND outcome=1;',
+                    N'@operation uniqueidentifier,@session uniqueidentifier,@hash binary(32),@size int',
+                    @operation=@op,@session=@owner,@hash=@fingerprint,@size=@length;
+            """, conn, tx);
+        cmd.Parameters.Add("@op", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
+        cmd.Parameters.Add("@owner", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
+        cmd.Parameters.Add("@fingerprint", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
+        cmd.Parameters.Add("@length", SqlDbType.Int).Value = PayloadBytes(count);
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (reader.FieldCount != 1 || reader.GetName(0) != "generated_identity" || reader.GetFieldType(0) != typeof(byte[]))
+            throw new InvalidDataException("Invalid generated identity result shape.");
+        var payload = reader.Read() && !reader.IsDBNull(0) ? (byte[])reader.GetValue(0) : null;
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Unexpected generated identity result.");
+        return payload;
+    }
+
+    private static Guid RequireOwner(string nonce) => SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)
+        ? Guid.ParseExact(nonce, "N")
+        : throw new InvalidDataException("Generated identity requires the exact canonical fixture owner.");
+
+    private static void ValidateIds(IReadOnlyList<long> ids)
+    {
+        _ = PayloadBytes(ids.Count);
+        var seen = new HashSet<long>(ids.Count);
+        foreach (var id in ids)
+            if (id <= 0 || !seen.Add(id)) throw new InvalidDataException("Invalid generated ID set.");
+    }
+}

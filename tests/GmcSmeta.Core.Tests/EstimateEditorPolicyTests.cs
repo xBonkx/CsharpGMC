@@ -165,15 +165,22 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("noteIds.Where(id => !notes.ContainsKey(id)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", owner);
         Assert.Contains("estimateScalarOnly: true, allowIneligible: true", owner);
         Assert.Contains("note.ProtocolEpoch != expectedEpoch", owner);
-        Assert.Contains("((row.IsSub || row.IsAreaSummary) && field != \"note\")", owner);
+        Assert.Contains("(row.IsSub && field is not (\"note\" or \"area_manual\" or \"basis\"))", owner);
+        Assert.Contains("(row.IsAreaSummary && field is not (\"note\" or \"basis\"))", owner);
         // Additional note originals must enter only the note dictionary;
         // the wider customer-note scope cannot authorize a price or formula.
         var noteOnly = owner.IndexOf("if (noteAdmitted)\n", StringComparison.Ordinal);
-        var endNote = owner.IndexOf("// Same bounded component projection", noteOnly, StringComparison.Ordinal);
+        var endNote = owner.IndexOf("if (includeEstimateBasis && noteAdmitted)", noteOnly, StringComparison.Ordinal);
         Assert.True(noteOnly >= 0 && endNote > noteOnly);
         Assert.Contains("notes.Add(note.PositionId, note)", owner[noteOnly..endNote]);
         Assert.DoesNotContain("numbers.Add", owner[noteOnly..endNote]);
         Assert.DoesNotContain("additionalText.Add", owner[noteOnly..endNote]);
+        var endBasis = owner.IndexOf("// Same bounded component projection", endNote, StringComparison.Ordinal);
+        Assert.True(endBasis > endNote);
+        Assert.Contains("field: \"basis\", estimateScalarOnly: true, allowIneligible: true", owner[endNote..endBasis]);
+        Assert.Contains("basis.ProtocolEpoch != expectedEpoch", owner[endNote..endBasis]);
+        Assert.Contains("additionalText.Add((basis.PositionId, basis.Field), basis)", owner[endNote..endBasis]);
+        Assert.DoesNotContain("numbers.Add", owner[endNote..endBasis]);
         Assert.Contains("noteOnly: metadata.Kind != \"kp\" || metadata.IsStage", financial);
         Assert.Contains("includeEstimateColor: !metadata.IsStage && !cursor.IsPartial", financial);
         Assert.Contains("ReadSchema32EstimateColors(conn, tx,", owner);

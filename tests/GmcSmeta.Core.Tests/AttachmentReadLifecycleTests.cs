@@ -81,8 +81,8 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("SqlAttachmentMetadataCommand.CreateRole", source.Replace("\r\n", "\n"));
         Assert.Contains("SqlAttachmentMetadataCommand.CreateDelete", source.Replace("\r\n", "\n"));
         Assert.Contains("await RunScopedAsync(original, command.Intent, command, [])", source.Replace("\r\n", "\n"));
-        Assert.Contains("if (_scopedNonce is null) SqlServerAttachments.Delete", source.Replace("\r\n", "\n"));
-        Assert.Contains("if (_scopedNonce is null)\n                    SqlServerAttachments.SetSigned", source.Replace("\r\n", "\n"));
+        Assert.Contains("if (_scopedNonce is null)\n                {\n                    await RequireLegacyAdmissionAsync();\n                    SqlServerAttachments.Delete", source.Replace("\r\n", "\n"));
+        Assert.Contains("if (_scopedNonce is null)\n                {\n                    await RequireLegacyAdmissionAsync();\n                    SqlServerAttachments.SetSigned", source.Replace("\r\n", "\n"));
         Assert.Contains("!ReferenceEquals(original, _scopedBasis)", source.Replace("\r\n", "\n"));
         // The published bytes and size stay read-shared through SQL dispatch, including
         // role marking; validation owns a separate reader and cannot release the guard.
@@ -267,7 +267,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("SELECT id FROM dbo.attachments", preflight);
         Assert.DoesNotContain("ReadProjection", preflight);
         Assert.Contains("if (pending?.Result is not null) _pendingWrite = null;", source);
-        Assert.Contains("Список уже отличается от результата записи", source);
+        Assert.Contains("Точное совпадение текущего списка с результатом записи не подтверждено", source);
         var refresh = source[source.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal)..source.IndexOf("private static AttachmentRow ToRow", StringComparison.Ordinal)];
         Assert.True(refresh.IndexOf("_scopedBasis = snapshot.Scoped;", StringComparison.Ordinal) <
             refresh.IndexOf("if (pending?.Result is not null) _pendingWrite = null;", StringComparison.Ordinal));

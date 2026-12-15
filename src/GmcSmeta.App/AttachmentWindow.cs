@@ -263,7 +263,10 @@ public sealed class AttachmentWindow : Window
             var snapshot = await Task.Run(async () =>
             {
                 SqlServerAttachments.ScopedSnapshot? scoped = _scopedNonce is { } nonce
-                    ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)
+                    ? pending is { Command.Adapter: SqlAttachmentRegisterCommand registration, Result: { } confirmed }
+                        ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId,
+                            token, _scopedLaunchCursor, (registration, confirmed))
+                        : await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)
                     : null;
                 var data = scoped is null ? SqlServerAttachments.Read(_connectionString, _contractId, token) : null;
                 var entries = scoped?.Entries ?? data!.Entries;
@@ -326,7 +329,7 @@ public sealed class AttachmentWindow : Window
                     RetainedAttachmentPaths(pending!),
                     Title, MessageBoxButton.OK, MessageBoxImage.Warning);
             else if (!matches)
-                MessageBox.Show(this, "Запись подтверждена журналом SQL. Список уже отличается от результата записи; показано текущее состояние. Повторная запись не выполнялась." +
+                MessageBox.Show(this, "Запись подтверждена журналом SQL. Точное совпадение текущего списка с результатом записи не подтверждено. Повторная запись не выполнялась." +
                     RetainedAttachmentPaths(pending!),
                     Title, MessageBoxButton.OK, MessageBoxImage.Information);
         }

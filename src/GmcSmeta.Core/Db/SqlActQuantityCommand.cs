@@ -114,6 +114,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
     internal sealed record OtherLine(long LineId,long ActId,long PositionId,SqlWriteValue Quantity,
         SqlWriteValue? HistoricalPrice=null,SqlWriteValue? HistoricalWorkPrice=null,SqlWriteValue? Formula=null);
+    internal const int MaxFullRestActRates=64;
     private const int MaxFixedExtras=EstimateDragPlan.MaxPositions;
     internal sealed record FixedExtra(long LineId,long PositionId,SqlWriteValue Quantity,SqlWriteValue Price,SqlWriteValue WorkPrice,
         string Formula="")
@@ -199,7 +200,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             : new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport,SqlActChargeField.Smr};
         var selected=charges.Take(expected.Length+1).OrderBy(c=>c.Field).ToArray();
         if(!graph.FullFormulaScope || h.Identity.SectionJson.Length!=0 || totals.Id!=h.Identity.ContractId ||
-            acts.Count>64 || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
+            acts.Count>MaxFullRestActRates || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
             acts.Select(a=>a.Id).Distinct().Count()!=acts.Count || acts.Count(a=>a.Id==h.ActId)!=1 ||
             !selected.Select(c=>c.Field).SequenceEqual(expected) ||
             selected.Any(c=>!c.Identity.SameNative(h.Identity) || c.ActId!=h.ActId))
@@ -591,7 +592,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(captureRestMoney)
         {
             cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
-            cmd.CommandText+=SqlContractDiscountCommand.RatesSql();
+            cmd.CommandText+=SqlContractDiscountCommand.RatesSql(maxActRows:MaxFullRestActRates);
         }
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
@@ -710,7 +711,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             fullFormulaScope?extras.ToArray():null)
         {
             RestMoneyDigest=captureRestMoney
-                ? FullRestMoneyDigest(actId,SqlContractDiscountCommand.ReadRatesResult(reader,token))
+                ? FullRestMoneyDigest(actId,SqlContractDiscountCommand.ReadRatesResult(reader,token,maxActRows:MaxFullRestActRates))
                 : null
         };
         // Only linked or explicitly selected extras need a native aggregate
@@ -728,7 +729,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal static string FullRestMoneyDigest(long actId,
         (double Rate,SqlContractDiscountCommand.ActRate[] Acts,SqlContractDiscountCommand.DependentMoney Money) read)
     {
-        if(read.Acts.Length is <1 or >64 || !read.Acts.Any(act=>act.Id==actId) ||
+        if(read.Acts.Length is <1 or >MaxFullRestActRates || !read.Acts.Any(act=>act.Id==actId) ||
             read.Acts.Select(act=>act.Id).Distinct().Count()!=read.Acts.Length)
             throw new SqlWriteDependencyException("Нет полного исходного состава сумм КС.");
         static long? Bits(double? value)=>value is double amount ? BitConverter.DoubleToInt64Bits(amount) : null;

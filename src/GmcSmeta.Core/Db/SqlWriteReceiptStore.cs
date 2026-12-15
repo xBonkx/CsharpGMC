@@ -142,7 +142,7 @@ public static class SqlWriteReceiptStore
             receipt.RequestFingerprint != intent.RequestFingerprint)
             throw new InvalidOperationException("Receipt does not belong to this submitted intent.");
         InsertTerminal(connection, transaction, intent, SqlWriteReceiptCodec.Encode(receipt),
-            SqlWriteNotificationCodec.Encode(receipt, intent.ProtocolEpoch));
+            SqlWriteNotificationCodec.Encode(receipt, intent.ProtocolEpoch), receipt.GeneratedIdentity);
     }
 
     /// <summary>
@@ -185,21 +185,38 @@ public static class SqlWriteReceiptStore
     // No update, retry or commit; verify the exact persisted journal row
     // under the operation lock, independent of session NOCOUNT.
     private static void InsertTerminal(SqlConnection connection, SqlTransaction transaction,
-        SqlWriteIntent intent, byte[]? receipt, byte[]? notification)
+        SqlWriteIntent intent, byte[]? receipt, byte[]? notification, byte[]? generatedIdentity = null)
     {
         if ((receipt is null) != (notification is null))
             throw new InvalidOperationException("Receipt and notification must both be present or both absent.");
+        // Older fixtures and v1-only operations never reference the optional column.
+        if (generatedIdentity is not null && receipt is null)
+            throw new InvalidOperationException("Generated identity requires an applied receipt.");
         using var command = Command(connection, transaction, intent);
-        command.CommandText = RequireOperationLock + "INSERT dbo.gmc_write_operations " +
-            "(operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification) " +
-            "VALUES(@operation,@session,@hash,@version,@outcome,@receipt,@notification)";
+        var artifactColumn = generatedIdentity is null ? "" : ",generated_identity";
+        var artifactValue = generatedIdentity is null ? "" : ",@generatedIdentity";
+        command.CommandText = RequireOperationLock +
+            (generatedIdentity is null ? "" : SqlWriteGeneratedIds.RequireFixtureColumnSql) + "INSERT dbo.gmc_write_operations " +
+            "(operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification" + artifactColumn + ") " +
+            "VALUES(@operation,@session,@hash,@version,@outcome,@receipt,@notification" + artifactValue + ")";
         command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
         command.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
         command.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
         command.Parameters.Add("@outcome", SqlDbType.TinyInt).Value = (byte)(receipt is null ? 2 : 1);
         command.Parameters.Add("@receipt", SqlDbType.VarBinary, -1).Value = (object?)receipt ?? DBNull.Value;
         command.Parameters.Add("@notification", SqlDbType.VarBinary, -1).Value = (object?)notification ?? DBNull.Value;
-        if (SqlDmlCount.Execute(command, VerifyTerminal) != 1)
+        var verification = VerifyTerminal;
+        if (generatedIdentity is not null)
+        {
+            command.Parameters.Add("@generatedIdentity", SqlDbType.VarBinary, -1).Value = generatedIdentity;
+            verification += """
+                IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_operations WHERE operation_id=@operation
+                    AND DATALENGTH(generated_identity)=DATALENGTH(@generatedIdentity)
+                    AND generated_identity=@generatedIdentity)
+                    THROW 51009,'Persisted generated identity differs from the submitted terminal result',1;
+                """;
+        }
+        if (SqlDmlCount.Execute(command, verification) != 1)
             throw new DBConcurrencyException("Terminal SQL journal insert did not persist exactly one row.");
     }
 

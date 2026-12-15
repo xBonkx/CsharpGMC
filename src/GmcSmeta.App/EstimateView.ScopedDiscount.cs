@@ -154,7 +154,8 @@ public partial class EstimateView
                         c.Target.Field == "cost_color" && pending.Adapter is not SqlSchema32NoteCommand { IsEstimateColorSelection: true }) == true,
                     expectedEpoch: cursor.ProtocolEpoch, noteOnly: metadata.Kind != "kp" || metadata.IsStage,
                     componentNumericIds: (pending?.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds,
-                    includeEstimateColor: !metadata.IsStage && !cursor.IsPartial) : null;
+                    includeEstimateColor: !metadata.IsStage && !cursor.IsPartial,
+                    noteAdapterEnabled: enabled.Contains(SqlSchema32NoteCommand.CommandKind)) : null;
             IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
             if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&

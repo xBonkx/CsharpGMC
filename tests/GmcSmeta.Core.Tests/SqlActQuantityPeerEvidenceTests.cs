@@ -26,6 +26,40 @@ public sealed class SqlActQuantityPeerEvidenceTests
     }
 
     [Theory]
+    [InlineData(63,true)]
+    [InlineData(64,true)]
+    [InlineData(65,false)]
+    public void FullRestRateWitnessRejectsSentinelBeforeReturningAnyRates(int count,bool fits)
+    {
+        const int cap=SqlActQuantityCommand.MaxFullRestActRates;
+        using var contract=new DataTable();
+        for(var i=0;i<4;i++) contract.Columns.Add(null,typeof(double));
+        contract.Rows.Add(10d,DBNull.Value,1d,2d);
+        using var acts=new DataTable();
+        foreach(var type in new[] {typeof(long),typeof(bool),typeof(bool),typeof(long),
+            typeof(double),typeof(double),typeof(double),typeof(double)})
+            acts.Columns.Add(null,type);
+        for(var i=1;i<=count;i++)
+            acts.Rows.Add((long)i,false,false,-1L,10d,DBNull.Value,1d,Math.BitIncrement(2d));
+        using var reader=new DataTableReader([contract,acts]);
+        Assert.Contains("SELECT TOP (65)",SqlContractDiscountCommand.RatesSql(maxActRows:cap));
+        Assert.DoesNotContain("SELECT TOP",SqlContractDiscountCommand.RatesSql());
+        if(!fits)
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>
+                SqlContractDiscountCommand.ReadRatesResult(reader,default,maxActRows:cap));
+            return;
+        }
+        var result=SqlContractDiscountCommand.ReadRatesResult(reader,default,maxActRows:cap);
+        Assert.Equal(Enumerable.Range(1,count).Select(i=>(long)i),result.Acts.Select(act=>act.Id));
+        Assert.All(result.Acts,act=>
+        {
+            Assert.Null(act.Money.Smr);
+            Assert.Equal(Math.BitIncrement(2d),act.Money.Pnr);
+        });
+    }
+
+    [Theory]
     [InlineData(1023,true)]
     [InlineData(1024,true)]
     [InlineData(1025,false)]
@@ -126,8 +160,8 @@ public sealed class SqlActQuantityPeerEvidenceTests
         while(root is not null && !File.Exists(Path.Combine(root.FullName,relative))) root=root.Parent;
         Assert.NotNull(root);
         var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
-        Assert.Contains("SqlContractDiscountCommand.RatesSql()",source);
-        Assert.Contains("SqlContractDiscountCommand.ReadRatesResult(reader,token)",source);
+        Assert.Contains("SqlContractDiscountCommand.RatesSql(maxActRows:MaxFullRestActRates)",source);
+        Assert.Contains("SqlContractDiscountCommand.ReadRatesResult(reader,token,maxActRows:MaxFullRestActRates)",source);
         var apply=source.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal);
         Assert.True(apply>=0);
         var route=source[apply..];

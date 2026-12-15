@@ -109,20 +109,42 @@ internal static class SqlSchema32FileChecks
             Check(enable.ExecuteNonQuery()==3,"Missing file fixture admissions.");
             tx.Commit();
         }
+        var noIdentitySlot=Register(first,session,"without-slot.pdf");
+        Check(Execute(noIdentitySlot.Intent,noIdentitySlot).State==SqlWriteExecutionState.Rejected &&
+              Attach(fixture.FirstContract).Entries.Count==0,
+            "An old fixture without generated identity support accepted new registration.");
+        using (var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var identity=new SqlCommand(SqlWriteGeneratedIds.FixtureColumnDdl,conn,tx);
+            identity.ExecuteNonQuery();
+            tx.Commit();
+        }
         var register=Register(first,session,"a.pdf","b.pdf");
         var foreign=Register(second,peer,"a.pdf","b.pdf");
         Check(!register.PrepareScope(register.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
             "Independent attachment logical scopes overlap.");
         var attachmentAck=Applied(register.Intent,register);
         Applied(foreign.Intent,foreign);
-        var before=Attach(fixture.FirstContract);
+        SqlServerAttachments.ScopedSnapshot RegistrationReadback(SqlWriteExecutionResult result) =>
+            Await(SqlServerAttachments.CaptureOwnedSchema32Async(cs, nonce, fixture.FirstContract,
+                registration: (register, result)));
+        var before=RegistrationReadback(attachmentAck);
         Check(register.MatchesReadback(before,attachmentAck),"Registered metadata not visible in readback.");
+        var recoveredRegistration=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,register.Intent);
+        Check(register.MatchesReadback(RegistrationReadback(recoveredRegistration),recoveredRegistration),
+            "Journal-only reconciliation cannot prove the generated IDs.");
+        var sameMetadataForeign=before with { Entries=before.Entries.Select(row => row with { Id = row.Id + 1_000_000 }).ToArray() };
+        Check(!register.MatchesReadback(sameMetadataForeign,recoveredRegistration),
+            "Foreign IDs at identical paths and metadata confirmed the registration.");
         Check(before.Entries.Count==2 && before.Entries.Single(x=>x.Name=="a.pdf").IsPrimary &&
             !before.Entries.Single(x=>x.Name=="b.pdf").IsPrimary,"Incorrect registered PDF primary.");
         // Real SQL independence gate: keep the first registration's actual
         // DML and range locks uncommitted; a different document's metadata
-        // update must finish while those locks are still held. Never record a
-        // synthetic ACK for the held transaction; roll it back unconditionally.
+        // update must finish while those locks are still held. Record terminal
+        // evidence inside the held transaction and roll back unconditionally.
         var held=Register(before,session,"held.pdf");
         var peerBefore=Attach(fixture.SecondContract);
         var peerRow=peerBefore.Entries.Single(x=>x.Name=="b.pdf");
@@ -141,7 +163,8 @@ internal static class SqlSchema32FileChecks
                     admitMissing:true,schema32FixtureNonce:nonce);
                 Check(prior.State==SqlWriteJournalState.NotRecorded,"Unexpected held file evidence.");
                 held.Validate(conn,tx,held.Intent);
-                _=held.Apply(conn,tx,held.Intent);
+                var provisional=held.Apply(conn,tx,held.Intent);
+                SqlWriteReceiptStore.Record(conn,tx,held.Intent,provisional);
                 peerTask=Task.Run(()=>Execute(peerEdit.Intent,peerEdit));
                 completedWhileHeld=Task.WhenAny(peerTask,Task.Delay(TimeSpan.FromSeconds(20)))
                     .GetAwaiter().GetResult()==peerTask;
@@ -159,6 +182,9 @@ internal static class SqlSchema32FileChecks
         Check(Attach(fixture.FirstContract).Entries.SequenceEqual(before.Entries) &&
             Attach(fixture.SecondContract).Entries.Single(x=>x.Id==peerRow.Id).Role=="",
             "Held registration rollback or independent metadata write lost exact state.");
+        var rolledBack=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,held.Intent);
+        Check(rolledBack.State==SqlWriteExecutionState.ConfirmedFenced && rolledBack.Receipt is null,
+            "Rolled-back generated identity was mistaken for committed evidence.");
         Pass("s1_schema32_attachment_physical_independent_write_while_registration_uncommitted");
         var duplicate=Register(before,peer,"a.pdf");
         Check(Execute(duplicate.Intent,duplicate).State==SqlWriteExecutionState.Rejected &&
@@ -168,7 +194,7 @@ internal static class SqlSchema32FileChecks
         var stale=SqlAttachmentMetadataCommand.CreateRole(cs,nonce,before,a.Id,false,false,Guid.NewGuid(),session);
         var promote=SqlAttachmentMetadataCommand.CreateRole(cs,nonce,before,b.Id,true,true,Guid.NewGuid(),peer);
         var promotionAck=Applied(promote.Intent,promote);
-        Check(!register.MatchesReadback(Attach(fixture.FirstContract),attachmentAck),
+        Check(!register.MatchesReadback(RegistrationReadback(attachmentAck),attachmentAck),
             "Later primary change was mistaken for original registration state.");
         Check(Execute(stale.Intent,stale).State==SqlWriteExecutionState.Rejected,"Stale attachment unmark accepted.");
         var promoted=Attach(fixture.FirstContract);

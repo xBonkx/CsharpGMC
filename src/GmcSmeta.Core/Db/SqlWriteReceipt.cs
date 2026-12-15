@@ -15,6 +15,7 @@ public sealed class SqlWriteReceipt
     public Guid ClientSessionId { get; }
     public string RequestFingerprint { get; }
     public ReadOnlyCollection<SqlWriteAppliedChange> Changes { get; }
+    internal byte[]? GeneratedIdentity { get; init; }
 
     public SqlWriteReceipt(SqlWriteIntent intent, IEnumerable<SqlWriteAppliedChange> actual)
     {

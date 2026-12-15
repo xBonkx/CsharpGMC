@@ -10,6 +10,7 @@ namespace GmcSmeta.Core.Db;
 /// financial confirmation are rechecked in the caller's scoped transaction.</summary>
 internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
 {
+    private const int MaxActRateRows=4096;
     internal const string FixtureKind="fixture32_contract_discount";
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
@@ -84,12 +85,17 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     // Direct articles with existing acts reuse this native money witness.
     // Pin the contract row before the dependent act range only on that write
     // path. Ordinary discount already owns its exclusive lifecycle fence.
-    internal static string RatesSql(bool lockForArticle=false,bool includeArticleDetails=false) =>
+    internal static string RatesSql(bool lockForArticle=false,bool includeArticleDetails=false,int? maxActRows=null) =>
         "SELECT discount_percent,smr_amount,transport_amount,pnr_amount FROM dbo.contracts" +
         (lockForArticle?" WITH (UPDLOCK,HOLDLOCK)":"") + " WHERE id=@id; "+
-        "SELECT id,signed,discount_override,manual_total_cents,discount_percent,smr_amount,transport_amount,pnr_amount" +
+        "SELECT " + (maxActRows is int limit ? "TOP (" +
+            (ValidateRateRowLimit(limit)+1).ToString(CultureInfo.InvariantCulture) + ") " : "") +
+        "id,signed,discount_override,manual_total_cents,discount_percent,smr_amount,transport_amount,pnr_amount" +
         (includeArticleDetails ? ",smr_by_system,section_amounts_json,rows_exact,gross_adjustment_cents,ds_extra" : "") +
         " FROM dbo.acts" + (lockForArticle?" WITH (HOLDLOCK)":"") + " WHERE contract_id=@id ORDER BY id;";
+
+    private static int ValidateRateRowLimit(int maxActRows) =>
+        maxActRows is >0 and <=MaxActRateRows ? maxActRows : throw new ArgumentOutOfRangeException(nameof(maxActRows));
 
     internal static (double Rate,ActRate[] Acts,DependentMoney Money) ReadRates(SqlConnection conn,SqlTransaction tx,long contract,
         CancellationToken token,bool lockForArticle=false)
@@ -103,8 +109,9 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
 
     internal static (double Rate,ActRate[] Acts,DependentMoney Money) ReadRatesResult(
         System.Data.Common.DbDataReader reader,CancellationToken token,bool expectAdditionalResult=false,
-        bool includeArticleDetails=false)
+        bool includeArticleDetails=false,int maxActRows=MaxActRateRows)
     {
+        _=ValidateRateRowLimit(maxActRows);
         if(!reader.Read() || reader.IsDBNull(0))
             throw new SqlWriteDependencyException("Нет точной ставки договора.");
         var rate=reader.GetDouble(0);
@@ -115,7 +122,7 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if(result.Count>=4096 || Enumerable.Range(0,5).Any(reader.IsDBNull))
+            if(result.Count>=maxActRows || Enumerable.Range(0,5).Any(reader.IsDBNull))
                 throw new SqlWriteDependencyException("Нет полного исходного состава ставок КС.");
             var row=new ActRate(SqlInteger.ReadInt64(reader,0),reader.GetBoolean(1),reader.GetBoolean(2),
                 SqlInteger.ReadInt64(reader,3),reader.GetDouble(4))

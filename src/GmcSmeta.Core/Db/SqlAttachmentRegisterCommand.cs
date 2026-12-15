@@ -13,7 +13,7 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
 
-    private sealed record FileProof(string Name, string Path, long Size, string Role, bool Primary, string Note);
+    internal sealed record FileProof(string Name, string Path, long Size, string Role, bool Primary, string Note);
     private readonly long contractId, objectId;
     private readonly string objectFolder;
     private readonly SqlServerAttachments.NewFile[] files;
@@ -22,6 +22,7 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
     private readonly long[] primaryIds;
     private readonly FileProof[] expected;
     private readonly SqlWriteScopePlan scope;
+    private readonly AttachmentReadbackOwner owner;
 
     private SqlAttachmentRegisterCommand(string cs, string nonce, SqlServerAttachments.ScopedSnapshot original,
         IReadOnlyList<SqlServerAttachments.NewFile> files, bool signed, Guid operation, Guid session)
@@ -35,9 +36,11 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
         contractId = original.ContractId;
         objectId = original.ObjectId;
         objectFolder = original.Folder;
+        owner = new(contractId, objectId, original.Cursor);
         this.files = files.ToArray();
         this.signed = signed;
         SqlServerAttachments.ValidateRegistration(this.files, signed);
+        _ = SqlWriteGeneratedIds.PayloadBytes(this.files.Length);
         folder = SqlServerAttachments.StorageFolder(cs, original.ContractId, original.Folder);
         foreach (var file in this.files)
         {
@@ -67,18 +70,44 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
     // may legitimately change the rows, so a mismatch is reported, not replayed.
     internal bool MatchesReadback(SqlServerAttachments.ScopedSnapshot current, SqlWriteExecutionResult result)
     {
-        SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
+        var receipt = SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
         if (current.ContractId != contractId || current.ObjectId != objectId)
             throw new SqlWriteDependencyException("Владелец списка вложений изменился.");
-        foreach (var proof in expected)
+        if (owner.Classify(current.ContractId, current.ObjectId, current.Cursor) != AttachmentReadbackOwner.Relation.SameHistory || current.Archived ||
+            !string.Equals(current.Folder, objectFolder, StringComparison.Ordinal) ||
+            current.RegistrationIdentity is not { } payload ||
+            receipt.GeneratedIdentity is { } emitted && !emitted.AsSpan().SequenceEqual(payload))
+            return false;
+        var ids = SqlWriteGeneratedIds.Decode(payload, Intent, FixtureNonce, expected.Length);
+        if (signed && !SqlServerAttachments.SignedPrimaryIds(current).SequenceEqual(
+                primaryIds.Length == 0 ? new[] { ids[0] } : primaryIds))
+            return false;
+        return RowsMatchGeneratedIds(current.Entries, ids, expected);
+    }
+
+    internal static bool RowsMatchGeneratedIds(IReadOnlyList<SqlServerAttachments.Entry> rows, long[] ids, FileProof[] expected)
+    {
+        if (ids.Length != expected.Length) return false;
+        var offsets = new Dictionary<long, int>(ids.Length);
+        for (var i = 0; i < ids.Length; i++) offsets.Add(ids[i], i);
+        foreach (var row in rows)
         {
-            var rows = current.Entries.Where(row => string.Equals(row.Path, proof.Path, StringComparison.Ordinal)).Take(2).ToArray();
-            if (rows.Length != 1) return false;
-            var row = rows[0];
-            if (new FileProof(row.Name, row.Path, row.Size, row.Role, row.IsPrimary, row.Note) != proof)
+            if (!offsets.Remove(row.Id, out var ordinal)) continue;
+            if (new FileProof(row.Name, row.Path, row.Size, row.Role, row.IsPrimary, row.Note) != expected[ordinal])
                 return false;
         }
-        return true;
+        return offsets.Count == 0;
+    }
+
+    internal byte[]? ReadConfirmedIdentity(SqlConnection conn, SqlTransaction tx, string nonce,
+        SqlServerAttachments.ScopedSnapshot snapshot, SqlWriteExecutionResult result, CancellationToken token)
+    {
+        _ = SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
+        if (!string.Equals(nonce, FixtureNonce, StringComparison.Ordinal) ||
+            snapshot.ContractId != contractId || snapshot.ObjectId != objectId ||
+            owner.Classify(snapshot.ContractId, snapshot.ObjectId, snapshot.Cursor) != AttachmentReadbackOwner.Relation.SameHistory)
+            return null;
+        return SqlWriteGeneratedIds.Read(conn, tx, Intent, expected.Length, token);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -96,7 +125,7 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var context = SqlServerAttachments.ReadContext(conn, tx, contractId);
+        var context = SqlServerAttachments.ReadContext(conn, tx, contractId, requireGeneratedIdentity: true);
         if (context.Archived || context.ObjectId != objectId ||
             !string.Equals(context.Folder, objectFolder, StringComparison.Ordinal))
             throw new SqlWriteDependencyException("Карточка, владелец или папка вложений изменились.");
@@ -159,6 +188,7 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
         }
         var change = intent.Changes.Single();
         return new(intent, [new(change.Target, SqlWriteValue.From(null),
-            SqlWriteValue.From(SqlActSignatureCommand.Digest(actual)))]);
+            SqlWriteValue.From(SqlActSignatureCommand.Digest(actual)))])
+        { GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, ids) };
     }
 }
