@@ -282,9 +282,110 @@ public sealed class SqlNoteFeedReadbackTests
         Assert.Empty(ignored.PurchasePositions);
         var priceGate = new SqlNoteFeedPublicationGate(new(7, [1], SqlPositionFeedFields.PurchasePrice), Cursor());
         var priceTicket = priceGate.TryBegin()!;
-        Assert.Empty(SqlNoteFeedReadback.Plan(priceTicket, Page(priceTicket, [Note(1)])).Positions);
-        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
-            SqlNoteFeedReadback.Plan(priceTicket, Page(priceTicket, [new SqlWriteTarget(SqlWriteEntity.Position, 999, "unit")])).State);
+        Assert.Empty(SqlNoteFeedReadback.Plan(priceTicket, Page(priceTicket, [Note(1)])).Targets);
+    }
+
+    [Theory]
+    [InlineData("name")]
+    [InlineData("unit")]
+    public void IdentityChangesOutsideFrozenSelectionNeedNoReadback(string field)
+    {
+        long[] selection = [1];
+        var gate = new SqlNoteFeedPublicationGate(new(7, selection, SqlPositionFeedFields.All), Cursor());
+        selection[0] = 999;
+        gate.SetPending(1, SqlPositionFeedFields.PurchasePrice, true);
+        var ticket = gate.TryBegin()!;
+        var page = Page(ticket, new[] { new SqlWriteTarget(SqlWriteEntity.Position, 999, field) });
+        var plan = SqlNoteFeedReadback.Plan(ticket, page);
+
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, plan.State);
+        Assert.Empty(plan.Targets);
+        Assert.Empty(plan.ProcurementTargets);
+        Assert.Equal((SqlPositionFeedFields)0, plan.ArticleFields);
+        Assert.True(gate.ConfirmPublished(new(ticket, page, plan.State, [])));
+        Assert.Same(page.Cursor, gate.Cursor);
+    }
+
+    [Theory]
+    [InlineData("name")]
+    [InlineData("unit")]
+    public void IdentityChangesRefreshEverySelectedOriginalAndDeferPendingInput(string field)
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1, 2], SqlPositionFeedFields.All), Cursor());
+        var target = new SqlWriteTarget(SqlWriteEntity.Position, 1, field);
+        gate.SetPending(2, SqlPositionFeedFields.PurchasePrice, true);
+        var ticket = gate.TryBegin()!;
+        var page = Page(ticket, [target]);
+        var plan = SqlNoteFeedReadback.Plan(ticket, page);
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, plan.State);
+        Assert.Equal(new[] { (1L, SqlPositionFeedFields.All) }, plan.Targets);
+        gate.Release(ticket);
+
+        gate.SetPending(1, SqlPositionFeedFields.WorkSell, true);
+        ticket = gate.TryBegin()!;
+        page = Page(ticket, [Note(2), target]);
+        plan = SqlNoteFeedReadback.Plan(ticket, page);
+        Assert.Equal(SqlNoteFeedRefreshState.DeferredPendingInput, plan.State);
+        Assert.Empty(plan.Targets);
+        Assert.True(gate.Reject(new(ticket, page, plan.State, [])));
+        Assert.Same(ticket.Cursor, gate.Cursor);
+    }
+
+    [Theory]
+    [InlineData("name")]
+    [InlineData("unit")]
+    public void ProcurementIdentityChangeOnlyResyncsForCapturedPosition(string field)
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1], SqlPositionFeedFields.OrderRef,
+            [(91L, 1L)]), Cursor());
+        var ticket = gate.TryBegin()!;
+        // 91 is a captured procurement ID, not a captured position ID.
+        var foreignPage = Page(ticket, new[] { new SqlWriteTarget(SqlWriteEntity.Position, 91, field) });
+        var foreign = SqlNoteFeedReadback.Plan(ticket, foreignPage);
+        Assert.Equal(SqlNoteFeedRefreshState.Ready, foreign.State);
+        Assert.Empty(foreign.Targets);
+        Assert.Empty(foreign.ProcurementTargets);
+        Assert.True(gate.ConfirmPublished(new(ticket, foreignPage, foreign.State, [])));
+
+        gate.SetPending(1, SqlPositionFeedFields.OrderRef, true);
+        ticket = gate.TryBegin()!;
+        var ownPage = Page(ticket, new[] { new SqlWriteTarget(SqlWriteEntity.Position, 1, field) });
+        var own = SqlNoteFeedReadback.Plan(ticket, ownPage);
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync, own.State);
+        var rejected = new SqlNoteFeedRefreshResult(ticket, ownPage, own.State, []);
+        Assert.False(gate.ConfirmPublished(rejected));
+        Assert.True(gate.Reject(rejected));
+        Assert.Same(ticket.Cursor, gate.Cursor);
+        Assert.Null(gate.TryBegin());
+    }
+
+    [Fact]
+    public void MembershipChangeOutsideFrozenSelectionRequiresResync()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1], SqlPositionFeedFields.PurchasePrice), Cursor());
+        var ticket = gate.TryBegin()!;
+        var page = Page(ticket, new[] { new SqlWriteTarget(SqlWriteEntity.Position, 999, "system_id") });
+        var plan = SqlNoteFeedReadback.Plan(ticket, page);
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync, plan.State);
+        Assert.Empty(plan.Targets);
+        Assert.True(gate.Reject(new(ticket, page, plan.State, [])));
+        Assert.Same(ticket.Cursor, gate.Cursor);
+        Assert.Null(gate.TryBegin());
+    }
+
+    [Theory]
+    [InlineData("name", 1)]
+    [InlineData("unit", 1)]
+    [InlineData("name", 999)]
+    [InlineData("unit", 999)]
+    public void FinancialCompleteWindowDoesNotInheritNarrowIdentityFiltering(string field, long id)
+    {
+        var view = SqlNoteFeedView.ForFinancialRows(7, [1], includeClientAmounts: true);
+        var gate = new SqlNoteFeedPublicationGate(view, Cursor());
+        var ticket = gate.TryBegin()!;
+        var page = Page(ticket, new[] { new SqlWriteTarget(SqlWriteEntity.Position, id, field) });
+        Assert.False(SqlFinancialArticleSnapshot.TryPlanWindow(ticket.Cursor, page, view.FinancialRows,
+            out _, includeClientAmounts: view.FinancialClientAmounts, contractId: view.ContractId));
     }
 
     [Fact]

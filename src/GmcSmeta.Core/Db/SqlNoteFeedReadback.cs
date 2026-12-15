@@ -205,6 +205,11 @@ public static class SqlNoteFeedReadback
                     fields = SqlPositionFeedProjection.GroupFor(target.Field);
                     if (fields == 0) return new(SqlNoteFeedRefreshState.RequiresResync, [], "UnsupportedNotificationScope");
                     positionId = target.Id;
+                    // Procurement originals also retain the exact position name/unit.
+                    // A plain-position read cannot replace those procurement witnesses.
+                    if (ticket.View.ProcurementPositions is not null &&
+                        target.Field is ("name" or "unit") && ticket.View.Positions.Contains(positionId))
+                        return new(SqlNoteFeedRefreshState.RequiresResync, [], "ProcurementPositionIdentityChanged");
                     destination = targets;
                     groups = SqlPositionFeedProjection.FieldGroups;
                 }

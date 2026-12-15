@@ -11,6 +11,16 @@ public sealed class EstimateMutationGateCompletionSourceTests
         return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
     }
 
+    private static void AssertOrdered(string source, params string[] fragments)
+    {
+        foreach (var fragment in fragments)
+        {
+            var index = source.IndexOf(fragment, StringComparison.Ordinal);
+            Assert.True(index >= 0, $"Expected source fragment in order: {fragment}");
+            source = source[(index + fragment.Length)..];
+        }
+    }
+
     [Fact]
     public void StageActionsRecheckActiveDocumentAndSelectionAtTheWriteGate()
     {
@@ -130,7 +140,20 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("_cellRecovery.Begin(new long[] { rowId }, field, input,", queue);
         Assert.Contains("_cellRecovery.RecordFailure(recovery, receipt.UnknownCommit, receipt.Error)", queue);
         Assert.Contains("_cellRecovery.RecordFailure(recovery, true, ex.Message)", queue);
-        Assert.Contains("if (!force && HasCellRecovery) return;", queue);
+        var detach = queue[queue.IndexOf("private void DetachSaveCloseGuard(", StringComparison.Ordinal)..
+            queue.IndexOf("private void SaveHost_Closed(", StringComparison.Ordinal)];
+        AssertOrdered(detach,
+            "if (!force && (HasCellRecovery || HasScopedCloseBarrier)) return;",
+            "_saveClosingHost.Closing -= SaveHost_Closing;",
+            "_saveAncestorCloseGuard?.Dispose();");
+        var barrier = queue[queue.IndexOf("private bool HasScopedCloseBarrier", StringComparison.Ordinal)..];
+        Assert.Contains("_scopedReadNonce is not null &&", barrier[..barrier.IndexOf(';')]);
+        Assert.Contains("(_scopedWritePending || ScopedQueuePending > 0 || _scopedUnresolved is not null ||", barrier[..barrier.IndexOf(';')]);
+        Assert.Contains("_scopedConfirmedReadback is not null || _scopedCellReadbacks.Count != 0 ||", barrier[..barrier.IndexOf(';')]);
+        Assert.Contains("_scopedStageReadbacks.Count != 0 || _saveAwaitingReadback || _stageReadbackRequired", barrier[..barrier.IndexOf(';')]);
+        var closing = queue[queue.IndexOf("private void SaveHost_Closing(", StringComparison.Ordinal)..];
+        AssertOrdered(closing, "if (HasScopedCloseBarrier)", "e.Cancel = true;", "return;",
+            "EstimateEditorPolicy.CloseDisposition(", "CloseAction.ConfirmWithoutReplay");
         Assert.Contains("_cellRecovery.Begin(ids, field, input, group.Name)", group);
         Assert.Contains("_cellRecovery.RecordFailure(recovery, dispatched, ex.Message)", group);
         Assert.Contains("if (acquired) _writeLock.Release();", group);
@@ -416,8 +439,51 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("TryGetInlineStageDisplayRow(row.Id, out var source)", inline);
         Assert.Contains("source.Qty, source.PerStage, index, change.Row.PerStage[index]", inline);
         Assert.Contains("!ReferenceEquals(source, current)", inline);
-        Assert.Contains("var cellBurstCurrent = !stage && _formulaPicks.Count == 0",formula);
-        Assert.Contains("stageCurrent || cellBurstCurrent ? 0 : System.Threading.Volatile.Read", formula);
+        var resolve = formula[formula.IndexOf("private bool ResolveEstimateFormulaEdit(", StringComparison.Ordinal)..
+            formula.IndexOf("private void EstimateFormula_Unloaded(", StringComparison.Ordinal)];
+        AssertOrdered(resolve,
+            "!ReferenceEquals(pinned.Cursor, _scopedCursor) || !CanEditScopedCell(pinned.Row, field)",
+            "!ReferenceEquals(original, current)).Any()",
+            "var stageCurrent = stage && _formulaStageSnapshot is not null &&",
+            "ReferenceEquals(_formulaStageSnapshot, _inlineStagesData) &&",
+            "_formulaRow is { } row && CanEditInlineStage(row, e.Column, out _);",
+            "var pending = System.Threading.Volatile.Read(ref _pendingWrites);",
+            "var references = EstimateCellFormula.References(editor.Text);",
+            "? _scopedCellBurst is not null || pending != 0",
+            ": _scopedCellBurst is null && pending != 0",
+            "return false;",
+            "!ScopedEstimateFormulaPickCurrent(pick)",
+            "return false;",
+            "values.Add(index, pick.Value);",
+            "EstimateCellFormula.ResolveInput(editor.Text, values, stage: false)",
+            "EstimateCellFormula.ResolveCommit(editor.Text, values,",
+            "_formulaRevision, stageCurrent ? _formulaStageSnapshot!.Revision : _serverRevision,",
+            "_serverConflict || stage && !stageCurrent, stageCurrent ? 0 : pending, stage);",
+            "if (resolved.Input is null)",
+            "return false;",
+            "if (scoped) scopedInput = resolved.Input;");
+        var pickGuard = formula[formula.IndexOf("private bool ScopedEstimateFormulaPickCurrent(", StringComparison.Ordinal)..
+            formula.IndexOf("private decimal? ReadEstimateFormulaValue(", StringComparison.Ordinal)];
+        AssertOrdered(pickGuard, "!ReferenceEquals(saved.Cursor, current.Cursor)",
+            "!ReferenceEquals(saved.Number, current.Number)",
+            "!ReferenceEquals(saved.StageSnapshot, current.StageSnapshot)",
+            "!ReferenceEquals(saved.StageRow, current.StageRow)", "return false;",
+            "ReadEstimateFormulaValue(pick.Row, pick.Column) == pick.Value");
+        var scopedCells = Source("EstimateView.ScopedCells.cs");
+        AssertOrdered(scopedCells,
+            "private bool ScopedCellBurstCurrent(",
+            "ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate)",
+            "ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce",
+            "burst.Connection == _sqlConnectionString",
+            "Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0)",
+            "? ScopedCellBurstCurrent(burst) && !row.IsGroup && IsScopedBurstField(field)",
+            "!burst.Pending.Contains((row.Id, field))");
+        var accept = scopedCells[scopedCells.IndexOf("private bool AcceptScopedCellBurst(", StringComparison.Ordinal)..
+            scopedCells.IndexOf("private async Task CollectScopedCellReceiptsAsync(", StringComparison.Ordinal)];
+        AssertOrdered(accept, "!ScopedCellInputReady(document, row, field)",
+            "!ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch)",
+            "reservation = _scopedOrder.Reserve();", "queue.EnqueueScoped(prepared, reservation);",
+            "burst.Accepted.Add(", "burst.Pending.Add((row.Id, field));");
         Assert.Contains("TryGetInlineStageDisplayRow(row.Id, out var source)", formula);
         Assert.Contains("_stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0", reload);
         Assert.Contains("if (!await RefreshInlineStagesAsync())", reload);
