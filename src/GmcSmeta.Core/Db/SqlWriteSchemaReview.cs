@@ -23,7 +23,11 @@ internal static class SqlWriteSchemaReview
         string ReferencedTable, string ReferencedColumn, int Ordinal, string DeleteAction,
         string UpdateAction, bool Disabled, bool Untrusted);
     internal sealed record IndexColumn(string Table, string Index, string Column, int Ordinal,
-        bool Primary, bool Unique, bool Disabled, bool Filtered, bool Included);
+        bool Primary, bool Unique, bool Disabled, bool Filtered, bool Included)
+    {
+        public bool IgnoreDuplicateKey { get; init; }
+        public bool Hypothetical { get; init; }
+    }
     internal sealed record Trigger(string Table, string Name, bool Disabled, bool InsteadOf, bool VisibleDefinition);
     internal sealed record Report(Header Environment, IReadOnlyList<Column> Columns,
         IReadOnlyList<ForeignKey> ForeignKeys, IReadOnlyList<IndexColumn> Indexes,
@@ -249,7 +253,7 @@ internal static class SqlWriteSchemaReview
             JOIN sys.tables rt ON rt.object_id=f.referenced_object_id JOIN sys.columns rc ON rc.object_id=rt.object_id AND rc.column_id=fc.referenced_column_id
             WHERE SCHEMA_NAME(t.schema_id)=N'dbo' ORDER BY t.name,f.name,fc.constraint_column_id;
             SELECT TOP(16385) t.name,i.name,c.name,CONVERT(int,ic.key_ordinal),i.is_primary_key,i.is_unique,
-                i.is_disabled,i.has_filter,ic.is_included_column
+                i.is_disabled,i.has_filter,ic.is_included_column,i.ignore_dup_key,i.is_hypothetical
             FROM sys.tables t JOIN sys.indexes i ON i.object_id=t.object_id
             JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id
             JOIN sys.columns c ON c.object_id=t.object_id AND c.column_id=ic.column_id
@@ -296,7 +300,8 @@ internal static class SqlWriteSchemaReview
         var foreignKeys = Read(r => new ForeignKey(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),
             r.GetString(4),r.GetString(5),r.GetInt32(6),r.GetString(7),r.GetString(8),r.GetBoolean(9),r.GetBoolean(10)));
         var indexes = Read(r => new IndexColumn(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt32(3),
-            r.GetBoolean(4),r.GetBoolean(5),r.GetBoolean(6),r.GetBoolean(7),r.GetBoolean(8)));
+            r.GetBoolean(4),r.GetBoolean(5),r.GetBoolean(6),r.GetBoolean(7),r.GetBoolean(8))
+            { IgnoreDuplicateKey = r.GetBoolean(9), Hypothetical = r.GetBoolean(10) });
         var triggers = Read(r => new Trigger(r.GetString(0),r.GetString(1),r.GetBoolean(2),r.GetBoolean(3),r.GetBoolean(4)));
         if (reader.NextResult()) throw new InvalidDataException("Unexpected schema metadata set.");
         token.ThrowIfCancellationRequested();
@@ -437,19 +442,26 @@ internal static class SqlWriteSchemaReview
         }
         foreach (var table in new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers", "acts", "act_lines",
             "tags", "trash", "attachments", "agreement_files", "change_log" })
-            if (!indexes.Where(i => i.Table == table && i.Primary && !i.Disabled && !i.Included)
+            if (!indexes.Where(i => i.Table == table && i.Primary && i.Unique && !i.Disabled && !i.Filtered && !i.Hypothetical && !i.Included)
                 .Select(i => (i.Column,i.Ordinal)).SequenceEqual(new[] { ("id",1) }))
                 blockers.Add("Unreviewed primary identity: " + table);
         // A bounded existing-row reader requires exactly one procurement row
         // per position, not a filtered or composite uniqueness promise.
         bool HasUniqueIdentity(string table, string column) => indexes
-            .Where(i => i.Table == table && i.Unique && !i.Disabled && !i.Filtered && !i.Included && i.Ordinal > 0)
+            .Where(i => i.Table == table && i.Unique && !i.Disabled && !i.Filtered && !i.Hypothetical && !i.Included && i.Ordinal > 0)
             .GroupBy(i => i.Index)
             .Any(g => g.Select(i => (i.Column,i.Ordinal)).SequenceEqual(new[] { (column,1) }));
         if (!HasUniqueIdentity("procurement","position_id"))
             blockers.Add("Missing unfiltered unique procurement position identity.");
         if (!HasUniqueIdentity("tags","key"))
             blockers.Add("Missing unfiltered unique tag key identity.");
+        // A second enabled unique index can silently skip a conflicting inserted row
+        // even when the expected PK/unique identity exists with IGNORE_DUP_KEY OFF.
+        var reviewedTables = Required32.Select(c => c.Table).ToHashSet(StringComparer.Ordinal);
+        foreach (var index in indexes.Where(i => reviewedTables.Contains(i.Table) &&
+            i.Unique && !i.Disabled && !i.Hypothetical && i.IgnoreDuplicateKey)
+            .Select(i => (i.Table,i.Index)).Distinct())
+            blockers.Add("Unreviewed IGNORE_DUP_KEY: " + index.Table + "." + index.Index);
         foreach (var trigger in triggers.Where(t => !t.Disabled))
             blockers.Add("Enabled trigger requires individual review: " + trigger.Table + "." + trigger.Name);
         return blockers;
