@@ -171,7 +171,7 @@ public partial class EstimateView
         // An explicit new click may create a fresh token, but must never
         // change what an existing token in the editor refers to.
         var existing = _formulaPicks.FirstOrDefault(p =>
-            ReferenceEquals(p.Value.Row, row) && ReferenceEquals(p.Value.Column, cell.Column) &&
+            ReferenceEquals(p.Value.Row, candidate.Row) && ReferenceEquals(p.Value.Column, candidate.Column) &&
             (!_formulaWasScoped || ScopedEstimateFormulaPickCurrent(p.Value)));
         var index = existing.Key;
         if (index == 0)

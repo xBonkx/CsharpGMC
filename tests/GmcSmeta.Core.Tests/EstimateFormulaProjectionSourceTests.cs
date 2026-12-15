@@ -58,6 +58,8 @@ public sealed class EstimateFormulaProjectionSourceTests
         Assert.True(capture >= 0 && focus > capture && afterFocus > focus && select > afterFocus &&
             afterSelect > select && register > afterSelect && insert > register && afterInsert > insert);
         Assert.Contains("_scopedCellBurst is null && ScopedEstimateFormulaPickCurrent(candidate)", pick);
+        Assert.Contains("ReferenceEquals(p.Value.Row, candidate.Row) && ReferenceEquals(p.Value.Column, candidate.Column)", pick);
+        Assert.DoesNotContain("cell.Column", pick[focus..]);
         Assert.Contains("generation == _formulaEditGeneration", pick);
         Assert.Contains("_formulaEditGeneration++;", code);
         Assert.Contains("!ReferenceEquals(sender, editor)", code);
