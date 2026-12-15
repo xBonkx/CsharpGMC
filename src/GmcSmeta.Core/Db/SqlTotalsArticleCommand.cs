@@ -770,11 +770,11 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         var noteColumns = ",note_before nvarchar(max) NULL" + (note is null ? "" : ",note_after nvarchar(max) NULL");
         var noteOutput = ",deleted.transport_note" + (note is null ? "" : ",inserted.transport_note");
         var noteSelect = note is null ? "" : ",note_before,note_after";
-        var protectedMetadata = "CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=@id " +
-            "AND (c.discount_percent=a.discount_before OR (c.discount_percent IS NULL AND a.discount_before IS NULL))" +
-            (note is null ? " AND ((CONVERT(varbinary(max),c.transport_note)=CONVERT(varbinary(max),a.note_before) " +
-                "AND DATALENGTH(c.transport_note)=DATALENGTH(a.note_before)) OR (c.transport_note IS NULL AND a.note_before IS NULL))" : "") +
-            ") THEN 1 ELSE 0 END)";
+        var protectedNote = note is null
+            ? "CONVERT(bit,CASE WHEN (CONVERT(varbinary(max),c.transport_note)=CONVERT(varbinary(max),a.note_before) " +
+                "AND DATALENGTH(c.transport_note)=DATALENGTH(a.note_before)) OR (c.transport_note IS NULL AND a.note_before IS NULL) " +
+                "THEN 1 ELSE 0 END)"
+            : "CONVERT(bit,1)";
         cmd.CommandText = "SET NOCOUNT ON; DECLARE @actual TABLE(" +
             string.Join(",", actualColumns.Select(c => c + " float NULL")) +
             ",locked_before bit NULL,mode_before nvarchar(max) NULL,discount_before float NULL" + noteColumns + "); UPDATE dbo.contracts SET " +
@@ -784,7 +784,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES " +
             string.Join(",", audit) + "; IF @@ROWCOUNT<>" + audit.Count.ToString(CultureInfo.InvariantCulture) +
             " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before" + noteSelect +
-            "," + protectedMetadata + " FROM @actual a;" +
+            ",a.discount_before,c.discount_percent," + protectedNote + " FROM @actual a JOIN dbo.contracts c ON c.id=@id;" +
             SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null,
                 original.LegalOwner is not null && !original.ExtendedOwner, original.ExtendedOwner) +
             (verifyActs ? SqlContractDiscountCommand.RatesSql(includeArticleDetails: verifyActDetails) : "") +
@@ -801,7 +801,10 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             ? null : reader.GetString(actualColumns.Length + 1));
         var actualNote = note is null ? null : new SqlWriteAppliedChange(note.Target,
             ReadText(actualColumns.Length + 2), ReadText(actualColumns.Length + 3));
-        var protectedMetadataUnchanged = reader.GetBoolean(actualColumns.Length + 2 + (note is null ? 0 : 2));
+        var metadataOrdinal = actualColumns.Length + 2 + (note is null ? 0 : 2);
+        var discountBefore = ReadValue(metadataOrdinal);
+        var discountAfter = ReadValue(metadataOrdinal + 1);
+        var protectedNoteUnchanged = reader.GetBoolean(metadataOrdinal + 2);
         if (reader.Read() || !reader.NextResult()) throw new InvalidDataException("Ambiguous totals article receipt.");
         // OUTPUT reflects the UPDATE, not later writes by contract or audit triggers.
         // Reuse the same bounded eligibility/identity projection after all DML.
@@ -836,7 +839,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             if (!final.Value(article).Equals(expected))
                 throw new SqlWriteDependencyException("Totals article verification changed a selected or unrelated value.");
         }
-        if (!protectedMetadataUnchanged)
+        if (!discountBefore.Equals(discountAfter) || !protectedNoteUnchanged)
             throw new SqlWriteDependencyException("Totals article verification changed unrelated financial metadata.");
         if (actualNote is not null && !actualNote.After.Equals(final.TransportNote))
             throw new SqlWriteDependencyException("Transport note verification changed the selected value.");
