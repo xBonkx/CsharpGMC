@@ -194,49 +194,58 @@ public partial class MainWindow
         // Preserve the receipt before the first fallible presentation read.
         // Recovery of a confirmed command never consults the journal or dispatches again.
         _objectHeaderPending=pending with {Confirmed=result};
-        var current=await command.IsConfirmedCurrentAsync(pending.Connection,pending.Cursor,_objectHeaderSession,result);
         bool SameShell()=>!_startupClosed && pending.Connection==_sqlConnectionString && pending.Nonce==ScopedShellNonce;
         if(!SameShell())
             throw new SqlWriteDependencyException("Вернитесь в исходное подключение для чтения результата.");
         bool SamePage()=>SameShell() && pending.NavigationGeneration==_estimateOpenGeneration && !_objectCardTransitionPending &&
             ReferenceEquals(PageHost.Content,ObjectPage) && _selectedObject?.Id==pending.ObjectId &&
             _openDocumentId is null && CurrentMode!=NavigationMode.Archive;
-        if(current && SamePage())
+        bool current;
+        if(SamePage())
         {
-            // Read the existing scoped card projection only once, then reuse it
-            // for the tree and the visible page. No fire-and-forget success.
+            // Prove the receipt and read the card in one Snapshot, not in two
+            // independently changing database views.
             var mode=CurrentMode;
             var displayed=RequireScopedShellCursor();
-            var fresh=await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection,pending.Nonce,(conn,tx,ct)=>
+            var read=await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection,pending.Nonce,(conn,tx,ct)=>
             {
                 var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
-                return Workspace.ReadScopedObjectNavigation(conn,tx,pending.ObjectId,null,cursor,ct,mode);
+                var matches=command.IsConfirmedCurrent(conn,tx,pending.Cursor,cursor,_objectHeaderSession,result,ct);
+                var navigation=matches ? Workspace.ReadScopedObjectNavigation(conn,tx,pending.ObjectId,null,cursor,ct,mode) : null;
+                return (Cursor:cursor,Current:matches,Navigation:navigation);
             },default);
-            if(!SamePage() || CurrentMode!=mode || !fresh.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+            if(!SamePage() || CurrentMode!=mode || !read.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
                 throw new SqlWriteDependencyException("Карточка изменилась во время чтения результата.");
-            PublishScopedObjectRows(fresh);
-            RefreshNavigation();
-            _objectHeaderPending=null;
-            if(SamePage()) ShowObject(fresh.Object,fresh); // existing owned snapshot path, without a second SQL card read
-        }
-        else
-        {
-            // Includes confirmed writes followed by peer deletion/archive or
-            // navigation to another document. Publish current navigation only.
-            await ReloadNavigationDataAsync(SameShell);
-            if(!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось при чтении результата.");
-            RefreshNavigation();
-            _objectHeaderPending=null;
-            if(SamePage())
+            current=read.Current;
+            if(read.Navigation is { } fresh)
             {
-                // A peer may have changed, archived or removed this object.
-                // Never leave its old writable card displayed as a current result.
-                if(_objects.FirstOrDefault(o=>o.Id==pending.ObjectId && !o.Archived) is { } fresh)
-                    ShowObject(fresh);
-                else ShowEmptyPage();
+                PublishScopedObjectRows(fresh);
+                RefreshNavigation();
+                _objectHeaderPending=null;
+                if(SamePage()) ShowObject(fresh.Object,fresh); // existing owned snapshot path, without a second SQL card read
+                StatusText.Text="Запись подтверждена и сверена с SQL.";
+                return;
             }
         }
-        StatusText.Text=current?"Запись подтверждена и сверена с SQL.":
+        else
+            current=await command.IsConfirmedCurrentAsync(pending.Connection,pending.Cursor,_objectHeaderSession,result);
+        if(!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось при чтении результата.");
+
+        // Includes confirmed writes followed by peer deletion/archive or
+        // navigation to another document. Publish current navigation only.
+        await ReloadNavigationDataAsync(SameShell);
+        if(!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось при чтении результата.");
+        RefreshNavigation();
+        _objectHeaderPending=null;
+        if(SamePage())
+        {
+            // A peer may have changed, archived or removed this object.
+            // Never leave its old writable card displayed as a current result.
+            if(_objects.FirstOrDefault(o=>o.Id==pending.ObjectId && !o.Archived) is { } fresh)
+                ShowObject(fresh);
+            else ShowEmptyPage();
+        }
+        StatusText.Text=current?"Запись подтверждена. Навигация обновлена.":
             "Запись подтверждена, но свойства объекта уже изменились.";
     }
 }
