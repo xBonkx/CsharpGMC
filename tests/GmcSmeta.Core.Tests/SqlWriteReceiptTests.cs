@@ -26,7 +26,7 @@ public sealed class SqlWriteReceiptTests
     {
         object?[] values = [null, "", "Примечание \uD800", true, (byte)3, (short)4, 5, 6L, 7.2500m,
             -0d, -0f, new DateTime(2026, 12, 13, 1, 2, 3, DateTimeKind.Utc),
-            new DateTimeOffset(2026, 12, 13, 1, 2, 3, TimeSpan.FromHours(10)), Guid.NewGuid()];
+            new DateTimeOffset(2026, 12, 13, 1, 2, 3, TimeSpan.FromHours(10)), Guid.Parse("00112233-4455-6677-8899-aabbccddeeff")];
         foreach (var value in values)
         {
             var intent = Intent(value, value);
@@ -35,6 +35,13 @@ public sealed class SqlWriteReceiptTests
             Assert.Equal(intent.ClientSessionId, decoded.ClientSessionId);
             Assert.Equal(intent.Changes[0].Expected, decoded.Changes[0].Before);
             Assert.Equal(intent.Changes[0].Desired, decoded.Changes[0].After);
+            if (value is Guid id)
+            {
+                var bytes = SqlWriteReceiptCodec.Encode(Actual(intent));
+                Assert.Equal(id.ToByteArray(), bytes[^16..]);
+                Assert.Equal((byte)12, bytes[^17]);
+                Assert.Throws<EndOfStreamException>(() => SqlWriteReceiptCodec.Decode(bytes[..^1], intent));
+            }
         }
     }
 

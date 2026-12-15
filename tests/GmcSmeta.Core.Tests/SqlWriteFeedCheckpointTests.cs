@@ -8,8 +8,8 @@ public sealed class SqlWriteFeedCheckpointTests
     [Fact]
     public void CheckpointPreservesCompletedAndPartialWatermarksAndRejectsDamage()
     {
-        var epoch = Guid.NewGuid();
-        var operation = Guid.NewGuid();
+        var epoch = Guid.Parse("00112233-4455-6677-8899-aabbccddeeff");
+        var operation = Guid.Parse("fedcba98-7654-3210-0123-456789abcdef");
         var complete = new SqlWriteFeedCursor(epoch, 10, 2, 123);
         var partial = new SqlWriteFeedCursor(epoch, 10, 2, 123, 20, 15, operation);
         foreach (var original in new[] { complete, partial })
@@ -17,6 +17,23 @@ public sealed class SqlWriteFeedCheckpointTests
             var bytes = SqlWriteFeedCheckpointCodec.Encode(original);
             var decoded = SqlWriteFeedCheckpointCodec.Decode(bytes);
             Assert.Equal(105, bytes.Length);
+            // Independent historical v1 body: BinaryWriter primitives and
+            // Guid.ToByteArray, not the new shared writer.
+            using var legacy = new MemoryStream();
+            using var writer = new BinaryWriter(legacy);
+            writer.Write(1);
+            writer.Write(original.ProtocolEpoch.ToByteArray());
+            writer.Write(original.Version);
+            writer.Write(original.TrackingStartVersion);
+            writer.Write(original.JournalTableObjectId);
+            writer.Write(original.IsPartial);
+            writer.Write(original.WindowUpper ?? -1);
+            writer.Write(original.AfterVersion);
+            writer.Write((original.AfterOperation ?? Guid.Empty).ToByteArray());
+            var body = legacy.ToArray();
+            Assert.Equal(73, body.Length);
+            Assert.Equal(body.Concat(SHA256.HashData(body)).ToArray(), bytes);
+            Assert.Equal(bytes, SqlWriteFeedCheckpointCodec.Encode(decoded));
             Assert.Equal(original.ProtocolEpoch, decoded.ProtocolEpoch);
             Assert.Equal(original.Version, decoded.Version);
             Assert.Equal(original.TrackingStartVersion, decoded.TrackingStartVersion);

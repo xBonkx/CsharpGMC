@@ -35,19 +35,35 @@ internal static class SqlWriteBinaryCodec
         Guid operation, Guid session, Guid? epoch, string fingerprint)
     {
         writer.Write(version);
-        writer.Write(operation.ToByteArray());
-        writer.Write(session.ToByteArray());
-        if (epoch is Guid value) writer.Write(value.ToByteArray());
+        WriteGuid(writer, operation);
+        WriteGuid(writer, session);
+        if (epoch is Guid value) WriteGuid(writer, value);
         writer.Write(Convert.FromHexString(fingerprint));
     }
 
     internal static bool MatchesJournalIdentity(BinaryReader reader, int version,
         Guid operation, Guid session, Guid? epoch, string fingerprint) =>
         reader.ReadInt32() == version &&
-        new Guid(Bytes(reader, 16)) == operation &&
-        new Guid(Bytes(reader, 16)) == session &&
-        (!epoch.HasValue || new Guid(Bytes(reader, 16)) == epoch.Value) &&
+        ReadGuid(reader) == operation &&
+        ReadGuid(reader) == session &&
+        (!epoch.HasValue || ReadGuid(reader) == epoch.Value) &&
         Convert.ToHexString(Bytes(reader, 32)) == fingerprint;
+
+    // Guid's default mixed-endian binary representation is the historical
+    // v1/v2 layout. Use a fixed stack buffer, never a new 16-byte array.
+    internal static void WriteGuid(BinaryWriter writer, Guid value)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        if (!value.TryWriteBytes(bytes)) throw new InvalidOperationException("GUID encoding size mismatch.");
+        writer.Write(bytes);
+    }
+
+    internal static Guid ReadGuid(BinaryReader reader)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        reader.BaseStream.ReadExactly(bytes);
+        return new Guid(bytes);
+    }
 
     private static string CanonicalDecimal(decimal value) => value.ToString("G29", CultureInfo.InvariantCulture);
 
@@ -151,7 +167,7 @@ internal static class SqlWriteBinaryCodec
             case float number: writer.Write((byte)9); writer.Write(BitConverter.SingleToInt32Bits(number)); break;
             case DateTime date: writer.Write((byte)10); writer.Write(date.ToBinary()); break;
             case DateTimeOffset date: writer.Write((byte)11); writer.Write(date.Ticks); writer.Write(date.Offset.Ticks); break;
-            case Guid id: writer.Write((byte)12); writer.Write(id.ToByteArray()); break;
+            case Guid id: writer.Write((byte)12); WriteGuid(writer, id); break;
             default: throw new InvalidOperationException("Unsupported request scalar.");
         }
     }
@@ -195,7 +211,7 @@ internal static class SqlWriteBinaryCodec
             9 => BitConverter.Int32BitsToSingle(reader.ReadInt32()),
             10 => DateTime.FromBinary(reader.ReadInt64()),
             11 => new DateTimeOffset(reader.ReadInt64(), TimeSpan.FromTicks(reader.ReadInt64())),
-            12 => new Guid(Bytes(reader, 16)),
+            12 => ReadGuid(reader),
             _ => throw new InvalidDataException("Unknown scalar encoding.")
         };
         return SqlWriteValue.From(value);

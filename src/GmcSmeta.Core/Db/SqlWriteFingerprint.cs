@@ -13,11 +13,11 @@ internal static class SqlWriteFingerprint
         {
             // Existing v1 intents retain their encoding; admitted execution requires the epoch-bound v2 form.
             writer.Write(request.ProtocolEpoch.HasValue ? (byte)2 : (byte)1);
-            writer.Write(request.OperationId.ToByteArray());
-            writer.Write(request.ClientSessionId.ToByteArray());
-            if (request.ProtocolEpoch is Guid epoch) writer.Write(epoch.ToByteArray());
+            SqlWriteBinaryCodec.WriteGuid(writer, request.OperationId);
+            SqlWriteBinaryCodec.WriteGuid(writer, request.ClientSessionId);
+            if (request.ProtocolEpoch is Guid epoch) SqlWriteBinaryCodec.WriteGuid(writer, epoch);
             writer.Write(request.AtomicGroupId.HasValue);
-            if (request.AtomicGroupId is Guid group) writer.Write(group.ToByteArray());
+            if (request.AtomicGroupId is Guid group) SqlWriteBinaryCodec.WriteGuid(writer, group);
             SqlWriteBinaryCodec.Text(writer, request.Kind);
             writer.Write(request.Changes.Count);
             foreach (var change in request.Changes)
