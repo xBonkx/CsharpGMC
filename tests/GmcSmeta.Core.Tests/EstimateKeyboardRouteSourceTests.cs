@@ -21,6 +21,27 @@ public sealed class EstimateKeyboardRouteSourceTests
     }
 
     [Fact]
+    public void ScopedIndentPinsExactDisplayedTargetBeforeEditorCallbacks()
+    {
+        var route = Source("EstimateView.ScopedIndent.cs");
+        Assert.Contains("_scopedCursor is { IsPartial: false }", route);
+        Assert.Contains("ReferenceEquals(EstimateGrid.CurrentItem, row)", route);
+        Assert.Contains("SqlPositionIndentCommand.SupportsOwner(identity)", route);
+        var capture = route.IndexOf("var owner = _scopedSession;", StringComparison.Ordinal);
+        var commit = route.IndexOf("GridEditInteraction.TryCommitEditor(EstimateGrid)", StringComparison.Ordinal);
+        var prepare = route.IndexOf("SqlPositionIndentCommand.CreateOwnedSchema32(nonce, original", StringComparison.Ordinal);
+        var submit = route.IndexOf("await SubmitScopedEstimateAsync", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && commit > capture && prepare > commit && submit > prepare);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", route);
+        Assert.Contains("ReferenceEquals(identity, _scopedStructureIdentity)", route);
+        Assert.Contains("owner == _scopedSession && connection == _sqlConnectionString", route);
+        Assert.Contains("!TryCaptureScopedIndent(snapshot, row, makeSub, out var original)", route);
+        Assert.Contains("if (!Current())", route);
+        Assert.Contains("CanStartScopedIndent", Source("EstimateView.TemporaryView.cs"));
+        Assert.Contains("CanStartScopedIndent", Source("EstimateView.Undo.cs"));
+    }
+
+    [Fact]
     public void SectionKeyboardCommandsUseExistingGuardedRoutes()
     {
         var source = Source("EstimateView.Undo.cs");
