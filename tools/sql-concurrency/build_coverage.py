@@ -60,6 +60,11 @@ RULES = [
     ("src/GmcSmeta.Core/Db/SqlActPropertiesCommand.cs", {"ReadNative"}, "acts", "32", "", None),
     ("src/GmcSmeta.Core/Db/SqlActQuantityCommand.cs", {"Apply", "ReadRows"}, "acts", "32", "26", None),
     ("src/GmcSmeta.Core/Db/SqlAttachmentRegisterCommand.cs", {"Apply", "Validate"}, "files-technical", "35", "33", None),
+    # R50.05: new owned import and file metadata paths, reviewed by exact owner.
+    # A wrapper without direct SQL evidence is still U, not proof of read-only.
+    ("src/GmcSmeta.Core/Db/SqlExcelAppendCommand.cs", {"ReadOriginal", "RequireIndependent", "ExistingDigest", "ImportedDigest", "DigestRows", "Apply", "ReadAddedIds", "WriteMarker", "ReadMarker", "ReadReceiptValues"}, "import", "34", "29", None),
+    ("src/GmcSmeta.Core/Db/SqlAttachmentMetadataCommand.cs", {"Validate", "Apply"}, "files-technical", "35", "33", None),
+    ("src/GmcSmeta.Core/Db/SqlAgreementPdfRegisterCommand.cs", {"Validate", "Apply"}, "files-technical", "35", "33", None),
     ("src/GmcSmeta.Core/Db/SqlContractDiscountCommand.cs", {"Read", "ReadRates"}, "acts", "32", "26", None),
     ("src/GmcSmeta.Core/Db/SqlRootPositionInsertCommand.cs", {"Read", "ReadCreatedId", "RemoveExactOwnRoot", "ReadRemovedId"}, "structure", "29", "", None),
     ("src/GmcSmeta.Core/Db/SqlEmptyObjectAgreementCreate.cs", {"Apply", "VerifyCreated"}, "cards", "33", "", None),

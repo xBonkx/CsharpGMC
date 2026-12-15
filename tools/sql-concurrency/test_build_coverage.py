@@ -140,6 +140,28 @@ class CoverageChecks(unittest.TestCase):
         self.assertEqual(self.generate([method("SqlRootPositionInsertCommand/FutureWriter",
                                              "ExecuteNonQuery", file=file)]), (1, None))
 
+    def test_owned_import_and_file_metadata_owners_remain_bounded(self):
+        for name, members, assignment, family in (
+            ("SqlExcelAppendCommand",
+             ("ReadOriginal", "RequireIndependent", "ExistingDigest", "ImportedDigest",
+              "DigestRows", "Apply", "ReadAddedIds", "WriteMarker", "ReadMarker", "ReadReceiptValues"),
+             "34", "import"),
+            ("SqlAttachmentMetadataCommand", ("Validate", "Apply"), "35", "files-technical"),
+            ("SqlAgreementPdfRegisterCommand", ("Validate", "Apply"), "35", "files-technical"),
+        ):
+            file = f"src/GmcSmeta.Core/Db/{name}.cs"
+            for member in members:
+                with self.subTest(name=name, member=member):
+                    kind = "ExecuteNonQuery" if member in ("RequireIndependent", "WriteMarker") else "GenericExecutionCandidate"
+                    code, result = self.generate([method(f"{name}/{member}", kind, file=file)])
+                    self.assertEqual(code, 0)
+                    row = next(csv.DictReader(io.StringIO(result)))
+                    self.assertEqual((row["Assignment"], row["Family"]), (assignment, family))
+                    self.assertEqual(row["Kind"], "W" if kind == "ExecuteNonQuery" else "U")
+                    self.assertEqual(row["Cross"], "19;36;29" if kind == "ExecuteNonQuery" else "19")
+            self.assertEqual(self.generate([method(f"{name}/FutureWriter", "ExecuteNonQuery", file=file)],
+                                           existing="previous report"), (1, "previous report"))
+
     def test_multi_family_file_overrides(self):
         for owner, file, assignment in [
             ("Db/DeleteMovement", "src/GmcSmeta.Core/Db/SqlServerProcurement.cs", "28"),
