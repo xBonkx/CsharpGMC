@@ -244,6 +244,10 @@ public sealed class ProcurementReadLifecycleTests
         Assert.DoesNotContain("_scopedBuyHistoryCursor = null;", loader);
         Assert.DoesNotContain("_scopedBuyHistoryCursor = null;", Read("ProcurementPane.Incremental.cs"));
         Assert.Contains("!ReferenceEquals(observed, _scopedBuyHistoryCursor)", Read("ProcurementPane.Incremental.cs"));
+        Assert.Contains("_buyEditSnapshot is not null || _buyCellSession is not null || HasUnsubmittedBuyDetails()", loader);
+        Assert.Contains("!requiredReadback && HasUnsubmittedBuyDetails()", loader);
+        Assert.Contains("observed is null || !observed.IsCompletedContinuationOf(scoped.Cursor)", loader);
+        Assert.Contains("row.SnapshotRow ?? throw new InvalidOperationException(\"Нет исходной строки закупок.\"), observed!, token)", loader);
         Assert.Contains("HasPublishedBuySnapshot", Read("ProcurementPane.Filtering.cs"));
         var exports = Read("ProcurementPane.Exports.cs");
         Assert.Contains("ScopedBuyReportReady", exports);
