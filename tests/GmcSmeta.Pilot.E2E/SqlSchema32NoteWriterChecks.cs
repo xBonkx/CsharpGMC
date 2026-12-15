@@ -294,6 +294,36 @@ internal static class SqlSchema32NoteWriterChecks
                 DECLARE @extra bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.procurement(position_id,stage) VALUES(@component,N'plan'),(@extra,N'plan');
                 """,tx);
+            // Dedicated ordinary KP supplier-clear fixture. The two roots
+            // and explicit component share a group key but only roots are
+            // members of the displayed aggregate; no other fixture is changed.
+            Exec("""
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                    archived,form,works_start)
+                    VALUES(N'S1 material clear object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+                DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by)
+                    VALUES(@obj,N'kp',N'S1 material clear KP',N'',N'',N'',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'');
+                DECLARE @doc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@doc,N'S1 material clear section',0,N'',N'');
+                DECLARE @sys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order])
+                    VALUES(@sys,N'S1 clear material',N'шт',1,10,0,0);
+                DECLARE @root bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order],parent_id)
+                    VALUES(@sys,N'S1 clear material',N'шт',1,2,0,1,@root),
+                          (@sys,N'S1 clear material',N'шт',1,10,0,2,NULL);
+                INSERT dbo.procurement(position_id,supplier_id,source,stage)
+                    SELECT p.id,s.id,CASE WHEN p.parent_id IS NULL THEN N'buy' ELSE N'shop' END,N'plan'
+                    FROM dbo.positions p CROSS JOIN dbo.suppliers s
+                    WHERE p.system_id=@sys AND s.name=N'S1 fixture supplier';
+                IF @@ROWCOUNT<>3 THROW 51007,'Missing exact material supplier fixture',1;
+                """,tx);
             // A legal procurement source may have ordinary/rest stage copies.
             // Separate from the unstaged legal financial/act fixtures.
             Exec("""
