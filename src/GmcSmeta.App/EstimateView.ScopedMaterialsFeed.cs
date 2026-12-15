@@ -20,12 +20,12 @@ public partial class EstimateView
         SqlTotalsArticleOriginal? Articles);
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
-        string nonce, int contract, SqlWriteFeedCursor cursor, CancellationToken token)
+        string nonce, int contract, string kind, SqlWriteFeedCursor cursor, CancellationToken token)
     {
         var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token);
         SqlTotalsArticleOriginal? articles = null;
-        try { articles = SqlTotalsArticleOriginal.Read(conn, tx, contract, token,
-            schema32Fixture: true, includeTransportNote: true); }
+        try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
+            includeTransportNote: true); }
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
         return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token), articles);
     }
@@ -72,6 +72,7 @@ public partial class EstimateView
         var token = cancellation.Token;
         var connection = _sqlConnectionString;
         var contract = _contractId;
+        var kind = _doc.Kind;
         var version = _materialsLoadVersion;
         var visit = _materialsFeedVisit;
         var revision = _materialsRevision;
@@ -98,7 +99,7 @@ public partial class EstimateView
                 var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                     probeCursor: probeCursor, probeKinds: probeKinds);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)
-                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, checkpoint.Cursor, ct) : null;
+                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint.Cursor, ct) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!Current()) return;
