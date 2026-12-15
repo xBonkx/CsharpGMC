@@ -54,7 +54,9 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("after.PositionalSmr ?? throw new InvalidDataException(", quantity);
         Assert.Contains("!current.OtherLines.SequenceEqual(original.OtherLines)", quantity);
         Assert.Contains("!current.FixedExtras.SequenceEqual(original.FixedExtras)", quantity);
-        Assert.Contains("SqlActSignatureCommand.Digest(current.LinkedExtraEvidence)!=SqlActSignatureCommand.Digest(original.LinkedExtraEvidence)", quantity);
+        Assert.Contains("!SqlActExtraCommand.SameFormulaEvidence(displayed.LinkedExtraEvidence,current.LinkedExtraEvidence)", quantity);
+        Assert.Contains("!SqlActExtraCommand.SameFormulaEvidence(current.LinkedExtraEvidence,original.LinkedExtraEvidence)", quantity);
+        Assert.Contains("!SqlActExtraCommand.SameFormulaEvidence(after.LinkedExtraEvidence,current.LinkedExtraEvidence)", quantity);
         Assert.Contains("!Equals(current.PositionalSmr,original.PositionalSmr)", quantity);
         Assert.Contains("!after.FixedExtras.SequenceEqual(ExpectedExtras(current,extraPlan)) ||", quantity);
         Assert.Contains("after.Rows.Any(row=>!row.SameNative(expectedRows[row.PositionId]))", quantity);
@@ -82,4 +84,23 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("var history=pending.Direction<0 ? _scopedRedo : _scopedUndo;", scoped);
         Assert.Contains("history.Add(new(pending.Command,result));", scoped);
     }
+
+    [Fact]
+    public void QuantityReceiptReadbackChecksBothRatesInTheExistingSnapshot()
+    {
+        var readback=Read("GmcSmeta.Core/Db/SqlActReceiptReadback.cs");
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn,tx)",readback);
+        Assert.Contains("quantity?.ReceiptOrdinaryRates().ToDictionary(r=>r.PositionId)",readback);
+        Assert.Contains("quantity?.ReceiptExtraRates().ToDictionary(r=>r.LineId)",readback);
+        Assert.Contains("ordinaryRates?.Keys.Any(id=>!positions.ContainsKey(id))",readback);
+        Assert.Contains("extraRates?.Keys.Any(id=>!lines.ContainsKey(id))",readback);
+        Assert.Contains("al.qty,al.qty_formula,al.price,p.system_id,al.work_price",readback);
+        Assert.Contains("rates.Price is null ? hasLine",readback);
+        Assert.Contains("!witness.Matches(reader,14,rates.Price)",readback);
+        Assert.Contains("!witness.Matches(reader,15,rates.WorkPrice!)",readback);
+        Assert.Contains("!witness.Matches(reader,7,rates.Price)",readback);
+        Assert.Contains("!witness.Matches(reader,9,rates.WorkPrice)",readback);
+        Assert.Contains("ordinaryRates?.ContainsKey(id)!=true",readback);
+    }
+
 }
