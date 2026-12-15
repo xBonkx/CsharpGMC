@@ -1,6 +1,6 @@
 16.12.2026 — IN PROGRESS / CLAIM: R58.06 — s01-r5806-feed116-1612 (main; estimate КП and КС-2 forced/idle changed-window refresh history-basis guard: HistoryLost must clear the local scoped Undo/Redo only after settled publication and before new originals/cursor, no new SQL round trips/DDL/writer; focused source/unit test only, no other agents' owners, no live SQL/WPF/Pilot run).
 
-15.12.2026 — IN PROGRESS / CLAIM: R49.02 — s01-chat-r4902-meta-b7e4 (main; SqlServerWorkspace.EmptyFolder.cs, exact empty-folder metadata command/receipt and its existing targeted checks; no changes to other object lifecycle owners, admission manifests or working DB).
+15.12.2026 — R49.02 PARTIAL / RELEASED (s01-chat-r4902-meta-b7e4): [PR #185](https://github.com/xBonkx/CsharpGMC/pull/185) merged `894c6d26`. Native exact metadata terminal proof now follows journal INSERT before COMMIT, without extra SQL commands. +13/-5 product, +57/-0 tests. 15/15 static, 5/5 main blobs; SDK/checkout/live SQL/WPF unavailable. Scoped object deletion cleanup and runtime remain open. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026, 06:30-D — S-01 PARTIAL: R53.07, R58.06. Закупочная сверка имени и единицы, точные регрессии очереди КП. [Результаты и остаток](docs/S1_REMAINING_STEPS_20261214.md#s01-check-1612-06-30-d).
 
