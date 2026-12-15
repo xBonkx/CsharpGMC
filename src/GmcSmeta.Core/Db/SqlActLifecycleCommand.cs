@@ -305,17 +305,38 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     }
 
     internal static string CreationMarker(Guid operation)=>" [S-01:"+operation.ToString("N")+"]";
-    private static long ReadCreatedId(SqlConnection conn,SqlTransaction tx,long contractId,Guid operation)
+    private static long ReadCreatedId(SqlConnection conn,SqlTransaction tx,long contractId,Guid operation,
+        bool verifyCreatedFields=false,long? previousId=null)
     {
         // The existing create audit row is written atomically with the new
         // act and journal. Never infer identity from MAX(id) or next number.
+        // On the write path also prove native DS inheritance and empty note,
+        // not the normalized display strings. Recovery only checks identity:
+        // a subsequent legitimate edit must not invalidate a committed ID.
+        var predecessor=verifyCreatedFields ?
+            " LEFT JOIN dbo.acts p ON p.id=@previous AND p.contract_id=a.contract_id " : "";
+        var fields=verifyCreatedFields ? """
+             AND DATALENGTH(a.note)=0
+             AND (@previous IS NULL OR p.id IS NOT NULL)
+             AND DATALENGTH(a.ds_no)=DATALENGTH(ISNULL(p.ds_no,N''))
+             AND CONVERT(varbinary(max),a.ds_no)=CONVERT(varbinary(max),ISNULL(p.ds_no,N''))
+             AND DATALENGTH(a.ds_extra)=DATALENGTH(ISNULL(p.ds_extra,N''))
+             AND CONVERT(varbinary(max),a.ds_extra)=CONVERT(varbinary(max),ISNULL(p.ds_extra,N''))
+             AND ((@previous IS NULL AND DATALENGTH(a.ds_date)=0)
+               OR (@previous IS NOT NULL AND ((a.ds_date IS NULL AND p.ds_date IS NULL)
+                 OR (DATALENGTH(a.ds_date)=DATALENGTH(p.ds_date)
+                   AND CONVERT(varbinary(max),a.ds_date)=CONVERT(varbinary(max),p.ds_date)))))
+            """ : "";
         using var cmd=new SqlCommand("SELECT TOP(2) l.entity_id,CONVERT(bit,CASE WHEN EXISTS("+
-            "SELECT 1 FROM dbo.acts a WHERE a.id=l.entity_id AND a.contract_id=@cid) THEN 1 ELSE 0 END) "+
+            "SELECT 1 FROM dbo.acts a"+predecessor+" WHERE a.id=l.entity_id AND a.contract_id=@cid "+
+            fields+") THEN 1 ELSE 0 END) "+
             "FROM dbo.change_log l WHERE l.contract_id=@cid AND l.entity=N'act' "+
             "AND l.action=N'create' AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker",
             conn,tx);
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=CreationMarker(operation);
+        if(verifyCreatedFields)
+            cmd.Parameters.Add("@previous",SqlDbType.BigInt).Value=(object?)previousId??DBNull.Value;
         using var reader=cmd.ExecuteReader();
         if(!reader.Read()) throw new SqlWriteDependencyException("Не найден точный ID созданной КС.");
         var id=SqlInteger.ReadInt64(reader,0);
@@ -382,14 +403,18 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 created.Transport!=0m || created.Pnr!=0m || created.GrossAdjustmentCents!=0 || created.RowsExact ||
                 created.DsNo!=(previous?.DsNo??"") || created.DsDate!=(previous?.DsDate??"") ||
                 created.DsExtra!=(previous?.DsExtra??"") ||
-                ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId)!=id)
+                ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId,
+                    verifyCreatedFields:true,previousId:previous?.Id)!=id)
                 throw new InvalidDataException("Новая КС не соответствует подтверждённой операции.");
             var createdHeader=SqlActChargeOriginal.ReadGroup(conn,tx,creation.ContractId,id,[SqlActChargeField.Pnr],
                 requireUnstaged:true,captureUnselected:true).Single();
             if(!createdHeader.Value.Equals(SqlWriteValue.From(0d)) ||
                 createdHeader.UnselectedAmounts.Any(amount=>!amount.Equals(SqlWriteValue.From(0d))) ||
-                createdHeader.Identity.Discount!=current.ContractDiscount ||
-                createdHeader.Identity.ContractDiscount!=current.ContractDiscount ||
+                createdHeader.Identity.Epoch!=current.Epoch ||
+                createdHeader.Identity.AgreementId!=current.AgreementId ||
+                createdHeader.Identity.AgreementVersion!=current.AgreementVersion ||
+                BitConverter.DoubleToInt64Bits(createdHeader.Identity.Discount)!=BitConverter.DoubleToInt64Bits(current.ContractDiscount) ||
+                BitConverter.DoubleToInt64Bits(createdHeader.Identity.ContractDiscount)!=BitConverter.DoubleToInt64Bits(current.ContractDiscount) ||
                 createdHeader.Identity.DiscountOverride || createdHeader.Identity.ManualTotalCents!=-1 ||
                 createdHeader.Identity.SectionJson.Length!=0 || createdHeader.Identity.SmrBySystem)
                 throw new InvalidDataException("Новая КС не унаследовала точные исходные суммы и скидку договора.");
