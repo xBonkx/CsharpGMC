@@ -183,6 +183,22 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || StaleTarget()", host);
         Assert.Contains("editor.BindOwnedLinkedSchema32ReadOnlyAsync", host);
         Assert.Contains("target.OverviewDocumentId, target.AgreementId, target.Act, target.Cursor", host);
+        var linkedPopup = host[host.IndexOf("private bool OpenOwnedLinkedKs2(", StringComparison.Ordinal)
+            ..host.IndexOf("private Window CreateOwnedKsWindow(", StringComparison.Ordinal)];
+        var unhook = linkedPopup.IndexOf("StopWatchingLaunch();", StringComparison.Ordinal);
+        var recheck = linkedPopup.IndexOf("launchInvalidated || StaleTarget() || !ReferenceEquals(popup.Owner, Window.GetWindow(this))",
+            StringComparison.Ordinal);
+        var bind = linkedPopup.IndexOf("await editor.BindOwnedLinkedSchema32ReadOnlyAsync", StringComparison.Ordinal);
+        Assert.True(unhook >= 0 && recheck > unhook && bind > recheck);
+        Assert.Contains("popup.Close();", linkedPopup[recheck..bind]);
+        var cleanup = linkedPopup[linkedPopup.IndexOf("popup.Closed +=", StringComparison.Ordinal)..];
+        Assert.Contains("StopWatchingLaunch();", cleanup);
+        Assert.Contains("popup.Content = null;", cleanup);
+        Assert.Contains("if (!ActsPage.IsVisible) launchInvalidated = true;", linkedPopup);
+        Assert.Contains("ActsPage.IsVisibleChanged -= PageVisibilityChanged;", linkedPopup);
+        Assert.Contains("Unloaded -= WorkspaceUnloaded;", linkedPopup);
+        Assert.Contains("catch { StopWatchingLaunch(); throw; }", linkedPopup);
+
         Assert.DoesNotContain("editor.Bind(", host);
         Assert.DoesNotContain("BindOwnedSchema32ReadOnlyAsync", host);
         var view = Source("AllContractActsWindow.xaml.cs");

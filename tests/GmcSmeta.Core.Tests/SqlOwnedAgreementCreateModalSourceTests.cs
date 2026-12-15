@@ -79,6 +79,20 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
     }
 
     [Fact]
+    public void EmptyObjectIsRecheckedAfterAuditButNotRequiredToRecoverAConfirmedCommit()
+    {
+        var command=Source("Db/SqlOwnedEmptyAgreementCreate.cs","GmcSmeta.Core");
+        var audit=command.IndexOf("log.ExecuteNonQuery()",StringComparison.Ordinal);
+        var proof=command.IndexOf(
+            "VerifyCreated(conn,tx,original.ObjectId,createdId,desired,requireEmptyObject:true)",StringComparison.Ordinal);
+        var receipt=command.IndexOf("return new(intent",StringComparison.Ordinal);
+        Assert.True(audit>=0 && proof>audit && receipt>proof);
+        var recovery=command[command.IndexOf("private long ReadExactCreatedId(",StringComparison.Ordinal)..];
+        Assert.Contains("VerifyCreated(conn,tx,original.ObjectId,id,desired)",recovery);
+        Assert.DoesNotContain("requireEmptyObject:true",recovery);
+    }
+
+    [Fact]
     public void OwnedAgreementCreationCapturesIdentityWithoutBareOutputAgainstGuardedTable()
     {
         var helper=Source("Db/SqlEmptyObjectAgreementCreate.cs","GmcSmeta.Core");

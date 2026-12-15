@@ -100,8 +100,9 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
         }
         if(ReadCreatedId(conn,tx,original.ObjectId,intent.OperationId)!=createdId)
             throw new InvalidDataException("Неверный ID нового юридического договора.");
-        // The marker is DML too. Reread native fields after its triggers run.
-        _=SqlEmptyObjectAgreementCreate.VerifyCreated(conn,tx,original.ObjectId,createdId,desired);
+        // The marker is DML too. After its triggers, prove that both the
+        // new agreement and the original empty document membership are intact.
+        _=SqlEmptyObjectAgreementCreate.VerifyCreated(conn,tx,original.ObjectId,createdId,desired,requireEmptyObject:true);
         var change=intent.Changes.Single();
         return new(intent,[new(change.Target,SqlWriteValue.From(null),SqlWriteValue.From(intent.OperationId.ToString("N")))]);
     }
