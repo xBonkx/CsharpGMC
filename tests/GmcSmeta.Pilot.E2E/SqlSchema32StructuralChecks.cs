@@ -262,6 +262,8 @@ internal static class SqlSchema32StructuralChecks
             !directEdit.PrepareScope(directEdit.Intent).ConflictsWith(same.PrepareScope(same.Intent)),
             "Direct system scopes are not independent or own a mode write.");
         var staleDirect=DirectEdit(pricedOriginal,55m,peer);
+        var directSnapshot=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
+        var directGate=new SqlNoteFeedPublicationGate(directSnapshot.View,directSnapshot.Cursor);
         var directAck=Applied(directEdit.Intent,directEdit);
         var peerAck=Applied(peerEdit.Intent,peerEdit);
         Check(directAck.Receipt?.Changes.Count==1 &&
@@ -269,6 +271,10 @@ internal static class SqlSchema32StructuralChecks
             Direct(pricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(31.25d)) &&
             Direct(unpricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(7.5d)),
             "Direct system CAS or independent unpriced write failed.");
+        var directRefresh=Await(directSnapshot.ReadNextOwnedSchema32Async(cs,nonce,directGate.TryBegin()!));
+        Check(directRefresh.Next is null && directRefresh.Readback.State==SqlNoteFeedRefreshState.RequiresResync &&
+            directGate.Reject(directRefresh.Readback),"System-only notification did not invalidate financial context.");
+        directGate.Close();
         current=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
         Check(current.Summary.DocumentTotals?.Smr==38.75m &&
             Transfer().Identity.SmrMode.Equals(SqlWriteValue.From("systems")),
