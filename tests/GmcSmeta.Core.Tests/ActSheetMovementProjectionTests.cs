@@ -49,5 +49,17 @@ public sealed class ActSheetMovementProjectionTests
         Assert.DoesNotContain("ReadTracked(", source);
         Assert.Contains("public static Dictionary<long, decimal> ReadIssued", source);
         Assert.Contains("SqlReadCancellation.Register(read, token)", source);
+
+        var progress = File.ReadAllText(Path.Combine(root!.FullName,
+            "src/GmcSmeta.Core/Db/SqlServerActs.ProgressSummary.cs"));
+        Assert.Contains("ReadPair(systemsQuery, positionsQuery, ReadSystems, ReadPositions);", progress);
+        Assert.Contains("ReadPair(aggregatesQuery, IssuedQuery, ReadAggregates,", progress);
+        Assert.Contains("ReadIssuedQuantities(r, token, visibleIds)", progress);
+        Assert.Contains("if (batched && positions.Count == 0)", progress);
+        Assert.Contains("SUM(al.qty), SUM(al.qty*al.price)", progress);
+        Assert.Contains("issued = ReadIssued(conn, contractId, transaction, token);", progress);
+        Assert.Contains("if (!hasNext) throw", progress);
+        Assert.Contains("if (hasMore) throw", progress);
+        Assert.Contains("visibleIds is not null && !visibleIds.Contains(pid)", source);
     }
 }
