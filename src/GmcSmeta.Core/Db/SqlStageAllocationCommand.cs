@@ -502,9 +502,6 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             foreach (var input in requested)
             {
                 var destination = saved.Destination(input.StageId);
-                if (!Removes(input) && before.Destination(input.StageId).Count != 0 &&
-                    InPlaceSectionEvidence(current, before, input) != InPlaceSectionEvidence(after, saved, input))
-                    throw new InvalidDataException("Положение раздела изменилось при записи количества этапа.");
                 if (!PreservesSectionEdges(InPlaceSectionEvidence(current, before, input),
                     InPlaceSectionEvidence(after, saved, input), Removes(input), input.Inline))
                     throw new InvalidDataException("Не подтверждён исходный или целевой раздел распределения.");
