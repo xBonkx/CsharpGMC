@@ -237,6 +237,8 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlStageAllocationCommand.CreateClearOwnedSchema32", stages);
         Assert.Contains("SqlStageTargetCommand.CaptureOwnedDialogAsync", stages);
         Assert.Contains("SqlStageCreationCommand.CreateOwnedSchema32", stages);
+        Assert.Contains("creation.ReadCreatedId(conn, tx, fullId, pending.Intent.OperationId, token)", stages);
+        Assert.DoesNotContain("SqlStageCreationCommand.ReadCreatedId(conn, tx, fullId", stages);
         Assert.Contains("SqlStageRenameCommand.CreateOwnedSchema32", stages);
         Assert.Contains("SqlStageDeleteCommand.CreateOwnedSchema32", stages);
         Assert.Contains("deletion.ReadReceiptValues", stages);
