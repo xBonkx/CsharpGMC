@@ -27,6 +27,25 @@ public sealed class SqlWriteNotificationTests
     }
 
     [Fact]
+    public void StreamedDigestMatchesStoredV1BytesForBoundedGroupAndEpochVariants()
+    {
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "note",
+            Enumerable.Range(1, 4096).Select(id => new SqlWriteChange(
+                new(SqlWriteEntity.Position, id, new string('a', 64)),
+                SqlWriteValue.From(id), SqlWriteValue.From(id % 2 == 0 ? id : -id))),
+            protocolEpoch: Guid.NewGuid());
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        foreach (var epoch in new Guid?[] { null, intent.ProtocolEpoch, Guid.NewGuid() })
+        {
+            var bytes = SqlWriteNotificationCodec.Encode(receipt, epoch);
+            var digest = SqlWriteNotificationCodec.Digest(receipt, epoch, out var length);
+            Assert.Equal(bytes.Length, length);
+            Assert.Equal(System.Security.Cryptography.SHA256.HashData(bytes), digest);
+            Assert.True(length > 256 * 1024);
+        }
+    }
+
+    [Fact]
     public void IdentityEpochTruncationUnknownVersionAndTrailingDataFailClosed()
     {
         var (intent, receipt) = Sample(true);
@@ -54,6 +73,9 @@ public sealed class SqlWriteNotificationTests
             [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From(null), SqlWriteValue.From(null))], protocolEpoch: Guid.NewGuid());
         var actual = new SqlWriteReceipt(intent, [new(intent.Changes[0].Target, SqlWriteValue.From(null), SqlWriteValue.From(null))]);
         var payload = SqlWriteNotificationCodec.Encode(actual, intent.ProtocolEpoch);
+        Assert.Equal(System.Security.Cryptography.SHA256.HashData(payload),
+            SqlWriteNotificationCodec.Digest(actual, intent.ProtocolEpoch, out var length));
+        Assert.Equal(88, length);
         Assert.Empty(SqlWriteNotificationCodec.Decode(payload, intent.OperationId, intent.ClientSessionId,
             intent.ProtocolEpoch!.Value, intent.RequestFingerprint, 1).Targets);
         Assert.Throws<ArgumentException>(() => new SqlWriteFeedCursor(Guid.Empty, 0, 0, 1));

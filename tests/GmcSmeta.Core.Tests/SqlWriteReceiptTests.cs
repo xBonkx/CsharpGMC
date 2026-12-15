@@ -333,6 +333,9 @@ public sealed class SqlWriteReceiptTests
         foreach (var target in targets) SqlWriteBinaryCodec.Target(writer, target);
         var payload = SqlWriteNotificationCodec.Encode(receipt, epoch);
         Assert.Equal(buffer.ToArray(), payload);
+        var digest = SqlWriteNotificationCodec.Digest(receipt, epoch, out var encodedBytes);
+        Assert.Equal(payload.Length, encodedBytes);
+        Assert.Equal(System.Security.Cryptography.SHA256.HashData(payload), digest);
         Assert.Equal(targets, SqlWriteNotificationCodec.Decode(payload, receipt.OperationId,
             receipt.ClientSessionId, epoch, receipt.RequestFingerprint, 1).Targets.ToArray());
     }

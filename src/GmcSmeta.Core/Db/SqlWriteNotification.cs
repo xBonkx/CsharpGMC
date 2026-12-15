@@ -23,7 +23,7 @@ internal static class SqlWriteNotificationCodec
 {
     private const int Version = 1;
 
-    internal static byte[] Encode(SqlWriteReceipt receipt, Guid? epoch)
+    private static (int Size, int Count) Measure(SqlWriteReceipt receipt)
     {
         var size = 88; // v1 header, including the protocol epoch
         var count = 0;
@@ -33,9 +33,31 @@ internal static class SqlWriteNotificationCodec
             size = SqlWriteBinaryCodec.AddPayloadSize(size, SqlWriteBinaryCodec.TargetSize(change.Target));
             count++;
         }
+        return (size, count);
+    }
+
+    internal static byte[] Encode(SqlWriteReceipt receipt, Guid? epoch)
+    {
+        var (size, count) = Measure(receipt);
         var payload = new byte[size];
         using var buffer = new MemoryStream(payload, writable: true);
         using var writer = new BinaryWriter(buffer);
+        Write(writer, receipt, epoch, count);
+        if (buffer.Position != payload.Length) throw new InvalidOperationException("Notification encoding size mismatch.");
+        return payload;
+    }
+
+    internal static byte[] Digest(SqlWriteReceipt receipt, Guid? epoch, out int encodedBytes)
+    {
+        var (size, count) = Measure(receipt);
+        var digest = SqlWriteFingerprint.ComputeEvidenceBytes(writer => Write(writer, receipt, epoch, count), out encodedBytes);
+        if (encodedBytes != size) throw new InvalidOperationException("Notification encoding size mismatch.");
+        return digest;
+    }
+
+    // One v1 encoding, used for the stored bytes and recovery's bounded hash.
+    private static void Write(BinaryWriter writer, SqlWriteReceipt receipt, Guid? epoch, int count)
+    {
         writer.Write(Version);
         writer.Write(receipt.OperationId.ToByteArray());
         writer.Write(receipt.ClientSessionId.ToByteArray());
@@ -44,8 +66,6 @@ internal static class SqlWriteNotificationCodec
         writer.Write(count);
         foreach (var change in receipt.Changes)
             if (!change.Before.Equals(change.After)) SqlWriteBinaryCodec.Target(writer, change.Target);
-        if (buffer.Position != payload.Length) throw new InvalidOperationException("Notification encoding size mismatch.");
-        return payload;
     }
 
     internal static SqlWriteNotification Decode(byte[] payload, Guid operation, Guid session, Guid epoch, string fingerprint, long commitVersion)
