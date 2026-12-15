@@ -115,8 +115,7 @@ public partial class ActsEditorView
                     (!original.RequiresEditableSpecialDraft ||
                         enabled.Contains(SqlActAdjustmentCommand.FixtureKind)))
                     signature=original;
-                if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind) &&
-                    original.Header.Identity.Form.Length==0)
+                if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
                     try
                     {
                         var captured=SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,original,token);
