@@ -123,6 +123,12 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("receipt.UnknownCommit", owner);
         var financial = Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("_scopedCellReadbacks.Values.All", financial);
+        // Keep only the latest confirmed logical cell, not two independent
+        // scalar/formula values that could match a different row identity.
+        Assert.Contains("_scopedCellReadbacks[receipt.Changes[0].Target] = (prepared.Adapter, receipt);", financial);
+        Assert.Contains("burstNumber.MatchesOwnedReadback(cell.Receipt, burstCells.Numbers)", financial);
+        Assert.Contains("cell.Receipt.Changes.All(burstCells.Matches)", financial);
+        Assert.DoesNotContain("_scopedCellReadbacks[change.Target] = change", financial);
         Assert.Contains("pending.CellBurst", financial);
         Assert.Contains("GetOrCreateScopedQueue", financial);
         Assert.Contains("!ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch)", owner);
