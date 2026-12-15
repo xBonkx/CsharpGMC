@@ -320,6 +320,14 @@ public sealed class SqlWriteScopePlanTests
         Assert.Equal(16 * GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions + 64, fullEstimate.RequestLimit);
         Assert.True(fullEstimate.ConflictsWith(new SqlWriteScopePlan(
             [Field(SqlNoteWriteBatchAdapter.MaxEstimateColorPositions, "cost_color")])));
+        var last = new SqlWriteScopePlan([Field(SqlNoteWriteBatchAdapter.MaxEstimateColorPositions, "cost_color")]);
+        var missing = new SqlWriteScopePlan([Field(SqlNoteWriteBatchAdapter.MaxEstimateColorPositions + 1, "cost_color")]);
+        Assert.True(last.ConflictsWith(fullEstimate));
+        Assert.False(fullEstimate.ConflictsWith(missing));
+        Assert.False(missing.ConflictsWith(fullEstimate));
+        var shared = new SqlWriteScopePlan([Parent()]);
+        Assert.False(shared.ConflictsWith(shared));
+        Assert.True(shared.ConflictsWith(new SqlWriteScopePlan([Parent(SqlWriteLockMode.Exclusive)])));
     }
 
     [Fact]
