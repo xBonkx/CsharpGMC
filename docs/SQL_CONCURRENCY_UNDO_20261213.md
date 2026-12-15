@@ -11,3 +11,7 @@ SqlNoteWriteHistoryCommand проверяет supported source kind и все fr
 Артефакты: `artifacts/sql-concurrency/undo-step-tests.log`, `baseline-20261213T074725Z`; LocalDB `GmcSqlConcur_8374d607`, БД `GmcSmetaPilot_SqlConcur_99c1017f0de1`, base `5d247eec` + данный блок. Fixtures retained/stopped, hosts untouched; полный suite не запускался. Промежуточный compile error default object argument в новом unit helper исправлен до PASS.
 
 Открыто: подключение к существующей локальной истории и FIFO, dedup при повторной публикации reconciliation, history cursor/close/document generation, сохранность pending input, отмена связанных финансовых/структурных операций и реальные схемы31/32. Factory сам не доказывает актуальность UI и не даёт разрешения обойти ordered worker. Набросок, ранее сохранённый в artifacts, переработан и проверен этим блоком; его исходная копия остаётся UNVERIFIED историческим артефактом.
+
+## 15.12 — локальная история КС-2
+
+15.12.2026 — R57.02 PARTIAL: Undo/Redo КС-2 требует текущий акт, полный курсор истории и точную собственную подтверждённую квитанцию. Неструктурная доппозиция без воспроизводимого точного inverse не создаёт ложную ступень Undo; обе стопки сбрасываются без повторной записи или нового baseline, подтверждённое сохранение не объявляется отказом. [PR #125](https://github.com/xBonkx/CsharpGMC/pull/125). 19 статических сверок, расширены source/WPF регрессии. Сборка, SQL/WPF не выполнялись; связанный граф в draft #93 и фактическая приёмка остаются.
