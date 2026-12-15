@@ -99,4 +99,47 @@ public sealed class SqlStageAllocationBatchBudgetTests
         Assert.NotEqual(batch.RequestFingerprint, Selected(component with
             { Formulas = SqlWriteValue.From("{\"qty\":\"=1+2\"}") }).RequestFingerprint);
     }
+
+    [Fact]
+    public void FullPlannerBoundWithComponentsProducesOneExactIntent()
+    {
+        const long full = 1, stage = 2, sourceSection = 4, targetSection = 5;
+        var count = StageBatchPlanner.MaxPositions;
+        var group = new SqlStageCreationCommand.Original(Guid.NewGuid(), full, 1, null, "КП", "header",
+            [new(stage, 1, false, false, "Этап", false)], false, null);
+        var rows = Enumerable.Range(0, count).Select(i =>
+        {
+            long id = 100L + i * 4L;
+            var root = new SqlStageAllocationCommand.Node(id, null, null, sourceSection, null,
+                SqlWriteValue.From(10d), SqlWriteValue.From(""), "copy", null);
+            var child = root with { Id = id + 1, ParentId = id, Quantity = SqlWriteValue.From(5d) };
+            var target = root with { Id = id + 2, SourceId = id, SystemId = targetSection,
+                SourceSystem = sourceSection, Quantity = SqlWriteValue.From(4d) };
+            var targetChild = child with { Id = id + 3, ParentId = target.Id, SourceId = child.Id,
+                SystemId = targetSection, SourceSystem = sourceSection, Quantity = SqlWriteValue.From(2d) };
+            return new SqlStageAllocationCommand.Row(id, [root, child],
+                new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>
+                {
+                    [stage] = [target, targetChild]
+                }, [new(stage, target.Id, target.Quantity)]);
+        }).ToArray();
+        var original = new SqlStageAllocationCommand.Original(group, [stage], rows, true,
+            new Dictionary<(long, long), SqlStageAllocationCommand.Section>
+            {
+                [(full, sourceSection)] = new(sourceSection, null, "source"),
+                [(stage, sourceSection)] = new(targetSection, null, "target")
+            });
+        var command = SqlStageAllocationCommand.CreateBatchOwnedSchema32(Guid.NewGuid().ToString("N"),
+            original, StageBatchPlanner.Action.PutRemaining, stage, Guid.NewGuid(), Guid.NewGuid());
+        Assert.NotNull(command);
+        var intent = command!.Intent;
+        Assert.Equal(4 * count, intent.Changes.Count);
+        Assert.Equal(5 * count + 1, intent.Expectations.Count);
+        Assert.InRange(intent.EncodedPayloadBytes, 1, SqlWriteBinaryCodec.MaxPayloadBytes);
+        var lastChild = rows[^1].Source[1].Id;
+        var finalQuantity = Assert.Single(intent.Changes.Where(c =>
+            c.Target.Id == lastChild && c.Target.Field == "stage_2_qty"));
+        Assert.Equal(SqlWriteValue.From(2d), finalQuantity.Expected);
+        Assert.Equal(SqlWriteValue.From(5d), finalQuantity.Desired);
+    }
 }
