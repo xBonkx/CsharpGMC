@@ -112,6 +112,18 @@ public sealed class EstimateDragPlanTests
         };
         Assert.Throws<InvalidOperationException>(() =>
             EstimateDragPlan.PlaceGroup(bad, 1, null));
+        var self = Sections.Select(x => x.Id == 2 ? x with { ParentId = 2 } : x).ToArray();
+        var nested = Sections.Select(x => x.Id == 4 ? x with { ParentId = 2 } : x).ToArray();
+        var foreign = Sections.Select(x => x.Id == 4 ? x with { ParentId = 999 } : x).ToArray();
+        foreach (var malformed in new[] { self, nested, foreign })
+            Assert.Throws<InvalidOperationException>(() =>
+                EstimateDragPlan.PlaceSubsection(malformed, 2, 3, null));
+        Assert.Throws<InvalidOperationException>(() =>
+            EstimateDragPlan.PlaceSubsection(Sections, 2, 2, null));
+        Assert.Throws<InvalidOperationException>(() =>
+            EstimateDragPlan.PlaceSubsection(Sections, 2, 3, 2));
+        Assert.Throws<InvalidOperationException>(() =>
+            EstimateDragPlan.PlaceSubsection(Sections, 1, 3, null));
     }
 
     [Fact]

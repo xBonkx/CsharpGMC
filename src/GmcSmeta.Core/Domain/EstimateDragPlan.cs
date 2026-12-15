@@ -254,6 +254,8 @@ public static class EstimateDragPlan
         if (!byId.TryGetValue(subsectionId, out var subsection) ||
             subsection.ParentId is null)
             throw new InvalidOperationException("Перетаскивать как подраздел можно только подраздел.");
+        if (targetParent == subsectionId)
+            throw new InvalidOperationException("Нельзя переместить подраздел в самого себя.");
         if (!byId.TryGetValue(targetParent, out var target))
             throw new InvalidOperationException("Целевая система удалена.");
         targetParent = target.ParentId ?? target.Id;
@@ -294,11 +296,13 @@ public static class EstimateDragPlan
         ValidateSections(sections);
         var roots = sections.Where(x => x.ParentId is null)
             .OrderBy(x => x.Order).ThenBy(x => x.Id).ToArray();
+        // Index children once; a 10,000-section tree must not rescan
+        // every header once per root. Preserve native order/ID tie-breaks.
+        var children = sections.Where(x => x.ParentId is not null).ToLookup(x => x.ParentId!.Value);
         return roots.Select(root =>
         {
             var group = new List<Section> { root };
-            group.AddRange(sections.Where(x => x.ParentId == root.Id)
-                .OrderBy(x => x.Order).ThenBy(x => x.Id));
+            group.AddRange(children[root.Id].OrderBy(x => x.Order).ThenBy(x => x.Id));
             return group;
         }).ToList();
     }

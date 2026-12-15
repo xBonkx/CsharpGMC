@@ -270,6 +270,15 @@ internal static class SqlSchema32SectionOrderChecks
             tx.Commit();
         }
         var linkedBasis=Capture(linkedContract);
+        // Reject direct factory requests too: UI never offers these targets.
+        Refuse<SqlWriteDependencyException>(()=>SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(
+            nonce,linkedBasis,Guid.NewGuid(),session,Guid.NewGuid(),linkedSub,linkedSub,null));
+        Refuse<SqlWriteDependencyException>(()=>SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(
+            nonce,linkedBasis,Guid.NewGuid(),session,Guid.NewGuid(),linkedSub,long.MaxValue,null));
+        Refuse<InvalidOperationException>(()=>SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(
+            nonce,linkedBasis,Guid.NewGuid(),session,Guid.NewGuid(),linkedRoot,linkedTarget,null));
+        Check(Capture(linkedContract).Entries.SequenceEqual(linkedBasis.Entries),
+            "Invalid reparent factory changed the original hierarchy.");
         SqlSectionOrderCommand Reparent(SqlSectionOrderOriginal basis,Guid owner)=>
             SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(nonce,basis,Guid.NewGuid(),
                 owner,Guid.NewGuid(),linkedSub,linkedTarget,null);
