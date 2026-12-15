@@ -364,9 +364,17 @@ def matches_false_positive(method):
                 == [("SqlWriteLiteralCandidate", "DML")])
 
 
-def main(inventory_path, registry_path, output_path):
+def main(inventory_path, registry_path, output_path, *, complete_inventory=True):
     with open(inventory_path, encoding="utf-8-sig") as source:
-        methods = json.load(source)["Methods"]
+        inventory = json.load(source)
+    methods = inventory["Methods"]
+    # CLI always uses a full analyzer report. Small in-memory test fixtures
+    # explicitly opt out of the presence check, never of evidence matching.
+    if complete_inventory and (inventory.get("FormatVersion") != 1
+            or not isinstance(inventory.get("Diagnostics"), list)
+            or any(item["Kind"] != "DisabledPreprocessorText" for item in inventory["Diagnostics"])):
+        print("Coverage refused: a complete successful analyzer report is required.")
+        return 1
     with open(registry_path, encoding="utf-8-sig", newline="") as source:
         registry = list(csv.DictReader(source))
     identity = lambda item: (item["File"], item["Owner"], str(item["Line"]))
@@ -401,6 +409,19 @@ def main(inventory_path, registry_path, output_path):
         for method in changed_exclusions:
             print("REVIEW FALSE POSITIVE %s :: %s" % (method["File"], method["Owner"]))
         print("Coverage refused: reviewed false-positive evidence changed.")
+        return 1
+    # The compact registry and JSON can agree while BOTH omit an excluded
+    # owner. Check exact reviewed identities in both directions. A genuinely
+    # removed method needs explicit re-review, not a silently smaller report.
+    expected = {(file, owner) for file, owners in DEFERRED_EVIDENCE.items()
+                for owner in owners} | set(FALSE_POSITIVE_EVIDENCE)
+    reviewed = [(method["File"], method["Owner"]) for method, rule in zip(methods, rules)
+                if rule[3] in ("X-DEFERRED", "X-FALSEPOSITIVE")]
+    missing = expected - set(reviewed)
+    if len(reviewed) != len(set(reviewed)) or (complete_inventory and missing):
+        for file, owner in sorted(missing if complete_inventory else ()):
+            print("MISSING REVIEWED EXCLUSION %s :: %s" % (file, owner))
+        print("Coverage refused: reviewed exclusions missing or duplicated.")
         return 1
     writes = write_paths(methods)
     fields = ["File", "Owner", "Line", "Category", "Kind", "Family", "Assignment", "Cross"]
