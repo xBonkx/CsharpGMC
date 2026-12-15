@@ -452,8 +452,6 @@ public static partial class SqlServerTrash
         Relink(conn, tx, root, "metal_links", "metal_entries", "object_id", maps["objects"]);
 
         var restoredId = kind == "object" ? maps["objects"].Values.Single() : maps["contracts"].Values.Single();
-        if (scoped)
-            VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns);
         if (stageParent is long restoredParent)
         {
             var restoredStageId = maps["contracts"].Values.Single();
@@ -472,24 +470,31 @@ public static partial class SqlServerTrash
             var stageIndex = stages.FindIndex(stage => stage.Id == restoredStageId);
             if (stageIndex < 0 || rows.Any(row => row.PerStage[stageIndex] > 0m && row.Rest < -0.000001m))
                 throw new InvalidOperationException("Объёмы этапа превышают текущий остаток полного КП.");
+            // Keep the original write order, but make trash/audit DML part of
+            // the final rest proof instead of leaving it after the readback.
             SqlServerStages.RefreshStageGroup(conn, tx, restoredParent, verifyMoney: scoped,
-                distribution: scoped ? rows : null);
+                distribution: scoped ? rows : null, afterRefresh: scoped ? CompleteRestore : null);
         }
 
-        using (var del = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx))
+        if (!scoped || stageParent is null)
+            CompleteRestore();
+        if (scoped)
+            VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns);
+        return new RestoredItem(kind, restoredId);
+
+        void CompleteRestore()
         {
+            using var del = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx);
             del.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
             if (SqlDmlCount.Execute(del) != 1)
                 throw new DBConcurrencyException("Запись корзины не удалена после восстановления.");
+            Log(conn, tx, kind, restoredId, "restore", $"из корзины: {title}" +
+                (scopedStageOperation is Guid op ? $" | S1:{op:N}:trash:{trashId}" : ""));
         }
-
-        Log(conn, tx, kind, restoredId, "restore", $"из корзины: {title}" +
-            (scopedStageOperation is Guid op ? $" | S1:{op:N}:trash:{trashId}" : ""));
-        return new RestoredItem(kind, restoredId);
     }
 
-    // Verify the exact remapped rows and their membership, before any
-    // stage remainder refresh. Object restore also verifies legal cards.
+    // Verify the exact remapped rows and their membership, after all scoped
+    // restoration DML, including remainder refresh and audit. Object restore also verifies legal cards.
     private static void VerifyRestoredRows(SqlConnection conn, SqlTransaction tx, string kind, long restoredId,
         Dictionary<string, List<Dictionary<string, object?>>> decoded,
         Dictionary<string, List<ColumnMeta>> columns)
