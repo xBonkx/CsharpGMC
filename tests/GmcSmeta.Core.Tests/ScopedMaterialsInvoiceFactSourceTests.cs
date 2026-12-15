@@ -1,0 +1,66 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ScopedMaterialsInvoiceFactSourceTests
+{
+    [Fact]
+    public void InvoiceFactRetainsTheShownSnapshotAndDoesNotUseLegacySettlement()
+    {
+        var grid = Source("App/EstimateView.Materials.cs");
+        var fact = Source("App/EstimateView.Materials.InvoiceFact.cs");
+        var feed = Source("App/EstimateView.ScopedMaterialsFeed.cs");
+        Assert.Contains("\"Факт по счёту\" => \"cost_price\"", grid);
+        Assert.Contains("!ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)", grid);
+        Assert.Contains("PrepareScopedMaterialsInvoiceFact(nonce, ids, value)", grid);
+        var supplier = Source("App/EstimateView.Materials.Supplier.cs");
+        Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token)", feed);
+        Assert.Contains("_scopedMaterialsInvoiceFact = scoped.Suppliers?.InvoiceFact", feed);
+        Assert.Single(supplier.Split("IsSchema32ProjectionAdmitted(", StringSplitOptions.None).Skip(1));
+        Assert.Single(supplier.Split("CaptureEligibleOwned(", StringSplitOptions.None).Skip(1));
+        Assert.DoesNotContain("CaptureEligibleOwned(", fact);
+        Assert.Contains("row.IsGroup || row.IsSub", fact);
+        Assert.Contains("original.ProcurementId == source.NativeProcurementId", fact);
+        Assert.Contains("null => source.Fact is null", fact);
+        Assert.Contains("Money.FromDouble(native) == source.Fact", fact);
+        Assert.DoesNotContain("SetProc(", fact);
+        Assert.DoesNotContain("meta.rev", fact);
+    }
+
+    [Fact]
+    public void InvoiceFactUsesTheOwnedReceiptAndInverseWithoutInventingACompanion()
+    {
+        var command = Source("Core/Db/SqlProcurementFieldCommand.cs");
+        Assert.Contains("CreateOwnedMaterialInvoiceFact(", command);
+        Assert.Contains("reverse, materialInvoiceFact", command);
+        Assert.Contains("if (SqlProcurementFieldPolicy.CompanionColumn(Field) is { } companion)", command);
+        Assert.Contains("if (materialInvoiceFact)", command);
+        Assert.Contains("after-image", command);
+        Assert.Contains("!before.SameOwnership(now)", command);
+    }
+
+    [Fact]
+    public void SharedSqlProjectionKeepsTheWideSupplierRowButCannotReturnAnIneligibleFact()
+    {
+        var reader = Source("Core/Db/SqlPlainPositionRead.cs");
+        var gate = reader[reader.IndexOf("private static string WithScopedMaterialInvoiceFactMask", StringComparison.Ordinal)..];
+        Assert.Contains("(!allowIneligible || t.Fields != supplierWithFact)", reader);
+        Assert.Contains("if (materialInvoiceFact) template = WithScopedMaterialInvoiceFactMask(template);", reader);
+        Assert.Contains("AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id)", gate);
+        Assert.Contains("c.kind=N'kp' AND p.parent_id IS NULL", gate);
+        Assert.Contains("THEN requested.mask ELSE (requested.mask & ~128)", gate);
+        Assert.Contains("(admitted.mask & 128)", gate);
+        Assert.Contains(",pr.id,admitted.mask", gate);
+        var decoder = Source("Core/Db/SqlProcurementFeedProjection.cs");
+        Assert.Contains("materialSupplier && field == SqlProcurementField.Supplier", decoder);
+    }
+
+    private static string Source(string file)
+    {
+        var path = "src/GmcSmeta." + file;
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var full = Path.Combine(root!.FullName, path);
+        return File.Exists(full) ? File.ReadAllText(full) : "";
+    }
+}

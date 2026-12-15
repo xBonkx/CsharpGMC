@@ -89,6 +89,7 @@ public partial class EstimateView
             // reload, but do not admit writes against a partially bound view.
             _scopedMaterialsCells = null;
             _scopedMaterialsSupplier = null;
+            _scopedMaterialsInvoiceFact = null;
             _scopedMaterialsArticles = null;
             _scopedMaterialsCursor = null;
             SetStatus("Материалы: ошибка публикации данных — " + ex.Message, true);
@@ -104,6 +105,7 @@ public partial class EstimateView
         _materialsCellBaselineRevision = "";
         _scopedMaterialsCells = scoped.Cells;
         _scopedMaterialsSupplier = scoped.Suppliers;
+        _scopedMaterialsInvoiceFact = scoped.Suppliers?.InvoiceFact;
         _scopedMaterialsArticles = scoped.Articles;
         _scopedMaterialsCursor = scoped.Cursor;
         _materialsFeedBasis = scoped.Cursor;
@@ -190,6 +192,7 @@ public partial class EstimateView
                 _materialsRevision = "";
                 _scopedMaterialsCells = null;
                 _scopedMaterialsSupplier = null;
+                _scopedMaterialsInvoiceFact = null;
                 _scopedMaterialsArticles = null;
                 _scopedMaterialsCursor = null;
                 SetStatus("Изменилось поколение S-01. Повторно откройте документ для обновления материалов.", true);
@@ -228,6 +231,7 @@ public partial class EstimateView
             _materialsRevision = "";
             _scopedMaterialsCells = null;
             _scopedMaterialsSupplier = null;
+            _scopedMaterialsInvoiceFact = null;
             _scopedMaterialsArticles = null;
             _scopedMaterialsCursor = null;
             SetStatus("Материалы: не удалось проверить изменения. Обновите документ — " + ex.Message, true);

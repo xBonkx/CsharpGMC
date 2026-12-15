@@ -137,6 +137,7 @@ public partial class EstimateView
         "Ед." => "unit",
         "Кол-во" => "qty",
         "Цена клиенту" => "price",
+        "Факт по счёту" => "cost_price",
         "Закуп за ед." => "purchase_price",
         "Пометки" => "cost_note",
         "Поставщик" => "supplier",
@@ -145,13 +146,13 @@ public partial class EstimateView
 
     private sealed record ScopedMaterialsEditor(MaterialsRow Row, DataGridColumn Column, string Field,
         ScopedCells? Originals, SqlWriteFeedCursor Cursor, string Nonce, int Contract, long[] Ids, string Input,
-        ScopedMaterialsSupplierBasis? SupplierBasis);
+        ScopedMaterialsSupplierBasis? SupplierBasis, ScopedMaterialsInvoiceFactBasis? InvoiceFactBasis);
     private ScopedMaterialsEditor? _scopedMaterialsEditor;
 
     private static string ScopedMaterialsInput(MaterialsRow row, string field) => field switch
     {
         "name" => row.Name, "unit" => row.Unit, "qty" => row.QtyRaw,
-        "price" => row.PriceRaw, "cost_note" => row.NoteText, "supplier" => row.Supplier, _ => row.CostRaw
+        "price" => row.PriceRaw, "cost_price" => row.FactRaw, "cost_note" => row.NoteText, "supplier" => row.Supplier, _ => row.CostRaw
     };
 
     // One admission/target planner at both edit start and commit. A group
@@ -173,6 +174,7 @@ public partial class EstimateView
             MaterialsGrid?.Items.Contains(row) != true)
             return null;
         if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
+        if (field == "cost_price") return ScopedMaterialsInvoiceFactTarget(row, cursor);
         if (_scopedMaterialsCells is not { } originals) return null;
 
         // Identity text is already captured in the same native sale-price original.
@@ -294,6 +296,7 @@ public partial class EstimateView
         if (!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column) ||
             !ReferenceEquals(editor.Originals, _scopedMaterialsCells) ||
             (editor.Field == "supplier" && !ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier)) ||
+            (editor.Field == "cost_price" && !ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)) ||
             editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce ||
             editor.Contract != _contractId || ScopedMaterialsField(column.Header?.ToString() ?? "") != editor.Field ||
             !string.Equals(editor.Input, ScopedMaterialsInput(row, editor.Field), StringComparison.Ordinal) ||
@@ -304,7 +307,7 @@ public partial class EstimateView
         var originals = editor.Originals;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
-        if (input == editor.Input) return true;
+        if (input == editor.Input || field == "cost_price" && input.Trim() == editor.Input) return true;
         var validation = MaterialsEditPolicy.Validate(column.Header?.ToString() ?? "", input);
         if (!validation.Handled || !validation.Allowed)
         {
@@ -326,6 +329,7 @@ public partial class EstimateView
         var operation = Guid.NewGuid();
         var value = input.Trim();
         if (field == "supplier") return PrepareScopedMaterialSupplier(nonce, ids, value, groups);
+        if (field == "cost_price") return PrepareScopedMaterialsInvoiceFact(nonce, ids, value);
         var groupKeys = groups.Select(group => (group.Name, group.Unit)).ToArray();
         ArgumentNullException.ThrowIfNull(originals);
         if (field is "name" or "unit")
@@ -477,6 +481,7 @@ public partial class EstimateView
         _materialsRevision = "";
         _scopedMaterialsCells = null;
         _scopedMaterialsSupplier = null;
+        _scopedMaterialsInvoiceFact = null;
         _scopedMaterialsArticles = null;
         _scopedMaterialsCursor = null;
         var version = ++_materialsLoadVersion;
@@ -1152,13 +1157,13 @@ public partial class EstimateView
             if (e.Row.Item is not MaterialsRow scopedRow ||
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
                 ScopedMaterialsTargets(scopedRow, field) is not { } ids ||
-                (field != "supplier" && _scopedMaterialsCells is null) || _scopedMaterialsCursor is not { } cursor)
+                (field is not ("supplier" or "cost_price") && _scopedMaterialsCells is null) || _scopedMaterialsCursor is not { } cursor)
             {
                 e.Cancel = true;
                 return;
             }
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
-                ids, ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier);
+                ids, ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact);
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
             return;

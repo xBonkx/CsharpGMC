@@ -554,8 +554,11 @@ internal static class SqlPlainPositionRead
         bool allowIneligible = false, bool materialSupplier = false)
     {
         token.ThrowIfCancellationRequested();
-        if (materialSupplier && (!schema32Fixture || targets.Any(t => t.Fields != SqlPositionFeedFields.Supplier)))
-            throw new ArgumentException("Expanded material projection requires only the owned supplier field.");
+        const SqlPositionFeedFields supplierWithFact = SqlPositionFeedFields.Supplier | SqlPositionFeedFields.FactCost;
+        var materialInvoiceFact = materialSupplier && targets.Any(t => t.Fields == supplierWithFact);
+        if (materialSupplier && (!schema32Fixture || targets.Any(t => t.Fields != SqlPositionFeedFields.Supplier &&
+                (!allowIneligible || t.Fields != supplierWithFact))))
+            throw new ArgumentException("Expanded material projection requires owned supplier or optional single-root fact.");
         if (allowIneligible && !schema32Fixture)
             throw new InvalidOperationException("Only the initial owned procurement view may omit ineligible originals.");
         var allowed = allowIneligible ? SqlPositionFeedFields.ProcurementScreen : SqlPositionFeedFields.ProcurementAll;
@@ -586,9 +589,24 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 67108864)<>0 THEN pr.paid_date END
                 """ : "") + (schema32Fixture ? ProcurementBaseColumns : ""))
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
+        if (materialInvoiceFact) template = WithScopedMaterialInvoiceFactMask(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token, allowIneligible);
     }
+
+    // OwnedMaterialSupplierTemplate's KP branch already checks the same
+    // owner, links, stages, movements, acts and shipments as ordinary owned
+    // procurement. The additional narrow restrictions are root and no
+    // children. Its alternate legal branch never yields a FactCost payload.
+    private static string WithScopedMaterialInvoiceFactMask(string template) => template
+        .Replace(",pr.id,requested.mask", ",pr.id,admitted.mask", StringComparison.Ordinal)
+        .Replace("(requested.mask & 128)", "(admitted.mask & 128)", StringComparison.Ordinal)
+        .Replace("WHERE c.id=requested.contract_id", """
+            CROSS APPLY (VALUES (CASE WHEN c.kind=N'kp' AND p.parent_id IS NULL
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id)
+              THEN requested.mask ELSE (requested.mask & ~128) END)) admitted(mask)
+            WHERE c.id=requested.contract_id
+            """, StringComparison.Ordinal);
 
     // The projected rows are selected once, even when several fields of the same row
     // have changed. The raw JSON column is fetched at most once per requested row.

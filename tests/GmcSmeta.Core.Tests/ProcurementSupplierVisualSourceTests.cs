@@ -33,7 +33,10 @@ public sealed class ProcurementSupplierVisualSourceTests
         var code = File.ReadAllText(Path.Combine(app, "ProcurementPane.xaml.cs"));
         Assert.Contains("\"Поставщик\" => \"supplier\"", code);
         Assert.Contains("ContentPresenter presenter => FindVisualChild<ComboBox>(presenter)", code);
-        Assert.Contains("FindVisualChild<TextBox>(presenter)?.Text.Trim()", code);
+        var textEditor = code.IndexOf("?? FindVisualChild<TextBox>(presenter)?.Text,", StringComparison.Ordinal);
+        var trim = code.IndexOf("var input = rawInput.Trim();", textEditor, StringComparison.Ordinal);
+        var supplierCompare = code.IndexOf("!string.Equals(original.Text.Trim(), input, StringComparison.Ordinal)", trim, StringComparison.Ordinal);
+        Assert.True(textEditor >= 0 && trim > textEditor && supplierCompare > trim);
         Assert.Contains("ProcurementSelectionText.Tag = count > 0 ? \"selected\" : null;", code);
     }
 }

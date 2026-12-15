@@ -37,7 +37,9 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("original.SupplierName ?? \"\", source.Supplier", owned);
         Assert.Contains("original.ProcurementId == source.NativeProcurementId", owned);
         Assert.Contains("p.NativeProcurementId is > 0", owned);
-        Assert.Contains("SqlPositionFeedFields.Supplier, materialSupplier: true", owned);
+        Assert.Contains("SqlPositionFeedFields.Supplier | SqlPositionFeedFields.FactCost", owned);
+        Assert.Contains("token, budget, fields, materialSupplier: true", owned);
+        Assert.Contains("original.Field == SqlProcurementField.Supplier", owned);
         Assert.Contains("original.NativeParentId == source.ParentId", owned);
         Assert.Contains("root.ParentId is null && root.SystemId == source.SystemId", owned);
         Assert.Contains("row.IsSub == (_materialsById[row.PositionId].ParentId is not null)", owned);

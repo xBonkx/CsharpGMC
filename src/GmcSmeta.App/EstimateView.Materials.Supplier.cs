@@ -11,7 +11,7 @@ public partial class EstimateView
     // the dialog's current name lookup or another ProcurementPane owner.
     private sealed record ScopedMaterialsSupplierBasis(SqlWriteFeedCursor Cursor,
         IReadOnlyDictionary<long, SqlProcurementFieldOriginal> Originals,
-        IReadOnlyList<SqlSupplierChoice>? Directory);
+        IReadOnlyList<SqlSupplierChoice>? Directory, ScopedMaterialsInvoiceFactBasis? InvoiceFact);
 
     private static ScopedMaterialsSupplierBasis? ReadScopedMaterialsSuppliers(
         SqlConnection conn, SqlTransaction tx, int contract, CostMaterialsData data,
@@ -24,22 +24,32 @@ public partial class EstimateView
         // projection exceeds its budget. An omitted component is never writable.
         if (ids.Length > SqlFeedSnapshot.MaxLargeRows)
             ids = eligible.Where(p => p.ParentId is null).Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+        const SqlPositionFeedFields fields = SqlPositionFeedFields.Supplier | SqlPositionFeedFields.FactCost;
         if (ids.Length is < 1 or > SqlFeedSnapshot.MaxLargeRows ||
-            !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, token)) return null;
+            !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)) return null;
         try
         {
             var budget = new SqlFeedProjectionBudget();
             var originals = new Dictionary<long, SqlProcurementFieldOriginal>();
+            var invoiceFacts = new Dictionary<long, SqlProcurementFieldOriginal>();
             foreach (var batch in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 foreach (var original in SqlProcurementFeedProjection.CaptureEligibleOwned(
-                    conn, tx, contract, batch, token, budget, SqlPositionFeedFields.Supplier, materialSupplier: true))
+                    conn, tx, contract, batch, token, budget, fields, materialSupplier: true))
                 {
-                    if (original.ProtocolEpoch != cursor.ProtocolEpoch || original.ContractId != contract ||
-                        !originals.TryAdd(original.PositionId, original))
-                        throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
+                    if (original.ProtocolEpoch != cursor.ProtocolEpoch || original.ContractId != contract)
+                        throw new SqlWriteDependencyException("Изменился исходный состав закупок.");
+                    if (original.Field == SqlProcurementField.Supplier)
+                    {
+                        if (!originals.TryAdd(original.PositionId, original))
+                            throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
+                    }
+                    else if (!SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(original) ||
+                        !invoiceFacts.TryAdd(original.PositionId, original))
+                        throw new SqlWriteDependencyException("Изменился исходный состав факта по счёту.");
                 }
             return originals.Count == 0 ? null : new(cursor, originals,
-                SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token));
+                SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token),
+                invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts));
         }
         catch (SqlWriteDependencyException) { return null; }
     }

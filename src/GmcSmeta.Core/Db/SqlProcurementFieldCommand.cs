@@ -24,16 +24,19 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     private readonly SqlSupplierChoice[] supplierChoices;
     private readonly SqlSupplierRequestProof[] requestProof;
     private readonly bool materialSupplier;
+    private readonly bool materialInvoiceFact;
     private readonly SqlCostGroupOriginal? materialGroup;
     private readonly SqlCostGroupOriginal.SupplierTransition? supplierTransition;
 
     private SqlProcurementFieldCommand(SqlProcurementFieldOriginal[] originals, SqlWriteIntent intent,
         SqlSupplierChoice[]? choices = null, string? fixtureNonce = null,
         SqlSupplierRequestProof[]? requestProof = null, bool materialSupplier = false,
-        SqlCostGroupOriginal? materialGroup = null, SqlCostGroupOriginal.SupplierTransition? supplierTransition = null)
+        SqlCostGroupOriginal? materialGroup = null, SqlCostGroupOriginal.SupplierTransition? supplierTransition = null,
+        bool materialInvoiceFact = false)
     {
         FixtureNonce = fixtureNonce;
         this.materialSupplier = materialSupplier;
+        this.materialInvoiceFact = materialInvoiceFact;
         this.materialGroup = materialGroup;
         this.supplierTransition = supplierTransition;
         this.originals = originals; Intent = intent; Field = originals[0].Field;
@@ -95,6 +98,22 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         RequireNonce(nonce);
         return CreateCore([original], operation, session, new Dictionary<long, string> { [original.PositionId] = input },
             inputDay, null, fixtureNonce: nonce);
+    }
+
+    internal static bool IsMaterialInvoiceFactOriginal(SqlProcurementFieldOriginal original) =>
+        original.Field == SqlProcurementField.FactCost && original.Identity.Schema32Fixture &&
+        original.Identity.ParentId is null && original.NativeParentId is null &&
+        original.LegalOwner is null && original.LegalBase is null && original.Companion is null;
+
+    internal static SqlProcurementFieldCommand CreateOwnedMaterialInvoiceFact(string nonce,
+        SqlProcurementFieldOriginal original, Guid operation, Guid session, string input)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        RequireNonce(nonce);
+        if (!IsMaterialInvoiceFactOriginal(original))
+            throw new SqlWriteDependencyException("Требуется исходный факт одиночной позиции независимого КП.");
+        return CreateCore([original], operation, session, new Dictionary<long, string> { [original.PositionId] = input },
+            default, null, fixtureNonce: nonce, materialInvoiceFact: true);
     }
 
     internal static SqlProcurementFieldCommand CreateOwnedSchema32Group(string nonce,
@@ -246,7 +265,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         bool supplierAssignment = false, SqlSupplierChoice? desiredSupplier = null, string? fixtureNonce = null,
         Func<SqlProcurementFieldOriginal, (SqlWriteValue Value, SqlWriteValue Companion)>? explicitValues = null,
         SqlSupplierRequestProof[]? requestProof = null, bool materialSupplier = false,
-        SqlCostGroupOriginal? materialGroup = null, SqlCostGroupOriginal.SupplierTransition? supplierTransition = null)
+        SqlCostGroupOriginal? materialGroup = null, SqlCostGroupOriginal.SupplierTransition? supplierTransition = null,
+        bool materialInvoiceFact = false)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         if (rows.Length < 1 || rows.Length > PositionLimit(fixtureNonce is not null) ||
@@ -299,7 +319,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
                 .Concat(materialSupplier ? new[] { new SqlWriteExpectation(new(SqlWriteEntity.Contract,
                     rows[0].ContractId, "material_supplier"), SqlWriteValue.From(true)) } : []),
             group, rows[0].ProtocolEpoch);
-        return new(rows, intent, choices.Values.OrderBy(c => c.Id).ToArray(), fixtureNonce, requestProof, materialSupplier, materialGroup, supplierTransition);
+        return new(rows, intent, choices.Values.OrderBy(c => c.Id).ToArray(), fixtureNonce, requestProof, materialSupplier, materialGroup, supplierTransition, materialInvoiceFact);
     }
 
     internal static (SqlWriteChange Value, SqlWriteChange? Stage) Changes(SqlWriteIntent intent,
@@ -329,7 +349,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             inverse = new SqlWriteIntent(inverse.OperationId, inverse.ClientSessionId, inverse.Kind, inverse.Changes,
                 inverse.Expectations.Where(e => e.Target != reverse.Evidence.Target).Append(reverse.Evidence),
                 inverse.AtomicGroupId, inverse.ProtocolEpoch);
-        return new(advanced, inverse, supplierChoices, FixtureNonce, requestProof, materialSupplier, materialGroup, reverse);
+        return new(advanced, inverse, supplierChoices, FixtureNonce, requestProof, materialSupplier, materialGroup, reverse, materialInvoiceFact);
     }
 
     // One exact receipt advancement for display, history and grouped inputs.
@@ -362,9 +382,9 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         SqlConnection connection, SqlTransaction transaction, long contractId, CancellationToken token)
     {
         if (!(requestProof.Length != 0 && Field == SqlProcurementField.OrderRef ||
-                materialSupplier && Field == SqlProcurementField.Supplier) ||
+                materialSupplier && Field == SqlProcurementField.Supplier || materialInvoiceFact) ||
             ContractId != contractId || FixtureNonce is null)
-            throw new SqlWriteDependencyException("Требуется исходная операция заявки или поставщика материалов.");
+            throw new SqlWriteDependencyException("Требуется исходная операция заявки, поставщика материалов или факта по счёту.");
         token.ThrowIfCancellationRequested();
         var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
             originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, schema32Fixture: true, materialSupplier: materialSupplier);
@@ -380,11 +400,13 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             token.ThrowIfCancellationRequested();
             var before = originals[i];
             var now = current[i];
-            if (!before.SameOwnership(now))
-                throw new SqlWriteDependencyException(materialSupplier ?
+            if (!before.SameOwnership(now) || materialInvoiceFact && !IsMaterialInvoiceFactOriginal(now))
+                throw new SqlWriteDependencyException(materialInvoiceFact ? "Изменилась принадлежность факта по счёту." : materialSupplier ?
                     "Изменилась принадлежность поставщика материалов." : "Изменился исходный состав заявки.");
             actual.Add(now.Target(SqlProcurementFieldPolicy.Column(Field)), now.Value);
-            actual.Add(now.Target(SqlProcurementFieldPolicy.CompanionColumn(Field)!), now.Companion!);
+            if (SqlProcurementFieldPolicy.CompanionColumn(Field) is { } companion)
+                actual.Add(now.Target(companion), now.Companion ??
+                    throw new SqlWriteDependencyException("Не подтверждён связанный реквизит закупки."));
         }
         return actual;
     }
@@ -487,6 +509,15 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         }
         else if (RequiresOwnedSupplierReadback(Field, FixtureNonce, receipt, supplierChoices.Length))
             SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
+        if (materialInvoiceFact)
+        {
+            // Recheck the eligible origin and native scalar after the audit
+            // trigger, not just the procurement UPDATE's scalar after-image.
+            var current = ReadRequestReceiptValues(connection, transaction, ContractId, default);
+            var change = receipt.Changes.Single();
+            if (!current.TryGetValue(change.Target, out var value) || !change.After.Equals(value))
+                throw new SqlWriteDependencyException("Не подтверждён итоговый факт по счёту.");
+        }
         return receipt;
     }
 }
