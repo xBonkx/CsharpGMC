@@ -44,6 +44,23 @@ public sealed class EstimateFormulaProjectionSourceTests
         Assert.Contains("var start = Math.Max(minimumStart, editor.SelectionStart);", code);
         Assert.Contains("var end = Math.Max(start, editor.SelectionStart + editor.SelectionLength);", code);
         Assert.Contains("editor.Select(start, end - start);", code);
+
+        var pick = code[code.IndexOf("private void EstimateFormula_PreviewMouseDown(", StringComparison.Ordinal)..
+            code.IndexOf("private ScopedEstimateFormulaPickBasis? CaptureScopedEstimateFormulaPick(", StringComparison.Ordinal)];
+        var capture = pick.IndexOf("var candidate = new EstimateFormulaPick(row, cell.Column, value, basis);", StringComparison.Ordinal);
+        var focus = pick.IndexOf("editor.Focus();", StringComparison.Ordinal);
+        var afterFocus = pick.IndexOf("if (!PickCurrent()) return;", focus, StringComparison.Ordinal);
+        var select = pick.IndexOf("editor.Select(start, end - start);", StringComparison.Ordinal);
+        var afterSelect = pick.IndexOf("if (!PickCurrent() || !string.Equals(editor.Text, text, StringComparison.Ordinal)", select, StringComparison.Ordinal);
+        var register = pick.IndexOf("_formulaPicks[index] = candidate;", StringComparison.Ordinal);
+        var insert = pick.IndexOf("editor.SelectedText = token;", StringComparison.Ordinal);
+        var afterInsert = pick.IndexOf("if (!EstimateFormulaEditorCurrent(editor, generation)) return;", insert, StringComparison.Ordinal);
+        Assert.True(capture >= 0 && focus > capture && afterFocus > focus && select > afterFocus &&
+            afterSelect > select && register > afterSelect && insert > register && afterInsert > insert);
+        Assert.Contains("_scopedCellBurst is null && ScopedEstimateFormulaPickCurrent(candidate)", pick);
+        Assert.Contains("generation == _formulaEditGeneration", pick);
+        Assert.Contains("_formulaEditGeneration++;", code);
+        Assert.Contains("!ReferenceEquals(sender, editor)", code);
     }
 
     [Fact]

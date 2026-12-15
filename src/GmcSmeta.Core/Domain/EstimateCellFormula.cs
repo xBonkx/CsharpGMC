@@ -40,8 +40,12 @@ public static class EstimateCellFormula
         return references is null ? Array.Empty<int>() : references.ToArray();
     }
 
-    public static string? Expand(string text, IReadOnlyDictionary<int, decimal> values)
+    public static string? Expand(string text, IReadOnlyDictionary<int, decimal> values) =>
+        Expand(text, values, out _);
+
+    private static string? Expand(string text, IReadOnlyDictionary<int, decimal> values, out decimal number)
     {
+        number = default;
         var missing = false;
         var result = Token.Replace(text, m =>
         {
@@ -52,7 +56,9 @@ public static class EstimateCellFormula
             }
             return "(" + value.ToString("0.############################", CultureInfo.InvariantCulture) + ")";
         });
-        return missing || NumberText.Parse(result) is null ? null : result;
+        if (missing || NumberText.Parse(result) is not decimal parsed) return null;
+        number = parsed;
+        return result;
     }
 
     public static (string? Input, string? Error) ResolveCommit(string text,
@@ -69,15 +75,14 @@ public static class EstimateCellFormula
     public static (string? Input, string? Error) ResolveInput(string text,
         IReadOnlyDictionary<int, decimal> values, bool stage)
     {
-        var expanded = Expand(text, values);
+        var expanded = Expand(text, values, out var number);
         if (expanded is null)
             return (null, "Проверьте формулу (до 40 символов после подстановки) и актуальность сметы.");
-        if (stage && (NumberText.Parse(expanded) is not decimal qty || qty < 0 ||
-            NumberText.FormulaText(expanded) is not null &&
-            decimal.Round(qty, 6) <= StageAllocationPresentation.Epsilon))
+        var formula = NumberText.FormulaText(expanded);
+        if (stage && (number < 0 || formula is not null &&
+            decimal.Round(number, 6) <= StageAllocationPresentation.Epsilon))
             return (null, "Формула этапа должна давать положительное количество; для удаления введите 0.");
-        var input = NumberText.FormulaText(expanded) is null && NumberText.Parse(expanded) is decimal number &&
-            !(stage && number <= StageAllocationPresentation.Epsilon)
+        var input = formula is null && !(stage && number <= StageAllocationPresentation.Epsilon)
             ? "=(" + number.ToString(CultureInfo.InvariantCulture) + ")" : expanded;
         return (input, null);
     }

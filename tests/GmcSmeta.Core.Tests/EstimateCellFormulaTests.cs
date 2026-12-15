@@ -17,6 +17,23 @@ public sealed class EstimateCellFormulaTests
         Assert.Null(EstimateCellFormula.Expand("=[1]/0", values));
     }
 
+    [Theory]
+    [InlineData("=1,25", false, "=(1.25)")]
+    [InlineData("=[1]+[2]", false, "=(0.125)+(2)")]
+    [InlineData("=[1]+[2]", true, "=(0.125)+(2)")]
+    [InlineData("=0", true, "=0")]
+    [InlineData("=1-1", true, null)]
+    [InlineData("=0.0000001", true, "=0.0000001")]
+    [InlineData("=0.0000001*1", true, null)]
+    [InlineData("=1/0", false, null)]
+    [InlineData("=[3]", false, null)]
+    [InlineData("=-1", true, null)]
+    public void ResolvedInputPreservesArithmeticAndStageBoundary(string text, bool stage, string? expected)
+    {
+        var values = new Dictionary<int, decimal> { [1] = 0.125m, [2] = 2m };
+        Assert.Equal(expected, EstimateCellFormula.ResolveInput(text, values, stage).Input);
+    }
+
     [Fact]
     public void StageFormulaRejectsMismatchAndZeroBeforeOpeningDatabase()
     {
