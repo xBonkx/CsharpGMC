@@ -14,6 +14,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind=>FixtureKind;
     internal bool IsCreation=>creation is not null;
+    internal long ReceiptContractId=>creation?.ContractId ?? deletion!.Header.Identity.ContractId;
+    internal IEnumerable<(long PositionId,long SystemId)> ReceiptPositionOwners =>
+        extraCascade?.Positions.Select(p=>(p.Id,p.SystemId)) ?? Enumerable.Empty<(long,long)>();
     private readonly CreationOriginal? creation;
     private readonly SqlActSignatureCommand.Original? deletion;
     private readonly SqlActExtraCommand.DeletionCascade? extraCascade;
