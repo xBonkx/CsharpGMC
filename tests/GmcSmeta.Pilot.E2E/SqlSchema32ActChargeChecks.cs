@@ -629,7 +629,7 @@ internal static class SqlSchema32ActChargeChecks
             "Formula graph must fence direct quantities.");
         // Planning-only large historical graph: retain every exact native
         // target in the intent without redundant logical field locks.
-        var largeGraphRows=Enumerable.Range(0,SqlActQuantityCommand.MaxFormulaRows).Select(i=>
+        var largeGraphRows=Enumerable.Range(0,SqlActQuantityCommand.FineGrainedFormulaRows).Select(i=>
             graphBefore.Rows[0] with { PositionId=1_000_000L+i,Quantity=SqlWriteValue.From(1d),
                 Limit=SqlWriteValue.From(10d),Formula="",HistoricalPrice=13.125d,HistoricalWorkPrice=2.875d }).ToArray();
         var largeGraphBasis=graphBefore with { Rows=largeGraphRows,OtherLines=[],ExtraLines=null };
@@ -647,6 +647,28 @@ internal static class SqlSchema32ActChargeChecks
         var largePeer=Quantity(new(largeGraphBasis.Header,[largeGraphRows[0]],[]),2m,peer);
         Check(largeScope.ConflictsWith(largePeer.PrepareScope(largePeer.Intent)),
             "Compact full graph lost direct quantity fencing.");
+        // A normal large contract must not consume one application lock
+        // per native field or one query parameter per root. Every original
+        // remains in the exact intent; only the contract fence is compact.
+        var normalLargeRows=Enumerable.Range(0,2500).Select(i=>largeGraphRows[i%largeGraphRows.Length] with
+            {PositionId=2_000_000L+i}).ToArray();
+        var normalLargeBasis=largeGraphBasis with {Rows=normalLargeRows};
+        var normalLargeCommand=Formula(normalLargeBasis,session,
+            new SqlServerActs.ActQuantityEdit(normalLargeRows[0].PositionId,2m,"=1+1",false));
+        var normalLargeScope=normalLargeCommand.PrepareScope(normalLargeCommand.Intent);
+        var exactTargets=normalLargeCommand.Intent.Expectations.Select(e=>e.Target).ToHashSet();
+        Check(normalLargeScope.Requests.Count<100 &&
+            normalLargeScope.TryGetMode(new(SqlWriteEntity.Contract,normalLargeBasis.Header.Identity.ContractId,
+                SqlWriteScopeRole.State),out var contractMode) && contractMode==SqlWriteLockMode.Exclusive &&
+            normalLargeRows.All(row=>exactTargets.Contains(row.Target) &&
+                exactTargets.Contains(row.FormulaTarget) && exactTargets.Contains(row.HistoricalPriceTarget) &&
+                exactTargets.Contains(new(SqlWriteEntity.Position,row.PositionId,"price"))),
+            "Normal large graph lost exact native evidence or exceeded contract-local scope.");
+        var normalLargePeer=Quantity(new(normalLargeBasis.Header,[normalLargeRows[^1]],[]),2m,peer);
+        Check(normalLargeScope.ConflictsWith(normalLargePeer.PrepareScope(normalLargePeer.Intent)),
+            "Large contract fence failed to protect an ordinary source.");
+        Check(!normalLargeScope.ConflictsWith(annexQty.PrepareScope(annexQty.Intent)),
+            "Large graph blocked a separate contract.");
         var formulaAck=Queue(formula);
         var graphAfter=Graph();
         try
