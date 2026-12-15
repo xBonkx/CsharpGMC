@@ -36,6 +36,14 @@ public sealed class StageAllocationCommandPolicyTests
         Assert.NotNull(StageAllocationCommandPolicy.PrepareQuantity(1, 2, 0m, "=2-2").Error);
         Assert.NotNull(StageAllocationCommandPolicy.PrepareQuantity(1, 2, 0.000001m, "=1/1000000").Error);
         Assert.Null(StageAllocationCommandPolicy.PrepareQuantity(1, 2, 0m, null).Error);
+
+        const string original = "{\"price\":\"=2*3\",\"qty\":\"=1+2\",\"extra\":{\"x\":4}}";
+        var changed = SqlServerStages.StageQtyFormulas(original, "=6/2");
+        Assert.Equal("=6/2", EstimateCellFormula.Read(changed, "qty"));
+        Assert.Equal("=2*3", EstimateCellFormula.Read(changed, "price"));
+        using var parsed = System.Text.Json.JsonDocument.Parse(changed);
+        Assert.Equal(4, parsed.RootElement.GetProperty("extra").GetProperty("x").GetInt32());
+        Assert.Throws<InvalidOperationException>(() => SqlServerStages.StageQtyFormulas("{", "=1+2"));
     }
 
     [Fact]
