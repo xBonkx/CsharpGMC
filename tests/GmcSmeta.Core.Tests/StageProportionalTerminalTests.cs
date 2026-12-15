@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 using Xunit;
 
@@ -57,5 +58,61 @@ public sealed class StageProportionalTerminalTests
         Assert.Contains("terminal.Count != finance.Systems.Count", target);
         Assert.Contains("if (systems.TryGetValue(system.Id, out var amount))", target);
         Assert.Contains("amounts.TryGetValue(s.Id, out var amount)", target);
+        Assert.Contains("ReadExactMaterialBasis(reader", refresh);
+        Assert.Contains("MaterialBasisSql(materialNames)", refresh);
+        Assert.Contains("plan.SourceMaterials != materialBasis[fullId].Evidence", refresh);
+    }
+
+    [Fact]
+    public void MaterialBasisDistinguishesCompensatingRowsNativeNullAndRawRules()
+    {
+        var before = Basis(2d, 3d, null);
+        var sameSum = Basis(1d, 6d, null);
+        Assert.Equal(before.Amount, sameSum.Amount);
+        Assert.NotEqual(before.Evidence, sameSum.Evidence);
+        Assert.NotEqual(Basis(null, 3d, null).Evidence, Basis(0d, 3d, null).Evidence);
+        Assert.NotEqual(Basis(2d, 3d, [0x00, 0xd8], calculate: false).Evidence,
+            Basis(2d, 3d, [0xfd, 0xff], calculate: false).Evidence);
+        Assert.Throws<InvalidDataException>(() => Basis(2d, 3d, [0x00, 0xd8]));
+        Assert.NotEqual(before.Evidence, Basis(2d, 3d, null, position: 13).Evidence);
+        Assert.NotEqual(before.Evidence, Basis(2d, 3d, null, system: 14).Evidence);
+        Assert.Equal(before.Evidence, Basis(2d, 3d, null, calculate: false).Evidence);
+        var rules = System.Text.Encoding.Unicode.GetBytes("{\"round_rows\":true}");
+        Assert.Equal(2.48m, Basis(1.235d, 1d, rules, second: true).Amount);
+        Assert.Equal(2.47m, Basis(1.235d, 1d, null, second: true).Amount);
+    }
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public void MaterialBasisRejectsDuplicatesWrongOrderAndOverlongRules(bool duplicate, bool reverse, bool longRules)
+    {
+        Assert.Throws<InvalidDataException>(() => Basis(2d, 3d, null, second: duplicate || reverse,
+            duplicate: duplicate, reverse: reverse, longRules: longRules));
+    }
+
+    private static (decimal Amount, string Evidence) Basis(double? qty, double price, byte[]? rules,
+        long position = 12, long system = 11, bool calculate = true, bool second = false,
+        bool duplicate = false, bool reverse = false, bool longRules = false)
+    {
+        static DataTable Columns(params Type[] types)
+        {
+            var table = new DataTable();
+            foreach (var type in types) table.Columns.Add(null, type);
+            return table;
+        }
+        var tags = Columns(typeof(long), typeof(byte[]), typeof(long), typeof(byte[]), typeof(byte[]), typeof(int));
+        tags.Rows.Add(42L, new byte[] { 65, 0 }, 7L, new byte[] { 65, 0 },
+            (object?)rules ?? DBNull.Value, longRules ? 1 : 0);
+        tags.Rows.Add(43L, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, 0);
+        var rows = Columns(typeof(long), typeof(long), typeof(long), typeof(double), typeof(double));
+        rows.Rows.Add(42L, position, system, (object?)qty ?? DBNull.Value, price);
+        if (second) rows.Rows.Add(42L, duplicate ? position : reverse ? position - 1 : position + 1,
+            system, (object?)qty ?? DBNull.Value, price);
+        using var reader = new DataTableReader([tags, rows]);
+        var result = SqlServerStages.ReadExactMaterialBasis(reader, [43L, 42L], calculate);
+        Assert.Equal(0m, result[43L].Amount);
+        return result[42L];
     }
 }

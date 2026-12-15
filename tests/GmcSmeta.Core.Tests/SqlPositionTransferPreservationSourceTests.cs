@@ -70,94 +70,122 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.DoesNotContain("_scopedUnresolved", refused);
     }
 
-    [Fact]
-    public void TransferPreservesNativeFormulaAndOriginsForTheExactChangedRowsAfterAudit()
-    {
-        DirectoryInfo? root=new(AppContext.BaseDirectory);
-        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
-        Assert.NotNull(root);
-        var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlPositionTransferCommand.cs"));
-        var preimage=source.IndexOf("DECLARE @preserved TABLE",StringComparison.Ordinal);
-        var update=source.IndexOf("UPDATE p SET system_id=v.next_system,[order]=v.next_order",StringComparison.Ordinal);
-        var capture=source.IndexOf("OUTPUT DELETED.id,DELETED.source_row,DELETED.catalog_item_id",StringComparison.Ordinal);
-        var audit=source.IndexOf("INSERT dbo.change_log",StringComparison.Ordinal);
-        var proof=source.IndexOf("FROM @preserved original",StringComparison.Ordinal);
-        var execute=source.IndexOf("update.ExecuteNonQuery()",StringComparison.Ordinal);
-        Assert.True(preimage>=0 && update>preimage && capture>update && audit>capture && proof>audit && execute>proof,
-            "The same UPDATE must capture the native preimage and the same SQL command must prove it after its audit.");
-        Assert.DoesNotContain("INSERT @preserved",source[preimage..audit]);
-        var write=source[capture..audit];
-        Assert.Contains("CONVERT(varbinary(max),DELETED.formulas)",write);
-        Assert.Contains("INTO @preserved(id,source_row,catalog_id,formula_bytes,qty,price,purchase_price,work_price,work_sell,work_cost)",write);
-        Assert.Contains("v.old_system<>v.next_system OR v.old_order<>v.next_order",write);
-        Assert.Contains("p.system_id=v.old_system AND p.[order]=v.old_order",write);
-        Assert.Contains("IF @@ROWCOUNT<>@affected",write);
-        Assert.DoesNotContain("formulas",source[update..capture]);
-        var readback=source[proof..execute];
-        Assert.Contains("LEFT JOIN dbo.positions p ON p.id=original.id",readback);
-        Assert.Contains("WHERE p.id IS NULL OR EXISTS",readback);
-        Assert.Contains("original.source_row,original.catalog_id,DATALENGTH(original.formula_bytes),original.formula_bytes",readback);
-        Assert.Contains("EXCEPT",readback);
-        Assert.Contains("p.source_row,p.catalog_item_id,DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas)",readback);
-        // The inverse also uses this same update, so the transaction stores
-        // live native operands, not stale values from the original move.
-        const string operands = "qty,price,purchase_price,work_price,work_sell,work_cost";
-        Assert.Contains(string.Join(",", operands.Split(',').Select(x => $"DELETED.{x}")),write);
-        Assert.Contains(string.Join(",", operands.Split(',').Select(x => $"original.{x}")),readback);
-        Assert.Contains(string.Join(",", operands.Split(',').Select(x => $"p.{x}")),readback);
+    private static string DbSource(string file) =>
+        File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", file));
 
-    }
     [Fact]
-    public void TransferAlsoProvesUntouchedPeerFormulasAfterTransferAndAuditTriggers()
+    public void TransferPreservesNativeFormulaAndOriginsForTheExactChangedRowsAfterJournal()
     {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
-        Assert.NotNull(root);
-        var source = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlPositionTransferCommand.cs"));
-        var capture = source.IndexOf("INSERT @peer_formulas", StringComparison.Ordinal);
-        var update = source.IndexOf("UPDATE p SET system_id=", StringComparison.Ordinal);
+        var source = DbSource("SqlPositionTransferCommand.cs");
+        var update = source.IndexOf("UPDATE p SET system_id=v.next_system,[order]=v.next_order", StringComparison.Ordinal);
+        var capture = source.IndexOf("OUTPUT DELETED.id,DELETED.source_row,DELETED.catalog_item_id", StringComparison.Ordinal);
         var audit = source.IndexOf("INSERT dbo.change_log", StringComparison.Ordinal);
-        var proof = source.IndexOf("FROM @peer_formulas original", StringComparison.Ordinal);
-        var execute = source.IndexOf("update.ExecuteNonQuery()", StringComparison.Ordinal);
-        Assert.True(capture >= 0 && update > capture && audit > update && proof > audit && execute > proof);
+        var write = source[capture..audit];
+        Assert.True(update >= 0 && capture > update && audit > capture);
+        Assert.Contains("CONVERT(varbinary(max),DELETED.formulas)", write);
+        Assert.Contains("INTO #scoped_transfer_preserved(id,source_row,catalog_id,formula_bytes,qty,price,purchase_price,work_price,work_sell,work_cost)", write);
+        Assert.Contains("v.old_system<>v.next_system OR v.old_order<>v.next_order", write);
+        Assert.Contains("p.system_id=v.old_system AND p.[order]=v.old_order", write);
+        Assert.Contains("IF @@ROWCOUNT<>@affected", write);
+        Assert.DoesNotContain("formulas", source[update..capture]);
+        var readback = source[source.IndexOf("FROM #scoped_transfer_preserved original", StringComparison.Ordinal)..
+            source.IndexOf("FROM #scoped_transfer_peer original", StringComparison.Ordinal)];
+        Assert.Contains("LEFT JOIN dbo.positions p ON p.id=original.id", readback);
+        Assert.Contains("WHERE p.id IS NULL OR EXISTS", readback);
+        Assert.Contains("original.source_row,original.catalog_id,DATALENGTH(original.formula_bytes),original.formula_bytes", readback);
+        Assert.Contains("EXCEPT", readback);
+        Assert.Contains("p.source_row,p.catalog_item_id,DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas)", readback);
+        const string operands = "qty,price,purchase_price,work_price,work_sell,work_cost";
+        Assert.Contains(string.Join(",", operands.Split(',').Select(x => $"DELETED.{x}")), write);
+        Assert.Contains(string.Join(",", operands.Split(',').Select(x => $"original.{x}")), readback);
+        Assert.Contains(string.Join(",", operands.Split(',').Select(x => $"p.{x}")), readback);
+    }
+
+    [Fact]
+    public void TransferProvesStationaryPeerFormulasAndNativeMoneyAfterJournal()
+    {
+        var source = DbSource("SqlPositionTransferCommand.cs");
+        var capture = source.IndexOf("INSERT #scoped_transfer_peer", StringComparison.Ordinal);
+        var update = source.IndexOf("UPDATE p SET system_id=", StringComparison.Ordinal);
         var snapshot = source[capture..update];
         Assert.Contains("JOIN dbo.positions p ON p.id=v.id", snapshot);
         Assert.Contains("v.old_system=v.next_system AND v.old_order=v.next_order", snapshot);
         Assert.Contains("touched.system_id=v.old_system", snapshot);
-        Assert.Contains("old_system<>next_system", snapshot);
+        Assert.Contains("SELECT old_system AS system_id", snapshot);
+        Assert.Contains("SELECT next_system FROM", snapshot);
+        Assert.Contains("CASE WHEN touched.system_id IS NOT NULL THEN CONVERT(varbinary(max),p.formulas) END", snapshot);
+        Assert.Contains("p.parent_id IS NULL AND (p.out_of_kp=0 OR p.out_of_kp IS NULL)", snapshot);
         Assert.Contains("exclusiveContract: true", source);
-        Assert.Contains("CONVERT(varbinary(max),p.formulas)", snapshot);
-        var readback = source[proof..execute];
+        var readback = source[source.IndexOf("FROM #scoped_transfer_peer original", StringComparison.Ordinal)..];
         Assert.Contains("LEFT JOIN dbo.positions p ON p.id=original.id", readback);
         Assert.Contains("WHERE p.id IS NULL OR EXISTS", readback);
         Assert.Contains("SELECT DATALENGTH(original.formula_bytes),original.formula_bytes", readback);
-        Assert.Contains("EXCEPT", readback);
-        Assert.Contains("SELECT DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas)", readback);
-    }
-
-    [Fact]
-    public void TransferPreservesNativeFinancialInputsOfStationaryRowsOnBothSides()
-    {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
-        Assert.NotNull(root);
-        var source = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlPositionTransferCommand.cs"));
-        var capture = source.IndexOf("INSERT @peer_formulas", StringComparison.Ordinal);
-        var update = source.IndexOf("UPDATE p SET system_id=", StringComparison.Ordinal);
-        var proof = source.IndexOf("FROM @peer_formulas original", StringComparison.Ordinal);
-        var execute = source.IndexOf("update.ExecuteNonQuery()", StringComparison.Ordinal);
-        var snapshot = source[capture..update];
-        Assert.Contains("SELECT old_system AS system_id", snapshot);
-        Assert.Contains("SELECT next_system FROM", snapshot);
+        Assert.Contains("CASE WHEN original.track_formula=1 THEN DATALENGTH(p.formulas) END", readback);
+        Assert.Contains("CASE WHEN original.track_formula=1 THEN CONVERT(varbinary(max),p.formulas) END", readback);
         const string operands = "qty,price,purchase_price,work_price,work_sell,work_cost";
         var fields = operands.Split(',');
-        Assert.Contains("INSERT @peer_formulas(id,formula_bytes," + operands + ")", snapshot);
+        Assert.Contains("INSERT #scoped_transfer_peer(id,track_formula,formula_bytes," + operands + ")", snapshot);
         Assert.Contains(string.Join(",", fields.Select(x => $"p.{x}")), snapshot);
-        var readback = source[proof..execute];
         var compare = readback.IndexOf("EXCEPT", StringComparison.Ordinal);
         Assert.True(compare > 0);
         Assert.Contains(string.Join(",", fields.Select(x => $"original.{x}")), readback[..compare]);
         Assert.Contains(string.Join(",", fields.Select(x => $"p.{x}")), readback[compare..]);
     }
 
+    [Fact]
+    public void TransferKeepsCanonicalContractAndSectionFinancialBasesOutsideTheOwnedMove()
+    {
+        var source = DbSource("SqlPositionTransferCommand.cs");
+        var capture = source.IndexOf("INSERT #scoped_transfer_contract", StringComparison.Ordinal);
+        var update = source.IndexOf("UPDATE p SET system_id=", StringComparison.Ordinal);
+        var audit = source.IndexOf("INSERT dbo.change_log", StringComparison.Ordinal);
+        var proof = source.IndexOf("FROM #scoped_transfer_contract original", StringComparison.Ordinal);
+        var sections = source.IndexOf("FROM #scoped_transfer_system original", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && update > capture && audit > update && proof > audit && sections > proof);
+        Assert.Contains("TOP(@section_count+1)", source[capture..update]);
+        Assert.Contains("WHERE s.contract_id=@contract", source[capture..update]);
+        Assert.Contains("LEFT JOIN dbo.systems s ON s.id=original.id AND s.contract_id=@contract", source[sections..]);
+        Assert.Contains("SELECT original.smr_amount EXCEPT SELECT s.smr_amount", source[sections..]);
+        foreach (var column in new[] { "vat_rate", "smr_amount", "smr_percent", "transport_amount", "pnr_amount", "discount_percent" })
+        {
+            Assert.Contains($"c.{column}", source[capture..update]);
+            Assert.Contains($"original.{column}", source[proof..sections]);
+            Assert.Contains($"c.{column}", source[proof..sections]);
+        }
+        Assert.Contains("DATALENGTH(c.smr_mode)", source[proof..sections]);
+        Assert.Contains("CONVERT(varbinary(16),c.smr_mode)", source[proof..sections]);
+        Assert.Contains("original.tag_id,original.tag_length,original.tag_rules", source[proof..sections]);
+        Assert.Contains("t.id,DATALENGTH(t.rules),", source[proof..sections]);
+        const string ruleCopy = "CASE WHEN DATALENGTH(t.rules)<=@max_tag_rule_bytes THEN CONVERT(varbinary(max),t.rules) END";
+        Assert.Contains(ruleCopy, source[capture..update]);
+        Assert.Contains(ruleCopy, source[proof..sections]);
+        Assert.Contains("WHERE tag_length>@max_tag_rule_bytes", source[capture..update]);
+        Assert.Contains("MaxTagRuleBytes = SqlWriteBinaryCodec.MaxTextLength * sizeof(char)", source);
+        Assert.Contains("LEFT JOIN dbo.tags t WITH (HOLDLOCK) ON t.[key]=c.form", source);
+        Assert.Contains("DATALENGTH(t.[key])=DATALENGTH(c.form)", source);
+        Assert.Contains("CONVERT(varbinary(64),t.[key])=CONVERT(varbinary(64),c.form)", source);
+        Assert.Contains("original.Sections.Count", source);
+    }
+
+    [Fact]
+    public void TransferReusesExistingFinalNativeReadForGuardAfterProvisionalJournal()
+    {
+        var source = DbSource("SqlPositionTransferCommand.cs");
+        var dispatch = DbSource("SqlWriteExecutor.cs");
+        var native = DbSource("SqlPositionTransferOriginal.cs");
+        Assert.Contains("if (adapter is SqlPositionTransferCommand transfer)", dispatch);
+        Assert.Contains("Recorded(transfer.ApplyAndRecord(conn, tx, intent))", dispatch);
+        Assert.Contains("throw new InvalidOperationException(\"Position transfer requires terminal journal proof.\")", source);
+        var apply = source.IndexOf("internal SqlWriteReceipt ApplyAndRecord(", StringComparison.Ordinal);
+        var dml = source.IndexOf("update.ExecuteNonQuery()", apply, StringComparison.Ordinal);
+        var journal = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", dml, StringComparison.Ordinal);
+        var verify = source.IndexOf("terminalTransfer: true", journal, StringComparison.Ordinal);
+        var ret = source.IndexOf("return receipt;", verify, StringComparison.Ordinal);
+        Assert.True(apply >= 0 && dml > apply && journal > dml && verify > journal && ret > verify);
+        Assert.Contains("throw new DBConcurrencyException", source[verify..ret]);
+        Assert.Contains("terminalTransfer ? SqlPositionTransferCommand.TerminalStateSql", native);
+        Assert.Contains("new SqlCommand(terminal + SqlSectionOrderOriginal.OwnedIdentitySql", native);
+        Assert.Contains("DROP TABLE #scoped_transfer_contract", source);
+        Assert.DoesNotContain("tx.Commit(", source);
+    }
 }

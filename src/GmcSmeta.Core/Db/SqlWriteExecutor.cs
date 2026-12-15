@@ -127,6 +127,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(emptyMode.ApplyAndRecordEmptyMode(conn, tx, intent)), false);
             if (adapter is SqlSystemSmrTransferCommand { DirectSystemId: not null } directSystem)
                 return (SqlWriteJournalResult.Recorded(directSystem.ApplyAndRecordDirect(conn, tx, intent)), false);
+            if (adapter is SqlPositionTransferCommand transfer)
+                return (SqlWriteJournalResult.Recorded(transfer.ApplyAndRecord(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (adapter is SqlSchema32NoteCommand { IsMaterialNote: true } materialNote)

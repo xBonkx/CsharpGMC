@@ -240,6 +240,8 @@ public static partial class SqlServerStages
     {
         public IReadOnlyDictionary<long, StageSystemMoneyWitness>? TerminalSystems { get; init; }
         public IReadOnlyDictionary<long, StageSystemMoneyWitness>? SourceSystems { get; init; }
+        public string? SourceMaterials { get; init; }
+        public string? StageMaterials { get; init; }
     }
 
     // Keep the native values used by the calculation, including untouched
@@ -314,8 +316,12 @@ public static partial class SqlServerStages
             }
         }
         if (eligible.Count == 0) return Array.Empty<StageMoneyRefresh>();
-        var materials = MaterialsOfMany(conn, tx, eligible.Prepend(fullId));
-        var fullMaterials = materials[fullId];
+        // Verified operations use the same material rows for the calculation and
+        // the native proof. The legacy calculation keeps its existing query.
+        var basis = verify ? ReadExactMaterialBasis(conn, tx, eligible.Prepend(fullId).ToArray()) : null;
+        var legacyMaterials = basis is null ? MaterialsOfMany(conn, tx, eligible.Prepend(fullId)) : null;
+        decimal MaterialAmount(long id) => basis is null ? legacyMaterials![id] : basis[id].Amount;
+        var fullMaterials = MaterialAmount(fullId);
         var updateSmr = fullMode == "sum";
         var terminal = verify && fullMode == "systems" ? eligible.Prepend(fullId).ToDictionary(
             id => id, _ => new SortedDictionary<long, StageSystemMoneyWitness>()) : null;
@@ -324,13 +330,16 @@ public static partial class SqlServerStages
         var result = new List<StageMoneyRefresh>(eligible.Count);
         foreach (var stageId in eligible)
         {
-            var share = StageMoneyAllocation.Share(fullMaterials, materials[stageId]);
+            var share = StageMoneyAllocation.Share(fullMaterials, MaterialAmount(stageId));
             result.Add(new(stageId, updateSmr ? (double?)StageMoneyAllocation.Proportional(fullSmr, share) : null,
                 (double)StageMoneyAllocation.Proportional(fullTransport, share),
                 (double)StageMoneyAllocation.Proportional(fullPnr, share),
                 systemAmounts is null ? null : new SortedDictionary<long, decimal>(
                     systemAmounts[stageId].ToDictionary(p => p.Key, p => p.Value)), headers[stageId])
-            { TerminalSystems = terminal?[stageId], SourceSystems = terminal?[fullId] });
+            {
+                TerminalSystems = terminal?[stageId], SourceSystems = terminal?[fullId],
+                StageMaterials = basis?[stageId].Evidence, SourceMaterials = basis?[fullId].Evidence
+            });
         }
         return result.AsReadOnly();
     }
@@ -388,8 +397,9 @@ public static partial class SqlServerStages
         }
     }
 
-    // Reuse the exact amounts already calculated for DML; no second money
-    // formula or material scan. Scoped creation requests this native readback.
+    // Reuse the exact amounts already calculated for DML. The additional
+    // result sets in this terminal batch only attest the native material
+    // inputs; no second calculation, provider command or full row image.
     private static void VerifyRefreshedStageMoney(SqlConnection conn, SqlTransaction tx, long fullId,
         IReadOnlyList<StageMoneyRefresh> plans)
     {
@@ -417,11 +427,12 @@ public static partial class SqlServerStages
         }
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         var names = AddStageMoneyIds(cmd, expected.Keys.ToArray());
-        var systemNames = systems is null ? "" : names + ",@full";
+        var materialNames = names + ",@full";
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.CommandText = "SELECT s.id,s.transport_amount,s.pnr_amount," + StageMoneyRefreshHeaderColumns +
             StageMoneyRefreshFrom + names + ");" + (systems is null ? "" :
-                "SELECT contract_id,id,stage_sys_src,smr_amount FROM dbo.systems WHERE contract_id IN (" + systemNames + ");");
+                "SELECT contract_id,id,stage_sys_src,smr_amount FROM dbo.systems WHERE contract_id IN (" + materialNames + ");") +
+            MaterialBasisSql(materialNames);
         using var reader = cmd.ExecuteReader();
         bool Exact(int col, double value) => !reader.IsDBNull(col) &&
             SqlWriteValue.From(reader.GetDouble(col)).Equals(SqlWriteValue.From(value));
@@ -434,21 +445,122 @@ public static partial class SqlServerStages
                 !Exact(1, a.Transport) || !Exact(2, a.Pnr))
                 throw new InvalidDataException("Суммы этапа не подтверждены после пересчёта.");
         }
-        if (seen.Count != expected.Count || reader.NextResult() != (systems is not null))
+        if (seen.Count != expected.Count || !reader.NextResult())
             throw new InvalidDataException("Нет полного денежного результата этапов.");
-        if (systems is null) return;
-        var seenSystems = new HashSet<long>();
+        if (systems is not null)
+        {
+            var seenSystems = new HashSet<long>();
+            while (reader.Read())
+            {
+                var stage = SqlInteger.ReadInt64(reader, 0);
+                var system = SqlInteger.ReadInt64(reader, 1);
+                if (!seenSystems.Add(system) || !systems.TryGetValue(stage, out var amounts) ||
+                    !amounts.TryGetValue(system, out var expectedSystem) ||
+                    expectedSystem != ReadStageSystemMoneyWitness(reader, 2))
+                    throw new InvalidDataException("СМР раздела этапа не подтверждены.");
+            }
+            if (seenSystems.Count != systems.Sum(byStage => byStage.Value.Count) || !reader.NextResult())
+                throw new InvalidDataException("Нет полного результата СМР разделов.");
+        }
+        var materialBasis = ReadExactMaterialBasis(reader, expected.Keys.Append(fullId), calculate: false);
+        foreach (var plan in plans)
+            if (plan.SourceMaterials != materialBasis[fullId].Evidence ||
+                plan.StageMaterials != materialBasis[plan.StageId].Evidence)
+                throw new InvalidDataException("Материальная база этапа или полного КП изменилась после пересчёта.");
+    }
+
+    // Existing rule budget (see SqlStageTargetCommand.MaterialTagColumns).
+    // Only native keys and the two scalar inputs of MaterialLine are read;
+    // each document is processed in PK order, without retaining its rows.
+    private static string MaterialBasisSql(string names) =>
+        "SELECT c.id,CONVERT(varbinary(max),c.form),t.id,CONVERT(varbinary(max),t.[key])," +
+        "CASE WHEN DATALENGTH(t.rules)<=32000 THEN CONVERT(varbinary(max),t.rules) END," +
+        "CASE WHEN DATALENGTH(t.rules)>32000 THEN 1 ELSE 0 END " +
+        "FROM dbo.contracts c LEFT JOIN dbo.tags t ON t.[key]=c.form WHERE c.id IN (" + names + ");" +
+        "SELECT sy.contract_id,p.id,p.system_id,p.qty,p.price FROM dbo.positions p " +
+        "JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id IN (" + names + ") " +
+        "AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY sy.contract_id,p.id;";
+
+    private static Dictionary<long, (decimal Amount, string Evidence)> ReadExactMaterialBasis(
+        SqlConnection conn, SqlTransaction tx, long[] ids)
+    {
+        using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+        cmd.CommandText = MaterialBasisSql(AddStageMoneyIds(cmd, ids));
+        using var reader = cmd.ExecuteReader();
+        return ReadExactMaterialBasis(reader, ids, calculate: true);
+    }
+
+    internal static Dictionary<long, (decimal Amount, string Evidence)> ReadExactMaterialBasis(
+        System.Data.Common.DbDataReader reader, IEnumerable<long> ids, bool calculate)
+    {
+        var documents = ids.Distinct().Order().ToArray();
+        var tags = new Dictionary<long, (SqlWriteValue Form, SqlWriteValue Tag, SqlWriteValue Key, SqlWriteValue Rules)>();
+        SqlWriteValue Native(int col) => SqlWriteValue.From(reader.IsDBNull(col) ? null : reader.GetValue(col));
+        SqlWriteValue RawText(int col)
+        {
+            if (reader.IsDBNull(col)) return SqlWriteValue.From(null);
+            var bytes = (byte[])reader.GetValue(col);
+            if ((bytes.Length & 1) != 0 || bytes.Length > 32000) throw InvalidBasis();
+            return SqlWriteValue.From(string.Create(bytes.Length / 2, bytes, static (chars, source) =>
+            {
+                for (var i = 0; i < chars.Length; i++)
+                    chars[i] = (char)System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(source.AsSpan(i * 2, 2));
+            }));
+        }
+        if (reader.FieldCount != 6) throw InvalidBasis();
         while (reader.Read())
         {
-            var stage = SqlInteger.ReadInt64(reader, 0);
-            var system = SqlInteger.ReadInt64(reader, 1);
-            if (!seenSystems.Add(system) || !systems.TryGetValue(stage, out var amounts) ||
-                !amounts.TryGetValue(system, out var expectedSystem) ||
-                expectedSystem != ReadStageSystemMoneyWitness(reader, 2))
-                throw new InvalidDataException("СМР раздела этапа не подтверждены.");
+            if (tags.Count >= documents.Length || reader.GetInt32(5) != 0 ||
+                !tags.TryAdd(SqlInteger.ReadInt64(reader, 0), (RawText(1), Native(2), RawText(3), RawText(4))))
+                throw InvalidBasis();
         }
-        if (seenSystems.Count != systems.Sum(byStage => byStage.Value.Count) || reader.NextResult())
-            throw new InvalidDataException("Нет полного результата СМР разделов.");
+        if (tags.Count != documents.Length || !reader.NextResult() || reader.FieldCount != 5)
+            throw InvalidBasis();
+        var hasRow = reader.Read();
+        var result = new Dictionary<long, (decimal Amount, string Evidence)>(documents.Length);
+        foreach (var id in documents)
+        {
+            if (!tags.TryGetValue(id, out var tag)) throw InvalidBasis();
+            bool roundRows;
+            try { roundRows = calculate && KsFinancialPolicy.HasRule(tag.Rules.Value as string, "round_rows"); }
+            catch (ArgumentException ex) when (ex.InnerException is System.Text.EncoderFallbackException)
+            { throw new InvalidDataException("Тег материала содержит некорректный UTF-16.", ex); }
+            var total = 0m;
+            // Shared native scalar encoding: explicit NULL tags, FLOAT bits, and
+            // raw UTF-16 code units, within the existing per-document byte cap.
+            var evidence = SqlWriteFingerprint.ComputeEvidence(writer =>
+            {
+                writer.Write(id);
+                SqlWriteBinaryCodec.Scalar(writer, tag.Form);
+                SqlWriteBinaryCodec.Scalar(writer, tag.Tag);
+                SqlWriteBinaryCodec.Scalar(writer, tag.Key);
+                SqlWriteBinaryCodec.Scalar(writer, tag.Rules);
+                var previous = 0L;
+                while (hasRow && SqlInteger.ReadInt64(reader, 0) <= id)
+                {
+                    var position = SqlInteger.ReadInt64(reader, 1);
+                    var system = SqlInteger.ReadInt64(reader, 2);
+                    if (SqlInteger.ReadInt64(reader, 0) != id || position <= previous || system <= 0)
+                        throw InvalidBasis();
+                    previous = position;
+                    var qty = Native(3);
+                    var price = Native(4);
+                    writer.Write(position);
+                    writer.Write(system);
+                    SqlWriteBinaryCodec.Scalar(writer, qty);
+                    SqlWriteBinaryCodec.Scalar(writer, price);
+                    if (calculate) total += StageMoneyAllocation.MaterialLine(Display(qty), Display(price), roundRows);
+                    hasRow = reader.Read();
+                }
+            });
+            result.Add(id, (Money.Round2(total), evidence));
+        }
+        if (hasRow || reader.NextResult()) throw InvalidBasis();
+        return result;
+
+        static decimal Display(SqlWriteValue value) => value.Value is null ? 0m :
+            Money.FromDouble(Convert.ToDouble(value.Value, CultureInfo.InvariantCulture));
+        static InvalidDataException InvalidBasis() => new("Нет полной исходной материальной базы этапа.");
     }
 
     // Only the planned proportional refresh may change native group money.

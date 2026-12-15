@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient.Server;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -134,46 +135,51 @@ public sealed class SmrModeSwitchPlanTests
         Assert.NotEqual(original,Proof(11,2,0,null,"{}",null));
     }
 
+    // DataTableReader.GetChars requires a char[]-typed column, while the
+    // production SqlDataReader exposes SQL nvarchar through both GetChars
+    // and GetString. SqlDataRecord models that same SQL type without a server.
+    private static SqlDataRecord ScopedRootFormulaRow(string? formula, bool overflow = false)
+    {
+        var row = new SqlDataRecord(
+            new SqlMetaData("work_price", SqlDbType.Float),
+            new SqlMetaData("work_sell", SqlDbType.Float),
+            new SqlMetaData("formulas", SqlDbType.NVarChar, SqlMetaData.Max),
+            new SqlMetaData("qty", SqlDbType.Float),
+            new SqlMetaData("id", SqlDbType.BigInt),
+            new SqlMetaData("system_id", SqlDbType.BigInt),
+            new SqlMetaData("out_of_kp", SqlDbType.Bit),
+            new SqlMetaData("overflow", SqlDbType.Bit));
+        if (formula is null) row.SetDBNull(2);
+        else row.SetString(2, formula);
+        row.SetBoolean(7, overflow);
+        return row;
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("  { }  ")]
+    [InlineData("{\u0022note\u0022:\u0022\U0001F4CF\u0022}")]
     public void ScopedRootFormulaDistinguishesNativeNullFromServerOverflow(string? formula)
     {
-        using var rows = new DataTable();
-        for (var i = 0; i < 7; i++) rows.Columns.Add("c" + i, i == 2 ? typeof(string) : typeof(long));
-        rows.Columns.Add("overflow", typeof(bool));
-        rows.Rows.Add(0L, 0L, (object?)formula ?? DBNull.Value, 0L, 1L, 1L, 0L, false);
-        rows.Rows.Add(0L, 0L, DBNull.Value, 0L, 1L, 1L, 0L, true);
-        using var reader = rows.CreateDataReader();
         var budget = new SqlFeedProjectionBudget();
-        Assert.True(reader.Read());
-        Assert.Equal(formula, SqlServerSmrMode.ReadScopedRootFormula(reader, budget));
+        Assert.Equal(formula, SqlServerSmrMode.ReadScopedRootFormula(ScopedRootFormulaRow(formula), budget));
         Assert.Equal((formula?.Length ?? 0) * 2L, budget.Bytes);
-        Assert.True(reader.Read());
-        Assert.Throws<SqlWriteDependencyException>(() => SqlServerSmrMode.ReadScopedRootFormula(reader, budget));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlServerSmrMode.ReadScopedRootFormula(ScopedRootFormulaRow(null, overflow: true), budget));
         Assert.Equal((formula?.Length ?? 0) * 2L, budget.Bytes);
     }
 
     [Fact]
     public void ScopedRootFormulaUsesWholeProjectionBudget()
     {
-        using var rows = new DataTable();
-        for (var i = 0; i < 7; i++) rows.Columns.Add("c" + i, i == 2 ? typeof(string) : typeof(long));
-        rows.Columns.Add("overflow", typeof(bool));
         var text = new string('x', SqlWriteBinaryCodec.MaxTextLength);
-        for (var i = 0; i < 9; i++)
-            rows.Rows.Add(0L, 0L, text, 0L, 1L, 1L, 0L, false);
-        using var reader = rows.CreateDataReader();
+        var row = ScopedRootFormulaRow(text);
         var budget = new SqlFeedProjectionBudget();
         for (var i = 0; i < 8; i++)
-        {
-            Assert.True(reader.Read());
-            Assert.Equal(text, SqlServerSmrMode.ReadScopedRootFormula(reader, budget));
-        }
+            Assert.Equal(text, SqlServerSmrMode.ReadScopedRootFormula(row, budget));
         Assert.Equal(16_000_000L, budget.Bytes);
-        Assert.True(reader.Read());
-        Assert.Throws<SqlWriteDependencyException>(() => SqlServerSmrMode.ReadScopedRootFormula(reader, budget));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlServerSmrMode.ReadScopedRootFormula(row, budget));
         Assert.Equal(16_000_000L, budget.Bytes);
     }
 

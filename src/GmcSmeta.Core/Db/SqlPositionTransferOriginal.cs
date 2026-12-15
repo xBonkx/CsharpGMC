@@ -62,15 +62,18 @@ internal sealed class SqlPositionTransferOriginal
     }
 
     internal static SqlPositionTransferOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        CancellationToken token = default)
+        CancellationToken token = default, bool terminalTransfer = false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
-        using var cmd = new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql + "\n" + """
+        var terminal = terminalTransfer ? SqlPositionTransferCommand.TerminalStateSql + "\n" : "";
+        using var cmd = new SqlCommand(terminal + SqlSectionOrderOriginal.OwnedIdentitySql + "\n" + """
             SELECT TOP(@limit) id,parent_id,[order],stage_sys_src FROM dbo.systems WHERE contract_id=@id ORDER BY id;
             SELECT TOP(@limit) p.id,p.system_id,p.parent_id,p.[order],p.stage_src,p.out_of_kp
             FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id ORDER BY p.id;
             """, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        if (terminalTransfer)
+            cmd.Parameters.Add("@max_tag_rule_bytes", SqlDbType.Int).Value = SqlPositionTransferCommand.MaxTagRuleBytes;
         cmd.Parameters.Add("@limit", SqlDbType.Int).Value = EstimateDragPlan.MaxPositions + 1;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
