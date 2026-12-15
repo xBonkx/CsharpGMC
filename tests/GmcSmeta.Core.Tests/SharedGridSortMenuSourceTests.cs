@@ -75,7 +75,7 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("grid.Columns.CollectionChanged += Changed;", scope);
         Assert.Contains("ReferenceEquals(_grid.ItemsSource, _source)", scope);
         Assert.Contains("_isCurrent?.Invoke() != false && !GridEditInteraction.HasLayoutBlockingEdit(_grid)", scope);
-        Assert.Contains("if (!fence.IsCurrent) return false;\n        grid.UnselectAllCells();", scope);
+        Assert.Contains("if (!fence.IsCurrent) return false;\n        grid.UnselectAllCells();", scope.Replace("\r\n", "\n"));
         Assert.Contains("ToHashSet(CellReferenceComparer.Instance)", scope);
         Assert.Contains("GridRowSequence.MissingReferences(grid.Items.Cast<object>(), rows)", scope);
         Assert.DoesNotContain("grid.Items.Cast<object>().ToHashSet", scope);
