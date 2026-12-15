@@ -669,10 +669,10 @@ public partial class EstimateView
         if (_scopedCellReadbacks.Count != 0)
         {
             var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
-                loaded.Cells is { } cells && _scopedCellReadbacks.Values.All(cell =>
-                    cell.Adapter is SqlPurchasePriceKeyCommand number
-                        ? number.MatchesOwnedReadback(cell.Receipt, cells.Numbers)
-                        : cell.Receipt.Changes.All(cells.Matches));
+                loaded.Cells is { } burstCells && _scopedCellReadbacks.Values.All(cell =>
+                    cell.Adapter is SqlPurchasePriceKeyCommand burstNumber
+                        ? burstNumber.MatchesOwnedReadback(cell.Receipt, burstCells.Numbers)
+                        : cell.Receipt.Changes.All(burstCells.Matches));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
             if (!matches)
