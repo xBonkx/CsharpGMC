@@ -81,7 +81,7 @@ public sealed partial class SqlServerPeopleAccess
         var rev = Environment.UserName + "@" + Environment.MachineName + "|people|" + Guid.NewGuid().ToString("N");
         using var cmd = Command(conn, tx,
             "UPDATE dbo.meta SET [value]=@rev WHERE [key]=N'rev'", ("@rev", rev));
-        if (cmd.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Отсутствует ревизия meta.rev.");
+        if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Отсутствует ревизия meta.rev.");
         return rev;
     }
     private static void CheckObject(SqlConnection conn, SqlTransaction tx, long objectId)
@@ -153,7 +153,7 @@ public sealed partial class SqlServerPeopleAccess
                 """, ("@fio", fio), ("@fg", row.FioGen), ("@post", PeopleRules.Clean(row.Post)),
                 ("@pg", row.PostGen), ("@birth", PeopleRules.BirthNorm(row.Birth)),
                 ("@note", row.Note), ("@active", row.Active), ("@ord", row.SortOrder), ("@id", row.Id));
-            if (cmd.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Сотрудник удалён другим пользователем.");
+            if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Сотрудник удалён другим пользователем.");
         }
         var rev = Bump(conn, tx);
         tx.Commit();
@@ -195,7 +195,7 @@ public sealed partial class SqlServerPeopleAccess
                 "UPDATE dbo.cars SET model=@model,plate=@plate,note=@note,active=@active,sort_order=@ord WHERE id=@id",
                 ("@model", model), ("@plate", plate), ("@note", row.Note), ("@active", row.Active),
                 ("@ord", row.SortOrder), ("@id", row.Id));
-            if (cmd.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Автомобиль удалён другим пользователем.");
+            if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Автомобиль удалён другим пользователем.");
         }
         var rev = Bump(conn, tx);
         tx.Commit();
@@ -228,7 +228,7 @@ public sealed partial class SqlServerPeopleAccess
             using var cmd = Command(conn, tx,
                 "UPDATE dbo." + (person ? "people" : "cars") + " SET active=@active WHERE id=@id",
                 ("@active", active), ("@id", id));
-            if (cmd.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Запись больше не существует.");
+            if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Запись больше не существует.");
         }
         var rev = Bump(conn, tx);
         tx.Commit();
@@ -248,7 +248,7 @@ public sealed partial class SqlServerPeopleAccess
         {
             using var cmd = Command(conn, tx, "UPDATE dbo." + table + " SET sort_order=@n WHERE id=@id",
                 ("@n", i + 1), ("@id", ids[i]));
-            if (cmd.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(cmd) != 1)
                 throw new DBConcurrencyException("Порядок изменился в другом окне.");
         }
         var rev = Bump(conn, tx);
@@ -317,7 +317,7 @@ public sealed partial class SqlServerPeopleAccess
             (used ? "UPDATE dbo." : "DELETE FROM dbo.") + (person ? "people" : "cars") +
             (used ? " SET active=0 WHERE id=@id" : " WHERE id=@id"),
             ("@id", id));
-        if (cmd.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Запись не найдена.");
+        if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Запись не найдена.");
         return used;
     }
 
@@ -371,11 +371,13 @@ public sealed partial class SqlServerPeopleAccess
             if (keys.TryGetValue(key, out var found))
             {
                 // Never overwrite an existing manual value.
-                Execute(conn, tx, """
+                using var update = Command(conn, tx, """
                     UPDATE dbo.people SET active=1,
                     post=CASE WHEN post=N'' THEN @post ELSE post END,
                     birth=CASE WHEN birth=N'' THEN @birth ELSE birth END WHERE id=@id
                     """, ("@post", post), ("@birth", birth), ("@id", found.Id));
+                if (SqlDmlCount.Execute(update) != 1)
+                    throw new DBConcurrencyException("Сотрудник больше не существует.");
                 existingP++;
             }
             else
@@ -394,7 +396,9 @@ public sealed partial class SqlServerPeopleAccess
             if (key.Length == 0 || !uniqueCars.Add(key)) continue;
             if (plates.TryGetValue(key, out var found))
             {
-                Execute(conn, tx, "UPDATE dbo.cars SET active=1 WHERE id=@id", ("@id", found));
+                using var update = Command(conn, tx, "UPDATE dbo.cars SET active=1 WHERE id=@id", ("@id", found));
+                if (SqlDmlCount.Execute(update) != 1)
+                    throw new DBConcurrencyException("Автомобиль больше не существует.");
                 existingC++;
             }
             else
