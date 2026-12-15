@@ -674,9 +674,14 @@ public partial class ActsEditorView
                         }
                     }
                 }
-                else if(result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
+                else if(pending.Direction!=0 || result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))
                 {
-                    if(_scopedHistoryActId!=actId || previousHistory?.IsCompletedContinuationOf(pending.Cursor)!=true ||
+                    // A confirmed no-op inverse or a lost source stack cannot become a new history step.
+                    if(!result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)) ||
+                        (pending.Direction<0 && _scopedUndo.Count==0) || (pending.Direction>0 && _scopedRedo.Count==0) ||
+                        _scopedHistoryActId!=actId || !pending.Cursor.IsCompletedContinuationOf(previousHistory) ||
+                        !ReferenceEquals(previousHistory,_scopedHistoryCursor) ||
+                        pending.Command.Adapter is not (SqlActChargeCommand or SqlActQuantityCommand or SqlActPropertiesCommand or SqlActExtraCommand) ||
                         pending.Command.Adapter is SqlActExtraCommand candidateExtra && !CanRetainScopedActExtraHistory(candidateExtra,result))
                     {
                         _scopedUndo.Clear(); _scopedRedo.Clear();
