@@ -63,7 +63,6 @@ internal static class SqlPlainPositionRead
 
     // Numeric components reuse the direct-child owner predicate but not a
     // cost-text original. No linked/derived or procurement target is admitted.
-    internal static readonly string ComponentNumericReceiptEligibility = CostTextReceiptEligibility;
     internal const string ComponentParentExtra =
         "(SELECT cp.extra_json FROM dbo.positions cp WHERE cp.id=p.parent_id)";
 
@@ -190,22 +189,9 @@ internal static class SqlPlainPositionRead
     // owns fixture provenance and the feed cursor for this transaction.
     internal static IReadOnlyList<(SqlNoteWriteBaseline Note, SqlNoteWriteBaseline Color)> ReadSchema32CostTexts(
         SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
-        CancellationToken token, SqlFeedProjectionBudget budget)
-    {
-        SqlWriteClientAdmission.RequireScopedPilot(conn);
-        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot ||
-            targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
-            targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
-            targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
-            throw new ArgumentException("Exact bounded owned cost-text Snapshot required.");
-        return ReadCore(conn, tx, targets, CostTextSql("cost_note", includeColor: true),
-            (reader, contractId, positionId) =>
-            {
-                var note = ReadCostTextOriginal(reader, contractId, positionId, "cost_note", budget);
-                budget.Charge(reader, 12);
-                return (Note: note, Color: note.WithProjectedText(reader, "cost_color", 12));
-            }, null, token, allowIneligible: true);
-    }
+        CancellationToken token, SqlFeedProjectionBudget budget) =>
+        ReadSchema32ComponentValues(conn, tx, targets, token, budget, includeQuantity: false, includeNumeric: false)
+            .Select(pair => (pair.Note, pair.Color)).ToArray();
 
     internal sealed record ComponentValues(SqlNoteWriteBaseline Note, SqlNoteWriteBaseline Color,
         IReadOnlyList<SqlPurchasePriceOriginal> Numbers);
@@ -215,7 +201,7 @@ internal static class SqlPlainPositionRead
     // quantity on an area-summary child still needs the dependent writer.
     internal static IReadOnlyList<ComponentValues> ReadSchema32ComponentValues(
         SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
-        CancellationToken token, SqlFeedProjectionBudget budget, bool includeQuantity)
+        CancellationToken token, SqlFeedProjectionBudget budget, bool includeQuantity, bool includeNumeric = true)
     {
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot ||
@@ -223,31 +209,28 @@ internal static class SqlPlainPositionRead
             targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
             throw new ArgumentException("Exact bounded owned component Snapshot required.");
-        var sql = CostTextSql("cost_note", includeColor: true)
-            .Replace(",p.parent_id,p.cost_color", ",p.parent_id,p.cost_color,p.purchase_price,p.qty,p.formulas," +
-                ComponentParentExtra, StringComparison.Ordinal);
+        var sql = CostTextSql("cost_note", includeColor: true);
+        if (includeNumeric)
+            sql = sql.Replace(",p.parent_id,p.cost_color", ",p.parent_id,p.cost_color,p.purchase_price," +
+                (includeQuantity ? "p.qty" : "CAST(NULL AS float)") + ",p.formulas," +
+                (includeQuantity ? ComponentParentExtra : "CAST(NULL AS nvarchar(max))"), StringComparison.Ordinal);
         return ReadCore(conn, tx, targets, sql, (reader, contractId, positionId) =>
         {
             var note = ReadCostTextOriginal(reader, contractId, positionId, "cost_note", budget);
             budget.Charge(reader, 12);
             var color = note.WithProjectedText(reader, "cost_color", 12);
-            if (note.ParentId is null) return new ComponentValues(note, color, []);
+            if (!includeNumeric || note.ParentId is null) return new ComponentValues(note, color, []);
             budget.Charge(reader, 15);
             var identity = new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
                 valueOrdinal: 6, parentOrdinal: 11, componentNumeric: true);
-            // The component identity must never retain or expose the cost note.
-            identity = identity.WithConfirmedValue(SqlWriteValue.From(null));
+
             var map = SqlWriteValue.From(reader.IsDBNull(15) ? null : reader.GetString(15));
-            var numbers = new List<SqlPurchasePriceOriginal>(2)
-            {
-                new(identity, SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetDouble(13)),
-                    map, SqlPositionNumericField.PurchasePrice)
-            };
-            if (includeQuantity && !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 16, budget))
-                return new ComponentValues(note, color, [..numbers,
-                    new(identity, SqlWriteValue.From(reader.IsDBNull(14) ? null : reader.GetDouble(14)),
-                        map, SqlPositionNumericField.Quantity)]);
-            return new ComponentValues(note, color, numbers);
+            var purchase = new SqlPurchasePriceOriginal(identity,
+                SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetDouble(13)), map, SqlPositionNumericField.PurchasePrice);
+            return new ComponentValues(note, color, includeQuantity && SqlPurchasePriceOriginal.IsPlainManualArea(reader, 16, budget)
+                ? [purchase, new(identity, SqlWriteValue.From(reader.IsDBNull(14) ? null : reader.GetDouble(14)),
+                    map, SqlPositionNumericField.Quantity)]
+                : [purchase]);
         }, null, token, allowIneligible: true);
     }
 
