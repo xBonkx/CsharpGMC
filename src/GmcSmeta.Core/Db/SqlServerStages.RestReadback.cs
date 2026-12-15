@@ -91,7 +91,7 @@ public static partial class SqlServerStages
     private static int RepairAndConfirmRestRefresh(SqlConnection conn, SqlTransaction tx,
         long fullId, long restId, IReadOnlyList<StageTableRow> rows,
         IReadOnlyDictionary<long, StageExistingRowReader.Row> actual, Func<bool>? afterRestMoney,
-        RestComponentRefreshPlan componentPlan)
+        RestComponentRefreshPlan componentPlan, List<StageMoneyRefresh>? deferredMoney)
     {
         var sourceRows = rows.Where(r => actual.ContainsKey(r.SrcId)).ToDictionary(r => r.SrcId);
         var roots = new Dictionary<long, RestMoneyInputs>();
@@ -111,10 +111,13 @@ public static partial class SqlServerStages
         // Keep the original write order: component repair, rest money,
         // then (for lifecycle only) parent money. Prove the rest graph
         // after any of these writes and their trigger side effects.
-        var wroteMoney = RefreshMoney(conn, tx, fullId, restId, verify: true);
+        var moneyPlans = deferredMoney ?? new List<StageMoneyRefresh>();
+        var wroteMoney = RefreshMoney(conn, tx, fullId, restId, verify: true, deferred: moneyPlans);
         var wroteParentMoney = afterRestMoney?.Invoke() == true;
         if (repairs.Count != 0 || wroteMoney || wroteParentMoney)
             Scan(confirm: true);
+        if (deferredMoney is null)
+            VerifyRefreshedStageMoney(conn, tx, fullId, moneyPlans);
         return repairs.Count;
 
         Dictionary<long, long> Scan(bool confirm)

@@ -58,7 +58,8 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, bool rest,
-        CancellationToken token = default, bool validateCreation = true)
+        CancellationToken token = default, bool validateCreation = true,
+        ICollection<SqlStageTargetCommand.StageMoney>? allocationMoney = null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, fullId, token);
         using var cmd = new SqlCommand("""
@@ -93,6 +94,12 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
             FROM dbo.contracts s JOIN dbo.contracts f ON f.id=s.stage_of
             WHERE f.id=@full ORDER BY s.id;
             """, conn, tx);
+        // Transaction-local allocation money witness; keep the display digest unchanged.
+        if (allocationMoney is not null)
+            cmd.CommandText += """
+                SELECT id,stage_rest,locked,form,stage_sum,smr_mode,smr_percent,smr_amount,transport_amount,pnr_amount
+                FROM dbo.contracts WHERE id=@full OR stage_of=@full ORDER BY id;
+                """;
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.Parameters.Add("@rest", SqlDbType.Bit).Value = rest;
         using var cancel = SqlReadCancellation.Register(cmd, token);
@@ -117,7 +124,20 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
                 members.Add(new(SqlInteger.ReadInt64(r, 0), SqlInteger.ReadInt32(r, 1),
                     SqlFlag.Read(r, 2), SqlFlag.Read(r, 3), r.GetString(4), r.GetInt32(6) == 1));
             }
-            if (r.NextResult()) throw new InvalidDataException("Unexpected stage creation result.");
+            if (r.NextResult() != (allocationMoney is not null))
+                throw new InvalidDataException("Unexpected stage creation result.");
+            if (allocationMoney is not null)
+            {
+                foreach (var id in members.Select(m => m.Id).Append(fullId).OrderBy(id => id))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!r.Read() || SqlInteger.ReadInt64(r, 0) != id || r.IsDBNull(1) || r.IsDBNull(2))
+                        throw new InvalidDataException("Не подтверждён денежный состав этапов.");
+                    allocationMoney.Add(SqlStageTargetCommand.ReadStageMoneyRow(r));
+                }
+                if (r.Read() || r.NextResult())
+                    throw new InvalidDataException("Unexpected stage allocation money result.");
+            }
         }
         if (members.Count(m => m.Rest) > 1 || members.Select(m => m.Number).Distinct().Count() != members.Count ||
             members.Any(m => m.Number <= 0) || rest && members.Any(m => m.Rest))

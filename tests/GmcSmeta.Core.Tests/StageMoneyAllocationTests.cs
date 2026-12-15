@@ -40,6 +40,56 @@ public sealed class StageMoneyAllocationTests
     }
 
     [Fact]
+    public void AllocationMoneyRequiresAllNativeGroupAmountsAndOnlyExactRefreshPlans()
+    {
+        static SqlWriteValue V(object? value) => SqlWriteValue.From(value);
+        var parent = new SqlStageTargetCommand.StageMoney(1, false, false, null, V(null), V("sum"),
+            V(0d), V(100d), V(50d), V(20d));
+        var selected = parent with { Id = 2, Smr = V(null), Transport = V(0d), Pnr = V(0d) };
+        var peer = selected with { Id = 3 };
+        var rest = selected with { Id = 4, Rest = true, Locked = true };
+        SqlServerStages.StageMoneyRefresh Plan(SqlStageTargetCommand.StageMoney row, double share) =>
+            new(row.Id, 100d * share, 50d * share, 20d * share, null,
+                new(8, row.Mode, row.Percent, row.Smr, V(row.Locked), V(row.Rest),
+                    parent.Mode, parent.Smr, parent.Transport, parent.Pnr));
+        var selectedPlan = Plan(selected, .25);
+        var restPlan = Plan(rest, .75);
+        static SqlStageTargetCommand.StageMoney Saved(SqlStageTargetCommand.StageMoney row,
+            SqlServerStages.StageMoneyRefresh plan) => row with
+            { Smr = SqlWriteValue.From(plan.Smr), Transport = SqlWriteValue.From(plan.Transport), Pnr = SqlWriteValue.From(plan.Pnr) };
+        SqlStageTargetCommand.StageMoney[] before = [parent, selected, peer, rest];
+        SqlStageTargetCommand.StageMoney[] after = [parent, Saved(selected, selectedPlan), peer, Saved(rest, restPlan)];
+        var touched = new HashSet<long> { selected.Id };
+        SqlServerStages.StageMoneyRefresh[] plans = [selectedPlan, restPlan];
+        SqlServerStages.RequireAllocationMoney(1, touched, before, after, plans);
+        foreach (var change in new[] {
+            (0, parent with { Pnr = V(Math.BitIncrement(20d)) }),
+            (2, peer with { Smr = V(0d) }),
+            (3, after[3] with { Transport = V(0d) }) })
+        {
+            var bad = after.ToArray(); bad[change.Item1] = change.Item2;
+            Assert.Throws<InvalidDataException>(() => SqlServerStages.RequireAllocationMoney(1, touched, before, bad, plans));
+        }
+        Assert.Throws<InvalidDataException>(() => SqlServerStages.RequireAllocationMoney(1, touched, before, after, [selectedPlan]));
+        Assert.Throws<InvalidDataException>(() => SqlServerStages.RequireAllocationMoney(1, touched, before, after,
+            [selectedPlan with { Header = selectedPlan.Header with { FullPnr = V(21d) } }, restPlan]));
+        var signed = peer with { Target = V(1d) };
+        SqlStageTargetCommand.StageMoney[] signedGroup = [parent, selected, signed, rest];
+        SqlServerStages.RequireAllocationMoney(1, touched, signedGroup, signedGroup, []);
+        Assert.Throws<InvalidDataException>(() => SqlServerStages.RequireAllocationMoney(1, touched, signedGroup, signedGroup, plans));
+        Assert.Throws<InvalidDataException>(() => SqlServerStages.RequireAllocationMoney(1, touched, signedGroup,
+            [parent, selected with { Smr = V(0d) }, signed, rest], []));
+
+        var systemsParent = parent with { Mode = V("systems") };
+        var systemsPlan = selectedPlan with { Smr = null,
+            Header = selectedPlan.Header with { FullMode = systemsParent.Mode } };
+        var systemsRestPlan = restPlan with { Smr = null,
+            Header = restPlan.Header with { FullMode = systemsParent.Mode } };
+        SqlServerStages.RequireAllocationMoney(1, touched, [systemsParent, selected, peer, rest],
+            [systemsParent, Saved(selected, systemsPlan), peer, Saved(rest, systemsRestPlan)], [systemsPlan, systemsRestPlan]);
+    }
+
+    [Fact]
     public void MaterialLineHonorsFormRoundingBeforeAggregation()
     {
         Assert.Equal(0.006m, StageMoneyAllocation.MaterialLine(1m, 0.006m, false));
@@ -108,9 +158,15 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("StageMoneyRefreshFrom + names", source);
         var stages = Source("SqlServerStages.cs");
         var refresh = stages.IndexOf("private static void RefreshAllocationMoneyAndRest", StringComparison.Ordinal);
-        var rest = stages.IndexOf("SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify);", refresh, StringComparison.Ordinal);
+        var rest = stages.IndexOf("SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify, deferredMoney: deferred);", refresh, StringComparison.Ordinal);
         var verify = stages.IndexOf("VerifyRefreshedStageMoney(conn, tx, fullId, chunk);", refresh, StringComparison.Ordinal);
         Assert.True(refresh >= 0 && rest > refresh && verify > rest);
+        var allocation = Source("SqlStageAllocationCommand.cs");
+        var before = allocation.IndexOf("allocationMoney: beforeMoney", StringComparison.Ordinal);
+        var apply = allocation.IndexOf("SqlServerStages.ApplyScopedAllocations(", before, StringComparison.Ordinal);
+        var after = allocation.IndexOf("allocationMoney: afterMoney", apply, StringComparison.Ordinal);
+        var groupProof = allocation.IndexOf("SqlServerStages.RequireAllocationMoney(", after, StringComparison.Ordinal);
+        Assert.True(before >= 0 && apply > before && after > apply && groupProof > after);
         Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, [plan], verify: true)", source);
         var money = Source("SqlServerStages.Money.cs");
         Assert.Contains("ReadStageSmrMany(conn, tx, [(stageId, mode)])", money);

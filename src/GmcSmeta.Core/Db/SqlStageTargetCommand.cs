@@ -213,6 +213,16 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
 
     // Keep SQL-native NULL and float values in the receipt and membership
     // proof. Rounded arithmetic is only used by the shared legacy calculator.
+    private static SqlWriteValue ReadMoneyText(System.Data.Common.DbDataReader reader, int col) =>
+        SqlWriteValue.From(reader.IsDBNull(col) ? null : reader.GetString(col));
+    private static SqlWriteValue ReadMoneyNumber(System.Data.Common.DbDataReader reader, int col) =>
+        SqlWriteValue.From(reader.IsDBNull(col) ? null : (object)reader.GetDouble(col));
+
+    internal static StageMoney ReadStageMoneyRow(System.Data.Common.DbDataReader reader) =>
+        new(SqlInteger.ReadInt64(reader, 0), SqlFlag.Read(reader, 1), SqlFlag.Read(reader, 2),
+            reader.IsDBNull(3) ? null : reader.GetString(3), ReadMoneyNumber(reader, 4), ReadMoneyText(reader, 5),
+            ReadMoneyNumber(reader, 6), ReadMoneyNumber(reader, 7), ReadMoneyNumber(reader, 8), ReadMoneyNumber(reader, 9));
+
     internal static NativeMoney ReadNative(SqlConnection conn, SqlTransaction tx,
         SqlStageRenameCommand.Original h, CancellationToken token, bool expectStage = true) =>
         ReadNative(conn, tx, h.FullId, h.StageId, token, expectStage);
@@ -246,10 +256,8 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        SqlWriteValue Text(int col) => SqlWriteValue.From(reader.IsDBNull(col) ? null : reader.GetString(col));
-        SqlWriteValue Number(int col) => SqlWriteValue.From(reader.IsDBNull(col) ? null : (object)reader.GetDouble(col));
         if (!reader.Read()) throw new SqlWriteDependencyException("Нет полного КП для расчёта суммы этапа.");
-        var mode = Text(0); var smr = Number(1); var transport = Number(2);
+        var mode = ReadMoneyText(reader, 0); var smr = ReadMoneyNumber(reader, 1); var transport = ReadMoneyNumber(reader, 2);
         var protectedDocuments = reader.GetInt32(3) != 0;
         if (reader.Read() || !reader.NextResult())
             throw new SqlWriteDependencyException("Неоднозначный состав полного КП.");
@@ -259,8 +267,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             token.ThrowIfCancellationRequested();
             if (rows.Count >= 200 || reader.IsDBNull(1) || reader.IsDBNull(2) || reader.GetInt32(10) != 1)
                 throw new SqlWriteDependencyException("Состав этапов вне проверенной области.");
-            rows.Add(new(SqlInteger.ReadInt64(reader, 0), SqlFlag.Read(reader, 1), SqlFlag.Read(reader, 2),
-                reader.IsDBNull(3) ? null : reader.GetString(3), Number(4), Text(5), Number(6), Number(7), Number(8), Number(9)));
+            rows.Add(ReadStageMoneyRow(reader));
         }
         if (reader.NextResult() || rows.Count(s => s.Id == stageId) != (expectStage ? 1 : 0))
             throw new SqlWriteDependencyException("Этап изменил принадлежность.");

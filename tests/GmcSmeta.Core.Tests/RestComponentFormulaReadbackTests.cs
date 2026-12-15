@@ -44,7 +44,7 @@ public sealed class RestComponentFormulaReadbackTests
         var exit = group.IndexOf("return;", StringComparison.Ordinal);
         var legacy = group.IndexOf("SyncParentMoney(conn, tx, fullId);", StringComparison.Ordinal);
         Assert.True(scoped >= 0 && parent > scoped && exit > parent && legacy > exit);
-        Assert.Contains("RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney, componentPlan!)", stages);
+        Assert.Contains("RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney, componentPlan!, deferredMoney)", stages);
         var capture = stages.IndexOf("ReadRestRootsAndComponents(conn, tx, fullId, restId, rows, out componentPlan)", StringComparison.Ordinal);
         var firstWrite = stages.IndexOf("componentPlan?.Prepare(row.SrcId);", capture, StringComparison.Ordinal);
         Assert.True(capture >= 0 && firstWrite > capture);
