@@ -1467,8 +1467,19 @@ internal static class SqlSchema32ActChargeChecks
         Check(groupAfter.Scope.ExplicitGroups.Groups.Single(g=>g.Number=="3").Members.Select(m=>m.ActId).ToHashSet().SetEquals(members) &&
             groupAfter.Scope.Acts.Single(a=>a.Id==linked[2]).Number=="1.1" &&
             groupAfter.Scope.Acts.Single(a=>a.Id==linked[3]).Number=="1.2","KS-3 rename changed native KS-2 numbers.");
-        GroupApplied(GroupEdit(groupAfter,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"3",members,session));
-        Check(GroupBasis(linked[0]).Scope.ExplicitGroups.Groups.Length==0,"KS-3 dissolve failed.");
+        var dissolveGroup=GroupEdit(groupAfter,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"3",members,session);
+        var staleDissolveGroup=GroupEdit(groupAfter,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"3",members,peer);
+        var dissolveGroupAck=GroupApplied(dissolveGroup);
+        var dissolvedGroupBasis=GroupBasis(linked[0]);
+        Check(dissolveGroup.MatchesReadback(session,dissolveGroupAck,dissolvedGroupBasis) &&
+            dissolvedGroupBasis.Scope.ExplicitGroups.Groups.Length==0 &&
+            dissolvedGroupBasis.Order==groupAfter.Order && dissolvedGroupBasis.Initial==groupAfter.Initial &&
+            groupAfter.Scope.Acts.OrderBy(a=>a.Id).Select(a=>(a.Id,a.ContractId,a.Number,a.Date,a.Total,a.Signed))
+                .SequenceEqual(dissolvedGroupBasis.Scope.Acts.OrderBy(a=>a.Id)
+                    .Select(a=>(a.Id,a.ContractId,a.Number,a.Date,a.Total,a.Signed))) &&
+            GroupWrite(dissolveGroup).AlreadyRecorded &&
+            GroupWrite(staleDissolveGroup).State==SqlWriteExecutionState.Rejected,
+            "KS-3 dissolve lost native acts, accepted stale input or failed exact receipt/readback.");
         // The last dissolved ledger and stored order are not a financial
         // override. Ordinary cell writes must become available again.
         var reopenedCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,
