@@ -674,8 +674,8 @@ internal static class SqlSchema32NoteWriterChecks
             "Legal note did not capture its exact document/agreement.");
         try
         {
-            _=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(signedKsContract,signedKsRow)],estimateNoteOnly:true);
-            throw new Exception("Signed legal note admitted.");
+            _=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(signedContract,signedRow)],estimateNoteOnly:true);
+            throw new Exception("Signed document note admitted.");
         }
         catch(SqlWriteDependencyException) { }
         string LegalNoteActEvidence()
