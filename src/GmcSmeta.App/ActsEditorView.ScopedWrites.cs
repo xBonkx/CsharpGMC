@@ -33,6 +33,7 @@ public partial class ActsEditorView
         string ConnectionString,string Nonce,int ContractId,long ActId,Window Owner,
         ScopedHistory? HistorySource,SqlWriteFeedCursor? HistoryCursor);
     private ScopedPending? _scopedPending;
+    private readonly List<Window> _scopedWriteCloseOwners=new();
     internal Task? ScopedWriteCompletion { get; private set; }
 
     private bool ScopedCommandReady => _scopedEditable && _scopedReadNonce is not null &&
@@ -555,11 +556,31 @@ public partial class ActsEditorView
         return ScopedWriteCompletion=RunScopedActWriteAsync(pending,reconcileOnly:false);
     }
 
+    // An owned window cannot cancel an ancestor's close by cancelling its
+    // own Closing event. Retain the same guard through journal-only recovery
+    // and required readback, not just while the worker is running.
+    private void AttachScopedWriteCloseGuards(Window window)
+    {
+        for(Window? owner=window;owner is not null;owner=owner.Owner)
+            if(!_scopedWriteCloseOwners.Contains(owner))
+            {
+                _scopedWriteCloseOwners.Add(owner);
+                owner.Closing+=ScopedWriteClosing;
+            }
+    }
+
+    private void DetachScopedWriteCloseGuards()
+    {
+        foreach(var owner in _scopedWriteCloseOwners) owner.Closing-=ScopedWriteClosing;
+        _scopedWriteCloseOwners.Clear();
+    }
+
     private void ScopedWriteClosing(object? sender,CancelEventArgs e)
     {
-        if(!_inSave) return;
         e.Cancel=true;
-        SetStatus("Дождитесь подтверждения операции S-01.",true);
+        SetStatus(_scopedPending is not null && !_inSave
+            ? "Сначала нажмите «Обновить» для сверки операции S-01."
+            : "Дождитесь подтверждения и перечитывания операции S-01.",true);
     }
 
     private bool ScopedPendingOwnerCurrent(ScopedPending pending) =>
@@ -575,6 +596,17 @@ public partial class ActsEditorView
             SetStatus("Изменился исходный владелец операции S-01. Не повторяйте ввод.",true);
             return;
         }
+        AttachScopedWriteCloseGuards(pending.Owner);
+        try { await RunScopedActWriteCoreAsync(pending,reconcileOnly); }
+        finally
+        {
+            // Unknown outcome still owns the original editor even when idle.
+            if(_scopedPending is null) DetachScopedWriteCloseGuards();
+        }
+    }
+
+    private async Task RunScopedActWriteCoreAsync(ScopedPending pending,bool reconcileOnly)
+    {
         var cs=pending.ConnectionString;
         var nonce=pending.Nonce;
         var actId=pending.ActId;
@@ -582,9 +614,7 @@ public partial class ActsEditorView
         var previousHistory=pending.HistoryCursor;
         var reloadId=actId;
         long selectPosition=0;
-        var owner=pending.Owner;
         _inSave=true;
-        owner.Closing+=ScopedWriteClosing;
         string? failure=null;
         var unknown=reconcileOnly;
         var applied=false;
@@ -752,7 +782,6 @@ public partial class ActsEditorView
         finally
         {
             _inSave=false;
-            owner.Closing-=ScopedWriteClosing;
         }
         // Do not publish a new selection for an unresolved creation or
         // deletion: the original pending owner must remain recoverable.
