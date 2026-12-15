@@ -58,12 +58,15 @@ public partial class ActsEditorView
         bool Ready()=>linkedDeletionTarget.HasValue?ScopedExtraDeleteCanSubmit:ScopedExtraCanSubmit;
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
+        var displayedGraph=_scopedInputs?.FormulaGraph;
         var basis=await SqlActExtraCommand.CaptureForSheetAsync(target.ConnectionString,target.ScopedNonce!,
             target.ContractId,target.ActId,systemId,sheet,target.ScopedCursor!.ProtocolEpoch,
             linkedDeletionTarget:linkedDeletionTarget,captureFormulaEffects:captureFormulaEffects,
             deletionInputFormula:deletionInputFormula);
-        if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
+        if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
+            !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
+        SqlActQuantityCommand.RequireDisplayedExtraLines(displayedGraph,sheet,basis);
         return basis;
     }
 
