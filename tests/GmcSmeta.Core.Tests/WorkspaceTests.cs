@@ -32,6 +32,25 @@ public class WorkspaceTests
         var docs = new[] { Doc(1, "main"), Doc(2, "main"), Doc(3, "dop") with { BaseContractId = 1 },
             Doc(4, "dop") with { BaseContractId = 1 }, Doc(5, "dop") with { BaseContractId = 999 } };
         Assert.Equal(new[] { 1, 3, 4, 2, 5 }, Workspace.OrderDocumentCards(docs).Select(d => d.Id));
+
+        // A damaged link remains a root, but the old insertion algorithm
+        // places valid supplements after consecutive dop rows with that base.
+        var invalid = Doc(6, "dop") with { BaseContractId = 1, ObjectId = 99 };
+        var mixed = new[] { docs[2], docs[0], invalid, docs[1], docs[3], docs[4] };
+        Assert.Equal(new[] { 1, 6, 3, 4, 2, 5 }, Workspace.OrderDocumentCards(mixed).Select(d => d.Id));
+
+        var many = Enumerable.Range(1, 2500).Select(i => Doc(i, i % 3 == 0 ? "main" : "kp", i % 19)
+            with { StageOf = i % 7 == 0 ? 1 : null, KpArchivedOn = i % 11 == 0 ? "2026" : "" }).Reverse().ToArray();
+        foreach (var mode in new[] { NavigationMode.Kp, NavigationMode.Contracts, NavigationMode.Archive })
+        {
+            var contracts = many.Where(d => d.Kind is "main" or "dop").ToList();
+            var expected = (mode == NavigationMode.Kp
+                ? many.Where(d => d.Kind == "kp" && !d.IsKpArchived && d.StageOf is null)
+                    .OrderBy(d => d.Order).ThenBy(d => d.Id).TakeLast(1)
+                : contracts.Count > 0 ? contracts : many.OrderBy(d => d.Order).ThenBy(d => d.Id).TakeLast(1))
+                .Select(d => d.Id).ToHashSet();
+            Assert.True(expected.SetEquals(Workspace.CountedDocumentIds(many, mode)));
+        }
     }
 
     [Fact]
