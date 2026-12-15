@@ -97,6 +97,8 @@ public sealed class SqlWriteScopedQueueTests
     [InlineData("fenced-conflict")]
     [InlineData("fenced-error")]
     [InlineData("rejected-recorded")]
+    [InlineData("rejected-sql-conflict")]
+    [InlineData("rejected-transport-conflict")]
     [InlineData("unconfirmed-conflict")]
     [InlineData("invalid-state")]
     [InlineData("worker-exception")]
@@ -132,6 +134,10 @@ public sealed class SqlWriteScopedQueueTests
                     SqlWriteExecutionState.ConfirmedFenced, sqlErrorNumber: 1205)),
                 "rejected-recorded" => Task.FromResult(new SqlWriteExecutionResult(
                     SqlWriteExecutionState.Rejected, alreadyRecorded: true)),
+                "rejected-sql-conflict" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.Rejected, sqlErrorNumber: 1205, conflict: conflict)),
+                "rejected-transport-conflict" => Task.FromResult(new SqlWriteExecutionResult(
+                    SqlWriteExecutionState.Rejected, errorType: "IOException", conflict: conflict)),
                 "unconfirmed-conflict" => Task.FromResult(new SqlWriteExecutionResult(
                     SqlWriteExecutionState.Unconfirmed, conflict: conflict)),
                 "invalid-state" => Task.FromResult(new SqlWriteExecutionResult((SqlWriteExecutionState)99)),

@@ -32,7 +32,9 @@ public sealed record SqlWriteExecutionResult
             ErrorType is null && SqlErrorNumber is null,
         SqlWriteExecutionState.ConfirmedFenced => Receipt is null && !AlreadyRecorded && Conflict is null &&
             ErrorType is null && SqlErrorNumber is null,
-        SqlWriteExecutionState.Rejected => Receipt is null && !AlreadyRecorded,
+        SqlWriteExecutionState.Rejected => Receipt is null && !AlreadyRecorded &&
+            (Conflict is null || (SqlErrorNumber is null &&
+                (ErrorType is null || ErrorType == nameof(SqlWriteConflictException)))),
         SqlWriteExecutionState.Unconfirmed => Receipt is null && !AlreadyRecorded && Conflict is null,
         _ => false
     };
