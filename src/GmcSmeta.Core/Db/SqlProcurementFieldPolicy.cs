@@ -69,6 +69,13 @@ internal static class SqlProcurementFieldPolicy
     internal static string Kind(SqlProcurementField field, bool history = false) =>
         "procurement_" + Column(field) + (history ? "_history" : "");
 
+    // The editor may normalize line endings, and Prepare trims user input.
+    // Neither normalization authorizes writing a field the user did not edit.
+    internal static bool HasChangedScreenInput(SqlProcurementField field, SqlWriteValue original,
+        string publishedInput, string input, DateTime inputDay) =>
+        !string.Equals(publishedInput, input, StringComparison.Ordinal) &&
+        !original.Equals(Prepare(field, input, inputDay));
+
     internal static SqlWriteValue Prepare(SqlProcurementField field, string input, DateTime inputDay)
     {
         ArgumentNullException.ThrowIfNull(input);
