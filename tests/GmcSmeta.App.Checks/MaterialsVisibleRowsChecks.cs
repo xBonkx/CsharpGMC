@@ -342,6 +342,29 @@ internal static class MaterialsVisibleRowsChecks
         if (!sameIndex.Filter("труба", true, false, 2).SequenceEqual(new[] { sameGroup }) ||
             !memberIds.Order().SequenceEqual(new long[] { 11, 12 }))
             throw new Exception("Collapsed filtered group changed its write membership.");
+        // The authoritative post-write projection must reapply the same filter,
+        // not keep a cached missing-cost group or reset the user's options.
+        var beforeReadback = sameIndex.FilterCurrent("труба", true, false, 2);
+        var unrelated = sameRows.Single(r => r.PositionId == 13);
+        var edited = sameRows.Single(r => r.PositionId == 12);
+        var accepted = positions.Select(p => p.Id == 12 ? p with { Plan = 20m } : p).ToList();
+        var freshRows = EstimateView.MaterialsBuildOrderedRows(accepted, labels, "same", default);
+        var expectedGroupCost = freshRows.Single(r => r.IsGroup).CostSumText;
+        var reusedRows = EstimateView.ReuseMaterialRows(sameRows, freshRows);
+        var refreshed = sameIndex.ReuseOrBuild(reusedRows);
+        var afterReadback = refreshed.FilterCurrent("труба", true, false, 2);
+        if (beforeReadback.Count != 1 || afterReadback.Count != 0 ||
+            !ReferenceEquals(reusedRows.Single(r => r.IsGroup), sameGroup) ||
+            !ReferenceEquals(reusedRows.Single(r => r.PositionId == 13), unrelated) ||
+            !ReferenceEquals(reusedRows.Single(r => r.PositionId == 12), edited) ||
+            edited.Plan != 20m || sameGroup.CostSumText != expectedGroupCost ||
+            sameGroup.IsExpanded || !ReferenceEquals(memberIds, sameGroup.MemberIds))
+            throw new Exception("Authoritative group refresh must preserve filter, disclosure, exact IDs and unaffected rows.");
+        var cleared = EstimateView.MaterialsBuildOrderedRows(positions, labels, "same", default);
+        var restored = refreshed.ReuseOrBuild(EstimateView.ReuseMaterialRows(reusedRows, cleared));
+        if (!restored.FilterCurrent("труба", true, false, 2).SequenceEqual(new[] { sameGroup }) ||
+            edited.Plan is not null || sameGroup.IsExpanded)
+            throw new Exception("A subsequent authoritative inverse must reapply the unchanged filter.");
         Equal(index.Filter("", false, false, null), rows);
         Equal(index.Filter("", false, false, null, expanded: collapsed), supplier, group, section, area);
         using var cancellation = new System.Threading.CancellationTokenSource();
