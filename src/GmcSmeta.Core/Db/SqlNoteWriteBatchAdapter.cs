@@ -7,12 +7,17 @@ namespace GmcSmeta.Core.Db;
 public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
 {
     public const int MaxPositions = 32;
+    // Use the existing maximum published estimate projection, rather than
+    // imposing an unrelated 2500-row UI limit. The unchanged intent item/
+    // byte budgets and exact scope preflight still apply to every operation.
+    internal const int MaxEstimateColorPositions = GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions;
+    internal bool IsEstimateColorSelection { get; }
+    internal bool RequireUnsignedColor { get; }
     public const string CommandKind = "position_notes";
     private readonly SqlNoteWriteBaseline[] originals;
     public string Kind { get; }
     private readonly bool exactHistory;
     private readonly string field;
-    internal bool RequireUnsignedColor { get; }
     internal SqlCostGroupOriginal? DisplayGroup { get; }
     // The adapter and intent are immutable. Reuse only a successfully checked exact
     // instance; a weak reference cannot extend the lifetime of a queued request.
@@ -21,26 +26,37 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     public SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals) : this(originals, CommandKind) { }
 
     internal SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals, string kind, bool exactHistory = false,
-        SqlCostGroupOriginal? displayGroup = null, bool requireUnsignedColor = false)
+        SqlCostGroupOriginal? displayGroup = null, bool requireUnsignedColor = false, bool estimateColorSelection = false)
     {
         ArgumentNullException.ThrowIfNull(originals);
-        this.originals = originals.Take(MaxPositions + 1).ToArray();
-        if (this.originals.Length is < 1 or > MaxPositions || this.originals.Any(o => o is null) ||
+        var limit = estimateColorSelection ? MaxEstimateColorPositions : MaxPositions;
+        this.originals = originals.Take(limit + 1).ToArray();
+        if (this.originals.Length < 1 || this.originals.Length > limit || this.originals.Any(o => o is null) ||
             this.originals.Select(o => o.PositionId).Distinct().Count() != this.originals.Length ||
             this.originals.Select(o => o.ProtocolEpoch).Distinct().Count() != 1)
-            throw new ArgumentException("One to 32 distinct note originals in one protocol epoch required.", nameof(originals));
+            throw new ArgumentException("Exact distinct bounded text originals in one protocol epoch required.", nameof(originals));
         if (this.originals.Any(o => o.Schema32Fixture != (kind == SqlSchema32NoteCommand.CommandKind)))
             throw new ArgumentException("Schema32 fixture originals require the dedicated note kind.", nameof(originals));
         if (this.originals.Any(o => o.ComponentNumeric))
             throw new ArgumentException("Component numeric identity cannot authorize a text write.");
         field = this.originals[0].Field;
-        if (requireUnsignedColor && (field != "cost_color" || kind != SqlSchema32NoteCommand.CommandKind) ||
-            displayGroup?.IsOwnedEstimateColor == true && !requireUnsignedColor)
+        RequireUnsignedColor = requireUnsignedColor || estimateColorSelection ||
+            this.originals[0].EstimateScalarOnly && field == "cost_color";
+        if (RequireUnsignedColor && (field != "cost_color" || kind != SqlSchema32NoteCommand.CommandKind) ||
+            displayGroup?.IsOwnedEstimateColor == true && !RequireUnsignedColor)
             throw new ArgumentException("Unsigned KP color requires its exact owned text route.");
-        RequireUnsignedColor = requireUnsignedColor;
-        if (this.originals.Any(o => o.EstimateNoteOnly) &&
-            (this.originals.Length != 1 || field != "note" || displayGroup is not null))
-            throw new ArgumentException("Expanded estimate note admission is single-cell only.");
+        IsEstimateColorSelection = estimateColorSelection;
+        if (estimateColorSelection && (field != "cost_color" ||
+            kind != SqlSchema32NoteCommand.CommandKind ||
+            this.originals.Select(o => o.ContractId).Distinct().Count() != 1 ||
+            displayGroup is not null && !displayGroup.IsOwnedEstimateColor))
+            throw new ArgumentException("Only the owned estimate palette may use the extended color selection.");
+        var expanded = this.originals[0].EstimateScalarOnly;
+        if (this.originals.Any(o => o.EstimateScalarOnly != expanded) ||
+            expanded && (displayGroup is not null && !displayGroup.IsOwnedEstimateColor ||
+                field == "note" && this.originals.Length != 1 ||
+                field == "cost_color" && this.originals.Select(o => o.ContractId).Distinct().Count() != 1))
+            throw new ArgumentException("Expanded estimate scalar admission requires one exact owner/field route.");
         if (this.originals.Any(o => o.Field != field))
             throw new ArgumentException("A text group requires one exact field.");
         if ((field is "name" or "unit") && (this.originals.Length != 1 || displayGroup is not null))
@@ -48,7 +64,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         Array.Sort(this.originals, (a, b) => a.PositionId.CompareTo(b.PositionId));
         Kind = kind;
         this.exactHistory = exactHistory;
-        displayGroup?.RequireOwnedMaterialNotes(this.originals);
+        if (displayGroup?.IsOwnedEstimateColor == true) displayGroup.RequireOwnedEstimateColors(this.originals);
+        else displayGroup?.RequireOwnedMaterialNotes(this.originals);
         DisplayGroup = displayGroup;
     }
 
@@ -60,19 +77,39 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             throw new ArgumentException("Explicit displayed group identity required.");
         if (inputs.Count != originals.Length || originals.Any(o => !inputs.ContainsKey(o.PositionId)))
             throw new ArgumentException("Exactly one input for each original required.", nameof(inputs));
-        return CreateExactIntent(operationId, clientSessionId,
+        var intent = CreateExactIntent(operationId, clientSessionId,
             originals.ToDictionary(o => o.PositionId, o => o.DesiredFromInput(inputs[o.PositionId])), atomicGroupId);
+        // This exact immutable instance was constructed from our validated
+        // originals and inputs, so PrepareScope need not rebuild/hash it.
+        // Foreign instances and history inverses still use RequireIntent.
+        Volatile.Write(ref verifiedIntent, new WeakReference<SqlWriteIntent>(intent));
+        return intent;
     }
 
     private SqlWriteIntent CreateExactIntent(Guid operationId, Guid clientSessionId,
         IReadOnlyDictionary<long, SqlWriteValue> desired, Guid? atomicGroupId) =>
         new(operationId, clientSessionId, Kind,
             originals.Select(o => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired[o.PositionId])),
-            originals.SelectMany(o => o.Dependencies(requireInEstimate: o.Schema32Fixture))
-                .Concat(DisplayGroup is { } group ? new[] { group.Evidence } : [])
-                .Concat(RequireUnsignedColor ? originals.Select(o => new SqlWriteExpectation(
-                    new(SqlWriteEntity.Contract, o.ContractId, "locked"), SqlWriteValue.From(false))).Distinct() : []),
+            Dependencies().Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
             atomicGroupId, originals[0].ProtocolEpoch);
+
+    private IEnumerable<SqlWriteExpectation> Dependencies()
+    {
+        if (!IsEstimateColorSelection)
+            return originals.SelectMany(o => o.Dependencies(requireInEstimate: o.Schema32Fixture,
+                requireUnsignedColor: RequireUnsignedColor));
+
+        // Each position keeps every native dependency. Only identical
+        // repeated owner and system witnesses are emitted once. DistinctBy
+        // uses the COMPLETE inputs to those witness functions: contradictory
+        // owner/system originals survive and SqlWriteIntent rejects them.
+        // This avoids exhausting the existing supplied-evidence budget just
+        // because a full document repeats its owner on every row.
+        return originals.SelectMany(o => o.PositionDependencies(requireInEstimate: true))
+            .Concat(originals.DistinctBy(o => (o.SystemId, o.ContractId)).Select(o => o.SystemDependency()))
+            .Concat(originals.DistinctBy(o => (o.ContractId, o.ObjectId, o.Form, o.Schema32Fixture, o.NoteOwner))
+                .SelectMany(o => o.OwnerDependencies(requireUnsignedColor: true)));
+    }
 
     public IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)
     {
@@ -99,8 +136,11 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         if (intent.Changes.Count != originals.Length || intent.Changes.Any(c =>
             c.Target.Entity != SqlWriteEntity.Position || c.Target.Field != field || c.Desired.Value is not (null or string)))
             throw new ArgumentException("Exact note group required.", nameof(intent));
-        if (originals.Any(o => !intent.Changes.Any(c => c.Target.Id == o.PositionId)))
-            throw new ArgumentException("Exact note target set required.", nameof(intent));
+        // Both immutable collections are sorted by position ID. A large
+        // palette must not rescan all intent targets for every original.
+        for (var index = 0; index < originals.Length; index++)
+            if (intent.Changes[index].Target.Id != originals[index].PositionId)
+                throw new ArgumentException("Exact note target set required.", nameof(intent));
         var canonical = exactHistory
             ? CreateExactIntent(intent.OperationId, intent.ClientSessionId,
                 intent.Changes.ToDictionary(c => c.Target.Id, c => c.Desired), intent.AtomicGroupId)
@@ -121,19 +161,19 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             .Concat(originals.Where(o => (o.Field is "name" or "unit") &&
                 intent.Changes.Any(change => change.Target.Id == o.PositionId && !change.Expected.Equals(change.Desired)))
                 .Select(o => new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,o.ContractId,SqlWriteScopeRole.Membership),
-                    SqlWriteLockMode.Exclusive))));
+                    SqlWriteLockMode.Exclusive))), IsEstimateColorSelection);
     }
 
     private static IEnumerable<SqlWriteScopeRequest> DomainScopes(SqlNoteWriteBaseline original)
     {
         foreach (var request in SqlPlainPositionRead.IdentityScopes(original)) yield return request;
         if (original.NoteOwner is { } owner)
+        {
             foreach (var request in owner.IdentityScopes(exclusiveContract: false)) yield return request;
-        // The parent edge is an exact dependency for component cost text too,
-        // even though the narrow KP original has no expanded legal owner.
-        foreach (var related in new[] { original.ParentId, original.StageSourceId }.OfType<long>().Distinct())
-            foreach (var role in new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership })
-                yield return new(new(SqlWriteEntity.Position, related, role), SqlWriteLockMode.Shared);
+            foreach (var related in new[] { original.ParentId, original.StageSourceId }.OfType<long>().Distinct())
+                foreach (var role in new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership })
+                    yield return new(new(SqlWriteEntity.Position, related, role), SqlWriteLockMode.Shared);
+        }
         yield return SqlPlainPositionRead.FieldScope(
             new(SqlWriteEntity.Position, original.PositionId, original.Field), SqlWriteLockMode.Exclusive);
     }
@@ -143,32 +183,46 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     {
         RequireIntent(intent);
         DisplayGroup?.RequireCurrent(connection, transaction);
-        var targets = originals.Select(o => (o.ContractId, o.PositionId)).ToArray();
-        var current = originals[0].Schema32Fixture
-            ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, field: field,
-                estimateNoteOnly: originals[0].EstimateNoteOnly, requireUnsignedColor: RequireUnsignedColor)
-            : SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
-        // Check the whole group's dependencies before classifying a field conflict as isolated.
-        for (var index = 0; index < originals.Length; index++)
-        {
-            var before = originals[index];
-            var now = current[index];
-            if (!SqlPlainPositionRead.SameIdentity(before, now))
-                throw new SqlWriteDependencyException("Note identity, ownership or protocol changed after the displayed original.");
-        }
+        // Physical reads are bounded by the existing 256-target projection.
+        // All run under the same caller-owned transaction and exact locks,
+        // with one text budget. Never execute DML between validation chunks.
+        var budget = new SqlFeedProjectionBudget();
         var firstConflict = -1;
+        SqlWriteValue? firstCurrent = null;
         var conflictCount = 0;
-        for (var index = 0; index < originals.Length; index++)
+        var offset = 0;
+        foreach (var chunk in originals.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
         {
-            if (current[index].OriginalNote.Equals(originals[index].OriginalNote)) continue;
-            if (firstConflict < 0) firstConflict = index;
-            conflictCount++;
+            var targets = chunk.Select(o => (o.ContractId, o.PositionId)).ToArray();
+            var current = originals[0].Schema32Fixture
+                ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, budget: budget, field: field,
+                    estimateScalarOnly: originals[0].EstimateScalarOnly, requireUnsignedColor: RequireUnsignedColor)
+                : SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
+            if (current.Count != chunk.Length)
+                throw new SqlWriteDependencyException("Incomplete text original validation.");
+            for (var index = 0; index < chunk.Length; index++)
+            {
+                var before = chunk[index];
+                var now = current[index];
+                if (!SqlPlainPositionRead.SameIdentity(before, now))
+                    throw new SqlWriteDependencyException("Note identity, ownership or protocol changed after the displayed original.");
+                if (now.OriginalNote.Equals(before.OriginalNote)) continue;
+                if (firstConflict < 0)
+                {
+                    firstConflict = offset + index;
+                    firstCurrent = now.OriginalNote;
+                }
+                conflictCount++;
+            }
+            offset += chunk.Length;
         }
+        // Only classify a field conflict after the entire group's dependency
+        // proof, including the last chunk, has succeeded.
         if (firstConflict >= 0)
         {
             var index = firstConflict;
             throw new SqlWriteConflictException(new(intent.Changes[index].Target, originals[index].OriginalNote,
-                current[index].OriginalNote, intent.Changes[index].Desired, Isolated: conflictCount == 1));
+                firstCurrent!, intent.Changes[index].Desired, Isolated: conflictCount == 1));
         }
     }
 
@@ -176,6 +230,6 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        return SqlNoteWriteSql.Apply(connection, transaction, intent, originals);
+        return SqlNoteWriteSql.Apply(connection, transaction, intent, originals, IsEstimateColorSelection);
     }
 }

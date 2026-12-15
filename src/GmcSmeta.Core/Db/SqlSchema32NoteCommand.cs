@@ -11,7 +11,9 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     internal const string CommandKind = "fixture32_position_note";
     internal string Nonce { get; }
     internal SqlWriteIntent Intent { get; }
+    internal bool IsEstimateColorSelection => _implementation.IsEstimateColorSelection;
     private readonly SqlNoteWriteBatchAdapter _implementation;
+    private readonly SqlWriteScopePlan _scope;
     public string Kind => CommandKind;
 
     private SqlSchema32NoteCommand(string nonce, SqlNoteWriteBatchAdapter implementation,
@@ -21,11 +23,11 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         _implementation = implementation;
         Intent = intent;
         // Exact dependencies, target set and original values must still match.
-        _implementation.PrepareScope(intent);
+        _scope = _implementation.PrepareScope(intent);
     }
 
     internal static IReadOnlyList<SqlNoteWriteBaseline> CaptureOwned(string cs, string nonce,
-        IEnumerable<(long ContractId, long PositionId)> targets, string field = "note", bool estimateNoteOnly = false)
+        IEnumerable<(long ContractId, long PositionId)> targets, string field = "note", bool estimateScalarOnly = false)
     {
         field = SqlNoteWriteBaseline.RequireTextField(field, schema32Fixture: true);
         var requested = SqlNoteWriteBaseline.BoundedTargets(targets);
@@ -33,7 +35,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
         var notes = SqlPlainPositionRead.ReadSchema32Notes(conn, tx, requested, field: field,
-            estimateNoteOnly: estimateNoteOnly);
+            estimateScalarOnly: estimateScalarOnly);
         tx.Commit();
         return notes;
     }
@@ -68,6 +70,30 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         return new(nonce, adapter, adapter.CreateIntent(operation, session, inputs, atomicGroupId));
     }
 
+    // Only the explicit KP palette may exceed the old 32-row text budget.
+    // The same adapter, exact group proof, journal and transaction are used
+    // even for one selected row with a whole-system selector.
+    internal static SqlSchema32NoteCommand CreateEstimateColor(string nonce,
+        IReadOnlyList<SqlNoteWriteBaseline> originals, Guid operation, Guid session, string color,
+        Guid atomicGroupId, IEnumerable<string> groupKeys, IEnumerable<long> systemIds)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty)
+            throw new InvalidOperationException("Exact owned estimate color identity required.");
+        if (originals.Count is < 1 or > SqlNoteWriteBatchAdapter.MaxEstimateColorPositions ||
+            originals.Any(row => row is null || row.Field != "cost_color"))
+            throw new ArgumentException("Exact bounded estimate color originals required.");
+        var keys = groupKeys.Take(SqlNoteWriteBatchAdapter.MaxEstimateColorPositions + 1).ToArray();
+        var systems = systemIds.Take(SqlNoteWriteBatchAdapter.MaxEstimateColorPositions + 1).ToArray();
+        if (keys.Length + systems.Length > SqlNoteWriteBatchAdapter.MaxEstimateColorPositions)
+            throw new ArgumentException("Estimate color selector budget exceeded.");
+        var display = keys.Length + systems.Length == 0 ? null :
+            SqlCostGroupOriginal.FromOwnedEstimateColorSelection(originals, keys, systems);
+        var adapter = new SqlNoteWriteBatchAdapter(originals, CommandKind,
+            displayGroup: display, estimateColorSelection: true);
+        return new(nonce, adapter, adapter.CreateIntent(operation, session,
+            originals.ToDictionary(row => row.PositionId, _ => color), atomicGroupId));
+    }
+
     // A single note may be a constituent of a larger explicitly atomic
     // mixed paste. Keep the public homogeneous group minimum unchanged.
     internal static SqlSchema32NoteCommand CreateMixedPart(string nonce,
@@ -92,8 +118,9 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     {
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, confirmed, allowUnchanged);
         var ownAfter = _implementation.AdvanceConfirmed(Intent, confirmed);
-        var adapter = new SqlNoteWriteBatchAdapter(ownAfter, CommandKind, exactHistory: true, displayGroup: _implementation.DisplayGroup,
-            requireUnsignedColor: _implementation.RequireUnsignedColor);
+        var adapter = new SqlNoteWriteBatchAdapter(ownAfter, CommandKind, exactHistory: true,
+            displayGroup: _implementation.DisplayGroup, requireUnsignedColor: _implementation.RequireUnsignedColor,
+            estimateColorSelection: _implementation.IsEstimateColorSelection);
         return new(Nonce, adapter, step.CreateInverse(operation, CommandKind));
     }
 
@@ -109,7 +136,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         RequireExact(intent);
-        return _implementation.PrepareScope(intent);
+        return _scope;
     }
 
     public void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
