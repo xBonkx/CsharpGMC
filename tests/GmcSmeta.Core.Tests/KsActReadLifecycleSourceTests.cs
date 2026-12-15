@@ -191,8 +191,9 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("ShowActUnavailable(",write[unresolved..readback]);
         Assert.Contains("ScopedReadCursor=null;",write[unresolved..readback]);
         Assert.DoesNotContain("ReloadAsync(",write[unresolved..readback]);
-        Assert.Contains("applied=receipt.Saved && !receipt.UnknownCommit", write);
-        Assert.Contains("receipt.Saved && !applied", write);
+        Assert.Contains("applied=receipt.Saved && !unknown", write);
+        Assert.Contains("unknown=receipt.RequiresScopedReconciliation(_scopedSession,pending.Command.Intent)", write);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession,pending.Command.Intent,result,journalOnly:true)",write);
         var confirmed = write.IndexOf("applied=true;", StringComparison.Ordinal);
         Assert.True(confirmed >= 0);
         var retireIntent = write.IndexOf("_scopedPending=null;", confirmed, StringComparison.Ordinal);
