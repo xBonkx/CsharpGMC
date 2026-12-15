@@ -35,6 +35,18 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         internal SqlWriteTarget HistoricalWorkTarget => LogicalField("historical_work_price");
         private SqlWriteTarget LogicalField(string field)=>new(SqlWriteEntity.Act,ActId,
             "position_"+PositionId.ToString(System.Globalization.CultureInfo.InvariantCulture)+"_"+field);
+        internal (SqlWriteValue? Price,SqlWriteValue? WorkPrice) ReceiptRates(
+            IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> desired)
+        {
+            if(desired[Target].Value is null) return (null,null);
+            SqlWriteValue Rate(SqlWriteTarget target,SqlWriteValue source,double? historical) =>
+                desired.TryGetValue(target,out var value)
+                    ? value.Value is null ? source : value
+                    : historical.HasValue ? SqlWriteValue.From(historical) : source;
+            return (Rate(HistoricalPriceTarget,Price,HistoricalPrice),
+                Rate(HistoricalWorkTarget,WorkPrice,HistoricalWorkPrice));
+        }
+
         internal IEnumerable<SqlWriteChange> HistoricalChanges(SqlWriteValue desiredQuantity)
         {
             if(HistoricalPrice.HasValue)
@@ -224,6 +236,27 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal IEnumerable<(long PositionId,long SystemId)> ReceiptPositionOwners =>
         original.Rows.Select(r=>(r.PositionId,r.SystemId))
             .Concat(extraPlan?.Edits.Select(e=>(e.Position.Id,e.Position.SystemId)) ?? Enumerable.Empty<(long,long)>());
+    internal IEnumerable<(long PositionId,SqlWriteValue? Price,SqlWriteValue? WorkPrice)> ReceiptOrdinaryRates()
+    {
+        var desired=Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Act &&
+            c.Target.Field.StartsWith("position_",StringComparison.Ordinal) &&
+            !c.Target.Field.EndsWith("_formula",StringComparison.Ordinal))
+            .ToDictionary(c=>c.Target,c=>c.Desired);
+        foreach(var row in original.Rows)
+        {
+            var rates=row.ReceiptRates(desired);
+            yield return (row.PositionId,rates.Price,rates.WorkPrice);
+        }
+    }
+
+    internal IEnumerable<(long LineId,SqlWriteValue Price,SqlWriteValue WorkPrice)> ReceiptExtraRates()
+    {
+        if(extraPlan is null) yield break;
+        foreach(var edit in extraPlan.Edits)
+            if(edit.AfterLine is {} line)
+                yield return (line.Id,SqlWriteValue.From(line.Price),SqlWriteValue.From(line.WorkPrice));
+    }
+
     internal bool IsStructural=>extraPlan?.Edits.Any(edit=>edit.AfterLine is null)==true;
 
     private SqlActQuantityCommand(string nonce, Original original, SqlWriteIntent intent,FullRestOriginal? fullRest=null)
