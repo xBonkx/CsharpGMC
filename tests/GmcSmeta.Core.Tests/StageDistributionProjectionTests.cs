@@ -68,6 +68,12 @@ public sealed class StageDistributionProjectionTests
         Assert.Contains("rows.Add(projection.Project(", code);
         Assert.Contains("stages.Count > 0 && tx?.IsolationLevel == IsolationLevel.Snapshot", code);
         Assert.Contains("Read(allocationsSql + \";\\n\" + rootsSql, r =>", code);
+        Assert.Contains("Read(StageHeadersSql + \";\\n\" + allocationsSql + \";\\n\" + rootsSql, r =>", code);
+        Assert.Contains("snapshotHeaders: headers", code);
+        Assert.Contains("ReadStageHeaders(r, snapshotHeaders, token);", code);
+        Assert.Contains("stages.AddRange(snapshotHeaders.Where(stage => !stage.Rest));", code);
+        Assert.Contains("snapshotHeaders.Count(stage => stage.Rest) > 1", code);
+        Assert.Contains("if (transaction?.IsolationLevel == IsolationLevel.Snapshot)", code);
         Assert.Contains("if (!r.NextResult())", code);
         Assert.Contains("if (reader.NextResult())", code);
         Assert.Contains("if (stages.Count > 0) Read(allocationsSql, ReadAllocations);", code);
