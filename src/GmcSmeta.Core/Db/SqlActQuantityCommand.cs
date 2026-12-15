@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -50,9 +51,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     private static decimal NativeAmount(SqlWriteValue value)
     {
         if(value.Value is not double number || !double.IsFinite(number) || number<0d ||
-            number>(double)NumberText.MaxNumber || (double)(decimal)number!=number)
+            number>(double)NumberText.MaxNumber ||
+            !decimal.TryParse(number.ToString("R",CultureInfo.InvariantCulture),NumberStyles.Float,
+                CultureInfo.InvariantCulture,out var exact) || (double)exact!=number)
             throw new SqlWriteDependencyException("Native linked extra quantity cannot be restored exactly.");
-        return (decimal)number;
+        return exact;
     }
 
     // Other acts' existing lines participate in the ordinary remaining-KP
@@ -69,7 +72,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             (double)Price.Value!,(double)WorkPrice.Value!);
     }
     // A linked graph is admitted only with the entire ordinary root set.
-    // Independent literal extras are fixed native lines, never graph edit targets.
+    // Independent extras remain fixed unless explicitly edited; linked extras
+    // are dependent targets, never formula sources.
     // Keep the actual domain lock plan within the common SQL budget;
     // ordinary group limits no longer depend on the legacy typing burst.
     internal const int MaxSelectionRows = 72;
@@ -79,7 +83,6 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         SqlActExtraCommand.FormulaDeletionEvidence? LinkedExtraEvidence=null)
     {
         internal IReadOnlyList<FixedExtra> FixedExtras=>ExtraLines??Array.Empty<FixedExtra>();
-        internal IEnumerable<FixedExtra> LinkedExtras=>FixedExtras.Where(line=>line.Formula.Contains('@'));
         internal IEnumerable<FixedExtra> EvidenceExtras
         {
             get
@@ -492,6 +495,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             .Select(l=>l.NativeLine).ToArray();
         if(linked.Length!=0)
         {
+            if(header.Identity.SectionJson.Length!=0 || header.Identity.SmrBySystem || header.Identity.ManualTotalCents!=-1)
+                throw new SqlWriteDependencyException("Linked extra graph requires ordinary legal financial scope.");
             reader.Close();
             var sources=ids.ToHashSet();
             var evidence=SqlActExtraCommand.ReadFormulaEvidence(conn,tx,header,linked,
