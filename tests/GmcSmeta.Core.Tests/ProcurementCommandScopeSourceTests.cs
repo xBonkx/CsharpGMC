@@ -103,6 +103,11 @@ public sealed class ProcurementCommandScopeSourceTests
         var finish = submit.IndexOf("CompleteScopedBuyAsync(pending, FinishScopedBuyQueueAsync", StringComparison.Ordinal);
         Assert.True(guard >= 0 && pending > guard && reserve > pending && enqueue > reserve && finish > enqueue);
         Assert.Contains("owner.Closing += ScopedBuyOwnerClosing;", submit[pending..reserve]);
+        Assert.Contains("ReferenceWindowOperation.ProtectAncestorClose(owner, ScopedBuyOwnerClosing)",submit[pending..reserve]);
+        var clear = owner.IndexOf("private void ClearScopedBuyPending()",StringComparison.Ordinal);
+        var release = owner.IndexOf("_scopedBuyAncestorCloseGuard?.Dispose();",clear,StringComparison.Ordinal);
+        var retire = owner.IndexOf("_pendingScopedBuy = null;",clear,StringComparison.Ordinal);
+        Assert.True(clear >= 0 && release > clear && retire > release);
         Assert.Contains("reservation?.DiscardIfUnused()", submit);
         Assert.Contains("reservation is null || !reservation.HasQueueAdmission", submit);
         Assert.Contains("completion.IsCompletedSuccessfully", submit);
