@@ -103,10 +103,10 @@ public sealed class ReferenceWriteSafetyTests
         var check = write.IndexOf("FROM dbo.agreements WITH (UPDLOCK,HOLDLOCK) WHERE company_id=@id", StringComparison.Ordinal);
         var delete = write.IndexOf("DELETE dbo.companies OUTPUT DELETED.id INTO @removed WHERE id=@id", StringComparison.Ordinal);
         Assert.True(check >= 0 && delete > check);
-        Assert.Contains("ApplyCompanyDelete(conn,tx,id)", write);
+        Assert.Contains("ApplyCompanyDelete(conn,tx,id, () =>", write);
         var companyDelete = write[delete..write.IndexOf("public static long SaveTag", delete, StringComparison.Ordinal)];
         Assert.Contains("SELECT COUNT_BIG(*) FROM @removed WHERE id=@id", companyDelete);
-        Assert.Contains("OR EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id)", companyDelete);
+        Assert.Contains("EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id)", companyDelete);
         Assert.Contains("OR EXISTS(SELECT 1 FROM dbo.contracts WHERE company_id=@id)", companyDelete);
         Assert.Contains("agreementsEnabled ? \" OR EXISTS(SELECT 1 FROM dbo.agreements WHERE company_id=@id)\"", companyDelete);
         Assert.Contains("SqlDmlCount.Execute(cmd, postcondition) != 1", companyDelete);
@@ -123,7 +123,24 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("reader.Read() || reader.NextResult()",save);
         Assert.DoesNotContain("CheckRevision",save);
         Assert.DoesNotContain("BumpRevision",save);
-        Assert.Contains("ApplyCompanySave(conn, tx, company)",write);
+        Assert.Contains("ApplyCompanySave(conn, tx, company, savedId =>",write);
+        var saveEntry = write[write.IndexOf("public static long SaveCompany", StringComparison.Ordinal)..saveStart];
+        var deleteEntry = write[saveEnd..write.IndexOf("internal static void ApplyCompanyDelete", saveEnd, StringComparison.Ordinal)];
+        foreach (var entry in new[] { saveEntry, deleteEntry })
+        {
+            var audit = entry.IndexOf("Log(conn, tx,", StringComparison.Ordinal);
+            var revision = entry.IndexOf("BumpRevision(conn, tx)", StringComparison.Ordinal);
+            var commit = entry.IndexOf("tx.Commit()", StringComparison.Ordinal);
+            Assert.True(audit >= 0 && revision > audit && commit > revision);
+        }
+        var afterSave = save.IndexOf("afterWrite(id);", StringComparison.Ordinal);
+        Assert.True(afterSave > save.IndexOf("ReadConfirmedCompanyId(cmd, company.Id)", StringComparison.Ordinal));
+        Assert.True(save.IndexOf("ReadConfirmedCompanyId(cmd, id)", StringComparison.Ordinal) > afterSave);
+        var afterDelete = companyDelete.IndexOf("afterWrite();", StringComparison.Ordinal);
+        Assert.True(afterDelete > companyDelete.IndexOf("SqlDmlCount.Execute(cmd, postcondition)", StringComparison.Ordinal));
+        Assert.True(companyDelete.IndexOf("ReadConfirmedCompanyId(cmd, id)", StringComparison.Ordinal) > afterDelete);
+        Assert.Contains("SELECT @id WHERE NOT (", companyDelete);
+        Assert.Contains("expectedId != 0 && id != expectedId", save);
     }
 
     [Fact]
