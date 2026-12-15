@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
 
 namespace GmcSmeta.Core.Db;
 
@@ -56,7 +57,7 @@ public sealed class SqlWriteReceipt
         return result.Receipt!;
     }
 
-    internal static bool IsConfirmed(Guid ownerSession, SqlWriteIntent intent, SqlWriteExecutionResult? result) =>
+    internal static bool IsConfirmed(Guid ownerSession, SqlWriteIntent intent, [NotNullWhen(true)] SqlWriteExecutionResult? result) =>
         ownerSession != Guid.Empty && ownerSession == intent.ClientSessionId &&
         result is { State: SqlWriteExecutionState.ConfirmedApplied, HasConsistentEvidence: true, Receipt: { } receipt } &&
         receipt.OperationId == intent.OperationId && receipt.ClientSessionId == ownerSession &&
@@ -65,7 +66,7 @@ public sealed class SqlWriteReceipt
     // A direct rejection can prove non-application. A failed journal query
     // cannot; only a confirmed fence settles an earlier unknown COMMIT.
     internal static bool IsConfirmedNonApplication(Guid ownerSession, SqlWriteIntent intent,
-        SqlWriteExecutionResult? result, bool journalOnly) =>
+        [NotNullWhen(true)] SqlWriteExecutionResult? result, bool journalOnly) =>
         ownerSession != Guid.Empty && ownerSession == intent.ClientSessionId &&
         result is { HasConsistentEvidence: true } &&
         (result.State == SqlWriteExecutionState.ConfirmedFenced ||
