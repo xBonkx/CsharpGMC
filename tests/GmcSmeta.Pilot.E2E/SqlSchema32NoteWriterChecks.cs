@@ -1865,26 +1865,26 @@ internal static class SqlSchema32NoteWriterChecks
         SetSignatureAdmission(true);
         try
         {
-            var original=CaptureSignature();
-            Check(!original.Locked && original.Identity.Kind=="main","Unexpected linked estimate signature state.");
-            var sign=SqlServerWorkspace.SqlContractLockCommand.Create(nonce,original,true,Guid.NewGuid(),session,
+            var signatureOriginal=CaptureSignature();
+            Check(!signatureOriginal.Locked && signatureOriginal.Identity.Kind=="main","Unexpected linked estimate signature state.");
+            var sign=SqlServerWorkspace.SqlContractLockCommand.Create(nonce,signatureOriginal,true,Guid.NewGuid(),session,
                 "S1 signature owner",new DateTime(2026,12,15,12,0,0).AddTicks(1234567));
-            var stale=SqlServerWorkspace.SqlContractLockCommand.Create(nonce,original,true,Guid.NewGuid(),peer,
+            var staleSignature=SqlServerWorkspace.SqlContractLockCommand.Create(nonce,signatureOriginal,true,Guid.NewGuid(),peer,
                 "S1 stale signer",new DateTime(2026,12,15,12,0,1));
             _=SqlWriteReceipt.RequireConfirmed(session,sign.Intent,SqlWriteExecutor.Execute(cs,sign.Intent,sign));
             _=SqlWriteReceipt.RequireConfirmed(session,sign.Intent,SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,sign.Intent));
-            Check(SqlWriteExecutor.Execute(cs,stale.Intent,stale).State==SqlWriteExecutionState.Rejected,
+            Check(SqlWriteExecutor.Execute(cs,staleSignature.Intent,staleSignature).State==SqlWriteExecutionState.Rejected,
                 "A stale estimate signature overwrote the first signer.");
             var signed=CaptureSignature();
             Check(signed.Locked && signed.LockedBy=="S1 signature owner" &&
                 signed.LockedAt==new DateTime(2026,12,15,12,0,0).AddTicks(1234567) &&
-                signed.Content==original.Content,"Native estimate signature or reviewed content changed.");
+                signed.Content==signatureOriginal.Content,"Native estimate signature or reviewed content changed.");
             var unlock=SqlServerWorkspace.SqlContractLockCommand.Create(nonce,signed,false,Guid.NewGuid(),session,
                 "S1 signature owner",DateTime.Now);
             _=SqlWriteReceipt.RequireConfirmed(session,unlock.Intent,SqlWriteExecutor.Execute(cs,unlock.Intent,unlock));
             var unlocked=CaptureSignature();
             Check(!unlocked.Locked && unlocked.LockedBy=="" && unlocked.LockedAt is null &&
-                unlocked.Content==original.Content && Equals(revBefore,Scalar("SELECT [value] FROM dbo.meta WHERE [key]=N'rev'")),
+                unlocked.Content==signatureOriginal.Content && Equals(revBefore,Scalar("SELECT [value] FROM dbo.meta WHERE [key]=N'rev'")),
                 "Unlock failed to restore canonical signature state or modified the legacy revision.");
             Pass("s1_schema32_estimate_signature_linked_exact_peer_reject_and_unlock_no_revision");
         }
