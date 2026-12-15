@@ -92,6 +92,8 @@ public partial class EstimateView
         if (_scopedSystemAmountPromptBusy || !GridEditInteraction.TryCommitEditor(EstimateGrid) ||
             !ScopedSystemAmountReady(context)) return;
         _scopedSystemAmountPromptBusy = true;
+        string? input = null;
+        var caption = $"СМР системы #{context.Row.Source.SystemId}";
         try
         {
             // Capture the exact native value before the input dialog opens.
@@ -119,18 +121,27 @@ public partial class EstimateView
             var prompt = new PromptDialog("СМР системы", "Сумма только этой системы, ₽", shown)
                 { Owner = Window.GetWindow(this) };
             if (prompt.ShowDialog() != true || prompt.Value == shown) return;
+            input = prompt.Value.Trim();
             if (!ScopedSystemAmountReady(context))
                 throw new SqlWriteDependencyException("Выделение или смета изменились.");
-            var input = prompt.Value.Trim();
             var amount = input.Length == 0 ? (decimal?)null : NumberText.Parse(input);
             if (input.Length != 0 && amount is null)
                 throw new ArgumentException("Введите допустимую сумму СМР.");
             var command = SqlSystemSmrTransferCommand.CreateOwnedDirect(context.Nonce, captured.Original,
                 Guid.NewGuid(), context.Owner, amount);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                "СМР системы", "smr_amount", input);
+                caption, "smr_amount", input);
         }
-        catch (Exception ex) { SetStatus(ex.Message, true); }
+        catch (Exception ex)
+        {
+            if (input is not null)
+            {
+                _cellRecovery.RecordFailure(_cellRecovery.BeginContract(context.Snapshot.ContractId,
+                    "smr_amount", input, caption), false, ex.Message);
+                ScheduleCellRecoveryReport();
+            }
+            SetStatus(ex.Message, true);
+        }
         finally { _scopedSystemAmountPromptBusy = false; }
     }
 
