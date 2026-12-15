@@ -136,6 +136,40 @@ public sealed class KsSelectedGroupPreviewTests
         Assert.All(report.Acts, a => Assert.Equal(originalDate, a.Date));
         Assert.Throws<InvalidOperationException>(() =>
             ledger.Reassign(ledger.Apply(source), "9", "9", new long[] { 109, 110 }, true, originalDate.AddDays(-1)));
+        // Editing KS-3 metadata retains the exact legal members and their
+        // native KS-2 periods/amounts, even with an explicit deduction.
+        var ids = new long[] { 109, 110 };
+        var grouped = ledger.Apply(source);
+        var deductions = new Ks3Deductions(15m, 2m);
+        ledger = ledger.WithDeductions(grouped, "9", ids, deductions);
+        grouped = ledger.Apply(source);
+        var before = KsGroupReport.Calculate(grouped, "9");
+        var nextDate = reportDate.AddDays(1);
+        var renamed = ledger.Reassign(grouped, "9", "12", ids, true, nextDate);
+        var renamedScope = renamed.Apply(source);
+        var after = KsGroupReport.Calculate(renamedScope, "12");
+        Assert.Equal(nextDate, after.Date);
+        Assert.Equal((before.PeriodFrom, before.PeriodTo, before.PeriodNet, before.PeriodVat, before.PeriodGross),
+            (after.PeriodFrom, after.PeriodTo, after.PeriodNet, after.PeriodVat, after.PeriodGross));
+        Assert.Equal(deductions, after.Deductions);
+        Assert.Equal(grouped.Acts.Select(a => (a.Id, a.ContractId, a.Number, a.Date, a.PeriodFrom, a.PeriodTo, a.Total)),
+            renamedScope.Acts.Select(a => (a.Id, a.ContractId, a.Number, a.Date, a.PeriodFrom, a.PeriodTo, a.Total)));
+        Assert.Equal(Assert.Single(ledger.Groups).Members.OrderBy(m => m.ActId),
+            Assert.Single(renamed.Groups).Members.OrderBy(m => m.ActId));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped, "9", "11", ids, true, nextDate));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped, "9", "12", new long[] { 109 }, true, nextDate));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped with
+        { Acts = grouped.Acts.Select(a => a.Id == 110 ? a with { ContractId = 2 } : a).ToArray() },
+            "9", "12", ids, true, nextDate));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped with
+        { Acts = grouped.Acts.Select(a => a.Id == 110 ? a with { ExplicitKs3Date = reportDate.AddDays(1) } : a).ToArray() },
+            "9", "12", ids, true, nextDate));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped with
+        { Acts = grouped.Acts.Where(a => a.Id != 110).ToArray() }, "9", "12", new long[] { 109 }, true, nextDate));
+        Assert.Throws<InvalidOperationException>(() => ledger.Reassign(grouped with
+        { Acts = grouped.Acts.Select(a => a.Id == 110 ? a with { Signed = true } : a).ToArray() },
+            "9", "12", ids, true, nextDate));
+
     }
 
     [Fact]
