@@ -85,8 +85,8 @@ public partial class EstimateView
         var index = selected.Source.SortKey;
         if (index < 0 || index >= estimate.Rows.Count) return null;
         var root = estimate.Rows[index];
-        if (root.IsSystem || root.IsSub || root.OutOfKp || root.Id != selected.Id ||
-            root.ParentPositionId is not null || root.SystemId != selected.Source.SystemId) return null;
+        if (root.IsSystem || root.IsSub || root.OutOfKp || root != selected.Source ||
+            root.ParentPositionId is not null) return null;
         var result = new List<EstimateRow> { root };
         for (var i = index + 1; i < estimate.Rows.Count; i++)
         {
@@ -99,9 +99,9 @@ public partial class EstimateView
     }
 
     private bool AcceptStageCell(InlineStagesSnapshot snapshot, EditableEstimateRow row,
-        int index, SqlServerStages.StageTableRow before, StageQuantityPreview.Change change, string input)
+        int index, SqlServerStages.StageTableRow before, StageQuantityPreview.Change change, string input,
+        IReadOnlyList<EstimateRow>? graph)
     {
-        var graph = _scopedReadNonce is null ? null : FreezeStageSourceGraph(row);
         if (_scopedReadNonce is not null && graph is null)
         {
             SetStatus("Исходная позиция изменилась. Обновите распределение.", true);

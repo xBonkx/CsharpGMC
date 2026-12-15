@@ -538,6 +538,17 @@ public partial class EstimateView
             : Math.Abs(change.PreviousQuantity - change.Row.PerStage[index]) <= StageAllocationPresentation.Epsilon;
         if (sameQuantity && previousFormula == (formula ?? "")) return true;
 
+        // A modal confirmation pumps the Dispatcher. Retain the source graph
+        // from the original displayed document, not a later projection.
+        var inputDocument = _estimate;
+        var inputNonce = _scopedReadNonce;
+        var graph = inputNonce is null ? null : FreezeStageSourceGraph(row);
+        if (inputNonce is not null && graph is null)
+        {
+            SetStatus("Исходная позиция изменилась. Обновите распределение.", true);
+            return false;
+        }
+
         if (StageAllocationPresentation.NeedsOverrunConfirmation(
             source.Qty, source.PerStage, index, change.Row.PerStage[index]))
         {
@@ -570,7 +581,8 @@ public partial class EstimateView
 
         // Recheck the exact allocation projection after the modal. Own
         // earlier receipts can advance the revision but not change this row.
-        if (!ReferenceEquals(snapshot, _inlineStagesData) ||
+        if (!ReferenceEquals(snapshot, _inlineStagesData) || inputNonce != _scopedReadNonce ||
+            (inputNonce is not null && !ReferenceEquals(inputDocument, _estimate)) ||
             !CanEditInlineStage(row, column, out var currentIndex) || currentIndex != index ||
             !TryGetInlineStageDisplayRow(row.Id, out var current) || !ReferenceEquals(source, current))
         {
@@ -578,7 +590,7 @@ public partial class EstimateView
             return false;
         }
 
-        return AcceptStageCell(snapshot, row, index, source, change, input);
+        return AcceptStageCell(snapshot, row, index, source, change, input, graph);
     }
 
     private void InlineStagesFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)

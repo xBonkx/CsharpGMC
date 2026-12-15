@@ -225,7 +225,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlStageDeleteCommand.CreateOwnedSchema32", stages);
         Assert.Contains("deletion.ReadReceiptValues", stages);
         Assert.Contains("_scopedReadNonce is null", cells);
-        Assert.Contains("AcceptStageCell(snapshot, row, index, source, change, input)", Source("EstimateView.InlineStages.cs"));
+        Assert.Contains("AcceptStageCell(snapshot, row, index, source, change, input, graph)", Source("EstimateView.InlineStages.cs"));
         Assert.Contains("await SubmitScopedEstimateAsync", stages);
         Assert.Contains("MatchesScopedAllocation", stages);
         Assert.Contains("allocation.ReadReceiptValues", stages);
