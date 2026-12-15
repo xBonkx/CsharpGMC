@@ -726,12 +726,12 @@ public sealed class AttachmentWindow : Window
             }
             finally { await queue.SealScopedAndDrainAsync(); }
             var result = ack.ScopedResult;
-            if (!ack.Saved && !ack.UnknownCommit && result is null)
+            var queriedJournal = ack.RequiresScopedReconciliation(_writeSession, intent);
+            if (!queriedJournal && !ack.Saved && result is null)
             {
                 _pendingWrite = null; // fresh FIFO refused dispatch
                 throw new InvalidOperationException(ack.Error ?? "Регистрация не отправлена.");
             }
-            var queriedJournal = ack.UnknownCommit || result is null || result.State == SqlWriteExecutionState.Unconfirmed;
             if (queriedJournal)
                 result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, intent));
             if (result is null)
