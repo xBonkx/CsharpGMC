@@ -213,6 +213,8 @@ public partial class PeopleView : UserControl
     // Only the captured revision reaches SQL. No stale writes after an uncertain result.
     private async Task<T> MutateAsync<T>(Func<string,T> mutation)
     {
+        if (_closed || !LegacyAdmissionCurrent || string.IsNullOrWhiteSpace(_revision))
+            throw new InvalidOperationException("Допуск к записи справочника или исходная ревизия больше не актуальны. Откройте справочник заново.");
         var revision = _revision;
         _revision = "";
         return await Task.Run(() => mutation(revision));
@@ -735,6 +737,8 @@ public partial class PeopleView : UserControl
             InitialDirectory = initialFolder
         };
         if (picker.ShowDialog(OwnerWindow) != true) return;
+        if (_closed || !LegacyAdmissionCurrent || _revision != revision)
+            throw new InvalidOperationException("Исходный справочник больше не актуален. Откройте его заново.");
         var path = picker.FileName;
         var operation = Guid.NewGuid();
         var snapshot = new AccessSnapshot(people, cars, intro, req, company?.Id,
