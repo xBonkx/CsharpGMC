@@ -604,7 +604,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
 
     internal sealed record ReadbackCell(long StageId, long SourceId, IReadOnlyList<long> NativeSourceIds,
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Expected,
-        IReadOnlyDictionary<long, long>? DestinationIds)
+        IReadOnlyDictionary<long, long>? DestinationIds,
+        IReadOnlyList<long> RemovedPhysicalIds)
     {
         internal bool Matches(Original current, bool requireNativeIdentity = false)
         {
@@ -638,7 +639,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             .Destination(input.StageId).ToDictionary(n => n.SourceId!.Value, n => n.Id);
         return new(input.StageId, input.SourceId,
             original.Rows.Single(r => r.Id == input.SourceId).Source.Select(n => n.Id).ToArray(),
-            receipt.Changes.ToDictionary(c => c.Target, c => c.After), destinationIds);
+            receipt.Changes.ToDictionary(c => c.Target, c => c.After), destinationIds,
+            removedPhysicalIds);
     }
 
     internal static bool VerifyReadbackCells(SqlConnection conn, SqlTransaction tx, long fullId,
@@ -660,6 +662,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             {
                 token.ThrowIfCancellationRequested();
                 var current = Read(conn, tx, fullId, stages, roots.OrderBy(id => id).ToArray(), token);
+                SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx,
+                    batch.SelectMany(cell => cell.RemovedPhysicalIds).Distinct().ToArray(), token);
                 return batch.All(cell => cell.Matches(current));
             }
             foreach (var row in group)
