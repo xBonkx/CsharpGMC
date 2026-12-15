@@ -251,12 +251,11 @@ public partial class EstimateView
             }
             else if (action is "put" or "clear")
             {
-                if (!ConfirmStageCommand(action == "put" ? "Перенести весь положительный остаток в этот этап?"
-                    : "Убрать все распределённые строки из этапа?")) return;
                 if (!ScopedStageReady(snapshot)) return;
                 var original = await SqlStageAllocationCommand.CaptureOwnedSelectionAsync(
                     _sqlConnectionString, nonce, _contractId, [stage.Id], null);
-                if (original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
+                if (_scopedReadNonce != nonce || !ScopedStageReady(snapshot) ||
+                    original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
                     !MatchesScopedAllocation(snapshot, original, null))
                     throw new SqlWriteDependencyException("Распределение изменилось.");
                 var command = action == "put"
@@ -264,6 +263,10 @@ public partial class EstimateView
                         stage.Id, Guid.NewGuid(), _scopedSession)
                     : SqlStageAllocationCommand.CreateClearOwnedSchema32(nonce, original, stage.Id, Guid.NewGuid(), _scopedSession);
                 if (command is null) { RequestRefresh(); return; }
+                if (!ConfirmStageCommand(action == "put" ? "Перенести весь положительный остаток в этот этап?"
+                    : "Убрать все распределённые строки из этапа?")) return;
+                if (_scopedReadNonce != nonce || !ScopedStageReady(snapshot))
+                    throw new SqlWriteDependencyException("Распределение изменилось.");
                 await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
                     "Распределение этапа", "stage_allocation", action);
             }
@@ -366,7 +369,7 @@ public partial class EstimateView
     }
 
     private async Task RunScopedStageBatchAsync(InlineStagesSnapshot snapshot, StageBatchPlanner.Action action,
-        long? stageId, IReadOnlyList<long> selected)
+        long? stageId, IReadOnlyList<long> selected, Func<bool> confirm)
     {
         if (_scopedReadNonce is not { } nonce || !ScopedStageReady(snapshot)) return;
         try
@@ -374,11 +377,16 @@ public partial class EstimateView
             var targets = stageId is long target ? new[] { target } : Array.Empty<long>();
             var original = await SqlStageAllocationCommand.CaptureOwnedSelectionAsync(
                 _sqlConnectionString, nonce, _contractId, targets, selected);
-            if (original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
+            if (_scopedReadNonce != nonce || !BulkStageAllowed || !ScopedStageReady(snapshot) ||
+                original.Group.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
                 !MatchesScopedAllocation(snapshot, original, selected) || !SelectedStageSourceIds().SequenceEqual(selected))
                 throw new SqlWriteDependencyException("Выделение или распределение изменилось.");
             var command = SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, action, stageId, Guid.NewGuid(), _scopedSession);
             if (command is null) { RequestRefresh(); return; }
+            if (!confirm()) return;
+            if (_scopedReadNonce != nonce || !BulkStageAllowed || !ScopedStageReady(snapshot) ||
+                !SelectedStageSourceIds().SequenceEqual(selected))
+                throw new SqlWriteDependencyException("Выделение или распределение изменилось.");
             await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
                 "Массовое распределение", "stage_allocation", string.Join(", ", selected));
         }
