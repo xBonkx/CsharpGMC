@@ -347,6 +347,7 @@ public static partial class SqlServerProcurement
         IReadOnlyList<SqlSupplierChoice>? Suppliers, int ContractId, bool WriteScope, bool ProjectionAdmitted)
     {
         internal (Guid OperationId, long? PositionId)? ConfirmedExtraCreation { get; init; }
+        internal (Guid OperationId, bool NativeAbsent)? ConfirmedExtraDeletion { get; init; }
     }
 
     // All screen data and SQL-native editable originals originate in this
