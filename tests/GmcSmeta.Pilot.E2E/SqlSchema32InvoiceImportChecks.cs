@@ -250,6 +250,24 @@ internal static class SqlSchema32InvoiceImportChecks
                 Enable(true);
                 FaultRejected(forward.CreateInverse(session,saved,Guid.NewGuid()));
                 LinkedInverseRejected(forward.CreateInverse(session,saved,Guid.NewGuid()));
+                // Freeze the inverse before an independent client edits one
+                // of the exact invoice targets. No member may be reverted.
+                var staleUndo=forward.CreateInverse(session,saved,Guid.NewGuid());
+                var peerInvoice=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,
+                    Original(second,SqlProcurementField.InvoiceRef),Guid.NewGuid(),peer,
+                    "R57 peer invoice",DateTime.Today);
+                var peerInvoiceSaved=SqlWriteExecutor.Execute(cs,peerInvoice.Intent,peerInvoice);
+                Check(SqlWriteReceipt.IsConfirmed(peer,peerInvoice.Intent,peerInvoiceSaved),
+                    "Peer invoice fixture edit failed.");
+                Rejected(staleUndo,nameof(SqlWriteConflictException));
+                Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,staleUndo.Intent).State==
+                    SqlWriteExecutionState.ConfirmedFenced,"Stale invoice inverse did not fence.");
+                var peerRestore=peerInvoice.CreateInverse(peer,peerInvoiceSaved,Guid.NewGuid());
+                Check(SqlWriteReceipt.IsConfirmed(peer,peerRestore.Intent,
+                    SqlWriteExecutor.Execute(cs,peerRestore.Intent,peerRestore)),
+                    "Peer invoice fixture restore failed.");
+                Check(Run(staleUndo).State==SqlWriteExecutionState.ConfirmedFenced,
+                    "Fenced invoice inverse replayed after restoration.");
                 var undo=forward.CreateInverse(session,saved,Guid.NewGuid());
                 var undone=Confirm(undo);
                 Check(ids.All(id=>Equals(Original(id,SqlProcurementField.InvoiceRef).Value.Value,"")) &&
