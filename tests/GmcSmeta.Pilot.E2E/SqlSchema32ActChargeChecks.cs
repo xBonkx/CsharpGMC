@@ -671,6 +671,33 @@ internal static class SqlSchema32ActChargeChecks
         SqlActQuantityCommand Formula(SqlActQuantityCommand.Original basis,Guid owner,params SqlServerActs.ActQuantityEdit[] edits)=>
             SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,basis,Guid.NewGuid(),owner,edits,Guid.NewGuid());
         var graphBefore=Graph();
+        // Keep the native peer quantity and rates, but attach that line to
+        // a different physical act. Neither direct nor full graph capture
+        // may hide this corrupted dependency and expose a larger balance.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var move=new SqlCommand("""
+                UPDATE dbo.act_lines SET act_id=@foreign
+                WHERE act_id=@peer AND position_id=@pos;
+                """,conn,tx);
+            move.Parameters.Add("@foreign",SqlDbType.BigInt).Value=signed;
+            move.Parameters.Add("@peer",SqlDbType.BigInt).Value=peerAct;
+            move.Parameters.Add("@pos",SqlDbType.BigInt).Value=positions.Single();
+            Check(move.ExecuteNonQuery()==1,"Missing rollback-only other-act owner fault.");
+            foreach(var full in new[]{false,true})
+            {
+                var refused=false;
+                try { _=SqlActQuantityCommand.Read(conn,tx,contract,act,full?allRoots:positions,fullFormulaScope:full); }
+                catch(SqlWriteDependencyException ex) when(ex.Message=="Other-act line belongs to a foreign or missing contract.")
+                { refused=true; }
+                Check(refused,"Foreign peer line was hidden from the exact remaining-balance graph.");
+            }
+            tx.Rollback();
+        }
+        Check(Graph().OtherLines.SequenceEqual(graphBefore.OtherLines),"Other-act owner fault escaped rollback.");
+        Pass("s1_schema32_act_quantity_rejects_foreign_peer_owner_in_direct_and_full_graph");
         var expression="@"+positions.Single().ToString(System.Globalization.CultureInfo.InvariantCulture)+"*2";
         var formula=Formula(graphBefore,session,new SqlServerActs.ActQuantityEdit(missing,0m,expression,false));
         var plainPeer=Quantity(quantity,0.5m,peer);

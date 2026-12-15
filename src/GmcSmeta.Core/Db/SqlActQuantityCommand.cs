@@ -130,6 +130,28 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
     internal sealed record OtherLine(long LineId,long ActId,long PositionId,SqlWriteValue Quantity,
         SqlWriteValue? HistoricalPrice=null,SqlWriteValue? HistoricalWorkPrice=null,SqlWriteValue? Formula=null);
+
+    internal static OtherLine ReadOtherLine(IDataRecord reader,long contractId,SqlFeedProjectionBudget formulaBudget)
+    {
+        if(reader.IsDBNull(7) || SqlInteger.ReadInt64(reader,7)!=contractId)
+            throw new SqlWriteDependencyException("Other-act line belongs to a foreign or missing contract.");
+        if(reader.IsDBNull(3))
+            throw new SqlWriteDependencyException("Other-act quantity evidence exceeds the reviewed budget or is incomplete.");
+        var amount=reader.GetDouble(3);
+        if(!double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d)
+            throw new SqlWriteDependencyException("Other-act native quantity is not reversible.");
+        SqlWriteValue NativeMoney(int ordinal)
+        {
+            if(reader.IsDBNull(ordinal)) return SqlWriteValue.From(null);
+            var value=reader.GetDouble(ordinal);
+            if(!double.IsFinite(value)) throw new SqlWriteDependencyException("Other-act native money is invalid.");
+            return SqlWriteValue.From(value);
+        }
+        var formula=ReadBoundedFormula(reader,6,formulaBudget,alreadyBuffered:true);
+        return new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
+            SqlInteger.ReadInt64(reader,2),SqlWriteValue.From(amount),NativeMoney(4),NativeMoney(5),SqlWriteValue.From(formula));
+    }
+
     internal const int MaxFullRestActRates=64;
     private const int MaxFixedExtras=EstimateDragPlan.MaxPositions;
     internal sealed record FixedExtra(long LineId,long PositionId,SqlWriteValue Quantity,SqlWriteValue Price,SqlWriteValue WorkPrice,
@@ -615,9 +637,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
               AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE referenced_object_id=OBJECT_ID(N'dbo.act_lines'))
               AND (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.act_lines'))=7
             """ + selectedPredicate + " ORDER BY p.id; " +
-            "SELECT TOP (" + (peerRowBudget + 1) + ") al.id,al.act_id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula " +
-            "FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id " +
-            "WHERE a.contract_id=@cid AND a.id<>@act" + peerPredicate + " ORDER BY al.id;" +
+            // Filter by the selected position, not the peer act's owner.
+            // A foreign/orphan peer is corrupted evidence, not free balance.
+            "SELECT TOP (" + (peerRowBudget + 1) + ") al.id,al.act_id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula,a.contract_id " +
+            "FROM dbo.act_lines al LEFT JOIN dbo.acts a ON a.id=al.act_id " +
+            "WHERE (al.act_id IS NULL OR al.act_id<>@act)" + peerPredicate + " ORDER BY al.id;" +
             (fullFormulaScope ? " SELECT TOP ("+(MaxFixedExtras+1)+") al.id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula"+
                 " FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id"+
                 " WHERE al.act_id=@act AND p.out_of_kp=1 ORDER BY al.position_id,al.id;" : "") +
@@ -686,21 +710,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if(otherLines.Count>=peerRowBudget || reader.IsDBNull(3))
+            if(otherLines.Count>=peerRowBudget)
                 throw new SqlWriteDependencyException("Other-act quantity evidence exceeds the reviewed budget or is incomplete.");
-            var amount=reader.GetDouble(3);
-            if(!double.IsFinite(amount) || amount<0 || amount>1_000_000_000_000d)
-                throw new SqlWriteDependencyException("Other-act native quantity is not reversible.");
-            SqlWriteValue NativeMoney(int ordinal)
-            {
-                if(reader.IsDBNull(ordinal)) return SqlWriteValue.From(null);
-                var value=reader.GetDouble(ordinal);
-                if(!double.IsFinite(value)) throw new SqlWriteDependencyException("Other-act native money is invalid.");
-                return SqlWriteValue.From(value);
-            }
-            var formula=ReadBoundedFormula(reader,6,formulaBudget,alreadyBuffered:true);
-            otherLines.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
-                SqlInteger.ReadInt64(reader,2),SqlWriteValue.From(amount),NativeMoney(4),NativeMoney(5),SqlWriteValue.From(formula)));
+            otherLines.Add(ReadOtherLine(reader,contractId,formulaBudget));
         }
         if(reader.NextResult()!=(fullFormulaScope||positional||captureRestMoney) ||
             otherLines.Select(line=>(line.ActId,line.PositionId)).Distinct().Count()!=otherLines.Count)

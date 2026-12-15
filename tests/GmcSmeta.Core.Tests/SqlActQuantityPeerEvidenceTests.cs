@@ -168,6 +168,48 @@ public sealed class SqlActQuantityPeerEvidenceTests
         Assert.True(mandatory+3L*(budget+1)>SqlWriteBinaryCodec.MaxItems);
     }
 
+    [Theory]
+    [InlineData(9,true)]
+    [InlineData(10,false)]
+    [InlineData(null,false)]
+    public void PeerLineRequiresExactPhysicalContractBeforeRetainingNativeEvidence(int? owner,bool fits)
+    {
+        using var rows=new DataTable();
+        foreach(var type in new[]{typeof(long),typeof(long),typeof(long),typeof(double),
+            typeof(double),typeof(double),typeof(string),typeof(long)})
+            rows.Columns.Add(null,type);
+        var price=Math.BitIncrement(15d);
+        rows.Rows.Add(11L,22L,33L,2d,price,DBNull.Value,"=2 ",owner is int id ? (object)(long)id : DBNull.Value);
+        using var reader=rows.CreateDataReader();
+        Assert.True(reader.Read());
+        var budget=new SqlFeedProjectionBudget();
+        if(!fits)
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlActQuantityCommand.ReadOtherLine(reader,9,budget));
+            Assert.Equal(0L,budget.Bytes);
+            return;
+        }
+        var peer=SqlActQuantityCommand.ReadOtherLine(reader,9,budget);
+        Assert.Equal(new SqlActQuantityCommand.OtherLine(11,22,33,SqlWriteValue.From(2d),
+            SqlWriteValue.From(price),SqlWriteValue.From(null),SqlWriteValue.From("=2 ")),peer);
+        Assert.Equal(6L,budget.Bytes);
+    }
+
+    [Fact]
+    public void PeerQueryCannotFilterOutForeignOrOrphanActsBeforeNativeValidation()
+    {
+        const string relative="src/GmcSmeta.Core/Db/SqlActQuantityCommand.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        Assert.Contains("al.qty_formula,a.contract_id",source);
+        Assert.Contains("FROM dbo.act_lines al LEFT JOIN dbo.acts a ON a.id=al.act_id",source);
+        Assert.Contains("WHERE (al.act_id IS NULL OR al.act_id<>@act)",source);
+        Assert.DoesNotContain("WHERE a.contract_id=@cid AND a.id<>@act",source);
+        Assert.Contains("otherLines.Add(ReadOtherLine(reader,contractId,formulaBudget))",source);
+    }
+
     [Fact]
     public void SamePeerQuantityDoesNotHideNativeHistoricalCollateralEdits()
     {
