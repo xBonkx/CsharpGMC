@@ -346,7 +346,7 @@ public partial class MainWindow
         StatusText.Text = loading;
         try
         {
-            var loaded = nonce is not null
+            (List<ObjectRow> Objects, List<DocRow> Documents, SqlWriteFeedCursor? Cursor) loaded = nonce is not null
                 ? await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, RequireScopedShellCursor())
                 : await Task.Run(() =>
             {
@@ -356,7 +356,7 @@ public partial class MainWindow
                 timing?.Dispose();
                 var result = Workspace.ReadConsistentNavigation(read, token);
                 StartupTrace.Mark("main_navigation_refresh_end");
-                return result;
+                return (result.Objects, result.Documents, Cursor: (SqlWriteFeedCursor?)null);
             }, token);
 
             if (!IsCurrent())
@@ -383,6 +383,7 @@ public partial class MainWindow
                 return;
             }
 
+            if (nonce is not null) RetainScopedNavigationCursor(loaded.Cursor);
             var changed = ApplyNavigationData(loaded.Objects, loaded.Documents);
             if (PageHost.Content is EstimateView estimate &&
                 _docs.FirstOrDefault(d => d.Id == _openDocumentId) is { } doc &&
@@ -456,17 +457,19 @@ public partial class MainWindow
             else if (!displayed.IsCompletedContinuationOf(shell))
                 throw new SqlWriteDependencyException("Изменилось поколение протокола навигации S-01.");
         }
-        var loaded = nonce is not null
+        (List<ObjectRow> Objects, List<DocRow> Documents, SqlWriteFeedCursor? Cursor) loaded = nonce is not null
             ? await Workspace.ReadOwnedNavigationAsync(connection, nonce, token, displayed)
             : await Task.Run(() =>
             {
                 using var read = SqlServerDatabase.OpenAsync(connection, token).GetAwaiter().GetResult();
-                return Workspace.ReadConsistentNavigation(read, token);
+                var result = Workspace.ReadConsistentNavigation(read, token);
+                return (result.Objects, result.Documents, Cursor: (SqlWriteFeedCursor?)null);
             }, token).ConfigureAwait(true);
         if (_startupClosed) return;
         if (contextCurrent?.Invoke() == false || nonce != ScopedShellNonce || !WorkspaceNavigationPolicy.CanPublishData(generation, _navigationDataGeneration,
                 connection, _sqlConnectionString, _startupClosed))
             throw new OperationCanceledException("Обновление списка устарело. Повторите F5.");
+        if (nonce is not null) RetainScopedNavigationCursor(loaded.Cursor);
         ApplyNavigationData(loaded.Objects, loaded.Documents);
     }
 

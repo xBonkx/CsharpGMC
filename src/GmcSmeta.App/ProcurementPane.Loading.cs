@@ -48,9 +48,8 @@ public partial class ProcurementPane
         !GridEditInteraction.HasPendingEdit(BuyGrid) && !HasUnsubmittedBuyDetails();
 
     private bool HasUnsubmittedBuyDetails() =>
-        _detailTarget is { } row && ReplacementDetail is not null &&
-        (ReplacementDetail.Text != row.Replacement || ResponsibleDetail.Text != row.Responsible ||
-            (DirectDetail.IsChecked == true) != row.DirectToSite);
+        _detailTarget is not null && ReplacementDetail is not null &&
+        _publishedBuyDetailInput is { } published && ReadBuyDetailInput() != published;
 
     private async void PollScopedBuyAsync(object? sender, EventArgs e)
     {
@@ -172,6 +171,7 @@ public partial class ProcurementPane
         StartScopedBuyPolling();
         if (!IsLoaded || !IsVisible || _batchBusy || _ordinaryReloadCancellation is not null ||
             GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+        if (ResumeScopedBuyPending()) return;
         if (_needsReloadAfterAttach)
             _ = TryReloadAsync(requiredReadback: false);
         else if (_historyNeedsResume)

@@ -130,9 +130,16 @@ public partial class AgreementCardView
                 StatusText.Text = "PDF зарегистрирован, но перечитывание карточки не удалось. " +
                     (_pendingPdf is not null ? "Повторите сверку записи PDF." : "Откройте её заново.");
         }
-        catch (SqlServerAgreementFiles.RegistrationUnconfirmedException error) when (_scopedNonce is not null && _pendingPdf is not null)
+        catch (Exception error) when (_scopedNonce is not null && _pendingPdf is { } unresolved)
         {
-            if (IsLoaded) StatusText.Text = error.Message + " Используйте «Сверить запись PDF…».";
+            // FinishCopies may wrap an uncertain registration or a confirmed
+            // write in a cleanup error. Preserve the exact pending owner and
+            // direct the user to reconciliation, not a new registration.
+            var confirmed = _pendingPdfResult is { } result &&
+                SqlWriteReceipt.IsConfirmed(_pdfSession, unresolved.Intent, result);
+            if (IsLoaded) StatusText.Text = (confirmed ? "Запись PDF подтверждена. " :
+                "Исход записи PDF пока неизвестен. ") + error.Message +
+                " Копия сохранена: " + unresolved.Published.Path + " Используйте «Сверить запись PDF…».";
         }
         catch (Exception error)
         {
@@ -182,7 +189,7 @@ public partial class AgreementCardView
             _pendingPdfResult = result; // keep exact receipt until readback
         else
         {
-            switch (AttachmentFileRecovery.Disposition(result.State, queriedJournal))
+            switch (AttachmentFileRecovery.Disposition(result, queriedJournal))
             {
                 case AttachmentFileRecovery.Result.BeforeCommitRejected:
                 case AttachmentFileRecovery.Result.FencedKeepCopies:
@@ -215,7 +222,8 @@ public partial class AgreementCardView
             var result = _pendingPdfResult ?? await Task.Run(() =>
                 SqlWriteExecutor.ReconcileOwnedSchema32(_connection, nonce, pending.Intent));
             var confirmed = SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result);
-            if (!confirmed && result.State != SqlWriteExecutionState.ConfirmedFenced)
+            if (!confirmed && AttachmentFileRecovery.Disposition(result, queriedJournal: true) !=
+                AttachmentFileRecovery.Result.FencedKeepCopies)
                 throw new InvalidOperationException("Исход записи пока не подтверждён.");
             if (confirmed) _pendingPdfResult = result;
             else ClearPendingPdf(); // fenced; retain the published file

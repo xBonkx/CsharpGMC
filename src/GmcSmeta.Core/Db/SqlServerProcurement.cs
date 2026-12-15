@@ -670,7 +670,7 @@ public static partial class SqlServerProcurement
     // supplier-request proof. Include every string read by MapBuyRow.
     private static readonly int[] BuyRowTextOrdinals = [1,2,3,9,10,11,14,15,17,18,22,24,26];
 
-    internal static void ChargeBuyRowText(SqlDataReader reader, SqlFeedProjectionBudget budget)
+    internal static void ChargeBuyRowText(IDataRecord reader, SqlFeedProjectionBudget budget)
     {
         foreach (var ordinal in BuyRowTextOrdinals) budget.Charge(reader, ordinal);
     }

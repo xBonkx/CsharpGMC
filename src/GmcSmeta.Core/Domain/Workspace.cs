@@ -297,13 +297,17 @@ public static class Workspace
         return ReadNavigationMetadata(conn, null, totals, token, tx);
     }
 
-    internal static Task<(List<ObjectRow> Objects, List<DocRow> Documents)> ReadOwnedNavigationAsync(
-        string connection, string nonce, CancellationToken token = default, SqlWriteFeedCursor? displayed = null) =>
-        SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+    internal static Task<(List<ObjectRow> Objects, List<DocRow> Documents, SqlWriteFeedCursor Cursor)> ReadOwnedNavigationAsync(
+        string connection, string nonce, CancellationToken token = default, SqlWriteFeedCursor? displayed = null)
+    {
+        ArgumentNullException.ThrowIfNull(displayed);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
-            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            return ReadOwnedNavigationProjection(conn, tx, ct);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var navigation = ReadOwnedNavigationProjection(conn, tx, ct);
+            return (navigation.Objects, navigation.Documents, cursor);
         }, token);
+    }
 
     // Keep the initial cursor with the exact projection. Startup must prove
     // its requested epoch before reading data, not just open the connection.

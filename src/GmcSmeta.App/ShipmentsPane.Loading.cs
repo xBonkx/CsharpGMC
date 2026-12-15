@@ -16,7 +16,8 @@ public partial class ShipmentsPane
     private long? _resumeShipmentId;
     private DispatcherTimer? _scopedShipmentTimer;
     private CancellationTokenSource? _scopedShipmentPoll;
-    private Guid? _scopedShipmentEpoch;
+    // Keep the last admitted full journal identity even if the projection is discarded.
+    private SqlWriteFeedCursor? _scopedShipmentCursor;
     private readonly SemaphoreSlim _scopedShipmentReadGate = new(1, 1);
 
     private bool CanPublishShipmentPoll() => _scopedNonce is not null && ReadAdmissionCurrent &&
@@ -49,28 +50,25 @@ public partial class ShipmentsPane
             !CanPublishShipmentPoll() || _scopedNonce is not { } nonce) return;
         var generation = _loadGeneration;
         var basis = _objectSnapshot;
-        var epoch = _scopedShipmentEpoch;
+        var displayed = _scopedShipmentCursor;
         var selected = Current?.Id ?? 0;
         var target = _resumeShipmentId ?? _shipmentId;
         using var cancellation = new CancellationTokenSource();
         _scopedShipmentPoll = cancellation;
         var token = cancellation.Token;
         bool CurrentPoll() => !token.IsCancellationRequested && generation == _loadGeneration &&
-            ReferenceEquals(basis, _objectSnapshot) && selected == (Current?.Id ?? 0) &&
+            ReferenceEquals(basis, _objectSnapshot) && ReferenceEquals(displayed, _scopedShipmentCursor) &&
+            selected == (Current?.Id ?? 0) &&
             CanPublishShipmentPoll();
         try
         {
-            var snapshot = await ReadScopedShipmentAsync(nonce, target, basis?.Cursor, epoch,
+            var snapshot = await ReadScopedShipmentAsync(nonce, target, displayed,
                 _needsReloadAfterAttach ? null : basis, allowUnchanged: !_needsReloadAfterAttach && _shipmentSnapshotMayReuse && selected == target,
                 token: token);
             if (!CurrentPoll()) return;
-            if (snapshot.ReusePublished)
-            {
-                _objectSnapshot = snapshot.Object;
-                return;
-            }
-            // Capture selection at publication, not before waiting for SQL.
-            var state = snapshot.ShipmentId == _shipmentId && HasPublishedShipment ? CaptureGridState() : null;
+            // Capture selection only for a changed projection, at publication.
+            var state = !snapshot.ReusePublished && snapshot.ShipmentId == _shipmentId &&
+                HasPublishedShipment ? CaptureGridState() : null;
             _building = true;
             try { PublishShipmentSnapshot(snapshot, state, target); }
             finally { _building = false; }
@@ -78,7 +76,7 @@ public partial class ShipmentsPane
         catch (Exception ex)
         {
             if (!CurrentPoll()) return;
-            // Keep the last displayed rows and epoch, but revoke their read admission.
+            // Keep the last displayed rows and full journal identity, but revoke read admission.
             _needsReloadAfterAttach = true;
             _shipmentSnapshotMayReuse = false;
             ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = false;
@@ -162,35 +160,32 @@ public partial class ShipmentsPane
     }
 
     private async Task<ShipmentSnapshot> ReadScopedShipmentAsync(string nonce, long requestedId,
-        SqlWriteFeedCursor? displayed, Guid? epoch, ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token)
+        SqlWriteFeedCursor? displayed, ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token)
     {
+        if (displayed is not { IsPartial: false })
+            throw new SqlWriteDependencyException("Нет полного исходного снимка выдачи S-01.");
         await _scopedShipmentReadGate.WaitAsync(token);
         try
         {
-            return await Task.Run(() => ReadScopedSnapshot(nonce, requestedId, displayed, epoch, cached, allowUnchanged, token), token);
+            return await Task.Run(() => ReadScopedSnapshot(nonce, requestedId, displayed, cached, allowUnchanged, token), token);
         }
         finally { _scopedShipmentReadGate.Release(); }
     }
 
     private ShipmentSnapshot ReadScopedSnapshot(string nonce, long requestedId, SqlWriteFeedCursor? displayed,
-        Guid? epoch, ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token)
+        ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token)
     {
         var data = SqlFeedSnapshot.RunOwnedSchema32OnWorker(_connectionString, nonce, (conn, tx, ct) =>
         {
             var day = DateTime.Today;
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: cached?.Day == day ? cached.Cursor : null, probeKinds: cached?.EnabledKinds);
-            if (_scopedShipmentLaunchCursor is not null &&
-                !checkpoint.Cursor.IsCompletedContinuationOf(_scopedShipmentLaunchCursor))
-                throw new SqlWriteDependencyException("Поколение журнала выдачи изменилось. Требуется сверка S-01.");
-            if (epoch is Guid expectedEpoch)
-                SqlWorkspaceStartupAdmission.RequireEpoch(expectedEpoch, checkpoint.Cursor.ProtocolEpoch);
-            if (displayed is not null)
-                SqlWorkspaceStartupAdmission.RequireEpoch(displayed.ProtocolEpoch, checkpoint.Cursor.ProtocolEpoch);
+            if (!checkpoint.Cursor.IsCompletedContinuationOf(displayed))
+                throw new SqlWriteDependencyException("Поколение журнала выдачи изменилось. Требуется заново открыть исходную сессию S-01.");
             // Reuse object-wide candidates only after proving the whole feed
             // window unchanged. Selected shipment lines still come from this tx.
             var reuse = cached is not null && checkpoint.Unchanged &&
-                (displayed is null || checkpoint.Cursor.IsCompletedContinuationOf(displayed));
+                checkpoint.Cursor.IsCompletedContinuationOf(cached.Cursor);
             var obj = (reuse ? cached! : ReadObjectSnapshot(conn, "", false, ct, tx)) with
             { Cursor = checkpoint.Cursor, EnabledKinds = checkpoint.EnabledKinds, Day = day };
             var current = obj.Shipments.FirstOrDefault(s => s.Id == requestedId) ?? obj.Shipments.LastOrDefault();
@@ -299,8 +294,7 @@ public partial class ShipmentsPane
         var previousMessage = FooterText.Text;
         var gridState = targetId == _shipmentId && HasPublishedShipment ? CaptureGridState() : null;
         var nonce = _scopedNonce;
-        var displayed = _objectSnapshot?.Cursor;
-        var epoch = _scopedShipmentEpoch;
+        var displayed = _scopedShipmentCursor;
         var editingFixedId = _editingFixedId;
         var cached = reuseObject || allowUnchanged ? _objectSnapshot : null;
         var reuseScoped = nonce is not null && allowUnchanged && _shipmentSnapshotMayReuse &&
@@ -323,7 +317,7 @@ public partial class ShipmentsPane
             StartupTrace.Mark("shipment_load_begin");
             var snapshot = nonce is null
                 ? await Task.Run(() => ReadSnapshot(targetId, editingFixedId, cached, reusableRevision, token), token)
-                : await ReadScopedShipmentAsync(nonce, targetId, displayed, epoch, cached, reuseScoped, token);
+                : await ReadScopedShipmentAsync(nonce, targetId, displayed, cached, reuseScoped, token);
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             if (!ReadAdmissionCurrent)
             {
@@ -351,16 +345,9 @@ public partial class ShipmentsPane
                 StartupTrace.Mark("shipment_tab_revision_hit");
                 return;
             }
-            if (snapshot.ReusePublished)
-            {
-                _objectSnapshot = snapshot.Object;
-                _shipmentSnapshotMayReuse = true;
-                FooterText.Text = previousMessage;
-                return;
-            }
-            if (reusableRevision.Length > 0) ++_viewportGeneration;
+            if (!snapshot.ReusePublished && reusableRevision.Length > 0) ++_viewportGeneration;
             PublishShipmentSnapshot(snapshot, gridState, targetId);
-            if (preserveStatus && !string.IsNullOrWhiteSpace(previousMessage))
+            if (snapshot.ReusePublished || (preserveStatus && !string.IsNullOrWhiteSpace(previousMessage)))
                 FooterText.Text = previousMessage;
             StartupTrace.Mark("shipment_load_end");
         }
@@ -370,6 +357,7 @@ public partial class ShipmentsPane
             _objectSnapshot = null;
             _snapshotCanWrite = false;
             _revision = "";
+            _needsReloadAfterAttach = true;
             ClearShipment("Не удалось загрузить выдачу: " + ex.Message + " · Нажмите «Обновить».");
             _shipmentId = targetId;
             NewShipmentButton.IsEnabled = false;
@@ -388,23 +376,32 @@ public partial class ShipmentsPane
 
     private void PublishShipmentSnapshot(ShipmentSnapshot snapshot, GridState? gridState, long targetId)
     {
-        _snapshotCanWrite = snapshot.Object.CanWrite;
-        if (!_snapshotCanWrite) _editingFixedId = 0;
-        _shipments = snapshot.Object.Shipments.ToList();
-        if (!ShipmentCombo.Items.OfType<ShipmentItem>().Select(i => i.Info).SequenceEqual(_shipments))
+        if (_scopedNonce is not null &&
+            (snapshot.Object.Cursor is not { IsPartial: false } incoming ||
+             !incoming.IsCompletedContinuationOf(_scopedShipmentCursor) ||
+             snapshot.Object.Day != DateTime.Today))
+            throw new SqlWriteDependencyException("Снимок выдачи устарел. Требуется сверка S-01.");
+
+        if (!snapshot.ReusePublished)
         {
-            ShipmentCombo.Items.Clear();
-            foreach (var sh in _shipments)
-                ShipmentCombo.Items.Add(new ShipmentItem(sh.Id, sh));
+            _snapshotCanWrite = snapshot.Object.CanWrite;
+            if (!_snapshotCanWrite) _editingFixedId = 0;
+            _shipments = snapshot.Object.Shipments.ToList();
+            if (!ShipmentCombo.Items.OfType<ShipmentItem>().Select(i => i.Info).SequenceEqual(_shipments))
+            {
+                ShipmentCombo.Items.Clear();
+                foreach (var sh in _shipments)
+                    ShipmentCombo.Items.Add(new ShipmentItem(sh.Id, sh));
+            }
+            ShipmentCombo.SelectedIndex = _shipments.FindIndex(s => s.Id == snapshot.ShipmentId);
+            if (Current is not null)
+                ApplyShipment(snapshot, snapshot.ShipmentId == targetId ? gridState : null);
+            else
+                ClearShipment(_scopedNonce is null ? "Ведомостей пока нет — создайте «+ Ведомость»." :
+                    "Ведомостей пока нет. Создание в S-01 ещё не подключено.");
         }
-        ShipmentCombo.SelectedIndex = _shipments.FindIndex(s => s.Id == snapshot.ShipmentId);
-        if (Current is not null)
-            ApplyShipment(snapshot, snapshot.ShipmentId == targetId ? gridState : null);
-        else
-            ClearShipment(_scopedNonce is null ? "Ведомостей пока нет — создайте «+ Ведомость»." :
-                "Ведомостей пока нет. Создание в S-01 ещё не подключено.");
         _objectSnapshot = snapshot.Object;
-        if (snapshot.Object.Cursor is { } cursor) _scopedShipmentEpoch = cursor.ProtocolEpoch;
+        if (snapshot.Object.Cursor is { } cursor) _scopedShipmentCursor = cursor;
         _revision = snapshot.Object.Revision;
         _shipmentSnapshotMayReuse = true;
         _needsReloadAfterAttach = false;

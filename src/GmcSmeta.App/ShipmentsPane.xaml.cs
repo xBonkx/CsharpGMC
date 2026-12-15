@@ -142,18 +142,17 @@ public partial class ShipmentsPane : UserControl
     private bool ReadAdmissionCurrent => _scopedNonce is null ? LegacyAdmissionCurrent : _scopedAdmission?.Invoke() == true;
     private bool HasPublishedShipment => _scopedNonce is null ? _revision.Length > 0 : _objectSnapshot?.Cursor is { IsPartial: false };
 
-    private readonly SqlWriteFeedCursor? _scopedShipmentLaunchCursor;
-
     public ShipmentsPane(string connectionString, int objectId, string objectName,
         Func<bool>? legacyAdmission = null, string? scopedNonce = null, Func<bool>? scopedAdmission = null,
         SqlWriteFeedCursor? displayed = null)
     {
-        _scopedShipmentLaunchCursor = displayed;
-        _scopedShipmentEpoch = displayed?.ProtocolEpoch;
+        _scopedShipmentCursor = displayed;
         if (scopedNonce is not null)
         {
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce);
             ArgumentNullException.ThrowIfNull(scopedAdmission);
+            if (displayed is not { IsPartial: false })
+                throw new SqlWriteDependencyException("Нет полного исходного снимка выдачи S-01.");
         }
         _connectionString = connectionString;
         _objectId = objectId;

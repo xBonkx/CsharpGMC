@@ -576,6 +576,10 @@ public partial class ProcurementPane : UserControl
     private bool _buySelectionQueued;
     private long _scopedBuySelectionVersion;
     private ProcurementPreviewRow? _detailTarget;
+    private (string Replacement, string Responsible, bool Direct)? _publishedBuyDetailInput;
+
+    private (string Replacement, string Responsible, bool Direct) ReadBuyDetailInput() =>
+        (ReplacementDetail.Text, ResponsibleDetail.Text, DirectDetail.IsChecked == true);
 
     private void BuyGrid_SelectionChanged(object sender, SelectedCellsChangedEventArgs e)
     {
@@ -618,13 +622,25 @@ public partial class ProcurementPane : UserControl
             MovementDetailsText.Text = row is null
                 ? "Выберите одну строку закупки для просмотра истории."
                 : $"По КП: {row.Qty} {row.Unit} · пришло {row.Received} · выдано {row.Issued}";
-        _detailTarget = null;
+        // A regroup/filter or selection coalescing can republish the same
+        // live row. It does not authorize replacing an unsaved detail draft.
+        var retainDetailInput = _scopedBuyNonce is not null && row is not null &&
+            ReferenceEquals(row, _detailTarget) && HasUnsubmittedBuyDetails();
+        if (!retainDetailInput)
+        {
+            _detailTarget = null;
+            _publishedBuyDetailInput = null;
+            if (ReplacementDetail is not null)
+            {
+                ReplacementDetail.Text = row?.Replacement ?? "";
+                ResponsibleDetail.Text = row?.Responsible ?? "";
+                DirectDetail.IsChecked = row?.DirectToSite ?? false;
+                _detailTarget = row;
+                _publishedBuyDetailInput = row is null ? null : ReadBuyDetailInput();
+            }
+        }
         if (ReplacementDetail is not null)
         {
-            ReplacementDetail.Text = row?.Replacement ?? "";
-            ResponsibleDetail.Text = row?.Responsible ?? "";
-            DirectDetail.IsChecked = row?.DirectToSite ?? false;
-            _detailTarget = row;
             ReplacementDetail.IsEnabled = ResponsibleDetail.IsEnabled = DirectDetail.IsEnabled = SaveDetailButton.IsEnabled =
                 _snapshotCanWrite && _buyCellSession is null && row is not null && CurrentBuyingRow(row);
         }
@@ -799,22 +815,22 @@ public partial class ProcurementPane : UserControl
         else RequestBuyFilter();
     }
 
-    public void RefreshFromSqlServer()
-    {
-        if (IsLoaded && !_batchBusy && !GridEditInteraction.HasPendingEdit(BuyGrid))
-            _ = TryReloadAsync(requiredReadback: false);
-    }
+    public void RefreshFromSqlServer() => _ = RefreshBuyExplicitAsync();
 
     internal void RefreshOnTabReturn()
     {
-        if (IsLoaded && !_batchBusy && _ordinaryReloadCancellation is null &&
-            !GridEditInteraction.HasPendingEdit(BuyGrid))
-            _ = TryReloadAsync(allowUnchanged: true, requiredReadback: false);
+        if (!IsLoaded || !IsVisible || _batchBusy || _ordinaryReloadCancellation is not null ||
+            GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+        if (ResumeScopedBuyPending()) return;
+        _ = TryReloadAsync(allowUnchanged: true, requiredReadback: false);
     }
 
     private async void ProcurementRefresh_Click(object sender, RoutedEventArgs e)
+        => await RefreshBuyExplicitAsync();
+
+    private async Task RefreshBuyExplicitAsync()
     {
-        if (_batchBusy || GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+        if (!IsLoaded || !IsVisible || _batchBusy || GridEditInteraction.HasPendingEdit(BuyGrid)) return;
         if (_pendingScopedBuy is not null)
         {
             await RecoverScopedBuyAsync();

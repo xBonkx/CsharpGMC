@@ -269,7 +269,8 @@ public partial class MainWindow
             ScopedShellNonce is not null && (_objectHeaderPending is not null ||
                 !o.Archived && mode == NavigationMode.Kp);
         ObjectMoreButton.IsEnabled = SqlWritesEnabled && (mode != NavigationMode.Archive || o.Archived);
-        ObjectRenameButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
+        ObjectRenameButton.IsEnabled = (SqlWritesEnabled || ScopedShellNonce is not null) &&
+            !o.Archived && mode != NavigationMode.Archive;
         ObjectTitle.TextWrapping = TextWrapping.Wrap;
         var parts = new[] { agreementHeading ?? "", o.Customer.Length > 0 ? "заказчик: " + o.Customer : "", o.Address,
             o.Folder.Length > 0 ? "папка: " + o.Folder : "" }.Where(p => p.Length > 0).ToList();

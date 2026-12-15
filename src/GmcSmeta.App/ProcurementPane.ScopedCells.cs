@@ -171,7 +171,7 @@ public partial class ProcurementPane
     {
         originals = [];
         if (!CanStartScopedBuyCell || _scopedBuySnapshot is not { } basis ||
-            SelectedHistoryRow() is not { } row || !CurrentDetailTarget(row)) return false;
+            _publishedBuyDetailInput is null || SelectedHistoryRow() is not { } row || !CurrentDetailTarget(row)) return false;
         var found = new List<SqlProcurementFieldOriginal>(ScopedDetailFields.Length);
         foreach (var field in ScopedDetailFields)
         {
@@ -192,16 +192,27 @@ public partial class ProcurementPane
 
     private void SaveScopedBuyDetails()
     {
-        if (_scopedBuySnapshot is not { } basis || !TryGetScopedBuyDetails(out var originals))
+        if (_scopedBuySnapshot is not { } basis || _publishedBuyDetailInput is not { } published ||
+            GridEditInteraction.HasPendingEdit(BuyGrid) || !TryGetScopedBuyDetails(out var originals))
         { SetStatus("Поля относятся к другой позиции или пока недоступны."); return; }
         try
         {
-            var inputs = new[] { ReplacementDetail.Text.Trim(), ResponsibleDetail.Text.Trim(),
-                DirectDetail.IsChecked == true ? "1" : "0" };
-            var edits = originals.Select((o,i) => new SqlMixedCellWriteCommand.ProcurementEdit(o, inputs[i]))
-                .Where(e => !e.Original.Value.Equals(SqlProcurementFieldPolicy.Prepare(e.Original.Field, e.Input, _snapshotDay)))
+            var input = ReadBuyDetailInput();
+            var inputs = new[] { input.Replacement, input.Responsible, input.Direct ? "1" : "0" };
+            var displayedInputs = new[] { published.Replacement, published.Responsible, published.Direct ? "1" : "0" };
+            var edits = originals.Select((o,i) => (Original: o, Index: i))
+                .Where(e => SqlProcurementFieldPolicy.HasChangedScreenInput(e.Original.Field, e.Original.Value,
+                    displayedInputs[e.Index], inputs[e.Index], _snapshotDay))
+                .Select(e => new SqlMixedCellWriteCommand.ProcurementEdit(e.Original, inputs[e.Index]))
                 .ToArray();
-            if (edits.Length == 0) { SetStatus("Нет изменений."); return; }
+            if (edits.Length == 0)
+            {
+                ReplacementDetail.Text = published.Replacement;
+                ResponsibleDetail.Text = published.Responsible;
+                DirectDetail.IsChecked = published.Direct;
+                SetStatus("Нет изменений.");
+                return;
+            }
             if (edits.Length == 1)
             {
                 if (!TrySubmitScopedBuyCell(edits[0].Original, edits[0].Input)) SetStatus("Контекст закупок изменился.");
@@ -215,19 +226,31 @@ public partial class ProcurementPane
         catch (Exception ex) { SetStatus(ex.Message); }
     }
 
-    private bool CanEditScopedBuyInvoice() => SelectedHistoryRow() is { } row &&
-        TryGetScopedBuyOriginal(row, "invoice_ref", out _);
+    private bool CanEditScopedBuyInvoice() => !GridEditInteraction.HasPendingEdit(BuyGrid) &&
+        SelectedHistoryRow() is { } row && TryGetScopedBuyOriginal(row, "invoice_ref", out _);
 
     private void EditScopedBuyInvoice()
     {
-        if (_scopedBuySnapshot is not { } basis || SelectedHistoryRow() is not { } row ||
+        if (!CanEditScopedBuyInvoice() || _scopedBuySnapshot is not { } basis ||
+            SelectedHistoryRow() is not { } row ||
             !TryGetScopedBuyOriginal(row, "invoice_ref", out var exact) || exact is null) return;
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var selectionVersion = _scopedBuySelectionVersion;
         var dialog = new PromptDialog("Номер счёта", "Номер счёта (пусто — очистить):", exact.InputText)
         { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
         if (!ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(row, SelectedHistoryRow()) ||
-            !TryGetScopedBuyOriginal(row, "invoice_ref", out var current) || !ReferenceEquals(exact, current) ||
-            !TrySubmitScopedBuyCell(exact, dialog.Value))
+            attachment != _attachmentGeneration || generation != _reloadGeneration ||
+            selectionVersion != _scopedBuySelectionVersion || !CanEditScopedBuyInvoice() ||
+            !TryGetScopedBuyOriginal(row, "invoice_ref", out var current) || !ReferenceEquals(exact, current))
+        {
+            SetStatus("Выбор или данные изменились. Повторите ввод счёта.");
+            return;
+        }
+        // PromptDialog.Value is trimmed, including when the user simply accepts.
+        if (dialog.Value == exact.InputText.Trim()) { SetStatus("Нет изменений."); return; }
+        if (!TrySubmitScopedBuyCell(exact, dialog.Value))
             SetStatus("Выбор или данные изменились. Повторите ввод счёта.");
     }
 
@@ -354,6 +377,16 @@ public partial class ProcurementPane
         };
         return expected.All(o => current.Originals.TryGetValue((o.PositionId, o.Field), out var actual) &&
             o.SameEvidence(actual));
+    }
+
+    // Returning to either host may resume only a confirmed readback. An
+    // unknown COMMIT requires the user's explicit refresh/recovery command.
+    private bool ResumeScopedBuyPending()
+    {
+        if (_pendingScopedBuy is not { } pending) return false;
+        if (pending.Result is not null) _ = RecoverScopedBuyAsync();
+        else SetStatus("Исход записи неизвестен. Используйте «Сверить запись закупок»; повторная отправка запрещена.");
+        return true;
     }
 
     private Task RecoverScopedBuyAsync() =>

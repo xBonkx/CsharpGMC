@@ -736,10 +736,20 @@ public partial class MainWindow : Window
 
     private void BeginPageRename()
     {
-        if (_selectedObject is not { } obj || obj.Archived || CurrentMode == NavigationMode.Archive ||
-            CaptureObjectMutation(obj) is not { } target) return;
+        if (_selectedObject is not { } obj || obj.Archived || CurrentMode == NavigationMode.Archive) return;
+        if (ScopedShellNonce is { } nonce)
+        {
+            _ = RenameOwnedObjectAsync(obj,nonce,page:true);
+            return;
+        }
+        if (CaptureObjectMutation(obj) is not { } target) return;
         _pageRenameTarget = (obj, target.Connection, target.Revision, target.Mode);
-        ObjectRenameBox.Text = obj.Name;
+        ShowPageRenameEditor(obj.Name);
+    }
+
+    private void ShowPageRenameEditor(string name)
+    {
+        ObjectRenameBox.Text = name;
         ObjectTitle.Visibility = ObjectRenameButton.Visibility = Visibility.Collapsed;
         ObjectRenameBox.Visibility = Visibility.Visible;
         ObjectRenameBox.Focus();
@@ -749,6 +759,7 @@ public partial class MainWindow : Window
     private void EndPageRename()
     {
         _pageRenameTarget = null;
+        _ownedPageRenameDraft = null;
         if (ObjectRenameBox.Visibility != Visibility.Visible) return;
         ObjectRenameBox.Visibility = Visibility.Collapsed;
         ObjectTitle.Visibility = ObjectRenameButton.Visibility = Visibility.Visible;
@@ -773,8 +784,14 @@ public partial class MainWindow : Window
     {
         if (ObjectRenameBox.Visibility != Visibility.Visible) return;
         var target = _pageRenameTarget;
+        var owned = _ownedPageRenameDraft;
         var name = ObjectRenameBox.Text.Trim();
         EndPageRename();
+        if (owned is not null)
+        {
+            _ = SaveOwnedPageRenameAsync(owned,name);
+            return;
+        }
         if (target is not { } captured || _selectedObject?.Id != captured.Object.Id ||
             !ObjectMutationCurrent(captured.Object, (captured.Connection, captured.Revision, captured.Mode))) return;
         if (name.Length > 0 && name != captured.Object.Name)
@@ -1092,6 +1109,11 @@ public partial class MainWindow : Window
 
     private void RenameObject(ObjectRow? target)
     {
+        if (ScopedShellNonce is { } nonce)
+        {
+            if(target is not null) _ = RenameOwnedObjectAsync(target,nonce,page:false);
+            return;
+        }
         if (!SqlWritesEnabled || target is null ||
             _objects.FirstOrDefault(obj => obj.Id == target.Id && !obj.Archived) is not { } obj) return;
         if (CaptureObjectMutation(obj) is not { } captured) return;
@@ -1127,8 +1149,9 @@ public partial class MainWindow : Window
         var menu = new ContextMenu();
         var menuMode = CurrentMode;
         var menuConnection = _sqlConnectionString;
+        var menuNonce = ScopedShellNonce;
         bool MenuCurrent() => !_startupClosed && _serverConn is not null &&
-            CurrentMode == menuMode && menuConnection == _sqlConnectionString;
+            CurrentMode == menuMode && menuConnection == _sqlConnectionString && menuNonce==ScopedShellNonce;
         bool CanWriteMenu() => MenuCurrent() && SqlWritesEnabled;
         // A folder/document menu is scoped to the clicked node. Creating an
         // unrelated object belongs to the blank area/year menu or main toolbar.
@@ -1145,12 +1168,15 @@ public partial class MainWindow : Window
         {
             // Bind each command to the node under the cursor, never CommandObject()
             // or the previously opened object card.
-            void AddObjectCommand(string title, Action<ObjectRow> action, string glyph, bool enabled = true, string shortcut = "", bool danger = false)
+            void AddObjectCommand(string title, Action<ObjectRow> action, string glyph, bool enabled = true, string shortcut = "", bool danger = false,
+                bool ownedHeader = false)
             {
-                var item = ContextMenuIcons.Create(title, glyph, enabled && SqlWritesEnabled, shortcut, danger);
+                bool CanUseCommand()=>CanWriteMenu() || ownedHeader && MenuCurrent() && ScopedShellNonce is not null &&
+                    menuMode!=NavigationMode.Archive;
+                var item = ContextMenuIcons.Create(title, glyph, enabled && CanUseCommand(), shortcut, danger);
                 item.Click += (_, _) =>
                 {
-                    if (!CanWriteMenu() || !enabled ||
+                    if (!CanUseCommand() || !enabled ||
                         !_objectNodes.TryGetValue(selected.Id, out var currentNode) ||
                         !ReferenceEquals(currentNode, target) ||
                         _objects.FirstOrDefault(obj => obj.Id == selected.Id) is not { } fresh ||
@@ -1171,8 +1197,9 @@ public partial class MainWindow : Window
             AddObjectCommand(CurrentMode == NavigationMode.Kp ? "Новое КП…" : "Добавить документ…", obj => NewContractFlow(obj.Id), "FilePlus", !selected.Archived);
             AddObjectCommand("Импорт КП в эту папку…", obj => _ = ImportExcelForObjectAsync(obj.Id), "Upload", !selected.Archived);
             menu.Items.Add(new Separator());
-            AddObjectCommand("Переименовать", RenameObject, "Edit", !selected.Archived, "F2");
-            AddObjectCommand("Свойства объекта…", obj => EditObjectProperties(obj.Id), "Edit", !selected.Archived);
+            AddObjectCommand("Переименовать", RenameObject, "Edit", !selected.Archived, "F2", ownedHeader:true);
+            AddObjectCommand("Свойства объекта…", obj => EditObjectProperties(obj.Id), "Edit", !selected.Archived,
+                ownedHeader:menuMode==NavigationMode.Kp);
             if (menuMode == NavigationMode.Contracts)
             {
                 AddObjectCommand("Список людей на допуск…", obj =>

@@ -288,10 +288,15 @@ public static class SqlServerAgreementFiles
             try { result=submit(command); }
             catch(Exception error) { throw new RegistrationUnconfirmedException(pdf.Path,error); }
             if(result is not null && SqlWriteReceipt.IsConfirmed(session,command.Intent,result)) return;
-            if(result?.State==SqlWriteExecutionState.ConfirmedFenced)
-                throw new RegistrationFencedException(pdf.Path);
-            if(result?.State==SqlWriteExecutionState.Rejected)
-                throw new InvalidOperationException("Регистрация PDF отклонена: "+result.ErrorType);
+            // The submit delegate must already retain unknown journal outcomes.
+            // Still fail closed at the filesystem boundary on inconsistent evidence.
+            switch(AttachmentFileRecovery.Disposition(result, queriedJournal:false))
+            {
+                case AttachmentFileRecovery.Result.FencedKeepCopies:
+                    throw new RegistrationFencedException(pdf.Path);
+                case AttachmentFileRecovery.Result.BeforeCommitRejected:
+                    throw new InvalidOperationException("Регистрация PDF отклонена: "+result!.ErrorType);
+            }
             throw new RegistrationUnconfirmedException(pdf.Path,new InvalidOperationException("Исход SQL COMMIT неизвестен."));
         });
     }
