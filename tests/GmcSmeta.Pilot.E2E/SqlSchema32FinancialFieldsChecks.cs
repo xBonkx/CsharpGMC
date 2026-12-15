@@ -495,6 +495,47 @@ internal static class SqlSchema32FinancialFieldsChecks
             after.Skip(1).All(o=>Equals(o.Value.Value,"batch invoice")),"Procurement group inverse partially applied.");
         Pass("s1_schema32_procurement_atomic32_whole_group_conflict");
 
+        // A larger complete group can reuse the same native bounded batch.
+        // Never split an over-budget group into independently committed writes.
+        var largeTargets=Enumerable.Range(432,64).Select(i=>((long)contract,row+i)).ToArray();
+        var largeOriginals=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,largeTargets,SqlProcurementField.InvoiceRef);
+        var large=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,largeOriginals,Guid.NewGuid(),session,
+            largeOriginals.ToDictionary(o=>o.PositionId,_=>"large batch invoice"),day,Guid.NewGuid());
+        var largePrepared=SqlWriteExecutor.Prepare(large.Intent,large);
+        Check(largePrepared.ExecutionScope.Requests.Count<=SqlWriteScopeLocks.MaxRequests,
+            "Large procurement group bypassed shared scope budget.");
+        var largeAck=SaveP(large);
+        Check(largeAck.Receipt?.Changes.Count==64 && Execute(large.Intent,large).AlreadyRecorded &&
+            large.AdvanceConfirmed(session,largeAck).All(o=>o.InputText=="large batch invoice"),
+            "Large procurement receipt is incomplete.");
+        var last=largeTargets[^1].Item2;
+        SaveP(Proc(P(last,SqlProcurementField.Note),"peer note in large group",peer));
+        var largeInverse=large.CreateInverse(session,largeAck,Guid.NewGuid());
+        SaveP(Proc(P(last,SqlProcurementField.InvoiceRef),"peer invoice at last row",peer));
+        Check(Execute(largeInverse.Intent,largeInverse).State==SqlWriteExecutionState.Rejected,
+            "Late conflict in large procurement inverse accepted.");
+        var afterLarge=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,largeTargets,SqlProcurementField.InvoiceRef);
+        Check(afterLarge.Take(63).All(o=>o.InputText=="large batch invoice") &&
+            afterLarge[^1].InputText=="peer invoice at last row",
+            "Late conflict partly undid large procurement group.");
+        SaveP(Proc(P(last,SqlProcurementField.InvoiceRef),"large batch invoice",peer));
+        // Use a new operation identity after a rejected attempt, with the
+        // original receipt's exact expected values (no refresh/rebase).
+        var retryInverse=large.CreateInverse(session,largeAck,Guid.NewGuid());
+        SaveP(retryInverse);
+        var restoredLarge=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,largeTargets,SqlProcurementField.InvoiceRef);
+        Check(largeOriginals.Zip(restoredLarge).All(pair=>pair.First.SameEvidence(pair.Second)) &&
+            P(last,SqlProcurementField.Note).InputText=="peer note in large group",
+            "Large procurement inverse overwrote unrelated peer changes.");
+        var tooMany=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,
+            Enumerable.Range(400,96).Select(i=>((long)contract,row+i)),SqlProcurementField.InvoiceRef);
+        Refuse<SqlWriteDependencyException>(()=>SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,
+            tooMany,Guid.NewGuid(),session,tooMany.ToDictionary(o=>o.PositionId,_=>"must not split"),day,Guid.NewGuid()));
+        Check(tooMany.Zip(SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,
+            tooMany.Select(o=>(o.ContractId,o.PositionId)),SqlProcurementField.InvoiceRef))
+            .All(pair=>pair.First.SameEvidence(pair.Second)),"Over-budget group modified SQL.");
+        Pass("s1_schema32_procurement_atomic64_and_scope_budget_refusal");
+
         // Nine direct articles across two valid SMR modes, not a mode change.
         var articles=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,A(),Guid.NewGuid(),session,
             new Dictionary<SqlTotalsArticle,decimal?>{[SqlTotalsArticle.PnrCost]=0m,[SqlTotalsArticle.TransportCost]=120m,
