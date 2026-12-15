@@ -304,6 +304,8 @@ public sealed class SqlWriteClientAdmissionTests
             Assert.Contains("SET @s01PrincipalFixtureNonce=(SELECT token FROM dbo.__pilot_provenance)", command.CommandText);
             Assert.Contains("Latin1_General_100_BIN2", command.CommandText);
             Assert.Contains("DATALENGTH(@s01PrincipalFixtureNonce)=64", command.CommandText);
+            Assert.Contains("CONVERT(varbinary(256),DB_NAME())=CONVERT(varbinary(256),@s01PrincipalFixtureCatalog)", command.CommandText);
+            Assert.Equal(catalog, command.Parameters["@s01PrincipalFixtureCatalog"].Value);
             Assert.Contains(SqlWriteClientAdmission.OwnedFixturePredicate.Replace("@nonce", "@s01PrincipalFixtureNonce", StringComparison.Ordinal), command.CommandText);
             Assert.DoesNotContain("Restricted SQL runtime principal is not established", command.CommandText);
         }
@@ -312,6 +314,7 @@ public sealed class SqlWriteClientAdmissionTests
             Assert.Contains(SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate, command.CommandText);
             Assert.Contains(SqlWriteSchemaReview.RuntimeServerPrivilegeScreenPredicate, command.CommandText);
             Assert.DoesNotContain("__pilot_provenance);", command.CommandText);
+            Assert.False(command.Parameters.Contains("@s01PrincipalFixtureCatalog"));
         }
     }
 

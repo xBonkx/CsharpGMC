@@ -65,12 +65,18 @@ internal static class SqlWriteProtocolAdmission
     {
         if (SqlWriteClientAdmission.IsSchema28FixtureTransportCandidate(command.Connection))
         {
+            // Pin the configured catalog, not just another valid fixture on
+            // the same LocalDB instance. No caller-supplied SQL identifiers.
+            var catalog = new SqlConnectionStringBuilder(command.Connection!.ConnectionString).InitialCatalog;
+            command.Parameters.Add("@s01PrincipalFixtureCatalog", SqlDbType.NVarChar, 128).Value = catalog;
             command.CommandText += """
                 DECLARE @s01PrincipalFixtureNonce nvarchar(40);
                 SET @s01PrincipalFixtureNonce=(SELECT token FROM dbo.__pilot_provenance);
                 IF CASE WHEN DATALENGTH(@s01PrincipalFixtureNonce)=64
                     AND @s01PrincipalFixtureNonce COLLATE Latin1_General_100_BIN2 NOT LIKE N'%[^0-9a-f]%'
                     AND @s01PrincipalFixtureNonce<>N'00000000000000000000000000000000'
+                    AND DATALENGTH(DB_NAME())=DATALENGTH(@s01PrincipalFixtureCatalog)
+                    AND CONVERT(varbinary(256),DB_NAME())=CONVERT(varbinary(256),@s01PrincipalFixtureCatalog)
                     AND DATALENGTH(DB_NAME())=DATALENGTH(N'GmcSmetaPilot_SqlConcur_'+LEFT(@s01PrincipalFixtureNonce,12))
                     AND CONVERT(varbinary(256),DB_NAME())=CONVERT(varbinary(256),N'GmcSmetaPilot_SqlConcur_'+LEFT(@s01PrincipalFixtureNonce,12))
                     AND (
