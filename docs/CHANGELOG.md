@@ -1,3 +1,7 @@
+## 15.12.2026 — S-01 R54.04: точные структурные scope plans
+
+15.12.2026 — R54.04: завершена статическая сверка 15 существующих structural/restore/file/tag/legal-create scope plans. Регистрация файла/PDF и создание соглашения используют Object Identity S; создание также exact Field(form) S против снятия тега. Metadata-only не получает новый identity fence; без глобальной блокировки, новых DML/DDL или SQL round trips. 124/124 статических сверок, 20/20 независимых JS сценариев; SDK/xUnit/live SQL/WPF/physical locks не выполнялись. [Доказательства](SQL_CONCURRENCY_PROTOCOL_20261213.md), [R-ID](S1_REMAINING_STEPS_20261214.md). R54 и ещё не перенесённые междоговорные writers R38/R42 открыты. Claim снят, рабочая БД/версия/релиз без изменений.
+
 ## 15.12.2026 — S-01 R06.03: защита исторических строк начислений особой формы
 
 15.12.2026 — R06.03 PARTIAL: direct special-form charge под прежним per-act quantity_graph fence сверяет exact historical native line digest до/после DML/audit, без глобальной блокировки и нового экранного снимка. [Доказательства](S1_KS_SPECIAL_FORM_COVERAGE_20261215.md), [R-ID/claim снят](S1_REMAINING_STEPS_20261214.md). 27/27 статических сверок, positive control и три rollback fault cases подготовлены; SDK/xUnit/live SQL/WPF/замеры не выполнялись. Formula/pos graph PR #93, manual allocations/linked forms открыты. Рабочая БД/версия/релиз без изменений.
