@@ -185,8 +185,14 @@ public sealed class CostSummaryCommandScopeSourceTests
         var audit = directWrite.IndexOf("SqlSmrModeCommand.ApplyModeAndAudit", StringComparison.Ordinal);
         var finalRead = directWrite.IndexOf("var final = SqlSystemSmrTransferOriginal.Read", StringComparison.Ordinal);
         var noteProof = directWrite.IndexOf("!noteBefore.Equals(final.Identity.TransportNote)", StringComparison.Ordinal);
-        var receipt = directWrite.IndexOf("return new(intent, actual);", StringComparison.Ordinal);
-        Assert.True(audit >= 0 && finalRead > audit && noteProof > finalRead && receipt > noteProof);
+        var receipt = directWrite.IndexOf("return receipt;", StringComparison.Ordinal);
+        var journal = directWrite.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        Assert.True(audit >= 0 && journal > audit && finalRead > journal && noteProof > finalRead && receipt > noteProof);
+        Assert.Contains("if (unchanged && !recordReceipt)", directWrite);
+        var executor = Source("Db/SqlWriteExecutor.cs", "GmcSmeta.Core");
+        var terminal = executor.IndexOf("directSystem.ApplyAndRecordDirect(conn, tx, intent)", StringComparison.Ordinal);
+        var generic = executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent)", StringComparison.Ordinal);
+        Assert.True(terminal >= 0 && generic > terminal);
         Assert.Contains("current.Identity.TransportNote is not { } noteBefore", directWrite);
         Assert.Contains("sy.parent_id,c.discount_percent", nativeRead);
         Assert.Contains("ReadValue(reader, 4)", nativeRead);

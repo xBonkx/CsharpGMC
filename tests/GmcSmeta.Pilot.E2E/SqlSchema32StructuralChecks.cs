@@ -359,9 +359,10 @@ internal static class SqlSchema32StructuralChecks
         finally { SetFixtureDiscount(originalDiscount); }
         // Audit fault must not manufacture a correct receipt before triggers.
         var discountBeforeFault=Direct(pricedSystem).Entries.Single().DirectDiscount;
-        foreach(var corruptDiscount in new[]{false,true})
+        foreach(var (corruptDiscount,terminal,noOp) in new[]{
+            (false,false,false),(true,false,false),(false,true,false),(false,true,true)})
         {
-            var directFault=DirectEdit(Direct(pricedSystem),42m,session);
+            var directFault=DirectEdit(Direct(pricedSystem),noOp ? 25m : 42m,session);
             var directPrepared=SqlWriteExecutor.Prepare(directFault.Intent,directFault);
             using(var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
             using(var fault=faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -370,7 +371,13 @@ internal static class SqlSchema32StructuralChecks
                 var prior=SqlWritePreparation.Read(faultConn,fault,directPrepared.ExecutionScope,directPrepared.Intent,
                     admitMissing:true,schema32FixtureNonce:nonce);
                 Check(prior.State==SqlWriteJournalState.NotRecorded,"Direct amount fault requires fresh intent.");
-                using var trigger=new SqlCommand(corruptDiscount ? """
+                using var trigger=new SqlCommand(terminal ? $"""
+                    CREATE TRIGGER dbo.s1_fixture_direct_system_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE dbo.systems SET smr_amount=999 WHERE id={pricedSystem.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+                    END;
+                    """ : corruptDiscount ? """
                     CREATE TRIGGER dbo.s1_fixture_direct_system_after_audit ON dbo.change_log AFTER INSERT AS
                     BEGIN
                         SET NOCOUNT ON;
@@ -388,11 +395,16 @@ internal static class SqlSchema32StructuralChecks
                     """,faultConn,fault);
                 trigger.ExecuteNonQuery();
                 var refused=false;
-                try { _=directFault.Apply(faultConn,fault,directFault.Intent); }
+                try
+                {
+                    _=terminal ? directFault.ApplyAndRecordDirect(faultConn,fault,directFault.Intent) :
+                        directFault.Apply(faultConn,fault,directFault.Intent);
+                }
                 catch(SqlWriteDependencyException ex) when(ex.Message=="Direct system amount verification changed identity, amount or unrelated articles.")
                 { refused=true; }
                 finally { fault.Rollback(); }
-                Check(refused,corruptDiscount ? "Direct system accepted post-audit changed discount." :
+                Check(refused,terminal ? "Direct system accepted post-journal changed amount (including no-op)." :
+                    corruptDiscount ? "Direct system accepted post-audit changed discount." :
                     "Direct system accepted post-audit changed amount.");
             }
             var afterFault=Direct(pricedSystem).Entries.Single();

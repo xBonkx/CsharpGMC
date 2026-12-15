@@ -183,12 +183,23 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordDirectReceipt: false);
+
+    internal SqlWriteReceipt ApplyAndRecordDirect(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        if (DirectSystemId is null)
+            throw new ArgumentException("Exact direct system amount required.");
+        return ApplyCore(conn, tx, intent, recordDirectReceipt: true);
+    }
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        bool recordDirectReceipt)
     {
         RequireIntent(intent);
         var current = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId,
             schema32Fixture: FixtureNonce is not null, directSystemId: DirectSystemId);
-        if (DirectSystemId is not null) return ApplyDirect(conn, tx, intent, current);
+        if (DirectSystemId is not null) return ApplyDirect(conn, tx, intent, current, recordDirectReceipt);
         if (!original.SameSource(current))
             throw new SqlWriteDependencyException("Calculated system SMR or membership changed; refresh preview.");
         var amounts = current.Entries.ToDictionary(e => e.Id, e => e.Original);
@@ -231,7 +242,7 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     }
 
     private SqlWriteReceipt ApplyDirect(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
-        SqlSystemSmrTransferOriginal current)
+        SqlSystemSmrTransferOriginal current, bool recordReceipt)
     {
         if (!original.SameSource(current))
             throw new SqlWriteDependencyException("System identity, mode or membership changed.");
@@ -241,16 +252,29 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact direct system target required.");
         if (!entry.Original.Equals(change.Expected))
             throw new SqlWriteConflictException(new(change.Target, change.Expected, entry.Original, change.Desired, true));
-        if (change.Expected.Equals(change.Desired))
+        var unchanged = change.Expected.Equals(change.Desired);
+        if (unchanged && !recordReceipt)
             return new(intent, [new(change.Target, entry.Original, entry.Original)]);
-        var actual = SqlSystemSmrTransfer.Apply(conn, tx, original.ContractId,
-            [new(entry.Id, entry.Original, change.Desired)]);
-        // The shared no-op mode audit writes only the audit record, never the
-        // contract mode. It is not a second change in the system-only receipt.
-        var mode = new SqlWriteChange(new(SqlWriteEntity.Contract, original.ContractId, "smr_mode"),
-            current.Identity.SmrMode, current.Identity.SmrMode);
-        _ = SqlSmrModeCommand.ApplyModeAndAudit(conn, tx, current.Identity, mode,
-            "System SMR amount #" + entry.Id + "; op=" + intent.OperationId.ToString("N"));
+        IReadOnlyList<SqlWriteAppliedChange> actual;
+        if (unchanged)
+            actual = [new(change.Target, entry.Original, entry.Original)];
+        else
+        {
+            actual = SqlSystemSmrTransfer.Apply(conn, tx, original.ContractId,
+                [new(entry.Id, entry.Original, change.Desired)]);
+            // The shared no-op mode audit writes only the audit record, never the
+            // contract mode. It is not a second change in the system-only receipt.
+            var mode = new SqlWriteChange(new(SqlWriteEntity.Contract, original.ContractId, "smr_mode"),
+                current.Identity.SmrMode, current.Identity.SmrMode);
+            _ = SqlSmrModeCommand.ApplyModeAndAudit(conn, tx, current.Identity, mode,
+                "System SMR amount #" + entry.Id + "; op=" + intent.OperationId.ToString("N"));
+        }
+        var receipt = new SqlWriteReceipt(intent, actual);
+        // Verify after the last INSERT (including journal triggers) and before
+        // COMMIT. Changed writes reuse the existing post-audit read; a no-op
+        // also needs terminal evidence if its operation receipt was recorded.
+        if (recordReceipt)
+            SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         var final = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId,
             schema32Fixture: true, directSystemId: DirectSystemId);
         if (!current.SameSource(final) ||
@@ -268,7 +292,7 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             SqlTotalsArticlePolicy.Articles.Any(article =>
                 !current.Identity.Value(article).Equals(final.Identity.Value(article))))
             throw new SqlWriteDependencyException("Direct system amount verification changed identity, amount or unrelated articles.");
-        return new(intent, actual);
+        return receipt;
     }
 
     internal bool MatchesReadbackScope(SqlSystemSmrTransferOriginal current) =>
