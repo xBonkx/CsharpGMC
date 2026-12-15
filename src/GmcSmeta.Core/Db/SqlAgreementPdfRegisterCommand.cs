@@ -38,6 +38,8 @@ internal sealed class SqlAgreementPdfRegisterCommand : ISqlWriteAdapter
             protocolEpoch:original.Cursor.ProtocolEpoch);
         scope=new([
             new(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+            // The published file path is bound to the exact current object folder.
+            new(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Agreement,agreementId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Agreement,agreementId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
