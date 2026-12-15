@@ -47,6 +47,9 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
         Assert.Contains("RequireDisplayedGraph(displayedGraph,current);",quantity);
         Assert.Contains("!displayed.OtherLines.SequenceEqual(current.OtherLines)",quantity);
+        Assert.Contains("SqlActQuantityCommand.RequireDisplayedExtraLines(displayedGraph,sheet,basis)",scoped);
+        Assert.Contains("extra.NativeLine==line",quantity);
+        Assert.Contains("ordinary.HistoricalWorkPrice??",quantity);
         Assert.Contains("SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph", scoped);
         Assert.Contains("extra.ReadConfirmedCreatedIdAsync", scoped);
         Assert.Contains("SqlActExtraCommand extra => PrepareInverse(extra.CreateInverse", scoped);
