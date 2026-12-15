@@ -192,6 +192,54 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                 if(Exact(stage,ids[2]).ContractId!=stage)
                     throw new InvalidOperationException("Stage act read lost its owner.");
                 Reject(annex,ids[2]);
+
+                // A stage parent must itself be a full document, not another stage or its remainder.
+                void ParentLink(string assignment) => _=Fixture(
+                    "UPDATE dbo.contracts SET " + assignment + " WHERE id=@annex; SELECT @annex;",
+                    cmd=>
+                    {
+                        cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
+                        cmd.Parameters.Add("@base",SqlDbType.BigInt).Value=baseId;
+                    },1);
+                try
+                {
+                    ParentLink("stage_of=@base");
+                    Reject(stage,ids[2]);
+                    ParentLink("stage_of=NULL,stage_rest=1");
+                    Reject(stage,ids[2]);
+                }
+                finally { ParentLink("stage_of=NULL,stage_rest=0"); }
+
+                // An unlinked/manual position is valid, but cannot hide a foreign system source.
+                _=Fixture("""
+                    UPDATE dbo.positions SET stage_src=NULL WHERE id=@row;
+                    SELECT @row;
+                    """,cmd=>cmd.Parameters.Add("@row",SqlDbType.BigInt).Value=ids[1],1);
+                if(Exact(stage,ids[2]).ContractId!=stage)
+                    throw new InvalidOperationException("Unlinked stage act row was rejected.");
+                try
+                {
+                    _=Fixture("""
+                        UPDATE dbo.systems SET stage_sys_src=id WHERE id=@sys;
+                        SELECT @sys;
+                        """,cmd=>cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=ids[0],1);
+                    Reject(stage,ids[2]);
+                }
+                finally
+                {
+                    _=Fixture("""
+                        UPDATE dbo.systems SET stage_sys_src=(SELECT system_id FROM dbo.positions WHERE id=@pos) WHERE id=@sys;
+                        UPDATE dbo.positions SET stage_src=@pos WHERE id=@row;
+                        SELECT @row;
+                        """,cmd=>
+                        {
+                            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
+                            cmd.Parameters.Add("@row",SqlDbType.BigInt).Value=ids[1];
+                            cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=ids[0];
+                        },1);
+                }
+                if(Exact(stage,ids[2]).ContractId!=stage)
+                    throw new InvalidOperationException("Restored stage read was rejected.");
                 _=Fixture("""
                     UPDATE dbo.positions SET stage_src=id WHERE id=@row;
                     SELECT @row;
