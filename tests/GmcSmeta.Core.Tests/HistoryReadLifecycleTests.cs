@@ -61,9 +61,10 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("scope is null", snapshot);
         Assert.Contains("Array.Empty<HistoryEntry>()", snapshot);
         Assert.Contains("throw new InvalidOperationException", snapshot);
-        var owned = source[source.IndexOf("internal static HistorySnapshot ReadOwnedSchema32OnWorker", StringComparison.Ordinal)..end];
+        var owned = source[source.IndexOf("ReadOwnedSchema32OnWorker(string connectionString", StringComparison.Ordinal)..end];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", owned);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", owned);
+        Assert.Contains("return (snapshot, cursor);", owned);
         Assert.Contains("ReadDocumentProjection(conn, tx, id, limit, ct)", owned);
         Assert.Contains("List(conn, null, limit, ct, tx)", owned);
         var projection = source[source.IndexOf("private static HistorySnapshot ReadDocumentProjection", StringComparison.Ordinal)..
@@ -92,11 +93,15 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("await Task.Run", source);
         Assert.Contains("SqlServerHistory.ReadSnapshot(connectionString, contractId, token: token)", source);
         Assert.Contains("SqlServerHistory.ReadOwnedSchema32OnWorker(connectionString, nonce, contractId, displayed, token: token)", source);
-        Assert.Contains("scopedContextCurrent?.Invoke() == false", source);
+        Assert.Contains("_scopedContextCurrent?.Invoke() != false", source);
+        Assert.Contains("live?.IsCompletedContinuationOf(displayed) != true", source);
+        Assert.Contains("!snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke())", source);
+        Assert.Contains("Rows: rows, Cursor: cursor", source);
         var app = Path.Combine(root.FullName, "src", "GmcSmeta.App");
         var shell = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
         Assert.Contains("new HistoryWindow(connection, contractId, route.Nonce, route.Cursor,", shell);
         Assert.Contains("route.Nonce is null ? null : ContextCurrent", shell);
+        Assert.Contains("route.Nonce is null ? null : () => ScopedShellCursor", shell);
         var editor = File.ReadAllText(Path.Combine(app, "EstimateView.Header.cs"));
         Assert.Contains("main.OpenHistory(_contractId);", editor);
         Assert.Contains("var scope = data.Scope;", source);
