@@ -29,7 +29,7 @@ public sealed class ExcelExistingUpdateTests
     public void NativeCompositionRejectsRecreatedEmptySectionAndChangedOwner()
     {
         var row = Old();
-        ExcelExistingSectionIdentity[] sections = [new(10, null, "П1", null), new(20, 10, "П2", "П1")];
+        ExcelExistingSectionIdentity[] sections = [new(row.SystemId, null, "П1", null), new(20, row.SystemId, "П2", "П1")];
         ExcelExistingComposition Witness(ExcelExistingSectionIdentity[] values, long owner = 42, string mode = "") =>
             new(123, owner, mode, values);
         ExcelExistingUpdatePlan Plan(ExcelExistingComposition? composition) =>
@@ -52,6 +52,13 @@ public sealed class ExcelExistingUpdateTests
         Assert.Equal(plan.PlanId, Plan(Witness([sections[1], sections[0]])).PlanId);
         Assert.NotEqual(plan.PlanId, Plan(Witness([sections[0], sections[1] with { Id = 21 }])).PlanId);
         Assert.Throws<ArgumentException>(() => Plan(new ExcelExistingComposition(124, 42, "", sections)));
+        var mappingInput = Incoming(quantity: 2);
+        var mappingPlan = ExcelExistingUpdatePlan.Build(123, "rev-123", Hash, [row], [mappingInput], ["П1", "П1 / П2"],
+            composition: original);
+        var mapped = mappingPlan.WithExplicitMapping(mappingInput.Ordinal, row.Id);
+        Assert.True(mapped.MatchesSourceComposition([row], ["П1", "П1 / П2"], default, original));
+        Assert.False(mapped.MatchesSourceComposition([row], ["П1", "П1 / П2"], default,
+            Witness([sections[0], sections[1] with { Id = 21 }])));
         Assert.Throws<OperationCanceledException>(() =>
             plan.MatchesSourceComposition([row], ["П1", "П1 / П2"], new CancellationToken(true), original));
     }
