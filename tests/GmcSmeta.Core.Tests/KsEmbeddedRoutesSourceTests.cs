@@ -76,6 +76,17 @@ public sealed class KsEmbeddedRoutesSourceTests
         var report = Source("KsGroupReportWindow.xaml.cs");
         Assert.Contains("e.Handled = OpenOwnedReadOnlyAct?.Invoke(act) == true", report);
         Assert.Contains("GroupActionsButton.IsEnabled = !IsScopedReadOnly", report);
+        Assert.Contains("cursor.IsPartial || contractId<=0", report);
+        Assert.Contains("KsWorkspaceProjection.GroupKey(member),key,StringComparison.Ordinal", report);
+        Assert.Contains("forceGroup:true,expectedGroup:key", report);
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerKsPrintData.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var print = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerKsPrintData.cs"));
+        var gate = print.IndexOf("!string.Equals(KsWorkspaceProjection.GroupKey(act),expectedGroup,StringComparison.Ordinal)", StringComparison.Ordinal);
+        Assert.True(gate >= 0);
+        Assert.True(print.IndexOf("return read(conn,tx,scope,ct);", gate, StringComparison.Ordinal) > gate);
     }
 
     [Fact]
