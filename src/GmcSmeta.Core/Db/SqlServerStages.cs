@@ -1133,16 +1133,16 @@ public static partial class SqlServerStages
 
     // All allocations and derived amounts/rest use the same caller transaction.
     private static void RefreshAllocationMoneyAndRest(SqlConnection conn, SqlTransaction tx,
-        long fullId, IEnumerable<long> stageIds, long? excludedRestId = null, bool verify = false)
+        long fullId, IEnumerable<long> stageIds, long? excludedRestId = null, bool verify = false, List<StageMoneyRefresh>? allocationPlans = null)
     {
         // Verify the exact plans only after every stage and remainder write.
         // Later DML (including trigger side effects) must not invalidate an
         // earlier stage whose money has already been checked.
-        List<StageMoneyRefresh>? deferred = verify ? new() : null;
+        List<StageMoneyRefresh>? deferred = verify ? allocationPlans ?? new() : null;
         RefreshMoneyForStages(conn, tx, fullId, stageIds, verify, deferred);
         var rest = RestDoc(conn, tx, fullId);
         if (rest is long restId && restId != excludedRestId)
-            SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify);
+            SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify, deferredMoney: deferred);
         if (deferred is not null)
             foreach (var chunk in deferred.Chunk(250))
                 VerifyRefreshedStageMoney(conn, tx, fullId, chunk);
@@ -1150,7 +1150,7 @@ public static partial class SqlServerStages
 
     private static int SyncRestCore(SqlConnection conn, SqlTransaction tx, long fullId, long restId,
         bool verifyMoney = false, IReadOnlyList<StageTableRow>? distribution = null,
-        Func<bool>? afterRestMoney = null)
+        Func<bool>? afterRestMoney = null, List<StageMoneyRefresh>? deferredMoney = null)
     {
         RequireRestNotUsedInActs(conn, tx, restId);
         var changed = 0;
@@ -1257,7 +1257,7 @@ public static partial class SqlServerStages
             }
             if (actual.Count != expectedCount)
                 throw new InvalidDataException("Не подтверждён состав остатка.");
-            changed += RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney, componentPlan!);
+            changed += RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney, componentPlan!, deferredMoney);
             VerifyScopedRemovedAllocationRows(conn, tx, removedRows!);
             VerifyScopedRemovedAllocationSections(conn, tx, removedSections!);
         }
