@@ -133,6 +133,24 @@ public sealed class SqlProcurementFieldPolicyTests
             SqlWriteValue.From(original), published, input, Day));
 
     [Fact]
+    public void DisplayRoundingDoesNotTurnNoOpIntoWriteOrHideExplicitNativeChange()
+    {
+        var native = SqlWriteValue.From(1.234567890123d);
+        Assert.False(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.FactCost,
+            native, "1,234568", "1,234568", Day));
+        Assert.True(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.FactCost,
+            native, "1,234568", "1.234568", Day));
+        Assert.False(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.FactCost,
+            native, "1,234568", "1.234567890123", Day));
+        Assert.True(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.FactCost,
+            native, "1,234568", "", Day));
+        Assert.False(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.Stage,
+            SqlWriteValue.From(""), "none", "none", Day));
+        Assert.True(SqlProcurementFieldPolicy.HasChangedScreenInput(SqlProcurementField.Note,
+            SqlWriteValue.From("  exact original  "), "  exact original  ", "exact original", Day));
+    }
+
+    [Fact]
     public void DetailsUseNativeBitAndExactTextWithoutChangingLegacyFeedMask()
     {
         Assert.Equal(true, SqlProcurementFieldPolicy.Prepare(SqlProcurementField.DirectToSite, "1", Day).Value);
