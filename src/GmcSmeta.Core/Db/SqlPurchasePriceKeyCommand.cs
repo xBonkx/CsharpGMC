@@ -244,6 +244,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
+    internal long[] ComponentPositionIds => originals.Where(o => o.Identity.ComponentNumeric)
+        .Select(o => o.Identity.PositionId).ToArray();
     internal bool HasMarkupCostDependency => markup;
 
     // A native readback must still describe the same physical position,
