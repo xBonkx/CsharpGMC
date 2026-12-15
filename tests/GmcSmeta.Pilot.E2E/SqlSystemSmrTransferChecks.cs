@@ -126,10 +126,25 @@ internal static class SqlSystemSmrTransferChecks
         CheckCurrent(basis, true);
         if (!redo.MatchesReadbackScope(Read()))
             throw new Exception("Own transfer readback rejected its exact source.");
+        var staleUndo = redo.CreateInverse(session, redone, Guid.NewGuid());
         WorkSell("13");
         if (redo.MatchesReadbackScope(Read()))
             throw new Exception("Transfer readback accepted a changed aggregate source.");
+        var peerBasis = Read();
+        var staleUndoResult = Execute(staleUndo);
+        var afterRejectedUndo = Read();
+        if (staleUndoResult.State != SqlWriteExecutionState.Rejected ||
+            staleUndoResult.ErrorType != nameof(SqlWriteDependencyException) ||
+            staleUndoResult.Receipt is not null ||
+            !peerBasis.SameSource(afterRejectedUndo) ||
+            !peerBasis.Identity.SmrMode.Equals(afterRejectedUndo.Identity.SmrMode) ||
+            !peerBasis.Entries.SequenceEqual(afterRejectedUndo.Entries))
+            throw new Exception("Stale transfer inverse overwrote the peer source or changed part of the transfer.");
+        if (SqlWriteExecutor.Reconcile(cs, staleUndo.Intent).State != SqlWriteExecutionState.ConfirmedFenced)
+            throw new Exception("Rejected transfer inverse did not prove absence of COMMIT.");
         WorkSell("12.5");
+        if (Execute(staleUndo).State != SqlWriteExecutionState.ConfirmedFenced)
+            throw new Exception("A fenced stale inverse was replayed after its dependency was restored.");
         if (!redo.MatchesReadbackScope(Read()))
             throw new Exception("Transfer readback rejected restored aggregate source.");
         Applied(Execute(redo.CreateInverse(session, redone, Guid.NewGuid())));
