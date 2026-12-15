@@ -1,6 +1,6 @@
 15.12.2026 — S-01 R60.02/R60.03 PARTIAL: общий потоковый rest digest ограничивает текст одной строки до GetValues и не удерживает предыдущую строку. [81231432](https://github.com/xBonkx/CsharpGMC/commit/812314327aad9f0102ef9dcabed4341e4c9a4eb1), [93230e9c](https://github.com/xBonkx/CsharpGMC/commit/93230e9c5787f1936cf807b46dc48d82b8a39d98); 10 source checks, 2/2 main blobs; SDK/xUnit/SQL/WPF/замеры не выполнялись. Claim снят. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
 
-15.12.2026 — IN PROGRESS / CLAIM: R63.06 — s01-chat-people-dispatch-2216 (main; PeopleWindow.xaml.cs, PeopleWindow.Host.cs, PeopleWorkspace/PeopleAccessWindows and their existing source tests only; no other references or Core writers).
+15.12.2026 — R63.06 PARTIAL / RELEASED (s01-chat-people-dispatch-2216): [8ee4dffd](https://github.com/xBonkx/CsharpGMC/commit/8ee4dffd310e3600beda6154a7e35c449104d3ee), [c668ef63](https://github.com/xBonkx/CsharpGMC/commit/c668ef63e8bd772e6319275ac2939188fc9367a5) — повторный live guard PeopleView перед SQL dispatch и созданием файла допуска после picker. 13/13 static source checks, 2/2 main blobs. Code +4/-0; tests +10/-2. TODO обновлён, claim снят; Context7 quota exhausted, SDK/xUnit/live SQL/WPF не выполнялись. Полный service audit остаётся открытым, рабочая БД/версия/релиз без изменений.
 
 15.12.2026 — IN PROGRESS / CLAIM: R59.06 — s01-chat-act-export-2216 (main; ActsEditorView.Export.cs, SqlServerKsPrintData.cs read-only owned act export result, existing KsAsyncExportSourceTests only; no KS group window, writers or lifecycle).
 
