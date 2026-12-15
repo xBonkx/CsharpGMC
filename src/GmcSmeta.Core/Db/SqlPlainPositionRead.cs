@@ -61,6 +61,19 @@ internal static class SqlPlainPositionRead
     internal static readonly string CostTextReceiptEligibility = CostTextPositionEligibility + " " +
         ActiveKpArchive + " " + NoAgreementMapping;
 
+    // KP color is a scalar presentation field, not a component calculation
+    // or a procurement edit. Admit ordinary roots with valid direct children
+    // and existing procurement rows without changing the Material note policy.
+    private static readonly string EstimateColorPositionEligibility = CostTextPositionEligibility
+        .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)",
+            """
+            AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id OR
+              (ch.parent_id=p.id AND (p.parent_id IS NOT NULL OR ch.system_id<>p.system_id OR ch.stage_src IS NOT NULL)))
+            """, StringComparison.Ordinal)
+        .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)", "", StringComparison.Ordinal);
+    internal static readonly string EstimateColorReceiptEligibility = EstimateColorPositionEligibility + " " +
+        ActiveKpArchive + " " + NoAgreementMapping;
+
     // Numeric components reuse the direct-child owner predicate but not a
     // cost-text original. No linked/derived or procurement target is admitted.
     internal const string ComponentParentExtra =
@@ -181,7 +194,8 @@ internal static class SqlPlainPositionRead
     }
 
     private static string CostTextSql(string field, bool includeColor = false, bool requireUnsignedColor = false) => WithSchema32Eligibility(CandidateSql)
-        .Replace(PlainPositionEligibility, CostTextPositionEligibility, StringComparison.Ordinal)
+        .Replace(PlainPositionEligibility,
+            requireUnsignedColor ? EstimateColorPositionEligibility : CostTextPositionEligibility, StringComparison.Ordinal)
         .Replace("{{value}}", "p.[" + field + "]", StringComparison.Ordinal)
         .Replace("{{extra}}", includeColor ? ",p.parent_id,p.cost_color" : ",p.parent_id", StringComparison.Ordinal)
         .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" +
