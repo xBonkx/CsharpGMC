@@ -58,21 +58,22 @@ public partial class AgreementCardView
                 throw new SqlWriteDependencyException("Изменился исходный снимок карточки.");
             var command=new SqlOwnedEmptyAgreementCreate(nonce,basis,SqlServerAgreements.Validate(input),Guid.NewGuid(),_legalCreateSession);
             var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
-            var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(_legalCreateSession,basis.Epoch,
-                c=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connection,c))));
             void RestoreUnsubmittedDraft()
             {
                 _ownedLegalCreatePending=null;
                 if(!CardSnapshotCurrent(visit,snapshot) ||
                     !ReferenceEquals(basis,_ownedLegalCreateBasis)) return;
                 _ownedLegalCreateDraft=true;
-                SaveButton.IsEnabled=true;
                 AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=false;
+                if(!CardSnapshotCurrent(visit,snapshot)) { _ownedLegalCreateDraft=false; return; }
+                SaveButton.IsEnabled=true;
             }
             _ownedLegalCreateDraft=false;
             SaveButton.IsEnabled=false;
             AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=true;
             if(!CardSnapshotCurrent(visit,snapshot) || !ReferenceEquals(basis,_ownedLegalCreateBasis)) return;
+            var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(_legalCreateSession,basis.Epoch,
+                c=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connection,c))));
             pending=new PendingLegalCreation(command);
             _ownedLegalCreatePending=pending; // immutable intent retained before the worker can write
             ContractCellSaveQueue.Receipt ack;

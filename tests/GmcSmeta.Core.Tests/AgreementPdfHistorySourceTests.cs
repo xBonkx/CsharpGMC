@@ -62,7 +62,10 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("unresolved.Published.Path",ui);
         var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
         Assert.Contains("SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async",host);
-        Assert.Contains("_scopedNonce is not null || _saving",host);
+        Assert.Contains("LegacyCardCurrent() => _scopedNonce is null && IsLoaded",host);
+        var edit=host[host.IndexOf("private void EditDocument_Click",StringComparison.Ordinal)..
+            host.IndexOf("private void Back_Click",StringComparison.Ordinal)];
+        Assert.Contains("if (!LegacyCardCurrent() || _saving || _loadingCard",edit);
         Assert.Contains("_pendingPdf is not null",host);
         Assert.Contains("ShowOwnedPdfCard",host);
         Assert.Contains("validateReadback?.Invoke(snapshot)",host);
