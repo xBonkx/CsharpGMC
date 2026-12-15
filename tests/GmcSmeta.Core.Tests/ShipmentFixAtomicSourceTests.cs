@@ -22,11 +22,14 @@ public sealed class ShipmentFixAtomicSourceTests
         var mark = method.IndexOf("SqlDmlCount.Execute(mark) != 1", StringComparison.Ordinal);
         var audit = method.IndexOf("SqlDmlCount.Execute(log) != 1", StringComparison.Ordinal);
         var bump = method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
-        var proof = method.IndexOf("RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected, date, doc, recipient, user);", StringComparison.Ordinal);
+        var proof = method.IndexOf("RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected, date, doc, recipient, user, header);", StringComparison.Ordinal);
         var commit = method.IndexOf("tx.Commit();", StringComparison.Ordinal);
         Assert.True(mark >= 0 && audit > mark && bump > audit && proof > bump && commit > proof);
         Assert.Contains("WHERE id=@id AND object_id=@object AND fixed=0", method[..mark]);
         Assert.Contains("BitConverter.DoubleToInt64Bits(row.NativeQty)", method[..audit]);
+        Assert.Contains("header = ReadNativeRow(r, ShipmentHeaderCount)", method[..mark]);
+        Assert.DoesNotContain("SELECT COUNT_BIG(*) FROM dbo.shipment_lines sl", method);
+        Assert.Contains("CASE WHEN c.object_id=@obj AND c.kind IN", method[..mark]);
     }
 
     [Theory]
@@ -48,6 +51,12 @@ public sealed class ShipmentFixAtomicSourceTests
     [InlineData("wrong-contract")]
     [InlineData("wrong-fixed-user")]
     [InlineData("missing-fixed-at")]
+    [InlineData("wrong-header-number")]
+    [InlineData("wrong-header-null-date")]
+    [InlineData("wrong-header-recipient")]
+    [InlineData("wrong-header-note")]
+    [InlineData("wrong-header-issuer")]
+    [InlineData("wrong-header-created")]
     [InlineData("wrong-movement-date")]
     [InlineData("wrong-movement-doc")]
     [InlineData("wrong-movement-note")]
@@ -69,8 +78,20 @@ public sealed class ShipmentFixAtomicSourceTests
         header.Columns.Add("fixed", typeof(bool));
         header.Columns.Add("fixed_at", typeof(DateTime));
         header.Columns.Add("fixed_by", typeof(string));
+        header.Columns.Add("number", typeof(string));
+        header.Columns.Add("date", typeof(DateTime));
+        header.Columns.Add("recipient", typeof(string));
+        header.Columns.Add("issued_by", typeof(string));
+        header.Columns.Add("note", typeof(string));
+        header.Columns.Add("created_at", typeof(DateTime));
+        var expectedHeader = new object?[] { 10L, true, null, user, "1", null, recipient, "issuer", "note ", date }
+            .Select(value => SqlWriteValue.From(value)).ToArray();
         header.Rows.Add(change == "wrong-header" ? 11L : 10L, change != "unfixed",
-            change == "missing-fixed-at" ? DBNull.Value : date, change == "wrong-fixed-user" ? "USER" : user);
+            change == "missing-fixed-at" ? DBNull.Value : date, change == "wrong-fixed-user" ? "USER" : user,
+            change == "wrong-header-number" ? "2" : "1", change == "wrong-header-null-date" ? date : DBNull.Value,
+            change == "wrong-header-recipient" ? "recipient" : recipient,
+            change == "wrong-header-issuer" ? "ISSUER" : "issuer", change == "wrong-header-note" ? "note" : "note ",
+            change == "wrong-header-created" ? date.AddTicks(1) : date);
 
         var lines = new DataTable();
         lines.Columns.Add("position_id", typeof(long));
@@ -106,10 +127,10 @@ public sealed class ShipmentFixAtomicSourceTests
         using var reader = new DataTableReader(change == "extra-result"
             ? new[] { header, lines, movements, header } : new[] { header, lines, movements });
         if (change == "exact")
-            SqlServerShipments.RequireFixedShipmentTerminal(reader, 10, expected, date, doc, recipient, user);
+            SqlServerShipments.RequireFixedShipmentTerminal(reader, 10, expected, date, doc, recipient, user, expectedHeader);
         else
             Assert.Throws<DBConcurrencyException>(() =>
-                SqlServerShipments.RequireFixedShipmentTerminal(reader, 10, expected, date, doc, recipient, user));
+                SqlServerShipments.RequireFixedShipmentTerminal(reader, 10, expected, date, doc, recipient, user, expectedHeader));
     }
 
     [Theory]

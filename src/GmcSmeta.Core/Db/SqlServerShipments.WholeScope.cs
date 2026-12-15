@@ -43,12 +43,9 @@ public static partial class SqlServerShipments
 
     private static void RequireFixedShipmentTerminal(SqlConnection conn, SqlTransaction tx,
         long shipmentId, long objectId, IReadOnlyDictionary<long, FixedShipmentLineExpectation> expected,
-        DateTime date, string doc, string recipient, string user)
+        DateTime date, string doc, string recipient, string user, SqlWriteValue[] expectedHeader)
     {
-        using var cmd = new SqlCommand("""
-            SELECT sh.object_id,sh.fixed,sh.fixed_at,sh.fixed_by FROM dbo.shipments sh
-            JOIN dbo.objects o ON o.id=sh.object_id
-            WHERE sh.id=@id AND ISNULL(o.archived,0)=0;
+        using var cmd = new SqlCommand(ShipmentHeaderSql + """
             SELECT sl.position_id,sl.qty,
                 CASE WHEN c.object_id=@object AND c.kind IN (N'main',N'dop') THEN 1 ELSE 0 END,
                 sl.id,sl.note,p.system_id,sy.contract_id
@@ -62,20 +59,22 @@ public static partial class SqlServerShipments
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
         using var reader = cmd.ExecuteReader();
-        RequireFixedShipmentTerminal(reader, objectId, expected, date, doc, recipient, user);
+        RequireFixedShipmentTerminal(reader, objectId, expected, date, doc, recipient, user, expectedHeader);
     }
 
     internal static void RequireFixedShipmentTerminal(DbDataReader reader, long objectId,
         IReadOnlyDictionary<long, FixedShipmentLineExpectation> expected,
-        DateTime date, string doc, string recipient, string user)
+        DateTime date, string doc, string recipient, string user, SqlWriteValue[] expectedHeader)
     {
         const string mismatch = "Ведомость или её движения изменились при проведении. Проведение отменено.";
         static bool TextEquals(DbDataReader row, int ordinal, string value) =>
             !row.IsDBNull(ordinal) && string.Equals(row.GetString(ordinal), value, StringComparison.Ordinal);
-        if (expected.Count == 0 || reader.FieldCount != 4 || !reader.Read() ||
-            SqlInteger.ReadInt64(reader, 0) != objectId || !SqlFlag.Read(reader, 1) ||
-            reader.IsDBNull(2) || !TextEquals(reader, 3, user) ||
-            reader.Read() || !reader.NextResult())
+        if (expected.Count == 0 || expectedHeader.Length != ShipmentHeaderCount ||
+            !expectedHeader[1].Equals(SqlWriteValue.From(true)) ||
+            !expectedHeader[3].Equals(SqlWriteValue.From(user)))
+            throw new DBConcurrencyException(mismatch);
+        RequireNativeShipmentRow(reader, expectedHeader, mismatch, serverGeneratedOrdinal: 2);
+        if (SqlInteger.ReadInt64(reader, 0) != objectId || reader.Read() || !reader.NextResult())
             throw new DBConcurrencyException(mismatch);
 
         var seen = new HashSet<long>();
@@ -122,11 +121,42 @@ public static partial class SqlServerShipments
         public int RemovedMovements => RemovedMovementIds.Count;
     }
 
-    private const string ShipmentRemovalSql = """
-        SELECT sh.object_id,CONVERT(bit,sh.fixed),sh.fixed_at,sh.fixed_by,
-            sh.number,sh.[date],sh.recipient,sh.issued_by,sh.note,sh.created_at
-        FROM dbo.shipments sh JOIN dbo.objects o ON o.id=sh.object_id
-        WHERE sh.id=@id AND ISNULL(o.archived,0)=0;
+    private const int ShipmentHeaderCount = 10;
+    private const string ShipmentHeaderColumns = """
+        sh.object_id,CONVERT(bit,sh.fixed),sh.fixed_at,sh.fixed_by,
+        sh.number,sh.[date],sh.recipient,sh.issued_by,sh.note,sh.created_at
+        """;
+    private const string ShipmentHeaderFrom =
+        " FROM dbo.shipments sh JOIN dbo.objects o ON o.id=sh.object_id " +
+        "WHERE sh.id=@id AND ISNULL(o.archived,0)=0;";
+    private const string ShipmentHeaderSql = "SELECT " + ShipmentHeaderColumns + ShipmentHeaderFrom;
+
+    private static SqlWriteValue[] ReadNativeRow(DbDataReader reader, int count)
+    {
+        var row = new SqlWriteValue[count];
+        for (var index = 0; index < count; index++)
+            row[index] = SqlWriteValue.From(reader.IsDBNull(index) ? null : reader.GetValue(index));
+        return row;
+    }
+
+    internal static void RequireNativeShipmentRow(DbDataReader reader, SqlWriteValue[] expected,
+        string mismatch, int serverGeneratedOrdinal = -1)
+    {
+        if (reader.FieldCount != expected.Length || !reader.Read())
+            throw new DBConcurrencyException(mismatch);
+        for (var index = 0; index < expected.Length; index++)
+        {
+            if (index == serverGeneratedOrdinal)
+            {
+                if (reader.IsDBNull(index)) throw new DBConcurrencyException(mismatch);
+                continue;
+            }
+            if (!expected[index].Equals(SqlWriteValue.From(reader.IsDBNull(index) ? null : reader.GetValue(index))))
+                throw new DBConcurrencyException(mismatch);
+        }
+    }
+
+    private const string ShipmentRemovalSql = ShipmentHeaderSql + """
         SELECT sl.position_id,sl.id,sl.qty,sl.note,p.system_id,sy.contract_id,c.object_id,c.kind
         FROM dbo.shipment_lines sl
         LEFT JOIN dbo.positions p ON p.id=sl.position_id
@@ -173,19 +203,11 @@ public static partial class SqlServerShipments
         long objectId, bool fixedList, IReadOnlySet<long>? removedPositions)
     {
         if (removedPositions is null && !fixedList || removedPositions is { Count: 0 } ||
-            reader.FieldCount != 10 || !reader.Read() ||
+            reader.FieldCount != ShipmentHeaderCount || !reader.Read() ||
             SqlInteger.ReadInt64(reader, 0) != objectId || SqlFlag.Read(reader, 1) != fixedList)
             throw new DBConcurrencyException(RemovalMismatch);
 
-        static SqlWriteValue[] ReadNativeRow(DbDataReader reader)
-        {
-            var row = new SqlWriteValue[reader.FieldCount];
-            for (var index = 0; index < row.Length; index++)
-                row[index] = SqlWriteValue.From(reader.IsDBNull(index) ? null : reader.GetValue(index));
-            return row;
-        }
-
-        var header = ReadNativeRow(reader);
+        var header = ReadNativeRow(reader, ShipmentHeaderCount);
         if (reader.Read() || !reader.NextResult())
             throw new DBConcurrencyException(RemovalMismatch);
 
@@ -209,7 +231,7 @@ public static partial class SqlServerShipments
                 var removing = removedPositions is null ? movements : removedPositions.Contains(positionId);
                 if (!removing)
                 {
-                    survivors.Add(ReadNativeRow(reader));
+                    survivors.Add(ReadNativeRow(reader, reader.FieldCount));
                     continue;
                 }
 
@@ -263,18 +285,7 @@ public static partial class SqlServerShipments
 
     internal static void RequireShipmentRemovalTerminal(DbDataReader reader, ShipmentRemovalWitness expected)
     {
-        void RequireRow(SqlWriteValue[] row)
-        {
-            if (reader.FieldCount != row.Length || !reader.Read())
-                throw new DBConcurrencyException(RemovalMismatch);
-            for (var index = 0; index < row.Length; index++)
-            {
-                // Use the shared exact native scalar equality one value at a
-                // time, with no second ledger and no scoped wire-size cap.
-                var actual = SqlWriteValue.From(reader.IsDBNull(index) ? null : reader.GetValue(index));
-                if (!row[index].Equals(actual)) throw new DBConcurrencyException(RemovalMismatch);
-            }
-        }
+        void RequireRow(SqlWriteValue[] row) => RequireNativeShipmentRow(reader, row, RemovalMismatch);
 
         RequireRow(expected.Header);
         if (reader.Read() || !reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
