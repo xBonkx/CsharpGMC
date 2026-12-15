@@ -51,5 +51,35 @@ public sealed class SqlStageAllocationBatchBudgetTests
         Assert.NotEqual(baseline, Fingerprint(22, 21, "before", "before"));
         Assert.NotEqual(baseline, Fingerprint(20, 22, "before", "before"));
         Assert.Equal(baseline, Fingerprint(20, 21, "after", "after"));
+
+        // Selected roots form one exact intent, including the native children
+        // of a newly allocated root and the existing destination of another.
+        var second = parent with { Id = 7, Quantity = SqlWriteValue.From(6d) };
+        var component = parent with { Id = 8, ParentId = second.Id, Quantity = SqlWriteValue.From(3d) };
+        SqlWriteIntent Selected(SqlStageAllocationCommand.Node child)
+        {
+            var another = new SqlStageAllocationCommand.Row(second.Id, [second, child],
+                new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>(), []);
+            var original = new SqlStageAllocationCommand.Original(group, [stage], [row, another], false,
+                new Dictionary<(long, long), SqlStageAllocationCommand.Section>
+                {
+                    [(full, sourceSection)] = new(sourceSection, 20, "before"),
+                    [(stage, sourceSection)] = new(targetSection, 21, "before")
+                });
+            return SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original,
+                StageBatchPlanner.Action.PutRemaining, stage, operation, session)!.Intent;
+        }
+        var batch = Selected(component);
+        Assert.Equal(6, batch.Changes.Count);
+        Assert.Equal(9, batch.Expectations.Count);
+        var quantities = batch.Changes.Where(c => c.Target.Field == "stage_2_qty").ToDictionary(c => c.Target.Id);
+        Assert.Equal(SqlWriteValue.From(4d), quantities[source].Expected);
+        Assert.Equal(SqlWriteValue.From(10d), quantities[source].Desired);
+        Assert.Equal(SqlWriteValue.From(null), quantities[second.Id].Expected);
+        Assert.Equal(SqlWriteValue.From(6d), quantities[second.Id].Desired);
+        Assert.Equal(SqlWriteValue.From(null), quantities[component.Id].Expected);
+        Assert.Equal(SqlWriteValue.From(3d), quantities[component.Id].Desired);
+        Assert.NotEqual(batch.RequestFingerprint, Selected(component with
+            { Formulas = SqlWriteValue.From("{\"qty\":\"=1+2\"}") }).RequestFingerprint);
     }
 }

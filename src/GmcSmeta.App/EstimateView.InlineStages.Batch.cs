@@ -238,10 +238,17 @@ public partial class EstimateView
         text += $"\nБудет изменено ячеек: {preview.Count}. " +
             "\nДействие выполняется одной транзакцией SQL Server " +
             "и при ошибке отменяется целиком.";
-        if (MessageBox.Show(Window.GetWindow(this), text, "Распределение этапов",
-                MessageBoxButton.YesNo, MessageBoxImage.Question,
-                MessageBoxResult.No) != MessageBoxResult.Yes)
+        bool Confirm() => MessageBox.Show(Window.GetWindow(this), text, "Распределение этапов",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+
+        // Freeze the native graph before opening the modal in the owned route.
+        // Changes while it is open must conflict with that original, not be recaptured.
+        if (_scopedReadNonce is not null)
+        {
+            await RunScopedStageBatchAsync(data, action, stageId, selected, Confirm);
             return;
+        }
+        if (!Confirm()) return;
 
         // Freeze the preview exactly as shown; recheck the selection after
         // the modal confirmation, and pass the displayed revision to SQL.
@@ -251,11 +258,8 @@ public partial class EstimateView
             SetStatus("Распределение или выделение изменилось. Повтори команду.", true);
             return;
         }
-        if (_scopedReadNonce is not null)
-        {
-            await RunScopedStageBatchAsync(data, action, stageId, selected);
-            return;
-        }
+        // A protocol change during the legacy modal must not dispatch its writer.
+        if (_scopedReadNonce is not null) return;
         var rev = data.Revision;
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
