@@ -83,7 +83,8 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async", load);
         Assert.Contains("scoped?.Cursor.IsCompletedContinuationOf(_scopedBuyHistoryCursor)", load);
         Assert.Contains("scoped!.Cursor.IsCompletedContinuationOf(pending.Cursor)", load);
-        Assert.Contains("CompleteScopedBuyReadback(pending, pendingContinuation, matches);", load);
+        Assert.Contains("CompleteScopedBuyReadback(pending, pendingContinuation && !scoped!.HistoryLost, matches);", load);
+        Assert.Contains("if (scoped is not null && (!scopedContinuation || scoped.HistoryLost))", load);
         Assert.Contains("_scopedBuyHistoryCursor = scoped?.Cursor;", load);
         Assert.Contains("pendingContinuation && RequireScopedBuyReadback(pending, scoped!", load);
         Assert.Contains("_pendingScopedBuy is { Result: null }", load);
