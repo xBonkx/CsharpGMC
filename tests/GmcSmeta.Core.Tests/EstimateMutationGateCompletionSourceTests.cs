@@ -56,8 +56,41 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var exact=queue.IndexOf("edit.Input, revision, _contractId",StringComparison.Ordinal);
         Assert.True(original>=0 && exact>original);
         Assert.Contains("currentDocumentRevision: revision",queue);
+        var worker = queue.IndexOf("private ContractCellSaveQueue.Receipt WriteCellUnderLock(", StringComparison.Ordinal);
+        var protocol = queue.IndexOf("if (_scopedReadNonce is not null)", worker, StringComparison.Ordinal);
+        var save = queue.IndexOf("SqlServerDatabase.SaveCell(", worker, StringComparison.Ordinal);
+        Assert.True(worker >= 0 && protocol > worker && save > protocol);
+        var submission = queue.IndexOf("private async Task<bool> QueueSaveAsync", StringComparison.Ordinal);
+        var guard = queue.IndexOf("if (!ActiveEstimateDeleteWriter() || _visibleEstimateMode != \"estimate\")", submission, StringComparison.Ordinal);
+        var enqueue = queue.IndexOf("_cellSaveQueue.Enqueue(", submission, StringComparison.Ordinal);
+        Assert.True(submission >= 0 && guard > submission && enqueue > guard);
+        Assert.Contains("RejectUnsentLegacyInput(recovery);", queue[guard..enqueue]);
+        Assert.Contains("_cellRecovery.RecordFailure(recovery, false, message);", queue);
+        var group = Source("EstimateView.Groups.cs");
+        Assert.Contains("!ActiveEstimateWriter() || _visibleEstimateMode != \"estimate\"", group);
+        Assert.True(group.IndexOf("!AcceptedCostWriteCurrent(_contractId, _sqlConnectionString, undo)", StringComparison.Ordinal) <
+            group.IndexOf("SqlServerDatabase.SaveGroup(", StringComparison.Ordinal));
         var cells = Source("EstimateView.Cells.cs");
         Assert.Contains("!ActiveEstimateWriter() || _visibleEstimateMode != \"estimate\"", cells);
+    }
+
+    [Fact]
+    public void LegacyUndoCapturesHistoryAndChecksOwnerAgainBeforeWorker()
+    {
+        var source = Source("EstimateView.Undo.cs");
+        var baseline = source.IndexOf("private async Task EnsureUndoBaselineAsync()", StringComparison.Ordinal);
+        var protocol = source.IndexOf("if (_scopedReadNonce is not null || undo is null", baseline, StringComparison.Ordinal);
+        var baselineRead = source.IndexOf("SqlServerUndo.ReadConsistent(", baseline, StringComparison.Ordinal);
+        Assert.True(baseline >= 0 && protocol > baseline && baselineRead > protocol);
+        var start = source.IndexOf("private async Task UndoRedoAsync", StringComparison.Ordinal);
+        var owner = source.IndexOf("var history = MainWindow.Undo;", start, StringComparison.Ordinal);
+        var wait = source.IndexOf("await _writeLock.WaitWithoutBaselineAsync();", start, StringComparison.Ordinal);
+        var guard = source.IndexOf("!ActiveEstimateWriter() || !ReferenceEquals(history, MainWindow.Undo)", wait, StringComparison.Ordinal);
+        var dispatch = source.IndexOf("history.DoUndo(", wait, StringComparison.Ordinal);
+        Assert.True(start >= 0 && owner > start && wait > owner && guard > wait && dispatch > guard);
+        Assert.Contains("UndoManager.ApplyStatus.Nothing", source[guard..dispatch]);
+        Assert.DoesNotContain("Forget(", source[guard..dispatch]);
+        Assert.Contains("history.DoRedo(", source[dispatch..]);
     }
 
     [Fact]
