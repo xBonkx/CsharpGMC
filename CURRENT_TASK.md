@@ -1,4 +1,4 @@
-15.12.2026 — IN PROGRESS / CLAIM: R59.06 — s01-chat-group-cursor-1215-1313 (main; KsGroupReportWindow.xaml.cs, AllContractActsWindow.xaml.cs group navigation callback only, existing KsEmbeddedRoutesSourceTests; no writers or shared SQL).
+15.12.2026 — IN PROGRESS / CLAIM: R59.06 — s01-chat-group-cursor-1215-1313 (main; KsGroupReportWindow.xaml.cs, AllContractActsWindow.xaml.cs/Selection.cs group navigation callback and ContractActsWorkspace.OwnedKs2.cs read-only target floor only, existing KsEmbeddedRoutesSourceTests; no writers or shared SQL).
 
 15.12.2026, 22:13 — S-01 PARTIAL: R44.03, R18.05, R31.03. Общий подтверждённый пакет с предыдущими изменениями: 364/364 выбранных xUnit; App.Checks cross-target Release 106 предупреждений, 0 ошибок. Не включались две ранее воспроизведённые baseline-проверки ConfirmAndTrashNeverDefaultToDestructiveAction и NativeStagePayloadPreservesJsonAndExactSqlBytes; они не перенастроены. Context7 quota, официальный Microsoft Learn сверён. Живой SQL/WPF, нагрузка, cutover, выпуск не выполнялись. [Результаты и остаток](docs/S1_REMAINING_STEPS_20261214.md).
 
