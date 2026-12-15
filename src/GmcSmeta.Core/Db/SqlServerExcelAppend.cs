@@ -77,8 +77,11 @@ public static class SqlServerExcelAppend
                 throw new InvalidOperationException("Нельзя импортировать в архивный объект.");
         }
         using (var already = new SqlCommand(
-            @"SELECT details FROM dbo.change_log WITH (UPDLOCK,HOLDLOCK)
-              WHERE contract_id=@contract AND entity=N'contract' AND action=N'excel_append'", conn, tx))
+            @"SELECT l.details FROM dbo.change_log l WITH (UPDLOCK,HOLDLOCK)
+              WHERE l.contract_id=@contract AND l.entity=N'contract' AND l.action=N'excel_append'
+                AND NOT EXISTS(SELECT 1 FROM dbo.change_log u WITH (UPDLOCK,HOLDLOCK)
+                    WHERE u.entity=N'excel_append' AND u.action=N'undo_key'
+                      AND u.entity_id=l.id AND u.contract_id=l.contract_id AND u.object_id=l.object_id)", conn, tx))
         {
             already.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             var signatures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -104,10 +107,14 @@ public static class SqlServerExcelAppend
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
                 conn, tx, table, contractId, b, ref order, importSmr: false, cancellationToken));
         SqlServerExcelPositionBatch.Write(conn, tx, table, addedRoots, cancellationToken);
+        using (var staging = new SqlCommand(
+            "CREATE TABLE #excel_append_logs(id bigint NOT NULL PRIMARY KEY,details nvarchar(max) NOT NULL)", conn, tx))
+            staging.ExecuteNonQuery();
         for (var i = 0; i < keys.Count; i++)
         {
             using var log = new SqlCommand(
                 @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+                  OUTPUT INSERTED.id,@details INTO #excel_append_logs(id,details)
                   VALUES (SYSDATETIME(),@user,N'contract',@contract,N'excel_append',@details,@contract,@obj)", conn, tx);
             log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value =
                 Environment.UserName[..Math.Min(64, Environment.UserName.Length)];
@@ -117,8 +124,38 @@ public static class SqlServerExcelAppend
             if (SqlDmlCount.Execute(log) != 1)
                 throw new DBConcurrencyException("Не записано подтверждение добавления Excel.");
         }
+        VerifyNewAudit(conn, tx, contractId, objectId, keys.Count);
         SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    // OUTPUT identifies the exact audit row; verify its after-image as well.
+    // Called again after the scoped operation marker is written.
+    internal static void VerifyNewAudit(SqlConnection conn, SqlTransaction tx, long contractId,
+        long objectId, int count)
+    {
+        using var cmd = new SqlCommand("""
+            IF (SELECT COUNT_BIG(*) FROM #excel_append_logs)<>@count OR EXISTS(
+                SELECT 1 FROM #excel_append_logs expected
+                LEFT JOIN dbo.change_log actual ON actual.id=expected.id
+                WHERE actual.id IS NULL OR actual.contract_id IS NULL OR actual.contract_id<>@contract
+                  OR actual.object_id IS NULL OR actual.object_id<>@object
+                  OR actual.entity_id IS NULL OR actual.entity_id<>@contract
+                  OR actual.entity COLLATE Latin1_General_100_BIN2<>N'contract'
+                  OR actual.action COLLATE Latin1_General_100_BIN2<>N'excel_append'
+                  OR DATALENGTH(actual.entity)<>DATALENGTH(N'contract')
+                  OR DATALENGTH(actual.action)<>DATALENGTH(N'excel_append')
+                  OR DATALENGTH(actual.details)<>DATALENGTH(expected.details)
+                  OR CONVERT(varbinary(max),actual.details)<>CONVERT(varbinary(max),expected.details)
+                  OR EXISTS(SELECT 1 FROM dbo.change_log u WHERE u.entity=N'excel_append'
+                      AND u.action=N'undo_key' AND u.entity_id=actual.id
+                      AND u.contract_id=@contract AND u.object_id=@object)
+            ) THROW 51007,'Excel append audit row differs from submitted key',1;
+            """, conn, tx);
+        cmd.Parameters.Add("@count", SqlDbType.Int).Value = count;
+        cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+        cmd.ExecuteNonQuery();
     }
 
     private static string Fingerprint(string path, ExcelImportBlock b) =>
