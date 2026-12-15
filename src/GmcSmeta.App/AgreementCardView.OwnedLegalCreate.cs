@@ -83,12 +83,13 @@ public partial class AgreementCardView
                 throw;
             }
             finally { await queue.SealScopedAndDrainAsync(); }
-            if(!ack.Saved && !ack.UnknownCommit && ack.ScopedResult is null)
+            var unknown=ack.RequiresScopedReconciliation(_legalCreateSession,command.Intent);
+            if(!unknown && !ack.Saved && ack.ScopedResult is null)
             {
                 RestoreUnsubmittedDraft();
                 throw new InvalidOperationException(ack.Error??"Создание не отправлено.");
             }
-            await ResolveOwnedLegalCreationAsync(nonce,pending,ack.UnknownCommit ? null : ack.ScopedResult);
+            await ResolveOwnedLegalCreationAsync(nonce,pending,unknown ? null : ack.ScopedResult);
         }
         catch(Exception ex)
         {
@@ -112,17 +113,13 @@ public partial class AgreementCardView
         var command=pending.Command;
         if(!ReferenceEquals(_ownedLegalCreatePending,pending)) return;
         result??=_ownedLegalCreateResult;
-        var queriedJournal=result is not {HasConsistentEvidence:true} ||
-            result.State==SqlWriteExecutionState.Unconfirmed ||
-            result.State==SqlWriteExecutionState.ConfirmedApplied &&
-                !SqlWriteReceipt.IsConfirmed(_legalCreateSession,command.Intent,result);
+        var queriedJournal=!SqlWriteReceipt.IsConfirmed(_legalCreateSession,command.Intent,result) &&
+            !SqlWriteReceipt.IsConfirmedNonApplication(_legalCreateSession,command.Intent,result,journalOnly:false);
         if(queriedJournal)
             result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(_connection,nonce,command.Intent));
         if(!ReferenceEquals(_ownedLegalCreatePending,pending)) return;
         // A failed journal query does not prove that the earlier creation failed.
-        if(result is {HasConsistentEvidence:true} &&
-            (result.State==SqlWriteExecutionState.ConfirmedFenced ||
-                !queriedJournal && result.State==SqlWriteExecutionState.Rejected))
+        if(SqlWriteReceipt.IsConfirmedNonApplication(_legalCreateSession,command.Intent,result,journalOnly:queriedJournal))
         {
             _ownedLegalCreatePending=null;
             _ownedLegalCreateBasis=null;
