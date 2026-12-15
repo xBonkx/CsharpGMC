@@ -94,14 +94,18 @@ public sealed class SqlTotalsArticleOriginal
     internal SqlSectionIdentity? LegalOwner { get; }
     internal bool LegalHasActs { get; }
     internal bool StageGroup { get; }
+    internal bool StageGroupAllocated { get; }
+    internal bool StageHasTarget { get; }
 
     private SqlTotalsArticleOriginal(long contractId, long objectId, Guid epoch, SqlWriteValue form, SqlWriteValue[] values, SqlWriteValue locked, SqlWriteValue smrMode,
         bool schema32Fixture = false, SqlWriteValue? transportNote = null,
-        SqlSectionIdentity? legalOwner = null, bool legalHasActs = false, bool stageGroup = false)
+        SqlSectionIdentity? legalOwner = null, bool legalHasActs = false, bool stageGroup = false,
+        bool stageGroupAllocated = false, bool stageHasTarget = false)
     {
         ContractId = contractId; ObjectId = objectId; ProtocolEpoch = epoch; Form = form;
         this.values = values; Locked = locked; SmrMode = smrMode; Schema32Fixture = schema32Fixture;
         TransportNote = transportNote; LegalOwner = legalOwner; LegalHasActs = legalHasActs; StageGroup = stageGroup;
+        StageGroupAllocated = stageGroupAllocated; StageHasTarget = stageHasTarget;
     }
 
     public SqlWriteValue Value(SqlTotalsArticle article)
@@ -127,6 +131,9 @@ public sealed class SqlTotalsArticleOriginal
         ProtocolEpoch == other.ProtocolEpoch && Schema32Fixture == other.Schema32Fixture &&
         Form.Equals(other.Form) && StageGroup == other.StageGroup && Equals(LegalOwner, other.LegalOwner);
 
+    internal bool SameStageEditability(SqlTotalsArticleOriginal other) =>
+        StageGroupAllocated == other.StageGroupAllocated && StageHasTarget == other.StageHasTarget;
+
     internal IEnumerable<SqlWriteExpectation> Dependencies(IEnumerable<SqlTotalsArticle> selected)
     {
         if (LegalOwner is { } legal)
@@ -137,6 +144,11 @@ public sealed class SqlTotalsArticleOriginal
             {
                 yield return new(new(SqlWriteEntity.Contract, ContractId, "locked"), Locked);
                 yield return new(new(SqlWriteEntity.Contract, ContractId, "direct_articles_has_acts"), SqlWriteValue.From(LegalHasActs));
+                if (StageGroup)
+                {
+                    yield return new(new(SqlWriteEntity.Contract, legal.StageOf ?? ContractId, "stage_money_allocated"), SqlWriteValue.From(StageGroupAllocated));
+                    yield return new(new(SqlWriteEntity.Contract, ContractId, "stage_target_present"), SqlWriteValue.From(StageHasTarget));
+                }
             }
             if (selected.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null))
                 yield return new(new(SqlWriteEntity.Contract, ContractId, "smr_mode"), SmrMode);
@@ -167,7 +179,11 @@ public sealed class SqlTotalsArticleOriginal
     {
         foreach (var article in selected)
         {
-            if (StageGroup && SqlTotalsArticlePolicy.IsClient(article))
+            // Before the first target all child PNR/transport/SMR amounts
+            // are proportional. Afterwards PNR is independent (not part of
+            // SyncParentMoney); the other client fields still need the group.
+            if (StageGroup && SqlTotalsArticlePolicy.IsClient(article) &&
+                (article != SqlTotalsArticle.PnrAmount || !StageGroupAllocated || StageHasTarget))
                 throw new SqlWriteDependencyException("Деньги этапов изменяются через общий расчёт этапов.");
             if (SqlTotalsArticlePolicy.IsClient(article) && !Locked.Equals(SqlWriteValue.From(false)))
                 throw new SqlWriteDependencyException("Signed contract cannot change customer amounts.");
@@ -258,7 +274,10 @@ public sealed class SqlTotalsArticleOriginal
                CONVERT(varchar(16),g.row_version,2),c.number,b.number,
                CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id) THEN 1 ELSE 0 END),
                c.stage_of,CASE WHEN c.stage_of IS NOT NULL THEN r.kind END,
-               CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END
+               CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END,
+               CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=r.id
+                   AND s.stage_sum IS NOT NULL AND s.stage_rest=0) THEN 1 ELSE 0 END),
+               CONVERT(bit,CASE WHEN c.stage_sum IS NOT NULL THEN 1 ELSE 0 END)
         """ + " " + SqlSectionOrderOriginal.OwnedIdentityFrom + """
           AND (c.stage_of IS NOT NULL OR EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id))
           AND (
@@ -340,6 +359,8 @@ public sealed class SqlTotalsArticleOriginal
         }
         SqlSectionIdentity? legalOwner = null;
         var legalHasActs = false;
+        var stageGroupAllocated = false;
+        var stageHasTarget = false;
         if (legalDocument || stageGroup)
         {
             var first = includeTransportNote ? 15 : 14;
@@ -353,11 +374,16 @@ public sealed class SqlTotalsArticleOriginal
                 stageGroup ? Id(first + 9) : null, stageGroup ? Text(first + 10) : null,
                 stageGroup ? Id(first + 11) : null);
             legalHasActs = SqlFlag.Read(reader, first + 8);
+            if (stageGroup)
+            {
+                stageGroupAllocated = SqlFlag.Read(reader, first + 12);
+                stageHasTarget = SqlFlag.Read(reader, first + 13);
+            }
         }
         var result = new SqlTotalsArticleOriginal(contractId, SqlInteger.ReadInt64(reader, 1),
             reader.GetGuid(0), SqlWriteValue.From(reader.GetString(2)), values,
             SqlWriteValue.From(SqlFlag.Read(reader, 12)), SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetString(13)),
-            schema32Fixture, transportNote, legalOwner, legalHasActs, stageGroup);
+            schema32Fixture, transportNote, legalOwner, legalHasActs, stageGroup, stageGroupAllocated, stageHasTarget);
         if (reader.Read()) throw new InvalidDataException("Ambiguous totals article original.");
         token.ThrowIfCancellationRequested();
         return result;
@@ -388,7 +414,8 @@ public sealed class SqlTotalsArticleOriginal
             if ((refresh.ArticleFields & SqlTotalsArticleFeed.GroupFor(article)) != 0)
                 next[(int)article] = observed.Value(article);
         return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture,
-            legalOwner: LegalOwner, legalHasActs: LegalHasActs, stageGroup: StageGroup);
+            legalOwner: LegalOwner, legalHasActs: LegalHasActs, stageGroup: StageGroup,
+            stageGroupAllocated: StageGroupAllocated, stageHasTarget: StageHasTarget);
     }
 
     internal SqlTotalsArticleOriginal Advance(SqlWriteReceipt receipt)
@@ -410,7 +437,8 @@ public sealed class SqlTotalsArticleOriginal
                 throw new InvalidOperationException("Transport note receipt lost its original.");
             note = noteChange.After;
         }
-        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture, note, LegalOwner, LegalHasActs, StageGroup);
+        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture, note, LegalOwner, LegalHasActs, StageGroup,
+            StageGroupAllocated, StageHasTarget);
     }
 }
 
@@ -587,7 +615,8 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
                 !articleChanges[index].Expected.Equals(articleChanges[index].Desired))
             : articles);
         if (articles.Any(SqlTotalsArticlePolicy.IsClient) &&
-                (!original.Locked.Equals(current.Locked) || original.LegalHasActs != current.LegalHasActs) ||
+                (!original.Locked.Equals(current.Locked) || original.LegalHasActs != current.LegalHasActs ||
+                 !original.SameStageEditability(current)) ||
             articles.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null) && !original.SmrMode.Equals(current.SmrMode))
             throw new SqlWriteDependencyException("Displayed client article editability changed.");
         for (var i = 0; i < articles.Length; i++)
@@ -715,7 +744,8 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         }
         else if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article verification result.");
         if (!current.SameIdentity(final) || !lockedBefore.Equals(final.Locked) || !modeBefore.Equals(final.SmrMode) ||
-            articles.Any(SqlTotalsArticlePolicy.IsClient) && current.LegalHasActs != final.LegalHasActs)
+            articles.Any(SqlTotalsArticlePolicy.IsClient) && (current.LegalHasActs != final.LegalHasActs ||
+                !current.SameStageEditability(final)))
             throw new SqlWriteDependencyException("Totals document dependencies changed during the write.");
         foreach (var article in SqlTotalsArticlePolicy.Articles)
         {
