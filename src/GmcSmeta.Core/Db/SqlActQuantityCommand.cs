@@ -1099,8 +1099,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
-    internal bool RequiresTerminalGraph=>original.Header.Identity.SpecialForm is not null &&
+    private bool RequiresSpecialWorkProof=>original.Header.Identity.SpecialForm is not null &&
         original.Header.Identity.SmrMode=="pos";
+    internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof;
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
         ApplyCore(conn,tx,intent,recordReceipt:false);
@@ -1108,7 +1109,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         if(!RequiresTerminalGraph)
-            throw new InvalidOperationException("The terminal graph is only for special-form positional work.");
+            throw new InvalidOperationException("The terminal graph requires extra deletion or special-form positional work.");
         return ApplyCore(conn,tx,intent,recordReceipt:true);
     }
 
@@ -1257,7 +1258,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             priorExtraGraph:current.LinkedExtraEvidence is null ? null : current,
             captureRestMoney:fullRest is not null);
         if(fullRest is not null) RequireFullRestMoney(current.RestMoneyDigest,after.RestMoneyDigest);
-        if(RequiresTerminalGraph && (current.SpecialWork is null || !current.SpecialWork.Equals(after.SpecialWork)))
+        if(RequiresSpecialWorkProof && (current.SpecialWork is null || !current.SpecialWork.Equals(after.SpecialWork)))
             throw new SqlWriteDependencyException("Special-form work changed native DS requisites.");
         if(!after.Header.Identity.SameNative(header.Identity) || !after.OtherLines.SequenceEqual(current.OtherLines) ||
             !after.FixedExtras.SequenceEqual(ExpectedExtras(current,extraPlan)) ||

@@ -2478,6 +2478,9 @@ internal static class SqlSchema32ActChargeChecks
             new SqlServerActs.ActQuantityEdit(mixedExtraId,0m,"",false));
         var mixedPrepared=SqlWriteExecutor.Prepare(zeroSourceEdit.Intent,zeroSourceEdit);
         var mixedChargeBefore=ReadAct(extraActId,checked((int)linked[1]));
+        Check(zeroSourceEdit.IsStructural && zeroSourceEdit.RequiresTerminalGraph,
+            "Mixed deletion must use terminal graph admission.");
+        foreach(var journalFault in new[]{false,true})
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -2486,7 +2489,13 @@ internal static class SqlSchema32ActChargeChecks
                 admitMissing:true,schema32FixtureNonce:nonce);
             Check(prior.State==SqlWriteJournalState.NotRecorded,"Mixed clear fault requires exact admission.");
             var actIdLiteral=extraActId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            using var trigger=new SqlCommand($"""
+            using var trigger=new SqlCommand(journalFault?$"""
+                CREATE TRIGGER dbo.s1_fixture_mixed_delete_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.acts SET pnr_amount=pnr_amount+1 WHERE id={actIdLiteral};
+                END;
+                """:$"""
                 CREATE TRIGGER dbo.s1_fixture_mixed_formula_collateral ON dbo.act_lines AFTER DELETE AS
                 BEGIN
                     SET NOCOUNT ON;
@@ -2496,16 +2505,16 @@ internal static class SqlSchema32ActChargeChecks
                 """,conn,fault);
             trigger.ExecuteNonQuery();
             var refused=false;
-            try { _=zeroSourceEdit.Apply(conn,fault,mixedPrepared.Intent); }
+            try { _=zeroSourceEdit.ApplyAndRecord(conn,fault,mixedPrepared.Intent); }
             catch(InvalidDataException ex) when(ex.Message=="Quantity graph changed an unjournaled financial amount.")
             { refused=true; }
             finally { fault.Rollback(); }
-            Check(refused,"Mixed quantity graph accepted unjournaled financial collateral.");
+            Check(refused,"Mixed quantity graph accepted unjournaled financial collateral. Journal fault: "+journalFault);
+            Check(ExtraGraphDigest(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,
+                    annexRoots,fullFormulaScope:true,extraTargets:[mixedExtraId])))==ExtraGraphDigest(zeroBefore) &&
+                ReadAct(extraActId,checked((int)linked[1]))==mixedChargeBefore,
+                "Rollback of mixed clear did not restore complete graph and financial values.");
         }
-        Check(ExtraGraphDigest(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,
-                annexRoots,fullFormulaScope:true,extraTargets:[mixedExtraId])))==ExtraGraphDigest(zeroBefore) &&
-            ReadAct(extraActId,checked((int)linked[1]))==mixedChargeBefore,
-            "Rollback of mixed clear did not restore complete graph and financial values.");
         var zeroSourceAck=LinkedApply(zeroSourceEdit);
         Check(zeroSourceEdit.IsStructural && ExtraGraph().FixedExtras.All(l=>l.PositionId!=zeroGraphId) &&
             zeroSourceAck.Receipt!.Changes.Any(c=>c.Target.Id==zeroLineId && c.Target.Field=="line_exists" &&

@@ -105,6 +105,11 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         var actual=apply.IndexOf("return Receipt(intent,current,after,chargeChanges);",StringComparison.Ordinal);
         Assert.True(audit>=0 && journal>audit && read>journal && graph>read && ds>graph && actual>ds);
         Assert.Contains("wholeContractScope || RequiresTerminalGraph",apply);
+        // R04 mixed deletion shares this terminal graph without requiring
+        // special-form DS evidence for an ordinary act.
+        Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof;",quantity);
+        Assert.Contains("if(RequiresSpecialWorkProof && (current.SpecialWork is null",apply);
+        Assert.Contains("extraPlan.RequireAfter(after.LinkedExtraEvidence",apply);
         Assert.Contains("&& !recordReceipt)",apply);
         var executor=Read("GmcSmeta.Core/Db/SqlWriteExecutor.cs");
         Assert.Contains("SqlActQuantityCommand { RequiresTerminalGraph: true } quantity",executor);
