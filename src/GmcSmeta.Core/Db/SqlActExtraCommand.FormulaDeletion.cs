@@ -12,7 +12,11 @@ internal sealed partial class SqlActExtraCommand
 
     internal sealed record FormulaDeletionEdit(Line Before,Position Position,decimal Quantity,Position? AfterPosition)
     {
-        internal Line? AfterLine=>Quantity<=0.000001m?null:Before with {Qty=(double)Quantity};
+        // Only explicit edits may replace the formula. Existing deletion
+        // plans keep their previous serialized shape and exact native text.
+        internal string? DesiredFormula {get;init;}
+        internal Line? AfterLine=>Quantity<=0.000001m?null:
+            Before with {Qty=(double)Quantity,Formula=DesiredFormula??Before.Formula};
     }
 
     internal sealed record FormulaDeletionEvidence(IReadOnlyList<Position> Positions,IReadOnlyList<PeerLine> Peers,
@@ -38,7 +42,12 @@ internal sealed partial class SqlActExtraCommand
             foreach(var edit in Edits)
             {
                 if(edit.AfterLine is { } line)
+                {
                     yield return new(new(SqlWriteEntity.ActLine,line.Id,"qty"),SqlWriteValue.From(edit.Before.Qty),SqlWriteValue.From(line.Qty));
+                    if(line.Formula!=edit.Before.Formula)
+                        yield return new(new(SqlWriteEntity.ActLine,line.Id,"qty_formula"),
+                            SqlWriteValue.From(edit.Before.Formula),SqlWriteValue.From(line.Formula));
+                }
                 else
                     yield return new(new(SqlWriteEntity.ActLine,edit.Before.Id,"line_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false));
                 if(edit.Position.Extra)
@@ -168,13 +177,21 @@ internal sealed partial class SqlActExtraCommand
             var position=positions[own.PositionId];
             var others=peers[own.PositionId].ToArray();
             if(!position.Root || position.Extra==sources.Contains(position.Id) ||
-                own.Formula!=update.Formula || !double.IsFinite(position.Qty) || !double.IsFinite(own.Qty) || own.Qty<0d ||
+                (own.Formula!=update.Formula && (!update.FromEdit || !position.Extra)) ||
+                update.Formula.Length>1024 || !double.IsFinite(position.Qty) || !double.IsFinite(own.Qty) || own.Qty<0d ||
                 !double.IsFinite(own.Price) || !double.IsFinite(own.WorkPrice) ||
                 update.Qty<0m || update.Qty>NumberText.MaxNumber ||
                 others.Any(p=>!double.IsFinite(p.Line.Qty)||p.Line.Qty<0d||!double.IsFinite(p.Line.Price)||!double.IsFinite(p.Line.WorkPrice)))
                 throw new SqlWriteDependencyException("Неподтверждённый исходный объём формулы.");
             try
             {
+                if(update.FromEdit && update.Qty>0.000001m)
+                {
+                    if(update.Formula.Contains('@'))
+                        ActQuantityFormulas.RequireAllowedStoredReferences(update.Formula,sources);
+                    else if(!ActQuantityInput.MatchesIndependentFormula(update.Formula,(double)update.Qty))
+                        throw new SqlWriteDependencyException("Неточная формула доппозиции.");
+                }
                 foreach(var peer in others.Where(p=>p.Line.Formula.Contains('@')))
                     ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources);
             }
@@ -196,7 +213,8 @@ internal sealed partial class SqlActExtraCommand
             }
             else if(ActQuantityPolicy.ExceedsKp(update.Qty,Money.FromDouble(position.Qty),remaining,Money.FromDouble(own.Qty)))
                 throw new SqlWriteDependencyException("Пересчёт формулы превышает остаток КП.");
-            edits.Add(new(own,position,update.Qty,afterPosition));
+            edits.Add(new(own,position,update.Qty,afterPosition)
+                {DesiredFormula=update.FromEdit && update.Formula!=own.Formula ? update.Formula : null});
         }
         return new(edits.AsReadOnly(),evidence);
     }
