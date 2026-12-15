@@ -206,12 +206,13 @@ public partial class EstimateView
     }
 
     private bool ScopedEstimateReady(EstimateDocument estimate) =>
-        _scopedReadNonce is not null && _scopedCursor is not null &&
+        _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
         ReferenceEquals(estimate, _estimate) && !_detached &&
         IsLoaded && IsVisible && IsEnabled && !_serverConflict && !ScopedQueueBlocked &&
         _saveError is null && !_saveAwaitingReadback &&
         _publishedEstimateRevision == _serverRevision &&
-        Volatile.Read(ref _pendingWrites) == 0 && _reloadCancellation is null && !_refreshing;
+        Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0 &&
+        _reloadCancellation is null && !_refreshing;
 
     private bool ScopedDiscountReady(EstimateDocument estimate) =>
         ScopedEstimateReady(estimate) && !estimate.Locked &&
@@ -503,7 +504,7 @@ public partial class EstimateView
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
-            prepared.Intent.ProtocolEpoch != cursor.ProtocolEpoch)
+            !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
             throw new InvalidOperationException(caption + ": контекст изменился.");
         if (prepared.Adapter is SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlStageRestoreCommand &&
             Window.GetWindow(this) is MainWindow shell && !shell.CanStartScopedTrashLifecycle(prepared.Adapter, this))
@@ -570,6 +571,13 @@ public partial class EstimateView
         UpdateUndoButtons();
     }
 
+    // Both the single/batched financial route and the inline cell burst
+    // must belong to this editor before any FIFO ticket is reserved.
+    private bool ScopedQueueIntentCurrent(SqlWritePreparedCommand prepared, string connectionString, string nonce, Guid epoch) =>
+        _scopedReadNonce == nonce && _sqlConnectionString == connectionString &&
+        _scopedCursor is { IsPartial: false } cursor && cursor.ProtocolEpoch == epoch &&
+        prepared.Intent.ClientSessionId == _scopedSession && prepared.Intent.ProtocolEpoch == epoch;
+
     private ContractCellSaveQueue GetOrCreateScopedQueue(string connectionString, Guid epoch) =>
         _scopedQueue ??= new ContractCellSaveQueue(new SqlWriteQueueMode(
             _scopedSession, epoch,
@@ -585,11 +593,27 @@ public partial class EstimateView
         var unknown = false;
         try
         {
+            if (!ScopedQueueIntentCurrent(prepared, connectionString, nonce, epoch))
+                return new(null, false, "Правка не отправлена: контекст очереди S-01 изменился.");
             // Keep the local reference: tab unload may drop the field while
             // this exact command is still in the shared FIFO.
             var queue = GetOrCreateScopedQueue(connectionString, epoch);
-            unknown = true; // once handed to the queue, do not assume rejection on exception
-            var receipt = await queue.EnqueueScoped(prepared, _scopedOrder.Reserve());
+            var reservation = _scopedOrder.Reserve();
+            Task<ContractCellSaveQueue.Receipt> completion;
+            try
+            {
+                completion = queue.EnqueueScoped(prepared, reservation);
+            }
+            catch
+            {
+                // Release only an unused ticket; a transferred ticket belongs
+                // to the FIFO. Failure before transfer cannot be a lost COMMIT.
+                unknown = reservation.HasQueueAdmission;
+                reservation.DiscardIfUnused();
+                throw;
+            }
+            unknown = true; // an admitted task may have reached SQL
+            var receipt = await completion;
             var execution = receipt.ScopedResult;
             unknown = receipt.UnknownCommit || execution?.State == SqlWriteExecutionState.Unconfirmed ||
                 receipt.Saved && (execution is null ||

@@ -105,9 +105,17 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlContractDiscountCommand.CaptureInSnapshot", scoped);
         Assert.Contains("includeDiscount: true", scoped);
         Assert.Contains("CreateOwnedSchema32(nonce, original", scoped);
-        Assert.Contains("EnqueueScoped(prepared, _scopedOrder.Reserve())", scoped);
+        Assert.Contains("EnqueueScoped(prepared, reservation)", scoped);
         Assert.Contains("ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent)", scoped);
         var dispatch = scoped[scoped.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync", StringComparison.Ordinal)..];
+        var ownerCheck = dispatch.IndexOf("!ScopedQueueIntentCurrent(prepared, connectionString, nonce, epoch)", StringComparison.Ordinal);
+        var reserve = dispatch.IndexOf("var reservation = _scopedOrder.Reserve();", StringComparison.Ordinal);
+        var enqueue = dispatch.IndexOf("completion = queue.EnqueueScoped(prepared, reservation);", StringComparison.Ordinal);
+        var wait = dispatch.IndexOf("var receipt = await completion;", StringComparison.Ordinal);
+        Assert.True(ownerCheck >= 0 && reserve > ownerCheck && enqueue > reserve && wait > enqueue);
+        Assert.Contains("unknown = reservation.HasQueueAdmission;", dispatch);
+        Assert.Contains("reservation.DiscardIfUnused();", dispatch);
+        Assert.DoesNotContain("reservation.Dispose()", dispatch);
         Assert.Contains("unknown = receipt.UnknownCommit || execution?.State == SqlWriteExecutionState.Unconfirmed", dispatch);
         Assert.DoesNotContain("unknown = receipt.UnknownCommit || execution is null", dispatch);
         Assert.DoesNotContain("if (unknown || execution is null)", dispatch);
