@@ -109,14 +109,13 @@ public partial class MainWindow
                 }
                 finally { await queue.SealScopedAndDrainAsync(); }
                 var result = ack.ScopedResult;
-                if (!ack.UnknownCommit && (!ack.Saved && result is null ||
-                    result is { HasConsistentEvidence: true } &&
-                    result.State is (SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)))
+                var unknown = ack.RequiresScopedReconciliation(_shellTrashSession, prepared.Intent);
+                if (!unknown && !ack.Saved)
                 {
                     _shellTrashPending = null;
                     throw new InvalidOperationException(ack.Error ?? "Операция корзины отклонена.");
                 }
-                if (result is not null && SqlWriteReceipt.IsConfirmed(_shellTrashSession, prepared.Intent, result))
+                if (!unknown && result is not null && SqlWriteReceipt.IsConfirmed(_shellTrashSession, prepared.Intent, result))
                     _shellTrashPending = submitted with { Confirmed = result };
             }
 
@@ -129,7 +128,7 @@ public partial class MainWindow
                 throw new SqlWriteDependencyException("Изменилось подключение операции корзины.");
             var confirmed = pending.Confirmed ?? await Task.Run(() =>
                 SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, pending.Command.Intent));
-            if (confirmed is { HasConsistentEvidence: true, State: SqlWriteExecutionState.ConfirmedFenced })
+            if (SqlWriteReceipt.IsConfirmedNonApplication(_shellTrashSession, pending.Command.Intent, confirmed, journalOnly: true))
             {
                 _shellTrashPending = null;
                 throw new InvalidOperationException("Операция не выполнена, повторная отправка запрещена.");
