@@ -294,7 +294,11 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var map = draft.IndexOf("ResolveDraftDeleteIds(closure, ConfirmedDraftServerId)", StringComparison.Ordinal);
         var send = draft.IndexOf("SqlServerDatabase.DeletePositions(", StringComparison.Ordinal);
         Assert.True(hide >= 0 && wait > hide && map > wait && send > map);
-        Assert.Contains("realIds, revision", draft);
+        var owner = draft.IndexOf("bool OwnerCurrent() => ActiveEstimateDeleteWriter()", StringComparison.Ordinal);
+        var guard = draft.IndexOf("if (!OwnerCurrent() || snapshot.Locked", wait, StringComparison.Ordinal);
+        Assert.True(owner >= 0 && owner < hide && guard > wait && map > guard);
+        Assert.Contains("connection == _sqlConnectionString && contract == _contractId", draft);
+        Assert.Contains("connection, contract, realIds, revision, baseline", draft);
         Assert.Contains("if (!dispatched || receiptReceived)", draft);
         Assert.Contains("_draftDeleteConfirmedIds.UnionWith(closure)", draft);
         Assert.Contains("if (DraftDeleteConfirmationOpen || _stageCellConfirmation is not null)", reload);
