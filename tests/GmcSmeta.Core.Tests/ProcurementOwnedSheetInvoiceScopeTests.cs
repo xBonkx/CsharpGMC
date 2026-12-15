@@ -56,6 +56,28 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Fact]
+    public void ExplicitPreviewReadsOnlyDistinctPositiveIdsWithoutChangingPlannerDecisions()
+    {
+        var plan=Plan();
+        var row=plan.Rows[0];
+        var target=plan.Targets[0];
+        var unrelated=target with { Id=12 };
+        var missing=row with { PositionId=13 };
+        var input=new[]{missing,row,row};
+        Assert.Equal(new[]{11L,13L},ExplicitSheetPreviewIds(input));
+        Assert.Null(ExplicitSheetPreviewIds([row,row with { PositionId=null }]));
+        Assert.Null(ExplicitSheetPreviewIds([row with { PositionId=0 }]));
+        Assert.Null(ExplicitSheetPreviewIds([]));
+        var full=PlanSheet(input,[target,unrelated],false);
+        var targeted=PlanSheet(input,[target],false);
+        Assert.Equal(full,targeted);
+        Assert.All(targeted,d=>Assert.Equal("BLOCKED",d.State));
+        Assert.Equal(PlanSheet([row],[target,unrelated],false),PlanSheet([row],[target],false));
+        // Composite matching still sees the unrelated duplicate candidate.
+        Assert.Equal("BLOCKED",PlanSheet([row with { PositionId=null }],[target,unrelated],false).Single().State);
+    }
+
+    [Fact]
     public void InvoiceInputPlanningUsesSharedRowBoundButNeverDropsAnInvalidRow()
     {
         var plan=Plan();

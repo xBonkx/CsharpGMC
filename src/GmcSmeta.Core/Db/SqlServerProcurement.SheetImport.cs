@@ -68,8 +68,12 @@ public static partial class SqlServerProcurement
         IReadOnlyList<SheetRow> rows, IReadOnlyList<SheetCandidate> candidates, bool contractLocked)
     {
         var byId = candidates.ToDictionary(x => x.Id);
-        var byKey = candidates.GroupBy(x => SheetKey(x.System, x.Name, x.Unit, x.Quantity))
-            .ToDictionary(g => g.Key, g => g.ToArray());
+        // Explicit IDs never fall back to a composite key. Build that index
+        // only for a sheet that actually contains a row without an ID.
+        var byKey = rows.Any(r => r.PositionId is null)
+            ? candidates.GroupBy(x => SheetKey(x.System, x.Name, x.Unit, x.Quantity))
+                .ToDictionary(g => g.Key, g => g.ToArray())
+            : null;
         var result = new List<SheetDecision>(rows.Count);
         for (var i = 0; i < rows.Count; i++)
         {
@@ -107,7 +111,7 @@ public static partial class SqlServerProcurement
                     continue;
                 }
             }
-            else if (!byKey.TryGetValue(key, out var matches) || matches.Length == 0)
+            else if (byKey is null || !byKey.TryGetValue(key, out var matches) || matches.Length == 0)
             {
                 result.Add(Block("Строка не найдена; автоматическое добавление вне КП запрещено."));
                 continue;
@@ -185,7 +189,8 @@ public static partial class SqlServerProcurement
 
     private static (bool Locked, List<SheetCandidate> Candidates) SheetSnapshot(
         SqlConnection conn, SqlTransaction? tx, int contractId, int? rowLimit = null,
-        bool ownedSnapshot = false, CancellationToken token = default, IReadOnlyList<long>? invoiceTargets = null)
+        bool ownedSnapshot = false, CancellationToken token = default, IReadOnlyList<long>? invoiceTargets = null,
+        bool requireExactTargets = false)
     {
         token.ThrowIfCancellationRequested();
         bool locked;
@@ -252,7 +257,8 @@ public static partial class SqlServerProcurement
                 token.ThrowIfCancellationRequested();
                 var before = result.Count;
                 ReadCandidates(batch);
-                if (result.Count - before != batch.Length)
+                var received = result.Count - before;
+                if (received > batch.Length || (requireExactTargets && received != batch.Length))
                     throw new SqlWriteDependencyException("Изменился исходный состав счетов импорта.");
             }
         }
@@ -282,17 +288,28 @@ public static partial class SqlServerProcurement
         }, token);
     }
 
+    // A fully explicit sheet does not need unrelated contract rows. A mixed
+    // or composite sheet still needs the complete candidate set to prove uniqueness.
+    // Deduplicate only the read keys: the planner must still reject repeated input rows.
+    internal static long[]? ExplicitSheetPreviewIds(IReadOnlyList<SheetRow> rows)
+    {
+        if (rows.Count is < 1 or > MaxOwnedSheetRows || rows.Any(r => r.PositionId is not > 0))
+            return null;
+        return rows.Select(r => r.PositionId!.Value).Distinct().OrderBy(id => id).ToArray();
+    }
+
     private static OwnedSheetPlan CaptureOwnedSheetPlan(SqlConnection conn, SqlTransaction tx, int contractId,
         SqlWriteFeedCursor cursor, IReadOnlyList<SheetRow> rows, CancellationToken token,
         IReadOnlySet<long>? explicitInvoiceTargets = null)
     {
         token.ThrowIfCancellationRequested();
-        // Full initial preview still supports composite matches. Only the
-        // narrow invoice writer may replace this with its exact explicit IDs.
-        var targetsForRead=explicitInvoiceTargets is null ? null : RequireInvoiceCandidateIds(rows,explicitInvoiceTargets);
+        // Missing explicit IDs are row-level diagnostics during preview, but
+        // must reject an already prepared invoice operation during revalidation.
+        var targetsForRead=explicitInvoiceTargets is null ? ExplicitSheetPreviewIds(rows) :
+            RequireInvoiceCandidateIds(rows,explicitInvoiceTargets);
         var limit=targetsForRead is null ? MaxOwnedSheetCandidates + 1 : targetsForRead.Length + 1;
         var snapshot = SheetSnapshot(conn, tx, contractId, limit, ownedSnapshot: true, token:token,
-            invoiceTargets:targetsForRead);
+            invoiceTargets:targetsForRead, requireExactTargets:explicitInvoiceTargets is not null);
         if(explicitInvoiceTargets is not null &&
             (snapshot.Candidates.Count!=explicitInvoiceTargets.Count ||
                 !explicitInvoiceTargets.SetEquals(snapshot.Candidates.Select(c=>c.Id))))

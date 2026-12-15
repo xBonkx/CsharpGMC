@@ -91,6 +91,11 @@ internal static class SqlSchema32InvoiceImportChecks
             throw new InvalidOperationException("Blocked preview admitted a partial import.");
         }
         catch(SqlWriteDependencyException) { }
+        var duplicateRows=new[]{seed.Rows[0],seed.Rows[0]};
+        var duplicatePreview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,duplicateRows,seed.Cursor,default));
+        Check(duplicatePreview.Decisions.Count==2 && duplicatePreview.Decisions.All(d=>d.State=="BLOCKED") &&
+            duplicatePreview.Targets.Count==1 && duplicatePreview.NativeTargetProof=="" && Snapshot()==beforePreview,
+            "Deduplicated preview read keys must not deduplicate input decisions or authorize a write.");
         var preview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,seed.Rows,seed.Cursor,default));
         SqlServerProcurement.OwnedSheetInvoiceWrite Prepare()=>Await(SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(
             cs,nonce,preview,Guid.NewGuid(),session,Guid.NewGuid()));
