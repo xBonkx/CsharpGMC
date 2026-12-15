@@ -374,7 +374,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var proof=Source("GmcSmeta.Core/Db/SqlSupplierRequestProof.cs");
         Assert.Contains("originals.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions",proof);
         Assert.Contains("Chunk(SqlServerProcurement.MaxIncrementalBuyRows)",proof);
-        Assert.Contains("budget.Charge(reader, ordinal)",proof);
+        Assert.Contains("SqlServerProcurement.ChargeBuyRowText(reader, budget)",proof);
     }
 
     [Fact]
