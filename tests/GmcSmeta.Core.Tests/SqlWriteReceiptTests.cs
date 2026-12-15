@@ -234,6 +234,8 @@ public sealed class SqlWriteReceiptTests
             (DBNull.Value, hash),
             (intent.ClientSessionId, DBNull.Value),
             (Guid.NewGuid(), hash),
+            (Guid.Empty, hash),
+            (Guid.Empty, new byte[32]),
             (intent.ClientSessionId, new byte[32]),
             (intent.ClientSessionId, new byte[31])
         })
@@ -250,7 +252,7 @@ public sealed class SqlWriteReceiptTests
             else
             {
                 Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(reader, intent, Observe));
-                Assert.Equal(((byte[])identity.Hash).Length == 32, noMatchProven);
+                Assert.Equal((Guid)identity.Session != Guid.Empty && ((byte[])identity.Hash).Length == 32, noMatchProven);
             }
         }
 
