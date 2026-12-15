@@ -454,6 +454,13 @@ public partial class MainWindow : Window
     private void ShowPage(FrameworkElement? page)
     {
         RetainScopedShellBinding();
+        var nonce = ScopedShellNonce;
+        // A delayed or cached page must never change the admitted protocol.
+        // The owned legal card is modal; the embedded card is legacy only.
+        if (page is EstimateView estimate && estimate.ScopedNonce != nonce ||
+            page is DirectorView director && director.OwnedNonce != nonce ||
+            nonce is not null && page is AgreementCardView)
+            throw new InvalidOperationException("Изменился режим рабочего пространства. Откройте документ заново.");
         ++_estimateOpenGeneration; // Invalidate background navigation, including object/home switches.
         CancelNavigationRefresh();
         CancelEstimateCacheValidation();
@@ -1549,6 +1556,8 @@ public partial class MainWindow : Window
         {
             if (_estimateCache.TryGetValue(contractId, out cached))
             {
+                if (cached.ScopedNonce is not null || ScopedShellNonce is not null)
+                    throw new InvalidOperationException("Изменился режим редактора. Откройте документ заново.");
                 if (!showStages && !showActs && focusPosition is null && TryResumePendingCostQueue(doc, cached))
                     return;
                 // Show cached rows immediately, but block ALL commands, including
@@ -1644,6 +1653,7 @@ public partial class MainWindow : Window
                 _estimateCacheOrder.Remove(contractId);
             }
 
+            if (ScopedShellNonce is not null) return;
             TraceEstimateCache("estimate_cache_miss");
             var page = new EstimateView(_serverConn, doc, _sqlConnectionString!);
             CacheEstimate(contractId, page);
@@ -1723,7 +1733,8 @@ public partial class MainWindow : Window
     }
 
     private bool IsCurrentEstimateOpen(long request, int contractId, EstimateView cached) =>
-        !_startupClosed && request == _estimateOpenGeneration &&
+        !_startupClosed && ScopedShellNonce is null && cached.ScopedNonce is null &&
+        request == _estimateOpenGeneration &&
         _openDocumentId == contractId && ReferenceEquals(PageHost.Content, cached);
 
     // Both navigation and the editor use the same foreground, so a previous
