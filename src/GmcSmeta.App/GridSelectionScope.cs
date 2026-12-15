@@ -298,6 +298,35 @@ internal static class GridSelectionScope
         return fence.IsCurrent && isCurrent();
     }
 
+    // Full-row tables already resolve semantic identities before rebind.
+    // Reuse the same synchronous collection/column/owner fence and validate
+    // live row references once, including large selected blocks.
+    internal static bool RestoreResolvedRows<T>(DataGrid grid, IReadOnlyList<T> selected,
+        T? primary, T? current, DataGridColumn? column, Func<bool> isCurrent) where T : class
+    {
+        using var fence = new CellRestoreFence(grid, isCurrent);
+        if (!fence.IsCurrent) return false;
+        var wanted = selected.Cast<object>().ToHashSet(ReferenceEqualityComparer.Instance);
+        if (primary is not null) wanted.Add(primary);
+        if (current is not null) wanted.Add(current);
+        var missing = MissingCurrentRows(grid, wanted);
+        if (!fence.IsCurrent) return false;
+        if (primary is not null && missing?.Contains(primary) != true &&
+            !ReferenceEquals(grid.SelectedItem, primary))
+            grid.SelectedItem = primary;
+        foreach (var row in selected)
+        {
+            if (!fence.IsCurrent) return false;
+            if (missing?.Contains(row) != true && !IsSelectedRow(grid, row))
+                grid.SelectedItems.Add(row);
+        }
+        if (!fence.IsCurrent) return false;
+        if (current is not null && missing?.Contains(current) != true &&
+            (!ReferenceEquals(grid.CurrentCell.Item, current) || !ReferenceEquals(grid.CurrentCell.Column, column)))
+            RestoreCurrentCell(grid, current, column);
+        return fence.IsCurrent;
+    }
+
     internal static bool RestoreCell(DataGrid grid, object item, DataGridColumn column)
     {
         var cell = new DataGridCellInfo(item, column);
