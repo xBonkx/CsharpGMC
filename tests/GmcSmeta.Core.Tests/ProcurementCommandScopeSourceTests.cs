@@ -89,8 +89,25 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("_pendingScopedBuy is { Result: null }", load);
         Assert.Contains("_scopedBuySnapshot = scoped;", load);
         Assert.Contains("ClearScopedBuyPending();", owner);
-        Assert.Contains("await queue.EnqueueScoped(pending.Command, _scopedBuyOrder.Reserve())", owner);
-        Assert.Contains("await queue.SealScopedAndDrainAsync()", owner);
+        var submit = owner[owner.IndexOf("private bool SubmitScopedBuyPrepared(", StringComparison.Ordinal)..
+            owner.IndexOf("private static IEnumerable<string> ScopedSupplierNames", StringComparison.Ordinal)];
+        var guard = submit.IndexOf("!observed.IsCompletedContinuationOf(basis.Cursor)", StringComparison.Ordinal);
+        var pending = submit.IndexOf("_pendingScopedBuy = pending;", StringComparison.Ordinal);
+        var reserve = submit.IndexOf("reservation = _scopedBuyOrder.Reserve();", StringComparison.Ordinal);
+        var enqueue = submit.IndexOf("queue.EnqueueScoped(pending.Command, reservation)", StringComparison.Ordinal);
+        var finish = submit.IndexOf("CompleteScopedBuyAsync(pending, FinishScopedBuyQueueAsync", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && pending > guard && reserve > pending && enqueue > reserve && finish > enqueue);
+        Assert.Contains("owner.Closing += ScopedBuyOwnerClosing;", submit[pending..reserve]);
+        Assert.Contains("reservation?.DiscardIfUnused()", submit);
+        Assert.Contains("reservation is null || !reservation.HasQueueAdmission", submit);
+        Assert.Contains("completion.IsCompletedSuccessfully", submit);
+        Assert.Contains("Saved: false, UnknownCommit: false, ScopedResult: null", submit);
+        Assert.Contains("await queue.SealScopedAndDrainAsync().ConfigureAwait(false)", submit);
+        var recovery = owner[owner.IndexOf("private Task RecoverScopedBuyAsync()", StringComparison.Ordinal)..];
+        Assert.Contains("CompleteScopedBuyAsync(pending) : Task.CompletedTask", recovery);
+        Assert.Contains("var ack = await dispatch;", recovery);
+        Assert.DoesNotContain("EnqueueScoped(", recovery);
+        Assert.DoesNotContain("_scopedBuyOrder.Reserve()", recovery);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32", owner);
         Assert.Contains("pending.Result", owner);
         Assert.Contains("command.AdvanceConfirmed(_scopedBuySession", owner);

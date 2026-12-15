@@ -94,7 +94,9 @@ public partial class ProcurementPane
         if (!(structural ? CanStartScopedExtraDeletion : CanStartScopedBuyCell) || !ReferenceEquals(basis, _scopedBuySnapshot) ||
             command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate) ||
             command.Intent.ClientSessionId != _scopedBuySession || command.Intent.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
-            Window.GetWindow(this) is not { } owner) return false;
+            basis.Cursor.IsPartial || _scopedBuyHistoryCursor is not { IsPartial: false } observed ||
+            !observed.IsCompletedContinuationOf(basis.Cursor) ||
+            Window.GetWindow(this) is not { IsLoaded: true } owner) return false;
         // A history command belongs to exactly the selected local step, not
         // whatever happens to be on the top of the stack when SQL returns.
         if (direction is not (0 or -1 or 1) ||
@@ -103,11 +105,55 @@ public partial class ProcurementPane
                 !CanScopedBuyHistory(direction < 0) ||
                 !ReferenceEquals(ScopedBuyHistoryTop(direction < 0), historySource))) return false;
         if (command.Intent.Changes.All(c => c.Expected.Equals(c.Desired))) return direction == 0;
+        // Reserve and transfer on the UI action, before yielding to a tab
+        // change or another edit. The queue performs SQL on its own worker.
+        ContractCellSaveQueue queue;
+        try
+        {
+            queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedBuySession, basis.Cursor.ProtocolEpoch,
+                c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString, c))));
+        }
+        catch (Exception ex) { SetStatus("Запись не отправлена: " + ex.Message); return false; }
+
         var pending = new ScopedBuyPending(command, basis.Cursor, owner, direction, HistorySource: historySource);
         _pendingScopedBuy = pending;
         owner.Closing += ScopedBuyOwnerClosing;
-        _ = CompleteScopedBuyAsync(pending, dispatch: true);
+        OrderedWriteGate.Ticket? reservation = null;
+        Task<ContractCellSaveQueue.Receipt> completion;
+        try
+        {
+            reservation = _scopedBuyOrder.Reserve();
+            completion = queue.EnqueueScoped(pending.Command, reservation);
+        }
+        catch (Exception ex)
+        {
+            reservation?.DiscardIfUnused();
+            if (reservation is null || !reservation.HasQueueAdmission)
+            {
+                ClearScopedBuyPending();
+                SetStatus("Запись не отправлена: " + ex.Message);
+                return false;
+            }
+            // After transfer, only the FIFO owns the ticket. An exceptional
+            // outcome is resolved by journal reconciliation, never resubmission.
+            completion = Task.FromException<ContractCellSaveQueue.Receipt>(ex);
+        }
+        if (completion.IsCompletedSuccessfully && completion.Result is { Saved: false, UnknownCommit: false, ScopedResult: null } refusal)
+        {
+            _ = queue.SealScopedAndDrainAsync();
+            ClearScopedBuyPending();
+            SetStatus(refusal.Error ?? "Запись не отправлена.");
+            return false;
+        }
+        _ = CompleteScopedBuyAsync(pending, FinishScopedBuyQueueAsync(queue, completion));
         return true;
+    }
+
+    private static async Task<ContractCellSaveQueue.Receipt> FinishScopedBuyQueueAsync(
+        ContractCellSaveQueue queue, Task<ContractCellSaveQueue.Receipt> completion)
+    {
+        try { return await completion.ConfigureAwait(false); }
+        finally { await queue.SealScopedAndDrainAsync().ConfigureAwait(false); }
     }
 
     private static IEnumerable<string> ScopedSupplierNames(SqlServerProcurement.ScopedBuySnapshot basis) =>
@@ -448,9 +494,9 @@ public partial class ProcurementPane
 
     private Task RecoverScopedBuyAsync() =>
         _pendingScopedBuy is { } pending && !_batchBusy
-            ? CompleteScopedBuyAsync(pending, dispatch: false) : Task.CompletedTask;
+            ? CompleteScopedBuyAsync(pending) : Task.CompletedTask;
 
-    private async Task CompleteScopedBuyAsync(ScopedBuyPending pending, bool dispatch)
+    private async Task CompleteScopedBuyAsync(ScopedBuyPending pending, Task<ContractCellSaveQueue.Receipt>? dispatch = null)
     {
         var nonce = _scopedBuyNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
         _batchBusy = true;
@@ -461,15 +507,11 @@ public partial class ProcurementPane
             CancelMovementHistory();
             UpdateScopedBuyGrid();
             UpdateHistoryButtons();
-            SetStatus(dispatch ? "Фоновая запись закупок…" : "Сверка записи закупок…");
+            SetStatus(dispatch is not null ? "Фоновая запись закупок…" : "Сверка записи закупок…");
             var result = pending.Result;
-            if (dispatch)
+            if (dispatch is not null)
             {
-                var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedBuySession, pending.Cursor.ProtocolEpoch,
-                    c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString, c))));
-                ContractCellSaveQueue.Receipt ack;
-                try { ack = await queue.EnqueueScoped(pending.Command, _scopedBuyOrder.Reserve()); }
-                finally { await queue.SealScopedAndDrainAsync(); }
+                var ack = await dispatch;
                 result = ack.ScopedResult;
                 if (!ack.Saved && !ack.UnknownCommit && result is null)
                 {
