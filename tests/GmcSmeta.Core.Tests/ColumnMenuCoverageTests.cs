@@ -81,6 +81,29 @@ public sealed class ColumnMenuCoverageTests
     }
 
     [Fact]
+    public void ColumnCommandsRejectARealizedEditorEvenWithoutAPendingCollectionTransaction()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var menu = File.ReadAllText(Path.Combine(app, "TableColumnMenu.cs"));
+        var gateStart = menu.IndexOf("bool CanChange(DataGrid grid)", StringComparison.Ordinal);
+        var gateEnd = menu.IndexOf("internal static string Title", gateStart, StringComparison.Ordinal);
+        var gate = menu[gateStart..gateEnd];
+        Assert.Contains("grid.IsEnabled", gate);
+        Assert.Contains("!GridEditInteraction.HasPendingEdit(grid)", gate);
+        Assert.Contains("GridEditInteraction.EditingCellContent(grid) is null", gate);
+        Assert.DoesNotContain("IsKeyboardFocusWithin", gate);
+        Assert.Contains("if (CanChange(grid)) open(grid);", menu);
+        Assert.Contains("private bool Ready() => !_applying && CanChange(grid) && SameColumns();", menu);
+
+        var estimate = File.ReadAllText(Path.Combine(app, "EstimateView.xaml.cs"));
+        var entry = estimate.IndexOf("private void ShowEstimateColumns(", StringComparison.Ordinal);
+        var end = estimate.IndexOf("private void ToggleTotals_Click(", entry, StringComparison.Ordinal);
+        var route = estimate[entry..end];
+        Assert.Contains("if (_detached || !TableColumnMenu.CanChange(EstimateGrid)) return;", route);
+        Assert.Contains("bool Current() => !_detached && TableColumnMenu.CanChange(EstimateGrid)", route);
+    }
+
+    [Fact]
     public void EstimateAndOrdinaryTablesShareMenuPresentationButKeepTheirOwnPolicies()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

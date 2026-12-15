@@ -1468,7 +1468,7 @@ public partial class EstimateView : UserControl
 
     private void ShowEstimateColumns(FrameworkElement anchor, PlacementMode placement, bool includePurchase)
     {
-        if (HasActiveEstimateEdit() || _detached) return;
+        if (_detached || !TableColumnMenu.CanChange(EstimateGrid)) return;
         var menu = new ContextMenu { PlacementTarget = anchor, Placement = placement };
         bool Allowed(DataGridColumn c) => EstimateGrid.Columns.Contains(c) &&
             (_inlineStageIds.ContainsKey(c) ||
@@ -1478,7 +1478,7 @@ public partial class EstimateView : UserControl
             c == BasisColumn && _estimate?.Form == "r4";
         var snapshot = EstimateGrid.Columns.Where(Allowed).OrderBy(c => c.DisplayIndex).ToArray();
         var protectedSnapshot = snapshot.Where(Protected).ToHashSet();
-        bool Current() => !_detached && !HasActiveEstimateEdit() &&
+        bool Current() => !_detached && TableColumnMenu.CanChange(EstimateGrid) &&
             snapshot.ToHashSet().SetEquals(EstimateGrid.Columns.Where(Allowed)) &&
             protectedSnapshot.SetEquals(snapshot.Where(Protected));
         bool Editable(DataGridColumn c) => Allowed(c) && !Protected(c);

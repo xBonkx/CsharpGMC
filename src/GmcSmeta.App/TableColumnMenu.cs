@@ -169,8 +169,11 @@ public static class TableColumnMenu
         return null;
     }
 
-    private static bool CanChange(DataGrid grid) =>
-        grid.IsEnabled && !GridEditInteraction.HasPendingEdit(grid);
+    // A realized cell can still own its editor even after focus or the
+    // collection transaction changes. Check both before any layout command.
+    internal static bool CanChange(DataGrid grid) =>
+        grid.IsEnabled && !GridEditInteraction.HasPendingEdit(grid) &&
+        GridEditInteraction.EditingCellContent(grid) is null;
 
     internal static string Title(DataGridColumn column)
     {
