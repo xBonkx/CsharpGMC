@@ -119,8 +119,10 @@ internal sealed class SqlActChargeOriginal
                   N'gmc_kp_archived:'+CONVERT(nvarchar(32),b.id)))
         """;
 
+    // SQL string equality pads trailing spaces; only native empty form is
+    // admitted here, never a whitespace-only or otherwise unsupported tag.
     internal const string DocumentEligibility = DocumentOwnerEligibility + " " + """
-              AND c.form=N''
+              AND DATALENGTH(c.form)=0
               AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
                  (N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id),
                   N'ks3_optional_deductions:v1:'+CONVERT(nvarchar(32),g.id),
