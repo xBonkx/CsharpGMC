@@ -56,7 +56,8 @@ public partial class EstimateView
         OwnedSummarySnapshot? owned = null, IReadOnlySet<string>? kinds = null)
     {
         using var bind = StartupTrace.Measure("embedded_summary_bind");
-        PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);
+        // Do not admit edits during synchronous row/selection notifications.
+        _summaryRevision = "";
         _costSummaryData = data;
         _summaryPreparedProjection = prepared;
         _summaryMissingIndex = prepared.Missing;
@@ -66,7 +67,9 @@ public partial class EstimateView
         if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
         SummaryFillSystemFilter();
         SummaryRebuild();
+        PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);
         _summaryRevision = revision;
+        SummaryUpdateTransferButton();
     }
 
     private void PublishSummaryEvidence(string revision, CellWriteBaseline? baseline,
@@ -84,13 +87,27 @@ public partial class EstimateView
         _summaryFeedKinds = kinds;
     }
 
+    private void RevokeScopedSummaryRead()
+    {
+        _summaryRevision = "";
+        _scopedSummaryCursor = _scopedSummaryOwner = null;
+        _scopedSummaryNumbers = null;
+        _scopedSummaryArticles = null;
+        _scopedSummaryTransfer = null;
+        // The last observed journal identity is retained for the next full read.
+        SummaryUpdateTransferButton();
+        UpdateUndoButtons();
+    }
+
     private bool CanPollScopedSummary() =>
         _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
         SummaryPanel.IsVisible && _visibleEstimateMode == "summary" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
         !_reloadTimer.IsEnabled && CanTransferDocument && SummarySnapshotReady &&
         !_summarySearchProjection.IsPending && !_summaryProjection.IsPending &&
-        !_summaryCellWorkerActive && _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) && !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
+        !_summaryCellWorkerActive && _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) &&
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
+        !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
 
     private async Task PollScopedSummaryAsync()
     {
@@ -111,30 +128,33 @@ public partial class EstimateView
         var cache = CaptureSummaryPreparationCache();
         var published = ReferenceEquals(_summaryIndexedData, previous) &&
             ReferenceEquals(_summaryPublishedAmounts?.Data, previous);
+        var retained = _summaryFeedObserved;
         bool OwnerCurrent() => !token.IsCancellationRequested && CanPollScopedSummary() &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             ReferenceEquals(owner, _scopedCursor);
         bool OriginalCurrent() => OwnerCurrent() && _summaryLoadVersion == version &&
             _summaryFeedVisit == visit && _summaryRevision == revision &&
-            ReferenceEquals(displayed, _scopedSummaryCursor) && ReferenceEquals(previous, _costSummaryData);
+            ReferenceEquals(displayed, _scopedSummaryCursor) && ReferenceEquals(previous, _costSummaryData) &&
+            ReferenceEquals(retained, _summaryFeedObserved);
         try
         {
             var sameBasis = ReferenceEquals(_summaryFeedBasis, displayed);
-            var observed = sameBasis ? _summaryFeedObserved ?? displayed : displayed;
+            var observed = sameBasis ? retained ?? displayed : displayed;
             var kinds = sameBasis ? _summaryFeedKinds : null;
             var result = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
             {
                 var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                     probeCursor: observed, probeKinds: kinds);
-                var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)
+                var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
+                    checkpoint.Cursor.IsCompletedContinuationOf(observed)
                     ? ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint.Cursor, checkpoint.EnabledKinds, ct) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!OriginalCurrent()) return;
-            if (!result.Checkpoint.Cursor.IsCompletedContinuationOf(owner))
+            if (!result.Checkpoint.Cursor.IsCompletedContinuationOf(owner) ||
+                !result.Checkpoint.Cursor.IsCompletedContinuationOf(observed))
             {
-                _summaryRevision = "";
-                SummaryUpdateTransferButton();
+                RevokeScopedSummaryRead();
                 SetStatus("Изменилось поколение S-01. Повторно откройте документ для обновления сводной.", true);
                 return;
             }
@@ -162,8 +182,9 @@ public partial class EstimateView
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (OriginalCurrent())
-                SetStatus("Сводная: не удалось проверить изменения — " + ex.Message, true);
+            if (!OriginalCurrent()) return;
+            RevokeScopedSummaryRead();
+            SetStatus("Сводная: не удалось проверить изменения. Обновите документ — " + ex.Message, true);
         }
         finally
         {
