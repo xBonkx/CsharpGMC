@@ -193,6 +193,18 @@ internal static class GridSelectionScope
             fence, targetsValidated: true);
     }
 
+    // Detached paste already knows the exact row instances. Use the same
+    // fence for its keyboard anchor and selection diff instead of clearing a
+    // newer view's selection from an abandoned callback.
+    internal static void ReplaceResolvedCellsAndCurrent(DataGrid grid, IEnumerable<DataGridCellInfo> cells,
+        DataGridCellInfo current, Func<bool> isCurrent)
+    {
+        using var fence = new CellRestoreFence(grid, isCurrent);
+        if (!fence.IsCurrent) return;
+        if (!RestoreCurrentCell(grid, current.Item, current.Column)) return;
+        ReplaceCells(grid, cells, fence);
+    }
+
     private sealed class CellReferenceComparer : IEqualityComparer<DataGridCellInfo>
     {
         internal static readonly CellReferenceComparer Instance = new();

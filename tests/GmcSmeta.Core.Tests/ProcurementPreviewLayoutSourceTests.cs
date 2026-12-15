@@ -67,8 +67,33 @@ public sealed class ProcurementPreviewLayoutSourceTests
         var mutation = source.IndexOf("target.Property.SetValue(", StringComparison.Ordinal);
         Assert.True(plan >= 0 && mutation > plan);
         Assert.Contains("GridSelectionScope.IsCurrentVisibleCell(grid, anchor)", source);
-        Assert.Contains("GridSelectionScope.RestoreCurrentCell(grid, anchor.Item, anchor.Column)", source);
-        Assert.Contains("GridSelectionScope.RestoreCell(grid, targetRow, targetColumn)", source);
+        Assert.Contains("GridSelectionScope.ReplaceResolvedCellsAndCurrent(grid, cells, anchor, SameView)", source);
         Assert.DoesNotContain("SqlServer", source);
+    }
+
+    [Fact]
+    public void RangePasteCannotRestoreSelectionIntoASupersedingView()
+    {
+        var source = Source("PreviewGridPaste.cs");
+        var capture = source.IndexOf("var source = grid.ItemsSource;", StringComparison.Ordinal);
+        var commit = source.IndexOf("GridEditInteraction.TryCommitEditor(grid)", StringComparison.Ordinal);
+        var validate = source.IndexOf("if (!SameView() ||", StringComparison.Ordinal);
+        var mutation = source.IndexOf("target.Property.SetValue(", StringComparison.Ordinal);
+        var refresh = source.IndexOf("grid.Items.Refresh();", StringComparison.Ordinal);
+        var restore = source.IndexOf("GridSelectionScope.ReplaceResolvedCellsAndCurrent(", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && commit > capture && validate > commit &&
+            mutation > validate && refresh > mutation && restore > refresh);
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, source)", source);
+        Assert.Contains("!GridEditInteraction.HasPendingEdit(grid)", source);
+        Assert.DoesNotContain("grid.SelectedCells.Clear()", source);
+
+        var selection = Source("GridSelectionScope.cs");
+        var fenced = selection.IndexOf("internal static void ReplaceResolvedCellsAndCurrent", StringComparison.Ordinal);
+        Assert.True(fenced >= 0);
+        var range = selection[fenced..selection.IndexOf("private sealed class CellReferenceComparer", fenced, StringComparison.Ordinal)];
+        Assert.Contains("new CellRestoreFence(grid, isCurrent)", range);
+        Assert.Contains("if (!fence.IsCurrent) return;", range);
+        Assert.Contains("ReplaceCells(grid, cells, fence)", range);
+        Assert.Contains("RestoreCurrentCell(grid, current.Item, current.Column)", range);
     }
 }

@@ -110,6 +110,13 @@ internal static class GridSelectionScopeChecks
             new[] { staleCell, new DataGridCellInfo(b, first) }, () => true) &&
             grid.SelectedCells.Count == 1,
             "Shared restore must reject foreign rows and preserve existing cells.");
+        var oldCell = new DataGridCellInfo(b, first);
+        var supersedingCell = new DataGridCellInfo(c, first);
+        GridSelectionScope.ReplaceResolvedCellsAndCurrent(grid, new[] { supersedingCell }, oldCell,
+            () => grid.SelectedCells.Contains(oldCell));
+        Require(!grid.SelectedCells.Contains(oldCell) && !grid.SelectedCells.Contains(supersedingCell),
+            "A paste selection retired by its first removal must not publish the remaining cells.");
+        Require(GridSelectionScope.RestoreCell(grid, b, first), "Restore old test selection.");
         var captured = GridSelectionScope.CaptureCells<Row>(grid, row => row.Name == "B" ? 2L : 1L);
         var replacement = new Row("B2");
         grid.ItemsSource = new[] { a, replacement, c };

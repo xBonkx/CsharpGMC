@@ -43,11 +43,14 @@ internal static class PreviewGridPaste
             grid.SelectionUnit != DataGridSelectionUnit.Cell) return false;
         if (!TryParse(text, out var values)) { error = "Нужен прямоугольный диапазон до 10 000 ячеек."; return false; }
         var anchor = grid.CurrentCell;
+        var source = grid.ItemsSource;
+        bool SameView() => ReferenceEquals(grid.ItemsSource, source) && grid.IsEnabled && !grid.IsReadOnly &&
+            grid.SelectionUnit == DataGridSelectionUnit.Cell && !GridEditInteraction.HasPendingEdit(grid);
         if (!GridEditInteraction.TryCommitEditor(grid))
         { error = "Сначала исправьте текущую ячейку."; return false; }
-        if (!ReferenceEquals(grid.CurrentCell.Item, anchor.Item) ||
+        if (!SameView() || !ReferenceEquals(grid.CurrentCell.Item, anchor.Item) ||
             !ReferenceEquals(grid.CurrentCell.Column, anchor.Column) ||
-            !GridSelectionScope.IsCurrentVisibleCell(grid, anchor) || grid.IsReadOnly || !grid.IsEnabled)
+            !GridSelectionScope.IsCurrentVisibleCell(grid, anchor))
         { error = "Начальная ячейка изменилась."; return false; }
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).OrderBy(c => c.DisplayIndex).ToArray();
         int col = Array.IndexOf(columns, anchor.Column), row = grid.Items.IndexOf(anchor.Item);
@@ -90,11 +93,9 @@ internal static class PreviewGridPaste
         var affectedRows = targets.Select(t => t.Row).Distinct<T>(ReferenceEqualityComparer.Instance).ToArray();
         foreach (var target in targets) target.Property.SetValue(target.Row, target.Value);
         grid.Items.Refresh();
-        grid.SelectedCells.Clear();
-        GridSelectionScope.RestoreCurrentCell(grid, anchor.Item, anchor.Column);
-        foreach (var targetRow in affectedRows)
-            foreach (var targetColumn in columns.Skip(col).Take(values[0].Count))
-                GridSelectionScope.RestoreCell(grid, targetRow, targetColumn);
+        var affectedColumns = columns.Skip(col).Take(values[0].Count);
+        var cells = affectedRows.SelectMany(row => affectedColumns.Select(column => new DataGridCellInfo(row, column)));
+        GridSelectionScope.ReplaceResolvedCellsAndCurrent(grid, cells, anchor, SameView);
         error = "";
         return true;
     }
