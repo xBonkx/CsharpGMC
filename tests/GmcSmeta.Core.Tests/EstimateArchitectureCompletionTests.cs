@@ -46,6 +46,9 @@ public sealed class EstimateArchitectureCompletionTests
         Assert.Contains("pinned.Row.GroupMemberIds.SequenceEqual(pinned.Ids)", formulas);
         Assert.Contains("!ReferenceEquals(original, current)", formulas);
         Assert.Contains("(_formulaWasScoped || _scopedReadNonce is not null)", formulas);
+        Assert.Contains("if (_formulaWasScoped && !scoped)", formulas);
+        Assert.Contains("row.IsPendingInsert || !_rows.Contains(row) || !EstimateGrid.Columns.Contains(cell.Column)", formulas);
+        Assert.Contains("!EstimateGrid.Columns.Contains(pick.Column)", formulas);
         Assert.Contains("if (!scoped) EndEstimateFormulaEdit();", formulas);
         Assert.Contains("pinned.Editor.SetCurrentValue(TextBox.TextProperty, pinned.DisplayInput)", formulas);
         Assert.Contains("_formulaRevision = _formulaWasScoped ? null", formulas);
