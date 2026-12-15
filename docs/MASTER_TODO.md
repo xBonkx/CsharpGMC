@@ -1,3 +1,5 @@
+16.12.2026 — R63.01 (№ 1150): startup/navigation без обходного writer закрыт по реализации и статической сверке; R63 остаётся открытым, родительские статусы без повышения. [Доказательства и остаток](S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026 — R59.07 (№ 041) PARTIAL / RELEASED (s01-r5907-buy-refresh-1612-c29f): [PR #208 / main 43ad535e](https://github.com/xBonkx/CsharpGMC/pull/208) — Закупки: focus-independent editor fence for poll/filter/full and sparse readback/cache lifecycle, idle row settlement and reentrant publication guard. Confirmed receipt retained; no SQL/FIFO/replay changes. 27/27 static checks, 8/8 main product/test blobs and merged pattern verified. Build/xUnit/live SQL/WPF unavailable. Other owners and estimate full-publication fallback remain open. [Evidence](S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026 — R62.01 (№ 1149, бывший 043): реализация explicit owned startup закрыта статически, [код bcc907e6](https://github.com/xBonkx/CsharpGMC/commit/bcc907e64eed83a124fcc8caec5c8f5f3b797d78); R62/родительские статусы без повышения, приёмка открыта. [Доказательства и остаток](S1_REMAINING_STEPS_20261214.md).
