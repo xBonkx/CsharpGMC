@@ -326,6 +326,35 @@ public sealed class SqlWriteSchemaReviewTests
         Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report with { Columns = invalid }));
     }
 
+    [Theory]
+    [InlineData("positions", "pk", "primary identity: positions")]
+    [InlineData("procurement", "uq_position", "unique procurement position identity")]
+    [InlineData("tags", "uq_key", "unique tag key identity")]
+    public void HypotheticalIndexesDoNotEstablishEnforcedIdentity(string table, string index, string reason)
+    {
+        var report = new Report(Healthy(), Columns(), Composite(), Keys(), [], []);
+        RequireSyntheticInstallShape(report);
+        var invalid = report.Indexes.Select(i => i.Table == table && i.Index == index
+            ? i with { Hypothetical = true } : i).ToArray();
+        Assert.Contains(Assess(report.Environment, report.Columns, report.ForeignKeys, invalid, report.Triggers),
+            b => b.Contains(reason, StringComparison.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report with { Indexes = invalid }));
+    }
+
+    [Fact]
+    public void EnabledUniqueIndexCannotSilentlySkipConflictingInsert()
+    {
+        var report = new Report(Healthy(), Columns(), Composite(), Keys(), [], []);
+        var extra = new IndexColumn("tags","extra_unique","name",1,false,true,false,false,false)
+            { IgnoreDuplicateKey = true };
+        var invalid = report.Indexes.Append(extra).ToArray();
+        Assert.Contains("Unreviewed IGNORE_DUP_KEY: tags.extra_unique",
+            Assess(report.Environment, report.Columns, report.ForeignKeys, invalid, report.Triggers));
+        Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report with { Indexes = invalid }));
+        RequireSyntheticInstallShape(report with { Indexes = report.Indexes.Append(extra with { Disabled = true }).ToArray() });
+        RequireSyntheticInstallShape(report with { Indexes = report.Indexes.Append(extra with { Hypothetical = true }).ToArray() });
+    }
+
     [Fact]
     public void SyntheticInstallerChecksStructureWithoutTrustingDiagnosticText()
     {
