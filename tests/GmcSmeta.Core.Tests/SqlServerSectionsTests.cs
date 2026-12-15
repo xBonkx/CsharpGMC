@@ -152,6 +152,10 @@ public sealed class SqlServerSectionsTests
         Assert.Contains("RequireDocumentBaseline(conn, tx", wrapper);
         Assert.Contains("KpArchiveExistsForContractSql", wrapper);
         Assert.Contains("INSERT INTO dbo.change_log", wrapper);
+        Assert.Contains("SqlDmlCount.Execute(log)", wrapper);
+        var terminal = wrapper.IndexOf("VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted)", StringComparison.Ordinal);
+        Assert.True(terminal > wrapper.IndexOf("SqlDmlCount.Execute(update)", StringComparison.Ordinal));
+        Assert.True(terminal < wrapper.IndexOf("DocumentWriteReceipt(conn, tx", StringComparison.Ordinal));
         Assert.Contains("DocumentWriteReceipt(conn, tx", wrapper);
         Assert.Contains("tx.Commit()", wrapper);
         Assert.DoesNotContain("INSERT INTO dbo.systems", wrapper);
@@ -168,6 +172,15 @@ public sealed class SqlServerSectionsTests
         Assert.Contains("sy.id=@id", dml);
         Assert.Contains("CONVERT(varbinary(max),CONVERT(nvarchar(max),sy.name))", dml);
         Assert.Contains("sy.parent_id IS NULL AND @parent IS NULL", dml);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(reader.GetDouble(4))", sql);
+        Assert.Contains("ReadNativeSectionEntry(r)", wrapper);
+        Assert.Contains("actual.Native != expectedNative", sql);
+        Assert.Contains("actual.Order != order", sql);
+        Assert.Contains("inserted.OrderedRows.Count != original.Count + 1", sql);
+        Assert.Contains("c.object_id=@object AND c.locked=0", sql);
+        Assert.Contains("WHERE p.system_id=@id", sql);
+        Assert.Contains("WHERE linked.parent_id=@id", sql);
+        Assert.Contains("WHERE linked.stage_sys_src=@id", sql);
         Assert.DoesNotContain("Commit(", dml);
         Assert.DoesNotContain("meta.rev", dml);
     }
@@ -181,7 +194,8 @@ public sealed class SqlServerSectionsTests
         var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerSections.cs"))
             .Replace("\r\n", "\n");
         Assert.Equal(2, sql.Split("RequireDocumentBaseline(conn, tx, (int)contractId, expectedRevision, currentRev, documentBaseline)").Length - 1);
-        Assert.Equal(2, sql.Split("SqlServerWorkspace.KpArchiveExistsForContractSql").Length - 1);
+        // AddSection admission and terminal readback, plus RenameSection admission.
+        Assert.Equal(3, sql.Split("SqlServerWorkspace.KpArchiveExistsForContractSql").Length - 1);
         Assert.Equal(2, sql.Split("var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);\n        tx.Commit();").Length - 1);
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Sections.cs"));
         Assert.Contains("name, subsection, anchorId, revision, baseline", ui);
