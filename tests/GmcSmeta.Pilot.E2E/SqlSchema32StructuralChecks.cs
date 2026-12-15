@@ -223,6 +223,105 @@ internal static class SqlSchema32StructuralChecks
         Check(refresh.Next is null && refresh.Readback.State==SqlNoteFeedRefreshState.RequiresResync && gate.Reject(refresh.Readback),
             "Transfer must invalidate financial context.");
         gate.Close();
+        // Manual system amounts use the same admitted adapter and native
+        // scalar DML, including an unpriced system not selected by transfer.
+        // Fixture setup/cleanup remains under the owned protocol guard.
+        long unpricedSystem;
+        using(var setup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=setup.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(setup,tx,SqlSystemSmrTransferCommand.FixtureKind,contract);
+            using var insert=new SqlCommand("""
+                INSERT dbo.systems(contract_id,name,[order],smr_amount)
+                    OUTPUT inserted.id VALUES(@doc,N'S1 direct unpriced system',999,NULL);
+                """,setup,tx);
+            insert.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            unpricedSystem=Convert.ToInt64(insert.ExecuteScalar());
+            tx.Commit();
+        }
+        var pricedSystem=transferBasis.Entries.Single().Id;
+        SqlSystemSmrTransferOriginal Direct(long id)=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlSystemSmrTransferOriginal.Read(conn,tx,contract,ct,
+                schema32Fixture:true,directSystemId:id),default));
+        SqlSystemSmrTransferCommand DirectEdit(SqlSystemSmrTransferOriginal original,decimal? value,Guid owner)=>
+            SqlSystemSmrTransferCommand.CreateOwnedDirect(nonce,original,Guid.NewGuid(),owner,value);
+        var pricedOriginal=Direct(pricedSystem);
+        var unpricedOriginal=Direct(unpricedSystem);
+        Check(pricedOriginal.Entries.Single().Original.Equals(SqlWriteValue.From(25d)) &&
+            unpricedOriginal.Entries.Single().Original.Value is null &&
+            Transfer().Entries.All(entry=>entry.Id!=unpricedSystem),
+            "Direct original lost native amount or unpriced system.");
+        var directEdit=DirectEdit(pricedOriginal,31.25m,session);
+        var peerEdit=DirectEdit(unpricedOriginal,7.5m,peer);
+        Check(directEdit.Intent.Changes.Count==1 &&
+            directEdit.Intent.Changes.Single().Target==new SqlWriteTarget(SqlWriteEntity.System,pricedSystem,"smr_amount") &&
+            !directEdit.PrepareScope(directEdit.Intent).ConflictsWith(peerEdit.PrepareScope(peerEdit.Intent)) &&
+            !directEdit.PrepareScope(directEdit.Intent).ConflictsWith(same.PrepareScope(same.Intent)),
+            "Direct system scopes are not independent or own a mode write.");
+        var staleDirect=DirectEdit(pricedOriginal,55m,peer);
+        var directAck=Applied(directEdit.Intent,directEdit);
+        var peerAck=Applied(peerEdit.Intent,peerEdit);
+        Check(directAck.Receipt?.Changes.Count==1 &&
+            Execute(staleDirect.Intent,staleDirect).State==SqlWriteExecutionState.Rejected &&
+            Direct(pricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(31.25d)) &&
+            Direct(unpricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(7.5d)),
+            "Direct system CAS or independent unpriced write failed.");
+        current=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
+        Check(current.Summary.DocumentTotals?.Smr==38.75m &&
+            Transfer().Identity.SmrMode.Equals(SqlWriteValue.From("systems")),
+            "Direct amounts did not feed canonical system totals.");
+        var directUndo=directEdit.CreateInverse(session,directAck,Guid.NewGuid());
+        var directUndone=Applied(directUndo.Intent,directUndo);
+        Check(Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original) &&
+            Direct(unpricedSystem).Entries.Single().Original.Equals(SqlWriteValue.From(7.5d)),
+            "Direct Undo changed peer system amount.");
+        var directRedo=directUndo.CreateInverse(session,directUndone,Guid.NewGuid());
+        var directRedone=Applied(directRedo.Intent,directRedo);
+        var directRestore=directRedo.CreateInverse(session,directRedone,Guid.NewGuid());
+        Applied(directRestore.Intent,directRestore);
+        var peerUndo=peerEdit.CreateInverse(peer,peerAck,Guid.NewGuid());
+        Applied(peerUndo.Intent,peerUndo);
+        Check(Direct(unpricedSystem).Entries.Single().Original.Value is null &&
+            Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original),
+            "Direct history did not restore native NULL/float.");
+        // Audit fault must not manufacture a correct receipt before triggers.
+        var directFault=DirectEdit(Direct(pricedSystem),42m,session);
+        var directPrepared=SqlWriteExecutor.Prepare(directFault.Intent,directFault);
+        using(var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(faultConn,fault,nonce);
+            var prior=SqlWritePreparation.Read(faultConn,fault,directPrepared.ExecutionScope,directPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Direct amount fault requires fresh intent.");
+            using var trigger=new SqlCommand("""
+                CREATE TRIGGER dbo.s1_fixture_direct_system_after_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE sy SET smr_amount=999 FROM dbo.systems sy
+                    WHERE sy.smr_amount=42 AND EXISTS(SELECT 1 FROM inserted i WHERE i.contract_id=sy.contract_id AND i.entity=N'contract');
+                END;
+                """,faultConn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=directFault.Apply(faultConn,fault,directFault.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Direct system amount verification changed identity, amount or unrelated articles.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Direct system accepted post-audit changed amount.");
+        }
+        Check(Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original),
+            "Faulted direct edit modified the original.");
+        using(var cleanup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=cleanup.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(cleanup,tx,SqlSystemSmrTransferCommand.FixtureKind,contract);
+            using var delete=new SqlCommand("DELETE dbo.systems WHERE id=@system AND contract_id=@doc AND smr_amount IS NULL;",cleanup,tx);
+            delete.Parameters.Add("@system",SqlDbType.BigInt).Value=unpricedSystem;
+            delete.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            Check(delete.ExecuteNonQuery()==1,"Direct system fixture cleanup failed.");
+            tx.Commit();
+        }
         var transferUndo=transfer.CreateInverse(session,transferAck,Guid.NewGuid());
         var transferUndone=Applied(transferUndo.Intent,transferUndo);
         var transferRedo=transferUndo.CreateInverse(session,transferUndone,Guid.NewGuid());
