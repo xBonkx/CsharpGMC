@@ -156,6 +156,10 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null)", owner);
         Assert.Contains("_stageEditSession is null", owner);
         Assert.Contains("_scopedCellBurst is { Running: false, StageSnapshot: not null }", owner);
+        var stageMode = Source("EstimateView.InlineStages.cs");
+        Assert.Contains("_scopedCellBurst is not null || _stageReadbackRequired", stageMode);
+        Assert.Contains("_scopedCellBurst is null && !_stageReadbackRequired", stageMode);
+        Assert.Contains("_scopedCellBurst is { Running: true } || (_scopedCellBurst is not null && !_refreshing)", stageMode);
     }
 
     private static string Source(string name)
