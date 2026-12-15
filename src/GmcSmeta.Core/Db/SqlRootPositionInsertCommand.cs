@@ -200,6 +200,13 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
               AND p.purchase_price IS NULL AND p.work_price IS NULL AND p.work_sell IS NULL
               AND p.work_cost IS NULL AND p.source_row IS NULL AND p.area_manual IS NULL
               AND DATALENGTH(p.cost_note)=0 AND DATALENGTH(p.cost_color)=0
+              -- A blank insertion owns exactly the new position and its audit.
+              -- No dependent business row may be introduced by DML/audit triggers.
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.parent_id=p.id OR linked.stage_src=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s WHERE s.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer
                     WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>l.id);
             """,conn,tx);
