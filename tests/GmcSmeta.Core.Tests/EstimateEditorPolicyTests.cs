@@ -136,6 +136,19 @@ public sealed class EstimateEditorPolicyTests
         var reload = Source("EstimateView.xaml.cs");
         Assert.Contains("ScopedEstimateEditorReadbackPending", reload);
         Assert.Contains("!TryFinishScopedEstimateEditorForReadback()", reload);
+        Assert.Contains("estimateNoteIds: document.Locked ? null", owner);
+        Assert.Contains("noteIds.Where(id => !notes.ContainsKey(id)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", owner);
+        Assert.Contains("estimateNoteOnly: true, allowIneligible: true", owner);
+        Assert.Contains("note.ProtocolEpoch != expectedEpoch", owner);
+        Assert.Contains("((row.IsSub || row.IsAreaSummary) && field != \"note\")", owner);
+        // Additional note originals must enter only the note dictionary;
+        // the wider customer-note scope cannot authorize a price or formula.
+        var noteOnly = owner.IndexOf("if (noteAdmitted)", StringComparison.Ordinal);
+        var endNote = owner.IndexOf("catch (SqlWriteDependencyException)", noteOnly, StringComparison.Ordinal);
+        Assert.True(noteOnly >= 0 && endNote > noteOnly);
+        Assert.Contains("notes.Add(note.PositionId, note)", owner[noteOnly..endNote]);
+        Assert.DoesNotContain("numbers.Add", owner[noteOnly..endNote]);
+        Assert.DoesNotContain("additionalText.Add", owner[noteOnly..endNote]);
     }
 
     private static string Source(string name)
