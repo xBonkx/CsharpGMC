@@ -263,10 +263,4 @@ internal static class SqlWriteBinaryCodec
         return value;
     }
 
-    internal static byte[] Bytes(BinaryReader reader, int count)
-    {
-        var bytes = reader.ReadBytes(count);
-        if (bytes.Length != count) throw new EndOfStreamException("Truncated receipt.");
-        return bytes;
-    }
 }
