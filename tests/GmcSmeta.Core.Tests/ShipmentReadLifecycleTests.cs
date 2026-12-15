@@ -110,6 +110,16 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("if (!CurrentPoll()) return;", poll);
         Assert.Contains("!snapshot.ReusePublished && snapshot.ShipmentId == _shipmentId", poll);
         Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor)", poll);
+        Assert.Contains("attachment == _attachmentGeneration", poll);
+        Assert.Contains("if (publishing ? !SameVisit() : !CurrentPoll()) return;", poll);
+        Assert.Contains("publishing = true;", poll);
+        Assert.Contains("if (nonce is not null && !ReferenceEquals(displayed, _scopedShipmentCursor)) return;", loader);
+        Assert.Contains("attachment != _attachmentGeneration || !IsLoaded", loader);
+        Assert.Contains("(HasHeaderDraft() || GridEditInteraction.HasPendingEdit(LinesGrid))) return;", loader);
+        var revoke = publication.IndexOf("_needsReloadAfterAttach = true;", StringComparison.Ordinal);
+        var bind = publication.IndexOf("ApplyShipment(snapshot", StringComparison.Ordinal);
+        var admit = publication.IndexOf("_needsReloadAfterAttach = false;", StringComparison.Ordinal);
+        Assert.True(revoke >= 0 && revoke < bind && bind < admit);
         Assert.Contains("CaptureGridState()", poll);
         Assert.Contains("PublishShipmentSnapshot(snapshot, state, target)", poll);
         Assert.Contains("_needsReloadAfterAttach = true;", poll);
