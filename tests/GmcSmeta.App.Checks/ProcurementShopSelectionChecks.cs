@@ -101,6 +101,8 @@ internal static class ProcurementShopSelectionChecks
             counter.FontWeight == FontWeights.Normal,
             "PRC-VIS-05: clearing the selection must restore the muted counter.");
 
+        AssertRefreshSelection(fixture, grid, rows, nameColumn, counter);
+
         var footer = (TextBlock)pane.FindName("FooterText");
         Require(footer.Text == "", $"PRC-VIS-05: footer should start empty, was '{footer.Text}'.");
         Require(footer.Visibility == Visibility.Collapsed && footer.ActualHeight <= Tolerance,
@@ -120,6 +122,57 @@ internal static class ProcurementShopSelectionChecks
             "bought rows keep the plain supplier, selection counter switches to #1E40AF SemiBold with Ctrl/Shift " +
             "hint, empty footer reserves no space, OneWay supplier edit preserved; 96/120/144 DPI evidence.");
         if (writeEvidence) Console.WriteLine("PRC-VIS-05 evidence: " + output);
+    }
+
+    // Exercise both the normal sparse replacement and a synchronous nested
+    // authoritative rebind with the same physical IDs but a different selection.
+    // No SQL or test database is needed for either path.
+    private static void AssertRefreshSelection(Fixture fixture, DataGrid grid,
+        ProcurementPreviewRow[] rows, DataGridColumn column, TextBlock counter)
+    {
+        var pane = fixture.Pane;
+        var apply = typeof(ProcurementPane).GetMethod("ApplyBuyDisplay", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("PRC-VIS-05: procurement display publisher was renamed.");
+        var publish = typeof(ProcurementPane).GetMethod("PublishBuyDisplayChange", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("PRC-VIS-05: procurement restore owner was renamed.");
+        void Apply(List<ProcurementPreviewRow> display) => apply.Invoke(pane, new object[] { display, false });
+        void Select(ProcurementPreviewRow row)
+        {
+            var cell = new DataGridCellInfo(row, column);
+            grid.CurrentCell = cell;
+            grid.SelectedCells.Clear();
+            grid.SelectedCells.Add(cell);
+        }
+        bool IsSelected(ProcurementPreviewRow row) =>
+            grid.SelectedCells.Count == 1 && ReferenceEquals(grid.SelectedCells[0].Item, row) &&
+            ReferenceEquals(grid.SelectedCells[0].Column, column) &&
+            ReferenceEquals(grid.CurrentCell.Item, row) && ReferenceEquals(grid.CurrentCell.Column, column);
+
+        Apply(rows.ToList());
+        fixture.Flush();
+        Select(rows[0]);
+        var replacement = Row(0, "Обновлённая позиция", "buy", "ООО Поставка");
+        Apply(new List<ProcurementPreviewRow> { replacement, rows[1], rows[2] });
+        fixture.Flush();
+        Require(IsSelected(replacement),
+            "PRC-VIS-05: sparse refresh did not preserve the exact selected cell and anchor on the new row.");
+
+        var oldView = (ListCollectionView)grid.ItemsSource;
+        // A nested refresh replaces the view while the outer publication is
+        // inside its synchronous event. Its new selection must win, even when
+        // the earlier physical ID is still present in the new view.
+        Action nested = () =>
+        {
+            Apply(new List<ProcurementPreviewRow> { rows[1], replacement, rows[2] });
+            Select(rows[1]);
+        };
+        publish.Invoke(pane, new object[] { oldView, nested });
+        fixture.Flush();
+        Require(!ReferenceEquals(grid.ItemsSource, oldView) && IsSelected(rows[1]) &&
+            counter.Text == "Выделено: 1 →",
+            "PRC-VIS-05: a stale outer refresh restored its previous selection over a newer view.");
+        grid.SelectedCells.Clear();
+        fixture.Flush();
     }
 
     private static void AssertShopGlyph(DataGridCell cell, bool visible, ProcurementPreviewRow row)
