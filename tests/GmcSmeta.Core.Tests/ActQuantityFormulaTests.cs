@@ -91,6 +91,20 @@ public sealed class ActQuantityFormulaTests
             Sources(41, 42));
         Assert.Equal(15m, result[43]);
         Assert.Equal(10m, result[42]);
+
+        // Reverse insertion order forces the longest possible DFS chain.
+        // Check the same stable postorder and cycle guard at the shared
+        // normal contract limit, without creating a separate test family.
+        var count=EstimateDragPlan.MaxPositions;
+        var longIds=Enumerable.Range(1,count).Select(i=>(long)i).ToArray();
+        var chain=longIds.Reverse().ToDictionary(id=>id,
+            id=>(id==1?"":"@"+(id-1)+"+1",0m));
+        var calculated=ActQuantityFormulas.Calculate(chain,Edits((1,1m,"")),longIds.ToHashSet());
+        Assert.Equal(count-1,calculated.Count);
+        Assert.Equal((decimal)count,calculated[count]);
+        Assert.Equal(longIds.Skip(1),calculated.Keys);
+        Assert.Throws<InvalidOperationException>(()=>ActQuantityFormulas.Calculate(
+            chain,Edits((1,0m,"@"+count)),longIds.ToHashSet()));
     }
 
     [Fact]
