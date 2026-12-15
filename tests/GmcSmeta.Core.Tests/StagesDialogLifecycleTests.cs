@@ -248,7 +248,7 @@ public sealed class StagesDialogLifecycleTests
         Assert.Contains("_inlineStagesReadCancellation?.Cancel();", code);
         Assert.Contains("await _inlineStagesReadGate.WaitAsync(token)", code);
         Assert.Contains("finally { _inlineStagesReadGate.Release(); }", code);
-        Assert.Contains("token.IsCancellationRequested || version != _inlineStagesVersion", code);
+        Assert.Contains("!token.IsCancellationRequested && version == _inlineStagesVersion", code);
         Assert.Contains("ReferenceEquals(_inlineStagesReadCancellation, cancellation)", code);
         Assert.Contains("var metrics = data.Metrics;", code);
         var estimate = Source("GmcSmeta.App/EstimateView.xaml.cs");

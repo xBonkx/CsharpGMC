@@ -87,8 +87,10 @@ public static class SqlServerCostTotals
         SqlWriteFeedCursor? observed = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
-            var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(displayed, observed);
-            var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, recoveryBasis);
+            // The newer floor admits the snapshot, but either witness may
+            // independently prove that local history must be retired.
+            var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                displayed: displayed, probeCursor: observed);
             if (observed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
             return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct);
@@ -99,11 +101,11 @@ public static class SqlServerCostTotals
         SqlWriteFeedCursor? observed, IReadOnlySet<string>? kinds, CancellationToken token) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
-            var observationContinuesOwner = observed?.IsCompletedContinuationOf(owner) == true;
+            var canProbe = kinds is not null && observed?.IsCompletedContinuationOf(owner) == true;
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                displayed: observationContinuesOwner ? null : owner,
-                probeCursor: observationContinuesOwner ? observed : null,
-                probeKinds: observationContinuesOwner ? kinds : null);
+                displayed: canProbe ? null : owner,
+                probeCursor: observed,
+                probeKinds: canProbe ? kinds : null);
             var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                 (observed is null || checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 ? ReadOwnedTotals(conn, tx, contractId, checkpoint, ct) : null;

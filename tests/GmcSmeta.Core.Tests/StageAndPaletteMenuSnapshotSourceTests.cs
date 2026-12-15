@@ -61,6 +61,23 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
     }
 
     [Fact]
+    public void InlineStageReadOwnsExactEstimateThroughFinalBinding()
+    {
+        var code = Read("GmcSmeta.App", "EstimateView.InlineStages.cs");
+        var start = code.IndexOf("private async Task<bool> RefreshInlineStagesAsync()", StringComparison.Ordinal);
+        var end = code.IndexOf("private static readonly string[] StageTints", start, StringComparison.Ordinal);
+        var read = code[start..end];
+        Assert.Contains("_estimate is not { } estimate", read);
+        Assert.Contains("ReferenceEquals(estimate, _estimate) && nonce == _scopedReadNonce", read);
+        Assert.Contains("if (!ReadOwnerCurrent()) return false;", read[..read.IndexOf("var data = nonce", StringComparison.Ordinal)]);
+        var continuation = read[read.IndexOf("}, token);", StringComparison.Ordinal)..];
+        Assert.Contains("if (!ReadOwnerCurrent()) return false;", continuation[..continuation.IndexOf("published = _inlineStagesData = data", StringComparison.Ordinal)]);
+        Assert.Contains("bool Current() => ReadOwnerCurrent() && data.Revision == _serverRevision", continuation);
+        Assert.Contains("if (ReadOwnerCurrent())", continuation);
+        Assert.Contains("published is not null && ReferenceEquals(published, _inlineStagesData)", continuation);
+    }
+
+    [Fact]
     public void LegacyStageDialogChecksServerRevisionBeforePublishingOpenRequest()
     {
         var code = Read("GmcSmeta.App", "StagesDialog.xaml.cs");

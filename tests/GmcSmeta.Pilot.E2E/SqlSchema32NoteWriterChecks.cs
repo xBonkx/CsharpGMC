@@ -1896,6 +1896,11 @@ internal static class SqlSchema32NoteWriterChecks
         results.AddRange(ksCharge.Outcomes);
         var files = SqlSchema32FileChecks.Run(cs,nonce,session,peer,filesFixture);
         results.AddRange(files.Outcomes);
+        if (SqlSchema32InvoiceImportChecks.LinkedNotePilotEnabled)
+        {
+            SqlSchema32InvoiceImportChecks.VerifyLinkedNoteAfterSlot(cs, nonce, session, peer);
+            Pass("s1_schema32_r31_first_linked_note_protected_receipt_recovery_and_rollback");
+        }
         results.Add(SqlSchema32ObjectHeaderChecks.Run(cs,nonce,session,peer,contract));
         results.Add(SqlSchema32EmptyAgreementCreateChecks.Run(cs,nonce,session,peer));
         var wpf = Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE");

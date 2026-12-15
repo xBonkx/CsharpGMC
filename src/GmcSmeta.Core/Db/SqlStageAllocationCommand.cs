@@ -649,7 +649,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     internal readonly record struct ClearPosition(long Id, long System, long? Parent, long? Source, bool? OutOfKp,
         long? ProcurementId = null, int Order = 0, long? QuantityBits = null);
     internal readonly record struct ClearSection(long Id, long? Parent, long? Source);
-    internal readonly record struct ClearAuxLink(int Kind, long Id, long Position, long? Owner);
+    // Kind 5 targets a section, not a position. Their physical IDs can overlap.
+    internal readonly record struct ClearAuxLink(int Kind, long Id, long Position, long? Owner)
+    {
+        internal bool TargetsPosition => Kind != 5;
+    }
     internal sealed record ClearMembership(IReadOnlyList<ClearPosition> Positions, IReadOnlyList<ClearSection> Sections)
     {
         internal IReadOnlyList<ClearAuxLink> Auxiliary { get; init; } = [];
@@ -671,7 +675,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 .SequenceEqual(after.Positions.Where(p => !added.Contains(p.Id))) &&
             before.Sections.SequenceEqual(after.Sections) &&
             before.Auxiliary.SequenceEqual(after.Auxiliary) &&
-            !after.Auxiliary.Any(link => gone.Contains(link.Position) || added.Contains(link.Position));
+            !after.Auxiliary.Any(link => link.TargetsPosition &&
+                (gone.Contains(link.Position) || added.Contains(link.Position)));
     }
 
     internal static void RequireCreatedIdentity(Dictionary<(long Stage, long Source), long> created,
@@ -695,17 +700,28 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             WITH stage_rows AS (
                 SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE sy.contract_id=@stage)
-            SELECT 1 AS kind,m.id,m.position_id,m.shipment_id AS owner_id
-            FROM dbo.movements m JOIN stage_rows p ON p.id=m.position_id
-            UNION ALL
-            SELECT 2,l.id,l.position_id,l.shipment_id
-            FROM dbo.shipment_lines l JOIN stage_rows p ON p.id=l.position_id
-            UNION ALL
-            SELECT 3,l.id,l.position_id,l.act_id
-            FROM dbo.act_lines l JOIN stage_rows p ON p.id=l.position_id
+            SELECT TOP (@limit) kind,id,position_id,owner_id FROM (
+                SELECT 1 AS kind,m.id,m.position_id,m.shipment_id AS owner_id
+                FROM dbo.movements m JOIN stage_rows p ON p.id=m.position_id
+                UNION ALL
+                SELECT 2,l.id,l.position_id,l.shipment_id
+                FROM dbo.shipment_lines l JOIN stage_rows p ON p.id=l.position_id
+                UNION ALL
+                SELECT 3,l.id,l.position_id,l.act_id
+                FROM dbo.act_lines l JOIN stage_rows p ON p.id=l.position_id
+                UNION ALL
+                SELECT 4,linked.id,p.id,linked.system_id
+                FROM dbo.positions linked JOIN stage_rows p ON p.id=linked.stage_src
+                UNION ALL
+                SELECT 5,linked.id,target.id,linked.contract_id
+                FROM dbo.systems linked
+                JOIN dbo.systems target ON target.id=linked.stage_sys_src
+                WHERE target.contract_id=@stage
+            ) links
             ORDER BY kind,id;
             """, conn, tx);
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stage;
+        cmd.Parameters.Add("@limit", SqlDbType.Int).Value = SqlWriteBinaryCodec.MaxItems + 1;
         using var reader = cmd.ExecuteReader();
         long? OptionalId(int ordinal) => reader.IsDBNull(ordinal) ? null : SqlInteger.ReadInt64(reader, ordinal);
         var positions = new List<ClearPosition>();
@@ -748,7 +764,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             var id = SqlInteger.ReadInt64(reader, 1);
             var position = SqlInteger.ReadInt64(reader, 2);
             var owner = OptionalId(3);
-            if (kind is < 1 or > 3 || kind < previousKind || id <= 0 ||
+            if (kind is < 1 or > 5 || kind < previousKind || id <= 0 ||
                 kind == previousKind && id <= previous || position <= 0 || owner is <= 0 ||
                 (kind != 1 && owner is null) ||
                 auxiliary.Count >= SqlWriteBinaryCodec.MaxItems - positions.Count - sections.Count)

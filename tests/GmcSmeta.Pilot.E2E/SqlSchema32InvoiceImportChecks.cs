@@ -74,6 +74,8 @@ internal static class SqlSchema32InvoiceImportChecks
             return (Cursor:cursor,Rows:rows);
         },default));
         Check(seed.Rows.Count==2,"Need exactly two existing procurement rows.");
+        if (LinkedNotePilotEnabled)
+            VerifyLinkedNoteBeforeSlot(cs, nonce, contract, first);
         // A missing explicit ID must remain a row-level blocking diagnostic;
         // it must not enter the native proof query or authorize the valid row.
         var malformed=new[]{seed.Rows[0],seed.Rows[1] with { PositionId=long.MaxValue }};
@@ -286,5 +288,233 @@ internal static class SqlSchema32InvoiceImportChecks
             }
         }
         finally { Enable(false); }
+    }
+
+    internal static bool LinkedNotePilotEnabled =>
+        Environment.GetEnvironmentVariable("GMC_S01_LINKED_NOTE_PILOT") == "1";
+
+    private const string LinkedNoteKind = SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind;
+
+    private static T LinkedAwait<T>(Task<T> task) => task.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+
+    private static void LinkedCheck(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException("R31.01: " + message);
+    }
+
+    // Only the explicit disposable fixture run may temporarily represent the
+    // old 43-kind manifest or enable this new disabled-by-default registration.
+    private static void SetLinkedNoteRegistration(string cs, string nonce, bool? enabled)
+    {
+        using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
+        using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+        SqlWriteScopeLocks.Acquire(conn, tx, new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]));
+        using var cmd = new SqlCommand("""
+            IF @enabled IS NULL
+                DELETE dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=0;
+            ELSE IF EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2)
+                UPDATE dbo.gmc_write_adapters SET enabled=@enabled WHERE kind=@kind AND protocol_version=2;
+            ELSE IF @enabled=0
+                INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES(@kind,2,0);
+            IF (SELECT COUNT_BIG(*) FROM dbo.gmc_write_adapters WHERE kind=@kind
+                    AND protocol_version=2 AND enabled=@enabled)<>CASE WHEN @enabled IS NULL THEN 0 ELSE 1 END
+                OR (SELECT COUNT_BIG(*) FROM dbo.gmc_write_adapters)<>CASE WHEN @enabled IS NULL THEN 43 ELSE 44 END
+                THROW 51007,'Unexpected R31 fixture registry state',1;
+            """, conn, tx);
+        cmd.Parameters.Add("@enabled", SqlDbType.Bit).Value = (object?)enabled ?? DBNull.Value;
+        cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = LinkedNoteKind;
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    private static T LinkedRead<T>(string cs, string nonce, Func<SqlConnection, SqlTransaction, CancellationToken, T> action) =>
+        LinkedAwait(SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, action, default));
+
+    private static void VerifyLinkedNoteBeforeSlot(string cs, string nonce, int contract, long existing)
+    {
+        var before = LinkedRead(cs, nonce, (conn, tx, ct) =>
+        {
+            using var cmd = new SqlCommand("""
+                SELECT COL_LENGTH(N'dbo.gmc_write_operations',N'generated_identity'),
+                    COUNT_BIG(*),COUNT_BIG(CASE WHEN kind=@kind AND protocol_version=2 AND enabled=0 THEN 1 END),
+                    (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations)
+                FROM dbo.gmc_write_adapters;
+                """, conn, tx);
+            cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = LinkedNoteKind;
+            long count;
+            using (var read = SqlReadCancellation.ExecuteReader(cmd, ct))
+            {
+                LinkedCheck(read.Read() && read.IsDBNull(0) && read.GetInt64(1) == 44 && read.GetInt64(2) == 1,
+                    "Pre-slot control requires the fresh exact manifest with the new kind disabled.");
+                count = read.GetInt64(3);
+                LinkedCheck(!read.Read() && !read.NextResult(), "Ambiguous pre-slot control.");
+            }
+            return (Cursor: SqlWriteNotificationFeed.CaptureCursor(conn, tx, ct, requireCompleteGuardCoverage: true), Count: count);
+        });
+        try
+        {
+            SetLinkedNoteRegistration(cs, nonce, null);
+            var prior = LinkedAwait(SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs, nonce, contract, displayed: before.Cursor));
+            LinkedCheck(prior.Originals.TryGetValue((existing, SqlProcurementField.Note), out var oldNote) &&
+                prior.LinkedNoteOriginals.Count == 0 && prior.Snapshot.LinkedNoteNonce is null,
+                "Exact old-43 manifest did not retain ordinary Note admission or exposed a new row.");
+
+            SetLinkedNoteRegistration(cs, nonce, false);
+            var disabled = LinkedAwait(SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs, nonce, contract, displayed: before.Cursor));
+            SetLinkedNoteRegistration(cs, nonce, true);
+            var slotMissing = LinkedAwait(SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs, nonce, contract, displayed: before.Cursor));
+            LinkedCheck(disabled.Snapshot.LinkedNoteNonce is null && slotMissing.Snapshot.LinkedNoteNonce is null &&
+                disabled.LinkedNoteOriginals.Count == 0 && slotMissing.LinkedNoteOriginals.Count == 0 &&
+                slotMissing.Originals.TryGetValue((existing, SqlProcurementField.Note), out var currentNote) &&
+                oldNote!.SameEvidence(currentNote) && slotMissing.Snapshot.Rows.Select(r => r.ProcurementId)
+                    .SequenceEqual(prior.Snapshot.Rows.Select(r => r.ProcurementId)),
+                "Enabled adapter without the optional protected slot changed existing admission or exposed creation.");
+            var after = LinkedRead(cs, nonce, (conn, tx, ct) =>
+            {
+                using var cmd = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations;", conn, tx);
+                return Convert.ToInt64(SqlReadCancellation.Scalar(cmd, ct), CultureInfo.InvariantCulture);
+            });
+            LinkedCheck(after == before.Count, "Pre-slot checks unexpectedly wrote an operation receipt.");
+        }
+        finally { SetLinkedNoteRegistration(cs, nonce, false); }
+        Console.WriteLine("PASS s1_schema32_r31_prior_manifest_and_no_slot_stay_read_only_for_creation");
+    }
+
+    internal static void VerifyLinkedNoteAfterSlot(string cs, string nonce, Guid owner, Guid peer)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
+        // R36 already seeded and exercised this plain standalone document.
+        // Its sibling root has no child or procurement; leave the main grid,
+        // unrelated fixture rows and the existing R56 identity slot alone.
+        var contract = LinkedRead(cs, nonce, (conn, tx, ct) =>
+        {
+            using var cmd = new SqlCommand("""
+                SELECT id FROM dbo.contracts WHERE name=N'S1 R36 blank root success'
+                    AND COL_LENGTH(N'dbo.gmc_write_operations',N'generated_identity')=-1;
+                """, conn, tx);
+            using var read = SqlReadCancellation.ExecuteReader(cmd, ct);
+            LinkedCheck(read.Read(), "Expected dedicated R36 document and existing R56 slot.");
+            var id = checked((int)SqlInteger.ReadInt64(read, 0));
+            LinkedCheck(id > 0 && !read.Read() && !read.NextResult(), "Ambiguous dedicated document.");
+            return id;
+        });
+        SetLinkedNoteRegistration(cs, nonce, true);
+        try
+        {
+            var basis = LinkedAwait(SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs, nonce, contract));
+            var original = basis.LinkedNoteOriginals.Values.Single();
+            var position = original.Row.PositionId;
+            var otherRoot = basis.Snapshot.Rows.Single(row => row.PositionId != position && row.ParentPositionId is null);
+            LinkedCheck(otherRoot.SystemId == original.Row.SystemId, "Fault requires a distinct root in the same fixture system.");
+            SqlServerProcurement.OwnedLinkedNoteCreate Prepare(Guid session, string note) =>
+                SqlServerProcurement.OwnedLinkedNoteCreate.Prepare(nonce, basis, original, Guid.NewGuid(), session, note)
+                ?? throw new InvalidOperationException("Unexpected no-op.");
+            var op = Prepare(owner, "R31 note  Ω");
+            var stale = Prepare(peer, "R31 peer must not overwrite");
+            var fault = Prepare(owner, "R31 rolled back");
+            (long? Id, string? Note, string Name, long? Parent, long Audits, long Journal) Evidence(Guid operation) =>
+                LinkedRead(cs, nonce, (conn, tx, ct) =>
+                {
+                    using var cmd = new SqlCommand("""
+                        SELECT pr.id,pr.note,p.name,p.parent_id,
+                            (SELECT COUNT_BIG(*) FROM dbo.change_log WHERE entity=N'procurement' AND entity_id=@p),
+                            (SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations WHERE operation_id=@operation)
+                        FROM dbo.positions p LEFT JOIN dbo.procurement pr ON p.id=pr.position_id WHERE p.id=@p;
+                        """,conn,tx);
+                    cmd.Parameters.Add("@p", SqlDbType.BigInt).Value = position;
+                    cmd.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = operation;
+                    using var read = SqlReadCancellation.ExecuteReader(cmd, ct);
+                    LinkedCheck(read.Read(), "Native evidence is missing.");
+                    var result = (read.IsDBNull(0) ? (long?)null : SqlInteger.ReadInt64(read,0),
+                        read.IsDBNull(1) ? null : read.GetString(1), read.GetString(2),
+                        read.IsDBNull(3) ? (long?)null : SqlInteger.ReadInt64(read,3), read.GetInt64(4), read.GetInt64(5));
+                    LinkedCheck(!read.Read() && !read.NextResult(), "Native evidence is ambiguous.");
+                    return result;
+                });
+            SqlWriteExecutionResult Execute(SqlServerProcurement.OwnedLinkedNoteCreate command) =>
+                SqlWriteExecutor.Execute(cs, command.Intent, command);
+
+            var before = Evidence(op.Intent.OperationId);
+            LinkedCheck(before.Id is null && before.Parent is null && before.Journal == 0 && before.Name == original.Row.Name &&
+                SqlServerProcurement.OwnedLinkedNoteCreate.Prepare(nonce, basis, original, Guid.NewGuid(), owner, " \t ") is null,
+                "First Note requires the exact missing row; blank input is a no-op.");
+
+            SetLinkedNoteRegistration(cs, nonce, false);
+            SetLinkedNoteRegistration(cs, nonce, null);
+            LinkedCheck(Execute(op).State == SqlWriteExecutionState.Rejected && Evidence(op.Intent.OperationId) == before,
+                "Old manifest executed a retained new-kind intent.");
+            SetLinkedNoteRegistration(cs, nonce, false);
+            LinkedCheck(Execute(op).State == SqlWriteExecutionState.Rejected && Evidence(op.Intent.OperationId) == before,
+                "Disabled exact kind executed a retained intent.");
+            SetLinkedNoteRegistration(cs, nonce, true);
+
+            var prepared = SqlWriteExecutor.Prepare(fault.Intent, fault);
+            using (var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce))
+            using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+                var pending = SqlWritePreparation.Read(conn, tx, prepared.ExecutionScope, prepared.Intent,
+                    admitMissing: true, schema32FixtureNonce: nonce);
+                LinkedCheck(pending.State == SqlWriteJournalState.NotRecorded, "Fault operation was unexpectedly terminal.");
+                // Move the original root into another owner's component
+                // group after the audit. The injected trigger and DML roll back.
+                var id = position.ToString(CultureInfo.InvariantCulture);
+                var parent = otherRoot.PositionId.ToString(CultureInfo.InvariantCulture);
+                using var inject = new SqlCommand($"""
+                    CREATE TRIGGER dbo.gmc_fixture_r31_audit_move ON dbo.change_log AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE entity=N'procurement' AND entity_id={id})
+                            UPDATE dbo.positions SET parent_id={parent} WHERE id={id};
+                    END
+                    """, conn, tx);
+                inject.ExecuteNonQuery();
+                try
+                {
+                    var rejected = false;
+                    try { _ = fault.Apply(conn, tx, fault.Intent); }
+                    catch (InvalidDataException ex) when (ex.Message ==
+                        "Созданная закупка не совпадает с исходной позицией или примечанием.") { rejected = true; }
+                    using var proof = new SqlCommand("""
+                        SELECT COUNT_BIG(*) FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id
+                        WHERE pr.position_id=@position AND pr.note=N'R31 rolled back'
+                          AND p.parent_id=@parent;
+                        """, conn, tx);
+                    proof.Parameters.Add("@position", SqlDbType.BigInt).Value = position;
+                    proof.Parameters.Add("@parent", SqlDbType.BigInt).Value = otherRoot.PositionId;
+                    LinkedCheck(rejected && Equals(proof.ExecuteScalar(), 1L), "Post-audit native proof missed a real parent move.");
+                }
+                finally { tx.Rollback(); }
+            }
+            LinkedCheck(Evidence(fault.Intent.OperationId) == before, "Fault left business, audit or journal data.");
+
+            var ack = Execute(op);
+            var receipt = SqlWriteReceipt.RequireConfirmed(owner, op.Intent, ack);
+            var directPayload = receipt.GeneratedIdentity ?? throw new InvalidDataException("R31 direct ACK lacks generated evidence.");
+            var generated = op.DecodeProtectedId(directPayload, ack);
+            var inserted = Evidence(op.Intent.OperationId);
+            LinkedCheck(generated > 0 && inserted == (generated, op.Note, before.Name, before.Parent, before.Audits + 1, 1L),
+                "First Note did not create exactly one linked native row and one audit.");
+
+            var directReadback = LinkedAwait(SqlServerProcurement.ReadOwnedLinkedNoteCreationAsync(cs, nonce,
+                contract, op, ack, default, basis.Cursor, basis.Cursor));
+            LinkedCheck(op.MatchesReadback(directReadback, owner, ack), "Direct ACK lacks the exact native readback.");
+
+            var recovered = SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, op.Intent);
+            var nativeId = LinkedRead(cs, nonce, (conn, tx, ct) => op.DecodeProtectedId(
+                SqlWriteGeneratedIds.Read(conn, tx, op.Intent, 1, ct) ??
+                    throw new InvalidDataException("R31 recovered ACK lacks protected generated evidence."), recovered));
+            var readback = LinkedAwait(SqlServerProcurement.ReadOwnedLinkedNoteCreationAsync(cs, nonce,
+                contract, op, recovered, default, basis.Cursor, basis.Cursor));
+            LinkedCheck(recovered.AlreadyRecorded && nativeId == generated &&
+                op.MatchesReadback(readback, owner, recovered) && !SqlWriteReceipt.IsConfirmed(peer, op.Intent, recovered) &&
+                Execute(op).AlreadyRecorded && Evidence(op.Intent.OperationId) == inserted,
+                "Fresh connection did not recover the same protected ID or replay changed native/audit data.");
+            LinkedCheck(Execute(stale).State == SqlWriteExecutionState.Rejected &&
+                Evidence(stale.Intent.OperationId) == (generated, op.Note, before.Name, before.Parent, before.Audits + 1, 0L),
+                "Independent retained absent link overwrote new procurement or wrote a second receipt.");
+        }
+        finally { SetLinkedNoteRegistration(cs, nonce, false); }
     }
 }

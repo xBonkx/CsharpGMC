@@ -49,6 +49,28 @@ public sealed class SharedCostTabReadLifecycleSourceTests
     }
 
     [Fact]
+    public void ScopedTotalsFullRecoveryRetainsBothHistoryWitnesses()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relativePath = "src/GmcSmeta.Core/Db/SqlServerCostTotals.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relativePath));
+        var capture = source.IndexOf(" CaptureOwnedTotalsAsync(", StringComparison.Ordinal);
+        var poll = source.IndexOf(" PollOwnedTotalsAsync(", capture, StringComparison.Ordinal);
+        var end = source.IndexOf("private static OwnedTotals ReadOwnedTotals", poll, StringComparison.Ordinal);
+        Assert.Contains("displayed: displayed, probeCursor: observed", source[capture..poll]);
+        // A newer complete observation is not permission to reuse when the
+        // UI no longer owns a published projection (passed kinds == null).
+        var polling = source[poll..end];
+        Assert.Contains("kinds is not null && observed?.IsCompletedContinuationOf(owner) == true", polling);
+        Assert.Contains("displayed: canProbe ? null : owner,", polling);
+        Assert.Contains("probeCursor: observed,", polling);
+        Assert.Contains("probeKinds: canProbe ? kinds : null", polling);
+    }
+
+    [Fact]
     public void ScopedTotalsDoesNotReadOrPublishForRetiredDocumentOwner()
     {
         var source = Read("EstimateView.CostTotals.cs");

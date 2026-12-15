@@ -157,13 +157,18 @@ public partial class EstimateView
         // A cell burst may own the displayed stage context. Only the common
         // authoritative reload, after the FIFO has drained, may replace it.
         if (_scopedCellBurst is { Running: true } || (_scopedCellBurst is not null && !_refreshing) ||
-            _stageEditSession is not null || !_inlineStagesOn || _estimate is null || _detached ||
+            _stageEditSession is not null || !_inlineStagesOn || _estimate is not { } estimate || _detached ||
             (_deletePreview is not null || _moveReadbackPending || _bulkInsertPreview is not null)) return false;
         var version = ++_inlineStagesVersion;
         _inlineStagesReadCancellation?.Cancel();
         using var cancellation = new CancellationTokenSource();
         _inlineStagesReadCancellation = cancellation;
         var token = cancellation.Token;
+        var nonce = _scopedReadNonce;
+        bool ReadOwnerCurrent() => _inlineStagesOn && !_detached &&
+            !token.IsCancellationRequested && version == _inlineStagesVersion &&
+            ReferenceEquals(estimate, _estimate) && nonce == _scopedReadNonce;
+        InlineStagesSnapshot? published = null;
         _inlineStagesLoading = true;
         _inlineStagesData = null; // No stale allocation may remain writable after a failed read.
         RefreshInlineStagesSelectionButtons();
@@ -171,8 +176,9 @@ public partial class EstimateView
         InlineStagesSummary.Text = "Читаю распределение из SQL Server…";
         try
         {
-            var data = _scopedReadNonce is { } nonce
-                ? await ReadScopedInlineStagesAsync(nonce, token)
+            if (!ReadOwnerCurrent()) return false;
+            var data = nonce is { } readNonce
+                ? await ReadScopedInlineStagesAsync(readNonce, token)
                 : await Task.Run(async () =>
             {
                 await _inlineStagesReadGate.WaitAsync(token).ConfigureAwait(false);
@@ -221,7 +227,7 @@ public partial class EstimateView
                 }
                 finally { _inlineStagesReadGate.Release(); }
             }, token);
-            if (!_inlineStagesOn || _detached || token.IsCancellationRequested || version != _inlineStagesVersion) return false;
+            if (!ReadOwnerCurrent()) return false;
             if (data.Revision != _serverRevision)
             {
                 InlineStagesSummary.Text = "Смета изменилась, обновляем распределение…";
@@ -241,12 +247,13 @@ public partial class EstimateView
                 if (data.FeedHistoryLost) ClearScopedEstimateHistory();
                 _scopedStageObservedCursor = next;
             }
-            _inlineStagesData = data;
+            if (!ReadOwnerCurrent()) return false;
+            published = _inlineStagesData = data;
             _blankStageLabels = Array.AsReadOnly(
                 Enumerable.Repeat("", data.Stages.Count + 1).ToArray());
             // WPF column/selection events can synchronously exit the mode.
-            bool Current() => _inlineStagesOn && !_detached && !token.IsCancellationRequested &&
-                version == _inlineStagesVersion && ReferenceEquals(data, _inlineStagesData);
+            bool Current() => ReadOwnerCurrent() && data.Revision == _serverRevision &&
+                ReferenceEquals(data, _inlineStagesData);
             RebuildInlineStageColumns();
             if (!Current()) return false;
             DrawInlineStageCards();
@@ -259,7 +266,7 @@ public partial class EstimateView
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
         catch (Exception ex)
         {
-            if (_inlineStagesOn && !_detached && !token.IsCancellationRequested && version == _inlineStagesVersion)
+            if (ReadOwnerCurrent())
             {
                 // UI publication may have failed after the native read.
                 // Keep its observation but never authorize the partial display.
@@ -274,6 +281,10 @@ public partial class EstimateView
             if (ReferenceEquals(_inlineStagesReadCancellation, cancellation)) _inlineStagesReadCancellation = null;
             if (version == _inlineStagesVersion)
             {
+                // Invalidate only our own partially bound payload, never a successor's.
+                if (published is not null && ReferenceEquals(published, _inlineStagesData) &&
+                    (!ReadOwnerCurrent() || published.Revision != _serverRevision))
+                    _inlineStagesData = null;
                 _inlineStagesLoading = false;
                 if (!_detached)
                 {
