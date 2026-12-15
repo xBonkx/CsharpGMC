@@ -115,6 +115,42 @@ internal static class SqlSchema32StructuralChecks
         Applied(same.Intent,same);
         var snap=Await(SqlFinancialArticleSnapshot.CaptureOwnedSchema32Async(cs,nonce,contract));
         var gate=new SqlNoteFeedPublicationGate(snap.View,snap.Cursor);
+        // Fault injection stays inside an admitted owned transaction and
+        // is rolled back, including trigger DDL. Keep the aggregate unchanged
+        // in one case to prove exact root evidence, not just totals.
+        foreach(var faultKind in new[]{"mode","formula","article"})
+        {
+            var faultBasis=Mode();
+            var faultMode=SetMode(faultBasis,"pos");
+            var prepared=SqlWriteExecutor.Prepare(faultMode.Intent,faultMode);
+            using(var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var fault=faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn,fault,nonce);
+                var prior=SqlWritePreparation.Read(faultConn,fault,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(prior.State==SqlWriteJournalState.NotRecorded,"SAFE mode fault requires fresh intent.");
+                var mutation=faultKind switch
+                {
+                    "mode" => "UPDATE c SET smr_mode=N'sum' FROM dbo.contracts c JOIN inserted i ON i.contract_id=c.id WHERE i.entity=N'contract';",
+                    "formula" => "UPDATE p SET formulas=CASE WHEN DATALENGTH(p.formulas)=6 AND p.formulas=N'{ }' THEN N'{}' ELSE N'{ }' END FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id JOIN inserted i ON i.contract_id=sy.contract_id WHERE i.entity=N'contract' AND p.parent_id IS NULL AND p.out_of_kp=0;",
+                    _ => "UPDATE c SET other_cost=999 FROM dbo.contracts c JOIN inserted i ON i.contract_id=c.id WHERE i.entity=N'contract';"
+                };
+                using var trigger=new SqlCommand("CREATE TRIGGER dbo.s1_fixture_safe_mode_after_audit ON dbo.change_log AFTER INSERT AS BEGIN SET NOCOUNT ON; "+mutation+" END;",faultConn,fault);
+                trigger.ExecuteNonQuery();
+                var refused=false;
+                try { _=faultMode.Apply(faultConn,fault,faultMode.Intent); }
+                catch(SqlWriteDependencyException ex) when(ex.Message=="SAFE SMR verification changed native mode or protected financial evidence.")
+                { refused=true; }
+                finally { fault.Rollback(); }
+                Check(refused,"SAFE mode accepted post-audit "+faultKind+" mutation.");
+            }
+            var restored=Mode();
+            Check(faultBasis.SameEvidence(restored) &&
+                SqlTotalsArticlePolicy.Articles.All(a=>faultBasis.Identity.Value(a).Equals(restored.Identity.Value(a))),
+                "Faulted SAFE mode retained business changes.");
+        }
+        Pass("s1_schema32_safe_mode_rejects_post_audit_native_financial_drift");
         var ack=Applied(mode.Intent,mode);
         Check(Mode().Snapshot.CurrentMode=="pos" && ack.Receipt?.Changes.Count==1,"SAFE mode did not persist.");
         var refresh=Await(snap.ReadNextOwnedSchema32Async(cs,nonce,gate.TryBegin()!));
