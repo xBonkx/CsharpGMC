@@ -15,6 +15,9 @@ public sealed class SqlWriteSchemaReviewTests
             var shape = (c.Table,c.Column) switch
             {
                 ("contracts","agreement_id") => (8,true),
+                ("contracts","locked") => (1,false),
+                ("contracts","locked_by") => (128,false),
+                ("contracts","locked_at") => (8,true),
                 ("contracts","annex_number") => (400,false),
                 ("contracts","discount_percent") or ("acts","discount_percent") or
                     ("acts","manual_total_cents") or ("agreements","row_version") => (8,false),
@@ -61,7 +64,7 @@ public sealed class SqlWriteSchemaReviewTests
                 _ when c.Type == "float" => (8,true),
                 _ => (-1,false)
             };
-            return new Column(c.Table,c.Column,c.Type,shape.Item1,c.Type=="float"?53:0,0,shape.Item2,false,false,null,false);
+            return new Column(c.Table,c.Column,c.Type,shape.Item1,c.Type=="float"?53:0,c.Table=="contracts" && c.Column=="locked_at"?7:0,shape.Item2,false,false,null,false);
         }).ToArray();
     }
 

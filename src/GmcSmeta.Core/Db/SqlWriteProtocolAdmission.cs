@@ -135,6 +135,7 @@ internal static class SqlWriteProtocolAdmission
         { SqlServerWorkspace.SqlObjectHeaderCommand.FixtureKind, adapter => adapter is SqlServerWorkspace.SqlObjectHeaderCommand h && !h.IsEmptyMode ? h.FixtureNonce : null },
         { SqlServerWorkspace.SqlObjectHeaderCommand.EmptyModeFixtureKind, adapter => adapter is SqlServerWorkspace.SqlObjectHeaderCommand h && h.IsEmptyMode ? h.FixtureNonce : null },
         { SqlOwnedEmptyAgreementCreate.FixtureKind, adapter => (adapter as SqlOwnedEmptyAgreementCreate)?.FixtureNonce },
+        { SqlServerWorkspace.SqlContractLockCommand.FixtureKind, adapter => (adapter as SqlServerWorkspace.SqlContractLockCommand)?.FixtureNonce },
     };
 
     internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys;

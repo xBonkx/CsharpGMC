@@ -1829,6 +1829,66 @@ internal static class SqlSchema32NoteWriterChecks
         var positionOrder = SqlSchema32PositionOrderChecks.Run(cs,nonce,session,peer,reorderContract,reorderRow);
         results.AddRange(positionOrder.Outcomes);
         results.Add(SqlSchema32RootPositionInsertChecks.Run(cs,nonce,session,peer));
+        // Estimate signing is a separate lifecycle from signing acts.
+        // Exercise the existing linked legal fixture without touching its content.
+        var signDoc=Convert.ToInt32(Scalar("SELECT id FROM dbo.contracts WHERE name=N'S1 linked KS main'"));
+        Check(signDoc>0,"Missing linked estimate signature fixture.");
+        var revBefore=Scalar("SELECT [value] FROM dbo.meta WHERE [key]=N'rev'");
+        const string signatureKind=SqlServerWorkspace.SqlContractLockCommand.FixtureKind;
+        void SetSignatureAdmission(bool enabled)
+        {
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteScopeLockMode.Exclusive)]));
+            using var cmd=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=@enabled WHERE kind=@kind AND protocol_version=2",conn,tx);
+            cmd.Parameters.Add("@enabled",SqlDbType.Bit).Value=enabled;
+            cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=signatureKind;
+            Check(cmd.ExecuteNonQuery()==1,"Missing estimate signature registration.");
+            tx.Commit();
+        }
+        SqlServerWorkspace.SqlContractLockCommand.Original CaptureSignature() 
+        {
+            var review=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(c,t,ct)=>
+            {
+                var cursor=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(c,t,ct).Cursor;
+                var estimate=GmcSmeta.Core.Domain.EstimateReader.LoadSqlAsync(c,signDoc,ct,t,
+                    includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();
+                var doc=GmcSmeta.Core.Domain.Workspace.ReadDocumentMetadata(c,signDoc,ct,t)
+                    ?? throw new InvalidOperationException("Missing signature metadata.");
+                return (Estimate:estimate,Doc:doc,Cursor:cursor);
+            },default).GetAwaiter().GetResult();
+            return SqlServerWorkspace.SqlContractLockCommand.CaptureReviewedAsync(cs,nonce,
+                review.Estimate,review.Doc,review.Cursor).GetAwaiter().GetResult();
+        }
+        Check(Equals(Scalar("SELECT CONVERT(int,enabled) FROM dbo.gmc_write_adapters WHERE kind=N'fixture32_contract_lock'"),0),
+            "Estimate signature was enabled by default.");
+        SetSignatureAdmission(true);
+        try
+        {
+            var original=CaptureSignature();
+            Check(!original.Locked && original.Identity.Kind=="main","Unexpected linked estimate signature state.");
+            var sign=SqlServerWorkspace.SqlContractLockCommand.Create(nonce,original,true,Guid.NewGuid(),session,
+                "S1 signature owner",new DateTime(2026,12,15,12,0,0).AddTicks(1234567));
+            var stale=SqlServerWorkspace.SqlContractLockCommand.Create(nonce,original,true,Guid.NewGuid(),peer,
+                "S1 stale signer",new DateTime(2026,12,15,12,0,1));
+            _=SqlWriteReceipt.RequireConfirmed(session,sign.Intent,SqlWriteExecutor.Execute(cs,sign.Intent,sign));
+            _=SqlWriteReceipt.RequireConfirmed(session,sign.Intent,SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,sign.Intent));
+            Check(SqlWriteExecutor.Execute(cs,stale.Intent,stale).State==SqlWriteExecutionState.Rejected,
+                "A stale estimate signature overwrote the first signer.");
+            var signed=CaptureSignature();
+            Check(signed.Locked && signed.LockedBy=="S1 signature owner" &&
+                signed.LockedAt==new DateTime(2026,12,15,12,0,0).AddTicks(1234567) &&
+                signed.Content==original.Content,"Native estimate signature or reviewed content changed.");
+            var unlock=SqlServerWorkspace.SqlContractLockCommand.Create(nonce,signed,false,Guid.NewGuid(),session,
+                "S1 signature owner",DateTime.Now);
+            _=SqlWriteReceipt.RequireConfirmed(session,unlock.Intent,SqlWriteExecutor.Execute(cs,unlock.Intent,unlock));
+            var unlocked=CaptureSignature();
+            Check(!unlocked.Locked && unlocked.LockedBy=="" && unlocked.LockedAt is null &&
+                unlocked.Content==original.Content && Equals(revBefore,Scalar("SELECT [value] FROM dbo.meta WHERE [key]=N'rev'")),
+                "Unlock failed to restore canonical signature state or modified the legacy revision.");
+            Pass("s1_schema32_estimate_signature_linked_exact_peer_reject_and_unlock_no_revision");
+        }
+        finally { SetSignatureAdmission(false); }
         var ksCharge=SqlSchema32ActChargeChecks.Run(cs,nonce,session,peer,ksContract,signedKsContract);
         results.AddRange(ksCharge.Outcomes);
         var files = SqlSchema32FileChecks.Run(cs,nonce,session,peer,filesFixture);

@@ -375,6 +375,11 @@ public partial class EstimateView
     private async void LockToggle_Click(object sender, RoutedEventArgs e)
     {
         if (_estimate is not { } snapshot) return;
+        if (_scopedReadNonce is not null)
+        {
+            await ToggleScopedContractLockAsync(snapshot);
+            return;
+        }
         var revision = _serverRevision;
         if (!CanChangeHeader(snapshot, revision, allowLocked: true))
         {
@@ -384,16 +389,18 @@ public partial class EstimateView
         var toLock = !snapshot.Locked;
         // КП не подписывается как смета. Старую блокировку можно только снять.
         if (_isKp && toLock) return;
-        var answer = MessageBox.Show(Window.GetWindow(this),
-            toLock ? "Заблокировать смету? Цены, количество и строки больше не поменяются случайно."
-                : "Снять блокировку? Цены и количество снова можно менять.",
-            toLock ? "Заблокировать — смета подписана" : "Снять блокировку",
-            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
-        if (answer != MessageBoxResult.Yes) return;
+        if (!ConfirmContractLock(toLock)) return;
         await SaveHeaderMutationAsync(snapshot, revision, true,
             () => SqlServerWorkspace.SetContractLocked(_sqlConnectionString, _contractId, toLock, revision),
             "Блокировка сметы");
     }
+
+    private bool ConfirmContractLock(bool toLock) =>
+        MessageBox.Show(Window.GetWindow(this),
+            toLock ? "Заблокировать смету? Цены, количество и строки больше не поменяются случайно."
+                : "Снять блокировку? Цены и количество снова можно менять.",
+            toLock ? "Заблокировать — смета подписана" : "Снять блокировку",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     // ---------------------------------------------------------------- итоговые карточки (tile_smr / tile_tr / tile_pnr)
     private void SetSmrControls(EstimateDocument est)

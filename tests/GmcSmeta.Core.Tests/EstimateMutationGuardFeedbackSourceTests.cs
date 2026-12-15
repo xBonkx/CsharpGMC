@@ -45,6 +45,61 @@ public sealed class EstimateMutationGuardFeedbackSourceTests
     }
 
     [Fact]
+    public void OwnedContractSignatureUsesOneConfirmedLifecycleRoute()
+    {
+        var menu = Source("GmcSmeta.App", "EstimateView.DocumentActions.cs");
+        var header = Source("GmcSmeta.App", "EstimateView.Header.cs");
+        var scoped = Source("GmcSmeta.App", "EstimateView.ScopedContractLock.cs");
+        var adapter = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.ContractLockCommand.cs");
+        Assert.Contains("CanStartScopedContractLock(snapshot)", menu);
+        Assert.Contains("await ToggleScopedContractLockAsync(snapshot)", header);
+        Assert.True(scoped.IndexOf("await SqlServerWorkspace.SqlContractLockCommand.CaptureReviewedAsync", StringComparison.Ordinal) <
+            scoped.IndexOf("ConfirmContractLock(desired)", StringComparison.Ordinal));
+        Assert.Contains("if (!Current())", scoped);
+        Assert.Contains("await SubmitScopedEstimateAsync", scoped);
+        Assert.DoesNotContain("SetContractLocked(", scoped);
+        Assert.DoesNotContain("BumpRevision(", adapter);
+        Assert.DoesNotContain("CheckRevision(", adapter);
+        Assert.Contains("before != original", adapter);
+        Assert.Contains("after != (before with", adapter);
+        Assert.Contains("SqlWriteBinaryCodec.Scalar", adapter);
+        Assert.Contains("includeContent: false", adapter);
+        Assert.Contains("signature.ReadReceiptValues", Source("GmcSmeta.App", "EstimateView.ScopedStructure.cs"));
+    }
+
+    [Fact]
+    public void OwnedSignatureFreezesThreeNativeFieldsAndConflictsOnlyWithItsDocument()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var owner = new GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractLockCommand.Owner(10, "main", 20, null, null, null, "", null);
+        var original = new GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractLockCommand.Original(
+            epoch, 30, owner, false, "", null, new string('A', 64));
+        var stamp = new DateTime(2026, 12, 15, 20, 1, 2, DateTimeKind.Local).AddTicks(123);
+        var command = GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractLockCommand.Create(nonce, original, true,
+            Guid.NewGuid(), Guid.NewGuid(), "author", stamp);
+        Assert.Equal(3, command.Intent.Changes.Count);
+        Assert.Equal(DateTime.SpecifyKind(stamp, DateTimeKind.Unspecified),
+            command.Intent.Changes.Single(c => c.Target.Field == "locked_at").Desired.Value);
+        Assert.Equal("author", command.Intent.Changes.Single(c => c.Target.Field == "locked_by").Desired.Value);
+        var plan = GmcSmeta.Core.Db.SqlWriteExecutor.Prepare(command.Intent, command).DomainScope;
+        GmcSmeta.Core.Db.SqlWriteScopePlan State(long id) => new([
+            new(new(GmcSmeta.Core.Db.SqlWriteEntity.Contract, id, GmcSmeta.Core.Db.SqlWriteScopeRole.State),
+                GmcSmeta.Core.Db.SqlWriteLockMode.Shared)]);
+        Assert.True(plan.ConflictsWith(State(30)));
+        Assert.False(plan.ConflictsWith(State(31)));
+        var locked = original with { Locked = true, LockedBy = "peer", LockedAt = stamp, Identity = owner with { Kind = "kp" } };
+        var unlock = GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractLockCommand.Create(nonce, locked, false,
+            Guid.NewGuid(), Guid.NewGuid(), "author", stamp);
+        Assert.Null(unlock.Intent.Changes.Single(c => c.Target.Field == "locked_at").Desired.Value);
+        Assert.Equal("", unlock.Intent.Changes.Single(c => c.Target.Field == "locked_by").Desired.Value);
+        Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() =>
+            GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractLockCommand.Create(nonce,
+                original with { Identity = owner with { Kind = "kp" } }, true,
+                Guid.NewGuid(), Guid.NewGuid(), "author", stamp));
+    }
+
+    [Fact]
     public void RowDeleteReportsWhyTheCommandDeclines()
     {
         var sections = Source("GmcSmeta.App", "EstimateView.Sections.cs");

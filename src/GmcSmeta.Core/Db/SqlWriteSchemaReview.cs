@@ -89,6 +89,14 @@ internal static class SqlWriteSchemaReview
         ("contracts","discount_percent","float"), ("contracts","company_id","bigint"),
         ("contracts","base_contract_id","bigint"), ("contracts","stage_of","bigint"),
         ("contracts","locked","bit"), ("contracts","stage_rest","bit"),
+        ("contracts","locked_by","nvarchar"), ("contracts","locked_at","datetime2"),
+        ("contracts","name","nvarchar"), ("contracts","date","nvarchar"), ("contracts","ks_site_part","nvarchar"),
+        ("contracts","kp_phase","nvarchar"), ("contracts","m2_mode","nvarchar"),
+        ("contracts","declared_material","float"), ("contracts","declared_total","float"),
+        ("companies","id","bigint"), ("companies","name","nvarchar"),
+        ("systems","source_num","nvarchar"), ("positions","catalog_item_id","bigint"),
+        ("positions","num","nvarchar"), ("positions","basis","nvarchar"), ("positions","area_manual","float"),
+        ("positions","extra_json","nvarchar"),
         ("contracts","smr_mode","nvarchar"), ("contracts","vat_rate","float"),
         ("contracts","stage_sum","float"), ("contracts","pnr_cost","float"),
         ("contracts","transport_cost","float"), ("contracts","consumables_cost","float"),
@@ -351,6 +359,7 @@ internal static class SqlWriteSchemaReview
         foreach (var required in new (string Table, string Column, int Length, bool Nullable)[]
         {
             ("contracts","agreement_id",8,true), ("contracts","annex_number",400,false),
+            ("contracts","locked",1,false), ("contracts","locked_by",128,false), ("contracts","locked_at",8,true),
             ("contracts","discount_percent",8,false), ("acts","discount_percent",8,false),
             ("acts","section_amounts_json",-1,false), ("acts","discount_override",1,false),
             ("acts","manual_total_cents",8,false), ("agreements","row_version",8,false),
@@ -394,6 +403,8 @@ internal static class SqlWriteSchemaReview
             if (byName.TryGetValue((required.Table,required.Column), out var column) &&
                 (column.Length != required.Length || column.Nullable != required.Nullable))
                 blockers.Add("Unreviewed length/nullability: " + required.Table + "." + required.Column);
+        if (byName.TryGetValue(("contracts","locked_at"), out var lockTime) && lockTime.Scale != 7)
+            blockers.Add("Unreviewed datetime2 precision: contracts.locked_at");
         foreach (var key in new[] { ("positions","note"), ("positions","formulas") })
             if (byName.TryGetValue(key, out var column) && column.Length != -1)
                 blockers.Add("Unreviewed text capacity: " + key.Item1 + "." + key.Item2);
@@ -405,6 +416,9 @@ internal static class SqlWriteSchemaReview
             .Append((Table: "procurement", Field: "cost_price"))
             .Append((Table: "systems", Field: "smr_amount"))
             .Append((Table: "contracts", Field: "vat_rate"))
+            .Append((Table: "contracts", Field: "declared_material"))
+            .Append((Table: "contracts", Field: "declared_total"))
+            .Append((Table: "positions", Field: "area_manual"))
             .Append((Table: "contracts", Field: "stage_sum"))
             .Append((Table: "contracts", Field: "discount_percent"))
             .Append((Table: "smr_costs", Field: "amount"))

@@ -929,7 +929,8 @@ public static partial class SqlServerWorkspace
         bool Locked, string? LockedBy, DateTime? LockedAt);
 
     // Transaction-local business operation: no revision, commit or connection ownership.
-    private static ContractLockState? ApplyContractLocked(SqlConnection conn, SqlTransaction tx, long id, bool locked)
+    private static ContractLockState? ApplyContractLocked(SqlConnection conn, SqlTransaction tx, long id, bool locked,
+        string? confirmedUser = null, DateTime? confirmedAt = null)
     {
         RequireKpActive(conn, tx, id);
 
@@ -957,7 +958,7 @@ public static partial class SqlServerWorkspace
         if (ReadObjectName(conn, tx, objectId).Archived)
             throw new InvalidOperationException("Архивный объект нельзя изменять.");
         if (wasLocked == locked) return null;
-        var user = Environment.UserName;
+        var user = confirmedUser ?? Environment.UserName;
         ContractLockState changed;
         using (var update = new SqlCommand(
             "DECLARE @changed TABLE(id bigint,locked bit,locked_by nvarchar(64),locked_at datetime2(7)); " +
@@ -970,7 +971,9 @@ public static partial class SqlServerWorkspace
             // пустую строку — каноническое значение неподписанного документа
             // (CreateEmptyContract), а не NULL: NULL ронял UPDATE и откатывал запись.
             update.Parameters.Add("@who", SqlDbType.NVarChar, 64).Value = locked ? user : "";
-            update.Parameters.Add("@at", SqlDbType.DateTime2).Value = locked ? DateTime.Now : (object)DBNull.Value;
+            var at = update.Parameters.Add("@at", SqlDbType.DateTime2);
+            at.Scale = 7;
+            at.Value = locked ? confirmedAt ?? DateTime.Now : (object)DBNull.Value;
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             using var reader = update.ExecuteReader();
             if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != id ||
