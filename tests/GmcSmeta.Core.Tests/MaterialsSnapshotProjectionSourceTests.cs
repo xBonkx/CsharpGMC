@@ -273,6 +273,10 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("r.ParentPositionId is int parent && ordinaryAreaParents.Contains(parent)",app);
         Assert.Contains("SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn, tx,",app);
         Assert.Contains("numbers.Add((area.PositionId, \"area_manual\"), SqlScopedNumericCell.From(area))",app);
+        Assert.Contains("var areaBudget = budget.Fork();",app);
+        Assert.Contains("catch (SqlWriteDependencyException) { /* component area remains read-only */ }",app);
+        Assert.True(app.IndexOf("var areaBudget = budget.Fork();", StringComparison.Ordinal) >
+            app.IndexOf("// The combined plain projection already carries root colors.", StringComparison.Ordinal));
         Assert.Contains("row.IsSub && field is not (\"note\" or \"area_manual\")",app);
         Assert.Contains("row.IsAreaSummary && field != \"note\"",app);
         Assert.Contains("tx.IsolationLevel != IsolationLevel.Snapshot",read);
