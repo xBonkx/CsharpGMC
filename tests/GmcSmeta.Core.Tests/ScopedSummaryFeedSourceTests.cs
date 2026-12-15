@@ -43,6 +43,11 @@ public sealed class ScopedSummaryFeedSourceTests
         var evidence = publication.IndexOf("PublishSummaryEvidence(", StringComparison.Ordinal);
         var admit = publication.IndexOf("_summaryRevision = revision;", StringComparison.Ordinal);
         Assert.True(fence >= 0 && rebuild > fence && evidence > rebuild && admit > evidence);
+        Assert.Contains("if (owned?.HistoryLost == true) UpdateUndoButtons();", publication[admit..]);
+        var publishedEvidence = summary[summary.IndexOf("private void PublishSummaryEvidence(", StringComparison.Ordinal)..
+            summary.IndexOf("private void RevokeScopedSummaryRead()", StringComparison.Ordinal)];
+        var historyFence = publishedEvidence.IndexOf("if (owned?.HistoryLost == true) ClearScopedEstimateHistory();", StringComparison.Ordinal);
+        Assert.True(historyFence >= 0 && historyFence < publishedEvidence.IndexOf("_scopedSummaryCursor = cursor;", StringComparison.Ordinal));
         Assert.Contains("ReferenceEquals(_summaryIndexedData, previous)", summary);
         Assert.Contains("ReferenceEquals(_summaryPublishedAmounts?.Data, previous)", summary);
         Assert.Contains("SqlServerCostSummary.TryReuseEqualReadback(previous, data, token)", summary);
@@ -53,8 +58,12 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("_scopedSummaryArticles = owned?.Articles;", summary);
         Assert.Contains("includeTransportNote: true", summary);
         Assert.Contains("checkpoint.EnabledKinds", summary);
+        Assert.Contains("SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint", summary);
+        Assert.Contains("return new(summary, numbers, articles, transfer, checkpoint.HistoryLost);", summary);
+        Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct)", summary);
         Assert.Contains("expectedEpoch: cursor.ProtocolEpoch", summary);
         Assert.Contains("SummaryUpdateTransferButton();", equalBranch);
+        Assert.Contains("if (snapshot.HistoryLost) UpdateUndoButtons();", equalBranch);
         Assert.DoesNotContain("SummaryRebuild", equalBranch);
         Assert.Contains("_scopedSummaryCursor = cursor;", summary);
         Assert.Contains("_scopedSummaryOwner = owner;", summary);
