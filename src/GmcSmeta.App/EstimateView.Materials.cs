@@ -1595,6 +1595,11 @@ public partial class EstimateView
 
     private async void MaterialsMarkup_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            SetStatus("Массовая наценка пока недоступна в S-01: требуется точная проверка исходных цен.", true);
+            return;
+        }
         if (!MaterialsSnapshotReady) return;
         var ids = MaterialsSelectedIds();
         if (ids.Count == 0)
@@ -1609,11 +1614,15 @@ public partial class EstimateView
         }
         var dialog = new MaterialsMarkupDialog(ids.Count) { Owner = Window.GetWindow(this) };
         var selectedRevision = _materialsRevision;
+        var selectedData = _materialsData;
+        var contractId = _contractId;
+        var connection = _sqlConnectionString;
         _materialsBusy = true;
         try
         {
             if (dialog.ShowDialog() != true) return;
-            if (!CanContinueMaterialsWrite(selectedRevision) || MaterialsLocked ||
+            if (_scopedReadNonce is not null || contractId != _contractId || connection != _sqlConnectionString ||
+                !ReferenceEquals(selectedData, _materialsData) || !CanContinueMaterialsWrite(selectedRevision) || MaterialsLocked ||
                 !MaterialsSelectedIds().OrderBy(id => id).SequenceEqual(ids.OrderBy(id => id)))
             {
                 SetStatus("Данные или выбор изменились. Повторите действие.", true);
