@@ -80,6 +80,14 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     {
         internal IReadOnlyList<FixedExtra> FixedExtras=>ExtraLines??Array.Empty<FixedExtra>();
         internal IEnumerable<FixedExtra> LinkedExtras=>FixedExtras.Where(line=>line.Formula.Contains('@'));
+        internal IEnumerable<FixedExtra> EvidenceExtras
+        {
+            get
+            {
+                var ids=LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToHashSet();
+                return ids is null ? Enumerable.Empty<FixedExtra>() : FixedExtras.Where(line=>ids.Contains(line.PositionId));
+            }
+        }
         internal SqlWriteTarget SmrTarget => new(SqlWriteEntity.Act,Header.ActId,"smr_amount");
         internal decimal ClosedElsewhere(long positionId) => OtherLines
             .Where(line => line.PositionId == positionId)
@@ -162,16 +170,20 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         {
             var changes=intent.Changes.ToDictionary(c=>c.Target);
             var updates=new List<(long PositionId,decimal Qty,string Formula,bool FromEdit)>();
-            foreach(var extra in original.LinkedExtras)
+            foreach(var extra in original.EvidenceExtras)
             {
                 if(changes.TryGetValue(new(SqlWriteEntity.ActLine,extra.LineId,"qty"),out var qty))
-                    updates.Add((extra.PositionId,NativeAmount(qty.Desired),extra.Formula,false));
+                {
+                    var changedFormula=changes.TryGetValue(new(SqlWriteEntity.ActLine,extra.LineId,"qty_formula"),out var formula);
+                    updates.Add((extra.PositionId,NativeAmount(qty.Desired),
+                        changedFormula ? (string)formula!.Desired.Value! : extra.Formula,changedFormula));
+                }
                 else if(changes.ContainsKey(new(SqlWriteEntity.ActLine,extra.LineId,"line_exists")))
                     updates.Add((extra.PositionId,0m,extra.Formula,false));
             }
             if(updates.Count!=0)
             {
-                extraPlan=SqlActExtraCommand.BuildFormulaPlan(original.LinkedExtras.Select(l=>l.NativeLine).ToArray(),
+                extraPlan=SqlActExtraCommand.BuildFormulaPlan(original.EvidenceExtras.Select(l=>l.NativeLine).ToArray(),
                     selected,updates,evidence);
                 if(extraPlan.Changes().Any(change=>!changes.TryGetValue(change.Target,out var supplied) || supplied!=change))
                     throw new SqlWriteDependencyException("Exact dependent extra changes required.");
@@ -200,6 +212,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 covered.Add(row.HistoricalPriceTarget);
                 covered.Add(row.HistoricalWorkTarget);
             }
+        var changedExtraIds=extraPlan?.Edits.Select(edit=>edit.Position.Id).ToHashSet();
         scope = new(SqlActChargeCommand.SharedScopeRequests(original.Header)
             .Append(new(new(SqlWriteEntity.Act,original.Header.ActId,SqlWriteScopeRole.Aggregate,"quantity_graph"),
                 original.FullFormulaScope ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared))
@@ -234,7 +247,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.Position,line.PositionId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
                 new(new(SqlWriteEntity.Position,line.PositionId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
                 new(new(SqlWriteEntity.Position,line.PositionId,SqlWriteScopeRole.Aggregate),
-                    line.Formula.Contains('@') ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared),
+                    changedExtraIds?.Contains(line.PositionId)==true ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared),
                 SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Position,line.PositionId,"qty"),SqlWriteLockMode.Shared),
                 SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Position,line.PositionId,"price"),SqlWriteLockMode.Shared),
                 SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Position,line.PositionId,"work_price"),SqlWriteLockMode.Shared),
@@ -262,21 +275,36 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce,
         long contractId, long actId, IEnumerable<long> positionIds, CancellationToken token = default,
-        bool fullFormulaScope=false)
+        bool fullFormulaScope=false,long? extraTarget=null)
     {
         var selected = Selection(positionIds,fullFormulaScope);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
-            (conn, tx, ct) => Read(conn, tx, contractId, actId, selected, ct,fullFormulaScope), token);
+            (conn, tx, ct) => Read(conn, tx, contractId, actId, selected, ct,fullFormulaScope,
+                extraTargets:extraTarget is long id ? new[]{id} : null), token);
     }
 
+    // Only the explicit extra editor needs an additional native witness.
+    // The full ordinary graph otherwise captures only existing linked dependents.
+    internal static Task<Original> CaptureForExtraSheetAsync(string cs,string nonce,long contractId,long actId,
+        SqlServerActs.ActSheetData displayed,Guid epoch,long extraTarget,CancellationToken token=default)
+        =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            if(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=epoch ||
+                SqlActSignatureCommand.Digest(SqlServerActs.ActSheet(conn,actId,contractId,ct,transaction:tx))!=
+                    SqlActSignatureCommand.Digest(displayed))
+                throw new SqlWriteDependencyException("Отображаемая КС изменилась. Обновите её перед правкой.");
+            var ids=displayed.Positions.Where(p=>!p.OutOfKp).Select(p=>p.PositionId).ToArray();
+            return Read(conn,tx,contractId,actId,ids,ct,fullFormulaScope:true,extraTargets:new[]{extraTarget});
+        },token);
+
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
-        long[] ids, CancellationToken token = default,bool fullFormulaScope=false)
+        long[] ids, CancellationToken token = default,bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null)
     {
         // Direct ordinary non-positional quantities do not read extra
         // amounts. Full graphs capture fixed native extras in ReadRows.
         var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
             requireUnstaged:true,allowExtras:true);
-        return ReadRows(conn,tx,header,ids,token,fullFormulaScope);
+        return ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets);
     }
 
     // Large formula-free sheets use one reviewed header on the same owned
@@ -299,7 +327,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     }
 
     private static Original ReadRows(SqlConnection conn,SqlTransaction tx,SqlActChargeOriginal header,
-        long[] ids,CancellationToken token,bool fullFormulaScope,Original? priorExtraGraph=null)
+        long[] ids,CancellationToken token,bool fullFormulaScope,Original? priorExtraGraph=null,
+        IReadOnlyCollection<long>? extraTargets=null)
     {
         ids=Selection(ids,fullFormulaScope);
         var contractId=header.Identity.ContractId;
@@ -455,7 +484,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             fullFormulaScope?extras.ToArray():null);
         // Keep the existing fast path for independent extras. Only linked
         // dependents need native aggregate/peer/protected-link evidence.
-        var linked=(priorExtraGraph??original).LinkedExtras.Select(l=>l.NativeLine).ToArray();
+        var requested=extraTargets?.ToHashSet();
+        if(requested is not null && (!fullFormulaScope || !requested.IsSubsetOf(extras.Select(l=>l.PositionId))))
+            throw new SqlWriteDependencyException("Explicit extra target is missing from the current act.");
+        var linked=(priorExtraGraph is not null ? priorExtraGraph.EvidenceExtras :
+            original.FixedExtras.Where(l=>l.Formula.Contains('@') || requested?.Contains(l.PositionId)==true))
+            .Select(l=>l.NativeLine).ToArray();
         if(linked.Length!=0)
         {
             reader.Close();
@@ -469,7 +503,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     throw new SqlWriteDependencyException("Linked extra membership is incomplete.");
                 try
                 {
-                    foreach(var line in linked)
+                    foreach(var line in linked.Where(l=>l.Formula.Contains('@')))
                         ActQuantityFormulas.RequireAllowedStoredReferences(line.Formula,sources);
                     _=SqlActExtraCommand.BuildFormulaPlan(linked,sources,linked.Select(l=>
                         (l.PositionId,NativeAmount(SqlWriteValue.From(l.Qty)),l.Formula,false)).ToArray(),evidence,token);
@@ -609,8 +643,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact owned full formula graph required.");
         var ids=Selection(captured.Rows.Select(row=>row.PositionId),true);
         var sources=ids.ToHashSet();
-        if((edits.Count==0 && !allowEmpty) || edits.Count>ids.Length || edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count ||
-            edits.Any(edit=>!sources.Contains(edit.PositionId)||edit.AllowOver||edit.Formula is null||edit.Formula.Length>1024))
+        var extraIds=captured.EvidenceExtras.Select(l=>l.PositionId).ToHashSet();
+        if((edits.Count==0 && !allowEmpty) || edits.Count>ids.Length+extraIds.Count || edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count ||
+            edits.Any(edit=>!sources.Contains(edit.PositionId) && !extraIds.Contains(edit.PositionId) ||
+                edit.AllowOver||edit.Formula is null||edit.Formula.Length>1024))
             throw new ArgumentException("Exact formula edit selection without overruns required.",nameof(edits));
         var original=captured with { Rows=captured.Rows.ToArray(),OtherLines=captured.OtherLines.ToArray(),
             ExtraLines=captured.FixedExtras.ToArray() };
@@ -619,8 +655,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var lines=original.Rows.Where(row=>row.Quantity.Value is not null).ToDictionary(row=>row.PositionId,
             row=>(QtyFormula:row.Formula,Qty:Amount(row.Quantity)));
 
-        var linkedExtras=original.LinkedExtras.ToDictionary(l=>l.PositionId);
-        var extraQuantities=new Dictionary<long,decimal>();
+        var linkedExtras=original.EvidenceExtras.ToDictionary(l=>l.PositionId);
+        var extraQuantities=new Dictionary<long,(decimal Qty,string Formula,bool FromEdit)>();
         foreach(var extra in linkedExtras.Values)
             lines.Add(extra.PositionId,(extra.Formula,Amount(extra.Quantity)));
 
@@ -640,7 +676,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             }
             // Same sequential plan as the ordinary batch. Keep native SQL
             // roundtrip between input edits, just as a preceding write would.
-            foreach(var (pid,newQty,formula,_) in ActCommandPolicy.PlanFormulaUpdates(
+            foreach(var (pid,newQty,formula,fromEdit) in ActCommandPolicy.PlanFormulaUpdates(
                 lines,sources,edit.PositionId,edit.Qty,edit.Formula))
             {
                 var old=lines.GetValueOrDefault(pid).Qty;
@@ -649,7 +685,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                         newQty,Amount(row.Limit),closed.GetValueOrDefault(pid),old))
                     throw new ArgumentOutOfRangeException(nameof(edits),"Formula quantity exceeds remaining KP balance.");
                 if(linkedExtras.ContainsKey(pid))
-                    extraQuantities[pid]=newQty;
+                    extraQuantities[pid]=(newQty,formula,fromEdit || extraQuantities.GetValueOrDefault(pid).FromEdit);
                 if(newQty<=0.000001m) lines.Remove(pid);
                 else lines[pid]=(formula,Money.FromDouble((double)newQty));
             }
@@ -662,11 +698,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             new(row.FormulaTarget,SqlWriteValue.From(row.Formula),
                 SqlWriteValue.From(lines.TryGetValue(row.PositionId,out var planned) ? planned.QtyFormula : ""))
         }).Concat(original.Rows.SelectMany(row=>row.HistoricalChanges(DesiredQuantity(row)))).ToList();
-        var extraUpdates=extraQuantities.Select(pair=>(PositionId:pair.Key,Qty:pair.Value,
-            Formula:linkedExtras[pair.Key].Formula,FromEdit:false))
-            .Where(update=>(double)update.Qty!=(double)linkedExtras[update.PositionId].Quantity.Value!).ToArray();
+        var extraUpdates=extraQuantities.Select(pair=>(PositionId:pair.Key,pair.Value.Qty,
+            pair.Value.Formula,pair.Value.FromEdit))
+            .Where(update=>(double)update.Qty!=(double)linkedExtras[update.PositionId].Quantity.Value! ||
+                update.Formula!=linkedExtras[update.PositionId].Formula).ToArray();
         var plannedExtras=extraUpdates.Length==0 ? null : SqlActExtraCommand.BuildFormulaPlan(
-            original.LinkedExtras.Select(l=>l.NativeLine).ToArray(),sources,extraUpdates,
+            original.EvidenceExtras.Select(l=>l.NativeLine).ToArray(),sources,extraUpdates,
             original.LinkedExtraEvidence??throw new SqlWriteDependencyException("Missing linked extra evidence."));
         if(plannedExtras is not null) changes.AddRange(plannedExtras.Changes());
         if(original.Header.Identity.SmrMode=="pos")
@@ -684,7 +721,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         =>plan is null ? basis.FixedExtras.ToArray() : basis.FixedExtras.Select(line=>
         {
             var expected=plan.ExpectedLine(line.NativeLine);
-            return expected is null ? null : line with {Quantity=SqlWriteValue.From(expected.Qty)};
+            return expected is null ? null : line with {Quantity=SqlWriteValue.From(expected.Qty),Formula=expected.Formula};
         }).OfType<FixedExtra>().ToArray();
 
     private static SqlActExtraCommand.FormulaDeletionEvidence? ExpectedExtraEvidence(Original basis,
@@ -743,7 +780,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var header=original.Header;
         var ids=original.Rows.Select(row=>row.PositionId).ToArray();
-        var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope);
+        var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope,
+            extraTargets:original.LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToArray());
         if(current.Header.Identity!=header.Identity || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
             SqlActSignatureCommand.Digest(current.LinkedExtraEvidence)!=SqlActSignatureCommand.Digest(original.LinkedExtraEvidence) ||
@@ -830,7 +868,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(extraPlan is not null)
             foreach(var edit in extraPlan.Edits)
                 SqlServerActs.ApplyExistingFormulaLineCore(conn,tx,header.ActId,edit.Before.Id,
-                    edit.Before.PositionId,edit.Quantity,edit.Before.Formula,true);
+                    edit.Before.PositionId,edit.Quantity,edit.AfterLine?.Formula??edit.Before.Formula,true);
 
         // No fallback. The ordinary set-based batch applies the exact graph
         // plan or direct quantities and calls the same positional SMR sync.
@@ -892,6 +930,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 {
                     "line_exists"=>SqlWriteValue.From(evidence.ExistingLineIds.Contains(c.Target.Id)),
                     "extra_exists"=>SqlWriteValue.From(nativePositions.ContainsKey(c.Target.Id)),
+                    "qty_formula"=>SqlWriteValue.From(nativeLines[c.Target.Id].Formula),
                     "qty" when c.Target.Entity==SqlWriteEntity.ActLine=>nativeLines[c.Target.Id].Quantity,
                     "qty"=>SqlWriteValue.From(nativePositions[c.Target.Id].Qty),
                     _=>throw new InvalidDataException("Unexpected dependent extra receipt target.")
