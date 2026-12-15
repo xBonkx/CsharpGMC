@@ -257,6 +257,9 @@ public partial class EstimateView
         {
             if (_inlineStagesOn && !_detached && !token.IsCancellationRequested && version == _inlineStagesVersion)
             {
+                // UI publication may have failed after the native read.
+                // Keep its observation but never authorize the partial display.
+                _inlineStagesData = null;
                 SetStatus("Этапы: " + ex.Message, true);
                 InlineStagesSummary.Text = "Ошибка чтения этапов: " + ex.Message;
             }
