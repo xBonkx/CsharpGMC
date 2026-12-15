@@ -279,49 +279,64 @@ public sealed partial class SqlServerPeopleAccess
             if (!DeleteOrDeactivateCore(conn, tx, person, id)) removed.Add(id);
         var rev = Bump(conn, tx);
         VerifyDirectoryMutation(conn, tx, person, selected, removed: removed);
+        // Triggers on directory mutations or on the revision can add references after the
+        // original deletion decision. Verify the whole removed ID set before COMMIT.
+        if (removed.Count != 0 && HasDirectoryReferences(conn, tx, person, removed))
+            throw new DBConcurrencyException("После удаления появились ссылки в истории допусков; операция отменена.");
         tx.Commit();
         return (rev, removed.Count, selected.Length - removed.Count);
     }
 
     private static bool DeleteOrDeactivateCore(SqlConnection conn, SqlTransaction tx, bool person, long id)
     {
-        // JSON snapshots in legacy access_lists are immutable. A reference means deactivate,
-        // not delete: existing generated orders must retain the source employee/vehicle.
-        // History contains both Python snake_case snapshots and new C# PascalCase JSON.
-        // Both must block physical deletion, including already-issued Word orders.
-        var lowerPath = person ? "$.people" : "$.cars";
-        var upperPath = person ? "$.People" : "$.Cars";
-        using var check = Command(conn, tx, """
-            SELECT COUNT_BIG(*) FROM dbo.access_lists a
-            CROSS APPLY (
-                SELECT person_id FROM OPENJSON(
-                    CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,@lower)
-                    WITH (person_id BIGINT '$.id')
-                UNION ALL
-                SELECT person_id FROM OPENJSON(
-                    CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,@upper)
-                    WITH (person_id BIGINT '$.Id')
-            ) x WHERE x.person_id=@id
-            """, ("@lower", lowerPath), ("@upper", upperPath), ("@id", id));
-        var used = SqlInteger.RequireInt64(check.ExecuteScalar()) > 0;
-        if (person)
-        {
-            using var order = Command(conn, tx, """
-                SELECT COUNT_BIG(*) FROM dbo.access_lists a
-                WHERE kind=N'order' AND (
-                  TRY_CONVERT(BIGINT, JSON_VALUE(
-                    CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,'$.person_id'))=@id
-                  OR TRY_CONVERT(BIGINT, JSON_VALUE(
-                    CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,'$.PersonId'))=@id)
-                """, ("@id", id));
-            used |= SqlInteger.RequireInt64(order.ExecuteScalar()) > 0;
-        }
+        // Immutable list/order history protects both legacy and C# reference shapes.
+        var used = HasDirectoryReferences(conn, tx, person, [id]);
         using var cmd = Command(conn, tx,
             (used ? "UPDATE dbo." : "DELETE FROM dbo.") + (person ? "people" : "cars") +
             (used ? " SET active=0 WHERE id=@id" : " WHERE id=@id"),
             ("@id", id));
         if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Запись не найдена.");
         return used;
+    }
+
+    // One bounded input set, and the same exact history predicate for admission
+    // and terminal verification. Do not query access history once per removed ID.
+    private static bool HasDirectoryReferences(SqlConnection conn, SqlTransaction tx, bool person,
+        IReadOnlyCollection<long> ids)
+    {
+        if (ids.Count == 0) return false;
+        using var check = Command(conn, tx, """
+            ;WITH wanted AS (
+                SELECT id FROM OPENJSON(@ids) WITH (id bigint 'strict $.id')
+            ), refs AS (
+                SELECT x.person_id AS id FROM dbo.access_lists a
+                CROSS APPLY (
+                    SELECT person_id FROM OPENJSON(
+                        CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,@lower)
+                        WITH (person_id BIGINT '$.id')
+                    UNION ALL
+                    SELECT person_id FROM OPENJSON(
+                        CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,@upper)
+                        WITH (person_id BIGINT '$.Id')
+                ) x
+                UNION ALL
+                SELECT x.id FROM dbo.access_lists a
+                CROSS APPLY (VALUES
+                    (TRY_CONVERT(BIGINT, JSON_VALUE(
+                        CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,'$.person_id'))),
+                    (TRY_CONVERT(BIGINT, JSON_VALUE(
+                        CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,'$.PersonId')))
+                ) x(id)
+                WHERE @person=1 AND a.kind=N'order'
+            )
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM wanted JOIN refs ON refs.id=wanted.id
+            ) THEN 1 ELSE 0 END;
+            """, ("@person", person), ("@lower", person ? "$.people" : "$.cars"),
+            ("@upper", person ? "$.People" : "$.Cars"));
+        check.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value =
+            JsonSerializer.Serialize(ids.Select(id => new { id }));
+        return SqlInteger.RequireInt64(check.ExecuteScalar()) != 0;
     }
 
     public PeopleImportResult Import(PeopleImportPreview preview, string expectedRevision)
