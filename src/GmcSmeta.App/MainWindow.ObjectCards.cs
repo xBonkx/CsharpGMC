@@ -123,7 +123,7 @@ public partial class MainWindow
         var navigationGeneration = _estimateOpenGeneration;
         bool IsCurrent() => !_startupClosed &&
             request == _objectCardLoadRequest && navigationGeneration == _estimateOpenGeneration &&
-            mode == CurrentMode && connectionString == _sqlConnectionString &&
+            mode == CurrentMode && connectionString == _sqlConnectionString && nonce == ScopedShellNonce &&
             _objectCardTransitionPending && _selectedObject?.Id == o.Id;
         StatusText.Text = $"{o.Name} · загрузка карточек SQL Server…";
         var cached = nonce is null ? _objectCardCache.Find(connectionString, o.Id, mode) : null;
