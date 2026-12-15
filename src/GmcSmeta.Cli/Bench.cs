@@ -268,6 +268,7 @@ public static class Bench
     {
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction();
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
         foreach (var (id, qty) in original)
         {
             using var cmd = new SqlCommand(
@@ -283,6 +284,7 @@ public static class Bench
     {
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction();
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
         foreach (var id in positions)
         {
             using var cmd = new SqlCommand("DELETE FROM dbo.positions WHERE id = @id", conn, tx);

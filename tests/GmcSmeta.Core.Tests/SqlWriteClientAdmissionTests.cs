@@ -109,6 +109,32 @@ public sealed class SqlWriteClientAdmissionTests
     }
 
     [Fact]
+    public void BuiltInBenchmarkCleanupRequiresLegacyAdmissionInItsWriteTransaction()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var relative = Path.Combine("src", "GmcSmeta.Cli", "Bench.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        foreach (var method in new[] { "RestoreQuantities", "CleanupCreated" })
+        {
+            var start = source.IndexOf("private static void " + method + "(", StringComparison.Ordinal);
+            Assert.True(start >= 0);
+            var end = source.IndexOf("private static void ", start + 1, StringComparison.Ordinal);
+            Assert.True(end > start);
+            var body = source[start..end];
+            var begin = body.IndexOf("conn.BeginTransaction()", StringComparison.Ordinal);
+            var admission = body.IndexOf("SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);", StringComparison.Ordinal);
+            var dml = body.IndexOf("new SqlCommand(", StringComparison.Ordinal);
+            var commit = body.IndexOf("tx.Commit()", StringComparison.Ordinal);
+            Assert.True(begin >= 0 && admission > begin && dml > admission && commit > dml);
+        }
+        using var closed = new SqlConnection();
+        Assert.Throws<ArgumentNullException>(() =>
+            SqlWriteClientAdmission.RequireLegacyWriteAdmission(closed, null!));
+    }
+
+    [Fact]
     public void IndependentTechnicalWritersAndRuntimeSchemaInstallersUseCommonAdmission()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

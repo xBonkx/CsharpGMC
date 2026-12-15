@@ -49,8 +49,12 @@ public static class SqlWriteClientAdmission
     // Independent technical stores already have their own revisions and
     // transaction-local locks. Do not introduce meta.rev into those writers.
     // The protocol lock and absence proof must precede any module DDL/DML.
-    internal static void RequireLegacyWriteAdmission(SqlConnection connection, SqlTransaction transaction)
+    public static void RequireLegacyWriteAdmission(SqlConnection connection, SqlTransaction transaction)
     {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (!ReferenceEquals(transaction.Connection, connection) || connection.State != ConnectionState.Open)
+            throw new InvalidOperationException("Active legacy write transaction required.");
         using var command = new SqlCommand(LegacyLockedFootprintSql, connection, transaction);
         command.Parameters.Add("@protocol", SqlDbType.NVarChar, 255).Value = SqlWriteScopeKey.ForProtocol().Resource;
         RequireLegacyFootprint(command.ExecuteScalar());
