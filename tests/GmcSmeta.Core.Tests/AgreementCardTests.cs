@@ -90,7 +90,14 @@ public sealed class AgreementCardTests
         Assert.Contains("return savedLegalId;", write);
         var page = File.ReadAllText(Path.Combine(app, "AgreementCardView.xaml.cs"));
         Assert.Contains("await LoadCard(savedLegalId)", page);
-        Assert.Contains("SaveButton.IsEnabled = _scopedNonce is null && !snapshot.RequiresLegalSelection;", page);
+        Assert.Contains("SaveButton.IsEnabled = LegacyCardCurrent() && !snapshot.RequiresLegalSelection;", page);
+        Assert.Contains("_legacyAdmission?.Invoke() == true", page);
+        Assert.Contains("if (!LegacyCardCurrent() || _saving || _loadingCard", page);
+        Assert.Contains("if (!LegacyCardCurrent() || !ReferenceEquals(snapshot, _snapshot)) return;", page);
+        var shell = File.ReadAllText(Path.Combine(app, "MainWindow.AgreementCard.cs"));
+        Assert.Contains("legacyAdmission: () =>", shell);
+        Assert.Contains("!_startupClosed && SqlWritesEnabled && _sqlConnectionString == connection", shell);
+        Assert.Contains("ReferenceEquals(PageHost.Content, page)", shell);
         Assert.Contains("SetSelectionOnly(snapshot.RequiresLegalSelection);", page);
         var read = File.ReadAllText(Path.Combine(db, "SqlServerKsRequisites.cs"));
         Assert.Contains("FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id", read);
