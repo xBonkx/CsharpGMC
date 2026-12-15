@@ -447,6 +447,10 @@ public partial class ActsEditorView
             _scopedHistoryActId = loaded.ActId;
             _scopedInputs = loaded.ScopedInputs;
             _scopedCreationEnabled=loaded.ScopedCreationEnabled;
+            if(confirmedReadback is not null && loaded.ConfirmedTargetsMatch!=true)
+            {
+                _scopedUndo.Clear(); _scopedRedo.Clear();
+            }
             ApplyScopedInputAccess();
             RememberReadContext(loaded);
             _publishedActId = loaded.ActId;
