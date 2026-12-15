@@ -17,7 +17,7 @@ internal sealed class SqlNativeValueWitness
         if (expected.Value is null || reader.GetFieldType(ordinal) != expected.Value.GetType())
             return false;
         if (expected.Value is not string text)
-            return expected.Equals(SqlWriteValue.From(reader.GetValue(ordinal)));
+            return expected.MatchesNative(reader.GetValue(ordinal));
 
         if (text.Length > SqlWriteBinaryCodec.MaxTextLength ||
             reader.GetChars(ordinal, 0, null, 0, 0) != text.Length)

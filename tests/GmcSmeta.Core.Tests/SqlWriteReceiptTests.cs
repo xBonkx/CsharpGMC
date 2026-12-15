@@ -512,6 +512,30 @@ public sealed class SqlWriteReceiptTests
         Assert.False(witness.Matches(reader, 1, SqlWriteValue.From(42)));
         Assert.True(witness.Matches(reader, 2, SqlWriteValue.From(date)));
         Assert.False(witness.Matches(reader, 2, SqlWriteValue.From(DateTime.SpecifyKind(date, DateTimeKind.Utc))));
+        // The native path and ordinary frozen-value equality share the exact
+        // scalar semantics, without constructing a wrapper per readback field.
+        var negativeZero = BitConverter.Int64BitsToDouble(long.MinValue);
+        var negativeSingleZero = BitConverter.Int32BitsToSingle(int.MinValue);
+        var offsetDate = new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.FromHours(2));
+        foreach (var (expected, actual, matches) in new (object? Expected, object? Actual, bool Matches)[]
+        {
+            (null, null, true), (null, "", false), ("", null, false),
+            (42L, 42, false), (42L, 42L, true),
+            (negativeZero, 0d, false), (negativeZero, negativeZero, true),
+            (negativeSingleZero, 0f, false), (negativeSingleZero, negativeSingleZero, true),
+            (date, DateTime.SpecifyKind(date, DateTimeKind.Utc), false),
+            (offsetDate, offsetDate.ToUniversalTime(), false),
+            (offsetDate, offsetDate, true), (7.2500m, 7.25m, true),
+            ("a ", "a", false), ("\uD800", "\uDC00", false)
+        })
+        {
+            var frozen = SqlWriteValue.From(expected);
+            Assert.Equal(matches, frozen.MatchesNative(actual));
+            Assert.Equal(matches, frozen.Equals(SqlWriteValue.From(actual)));
+        }
+        Assert.False(SqlWriteValue.From(0d).MatchesNative(double.NaN));
+        Assert.False(SqlWriteValue.From(0f).MatchesNative(float.PositiveInfinity));
+        Assert.False(SqlWriteValue.From(null).Equals(null));
     }
 
     // DataTableReader.GetChars expects char[], not a string column. Model
