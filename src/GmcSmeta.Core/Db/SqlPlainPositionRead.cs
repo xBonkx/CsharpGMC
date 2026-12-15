@@ -423,8 +423,10 @@ internal static class SqlPlainPositionRead
     // are read; duplicate or missing procurement rows fail the ordinal check.
     internal static IReadOnlyList<T> ReadProcurement<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlProcurementField field,
-        Func<SqlDataReader, long, long, T> project, bool schema32Fixture = false)
+        Func<SqlDataReader, long, long, T> project, bool schema32Fixture = false, bool materialSupplier = false)
     {
+        if (materialSupplier && (!schema32Fixture || field != SqlProcurementField.Supplier))
+            throw new ArgumentException("Expanded material originals require the owned supplier field.");
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
             throw new ArgumentOutOfRangeException(nameof(targets));
         if (!ReferenceEquals(tx.Connection, conn) ||
@@ -434,7 +436,8 @@ internal static class SqlPlainPositionRead
         if (SqlProcurementFieldPolicy.IsScreenDetail(field) && !schema32Fixture)
             throw new InvalidOperationException("Details require owned procurement admission.");
         var column = SqlProcurementFieldPolicy.Column(field);
-        var template = (schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate)
+        var template = (materialSupplier ? OwnedMaterialSupplierTemplate :
+                schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate)
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
             .Replace("{{extra}}", ",pr.id,pr.[" + column + "]," +
                 (SqlProcurementFieldPolicy.CompanionColumn(field) is string companion ? "pr.[" + companion + "]" : "CAST(NULL AS nvarchar(16))") +
@@ -525,8 +528,13 @@ internal static class SqlPlainPositionRead
     // columns follow the optional screen fields in both readers.
     private const string ProcurementBaseColumns = ",b.kind,b.agreement_id,b.company_id";
 
-    private static readonly string OwnedProcurementTemplate = WithProcurementRow(CandidateSql
-        .Replace(PlainEligibility, "AND ((1=1 " + PlainEligibility +
+    private static readonly string OwnedProcurementTemplate = BuildOwnedProcurementTemplate(PlainPositionEligibility);
+    // Supplier clear is scalar metadata. Reuse the ordinary direct-child/root
+    // ownership predicate, preserving the existing absence and legal guards.
+    private static readonly string OwnedMaterialSupplierTemplate = BuildOwnedProcurementTemplate(EstimateColorPositionEligibility);
+
+    private static string BuildOwnedProcurementTemplate(string kpPositionEligibility) => WithProcurementRow(CandidateSql
+        .Replace(PlainEligibility, "AND ((1=1 " + PlainOwnerEligibility + " " + kpPositionEligibility +
             " AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 " +
             "AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)) OR (" +
             LegalProcurementEligibility + "))")
@@ -538,9 +546,11 @@ internal static class SqlPlainPositionRead
     internal static IReadOnlyList<T> ReadProcurementProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
         Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
-        bool allowIneligible = false)
+        bool allowIneligible = false, bool materialSupplier = false)
     {
         token.ThrowIfCancellationRequested();
+        if (materialSupplier && (!schema32Fixture || targets.Any(t => t.Fields != SqlPositionFeedFields.Supplier)))
+            throw new ArgumentException("Expanded material projection requires only the owned supplier field.");
         if (allowIneligible && !schema32Fixture)
             throw new InvalidOperationException("Only the initial owned procurement view may omit ineligible originals.");
         var allowed = allowIneligible ? SqlPositionFeedFields.ProcurementScreen : SqlPositionFeedFields.ProcurementAll;
@@ -550,7 +560,8 @@ internal static class SqlPlainPositionRead
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Procurement projection requires active Snapshot.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
-        var template = (schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate).Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
+        var template = (materialSupplier ? OwnedMaterialSupplierTemplate :
+                schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate).Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
             .Replace("{{extra}}", """
                 ,pr.id,requested.mask
                 ,CASE WHEN (requested.mask & 128)<>0 THEN pr.cost_price END

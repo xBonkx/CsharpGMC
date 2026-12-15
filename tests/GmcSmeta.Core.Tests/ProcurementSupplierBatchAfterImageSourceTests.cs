@@ -12,11 +12,18 @@ public sealed class ProcurementSupplierBatchAfterImageSourceTests
         var source = File.ReadAllText(Path.Combine(root!.FullName, relativePath));
         var apply = source[source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)..];
         var write = apply.IndexOf("SqlProcurementFieldSql.Apply(connection, transaction, intent, originals)", StringComparison.Ordinal);
-        var gate = apply.IndexOf("if (materialSupplier || RequiresOwnedSupplierReadback(Field, FixtureNonce, receipt, supplierChoices.Length))", StringComparison.Ordinal);
-        var proof = apply.IndexOf("SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);", StringComparison.Ordinal);
-        var group = apply.IndexOf("if (materialSupplier && materialGroup is not null)", StringComparison.Ordinal);
+        var gate = apply.IndexOf("if (materialSupplier)", StringComparison.Ordinal);
+        var proof = apply.IndexOf("ReadRequestReceiptValues(connection, transaction, ContractId, default)", StringComparison.Ordinal);
+        var exact = apply.IndexOf("!change.After.Equals(value)", StringComparison.Ordinal);
+        var ordinary = apply.IndexOf("else if (RequiresOwnedSupplierReadback(Field, FixtureNonce, receipt, supplierChoices.Length))", StringComparison.Ordinal);
         var publish = apply.IndexOf("return receipt;", StringComparison.Ordinal);
-        Assert.True(write >= 0 && gate > write && proof > gate && group > proof && publish > group);
+        Assert.True(write >= 0 && gate > write && proof > gate && exact > proof && ordinary > exact && publish > ordinary);
+        var native = source[source.IndexOf("internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadRequestReceiptValues", StringComparison.Ordinal)..
+            source.IndexOf("internal (long ProcurementId, long PositionId)[] ReadbackKeys", StringComparison.Ordinal)];
+        Assert.Contains("materialSupplier: materialSupplier", native);
+        Assert.Contains("SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices)", native);
+        Assert.Contains("materialGroup.RequireCurrent(connection, transaction)", native);
+        Assert.Contains("!before.SameOwnership(now)", native);
         Assert.Single(apply.Split("SqlSupplierChoice.RequireCurrent(", StringSplitOptions.None).Skip(1));
         Assert.Contains("if(requestProof.Length!=0) SqlSupplierRequestProof.RequireCurrent", apply);
         Assert.DoesNotContain("BeginTransaction", apply);

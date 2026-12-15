@@ -169,7 +169,7 @@ public partial class EstimateView
             !cursor.IsCompletedContinuationOf(owner) ||
             _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
             row.IsSystemHeader || row.IsWork ||
-            row.IsSub && field is not ("qty" or "purchase_price" or "cost_note" or "cost_color") ||
+            row.IsSub && field is not ("qty" or "purchase_price" or "cost_note" or "cost_color" or "supplier") ||
             MaterialsGrid?.Items.Contains(row) != true)
             return null;
         if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
