@@ -9,6 +9,44 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlServerCostSummaryProjectionTests
 {
     [Fact]
+    public void BackgroundSummaryViewPublishesOnlyToItsOriginalUneditedGrid()
+    {
+        const string file = "src/GmcSmeta.App/EstimateView.CostSummary.Projection.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, file))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, file));
+        var worker = source.Split("private async void RequestSummarySearchProjection(bool explicitView)")[1]
+            .Split("internal static SummaryProjection BuildSummaryProjection")[0];
+        var parts = worker.Split("await Task.Run");
+        Assert.Equal(2, parts.Length);
+        Assert.Contains("var grid = SummaryGrid;", parts[0]);
+        Assert.Contains("var itemsSource = grid.ItemsSource;", parts[0]);
+        Assert.Contains("var viewGeneration = _summaryViewRestoreGeneration;", parts[0]);
+        Assert.Contains("GridEditInteraction.EditingCellContent(grid) is not null", parts[0]);
+        var admission = parts[1].Split("PublishSummaryIndices")[0];
+        Assert.Contains("!ReferenceEquals(grid, SummaryGrid)", admission);
+        Assert.Contains("!ReferenceEquals(itemsSource, grid.ItemsSource)", admission);
+        Assert.Contains("viewGeneration != _summaryViewRestoreGeneration", admission);
+        Assert.Contains("HasGridEdit(grid) || GridEditInteraction.EditingCellContent(grid) is not null", admission);
+    }
+
+    [Fact]
+    public void SummaryReadbackDefersRowsWithoutPatchingAnUntrackedRealizedEditor()
+    {
+        const string file = "src/GmcSmeta.App/EstimateView.CostSummary.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, file))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, file));
+        var replacement = source.Split("private void SummaryReplaceRows(")[1];
+        var beforePatch = replacement.Split("SummaryRowSequence.PreparePatch")[0];
+        Assert.Contains("if (GridEditInteraction.EditingCellContent(grid) is not null)", beforePatch);
+        Assert.Contains("_summaryDeferredRows = built;", beforePatch);
+        Assert.Contains("return;", beforePatch[(beforePatch.IndexOf("_summaryDeferredRows = built;", StringComparison.Ordinal))..]);
+    }
+
+    [Fact]
     public void EqualSummaryReadbackChecksAllCollectionsTotalsAndOrigin()
     {
         var rows = Enumerable.Range(1, 2500).Select(i => new CostSummaryRow(

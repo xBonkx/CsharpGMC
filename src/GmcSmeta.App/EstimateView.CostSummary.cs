@@ -484,6 +484,15 @@ public partial class EstimateView
             SummaryRowSequence.Same(current, built))
             return;
 
+        // The editor can retain its cell after the collection transaction
+        // ends. Keep the confirmed snapshot, but defer even in-place row
+        // updates until WPF releases the editor (CellEditEnding flush).
+        if (GridEditInteraction.EditingCellContent(grid) is not null)
+        {
+            _summaryDeferredRows = built;
+            return;
+        }
+
         var state = _summaryPendingView;
         var source = grid.ItemsSource as ObservableCollection<SummaryRow>;
         var editing = HasGridEdit(grid);

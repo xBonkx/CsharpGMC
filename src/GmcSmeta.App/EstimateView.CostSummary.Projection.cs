@@ -170,8 +170,14 @@ public partial class EstimateView
     {
         _summarySearchDebounce?.Stop();
         CancelSummarySearchProjection();
+        var grid = SummaryGrid;
         if (_detached || _visibleEstimateMode != "summary" || _summaryLoading || _summaryBusy ||
-            _costSummaryData is not { } data || SummaryGrid is null || HasGridEdit(SummaryGrid)) return;
+            _costSummaryData is not { } data || grid is null ||
+            HasGridEdit(grid) || GridEditInteraction.EditingCellContent(grid) is not null) return;
+        // A direct deferred-row flush can replace the visible projection without
+        // changing the financial snapshot or cancelling this request.
+        var itemsSource = grid.ItemsSource;
+        var viewGeneration = _summaryViewRestoreGeneration;
         var revision = _summaryRevision;
         var serverRevision = _serverRevision;
         var version = _summaryLoadVersion;
@@ -192,10 +198,13 @@ public partial class EstimateView
                 _detached || _visibleEstimateMode != "summary" || _summaryLoading || _summaryBusy ||
                 revision != _summaryRevision ||
                 !ReferenceEquals(data, _costSummaryData) || !_summarySearchDirty ||
-                !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options) || HasGridEdit(SummaryGrid) ||
+                !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options) ||
+                !ReferenceEquals(grid, SummaryGrid) || !ReferenceEquals(itemsSource, grid.ItemsSource) ||
+                viewGeneration != _summaryViewRestoreGeneration ||
+                HasGridEdit(grid) || GridEditInteraction.EditingCellContent(grid) is not null ||
                 (explicitView && (serverRevision != _serverRevision || _summaryCellWorkerActive ||
                     _summaryProjection.IsPending ||
-                    !CanPrepareCostViewInBackground("summary", _summaryLoading, _summaryBusy, HasGridEdit(SummaryGrid))))) return;
+                    !CanPrepareCostViewInBackground("summary", _summaryLoading, _summaryBusy, editing: false)))) return;
             PublishSummaryIndices(new(data, prepared.Input.Index, prepared.Input.Labels, prepared.Missing));
             PublishSummaryProjection(prepared.Input, prepared.Result, forceRebind: true);
             if (explicitView && request.IsCurrent) SetStatus("Сводная: вид обновлён.", false);
