@@ -1,3 +1,5 @@
+﻿16.12.2026 — IN PROGRESS / CLAIM: R06.04 — s01-r0604-deductions-1612-0800-c7a1 (main; exact raw optional-deductions meta witness for KS-3 group write in SqlServerKsContractScope.cs/SqlKsGroupCommand.cs/SqlServerKsExplicitGroups.cs and their focused Core tests only; no other agents' owners, adjustment command, stage forms R07, release).
+
 16.12.2026 — IN PROGRESS / CLAIM: R56.04 — s01-r5604-generated-proof-1612-c71e (main; SqlWriteGeneratedIds.cs and existing generated identity regression only; exact bounded generated ID artifact and result shape; no DDL, activation, schema review, attachment/service owner changes or live SQL).
 
 16.12.2026 — R63.07 PARTIAL / RELEASED (s01-r6307-reference-publish-1612-0710-c4a9): [PR #190](https://github.com/xBonkx/CsharpGMC/pull/190) merged `ed0e5c9f`; legacy Company/Tags revision consumed before dispatch and cleared on denied read/require, no SQL/scoped changes. 10/10 source checks, SDK/xUnit/CI/live SQL/WPF unavailable. [Критерии и остаток](docs/S1_REMAINING_STEPS_20261214.md).
