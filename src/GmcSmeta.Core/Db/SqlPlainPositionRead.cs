@@ -134,10 +134,12 @@ internal static class SqlPlainPositionRead
     internal static IReadOnlyList<SqlNoteWriteBaseline> ReadSchema32Notes(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
         SqlFeedProjectionBudget? budget = null, string field = "note",
-        bool estimateNoteOnly = false, bool allowIneligible = false)
+        bool estimateNoteOnly = false, bool allowIneligible = false, bool requireUnsignedColor = false)
     {
         field = SqlNoteWriteBaseline.RequireTextField(field, schema32Fixture: true);
         var costText = field is "cost_note" or "cost_color";
+        if (requireUnsignedColor && field != "cost_color")
+            throw new ArgumentException("Unsigned color policy requires cost_color.");
         if ((estimateNoteOnly && field != "note") ||
             (allowIneligible && ((!estimateNoteOnly && !costText) || tx.IsolationLevel != IsolationLevel.Snapshot)))
             throw new ArgumentException("Only displayed owned note or cost-text Snapshots may omit ineligible targets.");
@@ -161,7 +163,7 @@ internal static class SqlPlainPositionRead
         // Snapshot reads must keep their nonblocking versioned semantics.
         var tagHint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
         if (costText)
-            return ReadCore(conn, tx, targets, CostTextSql(field),
+            return ReadCore(conn, tx, targets, CostTextSql(field, requireUnsignedColor: requireUnsignedColor),
                 (reader, contractId, positionId) => ReadCostTextOriginal(reader, contractId, positionId, field, textBudget),
                 null, token, allowIneligible: allowIneligible);
         var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
@@ -178,11 +180,12 @@ internal static class SqlPlainPositionRead
             }, null, token);
     }
 
-    private static string CostTextSql(string field, bool includeColor = false) => WithSchema32Eligibility(CandidateSql)
+    private static string CostTextSql(string field, bool includeColor = false, bool requireUnsignedColor = false) => WithSchema32Eligibility(CandidateSql)
         .Replace(PlainPositionEligibility, CostTextPositionEligibility, StringComparison.Ordinal)
         .Replace("{{value}}", "p.[" + field + "]", StringComparison.Ordinal)
         .Replace("{{extra}}", includeColor ? ",p.parent_id,p.cost_color" : ",p.parent_id", StringComparison.Ordinal)
-        .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
+        .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" +
+            (requireUnsignedColor ? " AND c.locked=0" : ""), StringComparison.Ordinal);
 
     // Component originals from the displayed Snapshot, with both cost
     // columns in one bounded query and one shared text budget. The caller
