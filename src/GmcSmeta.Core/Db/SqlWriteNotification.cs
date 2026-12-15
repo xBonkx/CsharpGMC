@@ -68,10 +68,17 @@ internal static class SqlWriteNotificationCodec
             if (!change.Before.Equals(change.After)) SqlWriteBinaryCodec.Target(writer, change.Target);
     }
 
-    internal static SqlWriteNotification Decode(byte[] payload, Guid operation, Guid session, Guid epoch, string fingerprint, long commitVersion)
+    internal static SqlWriteNotification Decode(byte[] payload, Guid operation, Guid session, Guid epoch, string fingerprint, long commitVersion) =>
+        Decode(payload, payload.Length, operation, session, epoch, fingerprint, commitVersion);
+
+    // Feed pages reuse a local buffer. Only the exact native payload segment
+    // is evidence; the unused tail can contain bytes from the previous event.
+    internal static SqlWriteNotification Decode(byte[] payload, int payloadLength, Guid operation, Guid session,
+        Guid epoch, string fingerprint, long commitVersion)
     {
-        if (payload.Length > SqlWriteBinaryCodec.MaxPayloadBytes) throw new InvalidDataException("Notification budget exceeded.");
-        using var buffer = new MemoryStream(payload, writable: false);
+        if (payloadLength < 0 || payloadLength > payload.Length || payloadLength > SqlWriteBinaryCodec.MaxPayloadBytes)
+            throw new InvalidDataException("Notification budget exceeded.");
+        using var buffer = new MemoryStream(payload, 0, payloadLength, writable: false);
         using var reader = new BinaryReader(buffer);
         if (reader.ReadInt32() != Version || new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != operation ||
             new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != session || new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != epoch ||

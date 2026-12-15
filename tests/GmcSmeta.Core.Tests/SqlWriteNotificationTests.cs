@@ -46,6 +46,29 @@ public sealed class SqlWriteNotificationTests
     }
 
     [Fact]
+    public void ReusedPageBufferNeverDecodesOrRetainsBytesOutsideExactEventLength()
+    {
+        var (largeIntent, largeReceipt) = Sample(true);
+        var (smallIntent, smallReceipt) = Sample();
+        var buffer = SqlWriteNotificationCodec.Encode(largeReceipt, largeIntent.ProtocolEpoch);
+        var first = SqlWriteNotificationCodec.Decode(buffer, buffer.Length, largeIntent.OperationId,
+            largeIntent.ClientSessionId, largeIntent.ProtocolEpoch!.Value, largeIntent.RequestFingerprint, 1);
+        var small = SqlWriteNotificationCodec.Encode(smallReceipt, smallIntent.ProtocolEpoch);
+        Assert.True(small.Length < buffer.Length);
+        small.CopyTo(buffer, 0); // stale tail from the first event
+        SqlWriteNotification Read(int length) => SqlWriteNotificationCodec.Decode(buffer, length,
+            smallIntent.OperationId, smallIntent.ClientSessionId, smallIntent.ProtocolEpoch!.Value, smallIntent.RequestFingerprint, 2);
+        var second = Read(small.Length);
+        Assert.Equal(smallIntent.Changes[0].Target, Assert.Single(second.Targets));
+        Assert.Throws<EndOfStreamException>(() => Read(small.Length - 1));
+        Assert.Throws<InvalidDataException>(() => Read(small.Length + 1));
+        Assert.Throws<InvalidDataException>(() => Read(buffer.Length + 1));
+        Array.Clear(buffer);
+        Assert.Equal(2, first.Targets.Count);
+        Assert.Equal(smallIntent.Changes[0].Target, Assert.Single(second.Targets));
+    }
+
+    [Fact]
     public void IdentityEpochTruncationUnknownVersionAndTrailingDataFailClosed()
     {
         var (intent, receipt) = Sample(true);
