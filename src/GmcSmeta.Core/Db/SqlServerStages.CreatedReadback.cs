@@ -10,7 +10,8 @@ public static partial class SqlServerStages
     // Prove the newly created document and its complete clone graph before
     // recording the lifecycle receipt. This is not a second mutation path.
     internal static void VerifyCreatedStage(SqlConnection conn, SqlTransaction tx,
-        long fullId, long stageId, bool rest, IReadOnlyList<StageTableRow>? distribution)
+        long fullId, long stageId, bool rest, IReadOnlyList<StageTableRow>? distribution,
+        IReadOnlyList<SqlStageTargetCommand.StageMoney> beforeMoney)
     {
         var roots = rest ? (distribution ?? throw new ArgumentNullException(nameof(distribution)))
             .Select(r => (Row: r, Quantity: StageAllocationCommandPolicy.ComputedRest(r.Rest)))
@@ -57,6 +58,8 @@ public static partial class SqlServerStages
             FROM dbo.systems sy LEFT JOIN dbo.systems pr ON pr.id=sy.parent_id
             LEFT JOIN dbo.systems src ON src.id=sy.stage_sys_src
             WHERE sy.contract_id=@stage ORDER BY sy.id;
+            SELECT id,stage_rest,locked,form,stage_sum,smr_mode,smr_percent,smr_amount,transport_amount,pnr_amount
+            FROM dbo.contracts WHERE id=@full OR (@rest=1 AND stage_of=@full AND id<>@stage) ORDER BY id;
             """, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
@@ -117,7 +120,13 @@ public static partial class SqlServerStages
                 throw new InvalidDataException("Не подтверждена копия раздела остатка.");
             systems.Add(SqlInteger.ReadInt64(r, 0), NullableId(2));
         }
-        if (r.NextResult()) throw new InvalidDataException("Unexpected stage creation readback.");
+        // A normal creation shares sibling state locks: independent sibling
+        // edits remain legal. Creating the derived rest owns all group states.
+        if (!r.NextResult()) throw new InvalidDataException("Нет денежного результата создания этапа.");
+        foreach (var expected in beforeMoney.Where(s => rest || s.Id == fullId))
+            if (!r.Read() || SqlStageTargetCommand.ReadStageMoneyRow(r) != expected)
+                throw new InvalidDataException("Создание этапа изменило чужие денежные данные.");
+        if (r.Read() || r.NextResult()) throw new InvalidDataException("Unexpected stage creation readback.");
         var needed = new HashSet<long>();
         foreach (var system in usedSystems)
         {
