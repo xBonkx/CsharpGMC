@@ -266,7 +266,10 @@ public sealed class AttachmentWindow : Window
                     ? pending is { Command.Adapter: SqlAttachmentRegisterCommand registration, Result: { } confirmed }
                         ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId,
                             token, _scopedLaunchCursor, (registration, confirmed))
-                        : await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)
+                        : pending is { Command.Adapter: SqlAttachmentMetadataCommand { IsDelete: true } deletion, Result: { } deleted }
+                            ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId,
+                                token, _scopedLaunchCursor, deletion: (deletion, deleted))
+                            : await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)
                     : null;
                 var data = scoped is null ? SqlServerAttachments.Read(_connectionString, _contractId, token) : null;
                 var entries = scoped?.Entries ?? data!.Entries;

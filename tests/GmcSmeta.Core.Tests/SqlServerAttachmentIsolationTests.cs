@@ -157,4 +157,37 @@ public sealed class SqlServerAttachmentIsolationTests
         Assert.Throws<ArgumentException>(() => SqlAttachmentMetadataCommand.CreateDelete(cs, nonce, basis, [11L, 11L], operation, session));
         Assert.Throws<SqlWriteDependencyException>(() => SqlAttachmentMetadataCommand.CreateDelete(cs, nonce, basis, [99L], operation, session));
     }
+
+    [Fact]
+    public void ScopedNativeDecoderDistinguishesNullsFromIdenticalDisplayValues()
+    {
+        using var table = new System.Data.DataTable();
+        foreach (var type in new[] { typeof(long), typeof(string), typeof(string), typeof(long), typeof(string),
+            typeof(DateTime), typeof(string), typeof(string), typeof(bool) })
+            table.Columns.Add(new System.Data.DataColumn { DataType = type });
+        table.Rows.Add(11L, "a.pdf", "a.pdf", 4L, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value);
+        table.Rows.Add(11L, "a.pdf", "a.pdf", 4L, "", DateTime.MinValue, "", "", false);
+        using var reader = table.CreateDataReader();
+        Assert.True(reader.Read());
+        var nativeNull = SqlServerAttachments.ReadEntry(reader);
+        Assert.True(reader.Read());
+        var nativeValue = SqlServerAttachments.ReadEntry(reader);
+        Assert.Equal(nativeValue, nativeNull with { Nulls = SqlServerAttachments.NullMetadata.None });
+        Assert.NotEqual(nativeValue, nativeNull);
+
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_abcdef012345;Integrated Security=True";
+        var basis = new SqlServerAttachments.ScopedSnapshot(101, 202, "", false, [nativeNull], new(Guid.NewGuid(), 10, 2, 1));
+        var op = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        SqlWriteIntent Delete(SqlServerAttachments.ScopedSnapshot snapshot) =>
+            SqlAttachmentMetadataCommand.CreateDelete(cs, nonce, snapshot, [11L], op, session).Intent;
+        var nulls = Delete(basis);
+        foreach (var flag in Enum.GetValues<SqlServerAttachments.NullMetadata>().Where(flag => flag != 0))
+        {
+            var changed = Delete(basis with { Entries = [nativeNull with { Nulls = nativeNull.Nulls & ~flag }] });
+            Assert.NotEqual(nulls.Changes.Single().Expected, changed.Changes.Single().Expected);
+            Assert.Equal(nulls.Changes.Single().Desired, changed.Changes.Single().Desired);
+        }
+    }
 }

@@ -11,8 +11,10 @@ internal sealed class SqlAttachmentMetadataCommand : ISqlWriteAdapter
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
+    internal bool IsDelete => delete;
 
     private readonly long contractId, objectId;
+    private readonly AttachmentReadbackOwner owner;
     private readonly long[] selected, affected;
     private readonly bool delete, signed, primary, includePrimary;
     private readonly SqlServerAttachments.Entry[] before, after;
@@ -35,6 +37,7 @@ internal sealed class SqlAttachmentMetadataCommand : ISqlWriteAdapter
         FixtureNonce = nonce;
         contractId = original.ContractId;
         objectId = original.ObjectId;
+        owner = new(contractId, objectId, original.Cursor);
         this.delete = delete;
         this.signed = signed;
         includePrimary = !delete && signed;
@@ -56,9 +59,9 @@ internal sealed class SqlAttachmentMetadataCommand : ISqlWriteAdapter
             // Preserve the established behavior: no automatic replacement after
             // removal or unmarking, and only explicit/automatic promotion resets peers.
             after = before.Select(entry => entry.Id == row.Id
-                ? entry with { Role = signed ? "signed_contract" : "",
-                    IsPrimary = signed && (this.primary || entry.Role == "signed_contract" && entry.IsPrimary) }
-                : this.primary ? entry with { IsPrimary = false } : entry).ToArray();
+                ? WithRole(entry, signed, this.primary)
+                : this.primary ? entry with { IsPrimary = false,
+                    Nulls = entry.Nulls & ~SqlServerAttachments.NullMetadata.IsPrimary } : entry).ToArray();
         }
         var target = new SqlWriteTarget(SqlWriteEntity.Contract, contractId, "attachments_metadata");
         Intent = new(operation, session, Kind,
@@ -72,8 +75,22 @@ internal sealed class SqlAttachmentMetadataCommand : ISqlWriteAdapter
         scope = SqlServerAttachments.MutationScope(objectId, contractId, target);
     }
 
+    private static SqlServerAttachments.Entry WithRole(SqlServerAttachments.Entry entry, bool signed, bool promote)
+    {
+        // SQL preserves the existing BIT (including NULL) only for an already
+        // signed row that is not being promoted.
+        var keepPrimary = signed && !promote && entry.Role == "signed_contract";
+        var overwritten = SqlServerAttachments.NullMetadata.Role |
+            (keepPrimary ? SqlServerAttachments.NullMetadata.None : SqlServerAttachments.NullMetadata.IsPrimary);
+        return entry with { Role = signed ? "signed_contract" : "",
+            IsPrimary = signed && (promote || keepPrimary && entry.IsPrimary),
+            Nulls = entry.Nulls & ~overwritten };
+    }
+
     private static SqlWriteValue Proof(SqlServerAttachments.Entry[] entries) =>
-        SqlWriteValue.From(SqlActSignatureCommand.Digest(entries));
+        SqlWriteValue.From(entries.All(entry => entry.Nulls == SqlServerAttachments.NullMetadata.None)
+            ? SqlActSignatureCommand.Digest(entries)
+            : SqlActSignatureCommand.Digest(new { Entries = entries, Nulls = entries.Select(entry => (byte)entry.Nulls) }));
 
     internal static SqlAttachmentMetadataCommand CreateRole(string cs, string nonce,
         SqlServerAttachments.ScopedSnapshot original, long id, bool signed, bool primary, Guid operation, Guid session) =>
@@ -88,9 +105,36 @@ internal sealed class SqlAttachmentMetadataCommand : ISqlWriteAdapter
         SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
         if (current.ContractId != contractId || current.ObjectId != objectId)
             throw new SqlWriteDependencyException("Владелец списка вложений изменился.");
+        if (current.Archived ||
+            owner.Classify(current.ContractId, current.ObjectId, current.Cursor) != AttachmentReadbackOwner.Relation.SameHistory)
+            return false;
+        if (delete && current.AbsentDeleteOperation != Intent.OperationId)
+            return false;
         var ids = affected.ToHashSet();
         return current.Entries.Where(row => ids.Contains(row.Id) || includePrimary && row.IsPrimary)
             .OrderBy(row => row.Id).SequenceEqual(after);
+    }
+
+    internal bool ReadConfirmedDeleteAbsence(SqlConnection conn, SqlTransaction tx, string nonce,
+        SqlServerAttachments.ScopedSnapshot current, SqlWriteExecutionResult result, CancellationToken token)
+    {
+        _ = SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
+        if (!delete || !string.Equals(nonce, FixtureNonce, StringComparison.Ordinal) || current.Archived ||
+            owner.Classify(current.ContractId, current.ObjectId, current.Cursor) != AttachmentReadbackOwner.Relation.SameHistory)
+            return false;
+        // These are PK probes in the same Snapshot as the owner/feed read,
+        // not locks or scans of other contracts. A reintroduced/moved ID
+        // is not absence even if it is gone from the displayed document.
+        foreach (var batch in selected.Chunk(200))
+        {
+            using var cmd = new SqlCommand("SELECT TOP (1) id FROM dbo.attachments WHERE id IN (" +
+                string.Join(",", Enumerable.Range(0, batch.Length).Select(i => "@id" + i)) + ")", conn, tx);
+            for (var i = 0; i < batch.Length; i++)
+                cmd.Parameters.Add("@id" + i, System.Data.SqlDbType.BigInt).Value = batch[i];
+            if (SqlReadCancellation.Scalar(cmd, token) is not null) return false;
+        }
+        token.ThrowIfCancellationRequested();
+        return true;
     }
 
     private void RequireIntent(SqlWriteIntent intent)

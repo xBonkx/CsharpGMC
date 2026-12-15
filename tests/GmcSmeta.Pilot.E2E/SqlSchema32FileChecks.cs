@@ -253,9 +253,15 @@ internal static class SqlSchema32FileChecks
         Check(promoted.Entries.Single(x=>x.IsPrimary).Id==b.Id,"Primary PDF not promoted.");
         var delete=SqlAttachmentMetadataCommand.CreateDelete(cs,nonce,promoted,[b.Id],Guid.NewGuid(),session);
         var deletionAck=Applied(delete.Intent,delete);
-        Check(delete.MatchesReadback(Attach(fixture.FirstContract),deletionAck) &&
+        SqlServerAttachments.ScopedSnapshot DeletionReadback(SqlWriteExecutionResult result) =>
+            Await(SqlServerAttachments.CaptureOwnedSchema32Async(cs, nonce, fixture.FirstContract,
+                deletion: (delete, result)));
+        var recoveredDelete = SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, delete.Intent);
+        Check(delete.MatchesReadback(DeletionReadback(deletionAck),deletionAck) &&
+            delete.MatchesReadback(DeletionReadback(recoveredDelete),recoveredDelete) &&
+            !delete.MatchesReadback(Attach(fixture.FirstContract),deletionAck) &&
             !promote.MatchesReadback(Attach(fixture.FirstContract),promotionAck),
-            "Metadata delete or superseded promotion readback incorrect.");
+            "Metadata delete, recovered ID absence or superseded promotion readback incorrect.");
         Check(Attach(fixture.FirstContract).Entries.Single().Id==a.Id &&
             !Attach(fixture.FirstContract).Entries.Single().IsPrimary &&
             Attach(fixture.SecondContract).Entries.Single(x=>x.Name=="a.pdf").IsPrimary &&

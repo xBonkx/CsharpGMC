@@ -8,7 +8,16 @@ namespace GmcSmeta.Core.Db;
 public static class SqlServerAttachments
 {
     public sealed record Entry(long Id, string Name, string Path, long Size, string AddedBy,
-        DateTime AddedAt, string Note, string Role, bool IsPrimary);
+        DateTime AddedAt, string Note, string Role, bool IsPrimary)
+    {
+        internal NullMetadata Nulls { get; init; }
+    }
+
+    [Flags]
+    internal enum NullMetadata : byte
+    {
+        None = 0, AddedBy = 1, AddedAt = 2, Note = 4, Role = 8, IsPrimary = 16
+    }
     public sealed record Snapshot(string Revision, string Folder, IReadOnlyList<Entry> Entries)
     {
         public bool Archived { get; init; }
@@ -18,11 +27,13 @@ public static class SqlServerAttachments
         IReadOnlyList<Entry> Entries, SqlWriteFeedCursor Cursor)
     {
         internal byte[]? RegistrationIdentity { get; init; }
+        internal Guid? AbsentDeleteOperation { get; init; }
     }
 
     internal static Task<ScopedSnapshot> CaptureOwnedSchema32Async(string cs, string nonce, long contractId,
         CancellationToken token = default, SqlWriteFeedCursor? displayed = null,
-        (SqlAttachmentRegisterCommand Command, SqlWriteExecutionResult Result)? registration = null) =>
+        (SqlAttachmentRegisterCommand Command, SqlWriteExecutionResult Result)? registration = null,
+        (SqlAttachmentMetadataCommand Command, SqlWriteExecutionResult Result)? deletion = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
@@ -30,7 +41,10 @@ public static class SqlServerAttachments
             var snapshot = new ScopedSnapshot(contractId, context.ObjectId, context.Folder, context.Archived, entries, cursor);
             return registration is { } proof
                 ? snapshot with { RegistrationIdentity = proof.Command.ReadConfirmedIdentity(conn, tx, nonce, snapshot, proof.Result, ct) }
-                : snapshot;
+                : deletion is { } removal &&
+                    removal.Command.ReadConfirmedDeleteAbsence(conn, tx, nonce, snapshot, removal.Result, ct)
+                    ? snapshot with { AbsentDeleteOperation = removal.Command.Intent.OperationId }
+                    : snapshot;
         }, token);
 
     internal static Task PreflightRegistrationOwnedSchema32Async(string cs, string nonce,
@@ -137,7 +151,7 @@ public static class SqlServerAttachments
             while (reader.Read())
             {
                 token.ThrowIfCancellationRequested();
-                entries.Add(ReadEntry(reader));
+                entries.Add(ReadEntry(reader, legacy: tx is null));
             }
         }
         token.ThrowIfCancellationRequested();
@@ -145,16 +159,29 @@ public static class SqlServerAttachments
     }
 
     private static string EntrySelect(bool legacy = false, bool includeOwner = false) =>
-        "SELECT id,name,path,size,COALESCE(added_by,'')," +
-        (legacy ? "COALESCE(added_at,GETDATE())" : "added_at") +
-        ",COALESCE(note,''),COALESCE(role,''),COALESCE(is_primary,0)" +
+        (legacy
+            ? "SELECT id,name,path,size,COALESCE(added_by,''),COALESCE(added_at,GETDATE()),COALESCE(note,''),COALESCE(role,''),COALESCE(is_primary,0)"
+            : "SELECT id,name,path,size,added_by,added_at,note,role,is_primary") +
         (includeOwner ? ",contract_id" : "") + " FROM dbo.attachments";
 
-    private static Entry ReadEntry(DbDataReader reader) =>
-        new(SqlInteger.ReadInt64(reader, 0), reader.GetString(1), reader.GetString(2),
-            SqlInteger.ReadInt64(reader, 3), reader.GetString(4),
-            reader.IsDBNull(5) ? DateTime.MinValue : reader.GetDateTime(5),
-            reader.GetString(6), reader.GetString(7), Convert.ToBoolean(reader.GetValue(8)));
+    internal static Entry ReadEntry(DbDataReader reader, bool legacy = false)
+    {
+        var nulls = NullMetadata.None;
+        bool ReadNull(int ordinal, NullMetadata field)
+        {
+            if (legacy || !reader.IsDBNull(ordinal)) return false;
+            nulls |= field;
+            return true;
+        }
+
+        return new Entry(SqlInteger.ReadInt64(reader, 0), reader.GetString(1), reader.GetString(2),
+            SqlInteger.ReadInt64(reader, 3),
+            ReadNull(4, NullMetadata.AddedBy) ? "" : reader.GetString(4),
+            ReadNull(5, NullMetadata.AddedAt) ? DateTime.MinValue : reader.GetDateTime(5),
+            ReadNull(6, NullMetadata.Note) ? "" : reader.GetString(6),
+            ReadNull(7, NullMetadata.Role) ? "" : reader.GetString(7),
+            !ReadNull(8, NullMetadata.IsPrimary) && Convert.ToBoolean(reader.GetValue(8))) { Nulls = nulls };
+    }
 
     // Read only chosen metadata and, for promotion, the primary set. The shared
     // document attachment scope serializes its writers; row locks guard DML.
