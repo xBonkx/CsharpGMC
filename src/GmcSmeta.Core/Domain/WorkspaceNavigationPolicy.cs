@@ -9,10 +9,14 @@ public static class WorkspaceNavigationPolicy
     public static NavigationMode ForObject(bool archived, NavigationMode current, IEnumerable<string> documentKinds, NavigationMode emptyMode = NavigationMode.Kp)
     {
         if (archived) return NavigationMode.Archive;
-        var kinds = documentKinds.ToList();
-        if (kinds.Count == 0) return emptyMode == NavigationMode.Contracts ? NavigationMode.Contracts : NavigationMode.Kp;
-        var hasKp = kinds.Contains("kp");
-        var hasContract = kinds.Any(kind => kind is "main" or "dop");
+        bool any = false, hasKp = false, hasContract = false;
+        foreach (var kind in documentKinds)
+        {
+            any = true;
+            hasKp |= kind == "kp";
+            hasContract |= kind is "main" or "dop";
+        }
+        if (!any) return emptyMode == NavigationMode.Contracts ? NavigationMode.Contracts : NavigationMode.Kp;
         return current == NavigationMode.Kp && hasKp ? NavigationMode.Kp
             : current == NavigationMode.Contracts && hasContract ? NavigationMode.Contracts
             : hasKp ? NavigationMode.Kp : NavigationMode.Contracts;
