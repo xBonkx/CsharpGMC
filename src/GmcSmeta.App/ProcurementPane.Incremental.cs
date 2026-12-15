@@ -277,8 +277,7 @@ public partial class ProcurementPane
         {
             // Never revive an already disproved history after a second read.
             _scopedBuyHistoryCursor = null;
-            _scopedBuyUndo.Clear();
-            _scopedBuyRedo.Clear();
+            ClearScopedBuyHistory();
             return false;
         }
         if (!TryPrepareBuyReplacements(delta.Rows, ids.Length, out var replacements)) return false;
