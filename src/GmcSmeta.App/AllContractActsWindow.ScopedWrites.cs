@@ -16,6 +16,7 @@ public partial class AllContractActsWindow
     private SqlWritePreparedCommand? _pendingScopedGroup;
     private (SqlKsGroupCommand Command, SqlWriteExecutionResult Result, SqlWriteFeedCursor? Cursor)? _confirmedGroupReadback;
     private Window? _groupWriteOwner;
+    private IDisposable? _groupAncestorCloseGuard;
     private bool HasUnsettledScopedGroup => _pendingScopedGroup is not null || _confirmedGroupReadback is not null;
     internal SqlWriteFeedCursor? ScopedOverviewCursor=>_scopedCursor;
 
@@ -47,6 +48,7 @@ public partial class AllContractActsWindow
         var observed=_scopedOverviewFeedCursor;
         _groupWriteOwner=owner;
         owner.Closing+=ProtectGroupWrite;
+        _groupAncestorCloseGuard=ReferenceWindowOperation.ProtectAncestorClose(owner,ProtectGroupWrite);
         try
         {
             var (command,prepared)=await Task.Run(()=>
@@ -147,6 +149,8 @@ public partial class AllContractActsWindow
     {
         if(HasUnsettledScopedGroup) return;
         if(_groupWriteOwner is not null) _groupWriteOwner.Closing-=ProtectGroupWrite;
+        _groupAncestorCloseGuard?.Dispose();
+        _groupAncestorCloseGuard=null;
         _groupWriteOwner=null;
     }
 
