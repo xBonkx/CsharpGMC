@@ -176,10 +176,13 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("() => _pendingTag is not null || _operation.IsBusy && _readCancellation is null",ui);
         var guard=Source("GmcSmeta.App/ReferenceWindowOperation.cs");
         Assert.Contains("for (var owner = window.Owner; owner is not null; owner = owner.Owner)",guard);
-        Assert.Contains("owner.Closing += Guard;",guard);
-        Assert.Contains("foreach (var owner in owners) owner.Closing -= Guard;",guard);
+        Assert.Contains("owner.Closing += guard;",guard);
+        Assert.Contains("foreach (var owner in owners) owner.Closing -= guard;",guard);
         Assert.Contains("window.Closed += Detach;",guard);
-        Assert.Contains("if (!pending()) return;",guard);
+        Assert.Contains("if (pending()) e.Cancel = true;",guard);
+        Assert.Contains("if (window.IsLoaded) ancestors = ProtectAncestorClose(window, Guard);",guard);
+        Assert.Contains("ancestors ??= ProtectAncestorClose(window, Guard);",guard);
+        Assert.Contains("ancestors?.Dispose();",guard);
         Assert.Contains("e.Cancel = true;",guard);
         Assert.Contains("SqlTagUpdateCommand.CreateNew(",ui);
         Assert.Contains("SqlTagUpdateCommand.CreateDelete(",ui);
