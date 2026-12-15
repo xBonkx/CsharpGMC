@@ -139,6 +139,50 @@ public sealed class EstimateTotalsProjectionTests
         Assert.Equal(before.SmrEditable, next.SmrEditable);
         Assert.Equal(0, next.NoCost);
         Assert.Same(next, SqlServerCostTotals.ApplyFinancialAmounts(next, amounts, observed, 0));
+
+        // Mixed actual/plan prices (including an actual zero), correction,
+        // components and fractional common costs must use the same subtotal
+        // in Summary and Totals. Preserve the canonical document sale rather
+        // than substituting the position-based retail subtotal.
+        CostSummaryRow Raw(long id, decimal qty, decimal? fact, decimal? plan, decimal workCost,
+            decimal workSell, decimal componentCost) =>
+            new(id, 20, "Позиция " + id, "шт", qty, "", componentCost, 0m, 0m, 0m,
+                false, false, false, false, SqlServerCostSummary.EffectiveUnitCost(fact, plan),
+                2.015m, workCost, workSell, fact.HasValue, plan, componentCost != 0m, false,
+                FactPrice: fact) { ComponentCost = componentCost };
+        var mixedRows = SqlServerCostSummary.FinalizeRows([
+            Raw(1, 1m, 0m, 123.456m, 1.005m, 4m, 0.01m),
+            Raw(2, 2m, 20.125m, 999m, 2.125m, 3m, 0m),
+            Raw(3, -2m, null, 5.555m, 0.005m, 2m, 0m)]);
+        var mixedDocument = Totals.CalculateOne(rules, contract, systems,
+            mixedRows.Select(r => new TotalsPosition(20, r.Qty, r.UPrice, r.UWsell ?? 0m, false, false)).ToArray(), 3);
+        var extras = new List<(string Name, decimal Cost, decimal Sell, string Kind)>
+        {
+            ("Куплено вне КП", 0.006m, 0m, "mat"),
+            ("Прочие затраты на монтаж", 0.006m, 0m, "works"),
+        };
+        var notes = new List<string>();
+        CostArticleProjection.Append(extras, notes, 2m, 7m, 3m, 5m, 4m, null, 6m);
+        var mixed = new CostSummaryData([(20L, "Система", false)], mixedRows, extras, notes, mixedDocument.Smr)
+            { DocumentTotals = mixedDocument };
+        var mixedAmounts = mixed.Amounts;
+        Assert.Equal(0m, mixedRows[0].UCost);
+        Assert.Equal(20.125m, mixedRows[1].UCost);
+        Assert.Equal(5.555m, mixedRows[2].UCost);
+        Assert.Equal(29.156m, mixedAmounts.MaterialCost);
+        Assert.Equal(5.246m, mixedAmounts.WorkCost);
+        Assert.Equal(49.402m, mixedAmounts.TotalCost);
+        var projected = SqlServerCostTotals.ApplyFinancialAmounts(before, mixedAmounts, mixedDocument, 0);
+        Assert.Equal(mixedAmounts.TotalCost, projected.Lines.Sum(line => line.Cost ?? 0m));
+        Assert.Equal(mixedAmounts.DocumentSell, projected.Lines.Sum(line => line.Sell ?? 0m));
+        Assert.Equal(mixedDocument.Total, projected.Total);
+        Assert.Equal("49,40", Money.Format(projected.Lines.Sum(line => line.Cost ?? 0m)));
+        var grid = CostSummaryPresentation.Build(mixed);
+        var total = Assert.Single(grid.Where(row => row.IsTotal));
+        Assert.Equal(mixedAmounts.TotalCost, total.TotalCost);
+        Assert.Equal(mixedAmounts.PositionSell, total.TotalSell);
+        Assert.DoesNotContain(CostSummaryPresentation.Filter(grid, 20, null, false), row => row.IsTotal);
+        Assert.Equal(mixedAmounts.TotalCost, total.TotalCost);
     }
 
 }
