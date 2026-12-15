@@ -33,7 +33,7 @@ internal static class SqlPlainPositionRead
           AND c.company_id IS NULL AND c.form IN (N'',N'kp')
           {{lockPredicate}} AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
         """ + " " + ActiveKpArchive;
-    private const string PlainEligibility = PlainOwnerEligibility + " " + """
+    private const string PlainPositionEligibility = """
           AND p.parent_id IS NULL AND p.stage_src IS NULL
           AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)
@@ -42,6 +42,12 @@ internal static class SqlPlainPositionRead
           AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)
         """;
+    private const string PlainEligibility = PlainOwnerEligibility + " " + PlainPositionEligibility;
+
+    // Recheck the same absence predicates after area DML and audit triggers.
+    // The final identity join already proves owner IDs, membership and lock state.
+    internal const string ManualAreaReceiptEligibility = PlainPositionEligibility + " " +
+        ActiveKpArchive + " " + NoAgreementMapping;
 
 
     // Customer notes are scalar even on legal documents and stages.
