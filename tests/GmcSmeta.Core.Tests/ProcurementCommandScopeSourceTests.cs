@@ -230,11 +230,17 @@ public sealed class ProcurementCommandScopeSourceTests
     public void OwnedProcurementInverseConflictInvalidatesHistoryBeforeReload()
     {
         var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
-        var rejected = owner.IndexOf("else if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)", StringComparison.Ordinal);
+        var rejected = owner.IndexOf("else if (result is { HasConsistentEvidence: true } &&", StringComparison.Ordinal);
         Assert.True(rejected >= 0);
         var reload = owner.IndexOf("await TryReloadAsync(preserveStatus: true);", rejected, StringComparison.Ordinal);
         Assert.True(reload > rejected);
         var branch = owner[rejected..reload];
+        Assert.Contains("dispatch is not null && !queriedJournal && result.State == SqlWriteExecutionState.Rejected", branch);
+        Assert.Contains("result.State == SqlWriteExecutionState.ConfirmedFenced", branch);
+        var reconciliation = owner.IndexOf("var queriedJournal = result is not { HasConsistentEvidence: true }", StringComparison.Ordinal);
+        Assert.True(reconciliation >= 0 && reconciliation < rejected);
+        Assert.Contains("if (queriedJournal)", owner[reconciliation..rejected]);
+        Assert.Contains("!SqlWriteReceipt.IsConfirmed(_scopedBuySession, pending.Command.Intent, result)", owner[reconciliation..rejected]);
         Assert.Contains("pending.Direction != 0", branch);
         Assert.Contains("result.State == SqlWriteExecutionState.Rejected", branch);
         Assert.Contains("result.Conflict?.MatchesIntent(pending.Command.Intent) == true", branch);
@@ -247,7 +253,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
         var retained = owner.IndexOf("_pendingScopedBuy = confirmed;", StringComparison.Ordinal);
         Assert.True(retained >= 0);
-        var rejected = owner.IndexOf("else if (result.State is SqlWriteExecutionState.Rejected", retained, StringComparison.Ordinal);
+        var rejected = owner.IndexOf("else if (result is { HasConsistentEvidence: true } &&", retained, StringComparison.Ordinal);
         Assert.True(rejected > retained);
         var branch = owner[retained..rejected];
         Assert.Contains("catch (SqlException) when (confirmed.Direction != 0 &&", branch);
