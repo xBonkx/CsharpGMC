@@ -382,6 +382,16 @@ internal static class SqlWriteSchemaReview
         // truncated notes or a different agreement membership shape.
         foreach (var required in new (string Table, string Column, int Length, bool Nullable)[]
         {
+            ("meta","value",-1,false), ("objects","archived",1,false),
+            ("contracts","object_id",8,false), ("contracts","company_id",8,true),
+            ("contracts","base_contract_id",8,true), ("contracts","stage_of",8,true),
+            ("contracts","stage_rest",1,false), ("systems","contract_id",8,false),
+            ("positions","system_id",8,false), ("positions","parent_id",8,true),
+            ("positions","stage_src",8,true), ("positions","catalog_item_id",8,true),
+            ("positions","out_of_kp",1,false), ("agreements","object_id",8,false),
+            ("agreements","company_id",8,true), ("agreements","archived",1,false),
+            ("companies","id",8,false), ("companies","name",510,false),
+            ("agreement_migration_links","document_id",8,false), ("agreement_migration_links","agreement_id",8,false),
             ("contracts","agreement_id",8,true), ("contracts","annex_number",400,false),
             ("contracts","locked",1,false), ("contracts","locked_by",128,false), ("contracts","locked_at",8,true),
             ("contracts","discount_percent",8,false), ("acts","discount_percent",8,false),
@@ -390,7 +400,8 @@ internal static class SqlWriteSchemaReview
             ("procurement","id",8,false), ("procurement","position_id",8,false), ("procurement","supplier_id",8,true),
             ("procurement","note",-1,false), ("procurement","order_ref",256,false), ("procurement","invoice_ref",256,false),
             ("procurement","due_date",3,true), ("procurement","paid_date",3,true), ("procurement","stage",32,false), ("procurement","source",16,false),
-            ("procurement","updated_by",128,false), ("suppliers","name",510,false), ("contracts","smr_mode",16,false),
+            ("procurement","updated_by",128,false), ("procurement","updated_at",8,false),
+            ("suppliers","name",510,false), ("contracts","smr_mode",16,false),
             ("systems","name",510,false), ("systems","order",4,false), ("systems","stage_sys_src",8,true),
             ("systems","parent_id",8,true), ("positions","order",4,false),
             ("acts","id",8,false), ("acts","contract_id",8,false), ("acts","signed",1,false),
@@ -409,17 +420,17 @@ internal static class SqlWriteSchemaReview
             ("tags","rules",-1,false), ("tags","note",-1,false),
             ("trash","id",8,false), ("trash","kind",32,false), ("trash","title",-1,false),
             ("trash","object_name",-1,false), ("trash","rows",8,false), ("trash","data",-1,false),
-            ("trash","deleted_by",128,false),
+            ("trash","deleted_by",128,false), ("trash","deleted_at",8,false),
             ("attachments","id",8,false), ("attachments","contract_id",8,false),
             ("attachments","name",510,false), ("attachments","path",-1,false),
             ("attachments","size",8,false), ("attachments","role",64,false),
             ("attachments","is_primary",1,false), ("attachments","note",-1,false),
-            ("attachments","added_by",128,false),
+            ("attachments","added_by",128,false), ("attachments","added_at",8,false),
             ("agreement_files","id",8,false), ("agreement_files","agreement_id",8,false),
             ("agreement_files","role",64,false), ("agreement_files","original_name",510,false),
             ("agreement_files","file_address",4000,false), ("agreement_files","sha256",32,false),
             ("agreement_files","signed",1,false), ("agreement_files","created_utc",8,false),
-            ("change_log","id",8,false), ("change_log","user",128,false),
+            ("change_log","id",8,false), ("change_log","ts",8,false), ("change_log","user",128,false),
             ("change_log","entity",64,false), ("change_log","action",64,false),
             ("change_log","details",-1,false), ("change_log","entity_id",8,true),
             ("change_log","contract_id",8,true), ("change_log","object_id",8,true)
@@ -427,9 +438,15 @@ internal static class SqlWriteSchemaReview
             if (byName.TryGetValue((required.Table,required.Column), out var column) &&
                 (column.Length != required.Length || column.Nullable != required.Nullable))
                 blockers.Add("Unreviewed length/nullability: " + required.Table + "." + required.Column);
+        // Owned metadata writes address a bounded nvarchar(64) key. A wider
+        // indexed key is safe for those inputs; nullable/truncated/MAX is not.
+        if (byName.TryGetValue(("meta","key"), out var metaKey) &&
+            (metaKey.Length < 128 || metaKey.Nullable))
+            blockers.Add("Unreviewed length/nullability: meta.key");
         // Preserve the reviewed fractional scale even for datetime2(5/6),
         // which occupies the same width as the declared datetime2(7).
-        foreach (var key in new[] { ("contracts","locked_at"), ("agreement_files","created_utc") })
+        foreach (var key in new[] { ("contracts","locked_at"), ("agreement_files","created_utc"),
+            ("attachments","added_at"), ("trash","deleted_at"), ("change_log","ts"), ("procurement","updated_at") })
             if (byName.TryGetValue(key, out var time) && time.Scale != 7)
                 blockers.Add("Unreviewed datetime2 precision: " + key.Item1 + "." + key.Item2);
         foreach (var key in new[] { ("positions","note"), ("positions","formulas") })
@@ -478,19 +495,25 @@ internal static class SqlWriteSchemaReview
                 f.Column == link.Column && f.ReferencedColumn == "id")))
                 blockers.Add("Missing trusted file ownership FK: " + link.Table + "." + link.Column);
         }
-        foreach (var table in new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers", "acts", "act_lines",
-            "tags", "trash", "attachments", "agreement_files", "change_log" })
-            if (!indexes.Where(i => i.Table == table && i.Primary && i.Unique && !i.Disabled && !i.Filtered && !i.Hypothetical && !i.Included)
-                .Select(i => (i.Column,i.Ordinal)).SequenceEqual(new[] { ("id",1) }))
-                blockers.Add("Unreviewed primary identity: " + table);
-        // A bounded existing-row reader requires exactly one procurement row
-        // per position, not a filtered or composite uniqueness promise.
-        bool HasUniqueIdentity(string table, string column) => indexes
-            .Where(i => i.Table == table && i.Unique && !i.Disabled && !i.Filtered && !i.Hypothetical && !i.Included && i.Ordinal > 0)
+        // The existing lock-hint readers/writers need disk-based, enforced
+        // single-column keys, not a filtered/composite/hypothetical promise.
+        bool HasUniqueIdentity(string table, string column, bool primary = false) => indexes
+            .Where(i => i.Table == table && (!primary || i.Primary) && i.Unique && i.DiskBasedRowstore &&
+                !i.Disabled && !i.Filtered && !i.Hypothetical && !i.Included && i.Ordinal > 0)
             .GroupBy(i => i.Index)
             .Any(g => g.Select(i => (i.Column,i.Ordinal)).SequenceEqual(new[] { (column,1) }));
+        foreach (var table in new[] { "objects", "contracts", "systems", "positions", "agreements", "companies", "procurement", "suppliers",
+            "acts", "act_lines", "tags", "trash", "attachments", "agreement_files", "change_log" })
+            if (!HasUniqueIdentity(table,"id",primary:true))
+                blockers.Add("Unreviewed primary identity: " + table);
+        if (!HasUniqueIdentity("meta","key"))
+            blockers.Add("Missing unfiltered unique metadata key identity.");
+        if (!HasUniqueIdentity("agreement_migration_links","document_id"))
+            blockers.Add("Missing unfiltered unique agreement migration document identity.");
         if (!HasUniqueIdentity("procurement","position_id"))
             blockers.Add("Missing unfiltered unique procurement position identity.");
+        if (!HasUniqueIdentity("suppliers","name"))
+            blockers.Add("Missing unfiltered unique supplier name identity.");
         if (!HasUniqueIdentity("tags","key"))
             blockers.Add("Missing unfiltered unique tag key identity.");
         // A second enabled unique index can silently skip a conflicting inserted row
