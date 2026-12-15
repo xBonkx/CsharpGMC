@@ -26,7 +26,12 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("await Task.Run", source);
         Assert.Contains("SqlServerTrash.ReadSnapshot(_connectionString, token)", source);
         Assert.Contains("if (token.IsCancellationRequested || !IsLoaded) return;", source);
-        Assert.Contains("if (!_commitUncertain && _canWrite)", source);
+        Assert.Contains("if (!_commitUncertain && _canWrite && (_scopedNonce is not null || LegacyAdmissionCurrent))", source);
+        Assert.Contains("if (_scopedNonce is null && !LegacyAdmissionCurrent) return;", source);
+        Assert.Contains("LegacyAdmissionCurrent => _scopedNonce is null && (_legacyAdmission?.Invoke() ?? true)", source);
+        Assert.Equal(4, source.Split("if (!LegacyAdmissionCurrent || !_canWrite || !IsLoaded", StringSplitOptions.None).Length - 1);
+        Assert.Contains("if (!LegacyAdmissionCurrent) return;\n            Restored = await Task.Run", source);
+        Assert.Contains("if (!LegacyAdmissionCurrent) return;\n            if (!await Task.Run", source);
         Assert.Contains("_revision = snapshot.Revision;", source);
         Assert.Contains("_mutationBusy || _commitUncertain ||", source);
         Assert.Contains("string.IsNullOrWhiteSpace(_revision) || TrashGrid.SelectedItems.Count != 1", source);
@@ -51,6 +56,9 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("if ((ScopedSelection is not null || ScopedForgetSelection is not null || ScopedStandaloneSelection is not null) && IsLoaded) DialogResult = true;", source);
         var main = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.xaml.cs"));
         Assert.Contains("PageHost.Content is EstimateView { ScopedNonce: not null } scoped", main);
+        Assert.Contains("new TrashWindow(connection, LegacyTrashCurrent)", main);
+        Assert.Contains("connection == _sqlConnectionString && ReferenceEquals(server, _serverConn)", main);
+        Assert.Contains("dialog.Restored is not { } restored || !LegacyTrashCurrent()", main);
         Assert.Contains("_ = scoped.OpenScopedStageTrashAsync();", main);
         var stages = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedStages.cs"));
         Assert.Contains("dialog.ScopedSelection is not { } original", stages);
