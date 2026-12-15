@@ -1122,13 +1122,17 @@ public static partial class SqlServerProcurement
     }
 
     /// <summary>Python proc_view.py:delete_movement never deletes shipment-backed issues.</summary>
-    public static string? MovementDeletionError(MovementHistoryRow? movement, long positionId)
+    public static string? MovementDeletionError(MovementHistoryRow? movement, long positionId) =>
+        IndependentMovementError(movement?.Id, movement?.PositionId, movement?.Kind, movement?.ShipmentId, positionId);
+
+    private static string? IndependentMovementError(long? id, long? actualPositionId, string? kind,
+        long? shipmentId, long positionId)
     {
-        if (movement is null || movement.Id <= 0 || positionId <= 0 || movement.PositionId != positionId)
+        if (id is null or <= 0 || positionId <= 0 || actualPositionId != positionId)
             return "Движение не найдено в выбранной позиции.";
-        if (movement.ShipmentId is not null)
+        if (shipmentId is not null)
             return "Эта выдача сделана по ведомости. Отмените её на вкладке «Выдача».";
-        return movement.Kind is "in" or "out" or "back" or "back_supplier"
+        return kind is "in" or "out" or "back" or "back_supplier"
             ? null : "Неизвестный вид движения. Изменение запрещено.";
     }
 
@@ -1150,31 +1154,23 @@ public static partial class SqlServerProcurement
         try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
         catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
 
-        MovementHistoryRow? movement = null;
-        string name = "";
-        using (var read = new SqlCommand(
-            "SELECT m.id,m.position_id,m.kind,m.qty,m.[date],ISNULL(m.doc,N'')," +
-            "ISNULL(m.note,N''),ISNULL(m.[user],N''),m.shipment_id,p.name " +
-            "FROM dbo.movements m WITH (UPDLOCK,HOLDLOCK) " +
-            "JOIN dbo.positions p ON p.id=m.position_id " +
-            "JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id " +
-            "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
-            "WHERE m.id=@mid AND m.position_id=@position AND sy.contract_id=@contract AND c.locked=0 " +
-            "AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", conn, tx))
-        {
-            read.Parameters.Add("@mid", SqlDbType.BigInt).Value = movementId;
-            read.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
-            read.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            using var reader = read.ExecuteReader();
-            if (reader.Read())
-            {
-                movement = MapMovement(reader);
-                name = reader.IsDBNull(9) ? "" : reader.GetString(9);
-            }
-        }
-        var blocker = MovementDeletionError(movement, positionId);
-        if (blocker is not null) return SqlServerDatabase.SaveResult.Fail(blocker, rev);
+        var problem = ApplyIndependentMovementDeletion(conn, tx, contractId, positionId, movementId);
+        if (problem is not null) return SqlServerDatabase.SaveResult.Fail(problem, rev);
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
+        tx.Commit();
+        return receipt;
+    }
+
+    private static string? ApplyIndependentMovementDeletion(SqlConnection conn, SqlTransaction tx,
+        int contractId, long positionId, long movementId)
+    {
+        var movement = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId);
+        var blocker = IndependentMovementError(movement?.Id, movement?.PositionId, movement?.Kind,
+            movement?.ShipmentId, positionId);
+        if (blocker is not null) return blocker;
+        if (movement is null) throw new InvalidDataException("Missing movement original.");
+        var name = movement.PositionName ?? "";
 
         using (var delete = new SqlCommand(
             "DELETE FROM dbo.movements WHERE id=@mid AND position_id=@position " +
@@ -1182,9 +1178,8 @@ public static partial class SqlServerProcurement
         {
             delete.Parameters.Add("@mid", SqlDbType.BigInt).Value = movementId;
             delete.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
-            if (delete.ExecuteNonQuery() != 1)
-                return SqlServerDatabase.SaveResult.Fail(
-                    "Движение изменилось или удалено. Обновите закупки.", rev);
+            if (SqlDmlCount.Execute(delete) != 1)
+                return "Движение изменилось или удалено. Обновите закупки.";
         }
         using (var log = new SqlCommand(
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
@@ -1195,15 +1190,23 @@ public static partial class SqlServerProcurement
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = movementId;
             log.Parameters.AddWithValue("@details",
                 $"{name[..Math.Min(60,name.Length)]}: удалено движение " +
-                $"{movement!.KindLabel} {movement.Qty:0.######}" +
+                $"{MovementKindLabel(movement.Kind)} {Money.FromDouble(movement.Quantity):0.######}" +
                 (movement.Date is null ? "" : $" ({movement.Date.Value:dd.MM.yyyy})"));
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не удалось записать аудит удаления движения.");
         }
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
-        tx.Commit();
-        return receipt;
+
+        // Query by the global identity, not by the former owner: moving a row
+        // out of the selected position must never masquerade as deletion.
+        using (var verify = new SqlCommand(
+            "SELECT COUNT_BIG(*) FROM dbo.movements WITH (HOLDLOCK) WHERE id=@mid", conn, tx))
+        {
+            verify.Parameters.Add("@mid", SqlDbType.BigInt).Value = movementId;
+            if (SqlInteger.RequireInt64(verify.ExecuteScalar()) != 0)
+                throw new DBConcurrencyException("SQL не подтвердил удаление движения.");
+        }
+        return null;
     }
 
     private static string PositionName(SqlConnection conn, SqlTransaction tx, long positionId)
