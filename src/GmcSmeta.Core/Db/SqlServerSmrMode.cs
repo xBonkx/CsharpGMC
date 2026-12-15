@@ -269,12 +269,8 @@ public static class SqlServerSmrMode
                 {
                     var rawQty = r.IsDBNull(3) ? (double?)null : Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture);
                     canonicalWork += Money.FromDouble(rawQty ?? 0d) * Money.FromDouble(price);
-                    witness.Write(SqlInteger.ReadInt64(r, 4));
-                    witness.Write(SqlInteger.ReadInt64(r, 5));
-                    SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(rawQty));
-                    SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(rawPrice));
-                    SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(rawSell));
-                    SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(formulas));
+                    WriteNativeRootProof(witness, SqlInteger.ReadInt64(r, 4), SqlInteger.ReadInt64(r, 5),
+                        rawQty, rawPrice, rawSell, formulas);
                 }
                 if (string.IsNullOrWhiteSpace(formulas)) continue;
                 try
@@ -312,6 +308,17 @@ public static class SqlServerSmrMode
             token.ThrowIfCancellationRequested();
             if (!r.NextResult()) throw new InvalidDataException("Incomplete SMR evidence.");
         }
+    }
+
+    internal static void WriteNativeRootProof(BinaryWriter witness, long position, long system,
+        double? qty, double? price, double? sell, string? formulas)
+    {
+        witness.Write(position);
+        witness.Write(system);
+        SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(qty));
+        SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(price));
+        SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(sell));
+        SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(formulas));
     }
 
     private static void Log(SqlConnection conn, SqlTransaction tx, long contractId,
