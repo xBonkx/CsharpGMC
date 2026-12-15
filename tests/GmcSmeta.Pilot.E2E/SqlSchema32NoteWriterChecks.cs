@@ -1355,6 +1355,68 @@ internal static class SqlSchema32NoteWriterChecks
         var numeric = SqlSchema32NumericChecks.Run(cs,nonce,epoch,session,peer,contract,row,
             otherContract,otherRow,signedContract,signedRow);
         results.AddRange(numeric.Outcomes);
+        // Reuse the already seeded ordinary component and the now enabled
+        // numeric kind; both edits start from the same displayed Snapshot.
+        SqlScopedNumericCell[] ComponentNumbers() =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(connection,transaction,token) =>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(connection,transaction,token);
+                var projected=SqlPlainPositionRead.ReadSchema32ComponentValues(connection,transaction,
+                    [(reorderContract,childId)],token,new SqlFeedProjectionBudget(),includeQuantity:true).Single();
+                var cells=SqlScopedNumericCell.FromProjection(projected.Numbers,token);
+                Check(cells.Length==2 && cells.All(c=>c.Identity.ComponentNumeric &&
+                    c.Identity.ParentId==parentId && c.Identity.ProtocolEpoch==cursor.ProtocolEpoch),
+                    "Component numeric originals lost parent, field or epoch.");
+                return cells;
+            },default).GetAwaiter().GetResult();
+        var componentNumbers=ComponentNumbers();
+        var componentQuantity=componentNumbers.Single(c=>c.Field==SqlPositionNumericField.Quantity);
+        var componentPurchase=componentNumbers.Single(c=>c.Field==SqlPositionNumericField.PurchasePrice);
+        var componentQuantityWrite=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,componentQuantity,
+            Guid.NewGuid(),session,"3*7",requireInEstimate:true);
+        var componentPurchaseWrite=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,componentPurchase,
+            Guid.NewGuid(),peer,"123.45",requireInEstimate:true);
+        try
+        {
+            _=SqlSchema32NoteCommand.Create(nonce,componentQuantity.Identity,Guid.NewGuid(),session,"Not a note");
+            throw new Exception("Component numeric identity admitted a text write.");
+        }
+        catch(ArgumentException) { }
+        try
+        {
+            _=new SqlScopedNumericCell(componentQuantity.Identity,SqlPositionNumericField.SalePrice,
+                SqlWriteValue.From(1d),SqlWriteValue.From(null));
+            throw new Exception("Component numeric identity admitted a selling price.");
+        }
+        catch(ArgumentException) { }
+        SqlWriteExecutionResult ExecuteComponent(SqlPurchasePriceKeyCommand c) => SqlWriteExecutor.Execute(cs,c.Intent,c);
+        var quantityAck=ExecuteComponent(componentQuantityWrite);
+        var purchaseAck=ExecuteComponent(componentPurchaseWrite);
+        Check(SqlWriteReceipt.IsConfirmed(session,componentQuantityWrite.Intent,quantityAck) &&
+            SqlWriteReceipt.IsConfirmed(peer,componentPurchaseWrite.Intent,purchaseAck),
+            "Independent component quantity/purchase fields did not confirm.");
+        var componentReadback=ComponentNumbers().ToDictionary(c=>(c.PositionId,SqlPositionNumericPolicy.Column(c.Field)));
+        Check(componentQuantityWrite.MatchesOwnedReadback(quantityAck.Receipt!,componentReadback) &&
+            componentPurchaseWrite.MatchesOwnedReadback(purchaseAck.Receipt!,componentReadback),
+            "Component native readback lost a peer formula or exact identity.");
+        var staleComponentNumber=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,componentQuantity,
+            Guid.NewGuid(),peer,"99",requireInEstimate:true);
+        Check(ExecuteComponent(staleComponentNumber).State==SqlWriteExecutionState.Rejected,
+            "Stale component quantity overwrote the confirmed value.");
+        var quantityInverse=componentQuantityWrite.CreateInverse(session,quantityAck,Guid.NewGuid());
+        var quantityUndo=ExecuteComponent(quantityInverse);
+        Check(SqlWriteReceipt.IsConfirmed(session,quantityInverse.Intent,quantityUndo) &&
+            componentPurchaseWrite.MatchesOwnedReadback(purchaseAck.Receipt!,
+                ComponentNumbers().ToDictionary(c=>(c.PositionId,SqlPositionNumericPolicy.Column(c.Field)))),
+            "Component quantity undo changed peer purchase price.");
+        var purchaseInverse=componentPurchaseWrite.CreateInverse(peer,purchaseAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,purchaseInverse.Intent,ExecuteComponent(purchaseInverse)),
+            "Component purchase inverse failed.");
+        var restoredNumbers=ComponentNumbers().ToDictionary(c=>c.Field);
+        Check(componentNumbers.All(c=>c.Value.Equals(restoredNumbers[c.Field].Value) &&
+            c.FormulaEvidence.Equals(restoredNumbers[c.Field].FormulaEvidence)) &&
+            SqlServerDatabase.Revision(conn)==rev,"Component numeric inverse lost exact original or global revision.");
+        Pass("s1_schema32_material_component_numeric_formula_peer_and_inverse");
         var finance = SqlSchema32FinancialFieldsChecks.Run(cs,nonce,epoch,session,peer,contract,row,
             otherContract,otherRow,signedContract,signedRow,percentContract);
         results.AddRange(finance.Outcomes);
