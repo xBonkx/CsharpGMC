@@ -109,14 +109,18 @@ public static class SqlServerCatalog
             {
                 prices.Parameters.Add("@other", SqlDbType.BigInt).Value = mergeInto;
                 prices.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
-                prices.ExecuteNonQuery();
+                SqlDmlCount.Execute(prices,
+                    "IF EXISTS (SELECT 1 FROM dbo.price_history WHERE item_id=@id) THROW 51007,'Catalog price history was not redirected.',1;");
             }
             using (var redirect = new SqlCommand(
                 "UPDATE dbo.positions SET catalog_item_id=@other WHERE catalog_item_id=@id", conn, tx))
             {
                 redirect.Parameters.Add("@other", SqlDbType.BigInt).Value = mergeInto;
                 redirect.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
-                redirect.ExecuteNonQuery();
+                var redirected = SqlDmlCount.Execute(redirect,
+                    "IF EXISTS (SELECT 1 FROM dbo.positions WHERE catalog_item_id=@id) THROW 51007,'Catalog positions were not redirected.',1;");
+                if (expectedUses is long uses && redirected != uses)
+                    throw new DBConcurrencyException("Состав связанных позиций изменился при объединении.");
             }
             LogCatalog(conn, tx, itemId, "merge", $"«{oldName}» → «{otherName}»");
             DeleteRoot(conn, tx, itemId);
@@ -134,7 +138,7 @@ public static class SqlServerCatalog
             update.Parameters.Add("@name", SqlDbType.NVarChar, -1).Value = name;
             update.Parameters.Add("@unit", SqlDbType.NVarChar, 32).Value = unit;
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
-            if (update.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Элемент каталога был удалён.");
         }
         SqlServerWorkspace.BumpRevision(conn, tx);
@@ -162,7 +166,15 @@ public static class SqlServerCatalog
             name = Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
         }
         RequireUsageCount(conn, tx, itemId, expectedUses);
-        Execute(conn, tx, "UPDATE dbo.positions SET catalog_item_id=NULL WHERE catalog_item_id=@id", itemId);
+        using (var detach = new SqlCommand(
+            "UPDATE dbo.positions SET catalog_item_id=NULL WHERE catalog_item_id=@id", conn, tx))
+        {
+            detach.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
+            var detached = SqlDmlCount.Execute(detach,
+                "IF EXISTS (SELECT 1 FROM dbo.positions WHERE catalog_item_id=@id) THROW 51007,'Catalog positions were not detached.',1;");
+            if (expectedUses is long uses && detached != uses)
+                throw new DBConcurrencyException("Состав связанных позиций изменился при удалении.");
+        }
         LogCatalog(conn, tx, itemId, "delete", name);
         DeleteRoot(conn, tx, itemId);
         SqlServerWorkspace.BumpRevision(conn, tx);
@@ -367,7 +379,8 @@ public static class SqlServerCatalog
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
         cmd.Parameters.Add("@action", SqlDbType.NVarChar, 32).Value = action;
         cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
-        cmd.ExecuteNonQuery();
+        if (SqlDmlCount.Execute(cmd) != 1)
+            throw new DBConcurrencyException("Запись журнала каталога не подтверждена.");
     }
 
     private static void LogPosition(SqlConnection conn, SqlTransaction tx, long positionId,
@@ -405,14 +418,8 @@ public static class SqlServerCatalog
     {
         using var cmd = new SqlCommand("DELETE FROM dbo.catalog_items WHERE id=@id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
-        if (cmd.ExecuteNonQuery() != 1)
+        if (SqlDmlCount.Execute(cmd,
+            "IF EXISTS (SELECT 1 FROM dbo.catalog_items WHERE id=@id) THROW 51007,'Catalog item was not deleted.',1;") != 1)
             throw new DBConcurrencyException("Элемент каталога был удалён.");
-    }
-
-    private static void Execute(SqlConnection conn, SqlTransaction tx, string sql, long id)
-    {
-        using var cmd = new SqlCommand(sql, conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        cmd.ExecuteNonQuery();
     }
 }
