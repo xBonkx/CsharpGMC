@@ -506,6 +506,54 @@ internal static class SqlSchema32StructuralChecks
         Check(StageArticles(stages[1].Stage).Value(SqlTotalsArticle.PnrAmount).Equals(stageCostBasis.Value(SqlTotalsArticle.PnrAmount)) &&
             StageArticles(stages[1].Full).Value(SqlTotalsArticle.PnrAmount).Equals(fullCostBasis.Value(SqlTotalsArticle.PnrAmount)) &&
             StageMoneyBasis().Digest==dialogBasis.Original.Digest,"Independent PNR history did not restore native evidence.");
+        // Header/Totals single-article input must not round the other
+        // native amount or change SMR mode. The same stage group receipt
+        // proves the parent and preserves the exact own inverse.
+        var directStageBasis=StageArticles(stages[1].Stage);
+        SqlStageTargetCommand DirectStage(SqlTotalsArticleOriginal shown, SqlTotalsArticle article, decimal? value)=>
+            SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce,StageMoneyBasis(),shown,
+                article,value,Guid.NewGuid(),session);
+        Check(directStageBasis.CanUseStageMoneyArticle(SqlTotalsArticle.SmrAmount) &&
+            directStageBasis.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount) &&
+            !fullCostBasis.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount) &&
+            !allocatedTargetBasis.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount),
+            "Direct stage aggregate article capability is not local to an editable allocated stage.");
+        var directSmr=DirectStage(directStageBasis,SqlTotalsArticle.SmrAmount,43.123456m);
+        var directSmrAck=Applied(directSmr.Intent,directSmr);
+        var afterDirectSmr=StageArticles(stages[1].Stage);
+        Check(afterDirectSmr.Value(SqlTotalsArticle.SmrAmount).Equals(SqlWriteValue.From(43.123456d)) &&
+            afterDirectSmr.Value(SqlTotalsArticle.TransportAmount).Equals(directStageBasis.Value(SqlTotalsArticle.TransportAmount)) &&
+            afterDirectSmr.SmrMode.Equals(directStageBasis.SmrMode),
+            "Single SMR input rounded another article or changed mode.");
+        try
+        {
+            _=DirectStage(directStageBasis,SqlTotalsArticle.TransportAmount,7m);
+            throw new Exception("Stale displayed stage money accepted.");
+        }
+        catch(SqlWriteDependencyException) { }
+        var directTransport=DirectStage(afterDirectSmr,SqlTotalsArticle.TransportAmount,null);
+        var directTransportAck=Applied(directTransport.Intent,directTransport);
+        var directAfter=StageArticles(stages[1].Stage);
+        var directParent=StageMoneyBasis();
+        Check(directAfter.Value(SqlTotalsArticle.TransportAmount).Value is null &&
+            directAfter.Value(SqlTotalsArticle.SmrAmount).Equals(afterDirectSmr.Value(SqlTotalsArticle.SmrAmount)) &&
+            directParent.Money.Smr.Equals(SqlWriteValue.From((double)directParent.ParentSmr)) &&
+            directParent.Money.Transport.Equals(SqlWriteValue.From((double)directParent.ParentTransport)),
+            "Direct nullable transport or parent totals not confirmed.");
+        var directReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>directTransport.ReadReceiptValues(conn,tx,ct),default));
+        Check(directTransportAck.Receipt!.Changes.All(c=>directReadback.TryGetValue(c.Target,out var v)&&v.Equals(c.After)),
+            "Direct stage receipt failed exact parent readback.");
+        var directTransportUndo=directTransport.CreateInverse(session,directTransportAck,Guid.NewGuid());
+        var directTransportUndoAck=Applied(directTransportUndo.Intent,directTransportUndo);
+        var directTransportRedo=directTransportUndo.CreateInverse(session,directTransportUndoAck,Guid.NewGuid());
+        var directTransportRedoAck=Applied(directTransportRedo.Intent,directTransportRedo);
+        var directTransportReset=directTransportRedo.CreateInverse(session,directTransportRedoAck,Guid.NewGuid());
+        Applied(directTransportReset.Intent,directTransportReset);
+        var directSmrReset=directSmr.CreateInverse(session,directSmrAck,Guid.NewGuid());
+        Applied(directSmrReset.Intent,directSmrReset);
+        Check(StageMoneyBasis().Digest==dialogBasis.Original.Digest,
+            "Direct stage article history did not restore the original group.");
         var explicitBasis=dialogBasis.Original;
         var explicitMoney=SqlStageTargetCommand.CreateMoneyOwnedSchema32(nonce,explicitBasis,41.25m,8.75m,null,Guid.NewGuid(),session);
         var staleMoney=SetStageMoney(99m,99m,peer);
