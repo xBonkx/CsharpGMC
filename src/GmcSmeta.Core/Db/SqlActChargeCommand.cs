@@ -38,7 +38,11 @@ internal sealed class SqlActChargeOriginal
         if(rules.Length!=0)
             try
             {
-                using var json=System.Text.Json.JsonDocument.Parse(rules);
+                // The editor enumerates enabled rules, while financial reports use
+                // last-property lookup. Reject ambiguous duplicate keys before
+                // granting a scoped write; keep exact original JSON evidence.
+                using var json=System.Text.Json.JsonDocument.Parse(rules,
+                    new System.Text.Json.JsonDocumentOptions { AllowDuplicateProperties=false });
                 if(json.RootElement.ValueKind!=System.Text.Json.JsonValueKind.Object)
                     throw new SqlWriteDependencyException("Некорректные правила особой формы КС.");
             }
