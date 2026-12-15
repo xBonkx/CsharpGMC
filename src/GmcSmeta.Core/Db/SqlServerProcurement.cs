@@ -173,6 +173,7 @@ public static partial class SqlServerProcurement
             positionIds.Distinct().Count() != positionIds.Count) return null;
         var day = DateTime.Today;
         using var conn = SqlServerDatabase.Open(connectionString);
+        SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
         if (SqlServerDatabase.Revision(conn) != committedRevision) return null;
         var rows = new List<BuyRow>();
         using (var read = new SqlCommand(BuyRowsQuery(positionIds.Count), conn))
@@ -296,6 +297,7 @@ public static partial class SqlServerProcurement
         using var conn = token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Open(connectionString);
+        SqlWriteClientAdmission.RequireLegacyWorkspace(conn, token);
         string Revision() => token.CanBeCanceled
             ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Revision(conn);
