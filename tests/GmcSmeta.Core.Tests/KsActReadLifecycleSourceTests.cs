@@ -105,7 +105,10 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", feed);
         Assert.Contains("Mouse.LeftButton == MouseButtonState.Released && !ActGrid.IsMouseCaptureWithin", feed);
         Assert.Contains("loaded.ScopedCursor is not { IsPartial:false } next", feed);
-        Assert.Contains("new ScopedPending(command,input,direction,cursor,_connectionString,nonce,_contractId,_actId,owner)", scoped);
+        Assert.Contains("new ScopedPending(command,input,direction,cursor,_connectionString,nonce,_contractId,_actId,owner,", scoped);
+        Assert.Contains("historySource,_scopedHistoryCursor);", scoped);
+        Assert.Contains("ScopedHistory? HistorySource,SqlWriteFeedCursor? HistoryCursor", scoped);
+        Assert.Contains("var previousHistory=pending.HistoryCursor;", scoped);
         var admission=scoped[scoped.IndexOf("private bool ScopedCommandReady",StringComparison.Ordinal)..
             scoped.IndexOf("private bool ScopedCanSubmit",StringComparison.Ordinal)];
         Assert.Contains("ScopedReadCursor is { IsPartial:false } cursor",admission);
@@ -126,8 +129,11 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("!ReferenceEquals(previousHistory,_scopedHistoryCursor)", scoped);
         Assert.Contains("else if(pending.Direction!=0 || result.Receipt!.Changes.Any", scoped);
         Assert.Contains("if(!result.Receipt!.Changes.Any", scoped);
-        Assert.Contains("(pending.Direction<0 && _scopedUndo.Count==0)", scoped);
-        Assert.Contains("(pending.Direction>0 && _scopedRedo.Count==0)", scoped);
+        Assert.Contains("!ScopedHistorySourceCurrent(pending.Direction,pending.HistorySource)", scoped);
+        Assert.Contains("!ScopedHistorySourceCurrent(direction,historySource)", scoped);
+        Assert.Contains("-1 => source is not null && _scopedUndo.Count!=0 && ReferenceEquals(_scopedUndo[^1],source)", scoped);
+        Assert.Contains("1 => source is not null && _scopedRedo.Count!=0 && ReferenceEquals(_scopedRedo[^1],source)", scoped);
+        Assert.Contains("redo ? 1 : -1,step);", scoped);
         Assert.Contains("pending.Command.Adapter is not (SqlActChargeCommand or SqlActQuantityCommand or SqlActPropertiesCommand or SqlActExtraCommand)", scoped);
         Assert.DoesNotContain("previousHistory?.IsCompletedContinuationOf(pending.Cursor)", scoped);
         var historyMethod=scoped[scoped.IndexOf("internal Task ApplyScopedHistoryAsync",StringComparison.Ordinal)..
