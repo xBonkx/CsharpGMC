@@ -1,3 +1,5 @@
+15.12.2026 — IN PROGRESS / CLAIM: R63.06 — s01-chat-people-dispatch-2216 (main; PeopleWindow.xaml.cs, PeopleWindow.Host.cs, PeopleWorkspace/PeopleAccessWindows and their existing source tests only; no other references or Core writers).
+
 15.12.2026 — IN PROGRESS / CLAIM: R59.06 — s01-chat-act-export-2216 (main; ActsEditorView.Export.cs, SqlServerKsPrintData.cs read-only owned act export result, existing KsAsyncExportSourceTests only; no KS group window, writers or lifecycle).
 
 15.12.2026, 22:09 — S-01 PARTIAL: R36.06, R49.04, R59.07, R42.06, R08.02, R33.04, R38.05, R56.04. 289/289 выбранных xUnit; App.Checks cross-target Release 106 предупреждений, 0 ошибок. Не включены два воспроизводимых на исходном срезе сбоя старых проверок: ConfirmAndTrashNeverDefaultToDestructiveAction и NativeStagePayloadPreservesJsonAndExactSqlBytes; их тесты не изменены. Context7 quota, официальные Microsoft Learn сверены. Не выполнялись живые SQL/WPF, нагрузка, cutover и релиз. [Результаты и остаток](docs/S1_REMAINING_STEPS_20261214.md).
