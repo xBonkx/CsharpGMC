@@ -39,8 +39,6 @@ internal sealed record SqlSupplierRequestProof(
         yield return Expected(SqlWriteEntity.Procurement,ProcurementId,"note",SqlWriteValue.From(Note));
     }
 
-    private static readonly int[] RequestTextOrdinals = [1,2,3,9,10,11,14,15,17,18,22,24,26];
-
     // The existing bounded purchase projection computes the same movement
     // quantities as the dialog. HOLDLOCK is limited to the requested IDs and
     // holds its reads until the outer write transaction ends.
@@ -73,7 +71,7 @@ internal sealed record SqlSupplierRequestProof(
                 throw new SqlWriteDependencyException("Изменился исходный состав заявки.");
             // Bound every text field consumed by MapBuyRow, including values
             // not retained in the final proof. The budget spans all chunks.
-            foreach (var ordinal in RequestTextOrdinals) budget.Charge(reader, ordinal);
+            SqlServerProcurement.ChargeBuyRowText(reader, budget);
             rows.Add(Capture(SqlServerProcurement.MapBuyRow(reader, day)));
         }
         var actual=rows.OrderBy(row=>row.PositionId);
