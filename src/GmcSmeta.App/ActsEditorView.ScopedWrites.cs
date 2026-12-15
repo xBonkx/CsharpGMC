@@ -109,7 +109,8 @@ public partial class ActsEditorView
                 var original=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
                     acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false);
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind)) signature=original;
-                if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
+                if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind) &&
+                    original.Header.Identity.Form.Length==0)
                     try
                     {
                         var captured=SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,original,token);

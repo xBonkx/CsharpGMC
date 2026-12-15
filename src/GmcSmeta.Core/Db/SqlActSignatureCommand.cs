@@ -103,7 +103,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     private static SqlActChargeOriginal ReadHeader(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,bool signed,bool hasExtras,CancellationToken token=default)=>
         SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
-            requireUnstaged:true,expectedSigned:signed,allowExtras:hasExtras,captureUnselected:true).Single();
+            requireUnstaged:true,expectedSigned:signed,allowExtras:hasExtras,captureUnselected:true,
+            allowSpecialForms:true).Single();
 
     internal static string ProjectionDigest(SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,
         SqlServerActs.ActSheetData sheet)

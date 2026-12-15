@@ -303,6 +303,10 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     {
         ArgumentNullException.ThrowIfNull(original);
         if(original.Header.Identity.Signed) throw new ArgumentException("Подписанный акт удалить нельзя.");
+        // Signature admits an exact special form; deletion eligibility is a
+        // separate criterion and stays on the ordinary form route.
+        if(original.Header.Identity.SpecialForm is not null || original.Header.Identity.Form.Length!=0)
+            throw new SqlWriteDependencyException("Удаление КС особой формы пока не подключено.");
         if(original.DeletionLinesDigest is null)
             throw new SqlWriteDependencyException("Нет точного исходного состава строк удаляемой КС-2.");
         if(original.HasExtras!=(extraCascade is not null))
