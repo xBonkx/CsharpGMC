@@ -15,7 +15,7 @@ public partial class EstimateView
     // Never use a later Snapshot (or a peer's newly published value) to clear a formula.
     private sealed record ScopedFormulaEdit(EditableEstimateRow Row, DataGridColumn Column, TextBox Editor,
         string Nonce, string Connection, int Contract, Guid Session, SqlWriteFeedCursor Cursor,
-        long[] Ids, SqlScopedNumericCell[] Originals, string InitialInput, bool PreserveUntouched);
+        long[] Ids, SqlScopedNumericCell[] Originals, string InitialInput, string DisplayInput, bool PreserveUntouched);
     private ScopedFormulaEdit? _scopedFormulaEdit;
     private bool _formulaWasScoped;
     private TextBox? _formulaEditor;
@@ -72,13 +72,14 @@ public partial class EstimateView
             // Typed activation already contains the user's replacement input.
             // Otherwise a single cell starts from native formula/NULL/FLOAT evidence.
             var preserveUntouched = e.EditingEventArgs is not TextCompositionEventArgs;
+            var displayInput = editor.Text;
             if (preserveUntouched && !row.IsGroup)
             {
-                editor.Text = originals[0].InputText;
+                editor.SetCurrentValue(TextBox.TextProperty, originals[0].InputText);
                 editor.SelectAll();
             }
             _scopedFormulaEdit = new(row, e.Column, editor, nonce, _sqlConnectionString, _contractId,
-                _scopedSession, cursor, ids, originals, editor.Text, preserveUntouched);
+                _scopedSession, cursor, ids, originals, editor.Text, displayInput, preserveUntouched);
             editor.Unloaded += EstimateFormula_Unloaded;
         }
         // Group editors already accept ordinary arithmetic through the shared
@@ -235,7 +236,14 @@ public partial class EstimateView
             // opening a native value (including explicit JSON null) is not.
             unchanged = pinned.PreserveUntouched &&
                 string.Equals(pinned.Editor.Text, pinned.InitialInput, StringComparison.Ordinal);
-            if (unchanged) return true;
+            if (unchanged)
+            {
+                // CellEditEnding precedes WPF's binding commit. Restore the
+                // original presentation so an untouched formula is not shown
+                // as raw edit text without a corresponding server readback.
+                pinned.Editor.SetCurrentValue(TextBox.TextProperty, pinned.DisplayInput);
+                return true;
+            }
         }
         if (_formulaEditor is not { } editor || !ReferenceEquals(e.Column, _formulaColumn)) return true;
         if (editor.Text.TrimStart().StartsWith("="))
