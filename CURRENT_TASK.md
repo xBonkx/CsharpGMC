@@ -1,4 +1,6 @@
-﻿15.12.2026 — IN PROGRESS / CLAIM: R06.05, R08.05, R08.06 — s01-r0605-r080506-special-close-2310 (main; special-form admission for SmrBySystem toggle and closing evidence; SqlActAdjustmentCommand.cs, SqlServerActs.Parity.cs, ActsEditorView.xaml.cs, checklist/CURRENT_TASK only; no stage forms, legacy writer or live SQL/WPF/Pilot).
+﻿15.12.2026 — IN PROGRESS / CLAIM: R52.04 — s01-r5204-schema-native-9c2f (main; SqlWriteSchemaReview.cs and SqlWriteSchemaReviewTests.cs only: native key/identity/timestamp structural preflight, no writer changes, schema DDL, activation, or other agents' files).
+
+15.12.2026 — IN PROGRESS / CLAIM: R06.05, R08.05, R08.06 — s01-r0605-r080506-special-close-2310 (main; special-form admission for SmrBySystem toggle and closing evidence; SqlActAdjustmentCommand.cs, SqlServerActs.Parity.cs, ActsEditorView.xaml.cs, checklist/CURRENT_TASK only; no stage forms, legacy writer or live SQL/WPF/Pilot).
 
 16.12.2026 — IN PROGRESS / CLAIM: R58.06 — s01-r5806-feed116-1612 (main; estimate КП and КС-2 forced/idle changed-window refresh history-basis guard: HistoryLost must clear the local scoped Undo/Redo only after settled publication and before new originals/cursor, no new SQL round trips/DDL/writer; focused source/unit test only, no other agents' owners, no live SQL/WPF/Pilot run).
 
