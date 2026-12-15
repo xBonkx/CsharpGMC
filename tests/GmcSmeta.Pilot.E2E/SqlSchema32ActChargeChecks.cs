@@ -1037,7 +1037,7 @@ internal static class SqlSchema32ActChargeChecks
         // A rollback-only rehearsal of the same positional graph with a
         // real exact tag and historical work price. The ordinary fixture
         // is restored even if the terminal journal is deliberately faulty.
-        foreach(var fault in new[]{"","ds","transport","noop-ds","hidden-line"})
+        foreach(var fault in new[]{"","ds","transport","noop-ds","hidden-line","gross","noop-gross","direct-gross","direct-noop-gross"})
         {
             var setup=Formula(PosGraph(),session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,3m,"=1+2",false));
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -1051,10 +1051,11 @@ internal static class SqlSchema32ActChargeChecks
                     "Special positional rehearsal requires fresh exact admission.");
             }
             Enter(setup);
+            const long specialGross=137;
             using(var seed=new SqlCommand("""
                 INSERT dbo.tags([key],name,rules,note) VALUES(@key,@key,N'{"round_rows":true}',N'');
                 UPDATE dbo.contracts SET form=@key WHERE id=@doc;
-                UPDATE dbo.acts SET ds_no=N'QA ',ds_date=N'',ds_extra=N'QA extra',transport_amount=13
+                UPDATE dbo.acts SET ds_no=N'QA ',ds_date=N'',ds_extra=N'QA extra',transport_amount=13,gross_adjustment_cents=@gross
                     WHERE id=@act AND contract_id=@doc;
                 UPDATE dbo.act_lines SET work_price=6.25 WHERE act_id=@act AND position_id=@pos;
                 """,conn,tx))
@@ -1063,11 +1064,13 @@ internal static class SqlSchema32ActChargeChecks
                 seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=signedContract;
                 seed.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
                 seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=posRow.PositionId;
+                seed.Parameters.Add("@gross",SqlDbType.BigInt).Value=specialGross;
                 seed.ExecuteNonQuery();
             }
             SqlServerDatabase.SyncActWork(conn,tx,[positionalAct]);
             SqlActQuantityCommand.Original SpecialGraph()=>SqlActQuantityCommand.Read(conn,tx,signedContract,
-                positionalAct,posIds,fullFormulaScope:true,captureUnselectedCharges:true);
+                positionalAct,posIds,fullFormulaScope:true,captureUnselectedCharges:true,
+                expectedGrossAdjustmentCents:specialGross);
             if(fault=="hidden-line")
             {
                 // A foreign physical line with zero work does not change the
@@ -1087,22 +1090,68 @@ internal static class SqlSchema32ActChargeChecks
                 tx.Rollback();
                 continue;
             }
+            if(fault is "direct-gross" or "direct-noop-gross" or "")
+            {
+                SqlActChargeOriginal DirectBasis()=>SqlActChargeOriginal.ReadEditable(conn,tx,signedContract,
+                    positionalAct,[SqlActChargeField.Pnr],expectedGrossAdjustmentCents:specialGross).Single();
+                var basis=DirectBasis();
+                var amount=(decimal)(double)basis.Value.Value!;
+                var direct=SqlActChargeCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),session,
+                    fault=="direct-noop-gross"?amount:amount+1m);
+                void EnterDirect(SqlActChargeCommand command)
+                {
+                    var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                    Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                        admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                        "Adjusted direct charge requires fresh exact admission.");
+                }
+                EnterDirect(direct);
+                if(fault.Length==0)
+                {
+                    var directReceipt=direct.ApplyAndRecord(conn,tx,direct.Intent);
+                    Check(DirectBasis().Identity.GrossAdjustmentCents==specialGross &&
+                        DirectBasis().Value.Equals(SqlWriteValue.From((double)(amount+1m))),
+                        "Adjusted direct charge lost native gross or amount.");
+                    var directInverse=direct.CreateInverse(session,
+                        new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,directReceipt),Guid.NewGuid());
+                    EnterDirect(directInverse);
+                    _=directInverse.ApplyAndRecord(conn,tx,directInverse.Intent);
+                    Check(DirectBasis().Value.Equals(basis.Value),"Adjusted direct inverse lost its own amount.");
+                }
+                else
+                {
+                    using var trigger=new SqlCommand(
+                        "CREATE TRIGGER dbo.s1_fixture_special_work_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
+                        "BEGIN SET NOCOUNT ON; UPDATE dbo.acts SET gross_adjustment_cents=138 WHERE id="+
+                        positionalAct.ToString(System.Globalization.CultureInfo.InvariantCulture)+"; END;",conn,tx);
+                    trigger.ExecuteNonQuery();
+                    var rejected=false;
+                    try { _=direct.ApplyAndRecord(conn,tx,direct.Intent); }
+                    catch(SqlWriteDependencyException ex) when(ex.Message=="Act or legal scope is outside the narrow direct charge candidate.")
+                    { rejected=true; }
+                    Check(rejected,"Adjusted direct journal fault was not rejected: "+fault);
+                    tx.Rollback();
+                    continue;
+                }
+            }
             var specialBefore=SpecialGraph();
-            Check(specialBefore.Header.Identity.SpecialForm is {Rules:"{\"round_rows\":true}"} &&
+            Check(specialBefore.Header.Identity.GrossAdjustmentCents==specialGross &&
+                specialBefore.Header.Identity.SpecialForm is {Rules:"{\"round_rows\":true}"} &&
                 specialBefore.SpecialWork?.DsNo.Equals(SqlWriteValue.From("QA "))==true &&
                 specialBefore.Rows.Single(row=>row.PositionId==posRow.PositionId).HistoricalWorkPrice==6.25d,
                 "Special positional original lost native rules, DS or historical work price.");
-            Refuse(()=>SqlActQuantityCommand.Read(conn,tx,signedContract,positionalAct,[posRow.PositionId]));
+            Refuse(()=>SqlActQuantityCommand.Read(conn,tx,signedContract,positionalAct,[posRow.PositionId],
+                expectedGrossAdjustmentCents:specialGross));
             var specialRow=specialBefore.Rows.Single(row=>row.PositionId==posRow.PositionId);
             var special=Formula(specialBefore,session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,
-                fault=="noop-ds"?SqlActQuantityCommand.NativeAmount(specialRow.Quantity):3m,
-                fault=="noop-ds"?specialRow.Formula:"=1+2",false));
+                fault is "noop-ds" or "noop-gross"?SqlActQuantityCommand.NativeAmount(specialRow.Quantity):3m,
+                fault is "noop-ds" or "noop-gross"?specialRow.Formula:"=1+2",false));
             Enter(special);
             Check(special.RequiresTerminalGraph &&
                 special.PrepareScope(special.Intent).TryGetMode(new(SqlWriteEntity.Tag,
                     specialBefore.Header.Identity.SpecialForm!.Id,SqlWriteScopeRole.Identity),out var formLock) &&
                 formLock==SqlWriteLockMode.Shared,"Special positional command bypassed terminal graph or tag fence.");
-            if(fault=="noop-ds")
+            if(fault is "noop-ds" or "noop-gross")
                 Check(special.Intent.Changes.All(change=>change.Expected.Equals(change.Desired)),
                     "Expected a true positional no-op for the journal fault.");
             if(fault.Length==0)
@@ -1142,11 +1191,14 @@ internal static class SqlSchema32ActChargeChecks
                 using var trigger=new SqlCommand(
                     "CREATE TRIGGER dbo.s1_fixture_special_work_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
                     "BEGIN SET NOCOUNT ON; UPDATE dbo.acts SET "+
-                    (fault=="transport"?"transport_amount=987":"ds_no=N'corrupt'")+
+                    (fault=="transport"?"transport_amount=987":fault is "gross" or "noop-gross"?"gross_adjustment_cents=138":"ds_no=N'corrupt'")+
                     " WHERE id="+positionalAct.ToString(System.Globalization.CultureInfo.InvariantCulture)+"; END;",conn,tx);
                 trigger.ExecuteNonQuery();
                 var rejected=false;
                 try { _=special.ApplyAndRecord(conn,tx,special.Intent); }
+                catch(SqlWriteDependencyException ex) when((fault is "gross" or "noop-gross") &&
+                    ex.Message=="Act or legal scope is outside the narrow direct charge candidate.")
+                { rejected=true; }
                 catch(SqlWriteDependencyException ex) when(fault!="transport" &&
                     ex.Message=="Special-form work changed native DS requisites.")
                 { rejected=true; }

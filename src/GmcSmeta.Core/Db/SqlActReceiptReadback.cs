@@ -182,6 +182,8 @@ internal static class SqlActReceiptReadback
         {
             SqlActSignatureCommand signature=>signature.ReceiptGrossAdjustmentCents,
             SqlActAdjustmentCommand adjustment=>adjustment.ReceiptGrossAdjustmentCents,
+            SqlActChargeCommand charge=>charge.ReceiptGrossAdjustmentCents,
+            SqlActQuantityCommand quantityCommand=>quantityCommand.ReceiptGrossAdjustmentCents,
             _=>null
         };
         if (expectedGrossAdjustment is long grossAdjustment &&

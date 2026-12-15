@@ -101,6 +101,7 @@ public partial class ActsEditorView
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
         IReadOnlyList<SqlServerActs.ActInfo> acts,CancellationToken token,IReadOnlySet<string> enabled)
     {
+        var grossAdjustment=sheet.Form.Length!=0 ? acts.Single(a=>a.Id==actId).GrossAdjustmentCents : 0L;
         var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();
         var quantities=new Dictionary<long,SqlActQuantityCommand.Original>();
         SqlActSignatureCommand.Original? signature=null,deletion=null;
@@ -135,7 +136,8 @@ public partial class ActsEditorView
             if(fields.Length>0)
                 try
                 {
-                    foreach(var original in SqlActChargeOriginal.ReadEditable(conn,tx,contractId,actId,fields,token))
+                    foreach(var original in SqlActChargeOriginal.ReadEditable(conn,tx,contractId,actId,fields,token,
+                        expectedGrossAdjustmentCents:grossAdjustment))
                         charges.Add(Enum.Parse<ActChargeKind>(original.Field.ToString()),original);
                 }
                 catch(SqlWriteDependencyException) { charges.Clear(); } // unsupported legal scope: view only
@@ -150,7 +152,8 @@ public partial class ActsEditorView
                 (ids.Length!=0 || sheet.Positions.Any(row=>row.OutOfKp && row.LineQty>0)))
                 try
                 {
-                    graph=SqlActQuantityCommand.Read(conn,tx,contractId,actId,ids,token,fullFormulaScope:true);
+                    graph=SqlActQuantityCommand.Read(conn,tx,contractId,actId,ids,token,fullFormulaScope:true,
+                        expectedGrossAdjustmentCents:details.SmrMode=="pos"?grossAdjustment:0L);
                 }
                 catch(SqlWriteDependencyException) { /* incomplete graph stays unsupported */ }
 

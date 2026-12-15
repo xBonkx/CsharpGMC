@@ -23,6 +23,26 @@ public sealed class SqlActAdjustedDraftAdmissionTests
         Assert.Contains("witness.Matches(reader,19,SqlWriteValue.From(grossAdjustment))", readback);
     }
 
+    [Fact]
+    public void SpecialWorkBindsGrossToNativeScopeAndReceipt()
+    {
+        var scope = new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v","doc","tag","act",
+            DateTime.Today,DateTime.Today,DateTime.Today,"pos","main",null,"",null,false);
+        var adjusted = scope with { GrossAdjustmentCents=137 };
+        Assert.False(scope.SameNative(adjusted));
+        Assert.True(adjusted.SameNative(adjusted with { }));
+        var charge = SqlActAdjustedSignatureAdmissionTests.Source("SqlActChargeCommand");
+        var quantity = SqlActAdjustedSignatureAdmissionTests.Source("SqlActQuantityCommand");
+        var readback = SqlActAdjustedSignatureAdmissionTests.Source("SqlActReceiptReadback");
+        Assert.Contains("GrossAdjustmentCents=expectedGrossAdjustmentCents",charge);
+        Assert.Contains("Dependencies(bindGrossAdjustment:true)",charge);
+        Assert.Contains("expectedGrossAdjustmentCents:grossAdjustment",charge);
+        Assert.Contains("Dependencies(bindGrossAdjustment:true)",quantity);
+        Assert.Contains("expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents",quantity);
+        Assert.Contains("SqlActChargeCommand charge=>charge.ReceiptGrossAdjustmentCents",readback);
+        Assert.Contains("SqlActQuantityCommand quantityCommand=>quantityCommand.ReceiptGrossAdjustmentCents",readback);
+    }
+
     [Theory]
     [InlineData(-500L)]
     [InlineData(0L)]
