@@ -680,7 +680,7 @@ internal static class SqlSchema32ActChargeChecks
                 """,largeConn,largeTx))
             {
                 seed.Parameters.Add("@system",SqlDbType.BigInt).Value=graphBefore.Rows[0].SystemId;
-                Check(seed.ExecuteNonQuery()==2500,"Large graph fixture insert incomplete.");
+                Check(SqlDmlCount.Execute(seed)==2500,"Large graph fixture insert incomplete.");
             }
             long[] largeIds;
             using(var read=new SqlCommand("""
@@ -696,7 +696,15 @@ internal static class SqlSchema32ActChargeChecks
             }
             Check(largeIds.Length==allRoots.Length+2500,"Large SQL root membership incomplete.");
             var largeBefore=SqlActQuantityCommand.Read(largeConn,largeTx,contract,act,largeIds,fullFormulaScope:true);
-            var target=largeIds.Except(allRoots).Last();
+            var addedIds=largeIds.Except(allRoots).ToArray();
+            var independentBatch=Formula(largeBefore,session,addedIds.Select(id=>
+                new SqlServerActs.ActQuantityEdit(id,1m,"",false)).ToArray());
+            var independentTargets=independentBatch.Intent.Changes.Where(change=>!change.Expected.Equals(change.Desired))
+                .Select(change=>change.Target).ToHashSet();
+            Check(independentTargets.Count==addedIds.Length &&
+                largeBefore.Rows.Where(row=>addedIds.Contains(row.PositionId)).All(row=>independentTargets.Contains(row.Target)),
+                "Large independent batch lost exact selected quantities.");
+            var target=addedIds[^1];
             var largeEdit=Formula(largeBefore,session,new SqlServerActs.ActQuantityEdit(target,0m,expression,false));
             var largePrepared=SqlWriteExecutor.Prepare(largeEdit.Intent,largeEdit);
             var largePlan=largeEdit.PrepareScope(largeEdit.Intent);
