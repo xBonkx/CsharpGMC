@@ -220,9 +220,12 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
             ?? throw new InvalidOperationException("Сохранённая группа не найдена.");
         if (group.Deductions is { IsEmpty: false })
             throw new InvalidOperationException("Сначала обнулите удержания этой КС-3.");
-        if (ids.Count != group.Members.Length ||
-            !group.Members.Select(m => m.ActId).ToHashSet().SetEquals(ids) ||
-            source.Acts.Where(a => ids.Contains(a.Id)).Any(a => a.Signed))
+        var memberIds = group.Members.Select(m => m.ActId).ToHashSet();
+        var acts = source.Acts.Where(a => memberIds.Contains(a.Id)).ToArray();
+        if (ids.Count != group.Members.Length || !memberIds.SetEquals(ids) ||
+            acts.Length != group.Members.Length ||
+            !group.Members.ToHashSet().SetEquals(acts.Select(a => new KsExplicitGroupMember(a.Id, a.ContractId))) ||
+            acts.Any(a => a.Signed || a.ExplicitKs3Group != number))
             throw new InvalidOperationException("Нельзя разъединить подписанную или изменившуюся группу.");
         var result = new KsExplicitGroups(1, Groups.Where(g => g.Number != number).ToArray());
         var unassigned = source with { Acts = source.Acts.Select(a => a with
