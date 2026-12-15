@@ -1,3 +1,5 @@
+15.12.2026 — R09.05 PARTIAL: штатные локальные расходы и независимый ПНР этапов через общий writer, exact group owner, shared lifecycle и собственный inverse. [код 48df2439](https://github.com/xBonkx/CsharpGMC/commit/48df243930ee239ad058ef534074b5ac1310d067), [остаток и ограничения](S1_REMAINING_STEPS_20261214.md). Зависимые суммы и special forms остаются, R09 открыт. Сборка/SQL/WPF не выполнялись.
+
 15.12.2026 — R21.05 PARTIAL: устранён путь зависания mandatory readback на idle WPF row; точный неотправленный ввод сохраняется до отмены при конфликте, cursor-only shortcut не обходит native cell receipts. 28 статических проверок, расширены существующие WPF/source checks; сборка/SQL/WPF не выполнялись, R21 остаётся открыт. [Доказательства](S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026 — R09.04 PARTIAL: прямые суммы обычных main/dop с существующими КС через прежний writer и общий native act proof после audit, без переписывания начислений. [код bc83ae21](https://github.com/xBonkx/CsharpGMC/commit/bc83ae21c031c643920718c2c6c5b720c9bf01b9), [остаток и ограничения](S1_REMAINING_STEPS_20261214.md). Особые формы/этапы остаются, R09 открыт. Сборка/SQL/WPF не выполнялись.
