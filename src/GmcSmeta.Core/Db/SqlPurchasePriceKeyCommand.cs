@@ -548,6 +548,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         }
         if (firstConflict is not null)
             throw new SqlWriteConflictException(firstConflict with { Isolated = conflicts == 1 });
-        return SqlPurchasePriceWriteSql.ApplyPhysical(connection, transaction, Intent, edits, logicalKey: true);
+        return SqlPurchasePriceWriteSql.ApplyPhysical(connection, transaction, Intent, edits, logicalKey: true,
+            markupGroup: markup ? displayGroup : null);
     }
 }

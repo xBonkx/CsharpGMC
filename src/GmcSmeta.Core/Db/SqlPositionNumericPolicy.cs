@@ -43,9 +43,11 @@ internal static class SqlPositionNumericPolicy
         RequireMarkupPercent(percent);
         if (sell.Value is not (null or double) || cost.Value is not (null or double))
             throw new ArgumentException("SQL-native cost and sell originals required.");
-        if (cost.Value is null or 0d) return sell; // legacy skipped row, exact no-op evidence
-        var price = SqlServerCostOperations.PriceFromMarkup(Convert.ToDecimal(cost.Value,
-            System.Globalization.CultureInfo.InvariantCulture), percent);
+        // Legacy converts the native FLOAT to decimal before testing zero.
+        // A nonzero sub-decimal cost can round to zero; retain the exact sell.
+        var legacyCost = Convert.ToDecimal(cost.Value, System.Globalization.CultureInfo.InvariantCulture);
+        if (legacyCost == 0m) return sell;
+        var price = SqlServerCostOperations.PriceFromMarkup(legacyCost, percent);
         if (price < 0m || price > NumberText.MaxNumber)
             throw new ArgumentOutOfRangeException(nameof(percent), "Цена СМР вне допустимого диапазона.");
         if (sell.Value is double old && Convert.ToDecimal(old) == price) return sell;

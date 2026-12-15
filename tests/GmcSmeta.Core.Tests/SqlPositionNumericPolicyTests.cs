@@ -85,6 +85,16 @@ public sealed class SqlPositionNumericPolicyTests
         var sell = SqlWriteValue.From(12d);
         Assert.Same(sell, SqlPositionNumericPolicy.PrepareMarkup(sell, SqlWriteValue.From(null), 10));
         Assert.Same(sell, SqlPositionNumericPolicy.PrepareMarkup(sell, SqlWriteValue.From(0d), 10));
+        foreach (var tiny in new[] { 1e-30, -1e-30, double.Epsilon, -double.Epsilon })
+        {
+            Assert.Equal(0m, Convert.ToDecimal(tiny));
+            Assert.Same(sell, SqlPositionNumericPolicy.PrepareMarkup(sell, SqlWriteValue.From(tiny), 10));
+            var empty = SqlWriteValue.From(null);
+            Assert.Same(empty, SqlPositionNumericPolicy.PrepareMarkup(empty, SqlWriteValue.From(tiny), -100));
+        }
+        // A representable nonzero cost is not a skipped row, even if the
+        // final monetary rounding yields zero.
+        Assert.Equal(0d, SqlPositionNumericPolicy.PrepareMarkup(sell, SqlWriteValue.From(1e-28), 10).Value);
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlPositionNumericPolicy.PrepareMarkup(sell, SqlWriteValue.From(1d), -101));
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlPositionNumericPolicy.PrepareMarkup(sell, SqlWriteValue.From(-1d), 10));
     }
