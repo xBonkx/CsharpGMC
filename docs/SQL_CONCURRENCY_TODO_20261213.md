@@ -1,3 +1,5 @@
+**16.12.2026 — R62.03 PARTIAL / внешний блокер.** [PR #189 / 582003fd](https://github.com/xBonkx/CsharpGMC/pull/189): отдельная read-only диагностика полномочий server/runtime principal и дополнение DB permission checks в SqlWriteSchemaReview; неизвестный результат блокирует готовность, не выдаёт writer admission. 17/17 статических проверок, расширены существующие xUnit/Pilot проверки; сборка и реальные SQL/WPF проверки недоступны. Рабочая БД, DDL, релиз и переключение не затронуты. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026 — R52.04 PARTIAL: [PR #188](https://github.com/xBonkx/CsharpGMC/pull/188) — native owner/nullability, exact datetime2 and enforced single-column disk-based metadata/service identities in existing schema review; no SQL command or DDL added. 19 source checks, 24 synthetic DDL matches, 53 JS model cases; build/xUnit/restored-copy SQL/WPF unavailable. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026, 07:00-HOLD — S-01 PARTIAL: R07.04, R11.06. Подтверждённая граница допуска исторических цен и связанных итогов. [Проверки](S1_REMAINING_STEPS_20261214.md#s01-check-1612-07-00-hold).
