@@ -300,7 +300,7 @@ internal static class SqlSchema32FinancialSnapshotChecks
         Check(changed.ClientCalculation==SqlClientCalculation.ExactDelta && percentGate.ConfirmPublished(changed.Readback),
             "Percent-mode exact repricing failed.");
         Check(percentNext.Summary.DocumentTotals is { } percentTotals &&
-            percentTotals.Smr==Money.Round2(percentTotals.Materials*18m/100m) &&
+            percentTotals.Smr==GmcSmeta.Core.Money.Round2(percentTotals.Materials*18m/100m) &&
             ReferenceEquals(percent.Summary.Rows,percentNext.Summary.Rows) &&
             ReferenceEquals(percent.Summary.Systems,percentNext.Summary.Systems),
             "Percent repricing must use canonical rounded material sales and preserve the root projection.");
