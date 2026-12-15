@@ -46,6 +46,33 @@ public sealed class ScopedExportSourceTests
     }
 
     [Fact]
+    public void ScopedKpEditorExportRetainsExactDisplayedOwnerThroughBothSaveFormats()
+    {
+        var header = Source("EstimateView.Header.cs");
+        var editor = header[header.IndexOf("private void ExportExcelPdf_Click", StringComparison.Ordinal)..
+            header.IndexOf("private void CopyContract_Click", StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc)", editor);
+        Assert.Contains("cursor == _scopedCursor && ScopedEstimateReady(snapshot)", editor);
+        Assert.Contains("editorOwnerCurrent: nonce is null ? null : Current", editor);
+
+        var route = Source("MainWindow.ContractExport.cs");
+        Assert.Contains("pdf, vatLine, expectedRevision, editorOwnerCurrent);", route);
+        var guard = route[route.IndexOf("bool IsCurrent()", StringComparison.Ordinal)..
+            route.IndexOf("// Python kp_export._default_file", StringComparison.Ordinal)];
+        Assert.Contains("editorOwnerCurrent?.Invoke() == false", guard);
+        Assert.Contains("renderedCursor.IsCompletedContinuationOf(live)", guard);
+        Assert.Contains("}, IsCurrent);", route);
+        Assert.Contains("}, CancellationToken.None, IsCurrent);", route);
+
+        var save = Source("ContractDocumentSave.cs");
+        Assert.Contains("if (path is null || cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false)", save);
+        Assert.Contains("if (path is null || isCurrent?.Invoke() == false)", save);
+        var staged = save[save.IndexOf("prepared = await Task.Run", StringComparison.Ordinal)..
+            save.IndexOf("prepared.Publish()", StringComparison.Ordinal)];
+        Assert.Contains("if (cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false) return false;", staged);
+    }
+
+    [Fact]
     public void LegacyExportBatchesAdmissionWithBothRevisionReads()
     {
         var source = Source("MainWindow.ContractExport.cs");

@@ -1586,15 +1586,23 @@ public partial class EstimateView
             }
             var originals = _scopedMaterialsCells;
             var supplierContextCurrent = field == "supplier" ? CaptureScopedMaterialsSupplierContext() : null;
+            // Confirmation pumps the dispatcher. Do not clear an identical-looking
+            // selection from a later Materials visit or a replacement feed owner.
+            var noteClear = field == "cost_note";
+            var noteVisit = _materialsFeedVisit;
+            var noteCursor = _scopedMaterialsCursor;
+            var noteNonce = _scopedReadNonce;
             if (MessageBox.Show(Window.GetWindow(this), $"Очистить {label} у {ids.Length} позиций?",
                     "Очистка материалов", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (contractId != _contractId || connectionString != _sqlConnectionString ||
                 revision != _materialsRevision || !ReferenceEquals(originals, _scopedMaterialsCells) ||
                 supplierContextCurrent?.Invoke() == false ||
+                noteClear && (noteVisit != _materialsFeedVisit ||
+                    !ReferenceEquals(noteCursor, _scopedMaterialsCursor) || noteNonce != _scopedReadNonce) ||
                 !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 ScopedMaterialsSelection(field, ids, column) is not { } current ||
-                (supplierContextCurrent is not null
+                (supplierContextCurrent is not null || noteClear
                     ? !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)
                     : !current.SequenceEqual(selection)))
             {

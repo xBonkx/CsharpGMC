@@ -102,11 +102,13 @@ public partial class MainWindow
 
     /// <summary>Экспорт КП из редактора сметы (btn_export: «Сохранить в Excel / PDF»).</summary>
     internal void ExportKpDocument(DocRow doc, bool internalPrices = false,
-        bool positional = false, bool pdf = false, bool vatLine = false, string? expectedRevision = null) =>
-        ExportKpDocumentCore(doc, internalPrices, positional, pdf, vatLine, expectedRevision);
+        bool positional = false, bool pdf = false, bool vatLine = false, string? expectedRevision = null,
+        Func<bool>? editorOwnerCurrent = null) =>
+        ExportKpDocumentCore(doc, internalPrices, positional, pdf, vatLine, expectedRevision, editorOwnerCurrent);
 
     private async void ExportKpDocumentCore(DocRow doc, bool internalPrices = false,
-        bool positional = false, bool pdf = false, bool vatLine = false, string? expectedRevision = null)
+        bool positional = false, bool pdf = false, bool vatLine = false, string? expectedRevision = null,
+        Func<bool>? editorOwnerCurrent = null)
     {
         if (_kpExportInProgress || _sqlConnectionString is not { } connectionString) return;
         if (!CanStartDocumentMutation(doc) || !DocumentLocallyCurrent(doc))
@@ -127,7 +129,7 @@ public partial class MainWindow
         {
             if (!DocumentFileRouteCurrent(route) || mode != CurrentMode ||
                 !ReferenceEquals(page, PageHost.Content) || !CanStartDocumentMutation(doc) ||
-                !DocumentLocallyCurrent(doc)) return false;
+                !DocumentLocallyCurrent(doc) || editorOwnerCurrent?.Invoke() == false) return false;
             if (nonce is null) return true;
             var live = ScopedShellCursor;
             if (renderedCursor is not null)

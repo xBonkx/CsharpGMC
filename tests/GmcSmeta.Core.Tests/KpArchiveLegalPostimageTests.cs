@@ -25,6 +25,26 @@ public sealed class KpArchiveLegalPostimageTests
     }
 
     [Fact]
+    public void CurrentArchiveOwnerPublishesOnlyTheCommittedMarker()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        const string relative="src/GmcSmeta.App/MainWindow.KpArchive.cs";
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative))) root=root.Parent;
+        Assert.NotNull(root);
+        var ui=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        Assert.Contains("out var confirmedMarker, original",ui);
+        Assert.Contains("KpArchivedOn = confirmedMarker ??",ui);
+        Assert.DoesNotContain("DateTime.Today",ui);
+        var sql=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.Core/Db/SqlServerWorkspace.KpArchive.cs"));
+        Assert.Equal(2,sql.Split("DateTime.Today",StringSplitOptions.None).Length);
+        var preimage=sql.IndexOf("var before = ReadKpArchiveState",StringComparison.Ordinal);
+        var clock=sql.IndexOf("DateTime.Today",StringComparison.Ordinal);
+        var commit=sql.IndexOf("tx.Commit()",StringComparison.Ordinal);
+        var receipt=sql.IndexOf("confirmedMarker = after.Marker",StringComparison.Ordinal);
+        Assert.True(preimage>=0 && preimage<clock && clock<commit && commit<receipt);
+    }
+
+    [Fact]
     public void ArchiveHeaderPreservesNativeLinkAndAnnexIncludingNullAndPadding()
     {
         var before=Header(42L,"Annex ");

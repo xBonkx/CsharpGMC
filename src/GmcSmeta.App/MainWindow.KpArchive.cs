@@ -37,7 +37,8 @@ public partial class MainWindow
                 !ObjectMutationCurrent(parent, captured) || !DocumentLocallyCurrent(doc) ||
                 !CanStartDocumentMutation(doc))
                 throw new InvalidOperationException("КП или состояние сохранения изменилось. Повторите операцию.");
-            if (!SqlServerWorkspace.SetKpArchived(captured.Connection, doc.Id, archive, captured.Revision, original)) return;
+            if (!SqlServerWorkspace.SetKpArchived(captured.Connection, doc.Id, archive, captured.Revision,
+                    out var confirmedMarker, original)) return;
 
             // Prevent the old editor from remaining usable while the navigation
             // refresh runs. Its writes are settled before we discard the cache.
@@ -47,8 +48,7 @@ public partial class MainWindow
             // The archive action does not change the object or any sibling.
             var index = _docs.FindIndex(d => d.Id == doc.Id);
             if (index >= 0)
-                _docs[index] = _docs[index] with { KpArchivedOn = archive
-                    ? DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "" };
+                _docs[index] = _docs[index] with { KpArchivedOn = confirmedMarker ?? "" };
             ++_navigationDataGeneration;
             RefreshNavigation();
             ReloadAndSelect(parent.Id);

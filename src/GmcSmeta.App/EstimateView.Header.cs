@@ -283,7 +283,8 @@ public partial class EstimateView
             {
                 if (!Current()) { SetStatus("Смета изменилась. Откройте меню экспорта снова.", true); return; }
                 main.ExportKpDocument(document, internalPrices: internalPrices, positional: positional,
-                    pdf: pdf, expectedRevision: nonce is null ? revision : null);
+                    pdf: pdf, expectedRevision: nonce is null ? revision : null,
+                    editorOwnerCurrent: nonce is null ? null : Current);
             };
             menu.Items.Add(item);
         }

@@ -32,8 +32,13 @@ public static partial class SqlServerWorkspace
     }
 
     public static bool SetKpArchived(string connectionString, long documentId, bool archived, string expectedRevision,
-        KpArchiveScope? original = null)
+        KpArchiveScope? original = null) =>
+        SetKpArchived(connectionString, documentId, archived, expectedRevision, out _, original);
+
+    internal static bool SetKpArchived(string connectionString, long documentId, bool archived, string expectedRevision,
+        out string? confirmedMarker, KpArchiveScope? original)
     {
+        confirmedMarker = null;
         RequirePilotDatabase(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
@@ -79,6 +84,7 @@ public static partial class SqlServerWorkspace
             !before.Header.SequenceEqual(after.Header))
             throw new DBConcurrencyException("Состояние КП изменилось при архивировании.");
         tx.Commit();
+        confirmedMarker = after.Marker;
         return true;
     }
 
