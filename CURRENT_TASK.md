@@ -1,3 +1,5 @@
+15.12.2026 — R52.04 PARTIAL: завершена исходная сверка оставшихся 15 из 40 adapters; расширена схема проверки 43 типов/42 native shapes, PK, tag uniqueness, file ownership FKs, исправлен существующий synthetic metadata test. Actual restored schema/FK actions, права и сборка/SQL/WPF открыты. [Доказательства](docs/S1_ADAPTER_CONTRACT_AUDIT_20261215.md). Свой claim снят; R52.05 уступлен параллельному агенту без правок формата. Остаток: 66 R-ID, 276 микро-ID, 20 проходов R64.
+
 15.12.2026 — **IN PROGRESS / ЗАНЯТО R22.05** — `main`, ChatGPT r22-05-manual-area-1328: инвентарь штатного ручного ввода/очистки площади КП, EstimateView area route и SqlPositionNumericPolicy/SqlScopedNumericCell только area-specific ветки; не брать до освобождения; R22.04/общий кодек и остальные маршруты не трогать.
 
 15.12.2026 — **IN PROGRESS / ЗАНЯТО R50.06** — `main`, ChatGPT r50-cli-qualified-inventory-1325: tools/sql-concurrency/SqlWriteInventory/Inventory.cs, InventoryChecks.cs, build_coverage.py, test_build_coverage.py, профильный TODO только R50.06; точная классификация внешних cross-type CLI writer routes и ограниченный scanner audit; не брать до освобождения.
