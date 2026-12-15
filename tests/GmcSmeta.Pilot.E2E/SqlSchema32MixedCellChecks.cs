@@ -311,23 +311,39 @@ internal static class SqlSchema32MixedCellChecks
         var supplierAck=Applied(requestSupplier.Intent,requestSupplier);
         var requestBasis=Await(SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,contract));
         var requestReport=ProcurementRequestPlanner.ReadOwnedReportOnWorker(cs,nonce,contract,
-            ProcurementRequestPlanner.ReportKind.Supplier,requestBasis.Cursor);
+            ProcurementRequestPlanner.ReportKind.Supplier,requestBasis.Cursor,captureRequestOriginals:true);
         var requestRows=requestReport.Rows.Where(r=>orderRows.Contains(r.PositionId)).ToArray();
         Check(requestRows.Length==2 && requestRows.All(r=>r.RequestValues?.SupplierId==choice.Id),
             "Supplier request preview lost native source identity.");
         SqlProcurementFieldCommand Request()=>SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce,
             requestBasis,requestRows,Guid.NewGuid(),session,Guid.NewGuid(),"fixture request");
-        var requestCommand=Request();
+        var buyRequest=Request();
+        Check(requestReport.RequestBasis is { } && requestReport.RequestBasis.Cursor.IsCompletedContinuationOf(requestBasis.Cursor),
+            "Materials preview did not capture its exact original request fields.");
+        var requestCommand=SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce,requestReport.RequestBasis!,
+            requestRows,buyRequest.Intent.OperationId,session,buyRequest.Intent.AtomicGroupId!.Value,"fixture request");
+        Check(requestCommand.Intent.RequestFingerprint==buyRequest.Intent.RequestFingerprint,
+            "Materials and procurement request owners produced different write evidence.");
+        bool RequestReadback(SqlProcurementFieldCommand command,SqlWriteExecutionResult result)=>
+            Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var values=command.ReadRequestReceiptValues(conn,tx,contract,ct);
+                return values.Count==result.Receipt!.Changes.Count &&
+                    result.Receipt.Changes.All(change=>values.TryGetValue(change.Target,out var value) && change.After.Equals(value));
+            },default));
         var requestAck=Applied(requestCommand.Intent,requestCommand);
+        Check(RequestReadback(requestCommand,requestAck),"Materials request authoritative ACK differs from receipt.");
         Check(orderRows.All(p=>Equals(P(p,SqlProcurementField.OrderRef).Value.Value,"Заявка №fixture request") &&
             Equals(P(p,SqlProcurementField.OrderRef).Stage?.Value,"ordered")),
             "Supplier request did not mark the exact rows.");
         var requestInverse=requestCommand.CreateInverse(session,requestAck,Guid.NewGuid());
-        Applied(requestInverse.Intent,requestInverse);
+        var requestUndoAck=Applied(requestInverse.Intent,requestInverse);
+        Check(RequestReadback(requestInverse,requestUndoAck),"Materials request inverse ACK differs from receipt.");
         Check(requestBasis.Originals.Where(x=>orderRows.Contains(x.Key.PositionId) &&
             x.Key.Field==SqlProcurementField.OrderRef).All(x=>x.Value.SameEvidence(P(x.Key.PositionId,x.Key.Field))),
             "Supplier request inverse lost the original order/status.");
-        var staleRequest=Request();
+        var staleRequest=SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce,requestReport.RequestBasis!,
+            requestRows,Guid.NewGuid(),session,Guid.NewGuid(),"fixture request");
         var requestNote=P(procurementRow,SqlProcurementField.Note);
         PeerProc(procurementRow,SqlProcurementField.Note,"changed request source note");
         Check(SqlWriteExecutor.Execute(cs,staleRequest.Intent,staleRequest).State==SqlWriteExecutionState.Rejected &&

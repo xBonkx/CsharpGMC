@@ -77,8 +77,9 @@ internal static class SqlProcurementFeedProjection
     // eligibility remain in the display, but never acquire a write original.
     // Feed refresh/CAS must continue to require every requested original.
     internal static IReadOnlyList<SqlProcurementFieldOriginal> CaptureEligibleOwned(SqlConnection conn, SqlTransaction tx,
-        long contractId, IReadOnlyList<long> positionIds, CancellationToken token, SqlFeedProjectionBudget budget) =>
-        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, SqlPositionFeedFields.ProcurementScreen)).ToArray(),
+        long contractId, IReadOnlyList<long> positionIds, CancellationToken token, SqlFeedProjectionBudget budget,
+        SqlPositionFeedFields fields = SqlPositionFeedFields.ProcurementScreen) =>
+        ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(),
             null, token, budget, schema32Fixture: true, allowIneligible: true);
 
     private static IReadOnlyList<SqlProcurementFieldOriginal> ReadCore(SqlConnection conn, SqlTransaction tx,
