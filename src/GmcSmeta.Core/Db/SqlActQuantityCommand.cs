@@ -453,8 +453,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             !displayed.OtherLines.SequenceEqual(current.OtherLines) ||
             !displayed.FixedExtras.SequenceEqual(current.FixedExtras) ||
             !Equals(displayed.PositionalSmr,current.PositionalSmr) ||
-            SqlActSignatureCommand.Digest(displayed.LinkedExtraEvidence)!=
-                SqlActSignatureCommand.Digest(current.LinkedExtraEvidence))
+            !SqlActExtraCommand.SameFormulaEvidence(displayed.LinkedExtraEvidence,current.LinkedExtraEvidence))
             throw new SqlWriteDependencyException("Исходные значения графа КС изменились. Обновите КС перед правкой.");
     }
 
@@ -1072,7 +1071,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             captureUnselectedCharges:captureCharges,captureRestMoney:fullRest is not null);
         if(!current.Header.Identity.SameNative(header.Identity) || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
-            SqlActSignatureCommand.Digest(current.LinkedExtraEvidence)!=SqlActSignatureCommand.Digest(original.LinkedExtraEvidence) ||
+            !SqlActExtraCommand.SameFormulaEvidence(current.LinkedExtraEvidence,original.LinkedExtraEvidence) ||
             !Equals(current.PositionalSmr,original.PositionalSmr))
             throw new SqlWriteDependencyException("Act legal identity, positional SMR or other-act remaining quantity changed.");
         // The common executor already holds the shared protocol lock.
@@ -1205,7 +1204,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             throw new InvalidDataException("Quantity batch changed an unjournaled dependency.");
         if(extraPlan is not null)
             extraPlan.RequireAfter(after.LinkedExtraEvidence??throw new InvalidDataException("Missing dependent extra readback."));
-        else if(SqlActSignatureCommand.Digest(after.LinkedExtraEvidence)!=SqlActSignatureCommand.Digest(current.LinkedExtraEvidence))
+        else if(!SqlActExtraCommand.SameFormulaEvidence(after.LinkedExtraEvidence,current.LinkedExtraEvidence))
             throw new InvalidDataException("Quantity batch changed linked extra evidence.");
         return Receipt(intent,current,after,chargeChanges);
     }
