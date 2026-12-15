@@ -207,6 +207,60 @@ public sealed class SmrModeSwitchPlanTests
         Assert.Contains("try { cmd.Cancel(); }", source);
     }
 
+    private static string Collateral(double? discount, params (long Id,long? Parent,double? Smr,long? StageSource)[] systems)
+    {
+        using var rows = new DataTable();
+        rows.Columns.Add("id",typeof(long));
+        rows.Columns.Add("parent",typeof(long));
+        rows.Columns.Add("smr",typeof(double));
+        rows.Columns.Add("stage_source",typeof(long));
+        foreach(var system in systems)
+            rows.Rows.Add(system.Id,(object?)system.Parent??DBNull.Value,
+                (object?)system.Smr??DBNull.Value,(object?)system.StageSource??DBNull.Value);
+        using var reader=rows.CreateDataReader();
+        return SqlServerSmrMode.ReadCollateralProof(reader,discount,default);
+    }
+
+    [Fact]
+    public void ModeCollateralPreservesDormantAmountsDiscountAndEmptySystemMembership()
+    {
+        var baseline=Collateral(15d,(1,null,null,null),(2,1,7.25d,null));
+        Assert.Equal(baseline,Collateral(15d,(1,null,null,null),(2,1,7.25d,null)));
+        Assert.NotEqual(baseline,Collateral(Math.BitIncrement(15d),(1,null,null,null),(2,1,7.25d,null)));
+        Assert.NotEqual(baseline,Collateral(15d,(1,null,0d,null),(2,1,7.25d,null)));
+        Assert.NotEqual(baseline,Collateral(15d,(1,null,null,null),(2,1,Math.BitIncrement(7.25d),null)));
+        Assert.NotEqual(baseline,Collateral(15d,(1,null,null,null),(2,null,7.25d,null)));
+        Assert.NotEqual(baseline,Collateral(15d,(1,null,null,null),(2,1,7.25d,9)));
+        Assert.NotEqual(baseline,Collateral(15d,(1,null,null,null)));
+        Assert.NotEqual(baseline,Collateral(15d,(1,null,null,null),(2,1,7.25d,null),(3,null,null,null)));
+        Assert.NotEqual(Collateral(null),Collateral(0d));
+        Assert.Throws<SqlWriteDependencyException>(()=>Collateral(15d,(2,null,null,null),(1,null,null,null)));
+        Assert.Throws<SqlWriteDependencyException>(()=>Collateral(15d,(1,null,null,null),(1,null,null,null)));
+    }
+
+    [Fact]
+    public void ModeCollateralIsBoundedAndNotADisplayedDependency()
+    {
+        var limit=SqlFeedSnapshot.MaxLargeRows;
+        var systems=Enumerable.Range(1,limit+1)
+            .Select(id=>((long)id,(long?)null,(double?)null,(long?)null)).ToArray();
+        Assert.NotEmpty(Collateral(null,systems[..limit]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Collateral(null,systems));
+
+        const string relative="src/GmcSmeta.Core/Db/SqlSmrModeCommand.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative))) root=root.Parent;
+        Assert.NotNull(root);
+        var command=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        var apply=command[command.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal)..];
+        Assert.Contains("captureCollateral: !change.Expected.Equals(change.Desired)",apply);
+        Assert.Contains("captureCollateral: true",apply);
+        Assert.Contains("!current.SameCollateral(final)",apply);
+        Assert.Contains("(Evidence with { NativeCollateralProof = null }) == (other.Evidence with { NativeCollateralProof = null })",command);
+        Assert.DoesNotContain("NativeCollateralProof",command[command.IndexOf("internal IEnumerable<SqlWriteExpectation> Dependencies()",StringComparison.Ordinal)..command.IndexOf("internal bool SameEvidence",StringComparison.Ordinal)]);
+        Assert.True(apply.IndexOf("if (plan.IsNoOp)",StringComparison.Ordinal)<apply.IndexOf("var actual = ApplyModeAndAudit",StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task CancelledScopedModePreviewDoesNotConnect()
     {
