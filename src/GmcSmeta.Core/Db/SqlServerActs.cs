@@ -479,7 +479,8 @@ public static partial class SqlServerActs
                 throw new SqlWriteDependencyException("Удаление КС-2 не подтверждено.");
         }
         if (deletion is not null)
-            SqlServerKsExplicitGroups.PersistDraftDeletion(conn, tx, contractId, actId, deletion,rehearsalSchema);
+            SqlServerKsExplicitGroups.PersistDraftDeletion(conn, tx, contractId, actId, deletion,rehearsalSchema,
+                verifyAfter:expectedLines is null);
         if(expectedLines is not null) LogDelete();
 
         void LogDelete()
