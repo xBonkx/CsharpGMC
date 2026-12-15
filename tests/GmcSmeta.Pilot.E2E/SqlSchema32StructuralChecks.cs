@@ -134,7 +134,7 @@ internal static class SqlSchema32StructuralChecks
                 {
                     "mode" => "UPDATE c SET smr_mode=N'sum' FROM dbo.contracts c JOIN inserted i ON i.contract_id=c.id WHERE i.entity=N'contract';",
                     "formula" => "UPDATE p SET formulas=CASE WHEN DATALENGTH(p.formulas)=6 AND p.formulas=N'{ }' THEN N'{}' ELSE N'{ }' END FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id JOIN inserted i ON i.contract_id=sy.contract_id WHERE i.entity=N'contract' AND p.parent_id IS NULL AND p.out_of_kp=0;",
-                    _ => "UPDATE c SET other_cost=999 FROM dbo.contracts c JOIN inserted i ON i.contract_id=c.id WHERE i.entity=N'contract';"
+                    _ => "UPDATE c SET other_cost=CASE WHEN c.other_cost=999 THEN 998 ELSE 999 END FROM dbo.contracts c JOIN inserted i ON i.contract_id=c.id WHERE i.entity=N'contract';"
                 };
                 using var trigger=new SqlCommand("CREATE TRIGGER dbo.s1_fixture_safe_mode_after_audit ON dbo.change_log AFTER INSERT AS BEGIN SET NOCOUNT ON; "+mutation+" END;",faultConn,fault);
                 trigger.ExecuteNonQuery();
