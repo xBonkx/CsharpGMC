@@ -95,6 +95,28 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Fact]
+    public void OwnedSheetTextBudgetCountsAllInputFieldsAndRemainsSharedForReadback()
+    {
+        var row=Plan().Rows[0] with { System="S",Name="N",Unit="U",Supplier="P",Stage="T",
+            OrderRef="O",InvoiceRef="I",Replacement="R",Note="Я" };
+        var budget=CreateOwnedSheetTextBudget([row,row]);
+        Assert.Equal(36L,budget.Bytes);
+        var longText=new string('x',SqlWriteBinaryCodec.MaxTextLength);
+        var wide=row with { Note=longText };
+        var rows=Enumerable.Repeat(wide,8).ToArray();
+        var full=CreateOwnedSheetTextBudget(rows);
+        var remainder=(SqlWriteBinaryCodec.MaxPayloadBytes-full.Bytes)/2;
+        full.Charge(remainder);
+        Assert.Equal((long)SqlWriteBinaryCodec.MaxPayloadBytes,full.Bytes);
+        Assert.Throws<SqlWriteDependencyException>(()=>full.Charge(1));
+        Assert.Throws<SqlWriteDependencyException>(()=>CreateOwnedSheetTextBudget(rows.Append(wide).ToArray()));
+        Assert.Throws<SqlWriteDependencyException>(()=>CreateOwnedSheetTextBudget([row with { Note=longText+"x" }]));
+        using var canceled=new CancellationTokenSource();
+        canceled.Cancel();
+        Assert.Throws<OperationCanceledException>(()=>CreateOwnedSheetTextBudget([row],canceled.Token));
+    }
+
+    [Fact]
     public void WorkbookRowsAreOnlyForMessagesNotAtomicTargetOffsets()
     {
         var plan=Plan();

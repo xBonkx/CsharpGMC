@@ -190,9 +190,11 @@ public static partial class SqlServerProcurement
     private static (bool Locked, List<SheetCandidate> Candidates) SheetSnapshot(
         SqlConnection conn, SqlTransaction? tx, int contractId, int? rowLimit = null,
         bool ownedSnapshot = false, CancellationToken token = default, IReadOnlyList<long>? invoiceTargets = null,
-        bool requireExactTargets = false)
+        bool requireExactTargets = false, SqlFeedProjectionBudget? budget = null)
     {
         token.ThrowIfCancellationRequested();
+        if (ownedSnapshot != (budget is not null))
+            throw new InvalidOperationException("Owned sheet reads require one shared projection budget.");
         bool locked;
         using (var contract = new SqlCommand(
             "SELECT c.locked FROM dbo.contracts c" + (tx is null || ownedSnapshot ? "" : " WITH (UPDLOCK,HOLDLOCK)") +
@@ -236,6 +238,14 @@ public static partial class SqlServerProcurement
                 while (r.Read())
                 {
                     token.ThrowIfCancellationRequested();
+                    if (budget is not null)
+                    {
+                        // Charge every projected text column before materializing
+                        // the candidate; the same budget covers all read chunks.
+                        budget.Charge(r, 1); budget.Charge(r, 2); budget.Charge(r, 3);
+                        budget.Charge(r, 6); budget.Charge(r, 7); budget.Charge(r, 8);
+                        budget.Charge(r, 9); budget.Charge(r, 12); budget.Charge(r, 13);
+                    }
                     result.Add(new SheetCandidate(
                         SqlInteger.ReadInt64(r, 0),
                         r.GetString(1), r.GetString(2), r.GetString(3),
@@ -298,18 +308,35 @@ public static partial class SqlServerProcurement
         return rows.Select(r => r.PositionId!.Value).Distinct().OrderBy(id => id).ToArray();
     }
 
+    internal static SqlFeedProjectionBudget CreateOwnedSheetTextBudget(IReadOnlyList<SheetRow> rows,
+        CancellationToken token = default)
+    {
+        if (rows.Count is < 1 or > MaxOwnedSheetRows)
+            throw new SqlWriteDependencyException("Недопустимый состав строк импорта.");
+        var budget = new SqlFeedProjectionBudget();
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            budget.Charge(row.System.Length); budget.Charge(row.Name.Length); budget.Charge(row.Unit.Length);
+            budget.Charge(row.Supplier.Length); budget.Charge(row.Stage.Length); budget.Charge(row.OrderRef.Length);
+            budget.Charge(row.InvoiceRef.Length); budget.Charge(row.Replacement.Length); budget.Charge(row.Note.Length);
+        }
+        return budget;
+    }
+
     private static OwnedSheetPlan CaptureOwnedSheetPlan(SqlConnection conn, SqlTransaction tx, int contractId,
         SqlWriteFeedCursor cursor, IReadOnlyList<SheetRow> rows, CancellationToken token,
         IReadOnlySet<long>? explicitInvoiceTargets = null)
     {
         token.ThrowIfCancellationRequested();
+        var budget = CreateOwnedSheetTextBudget(rows, token);
         // Missing explicit IDs are row-level diagnostics during preview, but
         // must reject an already prepared invoice operation during revalidation.
         var targetsForRead=explicitInvoiceTargets is null ? ExplicitSheetPreviewIds(rows) :
             RequireInvoiceCandidateIds(rows,explicitInvoiceTargets);
         var limit=targetsForRead is null ? MaxOwnedSheetCandidates + 1 : targetsForRead.Length + 1;
         var snapshot = SheetSnapshot(conn, tx, contractId, limit, ownedSnapshot: true, token:token,
-            invoiceTargets:targetsForRead, requireExactTargets:explicitInvoiceTargets is not null);
+            invoiceTargets:targetsForRead, requireExactTargets:explicitInvoiceTargets is not null, budget:budget);
         if(explicitInvoiceTargets is not null &&
             (snapshot.Candidates.Count!=explicitInvoiceTargets.Count ||
                 !explicitInvoiceTargets.SetEquals(snapshot.Candidates.Select(c=>c.Id))))
