@@ -63,7 +63,7 @@ public sealed class ProcurementFilterVisualSourceTests
         Assert.Contains("QueueCategoryRefresh(finishEdit: true);", code);
         Assert.Contains("if (_categoryRefreshPending) QueueCategoryRefresh(finishEdit: false);", code);
         Assert.Contains("_owner.QueueCategoryRefresh(finishEdit: false);", code);
-        Assert.Contains("if (_batchBusy) return;", code);
+        Assert.Contains("if (_batchBusy || GridEditInteraction.EditingCellContent(BuyGrid) is not null) return;", code);
         var filtering = File.ReadAllText(Path.Combine(app, "ProcurementPane.Filtering.cs"));
         Assert.Contains("_categoryRefreshPending = false;", filtering);
     }
@@ -100,6 +100,13 @@ public sealed class ProcurementFilterVisualSourceTests
         Assert.Contains("ApplyProcurementFilters();", loading);
         Assert.Contains("RequestBuyFilter();", nav);
         Assert.Contains("_publishedBuyFilter = filter;", filtering);
+        var authoritative = filtering[filtering.IndexOf("private void ApplyProcurementFilters()", StringComparison.Ordinal)..
+            filtering.IndexOf("private async void RequestBuyFilter()", StringComparison.Ordinal)];
+        var guard = authoritative.IndexOf("GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)", StringComparison.Ordinal);
+        var reject = authoritative.IndexOf("throw new InvalidOperationException", StringComparison.Ordinal);
+        var publish = authoritative.IndexOf("PublishBuyFilterPlan(", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && reject > guard && publish > reject);
+        Assert.Contains("GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;\n            PublishBuyFilterPlan(plan, filter);", filtering);
     }
 
     [Fact]
