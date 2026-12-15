@@ -129,6 +129,20 @@ internal static class SqlActReceiptReadback
         sql.Parameters.Add("@act",SqlDbType.BigInt).Value=effectiveAct;
         sql.Parameters.Add("@dsExtra",SqlDbType.Bit).Value=header.Any(c=>c.Target.Field=="ds_extra");
         sql.Parameters.Add("@sections",SqlDbType.Bit).Value=header.Any(c=>c.Target.Field=="section_amounts_json");
+        var initialNet=(command.Adapter as SqlActChargeCommand)?.ReceiptLinkedInitialNet;
+        if(initialNet is not null)
+        {
+            // Validate the same legal opening operand as the prepared edit,
+            // not a newly looked-up agreement inferred from the current row.
+            if(command.Intent.Expectations.SingleOrDefault(e=>e.Target.Entity==SqlWriteEntity.Agreement &&
+                e.Target.Field=="ks3_initial_net") is not { } expectedInitial) return false;
+            sql.CommandText += """
+                SELECT CASE WHEN DATALENGTH(m.[value])<=@initialMaxBytes THEN m.[value] END
+                FROM dbo.meta m WHERE m.[key]=@initialKey;
+                """;
+            sql.Parameters.Add("@initialKey",SqlDbType.NVarChar,512).Value=SqlServerKsInitialCosts.Key(expectedInitial.Target.Id);
+            sql.Parameters.Add("@initialMaxBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength*sizeof(char);
+        }
         if (positions.Count != 0)
         {
             BindKeys(sql,"@positions",positions.Keys);
@@ -206,6 +220,8 @@ internal static class SqlActReceiptReadback
             if (!exists || ordinal<0 || !witness.Matches(reader,ordinal,change.After)) return false;
         }
         if (reader.Read()) return false;
+        if(initialNet is not null && (!reader.NextResult() || !reader.Read() ||
+            !witness.Matches(reader,0,SqlWriteValue.From(initialNet)) || reader.Read())) return false;
         if (positions.Count!=0)
         {
             if (!reader.NextResult()) return false;

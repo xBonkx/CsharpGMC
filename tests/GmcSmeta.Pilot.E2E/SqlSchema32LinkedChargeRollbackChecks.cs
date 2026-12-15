@@ -104,6 +104,8 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
             restored.Identity!=original.Identity || !restored.Value.Equals(original.Value))
             throw new InvalidOperationException("Valid linked charge inverse did not restore the original.");
 
+        VerifyLinkedInitialNet(cs,nonce,annex,act,session,original.Identity.AgreementId,name);
+
         // Use the existing linked act with actual historical lines. Change
         // its form only inside a rollback-only owned fixture transaction;
         // never modify the shared caller's ordinary scenario permanently.
@@ -176,5 +178,89 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
         if(!final.Identity.SameNative(original.Identity) || !final.Value.Equals(original.Value) ||
             !Collateral().Equals(originalTransport) || Audits()!=afterInverseAudits)
             throw new InvalidOperationException("Rollback-only special-form probes changed the ordinary linked fixture.");
+    }
+
+    private static void VerifyLinkedInitialNet(string cs,string nonce,long annex,long act,Guid session,
+        long agreement,string name)
+    {
+        const string initial="  {\"Year\":2026,\"StartNet\":101.24,\"YearNet\":1.02}  ";
+        var key=SqlServerKsInitialCosts.Key(agreement);
+        foreach(var fault in new[] { "", "own-lines", "own-rows-exact", "owner-vat", "peer-native-pnr", "initial-net" })
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            // The seeded agreement includes a signed historical act. First
+            // prove that it blocks this narrow path, then use an unsigned
+            // variant in the same rollback-only owned transaction.
+            SqlServerKsExplicitGroups.WriteMeta(conn,tx,key,initial);
+            SqlActChargeOriginal[] Read()=>SqlActChargeOriginal.ReadEditable(conn,tx,annex,act,
+                [SqlActChargeField.Pnr,SqlActChargeField.Transport]);
+            var signedRefused=false;
+            try { _=Read(); } catch(SqlWriteDependencyException) { signedRefused=true; }
+            if(!signedRefused) throw new InvalidOperationException("Signed peer did not fence the linked initial-net edit.");
+            using(var unlock=new SqlCommand("""
+                UPDATE dbo.acts SET signed=0 WHERE signed=1 AND contract_id IN
+                    (SELECT id FROM dbo.contracts WHERE agreement_id=@agreement AND kind IN (N'main',N'dop'));
+                """,conn,tx))
+            {
+                unlock.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreement;
+                unlock.ExecuteNonQuery();
+            }
+            var basis=Read().Single();
+            if(basis.Field!=SqlActChargeField.Pnr || basis.Identity.LinkedInitialNet!=initial)
+                throw new InvalidOperationException("Initial-net editor admitted another charge or normalized the raw operand.");
+            var write=SqlActChargeCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),session,271.25m);
+            void Prepare(SqlActChargeCommand command)
+            {
+                var ready=SqlWriteExecutor.Prepare(command.Intent,command);
+                if(SqlWritePreparation.Read(conn,tx,ready.ExecutionScope,ready.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State!=SqlWriteJournalState.NotRecorded)
+                    throw new InvalidOperationException("Expected a fresh linked initial-net operation.");
+            }
+            Prepare(write);
+            if(fault.Length!=0)
+            {
+                var sql=fault switch
+                {
+                    "own-lines"=>$"UPDATE dbo.act_lines SET work_price=COALESCE(work_price,0)+0.0000001 WHERE act_id={act};",
+                    "own-rows-exact"=>$"UPDATE dbo.acts SET rows_exact=CASE WHEN rows_exact=1 THEN 0 ELSE 1 END WHERE id={act};",
+                    "owner-vat"=>$"UPDATE dbo.contracts SET vat_rate=vat_rate+0.0000001 WHERE id={annex};",
+                    "peer-native-pnr"=>$"UPDATE a SET pnr_amount=pnr_amount+0.0000001 FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id WHERE c.agreement_id={agreement} AND c.kind=N'main';",
+                    _=>$"UPDATE dbo.meta SET [value]=[value]+N' ' WHERE [key]=N'{key}';"
+                };
+                using var poison=new SqlCommand($"""
+                    CREATE TRIGGER dbo.[{name}] ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{write.Intent.OperationId:D}')
+                        BEGIN
+                            {sql}
+                        END;
+                    END
+                    """,conn,tx);
+                poison.ExecuteNonQuery();
+            }
+            try
+            {
+                var ack=write.ApplyAndRecord(conn,tx,write.Intent);
+                if(fault.Length!=0) throw new InvalidOperationException("Initial-net charge missed "+fault);
+                if(!Read().Single().Value.Equals(SqlWriteValue.From(271.25d)))
+                    throw new InvalidOperationException("Initial-net charge did not store only native PNR.");
+                // Trusted provider execution is exercised by the existing linked
+                // fixture above; this local receipt is the verified in-transaction
+                // postimage used to build the inverse without committing test data.
+                var undo=write.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,ack),Guid.NewGuid());
+                Prepare(undo);
+                _=undo.ApplyAndRecord(conn,tx,undo.Intent);
+                var restored=Read().Single();
+                if(!restored.Value.Equals(basis.Value) || restored.Identity.LinkedInitialNet!=initial)
+                    throw new InvalidOperationException("Initial-net inverse lost original PNR or financial metadata.");
+            }
+            catch(Exception ex) when(fault.Length!=0 && ex is SqlWriteDependencyException or InvalidDataException)
+            { /* Fault changed only state outside the selected charge; terminal proof rejects it. */ }
+            finally { tx.Rollback(); }
+        }
     }
 }

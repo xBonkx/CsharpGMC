@@ -133,6 +133,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(purchaseGroup.ApplyAndRecordOwnedMaterials(conn, tx, intent)), false);
             if (adapter is SqlStageTargetCommand stageTarget)
                 return (SqlWriteJournalResult.Recorded(stageTarget.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlPurchasePriceKeyCommand { IsOwnedSummarySupplierWorkCost: true } summarySupplier)
+                return (SqlWriteJournalResult.Recorded(summarySupplier.ApplyAndRecordOwnedSummarySupplier(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (adapter is SqlSchema32NoteCommand { IsMaterialNote: true } materialNote)
