@@ -23,6 +23,56 @@ public partial class EstimateView
     // original (or the legacy owner) if the scoped projection changes.
     private (EditableEstimateRow Row, string Nonce, SqlScopedNumericCell? Original)? _scopedAreaEdit;
 
+    // Text clearing uses the original shown at editor entry, including SQL
+    // NULL, empty text and historical whitespace. An own FIFO receipt may
+    // advance the displayed original; a different original must not authorize
+    // a still-open editor to overwrite it.
+    private sealed record ScopedTextEdit(EditableEstimateRow Row, DataGridColumn Column, TextBox Editor,
+        string Nonce, string Connection, int Contract, Guid Session, SqlWriteFeedCursor Cursor,
+        SqlNoteWriteBaseline Original, string InitialInput, bool PreserveUntouched);
+    private ScopedTextEdit? _scopedTextEdit;
+    private bool _scopedTextEditStarted;
+
+    private static bool IsEstimateTextField(string? field) => field is "note" or "basis" or "name" or "unit";
+
+    private SqlNoteWriteBaseline? DisplayedTextOriginal(long id, string field)
+    {
+        if (_scopedCellBurst?.Text.GetValueOrDefault((id, field)) is { } own) return own;
+        if (_scopedCells is not { } cells) return null;
+        return field == "note" ? cells.Notes.GetValueOrDefault(id) :
+            cells.AdditionalText.GetValueOrDefault((id, field));
+    }
+
+    private void BeginScopedTextEdit(DataGridPreparingCellForEditEventArgs e)
+    {
+        EndScopedTextEdit();
+        _scopedTextEditStarted = false;
+        var field = Field(e.Column);
+        if (!IsEstimateTextField(field) || _inlineStageColumns.Contains(e.Column) ||
+            e.Row.Item is not EditableEstimateRow { IsPendingInsert: false } row ||
+            _scopedReadNonce is not { } nonce) return;
+        _scopedTextEditStarted = true;
+        if (field is null || _scopedCursor is not { IsPartial: false } cursor ||
+            !CanEditScopedCell(row, field) || DisplayedTextOriginal(row.Id, field) is not { } original ||
+            FindTextBox(e.EditingElement) is not { } editor) return;
+        _scopedTextEdit = new(row, e.Column, editor, nonce, _sqlConnectionString, _contractId,
+            _scopedSession, cursor, original, editor.Text, e.EditingEventArgs is not TextCompositionEventArgs);
+        editor.Unloaded += ScopedTextEditor_Unloaded;
+    }
+
+    private void ScopedTextEditor_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (ReferenceEquals(sender, _scopedTextEdit?.Editor)) EndScopedTextEdit();
+    }
+
+    private void EndScopedTextEdit()
+    {
+        if (_scopedTextEdit is { } textEdit) textEdit.Editor.Unloaded -= ScopedTextEditor_Unloaded;
+        _scopedTextEdit = null;
+        // Keep the entry mode until the next PreparingCellForEdit. An
+        // unloaded editor must not acquire permission to use legacy saving.
+    }
+
     private void EstimateGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         if (e.Row.Item is not EditableEstimateRow row) { e.Cancel = true; return; }
@@ -93,6 +143,7 @@ public partial class EstimateView
         // Every editable cell, including the Name/Price template columns,
         // must focus the actual TextBox on the first edit activation.
         GridEditInteraction.FocusTextEditor(EstimateGrid, e);
+        BeginScopedTextEdit(e);
         BeginEstimateFormulaEdit(e);
     }
 
@@ -101,6 +152,7 @@ public partial class EstimateView
         if (e.EditAction != DataGridEditAction.Commit)
         {
             _scopedAreaEdit = null;
+            EndScopedTextEdit();
             EndEstimateFormulaEdit();
             if (_scopedReadNonce is not null && !_inlineStageColumns.Contains(e.Column))
             {
@@ -144,6 +196,18 @@ public partial class EstimateView
             SetStatus("Исходная площадь S-01 изменилась. Отмените ввод и повторите после сверки.", true);
             return;
         }
+        if (IsEstimateTextField(field) && (_scopedTextEditStarted || _scopedReadNonce is not null) &&
+            (_scopedTextEdit is not { } textEdit || !ReferenceEquals(textEdit.Row, row) ||
+             !ReferenceEquals(textEdit.Column, e.Column) || !ReferenceEquals(textEdit.Editor, editor) ||
+             textEdit.Nonce != _scopedReadNonce || textEdit.Connection != _sqlConnectionString ||
+             textEdit.Contract != _contractId || textEdit.Session != _scopedSession ||
+             !ReferenceEquals(textEdit.Cursor, _scopedCursor) ||
+             !ReferenceEquals(textEdit.Original, DisplayedTextOriginal(row.Id, field))))
+        {
+            e.Cancel = true;
+            SetStatus("Исходный текст S-01 изменился. Отмените ввод и повторите после сверки.", true);
+            return;
+        }
         if (!CanEditEstimateCell(row, field))
         {
             e.Cancel = true;
@@ -151,6 +215,16 @@ public partial class EstimateView
         }
         if (_scopedReadNonce is not null)
         {
+            // Merely opening a historical note/basis/name/unit must not trim
+            // it, convert NULL to empty text or add an unnecessary FIFO item.
+            // A changed input (including an explicit clear) still uses the
+            // existing field policy and exact transactional writer.
+            if (IsEstimateTextField(field) && _scopedTextEdit is { PreserveUntouched: true } text &&
+                string.Equals(input, text.InitialInput, StringComparison.Ordinal))
+            {
+                EndScopedTextEdit();
+                return;
+            }
             // No mutation or history for an untouched native override. In
             // particular an old FLOAT need not round-trip through NumberText.
             if (field == "area_manual" && _scopedAreaEdit is { Original: { } areaOriginal } &&
@@ -166,6 +240,7 @@ public partial class EstimateView
             }
             e.Cancel = !TrySubmitScopedCell(row, field, input);
             if (!e.Cancel && field == "area_manual") _scopedAreaEdit = null;
+            if (!e.Cancel && IsEstimateTextField(field)) EndScopedTextEdit();
             if (!e.Cancel && IsEstimateFormulaColumn(e.Column)) EndEstimateFormulaEdit();
             return;
         }
