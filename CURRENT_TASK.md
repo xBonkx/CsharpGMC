@@ -1,3 +1,5 @@
+15.12.2026 — IN PROGRESS / CLAIM: R60.02 — s01-r6002-smr-bounded-2c7d (main; SqlServerSmrMode.cs and SmrModeSwitchPlanTests.cs only, bounded scoped financial/formula evidence; no SMR mode conversion, legacy writer, other owners, DDL or database access).
+
 **IN PROGRESS / CLAIM: s01-r6001-bounded-intent-1612-b7e3 (main; common SqlWriteIntent/SqlWriteReceipt bounded input enumeration and existing focused Core.Tests only; no scope cap expansion, SQL, DDL, UI, release or other owners).** — R60.01
 
 16.12.2026, 07:00-HOLD — S-01 PARTIAL: R07.04, R11.06. Подтверждённая граница допуска исторических цен и связанных итогов. [Проверки](docs/S1_REMAINING_STEPS_20261214.md#s01-check-1612-07-00-hold).
