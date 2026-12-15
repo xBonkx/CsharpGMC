@@ -288,7 +288,9 @@ public static partial class SqlServerProcurement
         }
         var expected = before with { Quantity = (double)qty, Date = when?.Date,
             Document = doc ?? "", Note = note ?? "" };
-        if (ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId) != expected)
+        var actual = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId);
+        if (actual is null || actual != expected ||
+            BitConverter.DoubleToInt64Bits(actual.Quantity) != BitConverter.DoubleToInt64Bits(expected.Quantity))
             throw new DBConcurrencyException("SQL не подтвердил точное изменение движения.");
         return null;
     }
@@ -297,14 +299,14 @@ public static partial class SqlServerProcurement
     // display history. Preserve identity, author, kind and owner on edit.
     private sealed record MovementMutationOriginal(long Id, long PositionId, string Kind,
         double Quantity, DateTime? Date, string? Document, string? Note, string? User,
-        long? ShipmentId, string? PositionName, long SystemId, long ObjectId);
+        long? ShipmentId, string? PositionName, long SystemId, long ObjectId, DateTime? CreatedAt);
 
     private static MovementMutationOriginal? ReadMovementMutationOriginal(SqlConnection conn, SqlTransaction tx,
         int contractId, long positionId, long movementId)
     {
         using var read = new SqlCommand("""
             SELECT m.id,m.position_id,m.kind,m.qty,m.[date],m.doc,m.note,m.[user],
-                   m.shipment_id,p.name,p.system_id,c.object_id
+                   m.shipment_id,p.name,p.system_id,c.object_id,m.created_at
             FROM dbo.movements m WITH (UPDLOCK,HOLDLOCK)
             JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=m.position_id
             JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=p.system_id
@@ -326,7 +328,8 @@ public static partial class SqlServerProcurement
         var original = new MovementMutationOriginal(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1),
             Text(2) ?? "", reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4),
             Text(5), Text(6), Text(7), reader.IsDBNull(8) ? null : SqlInteger.ReadInt64(reader, 8),
-            Text(9), SqlInteger.ReadInt64(reader, 10), SqlInteger.ReadInt64(reader, 11));
+            Text(9), SqlInteger.ReadInt64(reader, 10), SqlInteger.ReadInt64(reader, 11),
+            reader.IsDBNull(12) ? null : reader.GetDateTime(12));
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous movement original.");
         return original;
     }
