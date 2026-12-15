@@ -46,12 +46,15 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         long contractId,string key,IReadOnlyList<long>? selectedActIds=null,SqlServerActs.ActInfo? member=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
-        if(member is not null && (selectedActIds is not null || member.ContractId!=contractId))
+        ArgumentNullException.ThrowIfNull(cursor);
+        if(cursor.IsPartial || contractId<=0 || string.IsNullOrWhiteSpace(key) ||
+            member is not null && (selectedActIds is not null || member.ContractId!=contractId ||
+                !string.Equals(KsWorkspaceProjection.GroupKey(member),key,StringComparison.Ordinal)))
             throw new ArgumentException("Exact scoped group target required.");
         var selected=selectedActIds?.ToArray();
         return new(cs,contractId,key,null,selected,member?.Id,token=>member is not null
             ? SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,cursor,contractId,member.Id,
-                member.Number,member.Date,single:false,token:token,forceGroup:true)
+                member.Number,member.Date,single:false,token:token,forceGroup:true,expectedGroup:key)
             : SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,cursor,contractId,key,selected,token));
     }
 
