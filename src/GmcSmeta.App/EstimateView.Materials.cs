@@ -137,22 +137,25 @@ public partial class EstimateView
         "Цена клиенту" => "price",
         "Закуп за ед." => "purchase_price",
         "Пометки" => "cost_note",
+        "Поставщик" => "supplier",
         _ => null
     };
 
     private sealed record ScopedMaterialsEditor(MaterialsRow Row, DataGridColumn Column, string Field,
-        ScopedCells Originals, SqlWriteFeedCursor Cursor, string Nonce, int Contract, long[] Ids, string Input);
+        ScopedCells? Originals, SqlWriteFeedCursor Cursor, string Nonce, int Contract, long[] Ids, string Input,
+        ScopedMaterialsSupplierBasis? SupplierBasis);
     private ScopedMaterialsEditor? _scopedMaterialsEditor;
 
     private static string ScopedMaterialsInput(MaterialsRow row, string field) => field switch
     {
-        "qty" => row.QtyRaw, "price" => row.PriceRaw, "cost_note" => row.NoteText, _ => row.CostRaw
+        "qty" => row.QtyRaw, "price" => row.PriceRaw, "cost_note" => row.NoteText, "supplier" => row.Supplier, _ => row.CostRaw
     };
 
     // One admission/target planner at both edit start and commit. A group
     // represents every matching top position, not just its visible children.
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field)
     {
+        if (field == "supplier") return ScopedMaterialsSupplierTargets(row);
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color")) ||
             _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
@@ -256,6 +259,7 @@ public partial class EstimateView
     {
         if (!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column) ||
             !ReferenceEquals(editor.Originals, _scopedMaterialsCells) ||
+            editor.Field == "supplier" && !ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier) ||
             editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce ||
             editor.Contract != _contractId || ScopedMaterialsField(column.Header?.ToString() ?? "") != editor.Field ||
             !string.Equals(editor.Input, ScopedMaterialsInput(row, editor.Field), StringComparison.Ordinal) ||
@@ -282,12 +286,14 @@ public partial class EstimateView
         catch (Exception ex) { SetStatus(ex.Message, true); return false; }
     }
 
-    private SqlWritePreparedCommand PrepareScopedMaterialsEdit(ScopedCells originals, string nonce,
+    private SqlWritePreparedCommand PrepareScopedMaterialsEdit(ScopedCells? originals, string nonce,
         string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups)
     {
         var operation = Guid.NewGuid();
         var groupKeys = groups.Select(group => (group.Name, group.Unit)).ToArray();
         var value = input.Trim();
+        if (field == "supplier") return PrepareScopedMaterialSupplier(nonce, ids, value, groupKeys);
+        ArgumentNullException.ThrowIfNull(originals);
         if (field is "cost_note" or "cost_color")
         {
             var rows = ids.Select(id => originals.AdditionalText[(id, field)]).ToArray();
@@ -333,9 +339,9 @@ public partial class EstimateView
     {
         try
         {
-            if (_scopedReadNonce is not { } nonce || _scopedMaterialsCells is not { } originals)
+            if (_scopedReadNonce is not { } nonce)
                 throw new SqlWriteDependencyException("Недоступны точные исходные значения материалов.");
-            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input,
+            var prepared = PrepareScopedMaterialsEdit(_scopedMaterialsCells, nonce, field, ids, input,
                 selection.Where(row => row.IsGroup).ToArray());
             await SubmitScopedCellAsync(prepared, ids, caption, field, input);
         }
@@ -426,6 +432,7 @@ public partial class EstimateView
         _materialsLoading = true;
         _materialsRevision = "";
         _scopedMaterialsCells = null;
+        _scopedMaterialsSupplier = null;
         _scopedMaterialsArticles = null;
         _scopedMaterialsCursor = null;
         var version = ++_materialsLoadVersion;
@@ -1073,13 +1080,13 @@ public partial class EstimateView
             if (e.Row.Item is not MaterialsRow scopedRow ||
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
                 ScopedMaterialsTargets(scopedRow, field) is not { } ids ||
-                _scopedMaterialsCells is not { } originals || _scopedMaterialsCursor is not { } cursor)
+                field != "supplier" && _scopedMaterialsCells is null || _scopedMaterialsCursor is not { } cursor)
             {
                 e.Cancel = true;
                 return;
             }
-            _scopedMaterialsEditor = new(scopedRow, e.Column, field, originals, cursor, nonce, _contractId,
-                ids, ScopedMaterialsInput(scopedRow, field));
+            _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
+                ids, ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier);
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
             return;
@@ -1141,7 +1148,12 @@ public partial class EstimateView
     private void MaterialsGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
         if (e.Column.Header?.ToString() == "Поставщик")
-            SupplierCompletion.Attach(e.EditingElement, _materialsById.Values.Select(p => p.Supplier), _sqlConnectionString);
+        {
+            if (_scopedReadNonce is null)
+                SupplierCompletion.Attach(e.EditingElement, _materialsById.Values.Select(p => p.Supplier), _sqlConnectionString);
+            else if (_scopedMaterialsSupplier is { } basis)
+                SupplierCompletion.Attach(e.EditingElement, basis.Directory?.Select(s => s.Name) ?? Enumerable.Empty<string>());
+        }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
     }
 
@@ -1372,13 +1384,14 @@ public partial class EstimateView
         if (scoped)
         {
             if (clearField is not { } scopedClear || cell.Column is not { } clearColumn ||
-                scopedClear.Field is not ("price" or "purchase_price" or "cost_note") ||
+                scopedClear.Field is not ("price" or "purchase_price" or "cost_note" or "supplier") ||
                 ScopedMaterialsSelection(scopedClear.Field, clearIds, clearColumn) is null)
                 clearIds = [];
             if (ScopedMaterialsSelection("cost_color", colorIds) is null) colorIds = [];
         }
         var scopedRequest = scoped && ids.Count > 0 && ScopedMaterialsRequestReady;
-        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0 && !scopedRequest)
+        var scopedSupplier = scoped && ScopedMaterialsSelection("supplier", ids.Order().ToArray()) is not null;
+        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0 && !scopedRequest && !scopedSupplier)
         {
             e.Handled = true;
             return;
@@ -1390,7 +1403,9 @@ public partial class EstimateView
         var revision = _materialsRevision;
         var connection = _sqlConnectionString;
         var originalCells = _scopedMaterialsCells;
-        bool CanExecute() => (scoped ? _scopedReadNonce is not null && ReferenceEquals(originalCells, _scopedMaterialsCells) :
+        var supplierBasis = _scopedMaterialsSupplier;
+        bool CanExecute() => (scoped ? _scopedReadNonce is not null && ReferenceEquals(originalCells, _scopedMaterialsCells) &&
+            ReferenceEquals(supplierBasis, _scopedMaterialsSupplier) :
             _scopedReadNonce is null && MaterialsSnapshotReady) && !_detached && contractId == _contractId && revision == _materialsRevision &&
             connection == _sqlConnectionString &&
             ContextMenuTarget.MenuScopeCurrent(MaterialsGrid, selection, hit) &&
@@ -1427,10 +1442,12 @@ public partial class EstimateView
                 MaterialsSupplier_Click, "Building");
             Add("Заявка поставщику…", MaterialsRequest_Click, "File");
         }
-        else if (scopedRequest)
+        else if (scopedRequest || scopedSupplier)
         {
             if (menu.Items.Count > 0) menu.Items.Add(new Separator());
-            Add("Заявка поставщику…", MaterialsRequest_Click, "File");
+            if (scopedSupplier) Add(ids.Count > 1 ? $"Поставщик для выделенных… ({ids.Count})" : "Поставщик для выделенных…",
+                MaterialsSupplier_Click, "Building");
+            if (scopedRequest) Add("Заявка поставщику…", MaterialsRequest_Click, "File");
         }
         if (colorIds.Length > 0)
         {
@@ -1480,7 +1497,7 @@ public partial class EstimateView
         var connectionString = _sqlConnectionString;
         if (_scopedReadNonce is not null)
         {
-            if (field is not ("price" or "purchase_price" or "cost_note") ||
+            if (field is not ("price" or "purchase_price" or "cost_note" or "supplier") ||
                 revision != _materialsRevision || !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 ScopedMaterialsSelection(field, ids, column) is not { } selection)
             {
@@ -1488,11 +1505,13 @@ public partial class EstimateView
                 return;
             }
             var originals = _scopedMaterialsCells;
+            var supplierBasis = _scopedMaterialsSupplier;
             if (MessageBox.Show(Window.GetWindow(this), $"Очистить {label} у {ids.Length} позиций?",
                     "Очистка материалов", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (contractId != _contractId || connectionString != _sqlConnectionString ||
                 revision != _materialsRevision || !ReferenceEquals(originals, _scopedMaterialsCells) ||
+                field == "supplier" && !ReferenceEquals(supplierBasis, _scopedMaterialsSupplier) ||
                 !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 ScopedMaterialsSelection(field, ids, column) is not { } current || !current.SequenceEqual(selection))
             {
@@ -1575,7 +1594,7 @@ public partial class EstimateView
     {
         if (_scopedReadNonce is not null)
         {
-            SetStatus("Изменение поставщика в Материалах пока не подключено к S-01.", true);
+            await AssignScopedMaterialsSupplierAsync();
             return;
         }
         if (!MaterialsSnapshotReady || MaterialsGrid is not { } grid) return;

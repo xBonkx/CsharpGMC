@@ -16,8 +16,9 @@ public partial class EstimateView
     private IReadOnlySet<string>? _materialsFeedKinds;
 
     private SqlTotalsArticleOriginal? _scopedMaterialsArticles;
+    private ScopedMaterialsSupplierBasis? _scopedMaterialsSupplier;
     private sealed record ScopedMaterialsSnapshot(SqlWriteFeedCursor Cursor, CostMaterialsData Data, ScopedCells? Cells,
-        SqlTotalsArticleOriginal? Articles, IReadOnlySet<string> EnabledKinds);
+        SqlTotalsArticleOriginal? Articles, IReadOnlySet<string> EnabledKinds, ScopedMaterialsSupplierBasis? Suppliers);
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, string kind, SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds,
@@ -28,7 +29,8 @@ public partial class EstimateView
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
             includeTransportNote: true, stageGroupHint: stageGroupHint); }
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
-        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token), articles, enabledKinds);
+        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token), articles, enabledKinds,
+            ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token));
     }
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
@@ -52,6 +54,7 @@ public partial class EstimateView
             // Keep the last observed journal identity for the next explicit
             // reload, but do not admit writes against a partially bound view.
             _scopedMaterialsCells = null;
+            _scopedMaterialsSupplier = null;
             _scopedMaterialsArticles = null;
             _scopedMaterialsCursor = null;
             SetStatus("Материалы: ошибка публикации данных — " + ex.Message, true);
@@ -64,6 +67,7 @@ public partial class EstimateView
         _materialsCellBaseline = null;
         _materialsCellBaselineRevision = "";
         _scopedMaterialsCells = scoped.Cells;
+        _scopedMaterialsSupplier = scoped.Suppliers;
         _scopedMaterialsArticles = scoped.Articles;
         _scopedMaterialsCursor = scoped.Cursor;
         _materialsFeedBasis = scoped.Cursor;
@@ -133,6 +137,7 @@ public partial class EstimateView
             {
                 _materialsRevision = "";
                 _scopedMaterialsCells = null;
+            _scopedMaterialsSupplier = null;
                 _scopedMaterialsArticles = null;
                 _scopedMaterialsCursor = null;
                 SetStatus("Изменилось поколение S-01. Повторно откройте документ для обновления материалов.", true);
@@ -165,6 +170,7 @@ public partial class EstimateView
             // F5 or the next explicit tab load performs the admitted full read.
             _materialsRevision = "";
             _scopedMaterialsCells = null;
+            _scopedMaterialsSupplier = null;
             _scopedMaterialsArticles = null;
             _scopedMaterialsCursor = null;
             SetStatus("Материалы: не удалось проверить изменения. Обновите документ — " + ex.Message, true);

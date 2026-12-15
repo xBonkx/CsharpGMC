@@ -288,7 +288,9 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             rows.SelectMany(o => o.Dependencies()).Concat(choices.Values.Select(c =>
                 new SqlWriteExpectation(new(SqlWriteEntity.Supplier, c.Id, "name"), SqlWriteValue.From(c.Name))))
                 .Concat((requestProof ?? []).SelectMany(p=>p.Dependencies()))
-                .Concat(materialGroup is null ? [] : new[] { materialGroup.Evidence }),
+                .Concat(materialGroup is null ? [] : new[] { materialGroup.Evidence })
+                .Concat(materialSupplier ? new[] { new SqlWriteExpectation(new(SqlWriteEntity.Contract,
+                    rows[0].ContractId, "material_supplier"), SqlWriteValue.From(true)) } : []),
             group, rows[0].ProtocolEpoch);
         return new(rows, intent, choices.Values.OrderBy(c => c.Id).ToArray(), fixtureNonce, requestProof, materialSupplier, materialGroup);
     }
@@ -353,6 +355,11 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         token.ThrowIfCancellationRequested();
         var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
             originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, schema32Fixture: true);
+        if (materialSupplier)
+        {
+            SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
+            if (materialGroup is not null) materialGroup.RequireCurrent(connection, transaction);
+        }
         var actual = new Dictionary<SqlWriteTarget, SqlWriteValue>();
         for (var i = 0; i < originals.Length; i++)
         {
