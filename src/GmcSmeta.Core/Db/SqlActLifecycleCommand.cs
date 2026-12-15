@@ -191,7 +191,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         CancellationToken token=default,long? agreementId=null,int? expectedPeerActs=null)
     {
         if(expectedPeerActs.HasValue && !agreementId.HasValue)
-            throw new ArgumentException("Creation peer headers require an agreement scope.");
+            throw new ArgumentException("Native peer headers require an agreement scope.");
         using var cmd=new SqlCommand(agreementId.HasValue ? """
             SELECT l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,l.act_id
             FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
@@ -201,7 +201,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             SELECT id,position_id,qty,qty_formula,price,work_price
             FROM dbo.act_lines WHERE act_id=@act ORDER BY id
             """,conn,tx);
-        // Creation must also preserve the native peer headers: rounded overview
+        // Membership writes must also preserve native peer headers: rounded overview
         // money and normalized strings cannot prove their exact persistence.
         // Add a result set to the existing structural read, not another round trip.
         if(expectedPeerActs.HasValue)
@@ -512,8 +512,11 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             var before=plan?.Before ?? SqlServerKsContractScope.Read(conn,h.Identity.ContractId,32,transaction:tx,requireOverview:true);
             if(plan is null && SqlServerKsExplicitGroups.ParseOrder(before.Storage?.Order).Values.Any(ids=>ids.Contains(h.ActId)))
                 throw new SqlWriteDependencyException("Изменился сохранённый порядок удаляемой КС-2.");
-            var peerLineCount=before.Acts.Where(a=>a.Id!=h.ActId).Sum(a=>a.Lines);
-            var peerLines=ReadNativeDeletionLines(conn,tx,h.ActId,peerLineCount,agreementId:h.Identity.AgreementId);
+            var peerActRows=before.Acts.Where(a=>a.Id!=h.ActId).ToArray();
+            var peerLineCount=peerActRows.Sum(a=>a.Lines);
+            var peerActs=peerActRows.Length;
+            var peerLines=ReadNativeDeletionLines(conn,tx,h.ActId,peerLineCount,agreementId:h.Identity.AgreementId,
+                expectedPeerActs:peerActs);
             SqlServerActs.ApplyDelete(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
                 deletion:plan,expectedLines:deletion.LineCount,rehearsalSchema:32);
             using(var gone=new SqlCommand("SELECT (SELECT COUNT_BIG(*) FROM dbo.acts WHERE id=@id)+"+
@@ -529,8 +532,6 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 extrasAfter=SqlActExtraCommand.ReadDeletionCascade(conn,tx,h.Identity.ContractId,h.ActId,extraCascade.Ids);
                 extraCascade.VerifyAfter(extrasAfter);
             }
-            if(peerLines!=ReadNativeDeletionLines(conn,tx,h.ActId,peerLineCount,agreementId:h.Identity.AgreementId))
-                throw new SqlWriteDependencyException("Удаление КС-2 изменило точные строки соседних актов.");
             var after=SqlServerKsContractScope.Read(conn,h.Identity.ContractId,32,transaction:tx,requireOverview:true);
             if(plan is not null) SqlServerKsExplicitGroups.VerifyDraftDeletion(plan,h.ActId,after);
             var expectedStorage=plan is null ? before.Storage : before.Storage! with {
@@ -544,6 +545,11 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 !after.OptionalDeductionsActIds.SetEquals(before.OptionalDeductionsActIds.Where(id=>id!=h.ActId)) ||
                 after.Opening!=before.Opening || after.InitialCosts!=before.InitialCosts)
                 throw new SqlWriteDependencyException("Удаление КС-2 изменило соседние акты или юридические связи.");
+            // The legal overview omits peer notes and normalizes some header
+            // fields. Verify native preservation after the business audit.
+            if(peerLines!=ReadNativeDeletionLines(conn,tx,h.ActId,peerLineCount,agreementId:h.Identity.AgreementId,
+                expectedPeerActs:peerActs))
+                throw new SqlWriteDependencyException("Удаление КС-2 изменило точные строки или реквизиты соседних актов.");
             var applied=new List<SqlWriteAppliedChange>();
             foreach(var item in intent.Changes)
             {

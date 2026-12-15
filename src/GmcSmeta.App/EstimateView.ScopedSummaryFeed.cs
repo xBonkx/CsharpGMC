@@ -80,12 +80,18 @@ public partial class EstimateView
         using var bind = StartupTrace.Measure("embedded_summary_bind");
         var visit = _summaryFeedVisit;
         var load = _summaryLoadVersion;
+        var view = SummaryView;
         var document = _estimate;
+        var nonce = _scopedReadNonce;
+        var basis = _summaryFeedBasis;
         var observed = _summaryFeedObserved;
         bool PublicationCurrent() => owner is null ||
             !_detached && _visibleEstimateMode == "summary" &&
             _summaryFeedVisit == visit && _summaryLoadVersion == load &&
+            _serverRevision == revision && _scopedReadNonce == nonce &&
+            ReferenceEquals(view, SummaryView) &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
+            ReferenceEquals(basis, _summaryFeedBasis) &&
             ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData);
 
         // Do not admit edits during synchronous row/selection notifications.
@@ -106,7 +112,7 @@ public partial class EstimateView
             // WPF can synchronously switch or invalidate the view during binding.
             if (!PublicationCurrent()) return;
             PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);
-            observed = cursor;
+            basis = observed = cursor;
             _summaryRevision = revision;
             if (owned?.HistoryLost == true) UpdateUndoButtons();
             SummaryUpdateTransferButton();

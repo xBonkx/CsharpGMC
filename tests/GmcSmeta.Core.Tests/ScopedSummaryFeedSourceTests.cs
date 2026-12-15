@@ -78,6 +78,10 @@ public sealed class ScopedSummaryFeedSourceTests
             summary.IndexOf("private void PublishSummaryEvidence(", StringComparison.Ordinal)];
         Assert.Contains("_summaryFeedVisit == visit && _summaryLoadVersion == load", publication);
         Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor)", publication);
+        Assert.Contains("ReferenceEquals(view, SummaryView)", publication);
+        Assert.Contains("_serverRevision == revision && _scopedReadNonce == nonce", publication);
+        Assert.Contains("ReferenceEquals(basis, _summaryFeedBasis)", publication);
+        Assert.Contains("basis = observed = cursor;", publication);
         Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData)", publication);
         var rebuild = publication.IndexOf("SummaryRebuild();", StringComparison.Ordinal);
         var guard = publication.IndexOf("if (!PublicationCurrent()) return;", rebuild, StringComparison.Ordinal);
@@ -101,6 +105,7 @@ public sealed class ScopedSummaryFeedSourceTests
         var summary = Source("EstimateView.CostSummary.cs");
         Assert.Contains("var summaryBasis = _summaryFeedBasis;", summary);
         Assert.Contains("!ReferenceEquals(summaryBasis, _summaryFeedBasis)", summary);
+        Assert.Contains("!ReferenceEquals(observed, _summaryFeedObserved)", summary);
         Assert.Contains("CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed)", summary);
 
         var feed = Source("EstimateView.ScopedSummaryFeed.cs");

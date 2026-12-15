@@ -31,6 +31,22 @@ public sealed class DestructiveCommandScopeSourceTests
     }
 
     [Fact]
+    public void ScopedActDeletionChecksNativePeerHeadersBeforeAndAfterDmlAndAudit()
+    {
+        var source = Source("GmcSmeta.Core/Db/SqlActLifecycleCommand.cs");
+        // Note is not part of ActInfo. A trigger can change it without changing
+        // rounded overview totals or the native line witness.
+        Assert.Contains("a.rows_exact,a.gross_adjustment_cents,a.note", source);
+        var deletion = source[source.IndexOf("var peerActRows=before.Acts", StringComparison.Ordinal)..].ReplaceLineEndings("\n");
+        const string witness = "ReadNativeDeletionLines(conn,tx,h.ActId,peerLineCount,agreementId:h.Identity.AgreementId,\n                expectedPeerActs:peerActs)";
+        var before = deletion.IndexOf(witness, StringComparison.Ordinal);
+        var write = deletion.IndexOf("SqlServerActs.ApplyDelete", StringComparison.Ordinal);
+        var after = deletion.LastIndexOf(witness, StringComparison.Ordinal);
+        var receipt = deletion.IndexOf("return new(intent,applied);", StringComparison.Ordinal);
+        Assert.True(before >= 0 && before < write && write < after && after < receipt);
+    }
+
+    [Fact]
     public void ActDeletionAndSigningRetainContractAndSheetIdentity()
     {
         var ui = Source("GmcSmeta.App/ActsEditorView.xaml.cs");

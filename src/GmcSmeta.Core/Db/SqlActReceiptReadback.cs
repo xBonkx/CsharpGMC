@@ -23,6 +23,13 @@ internal static class SqlActReceiptReadback
             return false;
         if(command.Adapter is SqlActLifecycleCommand membership && membership.ReceiptContractId!=contractId)
             return false;
+        // A linked charge can still match its exact amount after the annex is
+        // detached or moved. Confirm the parent from the prepared write, not
+        // an owner inferred from the current amount or group.
+        var parentTarget=new SqlWriteTarget(SqlWriteEntity.Contract,contractId,"base_contract_id");
+        var expectedParent=command.Adapter is SqlActChargeCommand &&
+            command.Intent.Expectations.SingleOrDefault(e=>e.Target==parentTarget)?.Expected is { Value:long } parent
+            ? parent : null;
         var positions = new Dictionary<long,List<(SqlWriteAppliedChange Change,string Field)>>();
         var lines = new Dictionary<long,List<SqlWriteAppliedChange>>();
         var header = new List<SqlWriteAppliedChange>();
@@ -96,9 +103,12 @@ internal static class SqlActReceiptReadback
         // One bounded batch. Physical IDs are looked up without an owner
         // filter first; moving a row to another document is not deletion.
         using var sql = new SqlCommand("""
-            SELECT c.object_id,c.agreement_id FROM dbo.contracts c
+            SELECT c.object_id,c.agreement_id,CONVERT(bigint,b.id) FROM dbo.contracts c
             JOIN dbo.objects o ON o.id=c.object_id
             JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id
+            LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id AND b.agreement_id=c.agreement_id
+                AND b.object_id=c.object_id AND b.kind=N'main' AND b.base_contract_id IS NULL
+                AND b.stage_of IS NULL AND b.stage_rest=0 AND c.kind=N'dop' AND c.stage_of IS NULL AND c.stage_rest=0
             WHERE c.id=@contract;
             SELECT a.id,a.contract_id,a.signed,a.number,a.[date],a.period_from,a.period_to,
                 a.ds_no,a.ds_date,CASE WHEN @dsExtra=1 THEN a.ds_extra END,a.smr_amount,a.transport_amount,a.pnr_amount,
@@ -153,6 +163,7 @@ internal static class SqlActReceiptReadback
         var agreementId=SqlInteger.ReadInt64(reader,1);
         if (!command.DomainScope.TryGetMode(new(SqlWriteEntity.Object,objectId,SqlWriteScopeRole.State),out _) ||
             !command.DomainScope.TryGetMode(new(SqlWriteEntity.Agreement,agreementId,SqlWriteScopeRole.State),out _) ||
+            (expectedParent is not null && !witness.Matches(reader,2,expectedParent)) ||
             storage.Any(c=>c.Target.Id!=agreementId) || reader.Read() || !reader.NextResult() || !reader.Read()) return false;
         var exists=!reader.IsDBNull(0);
         var deleting=header.Any(c=>c.Target.Field=="exists" && c.After.MatchesNative(false));

@@ -128,6 +128,27 @@ internal static class SqlSchema32ActChargeChecks
         var linkedReceipts=Await(Task.WhenAll(Task.Run(()=>Applied(mainEdit)),Task.Run(()=>Applied(annexEdit))));
         var linkedAfter=Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],SqlActChargeField.Pnr));
         Check(Equals(linkedAfter.Value.Value,22d),"Annex charge was lost.");
+        // Losing the physical parent must invalidate the current receipt
+        // match even though the annex and its exact PNR still exist.
+        var preparedAnnex=SqlWriteExecutor.Prepare(annexEdit.Intent,annexEdit);
+        var annexReceipt=SqlWriteReceipt.RequireConfirmed(peer,annexEdit.Intent,linkedReceipts[1]);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            bool Matches()=>SqlActReceiptReadback.Matches(conn,tx,linked[1],linked[3],
+                preparedAnnex,annexReceipt,0,0,default);
+            Check(Matches(),"Annex did not match its confirmed legal parent and charge.");
+            using var detachParent=new SqlCommand(
+                "UPDATE dbo.contracts SET base_contract_id=NULL WHERE id=@annex AND base_contract_id=@main;",conn,tx);
+            detachParent.Parameters.Add("@annex",SqlDbType.BigInt).Value=linked[1];
+            detachParent.Parameters.Add("@main",SqlDbType.BigInt).Value=linked[0];
+            Check(detachParent.ExecuteNonQuery()==1,"Rollback-only annex detach did not reach the fixture.");
+            Check(!Matches(),"An unchanged charge matched after detaching its legal parent.");
+            detachParent.CommandText="UPDATE dbo.contracts SET base_contract_id=@main WHERE id=@annex AND base_contract_id IS NULL;";
+            Check(detachParent.ExecuteNonQuery()==1 && Matches(),"The restored legal parent did not match.");
+            tx.Rollback();
+        }
         // Compare both-result Snapshot batching with the original separate
         // statement route on the same isolated, quiescent linked fixture.
         var linkedActs=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
