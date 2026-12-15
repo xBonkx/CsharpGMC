@@ -252,10 +252,9 @@ public partial class ShipmentsPane
     {
         var shipments = SqlServerShipments.ShipmentsOf(conn, _objectId, token: token, transaction: transaction);
         // Avoid scanning the entire object when no shipment exists yet.
-        var documents = shipments.Count == 0 ? new List<SqlServerShipments.ShipmentDocument>() :
-            SqlServerShipments.DocumentsOf(conn, _objectId, token, transaction);
-        var candidates = shipments.Count == 0 ? new List<SqlServerShipments.IssuableRow>() :
-            SqlServerShipments.IssuableRows(conn, _objectId, token: token, transaction: transaction);
+        var (documents, candidates) = shipments.Count == 0
+            ? (new List<SqlServerShipments.ShipmentDocument>(), new List<SqlServerShipments.IssuableRow>())
+            : SqlServerShipments.ReadObjectCandidates(conn, _objectId, token, transaction);
         token.ThrowIfCancellationRequested();
         return new ObjectSnapshot(revision, canWrite, shipments, documents, candidates,
             documents.ToDictionary(d => d.Id, d => d.Title));
