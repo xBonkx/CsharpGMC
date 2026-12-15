@@ -16,9 +16,19 @@ public sealed class CostSummaryReadCancellationSourceTests
         var load = code.IndexOf("private async Task ReloadAsync(bool allowReuse = false, CostDeltaRequest? delta = null)", StringComparison.Ordinal);
         Assert.True(read >= 0 && load > read);
         Assert.True(code[read..load].Split("token.ThrowIfCancellationRequested();", StringSplitOptions.None).Length >= 7);
+        Assert.Contains("ReferenceEquals(same.Summary, summary)", code[read..load]);
+        Assert.Contains("CostSummaryAmounts.CalculateForTotals(summary, token, out _)", code[read..load]);
+        Assert.Contains("var amounts = data.Amounts;", code[load..]);
+        Assert.DoesNotContain("summary.TotalCost", code[load..]);
+        Assert.DoesNotContain("summary.TotalSell", code[load..]);
         Assert.Contains("if (token.IsCancellationRequested || !_attached || generation != _loadGeneration) return;", code);
         Assert.Contains("if (ReferenceEquals(_costReadCancellation, cancellation)) _costReadCancellation = null;", code);
         Assert.Contains("owner.ReloadAsync(); // includes failed/unknown COMMIT; never replay the write", code);
+        foreach (var owner in new[] { "EstimateView.CostTotals.cs", "CostSummaryWindow.Totals.cs" })
+        {
+            var totals = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", owner));
+            Assert.Contains("var (costSum, sellSum) = d.ArticleSubtotals();", totals);
+        }
     }
 
     [Theory]
