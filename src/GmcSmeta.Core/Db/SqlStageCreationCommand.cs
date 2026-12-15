@@ -214,20 +214,38 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
     internal static SqlStageCreationCommand CreateOwnedSchema32(string nonce, Original original,
         Guid operation, Guid session) => new(nonce, original, operation, session);
 
-    internal static long ReadCreatedId(SqlConnection conn, SqlTransaction tx, long fullId, Guid operation)
+    internal long ReadCreatedId(SqlConnection conn, SqlTransaction tx, long fullId, Guid operation,
+        CancellationToken token = default)
     {
+        if (fullId != original.FullId || operation != Intent.OperationId)
+            throw new SqlWriteDependencyException("Не совпадает операция создания этапа.");
+        token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand("""
-            SELECT TOP(2) l.entity_id FROM dbo.change_log l
+            SELECT TOP(2) l.entity_id,
+                CASE WHEN f.object_id=@object AND s.object_id=@object
+                    AND (f.agreement_id=@agreement OR (f.agreement_id IS NULL AND @agreement IS NULL))
+                    AND (s.agreement_id=@agreement OR (s.agreement_id IS NULL AND @agreement IS NULL))
+                    AND f.kind=N'kp' AND f.stage_of IS NULL AND f.stage_rest=0 AND f.base_contract_id IS NULL
+                    AND s.kind=N'kp' AND s.base_contract_id IS NULL AND s.stage_rest=@rest
+                    THEN 1 ELSE 0 END
+            FROM dbo.change_log l
             JOIN dbo.contracts s ON s.id=l.entity_id AND s.stage_of=@full
+            JOIN dbo.contracts f ON f.id=s.stage_of
             WHERE l.contract_id=s.id AND l.entity=N'contract' AND l.action=N'create'
               AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
             """, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.ObjectId;
+        cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = (object?)original.AgreementId ?? DBNull.Value;
+        cmd.Parameters.Add("@rest", SqlDbType.Bit).Value = original.Rest;
         cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 64).Value = SqlActLifecycleCommand.CreationMarker(operation);
-        using var r = cmd.ExecuteReader();
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!r.Read()) throw new SqlWriteDependencyException("Не найден ID созданного этапа.");
         var id = SqlInteger.ReadInt64(r, 0);
-        if (id <= 0 || r.Read() || r.NextResult()) throw new InvalidDataException("Неоднозначное создание этапа.");
+        if (id <= 0 || r.GetInt32(1) != 1 || r.Read() || r.NextResult())
+            throw new InvalidDataException("Неоднозначное создание этапа или изменился владелец.");
+        token.ThrowIfCancellationRequested();
         return id;
     }
 
@@ -239,7 +257,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
             if (cursor.ProtocolEpoch != Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола этапов.");
-            return ReadCreatedId(conn, tx, original.FullId, Intent.OperationId);
+            return ReadCreatedId(conn, tx, original.FullId, Intent.OperationId, ct);
         }, default);
     }
 
