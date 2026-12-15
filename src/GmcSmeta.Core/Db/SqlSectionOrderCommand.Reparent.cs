@@ -28,12 +28,16 @@ internal sealed partial class SqlSectionOrderCommand
             original.Dependencies(), group, original.ProtocolEpoch));
     }
 
+    // The mouse gesture is KP-only. Linked KP uses the same exact structural
+    // identity and agreement fences; the shared physical dependency guard
+    // still rejects any stage, act, procurement or issue dependency.
+    internal static bool SupportsReparentOwner(SqlSectionIdentity identity) =>
+        identity.Schema32Fixture && !identity.Locked && identity.Kind == "kp" && identity.StageOf is null;
+
     private static void RequireReparentIdentity(SqlSectionOrderOriginal source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (!source.Identity.Schema32Fixture || source.Identity.Kind != "kp" ||
-            source.Identity.StageOf is not null || source.Identity.AgreementId is not null ||
-            source.Entries.Any(e => e.StageSource is not null))
+        if (!SupportsReparentOwner(source.Identity) || source.Entries.Any(e => e.StageSource is not null))
             throw new SqlWriteDependencyException("Linked section ownership is not admitted for reparenting.");
     }
 

@@ -180,6 +180,137 @@ internal static class SqlSchema32SectionOrderChecks
         Applied(faultOrder.CreateInverse(session,orderRetry,Guid.NewGuid()));
         Check(Capture().Entries.SequenceEqual(before),"Faulted order inverse lost exact tree.");
         Pass("s1_schema32_section_rename_and_order_reject_post_audit_mutation");
+
+        // Reparent an empty subsection in the existing valid linked KP. The
+        // normal one-root linked fixture is restored before later scenarios.
+        long linkedRoot, linkedTarget, linkedSub;
+        var linkedTag="S1 reparent "+Guid.NewGuid().ToString("N");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                DECLARE @old bigint=(SELECT id FROM dbo.systems WHERE contract_id=@doc AND parent_id IS NULL);
+                IF @old IS NULL THROW 51007,'Missing linked root',1;
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@doc,@tag,5000,N'',N'');
+                DECLARE @target bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,parent_id,name,[order],heading,source_num)
+                    VALUES(@doc,@old,@tag,5001,N'',N'');
+                SELECT @old,@target,CONVERT(bigint,SCOPE_IDENTITY());
+                """,conn,tx);
+            seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=linkedContract;
+            seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=linkedTag;
+            using(var reader=seed.ExecuteReader())
+            {
+                Check(reader.Read(),"Missing linked reparent fixture.");
+                linkedRoot=SqlInteger.ReadInt64(reader,0);
+                linkedTarget=SqlInteger.ReadInt64(reader,1);
+                linkedSub=SqlInteger.ReadInt64(reader,2);
+                Check(!reader.Read()&&!reader.NextResult(),"Ambiguous linked reparent fixture.");
+            }
+            tx.Commit();
+        }
+        var linkedBasis=Capture(linkedContract);
+        SqlSectionOrderCommand Reparent(SqlSectionOrderOriginal basis,Guid owner)=>
+            SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(nonce,basis,Guid.NewGuid(),
+                owner,Guid.NewGuid(),linkedSub,linkedTarget,null);
+        var reparent=Reparent(linkedBasis,session);
+        var staleReparent=Reparent(linkedBasis,peer);
+        var agreementFence=new SqlWriteScopePlan([
+            new(new(SqlWriteEntity.Agreement,linkedBasis.Identity.AgreementId!.Value,
+                SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)]);
+        Check(reparent.PrepareScope(reparent.Intent).ConflictsWith(agreementFence) &&
+            !reparent.PrepareScope(reparent.Intent).ConflictsWith(foreignNote.PrepareScope(foreignNote.Intent)),
+            "Linked reparent lost its agreement fence or blocked independent document.");
+        var subLiteral=linkedSub.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var linkedRootLiteral=linkedRoot.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        AuditFault(reparent,reparent.Intent,
+            $"UPDATE dbo.systems SET parent_id={linkedRootLiteral} WHERE id={subLiteral} AND EXISTS(SELECT 1 FROM inserted WHERE entity=N'system' AND action=N'move' AND entity_id={subLiteral});",
+            "Exact section hierarchy readback failed.");
+        Check(Capture(linkedContract).Entries.SequenceEqual(linkedBasis.Entries),
+            "Faulted reparent changed linked tree.");
+        var reparentAck=Applied(reparent);
+        var movedLinked=Capture(linkedContract);
+        Check(!reparentAck.AlreadyRecorded && reparentAck.Receipt!.Changes.Count==linkedBasis.Entries.Count+1 &&
+            movedLinked.Identity==linkedBasis.Identity &&
+            movedLinked.Entries.Single(e=>e.Id==linkedSub).ParentId==linkedTarget,
+            "Linked subsection parent or exact receipt missing.");
+        Check(Execute(staleReparent).State==SqlWriteExecutionState.Rejected &&
+            Capture(linkedContract).Entries.SequenceEqual(movedLinked.Entries),
+            "Stale linked reparent overwrote the new tree.");
+        var undoReparent=reparent.CreateInverse(session,reparentAck,Guid.NewGuid());
+        var undoReparentAck=Applied(undoReparent);
+        Check(Capture(linkedContract).Entries.SequenceEqual(linkedBasis.Entries),
+            "Linked reparent inverse lost native parent or order.");
+        var redoReparent=undoReparent.CreateInverse(session,undoReparentAck,Guid.NewGuid());
+        var redoReparentAck=Applied(redoReparent);
+        Check(Capture(linkedContract).Entries.SequenceEqual(movedLinked.Entries),
+            "Linked reparent redo lost native parent or order.");
+        Applied(redoReparent.CreateInverse(session,redoReparentAck,Guid.NewGuid()));
+        Check(Capture(linkedContract).Entries.SequenceEqual(linkedBasis.Entries),
+            "Linked reparent cleanup did not restore original tree.");
+        long linkedPosition, linkedProcurement;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var seed=new SqlCommand("""
+                INSERT dbo.positions(system_id,name,[order]) VALUES(@sub,@tag,0);
+                DECLARE @position bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.procurement(position_id,stage) VALUES(@position,N'plan');
+                SELECT @position,CONVERT(bigint,SCOPE_IDENTITY());
+                """,conn,tx);
+            seed.Parameters.Add("@sub",SqlDbType.BigInt).Value=linkedSub;
+            seed.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=linkedTag;
+            using(var reader=seed.ExecuteReader())
+            {
+                Check(reader.Read(),"Missing protected subsection fixture.");
+                linkedPosition=SqlInteger.ReadInt64(reader,0);
+                linkedProcurement=SqlInteger.ReadInt64(reader,1);
+                Check(!reader.Read()&&!reader.NextResult(),"Ambiguous protected subsection fixture.");
+            }
+            tx.Commit();
+        }
+        var protectedBasis=Capture(linkedContract);
+        var protectedReparent=Reparent(protectedBasis,session);
+        Check(Execute(protectedReparent).State==SqlWriteExecutionState.Rejected &&
+            Capture(linkedContract).Entries.SequenceEqual(protectedBasis.Entries),
+            "Reparent admitted a subsection with linked procurement.");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var remove=new SqlCommand("""
+                DELETE dbo.procurement WHERE id=@procurement AND position_id=@position;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing linked procurement cleanup',1;
+                DELETE dbo.positions WHERE id=@position AND system_id=@sub;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing linked position cleanup',1;
+                """,conn,tx);
+            remove.Parameters.Add("@procurement",SqlDbType.BigInt).Value=linkedProcurement;
+            remove.Parameters.Add("@position",SqlDbType.BigInt).Value=linkedPosition;
+            remove.Parameters.Add("@sub",SqlDbType.BigInt).Value=linkedSub;
+            remove.ExecuteNonQuery();
+            tx.Commit();
+        }
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            using var remove=new SqlCommand("""
+                DELETE dbo.systems WHERE id=@sub AND contract_id=@doc AND name=@tag;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing linked subsection cleanup',1;
+                DELETE dbo.systems WHERE id=@target AND contract_id=@doc AND name=@tag;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing linked root cleanup',1;
+                """,conn,tx);
+            remove.Parameters.Add("@doc",SqlDbType.BigInt).Value=linkedContract;
+            remove.Parameters.Add("@sub",SqlDbType.BigInt).Value=linkedSub;
+            remove.Parameters.Add("@target",SqlDbType.BigInt).Value=linkedTarget;
+            remove.Parameters.Add("@tag",SqlDbType.NVarChar,64).Value=linkedTag;
+            remove.ExecuteNonQuery();
+            tx.Commit();
+        }
+        Pass("s1_schema32_subsection_reparent_exact_linked_owner_history_and_fault");
         // Exercise the new maximum in the same owned fixture, without changing
         // the original four-section layout needed by the position-order scenario.
         var count=SqlSectionOrderOriginal.MaxSections-before.Length;
