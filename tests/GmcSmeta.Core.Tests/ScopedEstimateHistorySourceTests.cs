@@ -3,6 +3,29 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedEstimateHistorySourceTests
 {
     [Fact]
+    public void DelayedInverseKeepsOriginalStackOwnerAndCannotConsumeAReplacement()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedDiscount.cs"));
+
+        Assert.Contains("new(prepared, recovery, historyDirection, HistorySource: historySource)", source);
+        Assert.Contains("RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst, pending.CellBurst,", source);
+        Assert.Contains("historySource: pending.HistorySource", source);
+        Assert.Contains("RecordScopedFinancialHistory(prepared, confirmed, historyDirection, historySource: historySource)", source);
+        var readback = source.IndexOf("_scopedConfirmedReadback = (prepared, receipt, historyOwnerCurrent)", StringComparison.Ordinal);
+        var owner = source.IndexOf("source.Count != 0 && ReferenceEquals(source[^1].Command, historySource)", StringComparison.Ordinal);
+        var guard = source.IndexOf("if (!historyOwnerCurrent) return;", StringComparison.Ordinal);
+        var barrier = source.IndexOf("if (!(prepared.Adapter is", readback, StringComparison.Ordinal);
+        var pop = source.IndexOf("source.RemoveAt(source.Count - 1)", StringComparison.Ordinal);
+        Assert.True(owner >= 0 && readback > owner && guard > readback && barrier > guard && pop > barrier);
+        Assert.Contains("return;", source[guard..barrier]);
+        Assert.DoesNotContain("ClearScopedEstimateHistory()", source[guard..barrier]);
+    }
+
+    [Fact]
     public void ToolbarAndShortcutsRequireOwnCurrentEpochAndRespectSignedNumericPolicy()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -64,10 +87,12 @@ public sealed class ScopedEstimateHistorySourceTests
         var direction = record.IndexOf("if (direction != 0)", StringComparison.Ordinal);
         Assert.True(confirmed >= 0 && neutral > confirmed && inverse > neutral && barrier > inverse && direction > barrier);
         Assert.Contains("!receipt.Changes.Any(c => !c.Before.Equals(c.After))", record);
-        Assert.Contains("if (source.Count == 0)", record);
+        Assert.Contains("source.Count != 0 && ReferenceEquals(source[^1].Command, historySource)", record);
         Assert.Contains("return;", record[barrier..direction]);
         var readback = history[history.IndexOf("private bool VerifyScopedFinancialReadback", StringComparison.Ordinal)..];
-        Assert.Contains("clearHistory: !IsScopedHistoryNeutral(pending.Command.Adapter)", readback);
+        Assert.Contains("clearHistory: !IsScopedHistoryNeutral(pending.Command.Adapter) &&", readback);
+        Assert.Contains("pending.HistoryOwnerCurrent || !scopedContinuation ||", readback);
+        Assert.Contains("loaded.ScopedCursor?.ProtocolEpoch != pending.Command.Intent.ProtocolEpoch", readback);
         Assert.Contains("if (clearHistory) ClearScopedEstimateHistory();", readback);
         Assert.Contains("_serverConflict = true;", readback);
         Assert.Contains("UpdateUndoButtons();", readback);

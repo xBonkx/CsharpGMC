@@ -18,9 +18,9 @@ public partial class EstimateView
     private SqlExcelAppendCommand.Original? _scopedExcelAppendOriginal;
     private SqlSmrModeOriginal? _scopedModeOriginal;
     private readonly List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> _scopedUndo = new(), _scopedRedo = new();
-    private (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt)? _scopedConfirmedReadback;
+    private (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? _scopedConfirmedReadback;
     private sealed record ScopedFinancialPending(SqlWritePreparedCommand Command, CellEditRecoveryLedger.Attempt Recovery,
-        int Direction, bool StageBurst = false, bool CellBurst = false);
+        int Direction, bool StageBurst = false, bool CellBurst = false, SqlWritePreparedCommand? HistorySource = null);
     private readonly Dictionary<(long Stage, long Source), SqlStageAllocationCommand.ReadbackCell> _scopedStageReadbacks = new();
     private readonly Dictionary<SqlWriteTarget, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> _scopedCellReadbacks = new();
     private Guid? _scopedCellReadbackEpoch;
@@ -469,9 +469,12 @@ public partial class EstimateView
     }
 
     private void RecordScopedFinancialHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult confirmed,
-        int direction, bool stageBurst = false, bool cellBurst = false)
+        int direction, bool stageBurst = false, bool cellBurst = false, SqlWritePreparedCommand? historySource = null)
     {
         var receipt = SqlWriteReceipt.RequireConfirmed(_scopedSession, prepared.Intent, confirmed);
+        var source = direction < 0 ? _scopedUndo : _scopedRedo;
+        var historyOwnerCurrent = direction == 0 || (historySource is not null &&
+            source.Count != 0 && ReferenceEquals(source[^1].Command, historySource));
         if (direction == 0 && prepared.Adapter is ContractHeaderCommand) _scopedContractHeaderDraft = null;
         if (cellBurst)
         {
@@ -489,13 +492,16 @@ public partial class EstimateView
         }
         else
         {
-            _scopedConfirmedReadback = (prepared, receipt);
+            _scopedConfirmedReadback = (prepared, receipt, historyOwnerCurrent);
             if (prepared.Adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null } procurement)
                 _materialsSupplierPublication = new(procurement, receipt);
         }
         // A separate trash snapshot cannot invalidate the live document history.
         if (IsScopedHistoryNeutral(prepared.Adapter) ||
             !receipt.Changes.Any(c => !c.Before.Equals(c.After))) return;
+        // A confirmed inverse whose originating step was retired still needs
+        // readback, but cannot move or invalidate another stack's history.
+        if (!historyOwnerCurrent) return;
         // An Undo/Redo can itself lose the transaction-local postimage on journal
         // reconciliation. Test the inverse factory in BOTH directions before
         // moving a step to another stack; an acknowledged write is still saved.
@@ -508,12 +514,6 @@ public partial class EstimateView
         }
         if (direction != 0)
         {
-            var source = direction < 0 ? _scopedUndo : _scopedRedo;
-            if (source.Count == 0)
-            {
-                ClearScopedEstimateHistory();
-                return;
-            }
             source.RemoveAt(source.Count - 1);
             Append(direction < 0 ? _scopedRedo : _scopedUndo);
         }
@@ -560,7 +560,8 @@ public partial class EstimateView
             SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, pending.Command.Intent));
         if (SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Command.Intent, result))
         {
-            RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst, pending.CellBurst);
+            RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst, pending.CellBurst,
+                historySource: pending.HistorySource);
             _saveError = null;
         }
         else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Command.Intent, result, journalOnly: true))
@@ -667,7 +668,7 @@ public partial class EstimateView
             {
                 if (confirmed is not null)
                 {
-                    RecordScopedFinancialHistory(prepared, confirmed, historyDirection);
+                    RecordScopedFinancialHistory(prepared, confirmed, historyDirection, historySource: historySource);
                     _saveAwaitingReadback = true;
                     _saveError = null;
                     SetStatus(caption + ": записано, идёт сверка…", false);
@@ -684,7 +685,7 @@ public partial class EstimateView
                         ClearScopedEstimateHistory();
                         _saveError = "Данные изменил другой сотрудник. Отмена или повтор не выполнены, история сброшена.";
                     }
-                    if (unknown) _scopedUnresolved = new(prepared, recovery, historyDirection);
+                    if (unknown) _scopedUnresolved = new(prepared, recovery, historyDirection, HistorySource: historySource);
                     else _cellRecovery.RecordFailure(recovery, unknown, _saveError);
                     _serverConflict = true;
                     _saveAwaitingReadback = true;
@@ -856,7 +857,9 @@ public partial class EstimateView
         // The receipt still proves the original commit. A later peer change
         // or missing authoritative target is not a reason to replay it.
         return RejectScopedHistoryReadback("Запись подтверждена журналом, но текущие данные отличаются. Обновите документ.",
-            clearHistory: !IsScopedHistoryNeutral(pending.Command.Adapter));
+            clearHistory: !IsScopedHistoryNeutral(pending.Command.Adapter) &&
+                (pending.HistoryOwnerCurrent || !scopedContinuation ||
+                    loaded.ScopedCursor?.ProtocolEpoch != pending.Command.Intent.ProtocolEpoch));
     }
 
     private bool RejectScopedHistoryReadback(string message, bool clearHistory = true)
