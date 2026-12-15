@@ -178,6 +178,16 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Contains("connection.State != ConnectionState.Open", guard);
         Assert.Contains("!string.Equals(configured, connection.Database, StringComparison.Ordinal)", guard);
         Assert.DoesNotContain("string.Equals(configured, connection.Database, StringComparison.OrdinalIgnoreCase)", guard);
+
+        var transportStart = source.IndexOf("internal static SqlConnection OpenOwnedFixtureTransport", StringComparison.Ordinal);
+        var transportEnd = source.IndexOf("internal const string OwnedFixturePredicate", transportStart, StringComparison.Ordinal);
+        Assert.True(transportStart >= 0 && transportEnd > transportStart);
+        var transport = source[transportStart..transportEnd];
+        Assert.Contains("ConnectRetryCount = 0", transport);
+        Assert.Contains("Pooling = false", transport);
+        Assert.True(transport.IndexOf("RequireOwnedFixtureTarget(connectionString, nonce)", StringComparison.Ordinal) <
+            transport.IndexOf("conn.Open()", StringComparison.Ordinal));
+        Assert.Contains("conn.Open(); RequireScopedPilot(conn);", transport);
     }
 
     [Fact]
