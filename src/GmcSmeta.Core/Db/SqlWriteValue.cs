@@ -18,18 +18,22 @@ public sealed class SqlWriteValue : IEquatable<SqlWriteValue>
         return new SqlWriteValue(value);
     }
 
-    public bool Equals(SqlWriteValue? other)
+    public bool Equals(SqlWriteValue? other) => other is not null && MatchesNative(other.Value);
+
+    // Share exact scalar equality with transaction-local native readback.
+    // The provider already returns a boxed scalar; do not allocate another
+    // SqlWriteValue for every non-text field of a receipt.
+    internal bool MatchesNative(object? other)
     {
-        if (other is null) return false;
-        if (Value is null || other.Value is null) return Value is null && other.Value is null;
-        if (Value.GetType() != other.Value.GetType()) return false;
+        if (Value is null || other is null) return Value is null && other is null;
+        if (Value.GetType() != other.GetType()) return false;
         return Value switch
         {
-            double number => BitConverter.DoubleToInt64Bits(number) == BitConverter.DoubleToInt64Bits((double)other.Value),
-            float single => BitConverter.SingleToInt32Bits(single) == BitConverter.SingleToInt32Bits((float)other.Value),
-            DateTime date => date.ToBinary() == ((DateTime)other.Value).ToBinary(),
-            DateTimeOffset date => date.EqualsExact((DateTimeOffset)other.Value),
-            _ => Value.Equals(other.Value)
+            double number => BitConverter.DoubleToInt64Bits(number) == BitConverter.DoubleToInt64Bits((double)other),
+            float single => BitConverter.SingleToInt32Bits(single) == BitConverter.SingleToInt32Bits((float)other),
+            DateTime date => date.ToBinary() == ((DateTime)other).ToBinary(),
+            DateTimeOffset date => date.EqualsExact((DateTimeOffset)other),
+            _ => Value.Equals(other)
         };
     }
 
