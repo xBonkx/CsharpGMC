@@ -159,7 +159,8 @@ public static class SqlServerSmrMode
     }
 
     internal sealed record ModeEvidence(long ObjectId, SqlWriteValue RawMode, SqlWriteValue RawStored,
-        SmrModeSwitchSnapshot Snapshot, decimal? CanonicalPositionSmr, string? NativeRootProof);
+        SmrModeSwitchSnapshot Snapshot, decimal? CanonicalPositionSmr, string? NativeRootProof,
+        string? NativeCollateralProof = null);
 
     // One command, three result sets. Retain the old separate floating-point
     // WorkSum SELECT and its exact NULL predicate; changing accumulation order
@@ -173,16 +174,18 @@ public static class SqlServerSmrMode
     // result sets. Same SQL statements and locks, same transaction, no gap
     // between a separately dispatched identity read and the evidence read.
     internal static (SqlTotalsArticleOriginal Identity, ModeEvidence Evidence) ReadScopedEvidence(
-        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool schema32Fixture = false)
+        SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool schema32Fixture = false,
+        bool captureCollateral = false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
-        var result = ReadEvidenceCore(conn, tx, contractId, null, token, proveCanonical: true, schema32Fixture: schema32Fixture);
+        var result = ReadEvidenceCore(conn, tx, contractId, null, token, proveCanonical: true, schema32Fixture: schema32Fixture,
+            captureCollateral: captureCollateral);
         return (result.Identity ?? throw new InvalidDataException("Missing scoped SMR identity."), result.Evidence);
     }
 
     private static (SqlTotalsArticleOriginal? Identity, ModeEvidence Evidence) ReadEvidenceCore(
         SqlConnection conn, SqlTransaction tx, long contractId, string? revision,
-        CancellationToken token, bool proveCanonical, bool schema32Fixture = false)
+        CancellationToken token, bool proveCanonical, bool schema32Fixture = false, bool captureCollateral = false)
     {
         token.ThrowIfCancellationRequested();
         if (!ReferenceEquals(tx.Connection, conn) ||
@@ -203,6 +206,7 @@ public static class SqlServerSmrMode
             " WHERE al.act_id=a.id))) THEN 1 ELSE 0 END," +
             "CASE WHEN c.base_contract_id IS NOT NULL OR EXISTS(SELECT 1 FROM dbo.contracts d" + hold +
             " WHERE d.base_contract_id=@id) THEN 1 ELSE 0 END " +
+            (captureCollateral ? ",c.discount_percent " : "") +
             "FROM dbo.contracts c" + update + " JOIN dbo.objects o" + hold +
             " ON o.id=c.object_id WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0;" +
             // The scoped result has one sentinel row beyond the existing
@@ -218,7 +222,12 @@ public static class SqlServerSmrMode
             "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0" +
             (proveCanonical ? " ORDER BY p.system_id,p.[order],p.id;" : ";") +
             "SELECT p.qty,p.work_price FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0;", conn, tx);
+            "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0;" +
+            // Only a real write takes this additional contract-local witness.
+            // Include systems without positions: their dormant sums must not
+            // change when switching between positional and sum modes.
+            (captureCollateral ? "SELECT TOP (@rootLimit) sy.id,sy.parent_id,sy.smr_amount,sy.stage_sys_src" +
+                " FROM dbo.systems sy" + hold + " WHERE sy.contract_id=@id ORDER BY sy.id;" : ""), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         if (proveCanonical)
         {
@@ -245,6 +254,7 @@ public static class SqlServerSmrMode
         var stageMoney = SqlFlag.Read(r, 5);
         var acts = SqlFlag.Read(r, 6);
         var linkedDs = SqlFlag.Read(r, 7);
+        var discount = captureCollateral && !r.IsDBNull(8) ? r.GetDouble(8) : (double?)null;
         if (r.Read()) throw new InvalidDataException("Ambiguous SMR document.");
         Next();
         var reprices = 0;
@@ -325,13 +335,24 @@ public static class SqlServerSmrMode
         }
         if (proveCanonical && legacyRows != legacyRootCount)
             throw new SqlWriteDependencyException("SMR legacy sum row count differs from root evidence.");
+        string? collateral = null;
+        if (captureCollateral)
+        {
+            Next();
+            try { collateral = ReadCollateralProof(r, discount, token); }
+            catch
+            {
+                CancelRejectedEvidence();
+                throw;
+            }
+        }
         if (r.NextResult()) throw new InvalidDataException("Unexpected SMR evidence result.");
         token.ThrowIfCancellationRequested();
         var state = new SmrModeSwitchSnapshot(current,
             revision ?? throw new InvalidDataException("Missing SMR evidence revision marker."), locked, stageChild, stageMoney,
             acts, linkedDs, stored, Convert.ToDecimal(FinanceReader.PythonRound(sum)), reprices, formulaRisks);
         return (identity, new ModeEvidence(objectId, rawMode, rawStored, state,
-            proveCanonical ? Money.Round2(canonicalWork) : null, nativeRootProof));
+            proveCanonical ? Money.Round2(canonicalWork) : null, nativeRootProof, collateral));
 
         void Next()
         {
@@ -348,6 +369,32 @@ public static class SqlServerSmrMode
             catch (InvalidOperationException) { /* Command already completed. */ }
         }
     }
+
+    // Transaction-local proof, not a displayed CAS dependency. Independent
+    // earlier edits of dormant system amounts or discount remain admissible;
+    // the mode switch and its audit must leave their exact native values alone.
+    internal static string ReadCollateralProof(IDataReader reader, double? discount, CancellationToken token) =>
+        SqlWriteFingerprint.ComputeEvidence(witness =>
+        {
+            SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(discount));
+            long previous = 0;
+            var count = 0;
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if (++count > SqlFeedSnapshot.MaxLargeRows)
+                    throw new SqlWriteDependencyException("SMR switch exceeds bounded system evidence.");
+                var id = SqlInteger.ReadInt64(reader, 0);
+                if (id <= previous)
+                    throw new SqlWriteDependencyException("Ambiguous SMR system membership.");
+                previous = id;
+                witness.Write(id);
+                SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(reader.IsDBNull(1) ? null : (object)SqlInteger.ReadInt64(reader, 1)));
+                SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(reader.IsDBNull(2) ? null : (object)reader.GetDouble(2)));
+                SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(reader.IsDBNull(3) ? null : (object)SqlInteger.ReadInt64(reader, 3)));
+            }
+            token.ThrowIfCancellationRequested();
+        });
 
     internal static string? ReadScopedRootFormula(IDataRecord reader, SqlFeedProjectionBudget budget)
     {
