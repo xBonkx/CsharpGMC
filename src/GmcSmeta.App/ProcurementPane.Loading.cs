@@ -191,6 +191,7 @@ public partial class ProcurementPane
         List<(int Index, ProcurementPreviewRow Row)>? preparedReplacements = null)
     {
         if (!BuyReadAdmissionCurrent || !IsLoaded || _pendingScopedBuy is { Result: null }) return false;
+        if (_scopedBuyNonce is not null && _applyingBuySnapshot) return false;
         if (!requiredReadback && (GridEditInteraction.HasPendingEdit(BuyGrid) ||
             _buyEditSnapshot is not null || _buyCellSession is not null || HasUnsubmittedBuyDetails()))
         {
@@ -226,6 +227,13 @@ public partial class ProcurementPane
             !GridEditInteraction.HasPendingEdit(BuyGrid) ? _scopedBuySnapshot : null;
         var observed = _scopedBuyHistoryCursor;
         var displayed = observed ?? _scopedBuyLaunchCursor;
+        var attachment = _attachmentGeneration;
+        bool ScopedReloadVisitCurrent() => _scopedBuyNonce is null ||
+            !token.IsCancellationRequested && generation == _reloadGeneration &&
+            attachment == _attachmentGeneration && IsLoaded && (requiredReadback || IsVisible) &&
+            ReferenceEquals(pending, _pendingScopedBuy);
+        bool CanPublishScopedReload() => ScopedReloadVisitCurrent() &&
+            (_scopedBuyNonce is null || ReferenceEquals(observed, _scopedBuyHistoryCursor));
         _revision = "";
         _historyRevision = "";
         _scopedBuySnapshot = null;
@@ -234,6 +242,7 @@ public partial class ProcurementPane
         UpdateHistoryButtons();
         try
         {
+            if (!CanPublishScopedReload()) return false;
             using var readTiming = StartupTrace.MeasureElapsed("procurement_snapshot_read");
             if (_scopedBuyNonce is not null &&
                 (displayed is not { IsPartial: false } || !displayed.IsCompletedContinuationOf(_scopedBuyLaunchCursor)))
@@ -249,6 +258,7 @@ public partial class ProcurementPane
                         ? await SqlServerProcurement.ReadOwnedExtraDeletionAsync(_connectionString, nonce, _contractId, deletion, deleted, token, displayed)
                         : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed)
                 : null);
+            if (!CanPublishScopedReload()) return false;
             if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
             if (refresh?.Delta is { } delta)
             {
@@ -264,6 +274,7 @@ public partial class ProcurementPane
                     try
                     {
                         if (replacements.Count != 0) PublishBuyReplacements(replacements);
+                        if (!CanPublishScopedReload()) return false;
                         _scopedBuySnapshot = scoped;
                         _scopedBuyHistoryCursor = scoped.Cursor;
                     }
@@ -282,6 +293,7 @@ public partial class ProcurementPane
                 scoped = await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
                     _connectionString, _scopedBuyNonce!, _contractId, token, displayed: scoped!.Cursor);
             }
+            if (!CanPublishScopedReload()) return false;
             if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
             var snapshot = _scopedBuyNonce is null
                 ? await Task.Run(() => SqlServerProcurement.ReadBuySnapshotIfChanged(_connectionString, _contractId,
@@ -326,6 +338,7 @@ public partial class ProcurementPane
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
             // Revalidate after worker projection and before any UI publication.
             // A full reload does not authorize an older/different journal.
+            if (!CanPublishScopedReload()) return false;
             if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
             var scopedContinuation = scoped?.Cursor.IsCompletedContinuationOf(_scopedBuyHistoryCursor) == true;
             var pendingContinuation = pending is null || scopedContinuation &&
@@ -337,12 +350,17 @@ public partial class ProcurementPane
             {
                 _snapshotCanWrite = _scopedBuyNonce is null && accepted.CanWrite;
                 BuyGrid.IsReadOnly = !_snapshotCanWrite;
+                if (!CanPublishScopedReload()) return false;
                 _allRows = items;
                 _buyRowIndex = null;
                 _allSystems = accepted.Systems.ToList();
+                // WPF selection and collection callbacks can change the visit synchronously.
                 RebuildScopeFilters();
+                if (!CanPublishScopedReload()) return false;
                 UpdateCategoryCounts();
+                if (!CanPublishScopedReload()) return false;
                 ApplyProcurementFilters();
+                if (!CanPublishScopedReload()) return false;
                 _snapshotDay = accepted.Day;
                 _revision = accepted.Revision;
                 _buyWriteBaseline = accepted.WriteBaseline;
@@ -368,8 +386,10 @@ public partial class ProcurementPane
                     BuyGrid.Items.Contains(created))
                 {
                     GridSelectionScope.SelectRows(BuyGrid, new[] { created });
+                    if (!ScopedReloadVisitCurrent() || !ReferenceEquals(scoped, _scopedBuySnapshot)) return false;
                     BuyGrid.ScrollIntoView(created);
                 }
+                if (!ScopedReloadVisitCurrent() || !ReferenceEquals(scoped, _scopedBuySnapshot)) return false;
                 CompleteScopedBuyReadback(pending, pendingContinuation, matches);
             }
             else if (!preserveStatus)
