@@ -159,7 +159,7 @@ public static class SqlServerSmrMode
     }
 
     internal sealed record ModeEvidence(long ObjectId, SqlWriteValue RawMode, SqlWriteValue RawStored,
-        SmrModeSwitchSnapshot Snapshot, decimal? CanonicalPositionSmr);
+        SmrModeSwitchSnapshot Snapshot, decimal? CanonicalPositionSmr, string? NativeRootProof);
 
     // One command, three result sets. Retain the old separate floating-point
     // WorkSum SELECT and its exact NULL predicate; changing accumulation order
@@ -205,7 +205,7 @@ public static class SqlServerSmrMode
             " WHERE d.base_contract_id=@id) THEN 1 ELSE 0 END " +
             "FROM dbo.contracts c" + update + " JOIN dbo.objects o" + hold +
             " ON o.id=c.object_id WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0;" +
-            "SELECT p.work_price,p.work_sell,p.formulas" + (proveCanonical ? ",p.qty" : "") +
+            "SELECT p.work_price,p.work_sell,p.formulas" + (proveCanonical ? ",p.qty,p.id,p.system_id" : "") +
             " FROM dbo.positions p" + hold + " JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0" +
             (proveCanonical ? " ORDER BY p.system_id,p.[order],p.id;" : ";") +
@@ -239,32 +239,51 @@ public static class SqlServerSmrMode
         decimal canonicalWork = 0m;
         var budget = proveCanonical ? new SqlFeedProjectionBudget() : null;
         var rootCount = 0;
-        while (r.Read())
+        // Reuse the bounded journal scalar encoder for exact root evidence.
+        // No retained row collection, no second projection and no additional
+        // SELECT during preview. Legacy still uses the original calculations.
+        string? nativeRootProof = null;
+        if (proveCanonical)
+            nativeRootProof = SqlWriteFingerprint.ComputeEvidence(ReadRows);
+        else
+            ReadRows(null);
+
+        void ReadRows(BinaryWriter? witness)
         {
-            token.ThrowIfCancellationRequested();
-            var price = r.IsDBNull(0) ? 0d : Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture);
-            if (!r.IsDBNull(1) && price != Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture))
-                reprices++;
-            if (proveCanonical)
+            while (r.Read())
             {
-                if (++rootCount > SqlFeedSnapshot.MaxLargeRows)
-                    throw new SqlWriteDependencyException("SMR switch exceeds bounded root evidence.");
-                budget!.Charge(r, 2);
-                var qty = r.IsDBNull(3) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture));
-                canonicalWork += qty * Money.FromDouble(price);
-            }
-            var formulas = r.IsDBNull(2) ? null : r.GetString(2);
-            if (string.IsNullOrWhiteSpace(formulas)) continue;
-            try
-            {
-                var node = JsonNode.Parse(formulas);
-                if (node is not JsonObject objectNode)
-                    throw new FormatException("Формулы строки не являются JSON-объектом.");
-                if (objectNode.ContainsKey("work_price")) formulaRisks++;
-            }
-            catch (JsonException ex)
-            {
-                throw new FormatException("Нельзя проверить формулы СМР перед сменой режима.", ex);
+                token.ThrowIfCancellationRequested();
+                var rawPrice = r.IsDBNull(0) ? (double?)null : Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture);
+                var rawSell = r.IsDBNull(1) ? (double?)null : Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture);
+                var price = rawPrice ?? 0d;
+                if (rawSell.HasValue && price != rawSell.Value)
+                    reprices++;
+                if (proveCanonical)
+                {
+                    if (++rootCount > SqlFeedSnapshot.MaxLargeRows)
+                        throw new SqlWriteDependencyException("SMR switch exceeds bounded root evidence.");
+                    budget!.Charge(r, 2);
+                }
+                var formulas = r.IsDBNull(2) ? null : r.GetString(2);
+                if (witness is not null)
+                {
+                    var rawQty = r.IsDBNull(3) ? (double?)null : Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture);
+                    canonicalWork += Money.FromDouble(rawQty ?? 0d) * Money.FromDouble(price);
+                    WriteNativeRootProof(witness, SqlInteger.ReadInt64(r, 4), SqlInteger.ReadInt64(r, 5),
+                        rawQty, rawPrice, rawSell, formulas);
+                }
+                if (string.IsNullOrWhiteSpace(formulas)) continue;
+                try
+                {
+                    var node = JsonNode.Parse(formulas);
+                    if (node is not JsonObject objectNode)
+                        throw new FormatException("Формулы строки не являются JSON-объектом.");
+                    if (objectNode.ContainsKey("work_price")) formulaRisks++;
+                }
+                catch (JsonException ex)
+                {
+                    throw new FormatException("Нельзя проверить формулы СМР перед сменой режима.", ex);
+                }
             }
         }
         Next();
@@ -282,13 +301,24 @@ public static class SqlServerSmrMode
             revision ?? throw new InvalidDataException("Missing SMR evidence revision marker."), locked, stageChild, stageMoney,
             acts, linkedDs, stored, Convert.ToDecimal(FinanceReader.PythonRound(sum)), reprices, formulaRisks);
         return (identity, new ModeEvidence(objectId, rawMode, rawStored, state,
-            proveCanonical ? Money.Round2(canonicalWork) : null));
+            proveCanonical ? Money.Round2(canonicalWork) : null, nativeRootProof));
 
         void Next()
         {
             token.ThrowIfCancellationRequested();
             if (!r.NextResult()) throw new InvalidDataException("Incomplete SMR evidence.");
         }
+    }
+
+    internal static void WriteNativeRootProof(BinaryWriter witness, long position, long system,
+        double? qty, double? price, double? sell, string? formulas)
+    {
+        witness.Write(position);
+        witness.Write(system);
+        SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(qty));
+        SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(price));
+        SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(sell));
+        SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(formulas));
     }
 
     private static void Log(SqlConnection conn, SqlTransaction tx, long contractId,
