@@ -15,8 +15,9 @@ public partial class ProcurementPane
 
     private void RequireBuyLaunchContinuation(SqlWriteFeedCursor cursor)
     {
-        if (_scopedBuyLaunchCursor is not null && !cursor.IsCompletedContinuationOf(_scopedBuyLaunchCursor))
-            throw new SqlWriteDependencyException("Поколение журнала закупок изменилось. Требуется сверка S-01.");
+        if (!cursor.IsCompletedContinuationOf(_scopedBuyLaunchCursor) ||
+            _scopedBuyHistoryCursor is { } observed && !cursor.IsCompletedContinuationOf(observed))
+            throw new SqlWriteDependencyException("Поколение журнала закупок изменилось. Требуется заново открыть исходную сессию S-01.");
     }
     private CancellationTokenSource? _historyCancellation;
     private bool _historyNeedsResume;
@@ -42,6 +43,8 @@ public partial class ProcurementPane
     private bool CanPollScopedBuy() =>
         _scopedBuyNonce is not null && IsLoaded && IsVisible && IsEnabled &&
         Window.GetWindow(this) is { IsActive: true } &&
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
+        System.Windows.Input.Mouse.LeftButton == System.Windows.Input.MouseButtonState.Released &&
         !_batchBusy && !_controlExportBusy && !_buyFilterPending && (_scopedBuySnapshot is null || !_categoryRefreshPending) &&
         _pendingScopedBuy is null && _ordinaryReloadCancellation is null &&
         _buyEditSnapshot is null && _buyCellSession is null && _historyCancellation is null &&
@@ -60,9 +63,11 @@ public partial class ProcurementPane
         var generation = _reloadGeneration;
         var attachment = _attachmentGeneration;
         var basis = _scopedBuySnapshot;
+        var lastObserved = _scopedBuyHistoryCursor;
         bool CanPublish() => !token.IsCancellationRequested && CanPollScopedBuy() &&
             generation == _reloadGeneration && attachment == _attachmentGeneration &&
-            ReferenceEquals(basis, _scopedBuySnapshot);
+            ReferenceEquals(basis, _scopedBuySnapshot) &&
+            ReferenceEquals(lastObserved, _scopedBuyHistoryCursor);
         try
         {
             if (basis is null || _needsReloadAfterAttach || _scopedBuyHistoryCursor is not { } observed)
@@ -76,6 +81,7 @@ public partial class ProcurementPane
                 _connectionString, _scopedBuyNonce!, _contractId, basis, observed, token);
             if (!CanPublish()) return;
             RequireBuyLaunchContinuation(refresh.Snapshot.Cursor);
+            if (refresh.Snapshot.Snapshot.Day != DateTime.Today) return;
             if (refresh.Delta is { Rows.Count: 0 })
             {
                 // No UI rows changed. Leave selection, details, filter and
@@ -92,13 +98,11 @@ public partial class ProcurementPane
                 // Incompatible local structure: fetch a full snapshot on the
                 // worker while editing remains available. Do not retry the same delta.
                 var full = await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
-                    _connectionString, _scopedBuyNonce!, _contractId, token, displayed: _scopedBuyLaunchCursor);
+                    _connectionString, _scopedBuyNonce!, _contractId, token, displayed: refresh.Snapshot.Cursor);
                 if (!CanPublish()) return;
+                RequireBuyLaunchContinuation(full.Cursor);
                 if (!full.Cursor.IsCompletedContinuationOf(refresh.Snapshot.Cursor))
-                {
-                    ClearScopedBuyHistory();
-                    _scopedBuyHistoryCursor = null;
-                }
+                    throw new SqlWriteDependencyException("Изменилось поколение журнала закупок.");
                 refresh = new(full, null);
                 replacements = null;
             }
@@ -215,6 +219,7 @@ public partial class ProcurementPane
             !_needsReloadAfterAttach && _snapshotDay == DateTime.Today &&
             !GridEditInteraction.HasPendingEdit(BuyGrid) ? _scopedBuySnapshot : null;
         var observed = _scopedBuyHistoryCursor;
+        var displayed = observed ?? _scopedBuyLaunchCursor;
         _revision = "";
         _historyRevision = "";
         _scopedBuySnapshot = null;
@@ -224,14 +229,17 @@ public partial class ProcurementPane
         try
         {
             using var readTiming = StartupTrace.MeasureElapsed("procurement_snapshot_read");
+            if (_scopedBuyNonce is not null &&
+                (displayed is not { IsPartial: false } || !displayed.IsCompletedContinuationOf(_scopedBuyLaunchCursor)))
+                throw new SqlWriteDependencyException("Нет полного исходного снимка закупок S-01.");
             var refresh = prefetched ?? (_scopedBuyNonce is { } refreshNonce && cachedScoped is not null && observed is not null
                 ? await SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(_connectionString, refreshNonce,
                     _contractId, cachedScoped, observed, token)
                 : null);
             var scoped = refresh?.Snapshot ?? (_scopedBuyNonce is { } nonce
                 ? pending is { Command.Adapter: SqlServerProcurement.OwnedExtraCreate creation, Result: { } confirmed }
-                    ? await SqlServerProcurement.ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token)
-                    : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: _scopedBuyLaunchCursor)
+                    ? await SqlServerProcurement.ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token, displayed)
+                    : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed)
                 : null);
             if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
             if (refresh?.Delta is { } delta)
@@ -263,7 +271,7 @@ public partial class ProcurementPane
                 // A stale local row plan cannot accept even a valid server delta.
                 // Reuse the normal full publication path, without advancing cursor.
                 scoped = await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
-                    _connectionString, _scopedBuyNonce!, _contractId, token, displayed: _scopedBuyLaunchCursor);
+                    _connectionString, _scopedBuyNonce!, _contractId, token, displayed: scoped!.Cursor);
             }
             if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
             var snapshot = _scopedBuyNonce is null
@@ -307,8 +315,9 @@ public partial class ProcurementPane
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите закупки.");
             if (GridEditInteraction.HasPendingEdit(BuyGrid))
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
-            // A standalone full Snapshot may reinitialize after a journal break.
-            // An old confirmed receipt is never evidence for the new history.
+            // Revalidate after worker projection and before any UI publication.
+            // A full reload does not authorize an older/different journal.
+            if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
             var scopedContinuation = scoped?.Cursor.IsCompletedContinuationOf(_scopedBuyHistoryCursor) == true;
             var pendingContinuation = pending is null || scopedContinuation &&
                 scoped!.Cursor.IsCompletedContinuationOf(pending.Cursor);
