@@ -151,6 +151,8 @@ public partial class ShipmentsPane : UserControl
         {
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce);
             ArgumentNullException.ThrowIfNull(scopedAdmission);
+            if (displayed is not { IsPartial: false })
+                throw new SqlWriteDependencyException("Нет полного исходного снимка выдачи S-01.");
         }
         _connectionString = connectionString;
         _objectId = objectId;
