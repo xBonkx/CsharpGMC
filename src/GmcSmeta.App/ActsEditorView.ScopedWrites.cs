@@ -804,7 +804,11 @@ public partial class ActsEditorView
             var confirmed=confirmedReceipt is null ? null : new ScopedConfirmedAct(pending,confirmedReceipt,
                 pending.Command.Adapter is SqlActLifecycleCommand { IsCreation:true } ? reloadId : 0,
                 pending.Command.Adapter is SqlActExtraCommand { IsCreation:true } ? selectPosition : 0);
+            var readbackGeneration=_actLoadGeneration+1;
             var matches=await ReloadAsync(reloadId,reuseList:false,requiredReadback:true,confirmedReadback:confirmed);
+            if(_actLoadGeneration!=readbackGeneration || pending.ConnectionString!=_connectionString ||
+                pending.Nonce!=_scopedReadNonce || pending.ContractId!=_contractId ||
+                !ReferenceEquals(pending.Owner,Window.GetWindow(this))) return;
             // Historical COMMIT evidence survives supersession. Do not retain
             // an inverse whose actual targets are no longer the own postimage.
             if(applied && matches!=true)
