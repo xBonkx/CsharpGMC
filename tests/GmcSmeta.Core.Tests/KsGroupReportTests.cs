@@ -58,6 +58,69 @@ public sealed class KsGroupReportTests
     }
 
     [Fact]
+    public void PreviewClosingDateMatchesOverviewEvenWhenNativeDatesTie()
+    {
+        var scope = Example();
+        var acts = scope.Acts.Select(a => a.Id switch
+        {
+            2 => a with { Date = new DateTime(2026, 1, 22), ExplicitKs3Group = "20",
+                ExplicitKs3Date = new DateTime(2026, 2, 1), PreviewKs3Group = "2" },
+            3 => a with { ExplicitKs3Group = "21", ExplicitKs3Date = new DateTime(2026, 1, 31),
+                PreviewKs3Group = "2" },
+            _ => a
+        }).ToArray();
+        scope = scope with { Acts = acts };
+        var overview = KsWorkspaceProjection.Build(acts).Single(g => g.Key == "2");
+        var prepared = new KsGroupReport.Prepared(scope);
+        var report = prepared.Group("2");
+        Assert.Equal(new DateTime(2026, 2, 1), report.Date);
+        Assert.Equal(overview.Date, report.Date);
+        Assert.Equal(overview.Total, report.PeriodGross);
+        Assert.Equal(overview.Acts.Select(a => a.Id), report.Acts.Select(a => a.Id));
+        Assert.Equal(new DateTime(2026, 2, 1), prepared.Group("2", selectedDocumentOnly: true).Date);
+        Assert.Equal(new DateTime(2026, 1, 31), KsGroupReport.Calculate(
+            scope with { SelectedDocumentId = 11 }, "2", selectedDocumentOnly: true).Date);
+    }
+
+    [Fact]
+    public void GroupKeepsNativeVatWhileSingleUsesLegacyGrossExtraction()
+    {
+        var scope = Example();
+        var adjusted = KsFinancialPolicy.Calculate(100m, 20m, 0m, 0m, 22m, true, 5);
+        var acts = new[]
+        {
+            Act(1, "1", new DateTime(2025, 12, 31), 122m, 100m, 22m, 10),
+            Act(2, "2.1", new DateTime(2026, 1, 22), adjusted.Gross,
+                adjusted.Ks3Net, adjusted.Vat, 10) with { VatOnTop = true, GrossAdjustmentCents = 5 },
+            Act(3, "2.2", new DateTime(2026, 1, 22), 120m, 100m, 20m, 11) with { VatRate = 20m },
+            Act(4, "3", new DateTime(2026, 2, 1), 100m, 100m, 0m, 12) with { VatRate = 0m }
+        };
+        var prepared = new KsGroupReport.Prepared(scope with { Acts = acts });
+        var group = prepared.Group("2");
+        Assert.Equal(266.45m, group.PeriodGross);
+        Assert.Equal(220.05m, group.PeriodNet);
+        Assert.Equal(46.40m, group.PeriodVat);
+        Assert.Equal(group.PeriodGross, group.PeriodNet + group.PeriodVat);
+        Assert.Equal(320.05m, group.SinceStartNet);
+        Assert.Equal(220.05m, group.YearNet);
+        var local = prepared.Group("2", selectedDocumentOnly: true);
+        Assert.Equal(120.05m, local.PeriodNet);
+        Assert.Equal(26.40m, local.PeriodVat);
+        var single = prepared.Single(2);
+        Assert.Equal(146.45m, single.PeriodGross);
+        Assert.Equal(120.04m, single.PeriodNet);
+        Assert.Equal(26.41m, single.PeriodVat);
+        Assert.Equal(220.04m, single.SinceStartNet);
+        Assert.Equal(120.04m, single.YearNet);
+        var later = prepared.Group("3");
+        Assert.Equal(266.45m, later.Previous[1].Gross);
+        Assert.Equal(220.05m, later.Previous[1].Net);
+        Assert.Equal(46.40m, later.Previous[1].Vat);
+        Assert.Equal(420.05m, later.SinceStartNet);
+        Assert.Equal(320.05m, later.YearNet);
+    }
+
+    [Fact]
     public void DocumentExportKeepsOnlyLocalCurrentActsButLegalAgreementHistory()
     {
         var scope = Example();

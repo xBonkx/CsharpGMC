@@ -81,9 +81,8 @@ public sealed record KsGroupReport(
                 : current.Acts;
             if (acts.Count == 0)
                 throw new InvalidOperationException("В выбранном документе нет актов этой группы.");
-            // The order of printed sheets is independent of the financial closing date.
-            var lastChronological = acts.OrderBy(a => a.Date).ThenBy(a => a.Id).Last();
-            var end = lastChronological.ExplicitKs3Date ?? lastChronological.Date;
+            // Use the same effective closing date as the overview; printed order is irrelevant.
+            var end = selectedDocumentOnly ? acts.Max(a => a.ExplicitKs3Date ?? a.Date) : current.Date;
             var previous = Enumerable.Range(0, index).Select(PreviousGroup).ToArray();
             var net = acts.Sum(a => a.Ks3Net);
             var cumulative = _scope.Opening?.Cumulative(end,
@@ -95,7 +94,7 @@ public sealed record KsGroupReport(
                     .DefaultIfEmpty(null).Min(),
                 acts.Where(a => a.PeriodTo is not null).Select(a => a.PeriodTo)
                     .DefaultIfEmpty(null).Max(),
-                net, acts.Sum(a => a.Vat), acts.Sum(a => a.Total),
+                net, acts.Sum(a => a.Vat), selectedDocumentOnly ? acts.Sum(a => a.Total) : current.Total,
                 cumulative?.YearGross ?? (net + previous.Where(p => p.Date.Year == end.Year).Sum(p => p.Net) + initial.YearNet),
                 cumulative?.SinceStartGross ?? (net + previous.Sum(p => p.Net) + initial.StartNet),
                 acts, previous, cumulative is not null)
