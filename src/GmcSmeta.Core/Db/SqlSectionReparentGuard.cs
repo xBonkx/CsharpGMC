@@ -13,8 +13,18 @@ internal static class SqlSectionReparentGuard
             SELECT CASE WHEN
               EXISTS(SELECT 1 FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE stage_of=@contract)
               OR EXISTS(SELECT 1 FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) WHERE stage_sys_src=@section)
+              OR EXISTS(SELECT 1 FROM dbo.systems WITH (UPDLOCK,HOLDLOCK)
+                  WHERE id=@section AND stage_sys_src IS NOT NULL)
               OR EXISTS(SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) WHERE p.system_id=@section AND (
                 p.stage_src IS NOT NULL OR
+                -- A component must belong to the same physical section as its root.
+                -- A malformed inbound/outbound parent link changes financial grouping
+                -- outside the moving section even when no procurement row exists.
+                (p.parent_id IS NOT NULL AND NOT EXISTS(
+                    SELECT 1 FROM dbo.positions root WITH (HOLDLOCK)
+                    WHERE root.id=p.parent_id AND root.system_id=@section)) OR
+                EXISTS(SELECT 1 FROM dbo.positions child WITH (HOLDLOCK)
+                    WHERE child.parent_id=p.id AND child.system_id<>@section) OR
                 EXISTS(SELECT 1 FROM dbo.positions src WITH (HOLDLOCK) WHERE src.stage_src=p.id) OR
                 EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=p.id) OR
                 EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=p.id) OR
