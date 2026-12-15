@@ -61,7 +61,15 @@ public sealed class EstimateMutationGuardFeedbackSourceTests
         Assert.DoesNotContain("BumpRevision(", adapter);
         Assert.DoesNotContain("CheckRevision(", adapter);
         Assert.Contains("before != original", adapter);
-        Assert.Contains("after != (before with", adapter);
+        Assert.Contains("var expected = before with", adapter);
+        Assert.Contains("after != expected", adapter);
+        var terminal = Between(adapter, "private SqlWriteReceipt ApplyCore(", "private static SqlWriteValue Value(");
+        Assert.True(terminal.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal) >= 0);
+        Assert.True(terminal.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal) <
+            terminal.IndexOf("var after = Read(", StringComparison.Ordinal));
+        var executor = Source("GmcSmeta.Core", "Db/SqlWriteExecutor.cs");
+        Assert.Contains("adapter is SqlServerWorkspace.SqlContractLockCommand estimateSignature", executor);
+        Assert.Contains("estimateSignature.ApplyAndRecord(conn, tx, intent)", executor);
         Assert.Contains("SqlWriteBinaryCodec.Scalar", adapter);
         Assert.Contains("includeContent: false", adapter);
         Assert.Contains("signature.ReadReceiptValues", Source("GmcSmeta.App", "EstimateView.ScopedStructure.cs"));

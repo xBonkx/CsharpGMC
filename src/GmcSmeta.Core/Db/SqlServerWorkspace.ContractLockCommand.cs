@@ -232,7 +232,13 @@ public static partial class SqlServerWorkspace
         public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
         public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-        public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+        public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+            ApplyCore(conn, tx, intent, record: false);
+
+        internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+            ApplyCore(conn, tx, intent, record: true);
+
+        private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool record)
         {
             RequireIntent(intent);
             var before = Read(conn, tx, original.ContractId, original.Epoch, default, includeContent: true);
@@ -240,14 +246,22 @@ public static partial class SqlServerWorkspace
                 throw new SqlWriteDependencyException("Смета или подпись изменились после подтверждения.");
             var changed = ApplyContractLocked(conn, tx, original.ContractId, desired, user, at)
                 ?? throw new DBConcurrencyException("Состояние подписи изменилось.");
-            // The common DML includes the business audit. The exact native
-            // postimage below is after both DML and audit, before journal/COMMIT.
-            var after = Read(conn, tx, original.ContractId, original.Epoch, default, includeContent: true);
-            if (after != (before with { Locked = desired, LockedBy = user, LockedAt = at }) ||
-                changed.Locked != after.Locked || changed.LockedBy != after.LockedBy || changed.LockedAt != after.LockedAt)
+            var expected = before with { Locked = desired, LockedBy = user, LockedAt = at };
+            if (changed.Locked != expected.Locked || changed.LockedBy != expected.LockedBy ||
+                changed.LockedAt != expected.LockedAt)
                 throw new DBConcurrencyException("Подпись или содержание сметы не подтверждены.");
-            return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,
-                Value(before, c.Target.Field), Value(after, c.Target.Field))));
+            // Like the KS signature writer, provisionally record the exact
+            // requested receipt before the existing terminal native read.
+            // If any audit/journal trigger changes the graph, rollback removes
+            // both the business mutation and receipt in this transaction.
+            var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,
+                Value(before, c.Target.Field), Value(expected, c.Target.Field))));
+            if (record)
+                SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            var after = Read(conn, tx, original.ContractId, original.Epoch, default, includeContent: true);
+            if (after != expected)
+                throw new DBConcurrencyException("Подпись или содержание сметы не подтверждены.");
+            return receipt;
         }
 
         private static SqlWriteValue Value(Original original, string field) => field switch
