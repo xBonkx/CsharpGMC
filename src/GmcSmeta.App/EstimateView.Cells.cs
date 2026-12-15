@@ -110,7 +110,7 @@ public partial class EstimateView
             return;
         }
         if (e.Row.Item is not EditableEstimateRow row || row.IsSystem) return;
-        if (!ResolveEstimateFormulaEdit(e)) { e.Cancel = true; return; }
+        if (!ResolveEstimateFormulaEdit(e, out var formulaUnchanged)) { e.Cancel = true; return; }
         if (_inlineStageColumns.Contains(e.Column))
         {
             if (FindTextBox(e.EditingElement) is not { } stageEditor ||
@@ -159,8 +159,14 @@ public partial class EstimateView
                 _scopedAreaEdit = null;
                 return;
             }
+            if (formulaUnchanged)
+            {
+                EndEstimateFormulaEdit();
+                return;
+            }
             e.Cancel = !TrySubmitScopedCell(row, field, input);
             if (!e.Cancel && field == "area_manual") _scopedAreaEdit = null;
+            if (!e.Cancel && IsEstimateFormulaColumn(e.Column)) EndEstimateFormulaEdit();
             return;
         }
         if (field == "area_manual" &&
