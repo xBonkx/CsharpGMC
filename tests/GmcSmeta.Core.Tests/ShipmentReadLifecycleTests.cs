@@ -19,6 +19,8 @@ public sealed class ShipmentReadLifecycleTests
         Assert.ThrowsAny<OperationCanceledException>(() =>
             SqlServerShipments.IssuableRows(conn, 1, token: cancellation.Token));
         Assert.ThrowsAny<OperationCanceledException>(() =>
+            SqlServerShipments.ReadObjectCandidates(conn, 1, cancellation.Token));
+        Assert.ThrowsAny<OperationCanceledException>(() =>
             SqlServerShipments.LinesOf(conn, 1, token: cancellation.Token));
     }
 
@@ -39,7 +41,19 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("requestedId: _resumeShipmentId, reuseObject: true, requiredReadback: false", loader);
         Assert.Contains("token.IsCancellationRequested || generation != _loadGeneration", loader);
         Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", loader);
-        Assert.Contains("SqlServerShipments.IssuableRows(conn, _objectId, token: token, transaction: transaction)", loader);
+        Assert.Contains("SqlServerShipments.ReadObjectCandidates(conn, _objectId, token, transaction)", loader);
+        var core = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerShipments.cs"));
+        var batchStart = core.IndexOf("public static (List<ShipmentDocument> Documents, List<IssuableRow> Candidates) ReadObjectCandidates", StringComparison.Ordinal);
+        var batchEnd = core.IndexOf("private static List<IssuableRow> ReadIssuableRows", batchStart, StringComparison.Ordinal);
+        var batch = core[batchStart..batchEnd];
+        Assert.Contains("CreateIssuableReadCommand(conn, objectId)", batch);
+        Assert.Contains("ShipmentDocumentsSql +", batch);
+        Assert.Contains("cmd.Transaction = transaction;", batch);
+        Assert.Equal(1, batch.Split("SqlReadCancellation.ExecuteReader(cmd, token)", StringSplitOptions.None).Length - 1);
+        Assert.Contains("ReadShipmentDocuments(reader, token)", batch);
+        Assert.Contains("!reader.NextResult() || reader.FieldCount != 13", batch);
+        Assert.Contains("ReadIssuableRows(reader, token)", batch);
+        Assert.Contains("if (reader.NextResult()) throw", batch);
         Assert.Contains("StopScopedShipmentTimer();", pane);
         Assert.Contains("CancelOrdinaryShipmentRead();", pane);
         Assert.Contains("await ReloadAsync(preserveStatus: true)", pane);
@@ -101,7 +115,8 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("_needsReloadAfterAttach = true;", poll);
         Assert.Contains("_scopedShipmentPoll?.Cancel();", pane);
         Assert.Contains("StartScopedShipmentTimer();", pane);
-        Assert.Contains("DocumentsOf(conn, _objectId, token, transaction)", loader);
+        Assert.Contains("var (documents, candidates) = shipments.Count == 0", loader);
+        Assert.DoesNotContain("DocumentsOf(conn, _objectId, token, transaction)", loader);
         Assert.Contains("if (!ReadAdmissionCurrent)", loader);
     }
 }
