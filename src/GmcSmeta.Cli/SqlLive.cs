@@ -85,6 +85,7 @@ public static class SqlLive
     private static int Smoke(string connectionString)
     {
         using var conn = SqlServerDatabase.Open(connectionString);
+        SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
         var ids = new List<long>();
         using (var cmd = new SqlCommand("SELECT id FROM dbo.contracts ORDER BY [order], id", conn))
         using (var r = cmd.ExecuteReader())
@@ -140,6 +141,7 @@ public static class SqlLive
 
         using (var conn = SqlServerDatabase.Open(connectionString))
         {
+            SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
             Check(true, "обычная запись v31 разрешена для " + conn.Database);
             Console.WriteLine($"База: {conn.Database}, схема 31, обычный Open");
         }
@@ -300,10 +302,9 @@ public static class SqlLive
         using var conn = SqlServerDatabase.Open(connectionString);
         Console.WriteLine($"База: {conn.Database}, документ: {contractId}");
 
+        var revision = SqlServerDatabase.Revision(conn);
         var before = ContractShape(conn, contractId);
         Console.WriteLine($"До:       {before.Summary}");
-
-        var revision = SqlServerDatabase.Revision(conn);
         SqlServerWorkspace.DeleteContract(connectionString, contractId, revision);
         Console.WriteLine("Удалён (копия в корзине).");
 
@@ -336,10 +337,9 @@ public static class SqlLive
         using var conn = SqlServerDatabase.Open(connectionString);
         Console.WriteLine($"База: {conn.Database}, объект: {objectId}");
 
+        var revision = SqlServerDatabase.Revision(conn);
         var before = ObjectShape(conn, objectId);
         Console.WriteLine($"До:       {before.Summary}");
-
-        var revision = SqlServerDatabase.Revision(conn);
         SqlServerWorkspace.DeleteObject(connectionString, objectId, revision);
         Console.WriteLine("Удалён (копия в корзине).");
 
