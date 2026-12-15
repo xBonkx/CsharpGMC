@@ -62,6 +62,11 @@ internal static class PreviewGridPaste
             if (grid.Items[cell.Row] is not T item) return false;
             if (columns[cell.Column] is not DataGridTextColumn column || column.IsReadOnly ||
                 column.Binding is not Binding binding || binding.Mode is not (BindingMode.Default or BindingMode.TwoWay) ||
+                // Direct setters implement the row binding only; a retargeted or
+                // converted binding is not equivalent to this raw DTO write.
+                binding.Source is not null || !string.IsNullOrEmpty(binding.ElementName) ||
+                binding.RelativeSource is not null || binding.Converter is not null ||
+                !string.IsNullOrEmpty(binding.XPath) ||
                 binding.Path?.Path is not string propertyName || !editableProperties.Contains(propertyName))
             { error = "В диапазоне есть недоступная для редактирования колонка."; return false; }
             var property = typeof(T).GetProperty(propertyName);

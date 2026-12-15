@@ -86,6 +86,22 @@ public sealed class ProcurementPreviewLayoutSourceTests
     }
 
     [Fact]
+    public void RangePasteRefusesBindingsThatWriteOutsideThePreviewRow()
+    {
+        var source = Source("PreviewGridPaste.cs");
+        var gate = source.IndexOf("binding.Source is not null", StringComparison.Ordinal);
+        var plan = source.IndexOf("ClipboardRangePlan.TryCreate<", StringComparison.Ordinal);
+        var mutation = source.IndexOf("target.Property.SetValue(", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && plan > gate && mutation > plan);
+        var validation = source[gate..plan];
+        Assert.Contains("!string.IsNullOrEmpty(binding.ElementName)", validation);
+        Assert.Contains("binding.RelativeSource is not null", validation);
+        Assert.Contains("binding.Converter is not null", validation);
+        Assert.Contains("!string.IsNullOrEmpty(binding.XPath)", validation);
+        Assert.Contains("return false;", validation);
+    }
+
+    [Fact]
     public void RangePasteCannotRestoreSelectionIntoASupersedingView()
     {
         var source = Source("PreviewGridPaste.cs");

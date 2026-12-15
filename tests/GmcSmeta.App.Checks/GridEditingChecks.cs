@@ -157,6 +157,14 @@ internal static class GridEditingChecks
                 rows[0].Name == "A" && rows[0].Quantity == 1, "Invalid last cell must not change earlier fields");
             Require(!PreviewGridPaste.TryApply<PreviewRow>(grid, "X\t3\tlocked", allow, out _) &&
                 rows[0].Name == "A", "Locked target must refuse whole rectangle");
+            var remote = new PreviewRow { Quantity = 99 };
+            var rowQuantityBinding = qty.Binding;
+            qty.Binding = new Binding(nameof(PreviewRow.Quantity)) { Mode = BindingMode.TwoWay, Source = remote };
+            Require(!PreviewGridPaste.TryApply<PreviewRow>(grid, "X\t3", allow, out _) &&
+                rows[0].Name == "A" && rows[0].Quantity == 1 && remote.Quantity == 99,
+                "A retargeted later cell must not change any preview or external row");
+            qty.Binding = rowQuantityBinding;
+            grid.CurrentCell = new DataGridCellInfo(rows[0], name);
             Require(PreviewGridPaste.TryApply<PreviewRow>(grid, "Z\t3,25\r\nY\t4", allow, out var error),
                 "Valid preview paste: " + error);
             Require(rows[0].Name == "Z" && rows[0].Quantity == 3.25m && rows[1].Name == "Y" &&
