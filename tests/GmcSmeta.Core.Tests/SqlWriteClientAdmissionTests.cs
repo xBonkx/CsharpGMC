@@ -347,6 +347,31 @@ public sealed class SqlWriteClientAdmissionTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OwnedStartupAndReconnectRejectAmbientTransactionsBeforeTransport(bool enlist)
+    {
+        const string nonce = "90abcdef1234567890abcdef12345678";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_90abcdef1234;Integrated Security=True;";
+        var connection = new SqlConnectionStringBuilder(cs) { Enlist = enlist }.ConnectionString;
+        var epoch = Guid.NewGuid();
+        SqlWorkspaceStartupAdmission.RequireTarget(connection, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, epoch);
+        using var scope = new System.Transactions.TransactionScope(
+            System.Transactions.TransactionScopeOption.RequiresNew,
+            System.Transactions.TransactionScopeAsyncFlowOption.Enabled);
+        const string reason = "S-1 owned fixtures require an explicit local transaction, not an ambient transaction.";
+        Assert.Equal(reason, Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(connection, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, epoch)).Message);
+        Assert.Equal(reason, Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection, nonce)).Message);
+        Assert.Equal(reason, Assert.Throws<InvalidOperationException>(() =>
+        {
+            _ = SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce,
+                (_, _, _) => 0, default);
+        }).Message);
+    }
+
+    [Theory]
     [InlineData("90abcdef1234567890ABCDEF12345678", "90abcdef1234")]
     [InlineData("90abcdef1234567890abcdef12345678 ", "90abcdef1234")]
     [InlineData("00000000000000000000000000000000", "000000000000")]
