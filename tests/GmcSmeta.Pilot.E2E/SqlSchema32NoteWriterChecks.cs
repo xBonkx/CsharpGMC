@@ -622,6 +622,107 @@ internal static class SqlSchema32NoteWriterChecks
         }
         Pass("s1_schema32_excluded_row_refuses_note_capture_review_and_projection");
 
+        // A customer's note does not own prices, procurement or allocation.
+        // Permit the actual note-only KP route without widening numeric capture.
+        var purchasedId = row+400;
+        SqlNoteWriteBaseline CaptureEstimateNote(long id) =>
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(contract,id)],estimateNoteOnly:true).Single();
+        var purchasedNote = CaptureEstimateNote(purchasedId);
+        Check(purchasedNote.EstimateNoteOnly && purchasedNote.ParentId is null,
+            "Purchased position missing estimate-note identity.");
+        try
+        {
+            _=Capture(purchasedId);
+            throw new Exception("Narrow plain capture unexpectedly admitted procurement.");
+        }
+        catch(SqlWriteDependencyException) { }
+        using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var notes=SqlPlainPositionRead.ReadSchema32Notes(conn,tx,
+                [(contract,purchasedId),(contract,row+210),(otherContract,otherRow)],
+                estimateNoteOnly:true,allowIneligible:true);
+            Check(notes.Count==1 && notes[0].PositionId==purchasedId &&
+                notes[0].OriginalNote.Equals(purchasedNote.OriginalNote),
+                "Estimate note projection admitted excluded/foreign row.");
+            tx.Commit();
+        }
+        var purchasedWrite=Make(purchasedNote,session,"Purchased position note");
+        var purchasedAck=Execute(purchasedWrite);
+        Check(SqlWriteReceipt.IsConfirmed(session,purchasedWrite.Intent,purchasedAck),
+            "Note-only purchase-linked write was not confirmed.");
+        var clearPurchased=Make(CaptureEstimateNote(purchasedId),session,"");
+        var clearPurchasedAck=Execute(clearPurchased);
+        Check(SqlWriteReceipt.IsConfirmed(session,clearPurchased.Intent,clearPurchasedAck) &&
+            Equals(CaptureEstimateNote(purchasedId).OriginalNote.Value,""),
+            "Note-only purchase-linked clear failed.");
+        var undoPurchasedClear=clearPurchased.CreateInverse(session,clearPurchasedAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoPurchasedClear.Intent,Execute(undoPurchasedClear)),
+            "Note-only clear inverse failed.");
+        var undoPurchasedWrite=purchasedWrite.CreateInverse(session,purchasedAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoPurchasedWrite.Intent,Execute(undoPurchasedWrite)) &&
+            CaptureEstimateNote(purchasedId).OriginalNote.Equals(purchasedNote.OriginalNote),
+            "Note-only original native value not restored.");
+        Pass("s1_schema32_estimate_note_purchase_linked_capture_clear_undo");
+
+        // A component and its parent share the exact owner/system, but each
+        // note has its own field scope. Do not copy the wider identity into
+        // a price/formula command or change the component's parent.
+        long childId, parentId;
+        using (var componentTx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,componentTx,nonce);
+            using (var componentQuery=new SqlCommand("""
+                SELECT p.id,p.parent_id FROM dbo.positions p
+                JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@doc AND p.name=N'Position child A';
+                """,conn,componentTx))
+            {
+                componentQuery.Parameters.Add("@doc",SqlDbType.BigInt).Value=reorderContract;
+                using var componentReader=componentQuery.ExecuteReader();
+                Check(componentReader.Read(),"Missing existing component fixture.");
+                childId=SqlInteger.ReadInt64(componentReader,0);
+                parentId=SqlInteger.ReadInt64(componentReader,1);
+                Check(!componentReader.Read(),"Ambiguous component fixture.");
+            }
+            componentTx.Commit();
+        }
+        SqlNoteWriteBaseline ComponentNote(long id) =>
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(reorderContract,id)],estimateNoteOnly:true).Single();
+        var childOriginal=ComponentNote(childId);
+        var parentOriginal=ComponentNote(parentId);
+        Check(childOriginal.ParentId==parentId && parentOriginal.ParentId is null &&
+            childOriginal.SystemId==parentOriginal.SystemId,
+            "Component note did not capture its exact parent and system.");
+        try
+        {
+            _=new SqlScopedNumericCell(childOriginal,SqlPositionNumericField.Quantity,
+                SqlWriteValue.From(1d),SqlWriteValue.From(null));
+            throw new Exception("Component note evidence admitted a numeric cell.");
+        }
+        catch(ArgumentException) { }
+        var componentWrite=Make(childOriginal,session,"Component note");
+        var parentWrite=Make(parentOriginal,peer,"Parent note");
+        Check(!componentWrite.PrepareScope(componentWrite.Intent).ConflictsWith(parentWrite.PrepareScope(parentWrite.Intent)),
+            "Independent component/parent notes acquired conflicting logical scopes.");
+        var componentAck=Execute(componentWrite);
+        var parentAck=Execute(parentWrite);
+        Check(SqlWriteReceipt.IsConfirmed(session,componentWrite.Intent,componentAck) &&
+            SqlWriteReceipt.IsConfirmed(peer,parentWrite.Intent,parentAck) &&
+            ComponentNote(childId).ParentId==parentId,
+            "Independent component/parent note edits failed.");
+        var undoComponent=componentWrite.CreateInverse(session,componentAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoComponent.Intent,Execute(undoComponent)) &&
+            ComponentNote(childId).OriginalNote.Equals(childOriginal.OriginalNote) &&
+            Equals(ComponentNote(parentId).OriginalNote.Value,"Parent note"),
+            "Component inverse modified the parent's peer note.");
+        var undoParent=parentWrite.CreateInverse(peer,parentAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,undoParent.Intent,Execute(undoParent)) &&
+            ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
+            SqlServerDatabase.Revision(conn)==rev,
+            "Note-only component or parent changed unrelated state/revision.");
+        Pass("s1_schema32_estimate_note_component_parent_independent_history");
+
         // One admitted Snapshot across the whole large eligibility selection.
         // Compare with the previous per-chunk selection, including the
         // excluded row, foreign contract and an eligible row past the boundary.

@@ -91,6 +91,8 @@ internal static class SqlNoteWriteSql
         // audit triggers in the same transaction, including no-op members.
         var actualJoin = SqlPlainPositionWriteIdentity.FinalJoin(originals[0].Schema32Fixture,
             field is not ("cost_note" or "cost_color"), originals[0].Schema32Fixture);
+        if (originals[0].EstimateNoteOnly)
+            actualJoin += " " + SqlPlainPositionRead.EstimateNoteFinalEligibility;
         sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}] FROM @actual a {actualJoin} ORDER BY a.id;");
         command.CommandText = sql.ToString();
         using var reader = command.ExecuteReader();

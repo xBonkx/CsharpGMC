@@ -893,6 +893,40 @@ internal static class SqlSchema32StructuralChecks
             "Allocation, components, formula or derived money not confirmed.");
         Check(Execute(staleAllocation.Intent,staleAllocation).State==SqlWriteExecutionState.Rejected,
             "Stale stage allocation applied.");
+
+        // A note on the full KP is the existing scalar business operation.
+        // Allocation holds an exclusive state fence for the full document;
+        // it must not copy a racing source note into stage/rest.
+        var linkedOriginal=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            [(creationParent,allocationSource)],estimateNoteOnly:true).Single();
+        var linkedEdit=SqlSchema32NoteCommand.Create(nonce,linkedOriginal,Guid.NewGuid(),peer,"S1 linked source note");
+        Check(allocate.PrepareScope(allocate.Intent).ConflictsWith(linkedEdit.PrepareScope(linkedEdit.Intent)),
+            "Stage allocation and source note lacked a shared transaction fence.");
+        string LinkedStageNotes()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT (SELECT p.id,p.note FROM dbo.positions p
+                    JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id IN(@stage,@rest)
+                    ORDER BY p.id FOR JSON PATH, INCLUDE_NULL_VALUES);
+                """,conn,tx);
+            cmd.Parameters.Add("@stage",SqlDbType.BigInt).Value=createdId;
+            cmd.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+            return (string)SqlReadCancellation.Scalar(cmd,ct)!;
+        },default));
+        var linkedBefore=LinkedStageNotes();
+        var linkedAck=Applied(linkedEdit.Intent,linkedEdit);
+        Check(LinkedStageNotes()==linkedBefore &&
+            Equals(SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+                [(creationParent,allocationSource)],estimateNoteOnly:true).Single().OriginalNote.Value,"S1 linked source note"),
+            "Source note changed stage/rest or was not confirmed.");
+        var linkedInverse=linkedEdit.CreateInverse(peer,linkedAck,Guid.NewGuid());
+        Applied(linkedInverse.Intent,linkedInverse);
+        Check(LinkedStageNotes()==linkedBefore &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+                [(creationParent,allocationSource)],estimateNoteOnly:true).Single().OriginalNote.Equals(linkedOriginal.OriginalNote),
+            "Source note inverse changed stage/rest or lost native evidence.");
+        Pass("s1_schema32_estimate_note_stage_source_fence_and_history");
         SqlStageTargetCommand Proportional(Guid owner)=>SqlStageTargetCommand.CreateMoneyOwnedSchema32(
             nonce,Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,creationParent,createdId)),
             999m,999m,null,Guid.NewGuid(),owner);

@@ -270,21 +270,31 @@ public partial class EstimateView
             document.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
             document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
             includeEstimateFields: !document.Locked, includeCostNote: includeCostNote, expectedEpoch: expectedEpoch,
-            maxRows: EstimateDragPlan.MaxPositions);
+            maxRows: EstimateDragPlan.MaxPositions,
+            estimateNoteIds: document.Locked ? null : document.Rows
+                .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id));
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, IEnumerable<long> candidates, SqlPositionFeedFields fields, CancellationToken token,
         bool includeEstimateFields = false, bool includeCostNote = false, Guid? expectedEpoch = null,
-        int maxRows = SqlFeedSnapshot.MaxLargeRows)
+        int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
+        if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
+            throw new ArgumentException("Expanded customer notes require the displayed unsigned estimate Snapshot.");
         var ids = candidates.Distinct().Take(maxRows + 1).ToArray();
+        var noteIds = estimateNoteIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         // Internal material notes use the same owned note adapter, without
         // fetching the unrelated customer note in the materials projection.
         var admission = includeCostNote ? fields | SqlPositionFeedFields.Note : fields;
-        if (ids.Length == 0 || ids.Length > maxRows ||
-            !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, admission, token)) return null;
+        if (ids.Length > maxRows) return null;
+        var primaryAdmitted = ids.Length != 0 &&
+            SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, admission, token);
+        var noteAdmitted = noteIds.Length > 0 && noteIds.Length <= maxRows &&
+            ((primaryAdmitted && (fields & SqlPositionFeedFields.Note) != 0) ||
+             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token));
+        if (!primaryAdmitted && !noteAdmitted) return null;
         var notes = new Dictionary<long, SqlNoteWriteBaseline>();
         var numbers = new Dictionary<(long, string), SqlScopedNumericCell>();
         var additionalText = new Dictionary<(long, string), SqlNoteWriteBaseline>();
@@ -293,9 +303,10 @@ public partial class EstimateView
         {
             // One provenance check for all bounded eligibility chunks; repack
             // the complete eligible set instead of leaving a tail per chunk.
-            var eligible = SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
+            var eligible = primaryAdmitted ? SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
                 ids.Select(id => ((long)contractId, id)).ToArray(), token,
-                allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields).ToArray();
+                allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields).ToArray()
+                : Array.Empty<long>();
             foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
             {
                 var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
@@ -319,6 +330,24 @@ public partial class EstimateView
                 foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
                     numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
             }
+            // Only rows missing the strict combined projection need a
+            // note-only read, with the same snapshot and text budget.
+            if (noteAdmitted)
+            {
+                if (!primaryAdmitted) SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+                foreach (var chunk in noteIds.Where(id => !notes.ContainsKey(id)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                {
+                    token.ThrowIfCancellationRequested();
+                    foreach (var note in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
+                        chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget,
+                        estimateNoteOnly: true, allowIneligible: true))
+                    {
+                        if (note.ProtocolEpoch != expectedEpoch)
+                            throw new SqlWriteDependencyException("Изменилось поколение исходных примечаний S-01.");
+                        notes.Add(note.PositionId, note);
+                    }
+                }
+            }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication
         return new(notes, numbers, additionalText);
@@ -329,7 +358,7 @@ public partial class EstimateView
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||
             _visibleEstimateMode != "estimate" || _inlineStagesOn || _scopedCells is not { } originals ||
-            field is null || row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp ||
+            field is null || row.IsSystem || ((row.IsSub || row.IsAreaSummary) && field != "note") || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos",
