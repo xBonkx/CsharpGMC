@@ -60,10 +60,13 @@ public static class SqlServerCostTotals
         SqlWriteFeedCursor Cursor, IReadOnlySet<string> EnabledKinds);
 
     internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(string connection, string nonce,
-        int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default) =>
+        int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default,
+        SqlWriteFeedCursor? observed = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            if (observed is not null && !cursor.IsCompletedContinuationOf(observed))
+                throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
             var kinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
             return ReadOwnedTotals(conn, tx, contractId, cursor, kinds, ct);
         }, token);
@@ -75,7 +78,8 @@ public static class SqlServerCostTotals
         {
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: observed, probeKinds: kinds);
-            var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)
+            var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
+                (observed is null || checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 ? ReadOwnedTotals(conn, tx, contractId, checkpoint.Cursor, checkpoint.EnabledKinds, ct) : null;
             return (Checkpoint: checkpoint, Data: data);
         }, token);
