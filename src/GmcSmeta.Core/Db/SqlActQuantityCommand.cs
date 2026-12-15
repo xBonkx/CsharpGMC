@@ -278,18 +278,18 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce,
         long contractId, long actId, IEnumerable<long> positionIds, CancellationToken token = default,
-        bool fullFormulaScope=false,long? extraTarget=null)
+        bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null)
     {
         var selected = Selection(positionIds,fullFormulaScope);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
             (conn, tx, ct) => Read(conn, tx, contractId, actId, selected, ct,fullFormulaScope,
-                extraTargets:extraTarget is long id ? new[]{id} : null), token);
+                extraTargets:extraTargets), token);
     }
 
-    // Only the explicit extra editor needs an additional native witness.
+    // Only explicitly selected extra rows need an additional native witness.
     // The full ordinary graph otherwise captures only existing linked dependents.
     internal static Task<Original> CaptureForExtraSheetAsync(string cs,string nonce,long contractId,long actId,
-        SqlServerActs.ActSheetData displayed,Guid epoch,long extraTarget,CancellationToken token=default)
+        SqlServerActs.ActSheetData displayed,Guid epoch,IReadOnlyCollection<long> extraTargets,CancellationToken token=default)
         =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             if(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=epoch ||
@@ -297,7 +297,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     SqlActSignatureCommand.Digest(displayed))
                 throw new SqlWriteDependencyException("Отображаемая КС изменилась. Обновите её перед правкой.");
             var ids=displayed.Positions.Where(p=>!p.OutOfKp).Select(p=>p.PositionId).ToArray();
-            return Read(conn,tx,contractId,actId,ids,ct,fullFormulaScope:true,extraTargets:new[]{extraTarget});
+            return Read(conn,tx,contractId,actId,ids,ct,fullFormulaScope:true,extraTargets:extraTargets);
         },token);
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
