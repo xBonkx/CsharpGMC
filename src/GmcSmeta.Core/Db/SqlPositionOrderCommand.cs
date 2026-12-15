@@ -117,6 +117,25 @@ internal sealed class SqlPositionOrderOriginal
         SystemId==other.SystemId && SystemParent==other.SystemParent && SystemStageSource==other.SystemStageSource &&
         Entries.SequenceEqual(other.Entries);
 
+    // Receipt comparison owns the changed order values. Compare the complete
+    // remaining native structure, including the one intended parent change.
+    internal bool MatchesReadbackScope(SqlPositionOrderOriginal current, SqlWriteChange? parentChange = null)
+    {
+        if(current.Identity!=Identity || current.SystemId!=SystemId ||
+            current.SystemParent!=SystemParent || current.SystemStageSource!=SystemStageSource ||
+            current.Entries.Count!=Entries.Count) return false;
+        for(var i=0;i<Entries.Count;i++)
+        {
+            var before=Entries[i];
+            var after=current.Entries[i];
+            var parent=parentChange is not null && parentChange.Target.Id==before.Id
+                ? (long?)parentChange.Desired.Value : before.ParentId;
+            if(after.Id!=before.Id || after.ParentId!=parent ||
+                after.StageSource!=before.StageSource || after.Outside!=before.Outside) return false;
+        }
+        return true;
+    }
+
     internal SqlPositionOrderOriginal Advance(SqlWriteReceipt receipt)
     {
         var orders=receipt.Changes.ToDictionary(c=>c.Target.Id,c=>Convert.ToInt32(c.After.Value));
@@ -209,20 +228,8 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
     // Readback reuses the already loaded complete native tree. The receipt
     // comparison proves every order; this proves all non-order dependencies,
     // including membership added or removed after our confirmed COMMIT.
-    internal bool MatchesReadbackScope(SqlPositionOrderOriginal current)
-    {
-        if(current.Identity!=original.Identity || current.SystemId!=original.SystemId ||
-            current.SystemParent!=original.SystemParent || current.SystemStageSource!=original.SystemStageSource ||
-            current.Entries.Count!=original.Entries.Count) return false;
-        for(var i=0;i<original.Entries.Count;i++)
-        {
-            var before=original.Entries[i];
-            var after=current.Entries[i];
-            if(after.Id!=before.Id || after.ParentId!=before.ParentId ||
-                after.StageSource!=before.StageSource || after.Outside!=before.Outside) return false;
-        }
-        return true;
-    }
+    internal bool MatchesReadbackScope(SqlPositionOrderOriginal current) =>
+        original.MatchesReadbackScope(current);
 
     private void RequireIntent(SqlWriteIntent intent)
     {
