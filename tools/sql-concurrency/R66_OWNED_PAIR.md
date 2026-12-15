@@ -27,8 +27,15 @@ different fresh fixtures, all 30 measured pairs and their exact predecessor,
 requested and confirmed values, the raw host intervals, and each of the 62
 observed write-provider IDs (hashed, including warmup). A version-1 report does
 not contain per-operation ownership evidence and is refused, not upgraded.
-Incomplete or failed reports are refused. No SQL waits, transaction overlap,
-environment equivalence, speedup or rollout readiness is inferred.
+Incomplete or failed reports are refused. Both arms must have distinct write
+transport hashes across all 62 coordinates, including warmup; relabeling a
+fixture or a coordinate does not make reused evidence independent. Source SHA,
+nonce and transport hashes must be canonical strings, not coercible JSON arrays;
+zero SHA and nonce are refused. The paired envelope must have empty ordinary
+metrics/samples/protocol results and null serial-note evidence, as emitted by
+the paired-only producer. The raw provider sample container is required but its
+contents are not treated as paired phase evidence. No SQL waits, transaction
+overlap, environment equivalence, speedup or rollout readiness is inferred.
 
 ## Metric scope and budget eligibility (R66.03)
 
@@ -51,8 +58,10 @@ original+write provider commands (COMMIT separate), complete end-to-end and
 UI phases, actual resource/lock evidence, and correctness. A single diagnostic
 must not substitute for the paired benchmark or revise those budgets.
 
-Offline validation: Node 22.16.0, 27 synthetic replay scenarios and two CLI
-scenarios (valid diagnostic and same-catalog refusal), syntax and diff checks.
-No Windows, .NET build, SQL, WPF, or live performance measurements performed.
+Offline validation: Node 22.16.0, 47 synthetic replay scenarios (including
+cross-arm transport replay, exact string identity, mixed-mode refusal and valid
+transport ordering) and five CLI scenarios (valid BOM report and four refusals),
+syntax and diff checks. No Windows, .NET build, SQL, WPF, or live performance
+measurements performed.
 Context7 quota exhausted; MDN numeric sort and safe-integer documentation
 checked; percentile convention reused from the existing BenchmarkStatistics.
