@@ -78,6 +78,11 @@ public partial class EstimateView
 
     private void EstimateGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        if (_estimateProjectionPublishing || _estimateReadbackPublishing)
+        {
+            e.Cancel = true;
+            return;
+        }
         if (e.Row.Item is not EditableEstimateRow row) { e.Cancel = true; return; }
         if (row.IsPendingInsert)
         {
