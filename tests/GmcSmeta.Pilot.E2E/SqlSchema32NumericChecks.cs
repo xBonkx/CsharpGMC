@@ -765,6 +765,19 @@ internal static class SqlSchema32NumericChecks
         // Manual area uses the same scalar CAS and own receipt, with no
         // physical formula-map write or parent/summary side effects.
         var areaOriginal = Read(id, SqlPositionNumericField.ManualArea);
+        // Pure command construction only: synthetic historical FLOAT evidence
+        // is not a displayed original and must never be dispatched to SQL.
+        // Old imported values may exceed decimal's range or have sub-decimal precision.
+        foreach (var historical in new[] { 1e30, 1e-40, 3.1234567890123457 })
+        {
+            var historicalValue = SqlWriteValue.From(historical);
+            var historicalArea = areaOriginal.WithConfirmedValues(historicalValue, SqlWriteValue.From(null));
+            var historicalClear = Make(historicalArea, "");
+            Check(historicalClear.Intent.Changes.Count == 1 &&
+                historicalClear.Intent.Changes[0].Expected.Equals(historicalValue) &&
+                historicalClear.Intent.Changes[0].Desired.Value is null,
+                "Manual area command lost exact historical FLOAT or NULL.");
+        }
         var faultArea = Make(areaOriginal, "17");
         RejectPostTrigger(faultArea.Intent,faultArea,"""
             CREATE TRIGGER dbo.s1_fixture_area_after_audit ON dbo.change_log AFTER INSERT AS
@@ -801,6 +814,14 @@ internal static class SqlSchema32NumericChecks
         var clearAreaAck = Applied(clearArea);
         Check(Read(id, SqlPositionNumericField.ManualArea).Price.Value is null,
             "Manual area clear must retain SQL NULL.");
+        // A manual zero is not automatic area (SQL NULL). Both transitions
+        // must be exact and inverse must restore the previous nullable value.
+        var zeroArea = Make(Read(id, SqlPositionNumericField.ManualArea), "0");
+        var zeroAreaAck = Applied(zeroArea);
+        Value(id, SqlPositionNumericField.ManualArea, 0d);
+        Applied(zeroArea.CreateInverse(session,zeroAreaAck,Guid.NewGuid()));
+        Check(Read(id, SqlPositionNumericField.ManualArea).Price.Value is null,
+            "Undo of manual zero must restore automatic area (SQL NULL).");
         var areaUndo = clearArea.CreateInverse(session,clearAreaAck,Guid.NewGuid());
         var areaUndoAck = Applied(areaUndo);
         Value(id, SqlPositionNumericField.ManualArea, 3d);
