@@ -40,6 +40,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // The entire physical JSON column still serializes its short read/patch/write.
         // This is a physical lock, NOT an expected whole-map value in the intent.
         scope = new(originals.SelectMany(o => SqlPlainPositionRead.IdentityScopes(o.Identity))
+            .Concat(originals.Where(o => o.Identity.ComponentNumeric).SelectMany(o =>
+                new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership }.Select(role =>
+                    new SqlWriteScopeRequest(new(SqlWriteEntity.Position, o.Identity.ParentId!.Value, role), SqlWriteLockMode.Shared))))
             .Concat(SqlPositionNumericPolicy.HasFormula(field) ? originals.Select(o => SqlPlainPositionRead.FieldScope(
                 Target(o, "formulas"), SqlWriteLockMode.Exclusive)) : [])
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
@@ -317,6 +320,10 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
         SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false, bool requireInEstimate = false)
     {
+        if (originals.Any(o => o.Identity.ComponentNumeric) &&
+            (fixtureNonce is null || displayGroup is not null && field != SqlPositionNumericField.PurchasePrice))
+            throw new SqlWriteDependencyException("Component numeric writes require owned material scope.");
+        requireInEstimate |= originals.Any(o => o.Identity.ComponentNumeric);
         var column = SqlPositionNumericPolicy.Column(field);
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
         var stride = hasFormula ? 2 : 1;
@@ -444,7 +451,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var targets = originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray();
         var current = FixtureNonce is not null
             ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field,
-                requireInEstimate: RequiresInEstimate, includeMarkupCost: markup)
+                requireInEstimate: RequiresInEstimate, includeMarkupCost: markup,
+                includeComponents: originals.Any(o => o.Identity.ComponentNumeric))
             : SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction, targets, Field, includeMarkupCost: markup);
         var column = SqlPositionNumericPolicy.Column(Field);
         var edits = new SqlPurchasePricePhysicalEdit[originals.Length];
