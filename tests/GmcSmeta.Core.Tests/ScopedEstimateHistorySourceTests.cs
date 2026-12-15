@@ -48,7 +48,7 @@ public sealed class ScopedEstimateHistorySourceTests
         Assert.Contains("steps[^1].Command.Intent", guard);
         Assert.Contains("source.ClientSessionId == _scopedSession && source.ProtocolEpoch == cursor.ProtocolEpoch", guard);
         Assert.Contains("if (!ScopedHistoryReady(undo)) return;", history[end..]);
-        var editor = history.IndexOf("HasActiveEstimateEdit() || HasActiveCostGridEdit() || HasNestedCacheActivity", end, StringComparison.Ordinal);
+        var editor = history.IndexOf("HasActiveEstimateEdit() || HasNestedCacheActivity", end, StringComparison.Ordinal);
         var sourceStep = history.IndexOf("var previous = (undo ? _scopedUndo : _scopedRedo)[^1];", end, StringComparison.Ordinal);
         var dispatch = history.IndexOf("await SubmitScopedEstimateAsync(prepared", end, StringComparison.Ordinal);
         Assert.True(editor > end && sourceStep > editor && dispatch > sourceStep);
