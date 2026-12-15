@@ -960,6 +960,7 @@ public partial class EstimateView
         // rows. Restore only those exact references; never select a deleted row.
         var selected = GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid);
         var current = grid.CurrentCell;
+        var currentItem = GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as MaterialsRow : null;
         var viewport = GridViewportOffsets.Capture(grid);
         // The shared restore checks only the captured live references.
         // No full-result hash set is needed, even for large projections.
@@ -969,8 +970,8 @@ public partial class EstimateView
         bool IsCurrent() => !_detached && _contractId == contract &&
             ReferenceEquals(grid.ItemsSource, source) && !HasGridEdit(grid);
         if (!GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent)) return;
-        if (current.Item is MaterialsRow item)
-            GridSelectionScope.RestoreCurrentCell(grid, item, current.Column);
+        if (currentItem is not null)
+            GridSelectionScope.RestoreCurrentCell(grid, currentItem, current.Column);
         if (IsCurrent()) viewport?.Restore(grid);
     }
 
