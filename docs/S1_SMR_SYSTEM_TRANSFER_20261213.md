@@ -12,3 +12,11 @@
 
 ## Verification and limits
 Source checks and Git commits only. No dotnet/csc/msbuild/sqlcmd available in current container. No build, unit/Pilot/WPF execution or performance measurement. No database access, migration, production writer activation, release or change to active meta.rev. Legacy read/update batching is in the existing transfer route; scoped writer is not connected to WPF. Direct independent editing of individual system amounts and exact incremental client totals after a system-only change remain open, as do structural/linked documents and actual physical lock timing. The source aggregate still scans relevant position values on explicit transfer, and same-document writes are deliberately excluded during the dependent transfer proof/commit. No CODE READY/DONE claimed.
+
+
+### R10.03 — direct system SMR, modal recovery and exact amount boundaries (15.12.2026)
+
+- [11744360](https://github.com/xBonkx/CsharpGMC/commit/11744360ec60d239e04624a83c802834d2522b74): preserve accepted modal input before revalidating the selection; on invalid input or lost owner context record the original contract and system ID through existing cell recovery. The same caption also identifies the target in FIFO recovery. No new SQL, transaction, adapter or FIFO.
+- [eed11922](https://github.com/xBonkx/CsharpGMC/commit/eed11922e2d82bb9bf0c925b98c3586dba222692): extend existing owned Pilot with non-null → NULL → peer zero, stale own inverse rejection, zero no-op receipt, both own inverse operations, untouched peer system and unchanged systems mode. [0b75e951](https://github.com/xBonkx/CsharpGMC/commit/0b75e951f1af70a857fcb3b81aebea2a48db74a6): extend existing UI source regression with capture of input before revalidation and recovery target.
+- Re-read published source: 12/12 addressed source markers across the three changed files; inspected exact native CAS/no-op branch and receipt owner validation. This is static verification, not executed tests. Context7 SQL Server SNAPSHOT and optimistic concurrency (2012 documentation not separately indexed).
+- Ordinary independent unsigned KP route improved; linked legal forms, KS/stages and actual acceptance remain open. R10.03 and R10 remain PARTIAL. SDK/build/xUnit/live SQL/WPF/performance not executed. No working database, version or release changes.
