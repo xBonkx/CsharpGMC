@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Db;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class ActMutationLineScopeTests
@@ -83,4 +85,26 @@ public sealed class ActMutationLineScopeTests
         Assert.Contains("deleted.[{SqlActChargeOriginal.Column(field)}]", evidence[output..reread]);
         Assert.Contains("persisted[0].UnselectedAmounts.SequenceEqual(untouched)", evidence[reread..result]);
     }
+
+    [Fact]
+    public void DirectSpecialChargePinsExactTagRulesAndFinancialInputs()
+    {
+        var tag=SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","{\"vat_top\":true}",20d,true);
+        var date=new DateTime(2026,12,15);
+        var basis=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"version","MAIN","dns",
+            "A-1",date,date,date,"sum","main",null,"",null,false,SpecialForm:tag);
+        Assert.True(basis.SameNative(basis with {}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {Id=8}}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {Rules="{}"}}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {VatRateBits=BitConverter.DoubleToInt64Bits(21d)}}));
+        Assert.False(basis.SameNative(basis with {SpecialForm=tag with {RowsExact=false}}));
+        var fence=new SqlWriteScopeRequest(new(SqlWriteEntity.Tag,7,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared);
+        Assert.Contains(fence,SqlActChargeCommand.SharedScopeRequests(basis,10));
+        Assert.DoesNotContain(fence,SqlActChargeCommand.SharedScopeRequests(basis with {Form="",SpecialForm=null},10));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"DNS","{}",20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns ",7,"dns ","{}",20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","[]",20d,true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns","{",20d,true));
+    }
+
 }
