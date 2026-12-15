@@ -38,13 +38,13 @@ internal static class SqlWritePreparation
         command.CommandText += "SELECT 1 AS preparation_completed;";
         // The journal receipt can be a large LOB; consume all result sets in order.
         using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
-        SqlWriteScopeLocks.ReadAcquisition(reader, 0, prefixCount);
+        SqlWriteScopeLocks.ReadAcquisition(reader, 0, prefixCount, plan.RequestLimit);
         if (!reader.NextResult()) throw new InvalidDataException("Missing operation journal result.");
         var prior = SqlWriteReceiptStore.ReadLookup(reader, intent, noMatchingTerminalObserved);
         if (hasDomain && prior.State == SqlWriteJournalState.NotRecorded)
         {
             if (!reader.NextResult()) throw new InvalidDataException("Missing domain lock result.");
-            SqlWriteScopeLocks.ReadAcquisition(reader, prefixCount, plan.Requests.Count - prefixCount);
+            SqlWriteScopeLocks.ReadAcquisition(reader, prefixCount, plan.Requests.Count - prefixCount, plan.RequestLimit);
         }
         // Consume through a final result: receiving the journal row alone does not establish that
         // the trailing admission succeeded. NextResult also propagates late SQL errors.

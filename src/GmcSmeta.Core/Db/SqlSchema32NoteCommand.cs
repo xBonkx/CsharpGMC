@@ -11,6 +11,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     internal const string CommandKind = "fixture32_position_note";
     internal string Nonce { get; }
     internal SqlWriteIntent Intent { get; }
+    internal bool IsEstimateColorSelection => _implementation.IsEstimateColorSelection;
     private readonly SqlNoteWriteBatchAdapter _implementation;
     public string Kind => CommandKind;
 

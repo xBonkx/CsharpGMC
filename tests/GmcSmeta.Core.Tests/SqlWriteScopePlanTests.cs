@@ -219,6 +219,35 @@ public sealed class SqlWriteScopePlanTests
     }
 
     [Fact]
+    public void ExpandedPaletteScopesRetainEveryExactKeyWithoutChangingOrdinaryBudget()
+    {
+        var requests = Enumerable.Range(1, 1500).Select(i => Field(i, "cost_color")).ToArray();
+        Assert.Throws<SqlWriteDependencyException>(() => new SqlWriteScopePlan(requests));
+        var domain = new SqlWriteScopePlan(requests, estimateColorSelection: true);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlWriteScopeLocks.RequireDomainBudget(domain));
+        SqlWriteScopeLocks.RequireDomainBudget(domain, estimateColorSelection: true);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlWriteScopeLocks.RequireDomainBudget(
+            new SqlWriteScopePlan([Field(1)]), estimateColorSelection: true));
+        Assert.False(domain.ConflictsWith(new SqlWriteScopePlan([Field(1501, "cost_color")])));
+        Assert.True(domain.ConflictsWith(new SqlWriteScopePlan([Field(1500, "cost_color")])));
+        using var cmd = new Microsoft.Data.SqlClient.SqlCommand();
+        SqlWriteScopeLocks.BindAcquisition(cmd, domain, 0);
+        Assert.Equal(4, cmd.Parameters.Count);
+        var rows = System.Xml.Linq.XElement.Parse((string)cmd.Parameters["@resourceBatch"].Value)
+            .Elements("lock").ToArray();
+        Assert.Equal(requests.Length, rows.Length);
+        for (var index = 0; index < rows.Length; index++)
+        {
+            Assert.Equal(index, (int?)rows[index].Attribute("i"));
+            Assert.Equal(domain.Requests[index].Key.Resource, (string?)rows[index].Attribute("r"));
+            Assert.Equal(1, (int?)rows[index].Attribute("m"));
+        }
+        Assert.Throws<SqlWriteDependencyException>(() => new SqlWriteScopePlan(
+            Enumerable.Range(1, SqlWriteScopeLocks.MaxEstimateColorRequests + 1).Select(i => Field(i)),
+            estimateColorSelection: true));
+    }
+
+    [Fact]
     public void BinaryScopeLookupMatchesCanonicalPlanAtBothBoundsAndMissingKeys()
     {
         var requests = Enumerable.Range(1, 999).Reverse().Select(i => Field(i))

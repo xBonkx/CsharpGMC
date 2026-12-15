@@ -129,7 +129,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             .Concat(originals.Where(o => (o.Field is "name" or "unit") &&
                 intent.Changes.Any(change => change.Target.Id == o.PositionId && !change.Expected.Equals(change.Desired)))
                 .Select(o => new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,o.ContractId,SqlWriteScopeRole.Membership),
-                    SqlWriteLockMode.Exclusive))));
+                    SqlWriteLockMode.Exclusive))), IsEstimateColorSelection);
     }
 
     private static IEnumerable<SqlWriteScopeRequest> DomainScopes(SqlNoteWriteBaseline original)

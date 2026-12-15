@@ -12,7 +12,7 @@ internal static class SqlWriteScopeBatch
     internal static string Bind(SqlCommand command, SqlWriteScopePlan plan, int start, int end)
     {
         if (start < 0 || end <= start || end > plan.Requests.Count ||
-            plan.Requests.Count > SqlWriteScopeLocks.MaxRequests)
+            plan.Requests.Count > plan.RequestLimit)
             throw new ArgumentOutOfRangeException(nameof(end));
         if (command.Parameters.Contains("@resourceBatch") ||
             command.Parameters.Contains("@resourceStart") || command.Parameters.Contains("@resourceEnd"))
