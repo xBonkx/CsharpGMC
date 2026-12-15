@@ -161,8 +161,7 @@ internal static class SqlPlainPositionRead
                 null, token, allowIneligible: allowIneligible);
         var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
             .Replace("{{extra}}", field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
-            .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" +
-                (field is "cost_note" or "cost_color" ? "" : " AND c.locked=0"));
+            .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0 AND c.locked=0");
         return ReadCore(conn, tx, targets, template,
             (reader, contractId, positionId) =>
             {
@@ -174,11 +173,33 @@ internal static class SqlPlainPositionRead
             }, null, token);
     }
 
-    private static string CostTextSql(string field) => WithSchema32Eligibility(CandidateSql)
+    private static string CostTextSql(string field, bool includeColor = false) => WithSchema32Eligibility(CandidateSql)
         .Replace(PlainPositionEligibility, CostTextPositionEligibility, StringComparison.Ordinal)
         .Replace("{{value}}", "p.[" + field + "]", StringComparison.Ordinal)
-        .Replace("{{extra}}", ",p.parent_id", StringComparison.Ordinal)
+        .Replace("{{extra}}", includeColor ? ",p.parent_id,p.cost_color" : ",p.parent_id", StringComparison.Ordinal)
         .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
+
+    // Component originals from the displayed Snapshot, with both cost
+    // columns in one bounded query and one shared text budget. The caller
+    // owns fixture provenance and the feed cursor for this transaction.
+    internal static IReadOnlyList<(SqlNoteWriteBaseline Note, SqlNoteWriteBaseline Color)> ReadSchema32CostTexts(
+        SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
+        CancellationToken token, SqlFeedProjectionBudget budget)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot ||
+            targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
+            targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
+            throw new ArgumentException("Exact bounded owned cost-text Snapshot required.");
+        return ReadCore(conn, tx, targets, CostTextSql("cost_note", includeColor: true),
+            (reader, contractId, positionId) =>
+            {
+                var note = ReadCostTextOriginal(reader, contractId, positionId, "cost_note", budget);
+                budget.Charge(reader, 12);
+                return (Note: note, Color: note.WithProjectedText(reader, "cost_color", 12));
+            }, null, token, allowIneligible: true);
+    }
 
     private static SqlNoteWriteBaseline ReadCostTextOriginal(SqlDataReader reader, long contractId,
         long positionId, string field, SqlFeedProjectionBudget budget)
