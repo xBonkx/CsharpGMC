@@ -222,6 +222,72 @@ internal static class SqlSchema32MixedCellChecks
             orderBasis[SqlProcurementField.PaidDate].All(o=>o.SameEvidence(P(o.PositionId,o.Field))) &&
             Equals(P(procurementRow+1,SqlProcurementField.InvoiceRef).Value.Value,"peer invoice during dialog"),
             "Stale order dialog partially applied.");
+        // Fault injection is transaction-local, AFTER real admission and
+        // validation. Roll back the trigger, DML and audit together.
+        var faultBasis=OrderBasis();
+        var faultPosition=procurementRow.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var scalarFault=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,
+            faultBasis[SqlProcurementField.OrderRef][0],Guid.NewGuid(),session,"native fault order",day);
+        var scalarPrepared=SqlWriteExecutor.Prepare(scalarFault.Intent,scalarFault);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,scalarPrepared.ExecutionScope,scalarPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Scalar order fault requires fresh admission.");
+            scalarFault.Validate(conn,fault,scalarFault.Intent);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_procurement_after_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE p SET order_ref=N'native fault order '
+                    FROM dbo.procurement p WHERE p.position_id={faultPosition}
+                        AND EXISTS(SELECT 1 FROM inserted i WHERE i.entity=N'procurement' AND i.entity_id=p.position_id);
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=scalarFault.Apply(conn,fault,scalarFault.Intent); }
+            catch(InvalidOperationException ex) when(ex.Message=="Actual receipt does not match the exact submitted command.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Scalar procurement accepted a post-audit text substitution.");
+        }
+        Check(Journal(scalarFault.Intent.OperationId)==0 &&
+            faultBasis.Values.SelectMany(o=>o).All(o=>o.SameEvidence(P(o.PositionId,o.Field))),
+            "Scalar order fault changed persisted data or recorded an operation.");
+        var outerFault=SqlMixedCellWriteCommand.CreateOwnedOrder(nonce,Guid.NewGuid(),session,Guid.NewGuid(),
+            faultBasis,false,null,"ordered","outer fault order","outer fault invoice",null,false,null,day)!;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,outerFault.ExecutionScope,outerFault.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Outer order fault requires fresh admission.");
+            outerFault.Adapter.Validate(conn,fault,outerFault.Intent);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_order_cross_part ON dbo.procurement AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 OR NOT UPDATE(invoice_ref) RETURN;
+                    UPDATE p SET order_ref=N'outer fault order '
+                    FROM dbo.procurement p JOIN inserted i ON i.id=p.id WHERE p.position_id={faultPosition};
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=outerFault.Adapter.Apply(conn,fault,outerFault.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Сохранённые реквизиты заказа / оплаты отличаются от операции.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Outer order receipt accepted a later part's change to an earlier target.");
+        }
+        Check(Journal(outerFault.Intent.OperationId)==0 &&
+            faultBasis.Values.SelectMany(o=>o).All(o=>o.SameEvidence(P(o.PositionId,o.Field))),
+            "Outer order fault changed persisted data or recorded an operation.");
+        Pass("s1_schema32_procurement_native_after_audit_and_outer_readback");
         var shopBasis=OrderBasis();
         var shopCommand=SqlMixedCellWriteCommand.CreateOwnedOrder(nonce,Guid.NewGuid(),session,Guid.NewGuid(),
             shopBasis,true,choice,"shop_queued",null,null,null,false,null,day)!;

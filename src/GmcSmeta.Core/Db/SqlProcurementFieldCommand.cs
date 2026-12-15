@@ -247,6 +247,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.PositionId);
+    internal (long ProcurementId, long PositionId)[] ReadbackKeys() =>
+        originals.Select(o => (o.ProcurementId, o.PositionId)).ToArray();
 
     internal string DesiredInput(long positionId)
     {

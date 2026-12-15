@@ -266,4 +266,29 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.DoesNotContain("BumpPositionRevision", creation);
         Assert.DoesNotContain("tx.Commit()", creation);
     }
+
+    [Fact]
+    public void ProcurementReceiptUsesFinalNativeValuesAfterAllOrderParts()
+    {
+        var sql = Source("GmcSmeta.Core/Db/SqlProcurementFieldSql.cs");
+        var audit = sql.IndexOf("INSERT dbo.change_log", StringComparison.Ordinal);
+        var final = sql.IndexOf("SELECT a.id,a.b,p.[", StringComparison.Ordinal);
+        var receipt = sql.IndexOf("return new SqlWriteReceipt(intent, Actual())", StringComparison.Ordinal);
+        Assert.True(audit >= 0 && final > audit && receipt > final);
+        Assert.Contains("JOIN dbo.procurement p ON p.id=a.id AND p.position_id=r.position_id", sql);
+        Assert.DoesNotContain("SELECT id,b,a,bs,as_ FROM @actual", sql);
+        var mixed = Source("GmcSmeta.Core/Db/SqlMixedCellWriteCommand.cs");
+        var start = mixed.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var apply = mixed.IndexOf("part.Adapter.Apply", start, StringComparison.Ordinal);
+        var verify = mixed.IndexOf("SqlProcurementFieldSql.RequireOrderReadback(", apply, StringComparison.Ordinal);
+        var outer = mixed.IndexOf("return new(intent, actual);", verify, StringComparison.Ordinal);
+        Assert.True(start >= 0 && apply > start && verify > apply && outer > verify);
+        Assert.Contains("if (orderContractId is not null)", mixed[start..outer]);
+        Assert.Contains("intent.Changes.ToDictionary(c => c.Target, c => c.Desired)", sql);
+        Assert.Contains("p.id=r.id AND p.position_id=r.position_id", sql);
+        Assert.Contains("expected.Remove(target, out var desired)", sql);
+        Assert.Contains("!desired.Equals(SqlWriteValue.From(", sql);
+        Assert.Contains("rows != keys.Count || expected.Count != 0 || reader.NextResult()", sql);
+    }
+
 }

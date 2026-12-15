@@ -586,10 +586,31 @@ internal static class SqlSchema32FinancialFieldsChecks
                 (conn,tx,ct)=>SqlServerCostOperations.ReadSupplierCosts(conn,tx,doc,false,ct),default)
                 .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         SqlTotalsArticleCommand Calculator(SqlTotalsArticleOriginal basis,decimal? cost,decimal sale,string note,
-            IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers) =>
-            SqlTotalsArticleCommand.CreateOwnedTransport(nonce,basis,Guid.NewGuid(),session,cost,sale,note,suppliers,Guid.NewGuid());
+            IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers,bool preserveNote=false) =>
+            SqlTotalsArticleCommand.CreateOwnedTransport(nonce,basis,Guid.NewGuid(),session,cost,sale,note,suppliers,
+                Guid.NewGuid(),preserveNote);
         var calculatorBasis=Transport();
         var suppliers=Suppliers(contract);
+        decimal? NativeAmount(SqlTotalsArticleOriginal basis,SqlTotalsArticle field) =>
+            basis.Value(field).Value is double raw ? Convert.ToDecimal(raw) : null;
+        var unchangedCost=NativeAmount(calculatorBasis,SqlTotalsArticle.TransportCost);
+        var unchangedSale=NativeAmount(calculatorBasis,SqlTotalsArticle.TransportAmount)??0m;
+        var unchangedCalculator=Calculator(calculatorBasis,unchangedCost,unchangedSale,
+            calculatorBasis.TransportNote!.Value as string??"",[],preserveNote:true);
+        Check(unchangedCalculator.Intent.Changes.All(c=>c.Expected.Equals(c.Desired)) &&
+            !unchangedCalculator.Intent.Expectations.Any(e=>e.Target==calculatorBasis.TransportSupplierBasisTarget),
+            "Reopened calculator replaced native values or read an unused supplier basis.");
+        SaveA(unchangedCalculator);
+        Check(calculatorBasis.SameTransportEvidence(Transport()),"Reopened calculator changed native evidence.");
+        Refuse<ArgumentException>(()=>Calculator(calculatorBasis,(unchangedCost??0m)+1m,unchangedSale,
+            "",[],preserveNote:true));
+        var saleOnly=Calculator(calculatorBasis,unchangedCost,unchangedSale+1m,"",[],preserveNote:true);
+        var saleOnlyAck=SaveA(saleOnly);
+        Check(Transport().TransportNote!.Equals(calculatorBasis.TransportNote) &&
+            Transport().Value(SqlTotalsArticle.TransportCost).Equals(calculatorBasis.Value(SqlTotalsArticle.TransportCost)),
+            "Customer-only calculator change modified the cost or prior note.");
+        SaveA(saleOnly.CreateInverse(session,saleOnlyAck,Guid.NewGuid()));
+        Check(calculatorBasis.SameTransportEvidence(Transport()),"Customer-only inverse lost original evidence.");
         const string calculatedNote="{\"sup\":[],\"pct\":5,\"base\":2500,\"sum\":125}";
         var staleSupplier=Calculator(calculatorBasis,125m,205m,calculatedNote,
             suppliers.Append(new SqlServerCostOperations.SupplierCost("stale supplier fixture",1m,1,0,false)).ToArray());
@@ -627,6 +648,30 @@ internal static class SqlSchema32FinancialFieldsChecks
         SaveA(signedCalculator.CreateInverse(session,signedCalculatorAck,Guid.NewGuid()));
         Check(signedCalculatorBasis.SameTransportEvidence(Transport(signedContract)),
             "Signed calculator inverse changed customer amount or native note.");
+
+        SqlTotalsArticleOriginal LegalTransport(int doc,string kind) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,doc,kind,ct,includeTransportNote:true),default)
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var legalMainTransport=LegalTransport(legal[0].Document,"main");
+        var legalAnnexTransport=LegalTransport(legal[1].Document,"dop");
+        var mainTransportEdit=Calculator(legalMainTransport,31.25m,41.25m,"",[]);
+        var annexTransportEdit=Calculator(legalAnnexTransport,22.5m,32.5m,"",[]);
+        Check(!mainTransportEdit.PrepareScope(mainTransportEdit.Intent)
+            .ConflictsWith(annexTransportEdit.PrepareScope(annexTransportEdit.Intent)),
+            "Independent legal transport calculator groups share exclusive scope.");
+        var annexTransportAck=SaveA(annexTransportEdit);
+        var mainTransportAck=SaveA(mainTransportEdit);
+        Check(LegalTransport(legal[0].Document,"main").Value(SqlTotalsArticle.TransportAmount).Equals(SqlWriteValue.From(41.25d)) &&
+            LegalTransport(legal[1].Document,"dop").Value(SqlTotalsArticle.TransportCost).Equals(SqlWriteValue.From(22.5d)),
+            "Legal calculator did not preserve independent document values.");
+        SaveA(mainTransportEdit.CreateInverse(session,mainTransportAck,Guid.NewGuid()));
+        Check(legalMainTransport.SameTransportEvidence(LegalTransport(legal[0].Document,"main")) &&
+            LegalTransport(legal[1].Document,"dop").Value(SqlTotalsArticle.TransportAmount).Equals(SqlWriteValue.From(32.5d)),
+            "Legal calculator inverse touched peer annex.");
+        SaveA(annexTransportEdit.CreateInverse(session,annexTransportAck,Guid.NewGuid()));
+        Check(legalAnnexTransport.SameTransportEvidence(LegalTransport(legal[1].Document,"dop")),
+            "Annex calculator inverse lost native evidence.");
 
         Pass("s1_schema32_summary_transport_cost_note_exact_history_signed_and_post_audit_rollback");
 
