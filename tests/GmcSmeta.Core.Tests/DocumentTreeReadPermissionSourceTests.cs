@@ -77,12 +77,27 @@ public sealed class DocumentTreeReadPermissionSourceTests
         Assert.Contains("Данные изменились во время чтения сметы", simple);
         var scoped = simple[simple.IndexOf("private async void ExportEstimate", StringComparison.Ordinal)..
             simple.IndexOf("private void OpenProcurement", StringComparison.Ordinal)];
-        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", scoped);
-        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, token, displayed)", scoped);
-        Assert.Contains("Workspace.ReadDocumentMetadata(conn, doc.Id, token, tx)", scoped);
-        Assert.Contains("EstimateReader.LoadSqlAsync(conn, doc.Id, token, tx, includeDiscount: true)", scoped);
-        Assert.Contains("if (!DocumentFileRouteCurrent(route) || !CanStartDocumentMutation(doc)", scoped);
-        Assert.True(scoped.IndexOf("if (!DocumentFileRouteCurrent(route) || !CanStartDocumentMutation(doc)", StringComparison.Ordinal) <
-            scoped.IndexOf("XlsxExport.Save", StringComparison.Ordinal));
+        var ownedStart = scoped.IndexOf("if (route.Nonce is { } nonce)", StringComparison.Ordinal);
+        var legacyStart = scoped.IndexOf("var revision = SqlServerDatabase.Revision(_serverConn);", StringComparison.Ordinal);
+        Assert.True(ownedStart >= 0 && legacyStart > ownedStart);
+        var owned = scoped[ownedStart..legacyStart];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", owned);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, token, displayed)", owned);
+        Assert.Contains("Workspace.ReadDocumentMetadata(conn, doc.Id, token, tx)", owned);
+        Assert.Contains("EstimateReader.LoadSqlAsync(conn, doc.Id, token, tx, includeDiscount: true)", owned);
+        Assert.Contains("return (Estimate: estimate, Cursor: cursor);", owned);
+        Assert.Contains("renderedCursor = snapshot.Cursor;", owned);
+        Assert.Contains("live?.IsCompletedContinuationOf(displayed) != true", owned);
+        Assert.Contains("renderedCursor.IsCompletedContinuationOf(live)", owned);
+        Assert.Contains("!DocumentFileRouteCurrent(route) || !ReferenceEquals(page, PageHost.Content)", owned);
+        Assert.Contains("mode != CurrentMode || !CanStartDocumentMutation(doc) || !DocumentLocallyCurrent(doc)", owned);
+        Assert.Contains("await ContractDocumentSave.XlsxAsync", owned);
+        Assert.Contains("}, System.Threading.CancellationToken.None, IsCurrent);", owned);
+        Assert.Contains("return;", owned);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", owned);
+        Assert.DoesNotContain("ReadLegacyRevision", owned);
+        Assert.DoesNotContain("XlsxExport.Save", owned);
+        Assert.Contains("FillEstimateExport(sheet, snapshot.Estimate)", owned);
+        Assert.Contains("FillEstimateExport(sheet, legacyEstimate)", scoped[legacyStart..]);
     }
 }
