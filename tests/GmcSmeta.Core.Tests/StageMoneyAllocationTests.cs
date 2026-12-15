@@ -106,6 +106,21 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("intent.Expectations.Where(e => e.Target.Entity != SqlWriteEntity.System)", scoped);
         Assert.Contains("RestoreStageMoneyCore(conn, tx", scoped);
         Assert.Contains("wanted.Money.Mode.Equals(SqlWriteValue.From(\"sum\"))", scoped);
+        var receiptStart = scoped.IndexOf("internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(", StringComparison.Ordinal);
+        Assert.True(receiptStart >= 0);
+        var receiptEnd = scoped.IndexOf("internal SqlStageTargetCommand CreateInverse(", receiptStart, StringComparison.Ordinal);
+        Assert.True(receiptEnd > receiptStart);
+        var receipt = scoped[receiptStart..receiptEnd];
+        Assert.Contains("if (refreshParent)", receipt);
+        Assert.Contains("current.Stages.Any(s => s.Mode.Value is \"percent\" or \"pos\" or \"systems\")", receipt);
+        Assert.Contains("SqlServerStages.ReadParentMoneyParts(conn, tx, h.FullId)", receipt);
+        Assert.Contains("Amount(s.Smr), Amount(s.Transport)", receipt);
+        Assert.Contains("SqlServerStages.TotalParentMoney(parts)", receipt);
+        Assert.Contains("!current.Smr.Equals(SqlWriteValue.From((double)parent.Smr))", receipt);
+        Assert.Contains("!current.Transport.Equals(SqlWriteValue.From((double)parent.Transport))", receipt);
+        Assert.DoesNotContain("expectedParts", receipt); // do not reject legitimate later independent peer values
+        Assert.True(receipt.IndexOf("SqlServerStages.TotalParentMoney(parts)", StringComparison.Ordinal) <
+            receipt.IndexOf("return Intent.Changes.ToDictionary", StringComparison.Ordinal));
         Assert.Contains("WriteNativeStageSystemAmounts(conn, tx, stageId", money);
         Assert.Contains("return SyncParentMoney(conn, tx, fullId)", money);
         Assert.Contains("FROM dbo.act_lines al", scoped);
