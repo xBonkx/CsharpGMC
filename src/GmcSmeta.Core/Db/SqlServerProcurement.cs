@@ -356,18 +356,20 @@ public static partial class SqlServerProcurement
     // All screen data and SQL-native editable originals originate in this
     // one read-only transaction. No legacy revision or complete undo image.
     internal static Task<ScopedBuySnapshot> ReadBuySnapshotOwnedSchema32Async(string cs, string nonce,
-        int contractId, CancellationToken token = default, SqlWriteFeedCursor? displayed = null)
+        int contractId, CancellationToken token = default, SqlWriteFeedCursor? displayed = null,
+        SqlWriteFeedCursor? historyBasis = null)
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
-            CaptureOwnedBuySnapshot(conn, tx, contractId, ct, displayed), token);
+            CaptureOwnedBuySnapshot(conn, tx, contractId, ct, displayed, historyBasis), token);
     }
 
     private static ScopedBuySnapshot CaptureOwnedBuySnapshot(SqlConnection conn, SqlTransaction tx,
         int contractId, CancellationToken ct, SqlWriteFeedCursor? displayed = null,
         SqlWriteFeedCursor? historyBasis = null)
     {
-        var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed, out var minimum);
+        var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(displayed, historyBasis);
+        var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, recoveryBasis, out var minimum);
         var historyLost = SqlFeedSnapshot.CannotRetainHistory(cursor, displayed, minimum) ||
             SqlFeedSnapshot.CannotRetainHistory(cursor, historyBasis, minimum);
         var day = DateTime.Today;
@@ -413,7 +415,7 @@ public static partial class SqlServerProcurement
     // cursor after reading only our affected rows.
     internal static Task<ScopedBuyDelta?> ReadBuyDeltaOwnedSchema32Async(string cs, string nonce,
         int contractId, IReadOnlyList<long> positionIds, SqlWriteFeedCursor displayed, DateTime day,
-        CancellationToken token = default)
+        CancellationToken token = default, SqlWriteFeedCursor? historyBasis = null)
     {
         token.ThrowIfCancellationRequested();
         var count = positionIds.Count;
@@ -431,7 +433,8 @@ public static partial class SqlServerProcurement
                 return new ScopedBuyDelta([], [], current, HistoryDiscontinuity: true);
             // Same generation but expired history: require the normal full read
             // to settle the confirmed receipt without retaining an old Undo chain.
-            if (SqlFeedSnapshot.CannotRetainHistory(current, displayed, minimum)) return null;
+            if (SqlFeedSnapshot.CannotRetainHistory(current, displayed, minimum) ||
+                SqlFeedSnapshot.CannotRetainHistory(current, historyBasis, minimum)) return null;
             if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct))
                 return null;
             return ReadOwnedBuyDelta(conn, tx, contractId, ids, current, day, ct);
