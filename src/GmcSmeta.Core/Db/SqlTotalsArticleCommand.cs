@@ -116,7 +116,7 @@ public sealed class SqlTotalsArticleOriginal
     internal SqlWriteTarget TransportSupplierBasisTarget => new(SqlWriteEntity.Contract, ContractId, "transport_supplier_basis");
 
     internal bool SameTransportEvidence(SqlTotalsArticleOriginal other) =>
-        SameIdentity(other) && Locked.Equals(other.Locked) && TransportNote is not null &&
+        SameIdentity(other) && Locked.Equals(other.Locked) && LegalHasActs == other.LegalHasActs && TransportNote is not null &&
         TransportNote.Equals(other.TransportNote) &&
         Value(SqlTotalsArticle.TransportCost).Equals(other.Value(SqlTotalsArticle.TransportCost)) &&
         Value(SqlTotalsArticle.TransportAmount).Equals(other.Value(SqlTotalsArticle.TransportAmount));
@@ -445,7 +445,8 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     // Even an unchanged customer amount is exact evidence, not a second write.
     internal static SqlTotalsArticleCommand CreateOwnedTransport(string nonce, SqlTotalsArticleOriginal original,
         Guid operationId, Guid session, decimal? cost, decimal customer, string calculationNote,
-        IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, Guid atomicGroupId)
+        IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, Guid atomicGroupId,
+        bool preserveCalculationNote = false)
     {
         ArgumentNullException.ThrowIfNull(original);
         ArgumentNullException.ThrowIfNull(calculationNote);
@@ -467,14 +468,17 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             desiredSale = beforeSale;
         if (!beforeSale.Equals(desiredSale)) original.RequireEditable([saleArticle]);
 
+        if (preserveCalculationNote && !beforeCost.Equals(desiredCost))
+            throw new ArgumentException("Cannot preserve the previous calculation note for a changed cost.");
+        var desiredNote = preserveCalculationNote ? note : SqlWriteValue.From(calculationNote);
         var dependencies = original.Dependencies([costArticle, saleArticle]);
-        if (calculationNote.Length != 0)
+        if (!preserveCalculationNote && calculationNote.Length != 0)
             dependencies = dependencies.Append(new(original.TransportSupplierBasisTarget,
                 SqlWriteValue.From(SqlServerCostOperations.SupplierCostsFingerprint(suppliers))));
         return new(original, new(operationId, session, FixtureKind,
             [new(original.Target(costArticle), beforeCost, desiredCost),
              new(original.Target(saleArticle), beforeSale, desiredSale),
-             new(original.TransportNoteTarget, note, SqlWriteValue.From(calculationNote))],
+             new(original.TransportNoteTarget, note, desiredNote)],
             dependencies, atomicGroupId, original.ProtocolEpoch), nonce);
     }
 
