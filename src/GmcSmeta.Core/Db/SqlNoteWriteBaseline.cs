@@ -14,6 +14,8 @@ public sealed class SqlNoteWriteBaseline
     public Guid ProtocolEpoch { get; }
     internal bool Schema32Fixture { get; }
     internal bool EstimateNoteOnly { get; }
+    // A native component numeric read is not a customer or cost-text capability.
+    internal bool ComponentNumeric { get; }
     internal SqlSectionIdentity? NoteOwner { get; }
     internal long? StageSourceId { get; }
     public long ContractId { get; }
@@ -36,7 +38,7 @@ public sealed class SqlNoteWriteBaseline
 
     internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
         string field = "note", int valueOrdinal = 6, int? parentOrdinal = null, bool estimateNoteOnly = false,
-        SqlSectionIdentity? noteOwner = null, long? stageSourceId = null)
+        SqlSectionIdentity? noteOwner = null, long? stageSourceId = null, bool componentNumeric = false)
     {
         Field = RequireTextField(field, schema32Fixture);
         Schema32Fixture = schema32Fixture;
@@ -45,6 +47,7 @@ public sealed class SqlNoteWriteBaseline
             stageSourceId is not null && noteOwner?.StageOf is null)
             throw new ArgumentException("Expanded estimate admission is only for the exact owned customer note.");
         EstimateNoteOnly = estimateNoteOnly;
+        ComponentNumeric = componentNumeric;
         NoteOwner = noteOwner; StageSourceId = stageSourceId;
         ProtocolEpoch = reader.GetGuid(0);
         ContractId = contractId;
@@ -52,7 +55,9 @@ public sealed class SqlNoteWriteBaseline
         SystemId = SqlInteger.ReadInt64(reader, 1);
         ObjectId = SqlInteger.ReadInt64(reader, 2);
         ParentId = parentOrdinal is int ordinal && !reader.IsDBNull(ordinal) ? SqlInteger.ReadInt64(reader, ordinal) : null;
-        if (ParentId is not null && !estimateNoteOnly && (!schema32Fixture || Field is not ("cost_note" or "cost_color")))
+        if (componentNumeric && (!schema32Fixture || estimateNoteOnly || Field != "note" || ParentId is not > 0) ||
+            ParentId is not null && !estimateNoteOnly && !componentNumeric &&
+                (!schema32Fixture || Field is not ("cost_note" or "cost_color")))
             throw new ArgumentException("Only reviewed owned text routes can target a component.");
         Name = Value(reader, 3);
         Unit = Value(reader, 4);
@@ -72,10 +77,12 @@ public sealed class SqlNoteWriteBaseline
     {
         Schema32Fixture = original.Schema32Fixture;
         EstimateNoteOnly = original.EstimateNoteOnly;
+        ComponentNumeric = original.ComponentNumeric;
         NoteOwner = original.NoteOwner; StageSourceId = original.StageSourceId;
         Field = projectedField is null ? original.Field : RequireTextField(projectedField, Schema32Fixture);
-        if (EstimateNoteOnly && Field != "note" ||
-            original.ParentId is not null && !EstimateNoteOnly && Field is not ("cost_note" or "cost_color"))
+        if (ComponentNumeric && (projectedField is not null || after.Value is not null) ||
+            EstimateNoteOnly && Field != "note" ||
+            original.ParentId is not null && !EstimateNoteOnly && !ComponentNumeric && Field is not ("cost_note" or "cost_color"))
             throw new ArgumentException("A restricted text original cannot authorize another field.");
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
         SystemId = original.SystemId; ObjectId = original.ObjectId; ParentId = original.ParentId;
