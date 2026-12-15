@@ -118,7 +118,6 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("Closing += (_, e) => { if (!pane.TryAllowStandaloneClose()) e.Cancel = true; };", standalone);
         Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => !pane.TryAllowStandaloneClose())", standalone);
         Assert.DoesNotContain("if (scopedNonce is not null)", standalone);
-        var pane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
         var close = pane[pane.IndexOf("internal bool TryAllowStandaloneClose()", StringComparison.Ordinal)..
             pane.IndexOf("private sealed class OperationLease", StringComparison.Ordinal)];
         Assert.Contains("if (HasPendingScopedBuyOutcome)", close);
