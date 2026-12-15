@@ -402,9 +402,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId,
-        IReadOnlyList<long> requestedStages, IReadOnlyList<long>? selected, CancellationToken token = default)
+        IReadOnlyList<long> requestedStages, IReadOnlyList<long>? selected, CancellationToken token = default,
+        ICollection<SqlStageTargetCommand.StageMoney>? allocationMoney = null)
     {
-        var group = SqlStageCreationCommand.Read(conn, tx, fullId, false, token, validateCreation: false);
+        var group = SqlStageCreationCommand.Read(conn, tx, fullId, false, token, validateCreation: false,
+            allocationMoney: allocationMoney);
         var allowed = group.Members.Where(m => !m.Rest).Select(m => m.Id).ToHashSet();
         var targets = requestedStages.Count == 0 ? allowed.OrderBy(id => id).ToArray() : requestedStages.ToArray();
         if (targets.Length == 0 || targets.Any(id => !allowed.Contains(id)))
@@ -709,7 +711,9 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var g = original.Group;
         var ids = original.Rows.Select(r => r.Id).ToArray();
-        var current = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids);
+        var beforeMoney = new List<SqlStageTargetCommand.StageMoney>();
+        var current = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids,
+            allocationMoney: beforeMoney);
         if (GroupEvidence(current, pruneSections) != GroupEvidence(original, pruneSections) ||
             pruneSections.Any(s => current.SectionFor(s.StageId, s.SourceSystem) != s.Section ||
                 !CanonicalCopy(current, s.StageId, s.SourceSystem)) ||
@@ -729,9 +733,13 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var clearStage = original.WholeDocument && original.TargetStages.Count == 1 &&
             pruneSections.Length == 0 && inputs.All(x => !x.Inline && Removes(x));
         var clearBefore = clearStage ? ReadClearMembership(conn, tx, original.TargetStages[0]) : null;
-        SqlServerStages.ApplyScopedAllocations(conn, tx, g.FullId,
+        var moneyPlans = SqlServerStages.ApplyScopedAllocations(conn, tx, g.FullId,
             inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray(), pruneSections);
-        var after = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids);
+        var afterMoney = new List<SqlStageTargetCommand.StageMoney>();
+        var after = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids,
+            allocationMoney: afterMoney);
+        SqlServerStages.RequireAllocationMoney(g.FullId, inputs.Select(x => x.StageId).ToHashSet(),
+            beforeMoney, afterMoney, moneyPlans);
         if (GroupEvidence(after) != GroupEvidence(current) || !after.Rows.Select(r => r.Id).SequenceEqual(ids))
             throw new InvalidDataException("Принадлежность этапа изменилась при записи.");
         var applied = new List<SqlWriteAppliedChange>();
