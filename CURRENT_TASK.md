@@ -1,3 +1,5 @@
+15.12.2026 — R15.05: точный локальный inverse прямого распределения, peer conflict/independent note и inline delete history; claim освобождён. Остаток: 67 R-ID, 285 микро-ID, 20 проходов R64. Сборка/SQL/WPF не выполнялись; R15 parent/auxiliary cascade открыты. [Доказательства](docs/S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026 — R57.06 PARTIAL: исправлена история подтверждённых Undo/Redo в EstimateView, единая матрица R51.03 сохранена. Остаток: 67 R-ID, 288 микро-ID, 20 проходов R64. Сборка/SQL/WPF не выполнялись. [Доказательства](docs/SQL_CONCURRENCY_UNDO_20261213.md).
 
 15.12.2026 — **ОСВОБОЖДЕНО R37.01–R37.02**: результаты внесены в основной TODO, [код](https://github.com/xBonkx/CsharpGMC/commit/0b1d9dc74e4e2023e10981f6a124043f048240ab); R37.03–.05 открыты. Ветка `s01/r37-01-02-indent-outdent-owner-1215`; повторно завершённые микро-ID не брать. Остаток 67 R-ID, 286 микро-ID, 20 проходов R64.

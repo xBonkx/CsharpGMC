@@ -1187,12 +1187,43 @@ internal static class SqlSchema32StructuralChecks
 
         var editAllocation=Allocation(5m,"=2+3",session);
         var editAck=Applied(editAllocation.Intent,editAllocation);
+        var staleInverse=editAllocation.CreateInverse(session,editAck,Guid.NewGuid());
+        var foreignAllocation=Allocation(4m,"=2+2",peer);
+        var foreignAllocationAck=Applied(foreignAllocation.Intent,foreignAllocation);
+        Check(Execute(staleInverse.Intent,staleInverse).State==SqlWriteExecutionState.Rejected,
+            "Own stage inverse overwrote the peer's quantity/formula.");
+        var foreignStage=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(foreignStage.Rows.Single().PerStage.Single()==4m &&
+            foreignStage.Rows.Single().StageFormulas.Single()=="=2+2" &&
+            foreignStage.Rows.Single().Rest==6m,"Rejected inverse changed the peer allocation or remainder.");
+        var foreignAllocationUndo=foreignAllocation.CreateInverse(peer,foreignAllocationAck,Guid.NewGuid());
+        Applied(foreignAllocationUndo.Intent,foreignAllocationUndo);
+
+        // A confirmed peer note on the physical destination is not a
+        // quantity/formula dependency of an in-place inverse. Preserve it.
+        var peerHistoryNote=SqlSchema32NoteCommand.Create(nonce,DirectStageNote(),
+            Guid.NewGuid(),peer,"S1 peer note during allocation history");
+        var peerHistoryNoteAck=Applied(peerHistoryNote.Intent,peerHistoryNote);
         var inverseAllocation=editAllocation.CreateInverse(session,editAck,Guid.NewGuid());
         var inverseAck=Applied(inverseAllocation.Intent,inverseAllocation);
-        Check(Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent)).Rows.Single().PerStage.Single()==3m,
-            "Own stage allocation inverse did not restore the value.");
+        var ownUndone=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(ownUndone.Rows.Single().PerStage.Single()==3m &&
+            ownUndone.Rows.Single().StageFormulas.Single()=="=1+2" &&
+            ownUndone.Rows.Single().Rest==7m &&
+            Equals(DirectStageNote().OriginalNote.Value,"S1 peer note during allocation history"),
+            "Own stage inverse lost its original formula or overwrote an independent peer note.");
         var redoAllocation=inverseAllocation.CreateInverse(session,inverseAck,Guid.NewGuid());
         Applied(redoAllocation.Intent,redoAllocation);
+        var ownRedone=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(ownRedone.Rows.Single().PerStage.Single()==5m &&
+            ownRedone.Rows.Single().StageFormulas.Single()=="=2+3" &&
+            ownRedone.Rows.Single().Rest==5m &&
+            Equals(DirectStageNote().OriginalNote.Value,"S1 peer note during allocation history"),
+            "Own stage redo overwrote the peer note or failed to restore exact allocation.");
+        var peerHistoryNoteUndo=peerHistoryNote.CreateInverse(peer,peerHistoryNoteAck,Guid.NewGuid());
+        Applied(peerHistoryNoteUndo.Intent,peerHistoryNoteUndo);
+        Check(DirectStageNote().OriginalNote.Equals(directStageOriginal.OriginalNote),
+            "Peer note inverse failed to restore its own exact original.");
         // Clear only the quantity formula, not its positive allocation or components.
         var formulaBefore=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
         var clearFormula=Allocation(5m,null,session);
@@ -1245,6 +1276,30 @@ internal static class SqlSchema32StructuralChecks
         Check(clearAck.Receipt?.Changes.Count==4 && cleared.Rows.Single().PerStage.Single()==0m &&
             cleared.Rows.Single().Rest==10m && cleared.Totals.Single(t=>t.Id==restId).Smr==100m,
             "Allocation clear did not synchronize the remainder.");
+        // Direct inline deletion has its own confirmed structural inverse;
+        // it must recreate only the canonical allocation, not resurrect IDs.
+        var undoInlineClear=clearAllocation.CreateInverse(session,clearAck,Guid.NewGuid());
+        var undoInlineClearAck=Applied(undoInlineClear.Intent,undoInlineClear);
+        var restoredInline=Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(
+            cs,nonce,creationParent,createdId,[allocationSource])).Rows.Single().Destination(createdId);
+        Check(restoredInline.Count==2 && restoredInline[0].DisplayQuantity==5m &&
+            restoredInline[0].Id!=directStageRow &&
+            restoredInline[1].DisplayQuantity==2m,
+            "Inline deletion inverse did not recreate the exact ordinary allocation/component.");
+        var redoInlineClear=undoInlineClear.CreateInverse(session,undoInlineClearAck,Guid.NewGuid());
+        Applied(redoInlineClear.Intent,redoInlineClear);
+        var afterInlineRedo=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(afterInlineRedo.Rows.Single().PerStage.Single()==0m &&
+            afterInlineRedo.Rows.Single().Rest==10m &&
+            afterInlineRedo.Totals.Single(t=>t.Id==restId).Smr==100m,
+            "Inline deletion redo did not restore the exact remainder.");
+        var peerSectionAfterHistory=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT smr_amount FROM dbo.systems WHERE id=@id",conn,tx);
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=unrelatedSystem;
+            return SqlReadCancellation.Scalar(cmd,ct);
+        },default));
+        Check(Equals(peerSectionAfterHistory,42d),"Inline deletion inverse/redo changed the independent peer section.");
         Pass("s1_schema32_stage_allocation_components_formula_own_inverse_and_rest");
         var secondStage=CreateStage(false,peer);
         var secondAck=Applied(secondStage.Intent,secondStage);

@@ -39,6 +39,17 @@ public sealed class ScopedStageSourceOwnershipTests
             transition, StringComparison.Ordinal);
         Assert.True(transition > postDml && sectionAbsence > transition && receipt > sectionAbsence);
         Assert.Contains("var prune = PlanOwnedSectionUndo(original, after, inputs);", source);
+        var inverseStart = source.IndexOf("internal SqlStageAllocationCommand CreateInverse", StringComparison.Ordinal);
+        Assert.True(inverseStart > receipt);
+        var inverse = source[inverseStart..];
+        Assert.Contains("SqlWriteUndoStep.FromConfirmed(owner, Intent, result).CreateInverse", inverse);
+        Assert.Contains("var after = confirmedReadback ?? throw", inverse);
+        Assert.Contains("after with { Rows = after.Rows.Where", inverse);
+        Assert.Contains("!command.Intent.Changes.SequenceEqual(inverse.Changes)", inverse);
+        Assert.DoesNotContain("CaptureOwned", inverse);
+        Assert.Contains("removal.Contains(p.Key) ? p.Value : p.Value.Select(n => n with { CopyDigest = \"\" })", source);
+        Assert.Contains("next.CopyDigest != previous.CopyDigest", source);
+        Assert.Contains("Изменены чужие распределения.", source);
         Assert.Contains("confirmedRemovedSections ?? pruneSections.Select(s => s.Section.Id).ToArray()", source);
         Assert.Contains("batch.SelectMany(cell => cell.RemovedPhysicalSectionIds).Distinct().ToArray()", source);
         Assert.Contains("!MatchesReadbackSectionEdges(current, SectionEdges)", source);

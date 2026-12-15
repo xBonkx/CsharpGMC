@@ -14,6 +14,8 @@
 
 **Барьеры локальной истории (R57.06):** проверять `CanReverseScopedStage` до переноса шага в любом направлении Undo/Redo, а не только при первом вводе. При journal-only ACK без собственного postimage не создавать ложную ступень; при несовпадении authoritative readback live owner не повторять DML и сбросить непригодную историю. Отдельный trash сохраняет независимую историю, peer edit с совпадающими собственными native targets не является барьером. [Единая матрица](S1_UNDO_REVERSIBILITY_MATRIX_20261215.md). Static-only, cross-owner proof открыт.
 
+**Прямой inverse распределения (R15.05):** проверенный `SqlStageAllocationCommand.CreateInverse` берёт собственный confirmed postimage; in-place Evidence исключает destination CopyDigest из CAS неизменяемых qty/formulas, а post-DML проверяет сохранение актуальных чужих реквизитов. Пересечение распределения того же source и structural dependency запрещает inverse целиком; прямое удаление/создание обратимо только для canonical copies/sections. Не подменять native inverse новым snapshot. Existing Pilot расширен: peer quantity/formula conflict, независимая note и direct delete history; static-only. [Доказательства](S1_REMAINING_STEPS_20261214.md).
+
 ## Как пополнять памятку
 
 Добавлять запись, когда решение действительно повторяется или найденная ошибка может повториться. Указывать: проблему, границы применения, существующие файлы/методы, обязательные гарантии, ограничения, существенную причину отказа от другого подхода и фактически выполненные проверки. Обновлять существующую тему вместо создания копии. Доказательства и подробную историю оставлять в профильном документе/CHANGELOG и коммитах; здесь давать ссылки.
