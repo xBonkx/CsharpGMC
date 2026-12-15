@@ -22,6 +22,29 @@ public sealed class EstimateTotalsProjectionTests
         Assert.Equal(30m, preview.Vat);
         Assert.Equal(162m, preview.Total);
         Assert.Equal(20m, snapshot.Lines[1].Sell);
+        Assert.Equal((80m, 150m), preview.ArticleSubtotals());
+
+        // Synthetic decimal precision boundary: the two half-kopeck
+        // non-position articles must be combined before adding the large
+        // derived material subtotal, exactly as CostSummaryAmounts does.
+        const decimal large = 100000000000000000000000000m;
+        var boundary = snapshot with
+        {
+            Lines = [
+                new("mat", "Материалы", large, 100m, false, false),
+                new("smr", "СМР", 0m, 10m, false, false),
+                new("pnr", "ПНР", 0.005m, 7m, true, true),
+                new("trans", "Транспорт", 0.005m, 5m, true, true),
+                new("consumables", "Расходные", null, null, true, false),
+                new("other", "Прочие", null, null, true, false),
+                new("reserve", "Резерв", null, null, true, false)
+            ]
+        };
+        var canonical = new CostSummaryAmounts(large, 100m, 0m, 10m, 0.010m, 12m, 100m, 10m);
+        Assert.Equal(large + 0.01m, boundary.ArticleSubtotals().Cost);
+        Assert.Equal((canonical.TotalCost, canonical.DocumentSell), boundary.ArticleSubtotals());
+        Assert.Equal((large, 122m), boundary.PreviewLine("pnr", "cost", null)
+            .PreviewLine("trans", "cost", null).ArticleSubtotals());
     }
 
     [Theory]
@@ -186,6 +209,8 @@ public sealed class EstimateTotalsProjectionTests
         Assert.Equal(full.DiscountPercent, projected.DiscountPercent);
         Assert.Null(full.Lines.Single(l => l.Key == "other").Cost);
         Assert.Equal(mixedAmounts.TotalCost, full.Lines.Sum(line => line.Cost ?? 0m));
+        Assert.Equal((mixedAmounts.TotalCost, mixedAmounts.DocumentSell), full.ArticleSubtotals());
+        Assert.Equal(full.ArticleSubtotals(), projected.ArticleSubtotals());
         Assert.Equal(mixedDocument.Net, full.Lines.Sum(line => line.Sell ?? 0m));
         Assert.Equal(mixedAmounts.TotalCost, projected.Lines.Sum(line => line.Cost ?? 0m));
         Assert.Equal(mixedAmounts.DocumentSell, projected.Lines.Sum(line => line.Sell ?? 0m));
@@ -207,6 +232,7 @@ public sealed class EstimateTotalsProjectionTests
             var legalFull = SqlServerCostTotals.ProjectTotals(legalAmounts, legalDocument, 0,
                 vatTop, true, false, 2m, 7m, 3m, 5m, 4m, 0m, 6m);
             Assert.Equal(legalAmounts.TotalCost, legalFull.Lines.Sum(line => line.Cost ?? 0m));
+            Assert.Equal((legalAmounts.TotalCost, legalAmounts.DocumentSell), legalFull.ArticleSubtotals());
             Assert.Equal(legalAmounts.DocumentSell, legalFull.Lines.Sum(line => line.Sell ?? 0m));
             Assert.Equal(legalDocument.Net, legalAmounts.DocumentSell);
             Assert.Equal(legalDocument.Total, legalFull.Total);
