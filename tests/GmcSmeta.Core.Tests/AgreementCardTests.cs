@@ -57,6 +57,10 @@ public sealed class AgreementCardTests
         Assert.Null(SqlServerWorkspace.SelectLegalCard(new[] { first, second }, null));
         Assert.Equal(first, SqlServerWorkspace.SelectLegalCard(new[] { first }, null));
         Assert.Equal(second, SqlServerWorkspace.SelectLegalCard(new[] { first, second }, 2));
+        // Explicit new card (ID 0) never selects a copy source, even
+        // when there is exactly one existing legal agreement.
+        Assert.Null(SqlServerWorkspace.SelectLegalCard(Array.Empty<SqlServerAgreements.Values>(), 0));
+        Assert.Null(SqlServerWorkspace.SelectLegalCard(new[] { first }, 0));
         Assert.Null(SqlServerWorkspace.SelectLegalCard(new[] { first, second }, 0));
         Assert.Throws<InvalidOperationException>(() => SqlServerWorkspace.SelectLegalCard(new[] { first, second }, 99));
     }
