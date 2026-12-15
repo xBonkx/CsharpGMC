@@ -220,7 +220,7 @@ public partial class EstimateView
         if (!DragSelectionCurrent(selection)) return;
         var scopedSnapshot = _scopedReadNonce is not null ? _estimate : null;
         if (scopedSnapshot is not null &&
-            !ScopedStructureReady(scopedSnapshot, selection, reorder: true) && !CanStartScopedPositionTransfer(selection))
+            !ScopedStructureReady(scopedSnapshot, selection, reorder: true) && !CanStartScopedPositionTransfer(selection, allowAreaSummary: true))
             return;
         var preview = scopedSnapshot is null && CanQueueMovePlacement ? _movePreview : null;
         var dragRevision = preview is null ? _serverRevision : _publishedEstimateRevision;
@@ -365,7 +365,7 @@ public partial class EstimateView
         if (data.Scoped is { } orderBasis && !ScopedPositionOrderAdmitted &&
             orderBasis.Selection.All(r => r.Source.SystemId == targetSystem)) return false;
         if (data.Scoped is { } scoped &&
-                !CanStartScopedPositionTransfer(scoped.Selection) ||
+                !CanStartScopedPositionTransfer(scoped.Selection, allowAreaSummary: true) ||
             _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true)
         {
             // A large selected block must not scan the whole estimate per ID
@@ -510,7 +510,7 @@ public partial class EstimateView
         var selected = basis.Selection;
         if (source.Kind == DragKind.Rows && selected.Any(row => row.Source.SystemId != destination.SystemId))
         {
-            await MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected);
+            await MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected, allowAreaSummary: true);
             return;
         }
         if (!ScopedStructureReady(snapshot, selected, reorder: true)) return;

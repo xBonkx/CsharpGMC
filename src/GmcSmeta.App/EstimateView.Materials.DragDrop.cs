@@ -13,8 +13,10 @@ public partial class EstimateView
     private Point? _materialsDragStart;
     private MaterialsRow? _materialsDragRow;
     private DataGridCellInfo[]? _materialsDragCells;
+    private sealed record ScopedMaterialsTransfer(SqlPositionTransferOriginal Original, Func<bool> Current);
     private sealed record MaterialsDrag(CostMaterialsData Snapshot, int Contract, string Revision, long[] Roots)
     {
+        internal ScopedMaterialsTransfer? Scoped { get; init; }
         internal HashSet<long> RootSet { get; } = Roots.ToHashSet();
         internal Dictionary<long, long?> Before { get; } = BuildBefore(Snapshot, Roots);
         internal HashSet<long> SourceSystems { get; } = BuildSourceSystems(Snapshot, Roots);
@@ -41,11 +43,69 @@ public partial class EstimateView
     private EstimateInsertionAdorner? _materialsDragMarker;
     private AdornerLayer? _materialsDragLayer;
 
-    private bool MaterialsCanMove => MaterialsSnapshotReady && !MaterialsLocked && IsDragPilot() &&
+    private bool MaterialsMoveViewReady => !MaterialsLocked &&
         _materialsMode == "kp" && _materialsSort == "kp" &&
         string.IsNullOrWhiteSpace(MaterialsSearch.Text) &&
         !MaterialsNoCostToggle.IsChecked.GetValueOrDefault() && !MaterialsNoPriceToggle.IsChecked.GetValueOrDefault() &&
         !HasGridEdit(MaterialsGrid) && _materialsData is not null;
+
+    private bool ScopedMaterialsMoveContext => !_detached && IsLoaded && IsVisible && IsEnabled &&
+        MaterialsPanel.IsVisible && _visibleEstimateMode == "materials" && !_inlineStagesOn &&
+        !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
+        !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
+        _materialsSupplierPublication is null && _costTabSavingMode is null &&
+        _materialsRevision.Length != 0 && _materialsRevision == _serverRevision &&
+        EstimateWriteStateCurrent() && MaterialsMoveViewReady &&
+        _scopedFeedKinds?.Contains(SqlPositionTransferCommand.FixtureKind) == true &&
+        _materialsFeedKinds?.Contains(SqlPositionTransferCommand.FixtureKind) == true;
+
+    private bool ScopedMaterialsMoveReady => _scopedReadNonce is not null &&
+        _estimate is { MoneyFromStages: false } snapshot && ScopedEstimateReady(snapshot) &&
+        _scopedStructureIdentity is { } identity && SqlPositionTransferOriginal.SupportsOwner(identity) &&
+        identity.ContractId == _contractId && identity.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
+        _scopedCursor is { IsPartial: false } owner &&
+        _scopedMaterialsCursor is { IsPartial: false } displayed && displayed.IsCompletedContinuationOf(owner) &&
+        ReferenceEquals(displayed, _materialsFeedBasis) &&
+        _materialsFeedObserved?.IsCompletedContinuationOf(displayed) == true &&
+        (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(owner)) &&
+        _materialsKpContract == _contractId && ReferenceEquals(_materialsKpPublished, _materialsData) &&
+        ScopedMaterialsMoveContext;
+
+    private bool MaterialsCanMove => _scopedReadNonce is not null
+        ? ScopedMaterialsMoveReady : MaterialsSnapshotReady && MaterialsMoveViewReady && IsDragPilot();
+
+    private ScopedMaterialsTransfer? CaptureScopedMaterialsTransfer(MaterialsRow[] selection)
+    {
+        if (!ScopedMaterialsMoveReady || _estimate is not { } snapshot || _materialsData is not { } data ||
+            _scopedStructureIdentity is not { } identity || _scopedCursor is not { } owner ||
+            _scopedMaterialsCursor is not { } displayed || _scopedReadNonce is not { } nonce ||
+            Window.GetWindow(this) is not { } window ||
+            !GridSelectionScope.MatchesRows(MaterialsGrid!, selection))
+            return null;
+        var observed = _scopedFeedCursor;
+        var materialsObserved = _materialsFeedObserved;
+        var visit = _materialsFeedVisit;
+        var load = _materialsLoadVersion;
+        var order = _materialsOrderVersion;
+        var contract = _contractId;
+        var session = _scopedSession;
+        var connection = _sqlConnectionString;
+        var revision = _materialsRevision;
+        bool Current() => ScopedMaterialsMoveContext && nonce == _scopedReadNonce &&
+            ReferenceEquals(window, Window.GetWindow(this)) && session == _scopedSession &&
+            contract == _contractId && connection == _sqlConnectionString && revision == _materialsRevision &&
+            visit == _materialsFeedVisit && load == _materialsLoadVersion && order == _materialsOrderVersion &&
+            identity == _scopedStructureIdentity && ReferenceEquals(snapshot, _estimate) &&
+            ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(observed, _scopedFeedCursor) &&
+            ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(displayed, _materialsFeedBasis) &&
+            ReferenceEquals(materialsObserved, _materialsFeedObserved) && ReferenceEquals(data, _materialsData) &&
+            _materialsKpContract == contract && ReferenceEquals(data, _materialsKpPublished) &&
+            GridSelectionScope.MatchesRows(MaterialsGrid!, selection);
+        var original = SqlPositionTransferOriginal.FromDisplayed(identity, snapshot);
+        if (!original.MatchesMaterialsProjection(data))
+            throw new SqlWriteDependencyException("Порядок Материалов отличается от сметы. Обновите документ.");
+        return Current() ? new(original, Current) : null;
+    }
 
     private void MaterialsDragMouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -108,7 +168,17 @@ public partial class EstimateView
         var selected = selection.Select(r => r.PositionId).ToHashSet();
         var roots = _materialsData!.Positions.Where(p => p.ParentId is null && selected.Contains(p.Id)).Select(p => p.Id).ToArray();
         if (roots.Length != selected.Count || roots.Length == 0 || roots.Length > EstimateDragPlan.MaxPositions) return;
-        _materialsDrag = new(_materialsData, _contractId, _materialsRevision, roots);
+        var drag = new MaterialsDrag(_materialsData, _contractId, _materialsRevision, roots);
+        if (_scopedReadNonce is not null)
+        {
+            try
+            {
+                if (CaptureScopedMaterialsTransfer(selection) is not { } scoped) return;
+                drag = drag with { Scoped = scoped };
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); return; }
+        }
+        _materialsDrag = drag;
         try
         {
             SetStatus($"Перенос {roots.Length} строк: синяя линия показывает место вставки. Esc — отмена.", false);
@@ -124,7 +194,9 @@ public partial class EstimateView
 
     private bool MaterialsDragCurrent(MaterialsDrag source) => ReferenceEquals(source, _materialsDrag) &&
         MaterialsCanMove && ReferenceEquals(source.Snapshot, _materialsData) && source.Contract == _contractId &&
-        source.Revision == _materialsRevision && GridSelectionScope.Rows(MaterialsGrid!).OfType<MaterialsRow>()
+        source.Revision == _materialsRevision &&
+        (_scopedReadNonce is not null ? source.Scoped?.Current() == true : source.Scoped is null) &&
+        GridSelectionScope.Rows(MaterialsGrid!).OfType<MaterialsRow>()
             .Select(r => r.PositionId).ToHashSet().SetEquals(source.Roots);
 
     private bool TryMaterialsDrop(MaterialsDrag source, Point point, out long system, out long? after,
@@ -137,6 +209,9 @@ public partial class EstimateView
         if (visual?.Item is not MaterialsRow on || on.IsSub || (on.IsGroup && !on.IsSystemHeader) || on.SystemId <= 0)
             return false;
         system = on.SystemId;
+        // The scoped transfer adapter changes section ownership. Same-system
+        // cost-tab ordering is a different adapter/route; never fall back to legacy.
+        if (source.Scoped is not null && (source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system))) return false;
         if (_doc.IsStage && (source.SourceSystems.Count != 1 || !source.SourceSystems.Contains(system))) return false;
         before = on.IsSystemHeader || point.Y < visual.TranslatePoint(new Point(0, visual.ActualHeight / 2), MaterialsGrid).Y;
         if (on.IsSystemHeader) { before = false; return true; }
@@ -195,6 +270,20 @@ public partial class EstimateView
     private Task MoveMaterialsRowsAsync(MaterialsDrag source, long system, long? after)
     {
         if (!MaterialsDragCurrent(source)) return Task.CompletedTask;
+        if (_scopedReadNonce is not null)
+        {
+            if (source.Scoped is not { } scoped || !scoped.Current() ||
+                (source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system))) return Task.CompletedTask;
+            var command = SqlPositionTransferCommand.CreateOwnedSchema32(_scopedReadNonce, scoped.Original,
+                Guid.NewGuid(), _scopedSession, Guid.NewGuid(), source.Roots, system, after);
+            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            if (!MaterialsDragCurrent(source)) return Task.CompletedTask;
+            // Keep the exact cost-tab visit/selection until FIFO admission.
+            // After admission the common receipt/readback owns completion.
+            return SubmitScopedEstimateAsync(prepared, "Перемещение материалов", "system_id", "",
+                recoveryPositions: source.Roots,
+                ownerBeforeAdmission: () => ReferenceEquals(source, _materialsDrag) && scoped.Current());
+        }
         // Same ordered gate, original baseline, transactional receipt, local Undo
         // and mandatory readback as other material writers. No optimistic reorder.
         return QueueMaterialsChange(data => data,

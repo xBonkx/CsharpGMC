@@ -31,9 +31,9 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("ReferenceEquals(window, Window.GetWindow(this))", source);
         Assert.Contains("session == _scopedSession && nonce == _scopedReadNonce", source);
         Assert.Contains("connection == _sqlConnectionString && identity == _scopedStructureIdentity", source);
-        Assert.Contains("ReferenceEquals(snapshot, _estimate) && CommandSelectionCurrent(selection)", source);
+        Assert.Contains("ReferenceEquals(snapshot, _estimate) && CommandSelectionCurrent(selection, allowAreaSummary)", source);
         var prepared = source.IndexOf("var prepared = SqlWriteExecutor.Prepare(command.Intent, command);", StringComparison.Ordinal);
-        var finalGuard = source.IndexOf("if (!ownerCurrent() || !CanStartScopedPositionTransfer(selection))", prepared, StringComparison.Ordinal);
+        var finalGuard = source.IndexOf("if (!ownerCurrent() || !CanStartScopedPositionTransfer(selection, allowAreaSummary))", prepared, StringComparison.Ordinal);
         var fifo = source.IndexOf("await SubmitScopedEstimateAsync(prepared,", finalGuard, StringComparison.Ordinal);
         Assert.True(prepared >= 0 && finalGuard > prepared && fifo > finalGuard);
         Assert.Contains("recoveryPositions: roots", source[fifo..]);
@@ -68,6 +68,45 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.DoesNotContain("_serverConflict", refused);
         Assert.DoesNotContain("_saveAwaitingReadback", refused);
         Assert.DoesNotContain("_scopedUnresolved", refused);
+    }
+
+    [Fact]
+    public void MaterialsCrossSectionDragUsesFrozenNativeOwnerAndExistingScopedTransferOnly()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var source = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.DragDrop.cs"));
+        var estimate = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedPositionTransfer.cs"));
+        var native = DbSource("SqlPositionTransferOriginal.cs");
+        Assert.Contains("SqlPositionTransferOriginal.SupportsOwner(identity)", estimate);
+        Assert.Contains("SqlPositionTransferOriginal.SupportsOwner(identity)", source);
+        Assert.Contains("displayed.IsCompletedContinuationOf(owner)", source);
+        Assert.Contains("ReferenceEquals(materialsObserved, _materialsFeedObserved)", source);
+        Assert.Contains("visit == _materialsFeedVisit", source);
+        Assert.Contains("GridSelectionScope.MatchesRows(MaterialsGrid!, selection)", source);
+        Assert.Contains("original.MatchesMaterialsProjection(data)", source);
+        Assert.Contains("Rows.Where(e => e.Outside != true)", native);
+        var route = source[source.IndexOf("private Task MoveMaterialsRowsAsync", StringComparison.Ordinal)..];
+        var owned = route.IndexOf("if (_scopedReadNonce is not null)", StringComparison.Ordinal);
+        var prepare = route.IndexOf("SqlWriteExecutor.Prepare(command.Intent, command)", StringComparison.Ordinal);
+        var fifo = route.IndexOf("return SubmitScopedEstimateAsync", StringComparison.Ordinal);
+        var legacy = route.IndexOf("return QueueMaterialsChange", StringComparison.Ordinal);
+        Assert.True(owned >= 0 && prepare > owned && fifo > prepare && legacy > fifo);
+        Assert.Contains("ownerBeforeAdmission: () => ReferenceEquals(source, _materialsDrag) && scoped.Current()", route[fifo..legacy]);
+        Assert.DoesNotContain("SqlServerDatabase.DragPositions", route[owned..legacy]);
+        Assert.Contains("source.Scoped is not null && (source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system))", source);
+    }
+
+    [Fact]
+    public void PersistedAreaRootsAreAllowedOnlyThroughTheExistingDragRoute()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var transfer = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedPositionTransfer.cs"));
+        var drag = File.ReadAllText(Path.Combine(app, "EstimateView.DragDrop.cs"));
+        Assert.Contains("bool allowAreaSummary = false", transfer);
+        Assert.Contains("CommandSelectionCurrent(selection, allowAreaSummary)", transfer);
+        Assert.Contains("CanStartScopedPositionTransfer(scoped.Selection, allowAreaSummary: true)", drag);
+        Assert.Contains("MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected, allowAreaSummary: true)", drag);
+        Assert.Contains("CaptureScopedPositionTransferOwner(selection) is not", transfer);
     }
 
     private static string DbSource(string file) =>

@@ -22,6 +22,69 @@ public sealed class SqlPositionTransferReadbackTests
         Assert.Contains("throw new SqlWriteDependencyException",readback);
     }
 
+    [Theory]
+    [InlineData("kp", false)]
+    [InlineData("kp", true)]
+    [InlineData("main", true)]
+    [InlineData("dop", true)]
+    public void SameDocumentTransferRetainsLegalOwnerAndOriginalInverse(string kind, bool linked)
+    {
+        const int contract = 41;
+        var identity = new SqlSectionIdentity(contract, 8, Guid.NewGuid(), "", kind, linked ? 7L : null,
+            linked ? 9L : null, kind == "dop" ? 40L : null, kind == "dop" ? "1" : "",
+            linked ? "0000000000000001" : null, "N", kind == "dop" ? "B" : null, false, true);
+        Position[] rows = [new(21,10,null,0,false),new(22,10,21,1,false),new(33,20,null,0,false)];
+        var original = SqlPositionTransferOriginal.FromDisplayed(identity, Project(contract, rows));
+        var session = Guid.NewGuid();
+        var command = SqlPositionTransferCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),
+            original, Guid.NewGuid(), session, Guid.NewGuid(), [22], 20, 33);
+        var scope = command.PrepareScope(command.Intent).Requests;
+        Assert.Contains(scope, r => r.Key == new SqlWriteScopeKey(SqlWriteEntity.Contract, contract, SqlWriteScopeRole.Structure) &&
+            r.Mode == SqlWriteLockMode.Exclusive);
+        if (linked)
+        {
+            Assert.Contains(scope, r => r.Key == new SqlWriteScopeKey(SqlWriteEntity.Agreement, 9, SqlWriteScopeRole.Identity) &&
+                r.Mode == SqlWriteLockMode.Shared);
+            Assert.Contains(command.Intent.Expectations, e => e.Target == new SqlWriteTarget(SqlWriteEntity.Agreement, 9, "row_version") &&
+                e.Expected.Equals(SqlWriteValue.From(identity.AgreementVersion)));
+        }
+        if (kind == "dop")
+            Assert.Contains(scope, r => r.Key == new SqlWriteScopeKey(SqlWriteEntity.Contract, 40, SqlWriteScopeRole.Structure) &&
+                r.Mode == SqlWriteLockMode.Shared);
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var confirmed = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        var inverse = command.CreateInverse(session, confirmed, Guid.NewGuid());
+        var values = inverse.CaptureReadbackValues(original);
+        Assert.All(inverse.Intent.Changes, c => Assert.Equal(c.Desired, values[c.Target]));
+        Assert.False(SqlPositionTransferOriginal.SupportsOwner(identity with { Locked = true }));
+        Assert.False(SqlPositionTransferOriginal.SupportsOwner(identity with { StageOf = 99 }));
+        Assert.False(SqlPositionTransferOriginal.SupportsOwner(identity with { Schema32Fixture = false }));
+        if (kind is "main" or "dop")
+            Assert.False(SqlPositionTransferOriginal.SupportsOwner(identity with { AgreementId = null }));
+    }
+
+    [Fact]
+    public void MaterialsProjectionMatchesNativeVisibleMembershipAndOrderWithoutLosingOutsideRows()
+    {
+        const int contract = 41;
+        var identity = new SqlSectionIdentity(contract,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        Position[] rows = [new(21,10,null,0,false),new(22,10,21,1,null),
+            new(23,10,null,2,true),new(33,20,null,0,false)];
+        var original = SqlPositionTransferOriginal.FromDisplayed(identity, Project(contract, rows));
+        CostMaterialsPosition Material(Position p) => new(p.Id,p.Section,p.Parent,"","",1,1,null,null,"","","",false);
+        var visible = rows.Where(p => p.Outside != true).Select(Material).ToArray();
+        var data = new CostMaterialsData([(10,"A",false,null),(20,"B",false,null)],visible,0,null,false);
+        Assert.True(original.MatchesMaterialsProjection(data));
+        Assert.False(original.MatchesMaterialsProjection(data with { Positions = visible.Reverse().ToArray() }));
+        Assert.False(original.MatchesMaterialsProjection(data with { Positions = [..visible,Material(rows[2])] }));
+        Assert.False(original.MatchesMaterialsProjection(data with { Positions = visible[..^1] }));
+        Assert.False(original.MatchesMaterialsProjection(data with { Positions = [visible[0],visible[1] with { ParentId = 33 },visible[2]] }));
+        Assert.False(original.MatchesMaterialsProjection(data with { Systems = data.Systems.Reverse().ToArray() }));
+        Assert.False(original.MatchesMaterialsProjection(data with { Locked = true }));
+        // Hidden outside rows are still included in the underlying transfer CAS.
+        Assert.Contains(original.Rows, p => p.Id == 23 && p.Outside == true);
+    }
+
     [Fact]
     public void TransferRejectsOversizedDisplayedMembershipWithoutTruncation()
     {

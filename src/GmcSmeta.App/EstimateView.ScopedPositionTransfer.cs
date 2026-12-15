@@ -5,19 +5,19 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private bool CanStartScopedPositionTransfer(IReadOnlyList<EditableEstimateRow> selection) =>
+    private bool CanStartScopedPositionTransfer(IReadOnlyList<EditableEstimateRow> selection, bool allowAreaSummary = false) =>
         _scopedReadNonce is not null &&
         _scopedFeedKinds?.Contains(SqlPositionTransferCommand.FixtureKind) == true &&
         _estimate is { MoneyFromStages: false } snapshot && !_inlineStagesOn &&
-        _scopedStructureIdentity is { Schema32Fixture: true, Kind: "kp", StageOf: null, AgreementId: null } &&
-        ScopedStructureContextReady(snapshot) && ScopedOrderViewReady && CommandSelectionCurrent(selection) &&
-        selection.Count > 0 && selection.All(row => !row.IsSystem && !row.IsAreaSummary && row.Id > 0);
+        _scopedStructureIdentity is { } identity && SqlPositionTransferOriginal.SupportsOwner(identity) &&
+        ScopedStructureContextReady(snapshot) && ScopedOrderViewReady && CommandSelectionCurrent(selection, allowAreaSummary) &&
+        selection.Count > 0 && selection.All(row => !row.IsSystem && row.Id > 0);
 
     // The picker pumps the dispatcher. Pin the displayed and observed feeds,
     // the same editor/window, and the exact selected rows, not their IDs alone.
-    private Func<bool>? CaptureScopedPositionTransferOwner(EditableEstimateRow[] selection)
+    private Func<bool>? CaptureScopedPositionTransferOwner(EditableEstimateRow[] selection, bool allowAreaSummary = false)
     {
-        if (!CanStartScopedPositionTransfer(selection) || _estimate is not { } snapshot ||
+        if (!CanStartScopedPositionTransfer(selection, allowAreaSummary) || _estimate is not { } snapshot ||
             _scopedCursor is not { IsPartial: false } cursor || _scopedReadNonce is not { } nonce ||
             _scopedStructureIdentity is not { } identity || Window.GetWindow(this) is not { } window)
             return null;
@@ -32,13 +32,13 @@ public partial class EstimateView
             ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(observed, _scopedFeedCursor) &&
             _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
             EstimateWriteStateCurrent() && ScopedOrderViewReady &&
-            ReferenceEquals(snapshot, _estimate) && CommandSelectionCurrent(selection);
+            ReferenceEquals(snapshot, _estimate) && CommandSelectionCurrent(selection, allowAreaSummary);
     }
 
     private async Task MoveScopedPositionBlockAsync(long[] roots, long target, long? after,
-        EditableEstimateRow[] selection, Func<bool>? ownerCurrent = null)
+        EditableEstimateRow[] selection, Func<bool>? ownerCurrent = null, bool allowAreaSummary = false)
     {
-        ownerCurrent ??= CaptureScopedPositionTransferOwner(selection);
+        ownerCurrent ??= CaptureScopedPositionTransferOwner(selection, allowAreaSummary);
         if (ownerCurrent is null || !ownerCurrent() || _estimate is not { } snapshot) return;
         try
         {
@@ -48,7 +48,7 @@ public partial class EstimateView
             var command = SqlPositionTransferCommand.CreateOwnedSchema32(_scopedReadNonce!, original,
                 Guid.NewGuid(), _scopedSession, Guid.NewGuid(), roots, target, after);
             var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
-            if (!ownerCurrent() || !CanStartScopedPositionTransfer(selection))
+            if (!ownerCurrent() || !CanStartScopedPositionTransfer(selection, allowAreaSummary))
                 throw new SqlWriteDependencyException("Перенос не отправлен: смета или выделение изменились.");
             await SubmitScopedEstimateAsync(prepared,
                 "Перенос позиций", "system_id", string.Join(", ", selection.Select(row => row.Name)),
