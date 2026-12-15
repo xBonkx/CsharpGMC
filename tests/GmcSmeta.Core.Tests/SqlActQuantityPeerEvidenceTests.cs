@@ -31,4 +31,30 @@ public sealed class SqlActQuantityPeerEvidenceTests
         Assert.NotEqual(peer,peer with {Formula=SqlWriteValue.From("")});
         Assert.NotEqual(peer,peer with {Formula=SqlWriteValue.From("2")});
     }
+
+    [Fact]
+    public void RowHistoricalChangesKeepExactNativeBitsAndClearOnLineDeletion()
+    {
+        var price = Math.BitIncrement(15d);
+        var work = Math.BitIncrement(12d);
+        var row = new SqlActQuantityCommand.Row(7, 31, 3,
+            SqlWriteValue.From(4.0000001d), SqlWriteValue.From(4.0000001d),
+            SqlWriteValue.From(price), SqlWriteValue.From(work),
+            "=4.0000001", price, work);
+        long Bits(object? value) => BitConverter.DoubleToInt64Bits((double)value!);
+        var kept = row.HistoricalChanges(SqlWriteValue.From(5.0000002d)).ToArray();
+        Assert.Equal(2, kept.Length);
+        Assert.Contains(kept, c => c.Target == row.HistoricalPriceTarget &&
+            Bits(c.Expected.Value) == Bits(price) && Bits(c.Desired.Value) == Bits(price));
+        Assert.Contains(kept, c => c.Target == row.HistoricalWorkTarget &&
+            Bits(c.Expected.Value) == Bits(work) && Bits(c.Desired.Value) == Bits(work));
+        var cleared = row.HistoricalChanges(SqlWriteValue.From(null)).ToArray();
+        Assert.Equal(2, cleared.Length);
+        Assert.All(cleared, c => Assert.Null(c.Desired.Value));
+        Assert.Contains(cleared, c => c.Target == row.HistoricalPriceTarget && Bits(c.Expected.Value) == Bits(price));
+        Assert.Contains(cleared, c => c.Target == row.HistoricalWorkTarget && Bits(c.Expected.Value) == Bits(work));
+        Assert.True(row.SameNative(row with { Quantity = row.Quantity }));
+        Assert.False(row.SameNative(row with { HistoricalPrice = Math.BitIncrement(price) }));
+        Assert.False(row.SameNative(row with { HistoricalWorkPrice = Math.BitIncrement(work) }));
+    }
 }

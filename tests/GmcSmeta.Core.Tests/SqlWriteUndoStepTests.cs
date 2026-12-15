@@ -87,4 +87,80 @@ public sealed class SqlWriteUndoStepTests
         var step = SqlWriteUndoStep.FromConfirmed(source.ClientSessionId, source, confirmed);
         Assert.Throws<ArgumentException>(() => step.CreateInverse(source.OperationId, "note_history"));
     }
+
+    [Fact]
+    public void QuantityFormulaUndoRedoPreservesExactNativeValuesAndRetainedGuards()
+    {
+        var session = Guid.NewGuid();
+        var originalQty = 4.0000001d;
+        var editedQty = 5.0000002d;
+        var originalPrice = Math.BitIncrement(15d);
+        var originalWork = Math.BitIncrement(12d);
+        var originalSmr = Math.BitIncrement(48d);
+        var editedSmr = Math.BitIncrement(60d);
+        SqlWriteTarget Act(string field) => new(SqlWriteEntity.Act, 7, "position_31_" + field);
+        var changes = new[]
+        {
+            new SqlWriteChange(Act("qty"), SqlWriteValue.From(originalQty), SqlWriteValue.From(editedQty)),
+            new SqlWriteChange(Act("formula"), SqlWriteValue.From("@12*2"), SqlWriteValue.From("@12*3")),
+            new SqlWriteChange(Act("historical_price"), SqlWriteValue.From(originalPrice), SqlWriteValue.From(originalPrice)),
+            new SqlWriteChange(Act("historical_work_price"), SqlWriteValue.From(originalWork), SqlWriteValue.From(originalWork)),
+            new SqlWriteChange(new(SqlWriteEntity.Act, 7, "smr_amount"), SqlWriteValue.From(originalSmr), SqlWriteValue.From(editedSmr))
+        };
+        var guards = new[]
+        {
+            new SqlWriteExpectation(new(SqlWriteEntity.Act, 7, "quantity_peer_native_fields"), SqlWriteValue.From("digest")),
+            new SqlWriteExpectation(new(SqlWriteEntity.Contract, 2, "locked"), SqlWriteValue.From(false))
+        };
+        var source = new SqlWriteIntent(Guid.NewGuid(), session, SqlActQuantityCommand.FixtureKind, changes, guards,
+            Guid.NewGuid(), Guid.NewGuid());
+        var inverse = SqlWriteUndoStep.FromConfirmed(session, source, Confirm(source))
+            .CreateInverse(Guid.NewGuid(), SqlActQuantityCommand.FixtureKind);
+        Assert.Equal(source.Changes.Select(c => new SqlWriteChange(c.Target, c.Desired, c.Expected)), inverse.Changes);
+        // The inverse carries one exact dependency per written target, holding the
+        // receipt's before-value (unlike the intent, whose originals deduplicate
+        // written targets out of the guard list). Untouched guards are retained.
+        static SqlWriteExpectation[] Canonical(IEnumerable<SqlWriteExpectation> dependencies,
+            IEnumerable<SqlWriteChange> written) =>
+            dependencies.OrderBy(e => e.Target.Entity).ThenBy(e => e.Target.Id)
+                .ThenBy(e => e.Target.Field, StringComparer.Ordinal).ToArray();
+        var expectedDependencies = source.Changes.Select(c => new SqlWriteExpectation(c.Target, c.Expected))
+            .Concat(guards).OrderBy(e => e.Target.Entity).ThenBy(e => e.Target.Id)
+            .ThenBy(e => e.Target.Field, StringComparer.Ordinal).ToArray();
+        // The inverse's dependencies are the *after*-values: they fence the undo
+        // against exactly the state this operation produced.
+        var expectedInverseDependencies = source.Changes.Select(c => new SqlWriteExpectation(c.Target, c.Desired))
+            .Concat(guards).OrderBy(e => e.Target.Entity).ThenBy(e => e.Target.Id)
+            .ThenBy(e => e.Target.Field, StringComparer.Ordinal).ToArray();
+        Assert.Equal(expectedDependencies.Select(e => (e.Target, e.Expected.Value)),
+            source.Expectations.Select(e => (e.Target, e.Expected.Value)));
+        Assert.Equal(expectedInverseDependencies.Select(e => (e.Target, e.Expected.Value)),
+            Canonical(inverse.Expectations, inverse.Changes).Select(e => (e.Target, e.Expected.Value)));
+        Assert.Equal(session, inverse.ClientSessionId);
+        Assert.Equal(source.AtomicGroupId, inverse.AtomicGroupId);
+        Assert.Equal(source.ProtocolEpoch, inverse.ProtocolEpoch);
+        double Restored(string field) => (double)inverse.Changes.Single(c => c.Target.Field == "position_31_" + field
+            || field == "smr_amount" && c.Target.Field == field).Desired.Value!;
+        Assert.Equal(BitConverter.DoubleToInt64Bits(originalQty), BitConverter.DoubleToInt64Bits(Restored("qty")));
+        Assert.Equal(BitConverter.DoubleToInt64Bits(originalPrice), BitConverter.DoubleToInt64Bits(Restored("historical_price")));
+        Assert.Equal(BitConverter.DoubleToInt64Bits(originalWork), BitConverter.DoubleToInt64Bits(Restored("historical_work_price")));
+        Assert.Equal(BitConverter.DoubleToInt64Bits(originalSmr), BitConverter.DoubleToInt64Bits(
+            (double)inverse.Changes.Single(c => c.Target.Field == "smr_amount").Desired.Value!));
+        Assert.Equal("@12*2", inverse.Changes.Single(c => c.Target.Field == "position_31_formula").Desired.Value);
+
+        var redo = SqlWriteUndoStep.FromConfirmed(session, inverse, Confirm(inverse))
+            .CreateInverse(Guid.NewGuid(), SqlActQuantityCommand.FixtureKind);
+        Assert.Equal(source.Changes, redo.Changes);
+        // Redo fences against the undo's after-values, which are the operation's
+        // original values; untouched guards survive both directions exactly.
+        var expectedRedoDependencies = inverse.Changes.Select(c => new SqlWriteExpectation(c.Target, c.Desired))
+            .Concat(guards).OrderBy(e => e.Target.Entity).ThenBy(e => e.Target.Id)
+            .ThenBy(e => e.Target.Field, StringComparer.Ordinal).ToArray();
+        Assert.Equal(expectedRedoDependencies.Select(e => (e.Target, e.Expected.Value)),
+            redo.Expectations.Select(e => (e.Target, e.Expected.Value)));
+        Assert.Equal(source.AtomicGroupId, redo.AtomicGroupId);
+        Assert.Equal(source.ProtocolEpoch, redo.ProtocolEpoch);
+        Assert.Throws<ArgumentException>(() => SqlWriteUndoStep.FromConfirmed(session, inverse, Confirm(inverse))
+            .CreateInverse(inverse.OperationId, SqlActQuantityCommand.FixtureKind));
+    }
 }
