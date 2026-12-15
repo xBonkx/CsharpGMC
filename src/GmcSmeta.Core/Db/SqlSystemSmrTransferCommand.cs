@@ -255,6 +255,8 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             schema32Fixture: true, directSystemId: DirectSystemId);
         if (!current.SameSource(final) ||
             !final.Entries.Single().Original.Equals(change.Desired) ||
+            current.Identity.TransportNote is not { } noteBefore ||
+            !noteBefore.Equals(final.Identity.TransportNote) ||
             SqlTotalsArticlePolicy.Articles.Any(article =>
                 !current.Identity.Value(article).Equals(final.Identity.Value(article))))
             throw new SqlWriteDependencyException("Direct system amount verification changed identity, amount or unrelated articles.");
