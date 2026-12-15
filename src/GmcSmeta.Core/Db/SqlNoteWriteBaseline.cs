@@ -74,8 +74,9 @@ public sealed class SqlNoteWriteBaseline
         EstimateNoteOnly = original.EstimateNoteOnly;
         NoteOwner = original.NoteOwner; StageSourceId = original.StageSourceId;
         Field = projectedField is null ? original.Field : RequireTextField(projectedField, Schema32Fixture);
-        if (EstimateNoteOnly && Field != "note")
-            throw new ArgumentException("An estimate note-only original cannot authorize another field.");
+        if (EstimateNoteOnly && Field != "note" ||
+            original.ParentId is not null && !EstimateNoteOnly && Field is not ("cost_note" or "cost_color"))
+            throw new ArgumentException("A restricted text original cannot authorize another field.");
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
         SystemId = original.SystemId; ObjectId = original.ObjectId; ParentId = original.ParentId;
         Name = projectedField is null && original.Field == "name" ? after : original.Name;
