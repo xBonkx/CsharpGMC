@@ -37,13 +37,15 @@ public static class ContractDocumentSave
             using var check = new XLWorkbook(stream);
             if (check.Worksheets.Count == 0)
                 throw new InvalidDataException("Не удалось проверить сохранённую книгу.");
-        }, cancellationToken);
+        }, cancellationToken, isCurrent);
     }
 
-    public static async Task<bool> PdfAsync(Window? owner, string proposedName, Func<byte[]> create)
+    public static async Task<bool> PdfAsync(Window? owner, string proposedName, Func<byte[]> create,
+        Func<bool>? isCurrent = null)
     {
+        if (isCurrent?.Invoke() == false) return false;
         var path = Destination(owner, "Экспорт PDF", "PDF (*.pdf)|*.pdf", ".pdf", proposedName);
-        if (path is null) return false;
+        if (path is null || isCurrent?.Invoke() == false) return false;
         return await SaveAsync(owner, path, stream =>
         {
             var bytes = create();
@@ -51,7 +53,7 @@ public static class ContractDocumentSave
                 bytes[2] != 'D' || bytes[3] != 'F')
                 throw new InvalidDataException("PDF не сформирован.");
             stream.Write(bytes);
-        });
+        }, isCurrent: isCurrent);
     }
 
     internal static string? Destination(Window? owner, string title, string filter,
@@ -69,15 +71,21 @@ public static class ContractDocumentSave
     }
 
     private static async Task<bool> SaveAsync(Window? owner, string destination,
-        Action<Stream> generate, CancellationToken cancellationToken = default)
+        Action<Stream> generate, CancellationToken cancellationToken = default, Func<bool>? isCurrent = null)
     {
+        ExportFilePublication.PreparedExport? prepared = null;
         try
         {
-            await Task.Run(() =>
+            prepared = await Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                using var prepared = ExportFilePublication.Stage(destination, generate);
-                // Before publication the old destination is still untouched.
+                return ExportFilePublication.Stage(destination, generate);
+            });
+            // The UI can change during rendering. Check the owner on the
+            // Dispatcher before committing the staged file.
+            if (cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false) return false;
+            await Task.Run(() =>
+            {
                 cancellationToken.ThrowIfCancellationRequested();
                 prepared.Publish();
             });
@@ -92,6 +100,10 @@ public static class ContractDocumentSave
             MessageBox.Show(owner, error.Message, "Экспорт документа",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
+        }
+        finally
+        {
+            if (prepared is not null) await Task.Run(prepared.Dispose);
         }
 
         if (cancellationToken.IsCancellationRequested) return true;
