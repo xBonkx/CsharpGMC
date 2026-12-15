@@ -18,6 +18,7 @@ public partial class EstimateView
     private DispatcherTimer? _scopedEstimatePollTimer;
     private CancellationTokenSource? _scopedEstimatePollCancellation;
     private FrameworkElement? _scopedEstimatePollOwner;
+    private long _scopedEstimateVisit;
 
     private void InitializeScopedEstimateFeed()
     {
@@ -28,8 +29,16 @@ public partial class EstimateView
         };
         _scopedEstimatePollTimer.Tick += PollScopedEstimateAsync;
         Loaded += (_, _) => UpdateScopedEstimatePolling();
-        Unloaded += (_, _) => StopScopedEstimatePolling();
-        EstimateTablePanel.IsVisibleChanged += (_, _) => UpdateScopedEstimatePolling();
+        Unloaded += (_, _) =>
+        {
+            ++_scopedEstimateVisit;
+            StopScopedEstimatePolling();
+        };
+        EstimateTablePanel.IsVisibleChanged += (_, _) =>
+        {
+            ++_scopedEstimateVisit;
+            UpdateScopedEstimatePolling();
+        };
         SummaryPanel.IsVisibleChanged += (_, _) =>
         {
             ++_summaryFeedVisit;
@@ -118,6 +127,7 @@ public partial class EstimateView
         BeginScopedEstimatePoll(EstimateTablePanel, cancellation);
         var token = cancellation.Token;
         var observed = _scopedFeedCursor;
+        var visit = _scopedEstimateVisit;
         var owner = _scopedSession;
         var connection = _sqlConnectionString;
         var contract = _contractId;
@@ -127,6 +137,7 @@ public partial class EstimateView
         var stages = _inlineStagesData;
         var stageObserved = _scopedStageObservedCursor;
         bool Current() => !token.IsCancellationRequested && CanPollScopedEstimate() &&
+            visit == _scopedEstimateVisit &&
             _scopedReadNonce == nonce && _scopedSession == owner && _sqlConnectionString == connection &&
             _contractId == contract && ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
             ReferenceEquals(observed, _scopedFeedCursor) && _publishedEstimateRevision == publishedRevision &&

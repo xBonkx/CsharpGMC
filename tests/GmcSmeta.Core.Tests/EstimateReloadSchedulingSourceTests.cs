@@ -156,7 +156,10 @@ public sealed class EstimateReloadSchedulingSourceTests
         var end = source.IndexOf("private bool CanReusePublishedEstimate(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var reload = source[start..end];
-        Assert.Contains("EstimateTablePanel.IsVisibleChanged += (_, _) => UpdateScopedEstimatePolling();", feed);
+        Assert.Contains("Unloaded += (_, _) =>\n        {\n            ++_scopedEstimateVisit;", feed);
+        Assert.Contains("EstimateTablePanel.IsVisibleChanged += (_, _) =>\n        {\n            ++_scopedEstimateVisit;", feed);
+        Assert.Contains("var visit = _scopedEstimateVisit;", feed);
+        Assert.Contains("visit == _scopedEstimateVisit &&", feed);
         Assert.Contains("_scopedEstimatePollCancellation?.Cancel();", feed);
         Assert.Contains("CanTransferDocument && ScopedEstimateFeedContextCurrent()", feed);
         Assert.Contains("prefetchedScoped: loaded, prefetchedCancellation: token", feed);
@@ -171,6 +174,8 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.True(acquired >= 0 && afterGate > acquired && delayed > afterGate &&
             cancel > delayed && context > cancel && publish > context);
         Assert.Contains("HasNestedCacheActivity || HasActiveEstimateEdit() || HasActiveCostGridEdit()", reload[context..publish]);
+        Assert.Contains("prefetchedScoped is not null && visit != _scopedEstimateVisit", reload[afterGate..delayed]);
+        Assert.Contains("visit != _scopedEstimateVisit ||", reload[context..publish]);
         Assert.Contains("requiredDisplayed: displayed, requiredObserved: observed", feed);
         Assert.Contains("_scopedReadNonce == nonce && _scopedSession == owner && _sqlConnectionString == connection", feed);
         Assert.Contains("_contractId == contract && ReferenceEquals(document, _estimate)", feed);
@@ -207,6 +212,46 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("await _inlineStagesReadGate.WaitAsync(token)", scopedStages);
         Assert.Contains("finally { _inlineStagesReadGate.Release(); }", scopedStages);
         Assert.Contains("!ReferenceEquals(cursor, _scopedCursor)", scopedStages);
+    }
+
+    [Fact]
+    public void ScopedReloadDoesNotSettleAStalePublicationOrFocusAReusedRow()
+    {
+        var source = ReadEditor();
+        var reload = source[source.IndexOf("private async Task ReloadDocumentAsync(", StringComparison.Ordinal)..];
+        reload = reload[..reload.IndexOf("private bool CanReusePublishedEstimate(", StringComparison.Ordinal)];
+        var guard = reload.IndexOf("bool PublicationCurrent()", StringComparison.Ordinal);
+        var bind = reload.IndexOf("SetDocument(loaded.Estimate, metadata, loaded.StageParent,", guard, StringComparison.Ordinal);
+        var bindCheck = reload.IndexOf("if (!PublicationCurrent()) return;", bind, StringComparison.Ordinal);
+        var stage = reload.IndexOf("var stageReadback = await RefreshInlineStagesAsync();", bindCheck, StringComparison.Ordinal);
+        var stageCheck = reload.IndexOf("if (!PublicationCurrent()) return;", stage, StringComparison.Ordinal);
+        var stageClear = reload.IndexOf("_stageReadbackRequired = false;", stageCheck, StringComparison.Ordinal);
+        var receipt = reload.IndexOf("!VerifyScopedFinancialReadback(loaded, scopedContinuation)", stageClear, StringComparison.Ordinal);
+        var receiptCheck = reload.IndexOf("if (!PublicationCurrent()) return;", receipt, StringComparison.Ordinal);
+        var clear = reload.IndexOf("_saveAwaitingReadback = false;", receiptCheck, StringComparison.Ordinal);
+        var search = reload.IndexOf("SelectPositionFromSearch();", clear, StringComparison.Ordinal);
+        var finalCheck = reload.IndexOf("if (!PublicationCurrent()) return;", search, StringComparison.Ordinal);
+        var ready = reload.IndexOf("_publishedEstimateRevision = identityChanged", finalCheck, StringComparison.Ordinal);
+        Assert.True(guard >= 0 && bind > guard && bindCheck > bind && stage > bindCheck &&
+            stageCheck > stage && stageClear > stageCheck && receipt > stageClear && receiptCheck > receipt &&
+            clear > receiptCheck && search > clear && finalCheck > search && ready > finalCheck);
+        Assert.Contains("if (scopedNonce is null) return true;", reload[guard..bind]);
+        Assert.Contains("!ReferenceEquals(loaded.Estimate, _estimate)", reload[guard..bind]);
+        Assert.Contains("!ReferenceEquals(loaded.ScopedCursor, _scopedCursor)", reload[guard..bind]);
+        Assert.Contains("_reloadGate.IsLatest(request) && !token.IsCancellationRequested", reload[guard..bind]);
+        Assert.Contains("(prefetchedScoped is null || visit == _scopedEstimateVisit)", reload[guard..bind]);
+        Assert.Contains("if (_reloadGate.IsLatest(request)) RequestRefresh();", reload[guard..bind]);
+
+        var document = source[source.IndexOf("private void SetDocument(", StringComparison.Ordinal)..
+            source.IndexOf("private void PublishEstimateMoney(", StringComparison.Ordinal)];
+        Assert.Contains("var focusCursor = _scopedCursor;", document);
+        Assert.Contains("bool FocusOwnerCurrent() => _scopedReadNonce is null || (_reloadGate.IsLatest(request)", document);
+        Assert.Contains("!token.IsCancellationRequested && visit == _scopedEstimateVisit", document);
+        Assert.Contains("ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor)", document);
+        Assert.Contains("EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent()", document);
+        Assert.Contains("if (!FocusCurrent()) return;\n                    EstimateGrid.ScrollIntoView(selected);", document);
+        Assert.Contains("editAfterReload && FocusCurrent()", document);
+        Assert.Contains("if (FocusCurrent()) EstimateGrid.BeginEdit();", document);
     }
 
     private static string ReadApp(string file)

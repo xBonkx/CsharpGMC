@@ -242,8 +242,9 @@ public partial class EstimateView : UserControl
     }
 
     private void SetDocument(EstimateDocument est, DocRow metadata, DocRow? stageParent,
-        List<EditableEstimateRow>? initialRows = null)
+        long request, long visit, CancellationToken token, List<EditableEstimateRow>? initialRows = null)
     {
+        var focusCursor = _scopedCursor;
         // Only a revision-fenced authoritative readback may clear an uncertain deletion.
         ResetCellMoneyPreview();
         if (_stageReadbackRequired)
@@ -301,7 +302,10 @@ public partial class EstimateView : UserControl
         EditableEstimateRow? selected = focusSystem is int systemId
             ? RowViewIndex.FindSection(systemId)
             : focusId is int id ? RowViewIndex.ByPositionId.GetValueOrDefault(id) : null;
-        if (selected is not null && EstimateGrid.Items.Contains(selected))
+        bool FocusOwnerCurrent() => _scopedReadNonce is null || (_reloadGate.IsLatest(request) &&
+            !token.IsCancellationRequested && visit == _scopedEstimateVisit &&
+            ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor));
+        if (selected is not null && EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent())
         {
             if (!ReferenceEquals(EstimateGrid.SelectedItem, selected) &&
                 (focusSystem is not null || selectedId != focusId || !EstimateGrid.SelectedItems.Contains(selected)))
@@ -311,14 +315,15 @@ public partial class EstimateView : UserControl
                 {
                     // A queued focus request must not steal focus or edit a row
                     // after navigation, another reload or a change of selection.
-                    if (_detached || !EstimateGrid.IsVisible ||
-                        !ReferenceEquals(EstimateGrid.SelectedItem, selected) ||
-                        !EstimateGrid.Items.Contains(selected)) return;
+                    bool FocusCurrent() => !_detached && EstimateGrid.IsVisible &&
+                        ReferenceEquals(EstimateGrid.SelectedItem, selected) &&
+                        EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent();
+                    if (!FocusCurrent()) return;
                     EstimateGrid.ScrollIntoView(selected);
-                    if (!selected.IsSystem && editAfterReload)
+                    if (!selected.IsSystem && editAfterReload && FocusCurrent())
                     {
                         EstimateGrid.CurrentCell = new DataGridCellInfo(selected, EstimateGrid.Columns[1]);
-                        EstimateGrid.BeginEdit();
+                        if (FocusCurrent()) EstimateGrid.BeginEdit();
                     }
                 }), DispatcherPriority.Background);
         }
@@ -970,6 +975,7 @@ public partial class EstimateView : UserControl
         }
         using var operation = StartupTrace.BeginOperation();
         var request = _reloadGate.NextRequest();
+        var visit = _scopedEstimateVisit;
         var previous = _reloadCancellation;
         // A prefetched idle read remains cancellable after handoff; explicit/mandatory reloads stay independent.
         using var cancellation = prefetchedScoped is null
@@ -989,6 +995,7 @@ public partial class EstimateView : UserControl
             token.ThrowIfCancellationRequested();
             if (!_reloadGate.IsLatest(request)) return;
             if (prefetchedScoped is not null && !ScopedEstimateFeedContextCurrent()) return;
+            if (prefetchedScoped is not null && visit != _scopedEstimateVisit) return;
             if (Volatile.Read(ref _pendingWrites) != (ownedMoveReadback ? 1 : 0) ||
                 (ownedMoveReadback && _queuedMoveSteps.Count != 0) ||
                 HasActiveCostGridEdit() ||
@@ -1157,6 +1164,7 @@ public partial class EstimateView : UserControl
                 // prepared feed snapshot awaits publication. Do not schedule a mandatory reload
                 // for a discarded idle observation; the next eligible feed tick will retry.
                 if (prefetchedScoped is not null && (!ScopedEstimateFeedContextCurrent() ||
+                    visit != _scopedEstimateVisit ||
                     HasNestedCacheActivity || HasActiveEstimateEdit() || HasActiveCostGridEdit())) return;
                 if (HasActiveEstimateEdit() || HasActiveCostGridEdit())
                 {
@@ -1257,10 +1265,27 @@ public partial class EstimateView : UserControl
                     PrepareScopedInsertedPositionSelection(loaded, scopedContinuation);
                     PrepareScopedCreatedSystemSelection(loaded, scopedContinuation);
                 }
+                // A rebind can synchronously navigate or start a replacement
+                // reload. The same document's projection may already be bound,
+                // but an obsolete completion must not settle receipts or readiness.
+                bool PublicationCurrent()
+                {
+                    if (scopedNonce is null) return true;
+                    if (scopedNonce != _scopedReadNonce || !ReferenceEquals(loaded.Estimate, _estimate) ||
+                        !ReferenceEquals(loaded.ScopedCursor, _scopedCursor)) return false;
+                    if (_reloadGate.IsLatest(request) && !token.IsCancellationRequested &&
+                        (prefetchedScoped is null || visit == _scopedEstimateVisit)) return true;
+                    // If no replacement request owns the gate, preserve the
+                    // authoritative reload on this owner, including on reattach.
+                    if (_reloadGate.IsLatest(request)) RequestRefresh();
+                    return false;
+                }
                 StartupTrace.Mark("estimate_publish_begin");
                 using (StartupTrace.Measure("estimate_ui_publish"))
-                    SetDocument(loaded.Estimate, metadata, loaded.StageParent, firstLoad ? initialRows : null);
+                    SetDocument(loaded.Estimate, metadata, loaded.StageParent,
+                        request, visit, token, firstLoad ? initialRows : null);
                 StartupTrace.Mark("estimate_publish_end");
+                if (!PublicationCurrent()) return;
                 // A confirmed readback replaces any optimistic, unconfirmed cells.
                 // It is now safe to unblock the queue; discarded edits are NOT replayed.
                 // A scoped queue is replaced after a failure and never resumed in place.
@@ -1275,6 +1300,7 @@ public partial class EstimateView : UserControl
                     Interlocked.Exchange(ref _undoCheckpointNeeded, 0);
                 }
                 CheckSpecNews(loaded.SpecHead, foreignRevision);
+                if (!PublicationCurrent()) return;
                 // Full-KP rows alone cannot confirm stage allocations. Wait
                 // for a separately revision-fenced distribution read as well.
                 if (_stageReadbackRequired)
@@ -1284,7 +1310,9 @@ public partial class EstimateView : UserControl
                         _reloadAfterAttach = true;
                         return;
                     }
-                    if (!await RefreshInlineStagesAsync())
+                    var stageReadback = await RefreshInlineStagesAsync();
+                    if (!PublicationCurrent()) return;
+                    if (!stageReadback)
                     {
                         _saveAwaitingReadback = true;
                         SetStatus("Не завершена сверка распределения этапов. Нажмите F5.", true);
@@ -1293,7 +1321,9 @@ public partial class EstimateView : UserControl
                     _stageReadbackRequired = false;
                     RefreshInlineStagesSelectionButtons();
                 }
+                if (!PublicationCurrent()) return;
                 if (loaded.ScopedCursor is not null && !VerifyScopedFinancialReadback(loaded, scopedContinuation)) return;
+                if (!PublicationCurrent()) return;
                 if (_saveError is not null)
                     SetStatus("Ошибка записи: " + _saveError +
                         ". Данные перечитаны с сервера; неподтверждённые правки не повторялись.", true);
@@ -1303,10 +1333,12 @@ public partial class EstimateView : UserControl
                     SetStatus("Сохранено и сверено с SQL Server ✓", false);
                 else if (firstLoad)
                     SetStatus(loaded.Estimate.Title, false);
+                if (!PublicationCurrent()) return;
                 _saveAwaitingReadback = false;
                 _saveError = null;
                 if (_inlineStagesOn) RefreshInlineStagesSelectionButtons();
                 SelectPositionFromSearch();
+                if (!PublicationCurrent()) return;
                 _publishedEstimateRevision = identityChanged ? "" : loaded.Revision;
                 ScheduleCellRecoveryReport();
                 UpdateUndoButtons();
@@ -1317,6 +1349,7 @@ public partial class EstimateView : UserControl
                     DetachSaveCloseGuard();
                 if (identityChanged)
                     SetStatus("Тип или принадлежность документа изменились. Нажмите F5 для повторного открытия.", true);
+                if (!PublicationCurrent()) return;
                 // The cache entry was initially added before its rows arrived.
                 if (Window.GetWindow(this) is MainWindow metadataOwner)
                 {
