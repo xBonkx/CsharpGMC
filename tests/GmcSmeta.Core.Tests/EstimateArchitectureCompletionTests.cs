@@ -26,6 +26,36 @@ public sealed class EstimateArchitectureCompletionTests
         Assert.Null(EstimateCellFormula.ResolveCommit("=5", new Dictionary<int, decimal>(),
             captured, current, conflict, pending, false).Input);
 
+    [Fact]
+    public void OwnedFormulaClearUsesPinnedEditorAndNoopBeforeDispatch()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string file) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+        var formulas = Read("EstimateView.Formulas.cs");
+        var cells = Read("EstimateView.Cells.cs");
+        Assert.Contains("TryGetConfirmedBurstNumber(id, field, out number)", formulas);
+        Assert.Contains("cells.Numbers.TryGetValue((id, field), out number!)", formulas);
+        Assert.Contains("editor.SetCurrentValue(TextBox.TextProperty, originals[0].InputText)", formulas);
+        Assert.Contains("cursor, ids, originals, editor.Text, displayInput, preserveUntouched", formulas);
+        Assert.Contains("pinned.Nonce != _scopedReadNonce", formulas);
+        Assert.Contains("pinned.Session != _scopedSession", formulas);
+        Assert.Contains("!ReferenceEquals(pinned.Cursor, _scopedCursor)", formulas);
+        Assert.Contains("pinned.Row.GroupMemberIds.SequenceEqual(pinned.Ids)", formulas);
+        Assert.Contains("!ReferenceEquals(original, current)", formulas);
+        Assert.Contains("(_formulaWasScoped || _scopedReadNonce is not null)", formulas);
+        Assert.Contains("if (!scoped) EndEstimateFormulaEdit();", formulas);
+        Assert.Contains("pinned.Editor.SetCurrentValue(TextBox.TextProperty, pinned.DisplayInput)", formulas);
+        var resolve = cells.IndexOf("ResolveEstimateFormulaEdit(e, out var formulaUnchanged)", StringComparison.Ordinal);
+        var noOp = cells.IndexOf("if (formulaUnchanged)", resolve, StringComparison.Ordinal);
+        var submit = cells.IndexOf("TrySubmitScopedCell(row, field, input)", noOp, StringComparison.Ordinal);
+        Assert.True(resolve >= 0 && noOp > resolve && submit > noOp);
+        Assert.Contains("EndEstimateFormulaEdit();", cells[noOp..submit]);
+        Assert.Contains("return;", cells[noOp..submit]);
+    }
+
     [Theory]
     [InlineData("1\n2\n", true, false)]
     [InlineData("1\n\n2\n", false, true)]
