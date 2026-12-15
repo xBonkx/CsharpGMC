@@ -17,6 +17,12 @@ public partial class EstimateView
     private CellCommittedImage? _cellCommittedImage;
     private readonly System.Collections.Concurrent.ConcurrentQueue<SqlServerDatabase.SaveResult> _cellUndoReceipts = new();
     private Window? _saveClosingHost;
+    private IDisposable? _saveAncestorCloseGuard;
+
+    private bool HasScopedCloseBarrier => _scopedReadNonce is not null &&
+        (_scopedWritePending || ScopedQueuePending > 0 || _scopedUnresolved is not null ||
+         _scopedConfirmedReadback is not null || _scopedCellReadbacks.Count != 0 ||
+         _scopedStageReadbacks.Count != 0 || _saveAwaitingReadback || _stageReadbackRequired);
 
     // Invoked by ContractCellSaveQueue on a background worker; all estimate
     // mutations, not just cell writes, share the same per-contract semaphore.
@@ -226,15 +232,18 @@ public partial class EstimateView
         DetachSaveCloseGuard(force: true);
         _saveClosingHost = host;
         host.Closing += SaveHost_Closing;
+        _saveAncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(host, SaveHost_Closing);
         host.Closed += SaveHost_Closed;
     }
 
     private void DetachSaveCloseGuard(bool force = false)
     {
-        if (!force && HasCellRecovery) return;
+        if (!force && (HasCellRecovery || HasScopedCloseBarrier)) return;
         if (_saveClosingHost is null) return;
         _saveClosingHost.Closing -= SaveHost_Closing;
         _saveClosingHost.Closed -= SaveHost_Closed;
+        _saveAncestorCloseGuard?.Dispose();
+        _saveAncestorCloseGuard = null;
         _saveClosingHost = null;
     }
 
@@ -245,6 +254,14 @@ public partial class EstimateView
 
     private void SaveHost_Closing(object? sender, CancelEventArgs e)
     {
+        // Unlike a rejected legacy edit, an owned unresolved operation cannot
+        // be discarded by closing: its exact intent is needed for reconciliation.
+        if (HasScopedCloseBarrier)
+        {
+            e.Cancel = true;
+            SetStatus("Сначала завершите сохранение и сверку операции S-01 (F5).", true);
+            return;
+        }
         var disposition = EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
             _cellSaveQueue.PendingCount + ScopedQueuePending,
             _cellSaveQueue.Blocked || ScopedQueueBlocked, _saveAwaitingReadback,
