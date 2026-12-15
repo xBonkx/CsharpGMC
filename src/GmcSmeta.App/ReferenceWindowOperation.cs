@@ -23,8 +23,8 @@ internal sealed class ReferenceWindowOperation
 
     // WPF ignores cancellation of an owned window's Closing event when an
     // ancestor closes. Protect that same pending owner on every ancestor,
-    // without keeping settled or closed dialogs alive.
-    internal static void ProtectOwnerCloseWhile(Window window, Func<bool> pending, Action? blocked = null)
+    // without retaining closed dialogs in their ancestor's handlers.
+    internal static void ProtectOwnerCloseWhile(Window window, Func<bool> pending)
     {
         window.Dispatcher.VerifyAccess();
         var owners = new List<Window>();
@@ -32,7 +32,6 @@ internal sealed class ReferenceWindowOperation
         {
             if (!pending()) return;
             e.Cancel = true;
-            blocked?.Invoke();
         }
         void Attach(object sender, RoutedEventArgs e)
         {
