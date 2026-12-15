@@ -289,7 +289,13 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.DoesNotContain("tx.Commit()", shared);
         Assert.True(shared.IndexOf("SqlDmlCount.ExecuteBatch", StringComparison.Ordinal) <
             shared.IndexOf("После удаления остались позиции, закупки или зависимые записи.", StringComparison.Ordinal));
-        Assert.True(shared.IndexOf("renumber.ExecuteNonQuery()", StringComparison.Ordinal) <
+        Assert.Contains("ROW_NUMBER() OVER(PARTITION BY p.system_id ORDER BY p.[order],p.id)", shared);
+        Assert.Contains("JOIN dbo.systems sy WITH(HOLDLOCK) ON sy.id=p.system_id", shared);
+        Assert.Contains("WHERE sy.contract_id=@contract AND p.system_id IN (", shared);
+        Assert.Contains("WHERE contract_id=@contract AND id IN (", shared);
+        Assert.Contains("<>@systemCount", shared);
+        Assert.DoesNotContain("foreach (var systemId in systems)", shared);
+        Assert.True(shared.IndexOf("SqlDmlCount.Execute(renumber,", StringComparison.Ordinal) <
             shared.IndexOf("END AS gmc_extra_absent", StringComparison.Ordinal));
         Assert.DoesNotContain("SELECT p.system_id FROM dbo.positions", source);
     }
@@ -339,6 +345,33 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.False(command.MatchesReadback(Snapshot(next, row, row with { PositionId = 10 }), session, ack));
         Assert.False(command.MatchesReadback(Snapshot(new(Guid.NewGuid(), 6, 2, 1), row), session, ack));
         Assert.Throws<InvalidOperationException>(() => command.MatchesReadback(Snapshot(next, row), Guid.NewGuid(), ack));
+
+        // A maximum-size selection spanning three systems, including one
+        // emptied system, keeps one intent and independent remaining orders.
+        var bulk = Enumerable.Range(1000, 2500).Select(id =>
+            new SqlServerProcurement.ExtraInspection(new(id, "Extra", "READY", ""), 3 + id % 3, 0)).ToArray();
+        var bulkOrders = bulk.Select(item => new SqlServerProcurement.ExtraOrder(
+                item.SystemId, item.Decision.PositionId, item.Decision.PositionId))
+            .Append(new(3, 5001, 5000)).Append(new(4, 5002, 5000))
+            .OrderBy(item => item.SystemId).ThenBy(item => item.Order).ThenBy(item => item.PositionId).ToArray();
+        var bulkCommand = new SqlServerProcurement.OwnedExtraDelete(nonce, cursor, identity,
+            bulk, new string('B', 64), bulkOrders, Guid.NewGuid(), session);
+        var bulkPrepared = SqlWriteExecutor.Prepare(bulkCommand.Intent, bulkCommand);
+        Assert.Equal(2501, bulkPrepared.Intent.Changes.Count);
+        var bulkAck = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(bulkCommand.Intent, bulkCommand.Intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        var first = row with { PositionId = 5001, SystemId = 3, PositionOrder = 0 };
+        var second = row with { PositionId = 5002, SystemId = 4, PositionOrder = 0 };
+        var unrelated = row with { PositionId = 5003, SystemId = 6, PositionOrder = 17 };
+        var bulkReadback = Snapshot(next, first, second, unrelated) with
+            { ConfirmedExtraDeletion = (bulkCommand.Intent.OperationId, true) };
+        Assert.True(bulkCommand.MatchesReadback(bulkReadback, session, bulkAck));
+        Assert.False(bulkCommand.MatchesReadback(Snapshot(next, first, second with { PositionOrder = 1 }, unrelated) with
+            { ConfirmedExtraDeletion = (bulkCommand.Intent.OperationId, true) }, session, bulkAck));
+        Assert.False(bulkCommand.MatchesReadback(Snapshot(next, first, second, row with
+            { PositionId = 6000, SystemId = 5, PositionOrder = 0 }) with
+            { ConfirmedExtraDeletion = (bulkCommand.Intent.OperationId, true) }, session, bulkAck));
     }
 
     [Fact]
