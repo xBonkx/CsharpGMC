@@ -15,7 +15,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     public string Kind=>FixtureKind;
 
     internal sealed record Original(SqlActChargeOriginal Header,string Digest,string AuditText,int LineCount,
-        SqlServerKsContractScope.Scope? LegalScope=null,bool HasExtras=false);
+        SqlServerKsContractScope.Scope? LegalScope=null,bool HasExtras=false,string? DeletionLinesDigest=null);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
     private readonly bool desired;
@@ -55,7 +55,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
 
     internal static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,
-        CancellationToken token=default,bool includeAudit=true)
+        CancellationToken token=default,bool includeAudit=true,bool captureDeletion=true)
     {
         if(act.Id!=actId || details.Id!=actId || act.ContractId!=contractId || details.ContractId!=contractId ||
             act.Signed!=details.Signed || details.ContractLocked)
@@ -76,7 +76,9 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         // and cell writes do not acquire a second financial dependency.
         var legal=includeAudit && !act.Signed && header.Identity.ExplicitGroup is not null
             ? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true) : null;
-        return new(header,digest,audit,act.Lines,legal,hasExtras);
+        var deletionLines=includeAudit && captureDeletion && !act.Signed
+            ? SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,actId,act.Lines,token) : null;
+        return new(header,digest,audit,act.Lines,legal,hasExtras,deletionLines);
     }
 
     // The existing group reader returns all native charges in one SELECT,
@@ -98,13 +100,13 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     internal static string Digest<T>(T value) => SqlWriteFingerprint.ComputeJsonEvidence(value);
 
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
-        CancellationToken token=default,bool includeAudit=true)
+        CancellationToken token=default,bool includeAudit=true,bool captureDeletion=true)
     {
         var details=SqlServerActs.ReadDetails(conn,actId,token,tx,32);
         var act=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,token).SingleOrDefault(a=>a.Id==actId)
             ?? throw new SqlWriteDependencyException("Act no longer belongs to the reviewed document.");
         var sheet=SqlServerActs.ActSheet(conn,actId,contractId,token,transaction:tx);
-        return FromProjection(conn,tx,contractId,actId,act,details,sheet,token,includeAudit);
+        return FromProjection(conn,tx,contractId,actId,act,details,sheet,token,includeAudit,captureDeletion);
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,
