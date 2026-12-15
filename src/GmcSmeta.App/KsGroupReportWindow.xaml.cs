@@ -22,7 +22,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly long? _memberActId;
     private readonly Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? _scopedRead;
     internal bool IsScopedReadOnly => _scopedRead is not null;
-    internal Func<SqlServerActs.ActInfo, IReadOnlyList<SqlServerKsPrintData.Line>, bool>? OpenOwnedReadOnlyAct { get; set; }
+    internal Func<SqlServerActs.ActInfo, IReadOnlyList<SqlServerKsPrintData.Line>, SqlWriteFeedCursor, bool>? OpenOwnedReadOnlyAct { get; set; }
     private string DraftPrefix => _selectedActIds is null ? "" : "Черновик · ";
     private SqlServerKsPrintData.Package? _package;
     private bool _exportInProgress;
@@ -94,8 +94,9 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 _connectionString,_contractId,_groupKey, token, _expectedRevision)
                 : SqlServerKsPrintData.ReadSelected(_connectionString, _contractId, _groupKey,
                     _selectedActIds, _expectedRevision, token), token);
-            if (_closed || !IsLoaded) return;
-            _package=package;
+            if (_closed || !IsLoaded || token.IsCancellationRequested) return;
+            if (IsScopedReadOnly && package.ReadCursor is not { IsPartial:false })
+                throw new SqlWriteDependencyException("Нет полного снимка отчёта КС-3.");
             var r=package.Report;
             TitleText.Text=DraftPrefix + "КС-3 № " + r.Key;
             SubtitleText.Text="Договор № " + r.AgreementNumber +
@@ -119,7 +120,9 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             WorkTitleText.Text=string.IsNullOrWhiteSpace(package.Requisites.WorkTitle)
                 ? "Выполненные работы" : package.Requisites.WorkTitle;
             ActGrid.ItemsSource=r.Acts;
+            if (_closed || !IsLoaded || token.IsCancellationRequested) return;
             PreviousGrid.ItemsSource=r.Previous;
+            if (_closed || !IsLoaded || token.IsCancellationRequested) return;
             HistoryExpander.Header = $"Предыдущие КС-3 ({r.Previous.Count})";
             if (r.Acts.Count == 1) ActGrid.SelectedItem = r.Acts[0];
             StatusText.Text=$"Группа из {r.Acts.Count} КС-2, " +
@@ -131,6 +134,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 var applied = initial.ForDate(r.Date);
                 StatusText.Text += $" · Начальная корректировка без НДС: с начала работ +{Money.Format(applied.StartNet)} ₽; с начала года +{Money.Format(applied.YearNet)} ₽.";
             }
+            if (_closed || !IsLoaded || token.IsCancellationRequested) return;
+            _package=package;
             SetExportButtons(true);
             UpdateCardCommands();
             if (InitialExport == "excel") Excel_Click(this, new RoutedEventArgs());
@@ -241,7 +246,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         if (IsScopedReadOnly)
         {
             e.Handled = true;
-            if (OpenOwnedReadOnlyAct?.Invoke(act, package.LinesFor(act.Id)) != true && !_closed)
+            if ((package.ReadCursor is not { IsPartial:false } printCursor ||
+                OpenOwnedReadOnlyAct?.Invoke(act, package.LinesFor(act.Id), printCursor) != true) && !_closed)
                 StatusText.Text = "Не удалось открыть выбранную КС-2. Откройте КС-3 заново из актуального списка.";
             return; // no legacy navigation or mutations from an owned report
         }
