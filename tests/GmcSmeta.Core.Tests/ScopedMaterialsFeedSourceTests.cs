@@ -26,6 +26,17 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected);", Source("EstimateView.Materials.cs"));
         Assert.Contains("!_materialsProjection.IsPending && !_materialsSearchProjection.IsPending", route);
         Assert.Contains("ReferenceEquals(previous, _materialsData)", route);
+        Assert.Contains("ReferenceEquals(observed, _materialsFeedObserved)", route);
+        Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", route);
+        Assert.Contains("Mouse.LeftButton == MouseButtonState.Released", route);
+        var pollFailure = route[route.LastIndexOf("catch (Exception ex)", StringComparison.Ordinal)..];
+        Assert.Contains("if (!Current()) return;", pollFailure);
+        Assert.Contains("_materialsRevision = \"\";", pollFailure);
+        Assert.Contains("_scopedMaterialsCells = null;", pollFailure);
+        Assert.Contains("_scopedMaterialsArticles = null;", pollFailure);
+        Assert.Contains("_scopedMaterialsCursor = null;", pollFailure);
+        Assert.DoesNotContain("_materialsFeedObserved = null", pollFailure);
+        Assert.Contains("UpdateUndoButtons();", pollFailure);
         Assert.Contains("ReferenceEquals(_materialsKpPublished, previous)", route);
         Assert.Contains("ReferenceEquals(ordered.Data, previous)", route);
         Assert.Contains("MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token)", route);
