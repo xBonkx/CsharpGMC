@@ -15,6 +15,7 @@ internal sealed partial class SqlActExtraCommand
         // Only explicit edits may replace the formula. Existing deletion
         // plans keep their previous serialized shape and exact native text.
         internal string? DesiredFormula {get;init;}
+        internal double? RestoredPrivateAggregate {get;init;}
         internal Line? AfterLine=>Quantity<=0.000001m?null:
             Before with {Qty=(double)Quantity,Formula=DesiredFormula??Before.Formula};
     }
@@ -164,7 +165,8 @@ internal sealed partial class SqlActExtraCommand
     // native aggregate, reference and protected-link validation.
     internal static FormulaDeletionPlan BuildFormulaPlan(IReadOnlyList<Line> lines,IReadOnlySet<long> sources,
         IReadOnlyList<(long PositionId,decimal Qty,string Formula,bool FromEdit)> updates,
-        FormulaDeletionEvidence evidence,CancellationToken token=default)
+        FormulaDeletionEvidence evidence,CancellationToken token=default,
+        IReadOnlyDictionary<long,double>? restoredPrivateAggregates=null)
     {
         var byPosition=lines.ToDictionary(l=>l.PositionId);
         var positions=evidence.Positions.ToDictionary(p=>p.Id);
@@ -198,6 +200,7 @@ internal sealed partial class SqlActExtraCommand
             catch(Exception ex) when(ex is InvalidOperationException or FormatException or OverflowException)
             { throw new SqlWriteDependencyException("Неподтверждённая формула строки другого акта."); }
             Position? afterPosition=position;
+            double? restoredAggregate=null;
             var remaining=others.Sum(p=>Money.FromDouble(p.Line.Qty));
             if(position.Extra)
             {
@@ -210,11 +213,24 @@ internal sealed partial class SqlActExtraCommand
                     throw new SqlWriteDependencyException("Общий объём доппозиции превышает предел.");
                 afterPosition=update.Qty<=0.000001m && !position.Shared && !position.RetainOnDelete
                     ? null:position with {Qty=(double)afterTotal};
+                // A private extra created by the legacy Add route can have
+                // an exact unrounded native position quantity. Only its own
+                // inverse may restore that value, never a shared aggregate.
+                if(restoredPrivateAggregates?.TryGetValue(position.Id,out var native)==true &&
+                    afterPosition is not null && native!=afterPosition.Qty)
+                {
+                    if(position.Shared || others.Length!=0 || update.Qty<=0.000001m ||
+                        native!=(double)update.Qty)
+                        throw new SqlWriteDependencyException("Исходный частный агрегат не подтверждён.");
+                    restoredAggregate=native;
+                    afterPosition=afterPosition with {Qty=native};
+                }
             }
             else if(ActQuantityPolicy.ExceedsKp(update.Qty,Money.FromDouble(position.Qty),remaining,Money.FromDouble(own.Qty)))
                 throw new SqlWriteDependencyException("Пересчёт формулы превышает остаток КП.");
             edits.Add(new(own,position,update.Qty,afterPosition)
-                {DesiredFormula=update.FromEdit && update.Formula!=own.Formula ? update.Formula : null});
+                {DesiredFormula=update.FromEdit && update.Formula!=own.Formula ? update.Formula : null,
+                    RestoredPrivateAggregate=restoredAggregate});
         }
         return new(edits.AsReadOnly(),evidence);
     }
