@@ -45,20 +45,30 @@ public partial class EstimateView
 
     private async Task InsertScopedPositionAsync(bool component=false)
     {
-        if (!GridEditInteraction.TryCommitEditor(EstimateGrid) ||
-            _estimate is not { } snapshot || _scopedReadNonce is not { } nonce ||
-            _scopedCursor is not { } cursor || _scopedStructureIdentity is not { } identity ||
-            EstimateGrid.SelectedItem is not EditableEstimateRow row || !CanStartScopedPositionInsert(row,component))
+        // CommitEdit raises edit-ending callbacks and may pump the dispatcher.
+        // Capture the actual command target before it can change selection or owner.
+        if (_estimate is not { } snapshot || _scopedReadNonce is not { } nonce ||
+            _scopedCursor is not { IsPartial:false } cursor || _scopedStructureIdentity is not { } identity ||
+            EstimateGrid.SelectedItem is not EditableEstimateRow row ||
+            !ReferenceEquals(EstimateGrid.CurrentItem,row) ||
+            _scopedPositionInsertOriginals is not { } originals ||
+            !originals.TryGetValue(row.Source.SystemId,out var original) || original.Identity!=identity)
             return;
+        var owner=_scopedSession;
+        var cs=_sqlConnectionString;
+        var source=row.Source;
+        long? after=row.IsSystem?null:row.Id;
+        long? parent=component?source.ParentPositionId??row.Id:null;
+        if(!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
         try
         {
-            var original=_scopedPositionInsertOriginals![row.Source.SystemId];
-            if (!ReferenceEquals(snapshot,_estimate) || !ReferenceEquals(cursor,_scopedCursor) ||
-                _scopedReadNonce!=nonce || !CanStartScopedPositionInsert(row,component) || original.Identity!=identity)
+            if (!ReferenceEquals(snapshot,_estimate) || _scopedCursor?.IsCompletedContinuationOf(cursor)!=true ||
+                _scopedReadNonce!=nonce || _scopedSession!=owner || _sqlConnectionString!=cs ||
+                _scopedStructureIdentity!=identity || !ReferenceEquals(originals,_scopedPositionInsertOriginals) ||
+                !ReferenceEquals(EstimateGrid.CurrentItem,row) || !ReferenceEquals(row.Source,source) ||
+                !CanStartScopedPositionInsert(row,component))
                 throw new SqlWriteDependencyException("Выделение или раздел изменились. Обновите смету.");
-            long? after=row.IsSystem?null:row.Id;
-            long? parent=component?row.Source.ParentPositionId??row.Id:null;
-            var command=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),_scopedSession,after,parent);
+            var command=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner,after,parent);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
                 component?"Добавление комплектующей":"Добавление позиции", "root_position_creation", row.Name);
         }
