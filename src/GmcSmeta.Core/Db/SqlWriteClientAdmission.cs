@@ -186,8 +186,17 @@ public static class SqlWriteClientAdmission
             throw new InvalidOperationException("Owned SQL concurrency fixture required.");
     }
 
-    // Administrative/review entry only: verify provenance within the caller's
-    // transaction before inventory, DDL or admission changes. Never a hot-cell query.
+    // A caller-owned transaction must not prove its identity from dirty data.
+    // Keep Snapshot and the normal committed/stronger isolation levels.
+    internal static void RequireOwnedFixtureIsolation(IsolationLevel isolation)
+    {
+        if (isolation is not (IsolationLevel.ReadCommitted or IsolationLevel.RepeatableRead or
+            IsolationLevel.Serializable or IsolationLevel.Snapshot))
+            throw new InvalidOperationException("Owned fixture identity requires committed transaction isolation.");
+    }
+
+    // Verify provenance within the caller's transaction before scoped reads,
+    // writes, inventory, DDL or admission changes.
     internal static void RequireOwnedFixture(SqlConnection conn, SqlTransaction tx,
         string nonce, CancellationToken token = default)
     {
@@ -195,6 +204,7 @@ public static class SqlWriteClientAdmission
         RequireScopedPilot(conn);
         if (!ReferenceEquals(tx.Connection, conn))
             throw new InvalidOperationException("Active owned fixture transaction required.");
+        RequireOwnedFixtureIsolation(tx.IsolationLevel);
         token.ThrowIfCancellationRequested();
         using var identity = new SqlCommand("SELECT CASE WHEN " + OwnedFixturePredicate +
             " THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };

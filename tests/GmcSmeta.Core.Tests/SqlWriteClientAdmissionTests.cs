@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 
@@ -389,6 +390,24 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Throws<InvalidOperationException>(() =>
             SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, Guid.NewGuid()));
         Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce));
+    }
+
+    [Theory]
+    [InlineData(IsolationLevel.ReadCommitted, true)]
+    [InlineData(IsolationLevel.RepeatableRead, true)]
+    [InlineData(IsolationLevel.Serializable, true)]
+    [InlineData(IsolationLevel.Snapshot, true)]
+    [InlineData(IsolationLevel.ReadUncommitted, false)]
+    [InlineData(IsolationLevel.Chaos, false)]
+    [InlineData(IsolationLevel.Unspecified, false)]
+    [InlineData((IsolationLevel)123456, false)]
+    public void OwnedFixtureProvenanceRequiresCommittedIsolation(IsolationLevel isolation, bool admitted)
+    {
+        if (admitted)
+            SqlWriteClientAdmission.RequireOwnedFixtureIsolation(isolation);
+        else
+            Assert.Throws<InvalidOperationException>(() =>
+                SqlWriteClientAdmission.RequireOwnedFixtureIsolation(isolation));
     }
 
     [Fact]

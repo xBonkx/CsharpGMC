@@ -12,6 +12,22 @@ internal static class SqlWriteAdmissionChecks
         var results = new List<string>();
         void Pass(string name) { results.Add(name); Console.WriteLine("PASS " + name); }
         var nonce = session.ToString("N");
+        // The same owned target must not be admitted by a dirty-read transaction.
+        using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+            tx.Rollback();
+        }
+        using (var tx = conn.BeginTransaction(IsolationLevel.ReadUncommitted))
+        {
+            var refused = false;
+            try { SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce); }
+            catch (InvalidOperationException ex) when (ex.Message ==
+                "Owned fixture identity requires committed transaction isolation.") { refused = true; }
+            if (!refused) throw new InvalidOperationException("Dirty-read fixture admission was not refused.");
+            tx.Rollback();
+        }
+        Pass("s1_owned_fixture_refuses_dirty_read_provenance");
         // The journal exists from the preceding probe; this partial footprint
         // must already refuse the ordinary workspace.
         var refusedPartial = false;
