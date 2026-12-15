@@ -17,7 +17,14 @@ internal sealed class SqlActChargeOriginal
         string DocumentKind,long? BaseContractId,string AnnexNumber,string? BaseNumber,bool Signed,
         string? ExplicitGroup=null,string? GroupFingerprint=null,
         double ContractDiscount=0d,double Discount=0d,bool DiscountOverride=false,
-        long ManualTotalCents=-1,string SectionJson="",bool SmrBySystem=false);
+        long ManualTotalCents=-1,string SectionJson="",bool SmrBySystem=false)
+    {
+        // Record equality alone considers +0 and -0 equal. Match the exact
+        // native scalar contract used for expectations and receipts.
+        internal bool SameNative(Scope other) => this==other &&
+            BitConverter.DoubleToInt64Bits(ContractDiscount)==BitConverter.DoubleToInt64Bits(other.ContractDiscount) &&
+            BitConverter.DoubleToInt64Bits(Discount)==BitConverter.DoubleToInt64Bits(other.Discount);
+    }
     internal Scope Identity { get; }
     internal long ActId { get; }
     internal SqlActChargeField Field { get; }
@@ -278,7 +285,7 @@ internal sealed class SqlActChargeOriginal
                     result[i]=new(identity,actId,result[i].Field,result[i].Value,allowExtras,result[i].UnselectedAmounts);
             }
         }
-        if(currentInTransaction is not null && result[0].Identity!=currentInTransaction.Identity)
+        if(currentInTransaction is not null && !result[0].Identity.SameNative(currentInTransaction.Identity))
             throw new SqlWriteDependencyException("Состав КС-3 изменился во время записи.");
         token.ThrowIfCancellationRequested();
         return resultCount==result.Length? result : result[..resultCount];
@@ -394,7 +401,8 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     {
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new InvalidOperationException("Exact owned fixture nonce required.");
         if(edits.Any(e=>e.Original is null || e.Original.Identity.Signed) ||
-            edits.Select(e=>(e.Original.Identity,e.Original.ActId)).Distinct().Count()!=1 ||
+            edits.Any(e=>e.Original.ActId!=edits[0].Original.ActId ||
+                !e.Original.Identity.SameNative(edits[0].Original.Identity)) ||
             edits.Select(e=>e.Original.Field).Distinct().Count()!=edits.Length)
             throw new ArgumentException("Charges must belong to one exact act and legal scope.",nameof(edits));
         var originals=edits.Select(e=>e.Original).ToArray();
@@ -436,7 +444,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         var linked=original.Identity.BaseContractId.HasValue;
         var current=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
             originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras));
-        if(current.Any(o=>o.Identity!=original.Identity))
+        if(current.Any(o=>!o.Identity.SameNative(original.Identity)))
             throw new SqlWriteDependencyException("Act or legal identity changed.");
         var actual=new List<SqlWriteAppliedChange>(originals.Length);
         var changed=new List<SqlWriteChange>(originals.Length);
@@ -506,7 +514,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         {
             var receipt=actual.Single(change=>change.Target==Target(row));
             var requested=intent.Changes.Single(change=>change.Target==receipt.Target);
-            if(row.Identity!=original.Identity || !row.Value.Equals(receipt.After) ||
+            if(!row.Identity.SameNative(original.Identity) || !row.Value.Equals(receipt.After) ||
                 !row.Value.Equals(requested.Desired))
                 throw new InvalidDataException(linked ? "Изменились привязка или фактические суммы КС приложения." :
                     "Изменились привязка или фактические суммы КС основного договора.");
