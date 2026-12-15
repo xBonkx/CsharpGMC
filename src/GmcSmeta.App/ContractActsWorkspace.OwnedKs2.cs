@@ -147,6 +147,9 @@ public partial class ContractActsWorkspace
                 throw new InvalidOperationException("Контекст КС-2 изменился. Откройте договор заново.");
             if (launchCursor.Version > prior.Version)
             {
+                // Both consumers must admit the same owner generation before
+                // the host advances its floor. A busy editor keeps its input.
+                EmbeddedEditor.AdmitOwnedWorkspaceLaunch(connection, nonce, contractId, title, launchCursor);
                 _ownedKs2LaunchCursor = launchCursor;
                 if (_ownedProgressCursor is not { } current || !current.IsCompletedContinuationOf(launchCursor))
                 {
@@ -312,6 +315,27 @@ public partial class ContractActsWorkspace
 
 public partial class ActsEditorView
 {
+    internal void AdmitOwnedWorkspaceLaunch(string connection, string nonce, int contractId, string title,
+        SqlWriteFeedCursor launchCursor)
+    {
+        if (launchCursor.IsPartial || !_scopedEditable || _scopedReadNonce != nonce ||
+            _connectionString != connection || _contractId != contractId || _ownedLinkedAct is not null)
+            throw new SqlWriteDependencyException("Изменился владелец рабочего пространства КС-2.");
+
+        // A newer displayed snapshot already proves the incoming floor. Do
+        // not reset a valid editor, its undo or an in-flight save needlessly.
+        if (ScopedReadCursor is { IsPartial:false } displayed && displayed.IsCompletedContinuationOf(launchCursor))
+            return;
+
+        if (!TryCommitWorkspaceNavigation())
+            throw new InvalidOperationException("Завершите ввод и сверку КС-2 перед обновлением договора.");
+
+        // The existing binder preserves the latest complete observation,
+        // revokes stale admission and reloads the exact selected act (or
+        // defers that read while hidden). No legacy writer or replay.
+        _ = BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, SelectedActId, launchCursor);
+    }
+
     internal bool HasPendingOwnedKs2Outcome =>
         _scopedReadNonce is not null && (ActWritePending || _scopedPending is not null || _actLoadRequired);
 
