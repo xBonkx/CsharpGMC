@@ -27,30 +27,49 @@ internal sealed class ReferenceWindowOperation
     internal static void ProtectOwnerCloseWhile(Window window, Func<bool> pending)
     {
         window.Dispatcher.VerifyAccess();
-        var owners = new List<Window>();
+        IDisposable? ancestors = null;
         void Guard(object? sender, CancelEventArgs e)
         {
-            if (!pending()) return;
-            e.Cancel = true;
+            if (pending()) e.Cancel = true;
         }
         void Attach(object sender, RoutedEventArgs e)
         {
             window.Loaded -= Attach;
-            for (var owner = window.Owner; owner is not null; owner = owner.Owner)
-            {
-                owners.Add(owner);
-                owner.Closing += Guard;
-            }
+            ancestors ??= ProtectAncestorClose(window, Guard);
         }
         void Detach(object? sender, EventArgs e)
         {
             window.Loaded -= Attach;
             window.Closed -= Detach;
-            foreach (var owner in owners) owner.Closing -= Guard;
+            ancestors?.Dispose();
+            ancestors = null;
+        }
+        window.Closed += Detach;
+        if (window.IsLoaded) ancestors = ProtectAncestorClose(window, Guard);
+        else window.Loaded += Attach;
+    }
+
+    // Active embedded writers already guard their host directly. Reuse the
+    // same ancestor subscription for their exact operation lifetime.
+    internal static IDisposable ProtectAncestorClose(Window window, CancelEventHandler guard)
+    {
+        window.Dispatcher.VerifyAccess();
+        var owners = new List<Window>();
+        for (var owner = window.Owner; owner is not null; owner = owner.Owner)
+        {
+            owners.Add(owner);
+            owner.Closing += guard;
+        }
+        return new AncestorCloseLease(owners, guard);
+    }
+
+    private sealed class AncestorCloseLease(List<Window> owners, CancelEventHandler guard) : IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (var owner in owners) owner.Closing -= guard;
             owners.Clear();
         }
-        window.Loaded += Attach;
-        window.Closed += Detach;
     }
 
     private sealed class Lease(ReferenceWindowOperation operation, UIElement content, bool wasEnabled) : IDisposable
