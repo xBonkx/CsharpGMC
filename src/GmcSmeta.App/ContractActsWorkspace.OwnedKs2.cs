@@ -139,7 +139,11 @@ public partial class ContractActsWorkspace
         EmbeddedEditor.ShowActSelector(true);
         EmbeddedEditor.ShowListToggle(false);
         Loaded += (_, _) => AttachOwnedKs2CloseGuard();
-        Unloaded += (_, _) => DetachOwnedKs2CloseGuard();
+        Unloaded += (_, _) => ReleaseOwnedKs2CloseGuardIfSettled();
+        EmbeddedEditor.ActsChanged += (_, _) =>
+        {
+            if (!IsLoaded) ReleaseOwnedKs2CloseGuardIfSettled();
+        };
         AttachOwnedKs2CloseGuard();
 
         // The editor obtains its own authoritative Snapshot and verified
@@ -225,15 +229,32 @@ public partial class ContractActsWorkspace
     private void AttachOwnedKs2CloseGuard()
     {
         var host = Window.GetWindow(this);
-        if (ReferenceEquals(host, _ownedKs2Host)) return;
+        if (host is null || ReferenceEquals(host, _ownedKs2Host)) return;
         DetachOwnedKs2CloseGuard();
         _ownedKs2Host = host;
-        if (host is not null) host.Closing += GuardOwnedKs2Close;
+        host.Closing += GuardOwnedKs2Close;
+        host.Closed += OwnedKs2HostClosed;
+    }
+
+    // Navigation can unload a cached editor while its SQL outcome is still
+    // pending. Keep the original window protected until that owner settles.
+    private void ReleaseOwnedKs2CloseGuardIfSettled()
+    {
+        if (!EmbeddedEditor.HasPendingOwnedKs2Outcome) DetachOwnedKs2CloseGuard();
+    }
+
+    private void OwnedKs2HostClosed(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, _ownedKs2Host)) DetachOwnedKs2CloseGuard();
     }
 
     private void DetachOwnedKs2CloseGuard()
     {
-        if (_ownedKs2Host is { } host) host.Closing -= GuardOwnedKs2Close;
+        if (_ownedKs2Host is { } host)
+        {
+            host.Closing -= GuardOwnedKs2Close;
+            host.Closed -= OwnedKs2HostClosed;
+        }
         _ownedKs2Host = null;
     }
 
@@ -248,7 +269,7 @@ public partial class ContractActsWorkspace
 public partial class ActsEditorView
 {
     internal bool HasPendingOwnedKs2Outcome =>
-        _scopedReadNonce is not null && (ActWritePending || _scopedPending is not null);
+        _scopedReadNonce is not null && (ActWritePending || _scopedPending is not null || _actLoadRequired);
 
     internal void ReportPendingOwnedKs2Close() =>
         SetStatus("Сначала завершите сверку записи КС-2.", true);

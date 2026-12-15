@@ -68,6 +68,19 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("pending.Command.MatchesReadback(_groupSession,pending.Result,basis)", scoped);
         Assert.Contains("_mutationResult=null;", scoped);
         Assert.Contains("_confirmedGroupReadback is null", tree);
+        Assert.Contains("private bool HasUnsettledScopedGroup => _pendingScopedGroup is not null || _confirmedGroupReadback is not null;", scoped);
+        Assert.Contains("internal bool IsMutating => _mutating || HasUnsettledScopedGroup;", tree);
+        Assert.Contains("if(HasUnsettledScopedGroup) return;", scoped);
+        Assert.Contains("RecoverGroupButton.Visibility=HasUnsettledScopedGroup ? Visibility.Visible : Visibility.Collapsed;", tree);
+        Assert.Contains("RecoverGroupButton.IsEnabled=HasUnsettledScopedGroup && !_loading && !_mutating;", tree);
+        Assert.Contains("force |= _forceRefreshRequested || _confirmedGroupReadback is not null;", tree);
+        var completion = scoped.IndexOf("private string? CompleteConfirmedGroupReadback(", StringComparison.Ordinal);
+        var guard = scoped.IndexOf("private void ProtectGroupWrite(", completion, StringComparison.Ordinal);
+        Assert.True(completion >= 0 && guard > completion);
+        var publication = scoped[completion..guard];
+        Assert.Contains("_confirmedGroupReadback=null;", publication);
+        Assert.True(publication.IndexOf("ReleaseGroupWriteOwner();", StringComparison.Ordinal) >
+            publication.IndexOf("_confirmedGroupReadback=null;", StringComparison.Ordinal));
         var publish = tree.IndexOf("PublishTreeRows();", replace, StringComparison.Ordinal);
         var verify = tree.IndexOf("CompleteConfirmedGroupReadback(basis,cursor)", replace, StringComparison.Ordinal);
         Assert.True(publish >= replace && verify > publish);

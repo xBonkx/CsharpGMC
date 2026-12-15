@@ -54,6 +54,13 @@ public sealed class AcceptedCostNavigationSourceTests
         Assert.Contains("if (_costTabSavingMode is \"totals\")",code);
         var close=Source("EstimateView.QueueSave.cs");
         Assert.Contains("host.Closing += SaveHost_Closing;",close);
+        Assert.Contains("host.Closed += SaveHost_Closed;",close);
+        Assert.Contains("_saveClosingHost.Closed -= SaveHost_Closed;",close);
+        var closed=close.IndexOf("private void SaveHost_Closed(",StringComparison.Ordinal);
+        var closing=close.IndexOf("private void SaveHost_Closing(",StringComparison.Ordinal);
+        Assert.True(closed>=0 && closing>closed);
+        Assert.Contains("DetachSaveCloseGuard(force: true);",close[closed..closing]);
+        Assert.DoesNotContain("DetachSaveCloseGuard(",close[closing..]);
         Assert.Contains("e.Cancel = true;",close);
         Assert.Contains("HasCellRecovery && MessageBox.Show(",close);
         Assert.DoesNotContain("SaveHost_Closing",Source("MainWindow.xaml.cs"));

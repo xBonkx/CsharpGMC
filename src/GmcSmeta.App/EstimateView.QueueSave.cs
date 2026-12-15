@@ -208,6 +208,7 @@ public partial class EstimateView
         DetachSaveCloseGuard(force: true);
         _saveClosingHost = host;
         host.Closing += SaveHost_Closing;
+        host.Closed += SaveHost_Closed;
     }
 
     private void DetachSaveCloseGuard(bool force = false)
@@ -215,7 +216,13 @@ public partial class EstimateView
         if (!force && HasCellRecovery) return;
         if (_saveClosingHost is null) return;
         _saveClosingHost.Closing -= SaveHost_Closing;
+        _saveClosingHost.Closed -= SaveHost_Closed;
         _saveClosingHost = null;
+    }
+
+    private void SaveHost_Closed(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, _saveClosingHost)) DetachSaveCloseGuard(force: true);
     }
 
     private void SaveHost_Closing(object? sender, CancelEventArgs e)
@@ -255,7 +262,7 @@ public partial class EstimateView
             e.Cancel = true;
             return;
         }
-        // Keep the guard if another editor later cancels this close.
-        if (!HasCellRecovery) DetachSaveCloseGuard(force: true);
+        // Other owners may still cancel this same Closing event. Retire the
+        // subscription only on actual Closed or a settled readback, not here.
     }
 }
