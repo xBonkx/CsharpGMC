@@ -205,7 +205,7 @@ public static class SqlServerSmrMode
             " WHERE d.base_contract_id=@id) THEN 1 ELSE 0 END " +
             "FROM dbo.contracts c" + update + " JOIN dbo.objects o" + hold +
             " ON o.id=c.object_id WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0;" +
-            "SELECT p.work_price,p.work_sell,p.formulas" + (proveCanonical ? ",p.qty,p.id,p.system_id" : "") +
+            "SELECT p.work_price,p.work_sell,p.formulas" + (proveCanonical ? ",p.qty,p.id,p.system_id,p.out_of_kp" : "") +
             " FROM dbo.positions p" + hold + " JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0" +
             (proveCanonical ? " ORDER BY p.system_id,p.[order],p.id;" : ";") +
@@ -270,7 +270,8 @@ public static class SqlServerSmrMode
                     var rawQty = r.IsDBNull(3) ? (double?)null : Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture);
                     canonicalWork += Money.FromDouble(rawQty ?? 0d) * Money.FromDouble(price);
                     WriteNativeRootProof(witness, SqlInteger.ReadInt64(r, 4), SqlInteger.ReadInt64(r, 5),
-                        rawQty, rawPrice, rawSell, formulas);
+                        rawQty, rawPrice, rawSell, formulas,
+                        r.IsDBNull(6) ? null : SqlFlag.Read(r, 6));
                 }
                 if (string.IsNullOrWhiteSpace(formulas)) continue;
                 try
@@ -311,7 +312,7 @@ public static class SqlServerSmrMode
     }
 
     internal static void WriteNativeRootProof(BinaryWriter witness, long position, long system,
-        double? qty, double? price, double? sell, string? formulas)
+        double? qty, double? price, double? sell, string? formulas, bool? outsideKp)
     {
         witness.Write(position);
         witness.Write(system);
@@ -319,6 +320,10 @@ public static class SqlServerSmrMode
         SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(price));
         SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(sell));
         SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(formulas));
+        // The legacy floating sum excludes NULL out_of_kp, whereas the
+        // canonical root predicate includes it. Preserve the native flag
+        // even when a zero-valued root makes both sums unchanged.
+        SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(outsideKp));
     }
 
     private static void Log(SqlConnection conn, SqlTransaction tx, long contractId,
