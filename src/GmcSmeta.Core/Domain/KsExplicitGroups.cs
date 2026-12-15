@@ -157,6 +157,14 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         if (origin.Acts.Count(a => selected.Contains(a.Id)) != ids.Count ||
             (rename && origin.Acts.Count != ids.Count))
             throw new InvalidOperationException("Состав исходной КС-3 изменился.");
+        // Metadata changes must not rebuild a persisted group from a stale projection.
+        var originEntry = rename ? Groups.SingleOrDefault(g => g.Number == from) : null;
+        if (rename && (originEntry is not null
+            ? originEntry.Members.Length != origin.Acts.Count ||
+              !originEntry.Members.ToHashSet().SetEquals(origin.Acts.Select(a => new KsExplicitGroupMember(a.Id, a.ContractId))) ||
+              origin.Acts.Any(a => a.ExplicitKs3Group != from || a.ExplicitKs3Date != originEntry.Date?.Date)
+            : origin.Acts.Any(a => a.ExplicitKs3Group is not null || a.ExplicitKs3Date is not null)))
+            throw new InvalidOperationException("Состав или дата сохранённой КС-3 изменились.");
         var affected = origin.Acts.Concat(target?.Acts ?? Array.Empty<SqlServerActs.ActInfo>()).ToArray();
         if (affected.Any(a => a.Signed))
             throw new InvalidOperationException("Нельзя менять состав или номер КС-3, содержащей подписанные акты.");
@@ -179,7 +187,7 @@ public sealed record KsExplicitGroups(int Version, KsExplicitGroup[] Groups)
         if (remainder.Length != 0) ledger.Add(Entry(from, remainder, origin.Date));
         var destinationEntry = Entry(to, destination, destinationDate);
         if (rename)
-            destinationEntry = destinationEntry with { Deductions = Groups.SingleOrDefault(g => g.Number == from)?.Deductions };
+            destinationEntry = destinationEntry with { Deductions = originEntry?.Deductions };
         else if (target is not null)
             destinationEntry = destinationEntry with { Deductions = Groups.SingleOrDefault(g => g.Number == to)?.Deductions };
         ledger.Add(destinationEntry);
