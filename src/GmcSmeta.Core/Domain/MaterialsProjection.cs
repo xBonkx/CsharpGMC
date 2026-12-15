@@ -140,25 +140,32 @@ public static class MaterialsProjection
 
     public static IEnumerable<SupplierGroup> SupplierGroups(IEnumerable<CostMaterialsPosition> top)
     {
-        // The member lists are the final projection, not copies of a LINQ
-        // Lookup. Track first encounter explicitly for stable case-folded ties.
-        var membersBySupplier = new Dictionary<string, List<CostMaterialsPosition>>(StringComparer.Ordinal);
-        var firstSeen = new List<string>();
-        foreach (var position in top)
+        foreach (var g in GroupLists(top, static p => p.Supplier)
+            .OrderBy(g => g.Key == "" ? 1 : 0)
+            .ThenBy(g => g.Key.ToLowerInvariant(), StringComparer.Ordinal))
+            yield return new SupplierGroup(g.Key, g.Members, g.Members.Sum(p => (p.UnitCost ?? 0m) * p.Qty));
+    }
+
+    // Both material grouping modes need indexable final member lists. Build
+    // them directly, preserving first encounter without relying on Dictionary
+    // enumeration order or copying every LINQ Lookup group.
+    internal static List<(TKey Key, List<CostMaterialsPosition> Members)> GroupLists<TKey>(
+        IEnumerable<CostMaterialsPosition> positions, Func<CostMaterialsPosition, TKey> keySelector)
+        where TKey : notnull
+    {
+        var byKey = new Dictionary<TKey, List<CostMaterialsPosition>>();
+        var groups = new List<(TKey, List<CostMaterialsPosition>)>();
+        foreach (var position in positions)
         {
-            if (!membersBySupplier.TryGetValue(position.Supplier, out var members))
+            var key = keySelector(position);
+            if (!byKey.TryGetValue(key, out var members))
             {
                 members = new List<CostMaterialsPosition>();
-                membersBySupplier.Add(position.Supplier, members);
-                firstSeen.Add(position.Supplier);
+                byKey.Add(key, members);
+                groups.Add((key, members));
             }
             members.Add(position);
         }
-        foreach (var supplier in firstSeen.OrderBy(s => s == "" ? 1 : 0)
-            .ThenBy(s => s.ToLowerInvariant(), StringComparer.Ordinal))
-        {
-            var members = membersBySupplier[supplier];
-            yield return new SupplierGroup(supplier, members, members.Sum(p => (p.UnitCost ?? 0m) * p.Qty));
-        }
+        return groups;
     }
 }
