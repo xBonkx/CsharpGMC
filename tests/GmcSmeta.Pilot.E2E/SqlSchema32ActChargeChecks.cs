@@ -3008,9 +3008,14 @@ internal static class SqlSchema32ActChargeChecks
         }
         SqlActExtraCommand.Original ProtectedEditBasis(long id)=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(
             cs,nonce,linked[1],extraActId,sectionId,protectedEditTarget:id));
-        SharedCloneDependency("INSERT dbo.procurement(position_id,note) VALUES(@pos,N'keep shared clone purchase');");
+        SharedCloneDependency("""
+            INSERT dbo.procurement(position_id,note) VALUES(@pos,N'keep shared clone purchase');
+            INSERT dbo.positions(system_id,parent_id,name,qty,out_of_kp,[order])
+                SELECT system_id,id,N'R03 shared clone child',1,1,[order]+1 FROM dbo.positions WHERE id=@pos;
+            """);
         var cloneBasis=ProtectedEditBasis(sharedId);
-        Check(cloneBasis.ProtectedDeletion is {Count:1} &&
+        var cloneChild=cloneBasis.Positions.Single(p=>!p.Root && p.Name=="R03 shared clone child");
+        Check(cloneBasis.ProtectedDeletion is {Count:2} &&
             cloneBasis.Positions.Single(p=>p.Id==sharedId) is {Unsafe:true,RetainOnDelete:true},
             "Shared clone requires exact protected procurement evidence.");
         Refuse(()=>SqlActExtraCommand.Edit(nonce,ExtraBasis(),sharedId,"Without proof","шт",14m,Guid.NewGuid(),session));
@@ -3026,6 +3031,7 @@ internal static class SqlSchema32ActChargeChecks
             "Extra clone receipt lost its exact created identity.");
         var privateAfter=ProtectedEditBasis(sharedId);
         Check(privateAfter.ProtectedDeletion==cloneBasis.ProtectedDeletion &&
+            privateAfter.Positions.Single(p=>p.Id==cloneChild.Id)==cloneChild &&
             privateAfter.Positions.Single(p=>p.Id==privateId) is {Unsafe:false,RetainOnDelete:false} &&
             privateId!=sharedId && privateAfter.Positions.Single(p=>p.Id==sharedId).Qty==3d &&
             BitConverter.DoubleToInt64Bits(privateAfter.Positions.Single(p=>p.Id==privateId).Qty)==
@@ -3038,7 +3044,7 @@ internal static class SqlSchema32ActChargeChecks
             ExtraWrite(staleClone).State==SqlWriteExecutionState.Rejected,
             "Copy-on-write damaged historic extra, rounded its native quantity or accepted a stale clone.");
         ExtraApplied(SqlActExtraCommand.Delete(nonce,LinkedDeleteBasis(privateId),privateId,Guid.NewGuid(),session));
-        SharedCloneDependency("DELETE FROM dbo.procurement WHERE position_id=@pos;");
+        SharedCloneDependency("DELETE FROM dbo.procurement WHERE position_id=@pos; DELETE FROM dbo.positions WHERE parent_id=@pos AND name=N'R03 shared clone child';");
         // Recreate this draft's shared reference to exercise detach without cascade.
         using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))

@@ -162,7 +162,8 @@ public static partial class SqlServerActs
             // report metadata), but assign this KS-2 its own new top-level ID.
             using (var shift=new SqlCommand(
                 "UPDATE dbo.positions SET [order]=[order]+1 " +
-                "WHERE system_id=@system AND [order]>@order",conn,tx))
+                "WHERE system_id=@system AND [order]>@order" +
+                (cloneOperation.HasValue?" AND parent_id IS NULL":""),conn,tx))
             {
                 shift.Parameters.Add("@system",SqlDbType.BigInt).Value=row.SystemId;
                 shift.Parameters.Add("@order",SqlDbType.Int).Value=row.Order;

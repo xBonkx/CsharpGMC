@@ -236,9 +236,11 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Equal(4, extra.Split("var row=LoadExtra(conn,tx,actId,positionId)").Length - 1);
         Assert.Contains("UpdateExtraLineCore(conn,tx", extra);
         Assert.Contains("cloneOperation.HasValue?row.NativeQuantity:(double)row.Quantity", extra);
+        Assert.Contains("cloneOperation.HasValue?\" AND parent_id IS NULL\":\"\"", extra);
         var scopedExtra = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
         Assert.Contains("RequireExactDeletionQuantity(p,line,original.PeerLines,linkedReferencesVerified:true,", scopedExtra);
         Assert.Contains("retainProtectedReferences:p.RetainOnDelete", scopedExtra);
+        Assert.Contains("q=>q.Root && q.Order>p.Order", scopedExtra);
         Assert.DoesNotContain("(double)Money.FromDouble(line.Qty)!=line.Qty", scopedExtra);
         Assert.Contains("DeleteExtraLineCore(conn,tx", extra);
         Assert.Contains("AddExtraLineCore(conn, tx", Read("GmcSmeta.Core/Db/SqlServerActs.cs"));

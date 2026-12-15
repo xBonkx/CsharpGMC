@@ -138,7 +138,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                         {("extra_name",this.name),("extra_unit",this.unit),("extra_qty",line.Qty),("extra_price",this.price),
                             ("extra_number","")})
                         changes.Add(new(new(SqlWriteEntity.Act,h.ActId,field),SqlWriteValue.From(null),SqlWriteValue.From(value)));
-                    order=original.Positions.Where(q=>q.Order>p.Order).ToDictionary(q=>q.Id,q=>checked(q.Order+1));
+                    // Only roots share this order. Child orders belong to their parent.
+                    order=original.Positions.Where(q=>q.Root && q.Order>p.Order).ToDictionary(q=>q.Id,q=>checked(q.Order+1));
                     if(order.Count>SqlWriteScopeLocks.MaxRequests-64)
                         throw new SqlWriteDependencyException("Состав сдвига порядка превышает допустимый пакет.");
                     foreach(var row in original.Positions.Where(q=>order.ContainsKey(q.Id)))
