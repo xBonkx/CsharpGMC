@@ -347,7 +347,7 @@ public partial class EstimateView
     private void TotalsShowCurrent(CostTotalsData d, EstimateTotalsPanel view, bool preserveRows)
     {
         var rows = new List<TotalsRow>();
-        decimal costSum = 0m, sellSum = 0m;
+        var (costSum, sellSum) = d.ArticleSubtotals();
 
         foreach (var line in d.Lines)
         {
@@ -373,8 +373,6 @@ public partial class EstimateView
                 MarginText = marginText, PctText = pctText, MarginNeg = neg,
                 CostEditable = costEditable, SellEditable = sellEditable,
             });
-            costSum += line.Cost ?? 0m;
-            sellSum += line.Sell ?? 0m;
         }
 
         // ИТОГО (+ строки НДС сверху для «ДНС» и им подобных)
