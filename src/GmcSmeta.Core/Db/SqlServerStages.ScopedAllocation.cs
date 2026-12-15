@@ -11,7 +11,7 @@ public static partial class SqlServerStages
     // One transaction-local DML loop for exact scoped single or selected
     // allocations. Do not call the public revision-based writer per cell.
     // The adapter proves every selected source and target before this call.
-    internal static void ApplyScopedAllocations(SqlConnection conn, SqlTransaction tx,
+    internal static IReadOnlyList<StageMoneyRefresh> ApplyScopedAllocations(SqlConnection conn, SqlTransaction tx,
         long fullId, IReadOnlyList<SqlStageAllocationCommand.Edit> edits,
         IReadOnlyList<SqlStageAllocationCommand.OwnedSectionRemoval>? prune = null)
     {
@@ -71,7 +71,9 @@ public static partial class SqlServerStages
         }
         if (prune is { Count: > 0 })
             PruneOwnedAllocationSections(conn, tx, fullId, prune);
-        RefreshAllocationMoneyAndRest(conn, tx, fullId, stages, verify: true);
+        var moneyPlans = new List<StageMoneyRefresh>();
+        RefreshAllocationMoneyAndRest(conn, tx, fullId, stages, verify: true, allocationPlans: moneyPlans);
+        return moneyPlans;
     }
 
     internal static bool ScopedRootQuantityChanges(SqlWriteValue before, decimal requested) =>
