@@ -460,6 +460,9 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
             cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
             cmd.Parameters.Add("@textBytes", SqlDbType.Int).Value = 2 * SqlWriteBinaryCodec.MaxTextLength;
+            cmd.Parameters.Add("@rowLimit", SqlDbType.Int).Value = SqlWriteBinaryCodec.MaxItems - totalNodes - sections.Count + 1;
+            // Sections may repeat across chunks; do not truncate previously seen keys.
+            cmd.Parameters.Add("@sectionLimit", SqlDbType.Int).Value = SqlWriteBinaryCodec.MaxItems + 1;
             var targetNames = targets.Select((id, i) =>
             {
                 var name = "@s" + i.ToString(CultureInfo.InvariantCulture);
@@ -489,7 +492,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     SELECT r.src,r.contract_id,p.id FROM roots r JOIN dbo.positions p ON p.parent_id=r.id
                     WHERE r.contract_id<>@full OR p.out_of_kp=0
                 )
-                SELECT n.src,n.contract_id,p.id,p.parent_id,p.stage_src,p.system_id,sy.stage_sys_src,
+                SELECT TOP (@rowLimit) n.src,n.contract_id,p.id,p.parent_id,p.stage_src,p.system_id,sy.stage_sys_src,
                     p.qty,CASE WHEN DATALENGTH(p.formulas)<=@textBytes THEN p.formulas END,
                     CASE WHEN sy.contract_id=n.contract_id AND p.out_of_kp=0
                       AND (p.parent_id IS NULL OR NOT EXISTS(SELECT 1 FROM dbo.positions c WHERE c.parent_id=p.id))
@@ -509,7 +512,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     p.cost_color,p.work_sell,p.work_cost
                 FROM nodes n JOIN dbo.positions p ON p.id=n.node JOIN dbo.systems sy ON sy.id=p.system_id
                 ORDER BY n.src,n.contract_id,CASE WHEN p.parent_id IS NULL THEN 0 ELSE 1 END,p.id;
-                SELECT p.stage_src,sy.contract_id,p.id,p.qty
+                SELECT TOP (@rowLimit) p.stage_src,sy.contract_id,p.id,p.qty
                 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id
                 JOIN @selected q ON q.id=p.stage_src
                 WHERE c.stage_of=@full AND c.stage_rest=0 AND p.parent_id IS NULL AND p.out_of_kp=0
@@ -524,7 +527,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     SELECT sy.id,sy.parent_id FROM dbo.systems sy
                     JOIN sourcePaths child ON child.parent_id=sy.id WHERE sy.contract_id=@full
                 ), pathSystems AS (SELECT DISTINCT id FROM sourcePaths)
-                SELECT sy.contract_id,CASE WHEN sy.contract_id=@full THEN sy.id ELSE sy.stage_sys_src END,
+                SELECT TOP (@sectionLimit) sy.contract_id,CASE WHEN sy.contract_id=@full THEN sy.id ELSE sy.stage_sys_src END,
                     sy.id,sy.parent_id,sy.name,sy.[order],sy.heading,sy.source_num,sy.smr_amount,
                     CASE WHEN src.contract_id=@full AND
                         (src.parent_id IS NULL AND sy.parent_id IS NULL OR
@@ -660,10 +663,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     private static long[] ReadSourceIds(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token)
     {
         using var cmd = new SqlCommand("""
-            SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            SELECT TOP (@limit) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             WHERE sy.contract_id=@full AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id
             """, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@limit", SqlDbType.Int).Value = StageBatchPlanner.MaxPositions + 1;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (reader.FieldCount != 1 || reader.GetName(0) != "id" ||

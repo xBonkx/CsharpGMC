@@ -114,6 +114,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(original.OtherLines.Length>PeerEvidenceRowBudget(original.Rows,original.FullFormulaScope))
             throw new SqlWriteDependencyException("Complete KS quantity exceeds the exact receipt target budget.");
     }
+    internal const int MaxFormulaCharacters=1024;
     internal static string? ReadBoundedFormula(IDataRecord reader,int ordinal,SqlFeedProjectionBudget budget,
         bool alreadyBuffered=false)
     {
@@ -122,7 +123,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // Our default reader already has the string; keep the length-first path for other callers.
         var buffered=alreadyBuffered ? reader.GetString(ordinal) : null;
         var characters=buffered?.Length ?? reader.GetChars(ordinal,0,null,0,0);
-        if(characters>1024)
+        if(characters>MaxFormulaCharacters)
             throw new SqlWriteDependencyException("Formula outside exact reviewed graph.");
         budget.Charge(characters);
         return buffered ?? reader.GetString(ordinal);
@@ -617,6 +618,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@full",SqlDbType.Bit).Value=fullFormulaScope;
         cmd.Parameters.Add("@count",SqlDbType.Int).Value=ids.Length;
+        cmd.Parameters.Add("@formulaBytes",SqlDbType.Int).Value=MaxFormulaCharacters*sizeof(char);
         if(specialPositional)
             cmd.Parameters.Add("@specialTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength*sizeof(char);
         // A complete graph is selected by contract membership itself.
@@ -635,7 +637,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             : " AND al.position_id IN ("+string.Join(",",names)+")";
         cmd.CommandText = """
             SELECT TOP (@count+1) al.id,p.id,p.system_id,al.qty,p.qty,p.price,ISNULL(p.work_price,0),
-                   al.price,al.work_price,al.qty_formula
+                   al.price,al.work_price,
+                   CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.act_lines al ON al.position_id=p.id AND al.act_id=@act
             WHERE sy.contract_id=@cid AND p.parent_id IS NULL
@@ -651,10 +654,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             """ + selectedPredicate + " ORDER BY p.id; " +
             // Filter by the selected position, not the peer act's owner.
             // A foreign/orphan peer is corrupted evidence, not free balance.
-            "SELECT TOP (" + (peerRowBudget + 1) + ") al.id,al.act_id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula,a.contract_id " +
+            "SELECT TOP (" + (peerRowBudget + 1) + ") al.id,al.act_id,al.position_id,al.qty,al.price,al.work_price," +
+            "CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END,a.contract_id," +
+            "CASE WHEN DATALENGTH(al.qty_formula)>@formulaBytes THEN 1 ELSE 0 END " +
             "FROM dbo.act_lines al LEFT JOIN dbo.acts a ON a.id=al.act_id " +
             "WHERE (al.act_id IS NULL OR al.act_id<>@act)" + peerPredicate + " ORDER BY al.id;" +
-            (fullFormulaScope ? " SELECT TOP ("+(MaxFixedExtras+1)+") al.id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula"+
+            (fullFormulaScope ? " SELECT TOP ("+(MaxFixedExtras+1)+") al.id,al.position_id,al.qty,al.price,al.work_price,"+
+                "CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END"+
                 " FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id"+
                 " WHERE al.act_id=@act AND p.out_of_kp=1"+
                 (specialPositional ? " AND p.parent_id IS NULL AND p.stage_src IS NULL AND EXISTS("+
@@ -732,6 +738,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             token.ThrowIfCancellationRequested();
             if(otherLines.Count>=peerRowBudget)
                 throw new SqlWriteDependencyException("Other-act quantity evidence exceeds the reviewed budget or is incomplete.");
+            // A suppressed oversized peer formula is not a genuine SQL NULL.
+            if(reader.FieldCount!=9 || reader.GetInt32(8)!=0)
+                throw new SqlWriteDependencyException("Peer formula outside exact reviewed graph.");
             otherLines.Add(ReadOtherLine(reader,contractId,formulaBudget));
         }
         if(reader.NextResult()!=(fullFormulaScope||positional||captureRestMoney) ||
