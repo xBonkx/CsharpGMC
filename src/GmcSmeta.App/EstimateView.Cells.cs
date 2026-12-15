@@ -19,6 +19,10 @@ namespace GmcSmeta.App;
 /// <summary>Правка ячеек таблицы: разрешение колонок, постановка сохранений в очередь, цена работы.</summary>
 public partial class EstimateView
 {
+    // Do not reinterpret a pending manual-area edit against a newer displayed
+    // original (or the legacy owner) if the scoped projection changes.
+    private (EditableEstimateRow Row, string Nonce, SqlScopedNumericCell? Original)? _scopedAreaEdit;
+
     private void EstimateGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         if (e.Row.Item is not EditableEstimateRow row) { e.Cancel = true; return; }
@@ -71,14 +75,20 @@ public partial class EstimateView
         // A displayed automatic or rounded area is not the native override.
         // In the scoped editor show the frozen nullable scalar instead, so
         // opening an untouched cell cannot create a manual value or round one.
-        if (_scopedReadNonce is not null && Field(e.Column) == "area_manual" &&
-            e.Row.Item is EditableEstimateRow { IsPendingInsert: false } areaRow &&
-            _scopedCells is { } areaCells &&
-            areaCells.Numbers.TryGetValue((areaRow.Id, "area_manual"), out var areaOriginal))
+        _scopedAreaEdit = null;
+        if (_scopedReadNonce is { } areaNonce && Field(e.Column) == "area_manual" &&
+            e.Row.Item is EditableEstimateRow { IsPendingInsert: false } areaRow)
         {
-            areaRow.AreaUnitEditText = areaOriginal.InputText;
-            if (FindTextBox(e.EditingElement) is { } areaEditor)
-                areaEditor.SetCurrentValue(TextBox.TextProperty, areaOriginal.InputText);
+            SqlScopedNumericCell? areaOriginal = null;
+            if (_scopedCells is { } areaCells)
+                areaCells.Numbers.TryGetValue((areaRow.Id, "area_manual"), out areaOriginal);
+            _scopedAreaEdit = (areaRow, areaNonce, areaOriginal);
+            if (areaOriginal is not null)
+            {
+                areaRow.AreaUnitEditText = areaOriginal.InputText;
+                if (FindTextBox(e.EditingElement) is { } areaEditor)
+                    areaEditor.SetCurrentValue(TextBox.TextProperty, areaOriginal.InputText);
+            }
         }
         // Every editable cell, including the Name/Price template columns,
         // must focus the actual TextBox on the first edit activation.
@@ -90,6 +100,7 @@ public partial class EstimateView
     {
         if (e.EditAction != DataGridEditAction.Commit)
         {
+            _scopedAreaEdit = null;
             EndEstimateFormulaEdit();
             if (_scopedReadNonce is not null && !_inlineStageColumns.Contains(e.Column))
             {
@@ -120,6 +131,19 @@ public partial class EstimateView
             return;
         }
         // A refresh, signature or conflict may arrive between begin and commit.
+        // Area input was prepared from a specific native nullable FLOAT. Never
+        // use an independently refreshed original to authorize that old input.
+        if (field == "area_manual" && (_scopedAreaEdit is not null || _scopedReadNonce is not null) &&
+            (_scopedAreaEdit is not { } pinned || !ReferenceEquals(pinned.Row, row) ||
+             pinned.Nonce != _scopedReadNonce || pinned.Original is null ||
+             _scopedCells is not { } currentArea ||
+             !currentArea.Numbers.TryGetValue((row.Id, field), out var currentOriginal) ||
+             !ReferenceEquals(pinned.Original, currentOriginal)))
+        {
+            e.Cancel = true;
+            SetStatus("Исходная площадь S-01 изменилась. Отмените ввод и повторите после сверки.", true);
+            return;
+        }
         if (!CanEditEstimateCell(row, field))
         {
             e.Cancel = true;
@@ -129,11 +153,14 @@ public partial class EstimateView
         {
             // No mutation or history for an untouched native override. In
             // particular an old FLOAT need not round-trip through NumberText.
-            if (field == "area_manual" && _scopedCells is { } areaCells &&
-                areaCells.Numbers.TryGetValue((row.Id, field), out var areaOriginal) &&
+            if (field == "area_manual" && _scopedAreaEdit is { Original: { } areaOriginal } &&
                 string.Equals(input, areaOriginal.InputText, StringComparison.Ordinal))
+            {
+                _scopedAreaEdit = null;
                 return;
+            }
             e.Cancel = !TrySubmitScopedCell(row, field, input);
+            if (!e.Cancel && field == "area_manual") _scopedAreaEdit = null;
             return;
         }
         if (field == "area_manual" &&
