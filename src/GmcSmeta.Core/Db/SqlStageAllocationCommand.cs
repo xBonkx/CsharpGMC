@@ -281,6 +281,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         IReadOnlyList<long> ids = selected ?? ReadSourceIds(conn, tx, fullId, token);
         var result = new List<Row>(ids.Count);
         var sections = new Dictionary<(long Contract, long Source), Section>();
+        // A 10,000-root group with one component and an existing target
+        // has 40,000 native nodes plus 10,000 allocation witnesses. Use the
+        // shared protocol item budget for capture, not the old 40k cap.
+        // Intent construction still checks exact target and byte budgets.
         var totalNodes = 0;
         foreach (var batch in ids.Chunk(200))
         {
@@ -360,7 +364,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
-                if (++totalNodes > 40000 || r.GetInt32(9) != 1)
+                if (++totalNodes > SqlWriteBinaryCodec.MaxItems || r.GetInt32(9) != 1)
                     throw new SqlWriteDependencyException("Неоднозначный или слишком большой состав комплектующих.");
                 var src = SqlInteger.ReadInt64(r, 0);
                 var contract = SqlInteger.ReadInt64(r, 1);
@@ -382,7 +386,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
-                if (++totalNodes > 40000 || !allowed.Contains(SqlInteger.ReadInt64(r, 1)))
+                if (++totalNodes > SqlWriteBinaryCodec.MaxItems || !allowed.Contains(SqlInteger.ReadInt64(r, 1)))
                     throw new SqlWriteDependencyException("Позиция вне проверенного состава этапов.");
                 allocations[SqlInteger.ReadInt64(r, 0)].Add(new(SqlInteger.ReadInt64(r, 1),
                     SqlInteger.ReadInt64(r, 2), Number(3)));
@@ -403,7 +407,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 if (!seenSections.Add(key) || sections.TryGetValue(key, out var previous) && previous != section)
                     throw new SqlWriteDependencyException("Неоднозначная связь раздела этапа.");
                 sections.TryAdd(key, section);
-                if (sections.Count > 40000)
+                if (sections.Count > SqlWriteBinaryCodec.MaxItems - totalNodes)
                     throw new SqlWriteDependencyException("Состав разделов превышает допустимый пакет.");
             }
             if (r.NextResult()) throw new InvalidDataException("Unexpected allocation result.");
@@ -439,6 +443,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     p => (IReadOnlyList<Node>)p.Value.AsReadOnly()), quantities.AsReadOnly()));
             }
         }
+        // Sections are shared across source batches; count their unique
+        // identities with the actual retained graph, including late batches.
+        if (sections.Count > SqlWriteBinaryCodec.MaxItems - totalNodes)
+            throw new SqlWriteDependencyException("Состав распределения превышает допустимый пакет.");
         return new(group, Array.AsReadOnly(targets), result.AsReadOnly(), whole, sections);
     }
 
