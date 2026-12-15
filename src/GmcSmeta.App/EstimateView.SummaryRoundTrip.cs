@@ -8,6 +8,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private bool SummaryRoundTripCurrent(SummaryRoundTripUi.Target target) =>
+        _scopedReadNonce is null && MainWindow.LegacySummaryRoundTripCurrent(target.ConnectionString) &&
         _visibleEstimateMode == "summary" && SummarySnapshotReady && !_summaryCellWorkerActive &&
         _sqlConnectionString == target.ConnectionString && _contractId == target.ContractId &&
         _summaryRevision == target.Revision;
@@ -47,12 +48,14 @@ public partial class EstimateView
         {
             if (!import)
             {
-                await SummaryRoundTripUi.ExportAsync(Window.GetWindow(this), target, token);
+                await SummaryRoundTripUi.ExportAsync(Window.GetWindow(this), target, token,
+                    () => SummaryRoundTripCurrent(target));
                 return;
             }
             var undo = MainWindow.GetSummaryRoundTripUndo(target.ConnectionString)
                 ?? throw new InvalidOperationException("История отмены недоступна для этого подключения.");
-            var request = await SummaryRoundTripUi.ReadPreviewAsync(Window.GetWindow(this), target, token);
+            var request = await SummaryRoundTripUi.ReadPreviewAsync(Window.GetWindow(this), target, token,
+                () => SummaryRoundTripCanImport(target));
             if (request is null || token.IsCancellationRequested) return;
             if (!SummaryRoundTripCanImport(target) || !ReferenceEquals(undo, MainWindow.GetSummaryRoundTripUndo(target.ConnectionString)))
                 throw new InvalidOperationException("Сводная изменилась. Откройте импорт заново.");
@@ -62,7 +65,8 @@ public partial class EstimateView
                 throw new InvalidOperationException("Документ изменился после предпросмотра.");
             await RunSummaryWriteAsync(target.Revision, async expected =>
             {
-                if (_sqlConnectionString != target.ConnectionString || _contractId != target.ContractId ||
+                if (_scopedReadNonce is not null || !MainWindow.LegacySummaryRoundTripCurrent(target.ConnectionString) ||
+                    _sqlConnectionString != target.ConnectionString || _contractId != target.ContractId ||
                     expected != target.Revision || token.IsCancellationRequested || !ReferenceEquals(undo, MainWindow.GetSummaryRoundTripUndo(target.ConnectionString)))
                     throw new InvalidOperationException("Документ изменился до импорта.");
                 var result = await Task.Run(() => SqlServerSummaryExcel.Apply(target.ConnectionString,

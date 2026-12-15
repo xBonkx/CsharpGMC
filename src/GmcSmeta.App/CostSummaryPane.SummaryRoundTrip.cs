@@ -9,6 +9,7 @@ public partial class CostSummaryPane
 {
     private CancellationTokenSource? _roundTripCancellation;
     private bool RoundTripCurrent(SummaryRoundTripUi.Target target, long attachment, long generation) =>
+        MainWindow.LegacySummaryRoundTripCurrent(target.ConnectionString) &&
         CanUseSnapshot && CostTabs.SelectedIndex == 2 && _connectionString == target.ConnectionString &&
         _contractId == target.ContractId && _revision == target.Revision &&
         attachment == Interlocked.Read(ref _attachmentGeneration) && generation == _loadGeneration;
@@ -43,12 +44,14 @@ public partial class CostSummaryPane
         {
             if (!import)
             {
-                await SummaryRoundTripUi.ExportAsync(Window.GetWindow(this), target, token);
+                await SummaryRoundTripUi.ExportAsync(Window.GetWindow(this), target, token,
+                    () => RoundTripCurrent(target, attachment, generation));
                 return;
             }
             var undo = MainWindow.GetSummaryRoundTripUndo(target.ConnectionString)
                 ?? throw new InvalidOperationException("История отмены недоступна для этого подключения.");
-            var request = await SummaryRoundTripUi.ReadPreviewAsync(Window.GetWindow(this), target, token);
+            var request = await SummaryRoundTripUi.ReadPreviewAsync(Window.GetWindow(this), target, token,
+                () => RoundTripCanImport(target, attachment, generation));
             if (request is null || token.IsCancellationRequested) return;
             if (!RoundTripCanImport(target, attachment, generation) || !ReferenceEquals(undo, MainWindow.GetSummaryRoundTripUndo(target.ConnectionString)))
                 throw new InvalidOperationException("Сводная изменилась. Откройте импорт заново.");

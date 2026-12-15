@@ -19,11 +19,13 @@ public static class ContractDocumentSave
         XlsxAsync(owner, proposedName, create, CancellationToken.None);
 
     public static async Task<bool> XlsxAsync(Window? owner, string proposedName,
-        Func<XLWorkbook> create, CancellationToken cancellationToken)
+        Func<XLWorkbook> create, CancellationToken cancellationToken, Func<bool>? isCurrent = null)
     {
-        if (cancellationToken.IsCancellationRequested) return false;
+        // The modal dialog can dispatch navigation/refresh events. Evaluate
+        // owner guards on the UI thread, not inside the rendering worker.
+        if (cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false) return false;
         var path = Destination(owner, "Экспорт Excel", "Excel (*.xlsx)|*.xlsx", ".xlsx", proposedName);
-        if (path is null || cancellationToken.IsCancellationRequested) return false;
+        if (path is null || cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false) return false;
         return await SaveAsync(owner, path, stream =>
         {
             using var workbook = create();

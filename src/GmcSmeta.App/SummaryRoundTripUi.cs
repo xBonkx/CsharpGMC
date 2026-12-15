@@ -42,19 +42,23 @@ internal static class SummaryRoundTripUi
         menu.IsOpen = true;
     }
 
-    internal static Task<bool> ExportAsync(Window? owner, Target target, CancellationToken token) =>
+    internal static Task<bool> ExportAsync(Window? owner, Target target, CancellationToken token,
+        Func<bool> isCurrent) =>
         ContractDocumentSave.XlsxAsync(owner, $"Сводная для правки — {target.ContractId}", () =>
         {
             var snapshot = SqlServerSummaryExcel.Capture(target.ConnectionString, target.ContractId, target.Revision, token);
             return SummaryRoundTripExport.Create(new(snapshot.Document.Identity, snapshot.Document.Title,
                 snapshot.Summary, snapshot.Document.TransportCost, snapshot.Document.TransportAmount), token);
-        }, token);
+        }, token, isCurrent);
 
-    internal static async Task<ImportRequest?> ReadPreviewAsync(Window? owner, Target target, CancellationToken token)
+    internal static async Task<ImportRequest?> ReadPreviewAsync(Window? owner, Target target,
+        CancellationToken token, Func<bool> isCurrent)
     {
+        if (token.IsCancellationRequested || !isCurrent()) return null;
         var picker = new OpenFileDialog { Title = "Загрузить изменения сводной",
             Filter = "Excel (*.xlsx)|*.xlsx", CheckFileExists = true, Multiselect = false };
-        if ((owner is null ? picker.ShowDialog() : picker.ShowDialog(owner)) != true) return null;
+        if ((owner is null ? picker.ShowDialog() : picker.ShowDialog(owner)) != true ||
+            token.IsCancellationRequested || !isCurrent()) return null;
         var path = picker.FileName;
         return await Task.Run(() =>
         {
@@ -154,7 +158,16 @@ internal static class SummaryRoundTripUi
 // Never record a snapshot from another isolated pilot with the same contract ID.
 public partial class MainWindow
 {
+    // The compatibility window has no owned adapter. Reject retained legacy
+    // routes as soon as the shell binds an owned protocol, even on the same CS.
+    // Standalone read-only legacy hosts still use server-side admission.
+    internal static bool LegacySummaryRoundTripCurrent(string connectionString) =>
+        Application.Current?.MainWindow is not MainWindow main ||
+        (!main._startupClosed && main.ScopedShellNonce is null &&
+         string.Equals(main._sqlConnectionString, connectionString, StringComparison.Ordinal));
+
     internal static UndoManager? GetSummaryRoundTripUndo(string connectionString) =>
         Application.Current?.MainWindow is MainWindow main &&
+        !main._startupClosed && main.SqlWritesEnabled &&
         string.Equals(main._sqlConnectionString, connectionString, StringComparison.Ordinal) ? Undo : null;
 }

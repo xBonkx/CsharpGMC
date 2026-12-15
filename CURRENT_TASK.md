@@ -1,3 +1,5 @@
+15.12.2026 — R63.02/R63.05/R46.03 PARTIAL: два editable summary hosts проверяют legacy protocol/context до/после файловых диалогов, scoped report сохранён; legacy undo исключён из owned shell. Source regression подготовлена, не запускалась. Остаток: 51 R-ID до завершения реализации и аудита, 67 всего, 298 микро-ID, 20 проходов аудита. [Доказательства](docs/S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026 — R61.07/R58.06/R59.06 PARTIAL: SQL-кандидаты сводки ограничены режимом, последнее КП выбирается потоково; полный owned cursor подтверждается до проекции. Сборка/SQL/WPF/замеры не выполнялись. Остаток: 67 R-ID, 298 микро-ID, отдельный аудит R64 открыт. [Доказательства](docs/S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026 — R46.04 PARTIAL: owned sheet preview/revalidation использует единый существующий text budget на input и SQL candidates; весь план отклоняется при переполнении, legacy/DML/admission без изменений. Core regression подготовлена, не запускалась. Остаток: 51 R-ID до завершения реализации и аудита, 67 всего, 299 микро-ID, 20 проходов аудита. [Доказательства](docs/S1_REMAINING_STEPS_20261214.md).
