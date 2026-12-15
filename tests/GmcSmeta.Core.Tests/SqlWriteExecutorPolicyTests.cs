@@ -79,6 +79,56 @@ public sealed class SqlWriteExecutorPolicyTests
         finally { System.Diagnostics.Trace.Listeners.Remove(listener); }
     }
 
+    [Fact]
+    public void OwnerSettlesOnlyExactCoherentAcknowledgementOrJournalFence()
+    {
+        var intent = Intent(Guid.NewGuid());
+        var foreign = Intent(intent.ProtocolEpoch);
+        var change = intent.Changes[0];
+        SqlWriteExecutionResult Confirm(SqlWriteIntent source) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(source, source.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        var applied = Confirm(intent);
+        var conflict = new SqlWriteConflict(change.Target, change.Expected, SqlWriteValue.From("peer"), change.Desired, true);
+        var rejected = new SqlWriteExecutionResult(SqlWriteExecutionState.Rejected, conflict: conflict);
+        var foreignConflict = new SqlWriteExecutionResult(SqlWriteExecutionState.Rejected,
+            conflict: conflict with { Target = new(SqlWriteEntity.Position, 2, "note") });
+        var fence = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedFenced);
+        var contradictoryFence = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedFenced, errorType: "contradiction");
+        var saved = ContractCellSaveQueue.Receipt.Success("") with { ScopedIntent = intent, ScopedResult = applied };
+        var refused = ContractCellSaveQueue.Receipt.Reject("not dispatched") with { ScopedIntent = intent };
+
+        foreach (var (ack, unknown) in new (ContractCellSaveQueue.Receipt, bool)[]
+        {
+            (saved, false),
+            (refused, false),
+            (refused with { ScopedResult = rejected }, false),
+            (refused with { ScopedResult = fence }, false),
+            (saved with { UnknownCommit = true }, true),
+            (saved with { Error = "contradiction" }, true),
+            (saved with { IsolatedConflict = true }, true),
+            (saved with { ScopedIntent = foreign }, true),
+            (saved with { ScopedResult = Confirm(foreign) }, true),
+            (saved with { ScopedResult = null }, true),
+            (saved with { ScopedResult = fence }, true),
+            (refused with { ScopedIntent = null }, true),
+            (refused with { UnknownCommit = true }, true),
+            (refused with { ScopedResult = applied }, true),
+            (refused with { ScopedResult = foreignConflict }, true),
+            (refused with { ScopedResult = contradictoryFence }, true),
+            (refused with { ScopedResult = new(SqlWriteExecutionState.Unconfirmed) }, true)
+        })
+            Assert.Equal(unknown, ack.RequiresScopedReconciliation(intent.ClientSessionId, intent));
+
+        Assert.True(saved.RequiresScopedReconciliation(foreign.ClientSessionId, intent));
+        Assert.False(SqlWriteReceipt.IsConfirmed(intent.ClientSessionId, intent, null));
+        Assert.True(SqlWriteReceipt.IsConfirmedNonApplication(intent.ClientSessionId, intent, rejected, journalOnly: false));
+        Assert.False(SqlWriteReceipt.IsConfirmedNonApplication(intent.ClientSessionId, intent, rejected, journalOnly: true));
+        Assert.False(SqlWriteReceipt.IsConfirmedNonApplication(intent.ClientSessionId, intent, foreignConflict, journalOnly: false));
+        Assert.True(SqlWriteReceipt.IsConfirmedNonApplication(intent.ClientSessionId, intent, fence, journalOnly: true));
+        Assert.False(SqlWriteReceipt.IsConfirmedNonApplication(intent.ClientSessionId, intent, contradictoryFence, journalOnly: true));
+        Assert.False(SqlWriteReceipt.IsConfirmedNonApplication(foreign.ClientSessionId, intent, fence, journalOnly: true));
+    }
+
     private sealed class FailingCleanupListener(string expected) : System.Diagnostics.TraceListener
     {
         internal bool Observed { get; private set; }
