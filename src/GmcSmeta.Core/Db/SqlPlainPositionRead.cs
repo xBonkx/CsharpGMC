@@ -24,12 +24,15 @@ internal static class SqlPlainPositionRead
 
     // One ownership/eligibility predicate for the current original reader
     // and the read-only schema32 candidate review. No schema32 writer enabled.
+    private const string ActiveKpArchive =
+        "AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)";
+    private const string NoAgreementMapping =
+        "AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)";
     private const string PlainOwnerEligibility = """
           AND c.kind=N'kp' AND c.stage_of IS NULL AND c.base_contract_id IS NULL
           AND c.company_id IS NULL AND c.form IN (N'',N'kp')
           {{lockPredicate}} AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
-          AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
-        """;
+        """ + " " + ActiveKpArchive;
     private const string PlainEligibility = PlainOwnerEligibility + " " + """
           AND p.parent_id IS NULL AND p.stage_src IS NULL
           AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
@@ -44,7 +47,7 @@ internal static class SqlPlainPositionRead
     // The old note DML changes only positions.note. Allow a full KP's
     // own roots/components, even with procurement or stage allocation,
     // without granting any financial or structural capability.
-    internal const string EstimateNotePositionEligibility = """
+    private const string EstimateNotePositionEligibility = """
           AND p.stage_src IS NULL
           AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions np
               WHERE np.id=p.parent_id AND np.system_id=p.system_id
@@ -55,11 +58,13 @@ internal static class SqlPlainPositionRead
           AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
         """;
     private const string EstimateNoteEligibility = PlainOwnerEligibility + " " + EstimateNotePositionEligibility;
+    // The existing final identity join already proves kind/form/state, owner
+    // and parent ID; prove the remaining exact note-only eligibility too.
+    internal const string EstimateNoteFinalEligibility =
+        EstimateNotePositionEligibility + " " + ActiveKpArchive + " " + NoAgreementMapping;
 
-    private const string Schema32NoteEligibility = "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") " + """
-        AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0
-        AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)
-        """;
+    private const string Schema32NoteEligibility = "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") " +
+        "AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 " + NoAgreementMapping;
 
     // Only the separately admitted synthetic schema32 note adapter calls this.
     // Reuse the same result layout, plain ownership predicates and bounded SQL
@@ -70,14 +75,17 @@ internal static class SqlPlainPositionRead
         bool estimateNoteOnly = false, bool allowIneligible = false)
     {
         field = SqlNoteWriteBaseline.RequireTextField(field, schema32Fixture: true);
-        if (estimateNoteOnly && field != "note" ||
-            allowIneligible && (!estimateNoteOnly || tx.IsolationLevel != IsolationLevel.Snapshot))
+        if ((estimateNoteOnly && field != "note") ||
+            (allowIneligible && (!estimateNoteOnly || tx.IsolationLevel != IsolationLevel.Snapshot)))
             throw new ArgumentException("Only a displayed note-only Snapshot may omit ineligible targets.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         if (!ReferenceEquals(tx.Connection, conn) ||
             tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
             targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
             throw new InvalidOperationException("Active bounded schema32 fixture read required.");
+        if (estimateNoteOnly && (targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
+            targets.Select(t => t.PositionId).Distinct().Count() != targets.Count))
+            throw new ArgumentException("Exact distinct displayed note targets required.", nameof(targets));
         // Basis eligibility depends on the current form rule. The scoped
         // tag writer can update it independently of the position lock.
         // Retain only the matching rule/range through write commit; ordinary
@@ -382,11 +390,11 @@ internal static class SqlPlainPositionRead
                 token.ThrowIfCancellationRequested();
                 var ordinal = reader.GetInt32(10);
                 if (ordinal <= previous || ordinal >= targets.Count)
-                    throw new InvalidDataException("Ambiguous or unexpected eligible procurement original.");
+                    throw new InvalidDataException("Ambiguous or unexpected eligible position original.");
                 previous = ordinal;
                 eligible.Add(project(reader, targets[ordinal].ContractId, targets[ordinal].PositionId));
             }
-            if (reader.NextResult()) throw new InvalidDataException("Unexpected eligible procurement result.");
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected eligible position result.");
             token.ThrowIfCancellationRequested();
             return eligible.AsReadOnly();
         }
