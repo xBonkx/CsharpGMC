@@ -28,7 +28,7 @@ public partial class CostSummaryPane
     // after deletion, filtering or group rebuild. Offscreen rows stay virtual.
     private void ReplaceCostRows(DataGrid grid, IEnumerable source)
     {
-        if (ReferenceEquals(grid.ItemsSource, source)) return;
+        if (ReferenceEquals(grid.ItemsSource, source) || GridEditInteraction.HasLayoutBlockingEdit(grid)) return;
         var generation = _loadGeneration;
         var hadSource = grid.ItemsSource is not null;
         var selectionUnit = grid.SelectionUnit;
@@ -63,6 +63,7 @@ public partial class CostSummaryPane
         if (currentKey is not null) wanted.Add(currentKey);
         if (top is { } topRow) wanted.Add(topRow.Key);
         if (active is { } activeRow) wanted.Add(activeRow.Key);
+        if (generation != _loadGeneration || GridEditInteraction.HasLayoutBlockingEdit(grid)) return;
         grid.ItemsSource = source;
         if (!hadSource || !IsCurrent()) return;
 
