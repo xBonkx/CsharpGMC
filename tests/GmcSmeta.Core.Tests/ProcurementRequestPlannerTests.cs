@@ -174,15 +174,15 @@ public sealed class ProcurementRequestPlannerTests
             Row(id,"Клапан",2m,10m,supplier,status:status) with { ProcurementId=id+1000 };
         var overLimit=SqlProcurementFieldCommand.MaxOwnedPositions+1;
         var data=Enumerable.Range(1,overLimit).Select(i=>Candidate(i,"Большой",i<=2?"none":"ordered"))
-            .Concat(Enumerable.Range(1001,overLimit).Select(i=>Candidate(i,"Все новые")))
-            .Concat(new[]{Candidate(2001,"Малый"),Candidate(2002,"Малый","ordered"),
-                Candidate(2003,"Малый") with { ParentPositionId=2001 },Candidate(2004,"Малый") with { OutOfKp=true }})
+            .Concat(Enumerable.Range(overLimit+1,overLimit).Select(i=>Candidate(i,"Все новые")))
+            .Concat(new[]{Candidate(10001,"Малый"),Candidate(10002,"Малый","ordered"),
+                Candidate(10003,"Малый") with { ParentPositionId=10001 },Candidate(10004,"Малый") with { OutOfKp=true }})
             .ToArray();
         var report=new ProcurementRequestPlanner.ReportSnapshot(new("Объект","","КП",""),
-            data,new HashSet<long>{2003},"1",new Dictionary<long,string>(),"");
-        Assert.Equal(new long[]{1,2,2001,2002},ProcurementRequestPlanner.RequestCandidateIds(report));
+            data,new HashSet<long>{10003},"1",new Dictionary<long,string>(),"");
+        Assert.Equal(new long[]{1,2,10001,10002},ProcurementRequestPlanner.RequestCandidateIds(report));
         // Missing/unsupported rows must still count toward the full group.
-        var oversized=data.Where(r=>r.Supplier=="Все новые").Select(r=>r.PositionId==1001
+        var oversized=data.Where(r=>r.Supplier=="Все новые").Select(r=>r.PositionId==overLimit+1
             ? r with {ProcurementId=null} : r).ToArray();
         Assert.Empty(ProcurementRequestPlanner.RequestCandidateIds(report with {Rows=oversized}));
     }
