@@ -50,18 +50,22 @@ internal static class SqlServerExcelPositionBatch
     // Bound the client-side row buffer independently of the provider's 500-row
     // transport batches. The SQL staging table retains all rows until COMMIT.
     internal const int StagingBufferRows = 5000;
+    // Bound staged UTF-16 text as well as row count. A single wider row
+    // remains valid and is sent alone; this is not a new import size limit.
+    internal const int StagingBufferTextChars = 4 * 1024 * 1024;
 
     internal static int AddSectionRows(DataTable data, long systemId, ExcelImportSection section,
-        ref int nextIndex, Action<DataTable> stage, CancellationToken token)
+        ref int nextIndex, ref long bufferedTextChars, Action<DataTable> stage, CancellationToken token)
     {
         var order = 0;
         var index = nextIndex;
+        var textChars = bufferedTextChars;
         void Add(int? parent, ExcelImportPosition position)
         {
             token.ThrowIfCancellationRequested();
-            AddPosition(data, index, parent, systemId, order++, position);
+            AddPosition(data, index, parent, systemId, order++, position,
+                ref textChars, stage, token);
             index = checked(index + 1);
-            if (data.Rows.Count == StagingBufferRows) FlushRows(data, stage, token);
         }
         foreach (var root in section.Positions)
         {
@@ -72,6 +76,7 @@ internal static class SqlServerExcelPositionBatch
             foreach (var child in root.Children) Add(rootIndex, child);
         }
         nextIndex = index;
+        bufferedTextChars = textChars;
         return section.Positions.Count;
     }
 
@@ -98,17 +103,31 @@ internal static class SqlServerExcelPositionBatch
     }
 
     private static void AddPosition(DataTable table, int idx, int? parent, long sectionId, int order,
-        ExcelImportPosition position)
+        ExcelImportPosition position, ref long textChars, Action<DataTable> stage, CancellationToken token)
     {
         var extra = ExcelSourceIdentity.InitialFromCells(position.Extra,
             position.Name, position.Quantity);
         var basis = position.Extra.TryGetValue("basis", out var b) ? b[..Math.Min(64,b.Length)] : "";
+        var key = Catalog.Key(position.Name, position.Unit);
+        var width = (long)key.Length + position.Number.Length + basis.Length + position.Name.Length +
+            position.Unit.Length + position.Note.Length + extra.Length;
+        if (table.Rows.Count != 0 && textChars + width > StagingBufferTextChars)
+        {
+            FlushRows(table, stage, token);
+            textChars = 0;
+        }
         table.Rows.Add(idx, parent is int id ? id : DBNull.Value, sectionId, order,
-            Catalog.Key(position.Name, position.Unit), position.Number, basis, position.Name,
+            key, position.Number, basis, position.Name,
             position.Unit, (double)position.Quantity, (double)position.Price,
             position.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
             position.WorkPrice is decimal work ? (double)work : DBNull.Value,
             position.Note, extra, position.SourceRow);
+        textChars += width;
+        if (table.Rows.Count == StagingBufferRows || textChars >= StagingBufferTextChars)
+        {
+            FlushRows(table, stage, token);
+            textChars = 0;
+        }
     }
 
     internal static void CreateStaging(SqlConnection conn, SqlTransaction tx)
@@ -144,7 +163,7 @@ internal static class SqlServerExcelPositionBatch
     // difference is whether the new sections carry source SMR amounts.
     internal static int AddSections(SqlConnection conn, SqlTransaction tx, DataTable data,
         long contractId, ExcelImportBlock block, ref int order, ref int nextIndex,
-        bool importSmr, CancellationToken token)
+        ref long bufferedTextChars, bool importSmr, CancellationToken token)
     {
         var mapped = new Dictionary<string, long>(StringComparer.Ordinal);
         var roots = 0;
@@ -190,7 +209,7 @@ internal static class SqlServerExcelPositionBatch
                     throw new DBConcurrencyException("Неоднозначный ID нового раздела Excel.");
             }
             if (section.Positions.Count == 0) mapped[section.Name] = systemId;
-            roots = checked(roots + AddSectionRows(data, systemId, section, ref nextIndex, Stage, token));
+            roots = checked(roots + AddSectionRows(data, systemId, section, ref nextIndex, ref bufferedTextChars, Stage, token));
         }
         return roots;
     }
