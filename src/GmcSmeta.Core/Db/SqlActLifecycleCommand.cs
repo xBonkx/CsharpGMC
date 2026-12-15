@@ -144,7 +144,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 c.vat_rate,c.form,o.name,ft.id,ft.[key],
                 CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END
             FROM dbo.contracts c
-            """+SqlActChargeOriginal.DocumentJoins+" "+CreationFormJoin+" WHERE c.id=@cid "+
+            """+" "+SqlActChargeOriginal.DocumentJoins+" "+CreationFormJoin+" WHERE c.id=@cid "+
             SqlActChargeOriginal.DirectChargeEligibility+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+")"+
             (requireEnabled ? " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)" : ""),conn,tx);
         if(requireEnabled) cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=FixtureKind;
@@ -186,7 +186,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             SELECT c.id,c.form,ft.id,ft.[key],
                 CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END,c.vat_rate
             FROM dbo.contracts c
-            """+CreationFormJoin+"""
+            """+" "+CreationFormJoin+" "+"""
             WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND DATALENGTH(c.form)>0
             ORDER BY c.id
             """,conn,tx);
@@ -630,7 +630,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             if(!current.Forms.SequenceEqual(ReadCreationForms(conn,tx,current.AgreementId,after)))
                 throw new SqlWriteDependencyException("Создание КС-2 изменило исходный тег или НДС особой формы.");
             if(recordCreation && creation.RequiresProtectedIdentity)
-                _=VerifyProtectedCreatedId(SqlWriteGeneratedIds.Read(conn,tx,intent,count:1,default),receipt.GeneratedIdentity,id);
+                _=VerifyProtectedCreatedId(SqlWriteGeneratedIds.Read(conn,tx,intent,count:1,token:default),receipt.GeneratedIdentity,id);
             return receipt;
         }
         else
