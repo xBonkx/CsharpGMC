@@ -15,16 +15,28 @@ internal static class SqlWriteGeneratedIds
         if (intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty)
             throw new InvalidDataException("Generated identity requires an admitted protocol epoch.");
         var owner = RequireOwner(nonce);
-        ValidateIds(ids);
-        var bytes = new byte[SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch: true) + NonceSize + ids.Count * sizeof(long)];
+        ArgumentNullException.ThrowIfNull(ids);
+        var count = ids.Count;
+        var bytes = new byte[PayloadBytes(count)];
+        var seen = new HashSet<long>(count);
         using var buffer = new MemoryStream(bytes, writable: true);
         using var writer = new BinaryWriter(buffer);
         SqlWriteBinaryCodec.WriteJournalIdentity(writer, Version, intent.OperationId, intent.ClientSessionId,
             epoch, intent.RequestFingerprint);
         SqlWriteBinaryCodec.WriteGuid(writer, owner);
-        writer.Write(ids.Count);
-        foreach (var id in ids) writer.Write(id);
-        if (buffer.Position != bytes.Length) throw new InvalidDataException("Invalid generated identity size.");
+        writer.Write(count);
+        // Validate the actual serialized IDs, not an earlier enumeration of
+        // a caller-owned list. Bound even an inconsistent enumerable by count+1.
+        var written = 0;
+        foreach (var id in ids)
+        {
+            if (written == count) throw new InvalidDataException("Invalid generated identity count.");
+            ValidateId(seen, id);
+            writer.Write(id);
+            written++;
+        }
+        if (written != count || buffer.Position != bytes.Length)
+            throw new InvalidDataException("Invalid generated identity size.");
         return bytes;
     }
 
@@ -47,8 +59,13 @@ internal static class SqlWriteGeneratedIds
             throw new InvalidDataException("Generated identity does not belong to this operation and owner.");
         var count = SqlWriteBinaryCodec.ReadJournalCount(reader, sizeof(long), expectedCount);
         var ids = new long[count];
-        for (var i = 0; i < ids.Length; i++) ids[i] = reader.ReadInt64();
-        ValidateIds(ids);
+        var seen = new HashSet<long>(count);
+        for (var i = 0; i < ids.Length; i++)
+        {
+            var id = reader.ReadInt64();
+            ValidateId(seen, id);
+            ids[i] = id;
+        }
         return ids;
     }
 
@@ -99,7 +116,7 @@ internal static class SqlWriteGeneratedIds
         BindPayloadRead(cmd, intent, payloadBytes);
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        var payload = DecodePayloadRow(reader);
+        var payload = DecodePayloadRow(reader, payloadBytes);
         if (reader.NextResult()) throw new InvalidDataException("Unexpected generated identity result.");
         return payload;
     }
@@ -125,11 +142,23 @@ internal static class SqlWriteGeneratedIds
         cmd.Parameters.Add("@length", SqlDbType.Int).Value = payloadBytes;
     }
 
-    internal static byte[]? DecodePayloadRow(System.Data.Common.DbDataReader reader)
+    internal static byte[]? DecodePayloadRow(System.Data.Common.DbDataReader reader, int payloadBytes)
     {
+        if (payloadBytes is <= 0 or > SqlWriteBinaryCodec.MaxPayloadBytes)
+            throw new InvalidDataException("Invalid generated identity payload size.");
         if (reader.FieldCount != 1 || reader.GetName(0) != "generated_identity" || reader.GetFieldType(0) != typeof(byte[]))
             throw new InvalidDataException("Invalid generated identity result shape.");
-        var payload = reader.Read() && !reader.IsDBNull(0) ? (byte[])reader.GetValue(0) : null;
+        if (!reader.Read()) return null;
+        byte[]? payload = null;
+        if (!reader.IsDBNull(0))
+        {
+            // SQL already returns NULL for a mismatching length. Verify the
+            // native result independently before materializing any byte array.
+            if (reader.GetBytes(0, 0, null, 0, 0) != payloadBytes ||
+                reader.GetValue(0) is not byte[] exact || exact.Length != payloadBytes)
+                throw new InvalidDataException("Invalid generated identity payload size.");
+            payload = exact;
+        }
         if (reader.Read()) throw new InvalidDataException("Unexpected generated identity result.");
         return payload;
     }
@@ -138,11 +167,8 @@ internal static class SqlWriteGeneratedIds
         ? Guid.ParseExact(nonce, "N")
         : throw new InvalidDataException("Generated identity requires the exact canonical fixture owner.");
 
-    private static void ValidateIds(IReadOnlyList<long> ids)
+    private static void ValidateId(HashSet<long> seen, long id)
     {
-        _ = PayloadBytes(ids.Count);
-        var seen = new HashSet<long>(ids.Count);
-        foreach (var id in ids)
-            if (id <= 0 || !seen.Add(id)) throw new InvalidDataException("Invalid generated ID set.");
+        if (id <= 0 || !seen.Add(id)) throw new InvalidDataException("Invalid generated ID set.");
     }
 }

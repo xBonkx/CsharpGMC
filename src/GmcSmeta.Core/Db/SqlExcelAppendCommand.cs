@@ -359,7 +359,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
             try
             {
                 if (!reader.NextResult()) throw new InvalidDataException("Missing protected Excel append proof.");
-                VerifyProtectedGraph(SqlWriteGeneratedIds.DecodePayloadRow(reader), ids, digest);
+                VerifyProtectedGraph(SqlWriteGeneratedIds.DecodePayloadRow(reader, ProtectedGraphBytes), ids, digest);
             }
             catch (InvalidDataException)
             { throw new SqlWriteDependencyException("Не подтверждён исходный состав добавления Excel."); }

@@ -30,12 +30,83 @@ public sealed class AttachmentGeneratedIdentityTests
         var intent = Intent();
         Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Encode(intent, Nonce, []));
         Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Encode(intent, Nonce, [0]));
+        Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Encode(intent, Nonce, [long.MinValue]));
         Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Encode(intent, Nonce, [7, 7]));
         var payload = SqlWriteGeneratedIds.Encode(intent, Nonce, [7, 9]);
         Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Decode(payload[..^1], intent, Nonce, 2));
         Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Decode([..payload, 0], intent, Nonce, 2));
         payload[0]++;
         Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Decode(payload, intent, Nonce, 2));
+    }
+
+    [Fact]
+    public void GeneratedIdentityValidatesTheSameBoundedEnumerationItSerializes()
+    {
+        var intent = Intent();
+        var changing = new GeneratedIdInput(2, pass => pass == 1 ? [53L, 11L] : [53L, 53L]);
+        var payload = SqlWriteGeneratedIds.Encode(intent, Nonce, changing);
+        Assert.Equal(1, changing.Enumerations);
+        Assert.Equal(SqlWriteGeneratedIds.Encode(intent, Nonce, [53, 11]), payload);
+        Assert.Equal(new long[] { 53, 11 }, SqlWriteGeneratedIds.Decode(payload, intent, Nonce, 2));
+
+        var oversized = new GeneratedIdInput(SqlWriteGeneratedIds.MaxCount + 1, _ => throw new InvalidOperationException());
+        Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Encode(intent, Nonce, oversized));
+        Assert.Equal(0, oversized.Enumerations);
+        var shortInput = new GeneratedIdInput(2, _ => [53L]);
+        Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Encode(intent, Nonce, shortInput));
+
+        var visited = 0;
+        IEnumerable<long> Excess()
+        {
+            for (var id = 1; id <= 3; id++)
+            {
+                visited++;
+                yield return id;
+            }
+            throw new InvalidOperationException("The excess tail must not be enumerated.");
+        }
+        Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Encode(intent, Nonce, new GeneratedIdInput(2, _ => Excess())));
+        Assert.Equal(3, visited);
+    }
+
+    [Fact]
+    public void GeneratedPayloadRowRequiresExactNativeShapeAndLength()
+    {
+        var payload = SqlWriteGeneratedIds.Encode(Intent(), Nonce, [53, 11]);
+        using var rows = new System.Data.DataTable();
+        rows.Columns.Add("generated_identity", typeof(byte[]));
+        byte[]? Read(int length)
+        {
+            using var reader = rows.CreateDataReader();
+            return SqlWriteGeneratedIds.DecodePayloadRow(reader, length);
+        }
+        Assert.Null(Read(payload.Length));
+        rows.Rows.Add(DBNull.Value);
+        Assert.Null(Read(payload.Length));
+        rows.Rows.Clear();
+        rows.Rows.Add((object)payload);
+        Assert.Equal(payload, Read(payload.Length));
+        Assert.Throws<InvalidDataException>(() => Read(payload.Length - 1));
+        Assert.Throws<InvalidDataException>(() => Read(payload.Length + 1));
+        Assert.Throws<InvalidDataException>(() => Read(0));
+        Assert.Throws<InvalidDataException>(() => Read(SqlWriteBinaryCodec.MaxPayloadBytes + 1));
+        rows.Rows.Add(DBNull.Value);
+        Assert.Throws<InvalidDataException>(() => Read(payload.Length));
+        rows.Rows.Clear();
+        rows.Columns[0].ColumnName = "wrong_name";
+        Assert.Throws<InvalidDataException>(() => Read(payload.Length));
+        rows.Columns[0].ColumnName = "generated_identity";
+        rows.Columns[0].DataType = typeof(string);
+        Assert.Throws<InvalidDataException>(() => Read(payload.Length));
+    }
+
+    private sealed class GeneratedIdInput(int count, Func<int, IEnumerable<long>> enumerate) : IReadOnlyList<long>
+    {
+        public int Count => count;
+        public int Enumerations { get; private set; }
+        public long this[int index] => throw new NotSupportedException();
+        public IEnumerator<long> GetEnumerator() => enumerate(++Enumerations).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     [Fact]
