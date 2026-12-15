@@ -128,6 +128,26 @@ public sealed class SqlStageAllocationBatchBudgetTests
     }
 
     [Fact]
+    public void AllocationTransportUsesSentinelsWithoutTruncatingRepeatedSections()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlStageAllocationCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        Assert.Contains("Value = SqlWriteBinaryCodec.MaxItems - totalNodes - sections.Count + 1", source);
+        Assert.Equal(2, source.Split("SELECT TOP (@rowLimit)", StringSplitOptions.None).Length - 1);
+        Assert.Contains("SELECT TOP (@sectionLimit) sy.contract_id", source);
+        Assert.Contains("Value = SqlWriteBinaryCodec.MaxItems + 1", source);
+        Assert.Contains("if (!seenSections.Add(key))", source);
+        Assert.Contains("if (sections.TryGetValue(key, out var previous))", source);
+        Assert.Contains("if (sections.Count > SqlWriteBinaryCodec.MaxItems - totalNodes)", source);
+        Assert.Contains("SELECT TOP (@limit) p.id FROM dbo.positions", source);
+        Assert.Contains("Value = StageBatchPlanner.MaxPositions + 1", source);
+        Assert.Contains("if (ids.Count >= StageBatchPlanner.MaxPositions)", source);
+    }
+
+    [Fact]
     public void BudgetReservesEverySeparateDependencyAndCountsBothNativeFields()
     {
         const int dependencies=2; // source row + full group
