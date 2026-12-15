@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -23,6 +24,19 @@ public sealed class StageMoneyAllocationTests
         Assert.Equal(0.25m, StageMoneyAllocation.Share(100m, 25m));
         Assert.Equal(1.2m, StageMoneyAllocation.Share(100m, 120m));
         Assert.Equal(-0.2m, StageMoneyAllocation.Share(100m, -20m));
+
+        // A non-sum stage must retain its exact native SMR, mode and percent.
+        var header = new SqlServerStages.StageMoneyRefreshHeader(4, SqlWriteValue.From("percent"),
+            SqlWriteValue.From(7d), SqlWriteValue.From(null), SqlWriteValue.From(false),
+            SqlWriteValue.From(false), SqlWriteValue.From("percent"), SqlWriteValue.From(100d),
+            SqlWriteValue.From(50d), SqlWriteValue.From(20d));
+        Assert.Equal(header, header.After(null));
+        Assert.Equal(SqlWriteValue.From(25d), header.After(25d).Smr);
+        Assert.NotEqual(header.After(null), header with { Smr = SqlWriteValue.From(0d) });
+        Assert.NotEqual(header.After(25d), header.After(25d) with { Percent = SqlWriteValue.From(Math.BitIncrement(7d)) });
+        Assert.NotEqual(header, header with { Mode = SqlWriteValue.From("percent ") });
+        Assert.NotEqual(header, header with { FullTransport = SqlWriteValue.From(Math.BitIncrement(50d)) });
+        Assert.NotEqual(header, header with { ObjectId = 5 });
     }
 
     [Fact]
@@ -60,7 +74,16 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("reader.NextResult() != (index + 1 < chunk.Length)", source);
         Assert.Contains("KsFinancialPolicy.HasRule(json, \"round_rows\")", source);
         Assert.Contains("ReadSystemMoneyForStages(conn, tx, fullId, eligible)", source);
-        Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, ReadStageMoneyRefresh", source);
+        Assert.Contains("var plans = ReadStageMoneyRefresh(conn, tx, fullId, ids);", source);
+        Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, plans, verify && deferred is null);", source);
+        Assert.Contains("if (verify) deferred?.AddRange(plans);", source);
+        Assert.Contains("a.Header.After(a.Smr) != ReadStageMoneyRefreshHeader(reader, 3)", source);
+        Assert.Contains("StageMoneyRefreshFrom + names", source);
+        var stages = Source("SqlServerStages.cs");
+        var refresh = stages.IndexOf("private static void RefreshAllocationMoneyAndRest", StringComparison.Ordinal);
+        var rest = stages.IndexOf("SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify);", refresh, StringComparison.Ordinal);
+        var verify = stages.IndexOf("VerifyRefreshedStageMoney(conn, tx, fullId, chunk);", refresh, StringComparison.Ordinal);
+        Assert.True(refresh >= 0 && rest > refresh && verify > rest);
         Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, [plan], verify: true)", source);
         var money = Source("SqlServerStages.Money.cs");
         Assert.Contains("ReadStageSmrMany(conn, tx, [(stageId, mode)])", money);
