@@ -27,7 +27,7 @@ internal static class EstimateGridRowUpdates
         var visible = grid.IsVisible;
         return () => version.Value == generation && ReferenceEquals(grid.ItemsSource, source) &&
             grid.IsLoaded == loaded && grid.IsVisible == visible &&
-            !GridEditInteraction.HasPendingEdit(grid) && GridEditInteraction.EditingCellContent(grid) is null;
+            !GridEditInteraction.HasLayoutBlockingEdit(grid);
     }
 
     internal static ObservableCollection<EditableEstimateRow> CreateSource(
@@ -56,7 +56,7 @@ internal static class EstimateGridRowUpdates
         if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> existing ||
             existing.Count != next.Count || grid.Items.SortDescriptions.Count != 0 ||
             grid.Items.GroupDescriptions?.Count > 0 ||
-            GridEditInteraction.HasPendingEdit(grid) ||
+            GridEditInteraction.HasLayoutBlockingEdit(grid) ||
             grid.SelectedItems.Count > MaxReplacements)
             return false;
 
@@ -101,7 +101,7 @@ internal static class EstimateGridRowUpdates
         if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> existing ||
             existing.Count <= next.Count || existing.Count - next.Count > MaxReplacements ||
             grid.Items.SortDescriptions.Count != 0 || grid.Items.GroupDescriptions?.Count > 0 ||
-            GridEditInteraction.HasPendingEdit(grid)) return false;
+            GridEditInteraction.HasLayoutBlockingEdit(grid)) return false;
         var remove = new List<int>();
         var replace = new List<(int Index, EditableEstimateRow Row)>();
         var j = 0;

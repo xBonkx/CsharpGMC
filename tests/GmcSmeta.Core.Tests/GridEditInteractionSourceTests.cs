@@ -171,7 +171,8 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("=> row.Supplier", materials);
         // e4f7b4d5: проверка редактирования вынесена в общий хелпер HasGridEdit.
         Assert.Contains("if (!force && (HasGridEdit(MaterialsGrid) || _materialsBusy)) return;", materials);
-        Assert.Contains("HasGridEdit(DataGrid? grid) => GridEditInteraction.HasPendingEdit(grid)", Source("EstimateView.xaml.cs"));
+        Assert.Contains("grid is not null && GridEditInteraction.HasLayoutBlockingEdit(grid);", Source("EstimateView.xaml.cs"));
+        Assert.Contains("HasPendingEdit(grid) || EditingCellContent(grid) is not null;", Source("GridEditInteraction.cs"));
         Assert.Contains("IEditableCollectionView { IsEditingItem: true }", Source("GridEditInteraction.cs"));
         Assert.Contains("IEditableCollectionView { IsAddingNew: true }", Source("GridEditInteraction.cs"));
         Assert.Contains("MaterialsVisibleRows.SameReferences(existing, result)", materials);

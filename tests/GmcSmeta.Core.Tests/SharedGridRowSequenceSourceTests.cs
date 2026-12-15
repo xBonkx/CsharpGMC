@@ -17,6 +17,21 @@ public sealed class SharedGridRowSequenceSourceTests
     }
 
     [Theory]
+    [InlineData("internal static bool TryReplace", "var replacements =")]
+    [InlineData("internal static bool TryRemove", "var remove =")]
+    public void EstimateDeltaRejectsRealizedEditorBeforeMutation(string method, string nextStep)
+    {
+        var source = AppResourceSource.ReadSource("EstimateGridRowUpdates.cs");
+        var start = source.IndexOf(method, StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var body = source[start..];
+        var guard = body.IndexOf("GridEditInteraction.HasLayoutBlockingEdit(grid)", StringComparison.Ordinal);
+        var mutationPlan = body.IndexOf(nextStep, StringComparison.Ordinal);
+        Assert.True(guard >= 0 && mutationPlan > guard);
+        Assert.Contains("return false;", body[guard..mutationPlan]);
+    }
+
+    [Theory]
     [InlineData("ProcurementPane.Incremental.cs")]
     [InlineData("ProcurementPane.Filtering.cs")]
     [InlineData("ShipmentsPane.xaml.cs")]

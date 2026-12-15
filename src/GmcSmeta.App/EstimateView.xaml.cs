@@ -49,7 +49,9 @@ public partial class EstimateView : UserControl
         ContractActsControl?.HasCacheActivity == true ||
         HasGridEdit(SummaryGrid) || HasGridEdit(TotalsGrid) || HasGridEdit(MaterialsGrid);
 
-    private static bool HasGridEdit(DataGrid? grid) => GridEditInteraction.HasPendingEdit(grid);
+    // Refresh and cache transfer must also respect a realized cell editor after focus moves.
+    private static bool HasGridEdit(DataGrid? grid) =>
+        grid is not null && GridEditInteraction.HasLayoutBlockingEdit(grid);
 
     internal bool CanTransferDocument => !CacheReadOrWriteInProgress && !HasUnsettledCacheWrites &&
         !HasCellRecovery && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
