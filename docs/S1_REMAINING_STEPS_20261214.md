@@ -321,7 +321,7 @@
 - [ ] R37 (S-1.29) — Перенести indent/drag/move в пределах сметы; защитить родителя, порядок и связанные данные.
   - [x] R37.01 — Indent с проверкой родителя и циклов. 15.12: штатные Ctrl+] и ПКМ используют единый scoped handler, точный отображённый native original и общий двухуровневый планировщик. Общая structural identity допускает прежние kp/main/dop (в т.ч. корректно связанные юридические документы) при отсутствии прямого stage, защищённых связей и подписи; существующие SQL fences, CAS, post-audit complete tree/readback, FIFO и owner inverse. [Коммит](https://github.com/xBonkx/CsharpGMC/commit/0b1d9dc74e4e2023e10981f6a124043f048240ab); 17/17 статических сверок пакета. Сборка/xUnit/live SQL/WPF не выполнялись.
   - [x] R37.02 — Outdent с проверкой родителя и порядка. 15.12: тот же точный маршрут Ctrl+[ и ПКМ, nullable parent и полный native order, защита смены selection/connection/session/cursor во время commit editor. Существующий Pilot расширен прямым outdent, stale peer, own Undo/Redo, legal main и отказом linked procurement; [коммит](https://github.com/xBonkx/CsharpGMC/commit/0b1d9dc74e4e2023e10981f6a124043f048240ab). Сборка/xUnit/live SQL/WPF не выполнялись. R37.03–.05 и родитель R37 открыты.
-  - [ ] R37.03 — Drag/drop с изменением родителя.
+  - [ ] R37.03 — Drag/drop с изменением родителя. **IN PROGRESS / ЗАНЯТО:** ветка `s01/r37-03-drag-parent-inventory-1215`; EstimateView.DragDrop.cs, EstimateView.BatchMove.cs, EstimateDragPlan, scoped position/section movement, адресные тесты. Не брать до освобождения.
   - [ ] R37.04 — Перенос выбранных строк и сохранение порядка.
   - [ ] R37.05 — Защита зависимых данных при изменении структуры.
 
