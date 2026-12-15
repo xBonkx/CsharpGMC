@@ -26,6 +26,7 @@ public sealed class SqlObjectHeaderModalSourceTests
         var save=file.IndexOf("basis.SelectForm(values.Form)",StringComparison.Ordinal);
         Assert.True(captured>=0 && shown>captured && save>shown);
         Assert.Contains("!IsCurrent()",file[shown..save]);
+        Assert.Contains("SubmitOwnedObjectHeaderAsync(context,basis.Cursor,command)",file);
     }
 
     [Fact]
@@ -53,5 +54,40 @@ public sealed class SqlObjectHeaderModalSourceTests
         Assert.DoesNotContain("ExecutePrepared",terminal);
         Assert.DoesNotContain("EnqueueScoped",terminal);
         Assert.DoesNotContain("ReloadAndSelect(",terminal);
+        var receipt=terminal.IndexOf("_objectHeaderPending=pending with {Confirmed=result};",StringComparison.Ordinal);
+        var read=terminal.IndexOf("command.IsConfirmedCurrentAsync",StringComparison.Ordinal);
+        Assert.True(receipt>=0 && read>receipt);
+        Assert.Contains("result??=pending.Confirmed;",terminal);
+        Assert.Contains("!queriedJournal && result.State==SqlWriteExecutionState.Rejected",terminal);
+        Assert.Contains("HasConsistentEvidence:true",terminal);
+        Assert.Contains("PublishScopedObjectRows(fresh)",terminal);
+        Assert.Contains("ShowObject(fresh.Object,fresh)",terminal);
+        Assert.Contains("await ReloadNavigationDataAsync(SameShell)",terminal);
+        Assert.DoesNotContain("ReloadNavigationAfterWriteAsync",terminal);
+        Assert.Contains("if(SamePage()) ShowObject(fresh.Object,fresh)",terminal);
+        Assert.Contains("else ShowEmptyPage();",terminal);
+    }
+
+    [Fact]
+    public void OwnedRenameUsesExistingInlineAndTreeInputAndSharedReceiptOwner()
+    {
+        var shell=Source("MainWindow.xaml.cs");
+        Assert.Contains("RenameOwnedObjectAsync(obj,nonce,page:true)",shell);
+        Assert.Contains("RenameOwnedObjectAsync(target,nonce,page:false)",shell);
+        Assert.Contains("SaveOwnedPageRenameAsync(owned,name)",shell);
+        Assert.Contains("_ownedPageRenameDraft = null;",shell);
+        Assert.Contains("ownedHeader:true",shell);
+        var file=Source("MainWindow.OwnedObjectHeader.cs");
+        var capture=file.IndexOf("HeaderCommand.CaptureRenameAsync",StringComparison.Ordinal);
+        var inline=file.IndexOf("ShowPageRenameEditor(basis.Name)",capture,StringComparison.Ordinal);
+        var prompt=file.IndexOf("new PromptDialog",capture,StringComparison.Ordinal);
+        Assert.True(capture>=0 && inline>capture && prompt>inline);
+        Assert.Contains("StringComparer.Ordinal.Equals(basis.Name,target.Name)",file);
+        Assert.Contains("context.DataGeneration==_navigationDataGeneration",file);
+        Assert.Contains("HeaderCommand.CreateRename(draft.Context.Route.Nonce!",file);
+        Assert.Contains("SubmitOwnedObjectHeaderAsync(draft.Context,draft.Basis.Cursor,command)",file);
+        Assert.Equal(1,file.Split("new ContractCellSaveQueue").Length-1);
+        Assert.DoesNotContain("SaveSqlServerObjectRename",file);
+        Assert.DoesNotContain("SqlServerDatabase.Revision",file);
     }
 }

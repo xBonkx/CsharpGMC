@@ -19,9 +19,13 @@ public static partial class SqlServerWorkspace
         internal string FixtureNonce { get; }
         internal SqlWriteIntent Intent { get; }
         public string Kind => FixtureKind;
-        private readonly Basis original;
+        // A null full-header basis denotes the existing name-only action.
+        // Its exact original is held by the same immutable intent/receipt.
+        private readonly Basis? original;
+        private long ObjectId => Intent.Changes[0].Target.Id;
+        private Guid Epoch => Intent.ProtocolEpoch!.Value;
 
-        private SqlObjectHeaderCommand(string nonce,Basis original,SqlWriteIntent intent)
+        private SqlObjectHeaderCommand(string nonce,Basis? original,SqlWriteIntent intent)
         {
             if (!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Expected owned Pilot nonce.");
             FixtureNonce=nonce; this.original=original; Intent=intent;
@@ -56,6 +60,32 @@ public static partial class SqlServerWorkspace
             }
         }
 
+        internal sealed record RenameBasis(SqlWriteFeedCursor Cursor,long Id,string Name);
+
+        internal static Task<RenameBasis> CaptureRenameAsync(string cs,string nonce,long id,
+            SqlWriteFeedCursor displayed,CancellationToken token=default) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,null,null);
+                if (checkpoint.Cursor.IsPartial || !checkpoint.EnabledKinds.Contains(FixtureKind))
+                    throw new SqlWriteDependencyException("Переименование объекта не допущено.");
+                var name=ReadName(conn,tx,id,ct) ??
+                    throw new SqlWriteDependencyException("Объект не найден или архивирован.");
+                return new RenameBasis(checkpoint.Cursor,id,name);
+            },token);
+
+        internal static SqlObjectHeaderCommand CreateRename(string nonce,RenameBasis basis,string name,
+            Guid operation,Guid owner)
+        {
+            if (basis.Id<=0 || basis.Cursor.IsPartial)
+                throw new SqlWriteDependencyException("Нужен полный исходный снимок объекта.");
+            var desired=ValidateObject(new ObjectProperties(name)).Name;
+            return new(nonce,null,new(operation,owner,FixtureKind,
+                [new(Target(basis.Id,"name"),SqlWriteValue.From(basis.Name),SqlWriteValue.From(desired))],
+                [new(Target(basis.Id,"archived"),SqlWriteValue.From(false))],
+                protocolEpoch:basis.Cursor.ProtocolEpoch));
+        }
+
         // All displayed values and allowed tags are captured before user input.
         // Never recapture the selected tag after the modal returns.
         internal static Task<DialogBasis> CaptureDialogAsync(string cs,string nonce,long id,CancellationToken token=default,
@@ -80,6 +110,8 @@ public static partial class SqlServerWorkspace
                         throw new SqlWriteDependencyException("Состав типов объекта не подтверждён.");
                     tags.Add(tag);
                 }
+                if(reader.NextResult()) throw new InvalidDataException("Unexpected object tag result.");
+                ct.ThrowIfCancellationRequested();
                 var result=new DialogBasis(checkpoint.Cursor,id,Array.AsReadOnly(values),tags.AsReadOnly());
                 _=result.SelectForm(values[5]??"");
                 return result;
@@ -91,14 +123,20 @@ public static partial class SqlServerWorkspace
             Guid session,SqlWriteExecutionResult result,CancellationToken token=default)
         {
             var receipt=SqlWriteReceipt.RequireConfirmed(session,Intent,result);
-            if (originalCursor.ProtocolEpoch!=original.Epoch || originalCursor.IsPartial)
+            if (originalCursor.ProtocolEpoch!=Epoch || originalCursor.IsPartial)
                 throw new SqlWriteDependencyException("Изменился исходный снимок карточки.");
             return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
             {
                 var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
                 if (!cursor.IsCompletedContinuationOf(originalCursor)) return false;
-                var values=Read(conn,tx,original.Id,false);
-                if(!Fields.Select((f,i)=>receipt.Changes.Single(c=>c.Target==Target(original.Id,f))
+                if (original is null)
+                {
+                    var name=ReadName(conn,tx,ObjectId,ct);
+                    return name is not null && receipt.Changes.Single().After.Equals(SqlWriteValue.From(name));
+                }
+                var values=TryRead(conn,tx,ObjectId,false);
+                if(values is null) return false; // peer deleted/archived the confirmed object
+                if(!Fields.Select((f,i)=>receipt.Changes.Single(c=>c.Target==Target(ObjectId,f))
                     .After.Equals(SqlWriteValue.From(values[i]))).All(x=>x)) return false;
                 // The same form key is not enough: a peer may replace its
                 // catalog entry or edit the rules without touching dbo.objects.
@@ -136,6 +174,7 @@ public static partial class SqlServerWorkspace
         internal SqlObjectHeaderCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
         {
             var inverse=SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind);
+            if(original is null) return new(FixtureNonce,null,inverse);
             var reversed=original with {OldTag=original.NewTag,NewTag=original.OldTag};
             return new(FixtureNonce,reversed,new(operation,owner,FixtureKind,inverse.Changes,
                 Dependencies(reversed),inverse.AtomicGroupId,original.Epoch));
@@ -162,14 +201,17 @@ public static partial class SqlServerWorkspace
             RequireExact(intent);
             var requests=new List<SqlWriteScopeRequest>
             {
-                new(new(SqlWriteEntity.Object,original.Id,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
-                new(new(SqlWriteEntity.Object,original.Id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive)
+                new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive)
             };
-            var tagIds=new[] {original.OldTag.Id,original.NewTag.Id}.Where(id=>id.HasValue).Distinct();
-            foreach(var tagId in tagIds)
-                requests.Add(new(new(SqlWriteEntity.Tag,tagId!.Value,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared));
-            if(original.OldTag.Id.HasValue || original.NewTag.Id.HasValue)
-                requests.Add(new(new(SqlWriteEntity.Tag,1,SqlWriteScopeRole.CatalogKey,"tags"),SqlWriteLockMode.Shared));
+            if(original is { } header)
+            {
+                var tagIds=new[] {header.OldTag.Id,header.NewTag.Id}.Where(id=>id.HasValue).Distinct();
+                foreach(var tagId in tagIds)
+                    requests.Add(new(new(SqlWriteEntity.Tag,tagId!.Value,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared));
+                if(header.OldTag.Id.HasValue || header.NewTag.Id.HasValue)
+                    requests.Add(new(new(SqlWriteEntity.Tag,1,SqlWriteScopeRole.CatalogKey,"tags"),SqlWriteLockMode.Shared));
+            }
             return new(requests.Concat(intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
         }
 
@@ -178,42 +220,75 @@ public static partial class SqlServerWorkspace
         public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
         {
             RequireExact(intent);
-            var current=Read(conn,tx,original.Id,true);
-            RequireTags(conn,tx);
-            var changes=Fields.Select(f=>Intent.Changes.Single(c=>c.Target.Field==f)).ToArray();
+            var current=Read(conn,tx,ObjectId,true);
+            if(original is not null) RequireTags(conn,tx);
+            var count=original is null ? 1 : Fields.Length;
+            var changes=Fields.Take(count).Select(f=>Intent.Changes.Single(c=>c.Target.Field==f)).ToArray();
             if (changes.Where((c,i)=>!c.Expected.Equals(SqlWriteValue.From(current[i]))).Any())
                 throw new SqlWriteDependencyException("Изменились свойства объекта.");
             if (changes.Any(c=>!c.Expected.Equals(c.Desired)))
             {
-                using var cmd=new SqlCommand(UpdateSql,conn,tx);
-                cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=original.Id;
-                for (var i=0;i<Fields.Length;i++)
+                using var cmd=new SqlCommand(original is null ? "UPDATE dbo.objects SET name=@name WHERE id=@id" : UpdateSql,conn,tx);
+                cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=ObjectId;
+                for (var i=0;i<count;i++)
                     cmd.Parameters.Add("@"+Fields[i],SqlDbType.NVarChar,Widths[i]).Value=changes[i].Desired.Value??DBNull.Value;
-                if(cmd.ExecuteNonQuery()!=1) throw new DBConcurrencyException("Карточка объекта исчезла.");
-                Log(conn,tx,"object",original.Id,"update","Обновлены свойства объекта",null,original.Id);
-                RequireTags(conn,tx);
+                if(SqlDmlCount.Execute(cmd)!=1) throw new DBConcurrencyException("Карточка объекта исчезла.");
+                Log(conn,tx,"object",ObjectId,"update",original is null
+                    ? $"«{current[0]}» → «{changes[0].Desired.Value}»" : "Обновлены свойства объекта",null,ObjectId);
+                if(original is not null) RequireTags(conn,tx);
             }
-            var actual=Read(conn,tx,original.Id,true);
+            var actual=Read(conn,tx,ObjectId,true);
+            // Do not turn a rename into a six-column write or silently accept
+            // collateral trigger/audit mutations of the other native fields.
+            if(original is null && !current.Skip(1).SequenceEqual(actual.Skip(1),StringComparer.Ordinal))
+                throw new DBConcurrencyException("Переименование изменило другие свойства объекта.");
             return new(intent,changes.Select((c,i)=>new SqlWriteAppliedChange(c.Target,SqlWriteValue.From(current[i]),SqlWriteValue.From(actual[i]))));
         }
 
         private void RequireTags(SqlConnection conn,SqlTransaction tx)
         {
-            var old=ReadTag(conn,tx,original.OldTag.Key,true);
-            var proposed=original.OldTag.Key==original.NewTag.Key ? old : ReadTag(conn,tx,original.NewTag.Key,true);
-            if(old!=original.OldTag || proposed!=original.NewTag)
+            var header=original ?? throw new InvalidOperationException("Full object header evidence required.");
+            var old=ReadTag(conn,tx,header.OldTag.Key,true);
+            var proposed=header.OldTag.Key==header.NewTag.Key ? old : ReadTag(conn,tx,header.NewTag.Key,true);
+            if(old!=header.OldTag || proposed!=header.NewTag)
                 throw new SqlWriteDependencyException("Изменился выбранный тип объекта.");
         }
 
-        private static string?[] Read(SqlConnection conn,SqlTransaction tx,long id,bool write)
+        private static string? ReadName(SqlConnection conn,SqlTransaction tx,long id,CancellationToken token)
+        {
+            using var cmd=new SqlCommand("SELECT name FROM dbo.objects WHERE id=@id AND archived=0",conn,tx);
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+            using var cancel=SqlReadCancellation.Register(cmd,token);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+            if(!reader.Read())
+            {
+                if(reader.NextResult()) throw new InvalidDataException("Unexpected object name result.");
+                token.ThrowIfCancellationRequested();
+                return null;
+            }
+            if(reader.IsDBNull(0)) throw new InvalidDataException("Missing native object name.");
+            var name=reader.GetString(0);
+            if(reader.Read() || reader.NextResult()) throw new DBConcurrencyException("Неоднозначное имя объекта.");
+            token.ThrowIfCancellationRequested();
+            return name;
+        }
+
+        private static string?[] Read(SqlConnection conn,SqlTransaction tx,long id,bool write) =>
+            TryRead(conn,tx,id,write) ?? throw new SqlWriteDependencyException("Объект не найден или архивирован.");
+
+        private static string?[]? TryRead(SqlConnection conn,SqlTransaction tx,long id,bool write)
         {
             using var cmd=new SqlCommand("SELECT name,customer,address,folder,note,form FROM dbo.objects" +
                 (write?" WITH(UPDLOCK,HOLDLOCK)":"")+" WHERE id=@id AND archived=0",conn,tx);
             cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
             using var r=cmd.ExecuteReader();
-            if(!r.Read()) throw new SqlWriteDependencyException("Объект не найден или архивирован.");
+            if(!r.Read())
+            {
+                if(r.NextResult()) throw new InvalidDataException("Unexpected object header result.");
+                return null;
+            }
             var result=Enumerable.Range(0,Fields.Length).Select(i=>r.IsDBNull(i)?null:r.GetString(i)).ToArray();
-            if(r.Read()) throw new DBConcurrencyException("Неоднозначная карточка объекта.");
+            if(r.Read() || r.NextResult()) throw new DBConcurrencyException("Неоднозначная карточка объекта.");
             return result;
         }
 
@@ -224,11 +299,16 @@ public static partial class SqlServerWorkspace
                 (write?" WITH(HOLDLOCK)":"")+" WHERE [key]=@key",conn,tx);
             cmd.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
             using var r=cmd.ExecuteReader();
-            if(!r.Read() || !StringComparer.Ordinal.Equals(r.GetString(0),key))
+            if(!r.Read())
+            {
+                if(r.NextResult()) throw new InvalidDataException("Unexpected object tag result.");
                 throw new SqlWriteDependencyException("Тип объекта отсутствует.");
-            var result=new TagEvidence(key,r.IsDBNull(1)?null:r.GetString(1),r.IsDBNull(2)?null:r.GetString(2),
+            }
+            var result=new TagEvidence(r.GetString(0),r.IsDBNull(1)?null:r.GetString(1),r.IsDBNull(2)?null:r.GetString(2),
                 SqlInteger.ReadInt64(r,3));
-            if(r.Read()) throw new DBConcurrencyException("Неоднозначный тип объекта.");
+            if(r.Read() || r.NextResult()) throw new DBConcurrencyException("Неоднозначный тип объекта.");
+            if(!StringComparer.Ordinal.Equals(result.Key,key))
+                throw new SqlWriteDependencyException("Тип объекта отсутствует.");
             return result;
         }
     }
