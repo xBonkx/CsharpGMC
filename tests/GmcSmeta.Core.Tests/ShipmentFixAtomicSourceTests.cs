@@ -22,7 +22,7 @@ public sealed class ShipmentFixAtomicSourceTests
         var mark = method.IndexOf("SqlDmlCount.Execute(mark) != 1", StringComparison.Ordinal);
         var audit = method.IndexOf("SqlDmlCount.Execute(log) != 1", StringComparison.Ordinal);
         var bump = method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
-        var proof = method.IndexOf("RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected);", StringComparison.Ordinal);
+        var proof = method.IndexOf("RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected, date, doc, recipient, user);", StringComparison.Ordinal);
         var commit = method.IndexOf("tx.Commit();", StringComparison.Ordinal);
         Assert.True(mark >= 0 && audit > mark && bump > audit && proof > bump && commit > proof);
         Assert.Contains("WHERE id=@id AND object_id=@object AND fixed=0", method[..mark]);
@@ -42,47 +42,74 @@ public sealed class ShipmentFixAtomicSourceTests
     [InlineData("duplicate-movement")]
     [InlineData("wrong-kind")]
     [InlineData("wrong-movement-float")]
+    [InlineData("wrong-physical-line")]
+    [InlineData("wrong-line-note")]
+    [InlineData("wrong-system")]
+    [InlineData("wrong-contract")]
+    [InlineData("wrong-fixed-user")]
+    [InlineData("missing-fixed-at")]
+    [InlineData("wrong-movement-date")]
+    [InlineData("wrong-movement-doc")]
+    [InlineData("wrong-movement-note")]
+    [InlineData("wrong-movement-user")]
     [InlineData("extra-result")]
     public void TerminalProofRequiresExactHeaderAndFullNativeLedgers(string change)
     {
         const double parameter = 0.1d;
         var rawDraft = Math.BitIncrement(parameter);
-        var expected = new Dictionary<long, (long Line, long Movement)>
+        var date = new DateTime(2026, 12, 15);
+        const string doc = "doc", recipient = "recipient ", user = "user";
+        var expected = new Dictionary<long, SqlServerShipments.FixedShipmentLineExpectation>
         {
-            [7] = (BitConverter.DoubleToInt64Bits(rawDraft), BitConverter.DoubleToInt64Bits(parameter)),
-            [9] = (BitConverter.DoubleToInt64Bits(2d), BitConverter.DoubleToInt64Bits(2d))
+            [7] = new(70, BitConverter.DoubleToInt64Bits(rawDraft), BitConverter.DoubleToInt64Bits(parameter), SqlWriteValue.From("note "), 11, 12),
+            [9] = new(90, BitConverter.DoubleToInt64Bits(2d), BitConverter.DoubleToInt64Bits(2d), SqlWriteValue.From(null), 11, 12)
         };
         var header = new DataTable();
         header.Columns.Add("object_id", typeof(long));
         header.Columns.Add("fixed", typeof(bool));
-        header.Rows.Add(change == "wrong-header" ? 11L : 10L, change != "unfixed");
+        header.Columns.Add("fixed_at", typeof(DateTime));
+        header.Columns.Add("fixed_by", typeof(string));
+        header.Rows.Add(change == "wrong-header" ? 11L : 10L, change != "unfixed",
+            change == "missing-fixed-at" ? DBNull.Value : date, change == "wrong-fixed-user" ? "USER" : user);
 
         var lines = new DataTable();
         lines.Columns.Add("position_id", typeof(long));
         lines.Columns.Add("qty", typeof(double));
         lines.Columns.Add("in_owner_scope", typeof(bool));
-        lines.Rows.Add(7L, change == "wrong-line-float" ? parameter : rawDraft, change != "wrong-line-owner");
-        lines.Rows.Add(9L, 2d, true);
-        if (change == "extra-line") lines.Rows.Add(99L, 1d, false);
-        if (change == "duplicate-line") lines.Rows.Add(7L, rawDraft, true);
+        lines.Columns.Add("line_id", typeof(long));
+        lines.Columns.Add("note", typeof(string));
+        lines.Columns.Add("system_id", typeof(long));
+        lines.Columns.Add("contract_id", typeof(long));
+        lines.Rows.Add(7L, change == "wrong-line-float" ? parameter : rawDraft, change != "wrong-line-owner",
+            change == "wrong-physical-line" ? 71L : 70L, change == "wrong-line-note" ? "note" : "note ",
+            change == "wrong-system" ? 13L : 11L, change == "wrong-contract" ? 14L : 12L);
+        lines.Rows.Add(9L, 2d, true, 90L, DBNull.Value, 11L, 12L);
+        if (change == "extra-line") lines.Rows.Add(99L, 1d, false, 99L, "", 11L, 12L);
+        if (change == "duplicate-line") lines.Rows.Add(7L, rawDraft, true, 70L, "note ", 11L, 12L);
 
         var movements = new DataTable();
         movements.Columns.Add("position_id", typeof(long));
         movements.Columns.Add("kind", typeof(string));
         movements.Columns.Add("qty", typeof(double));
-        if (change != "missing-movement") movements.Rows.Add(9L, "out", 2d);
+        movements.Columns.Add("date", typeof(DateTime));
+        movements.Columns.Add("doc", typeof(string));
+        movements.Columns.Add("note", typeof(string));
+        movements.Columns.Add("user", typeof(string));
+        if (change != "missing-movement") movements.Rows.Add(9L, "out", 2d, date, doc, recipient, user);
         movements.Rows.Add(7L, change == "wrong-kind" ? "OUT" : "out",
-            change == "wrong-movement-float" ? rawDraft : parameter);
-        if (change == "extra-movement") movements.Rows.Add(99L, "out", 1d);
-        if (change == "duplicate-movement") movements.Rows.Add(7L, "out", parameter);
+            change == "wrong-movement-float" ? rawDraft : parameter, change == "wrong-movement-date" ? date.AddDays(1) : date,
+            change == "wrong-movement-doc" ? "DOC" : doc, change == "wrong-movement-note" ? "recipient" : recipient,
+            change == "wrong-movement-user" ? "USER" : user);
+        if (change == "extra-movement") movements.Rows.Add(99L, "out", 1d, date, doc, recipient, user);
+        if (change == "duplicate-movement") movements.Rows.Add(7L, "out", parameter, date, doc, recipient, user);
 
         using var reader = new DataTableReader(change == "extra-result"
             ? new[] { header, lines, movements, header } : new[] { header, lines, movements });
         if (change == "exact")
-            SqlServerShipments.RequireFixedShipmentTerminal(reader, 10, expected);
+            SqlServerShipments.RequireFixedShipmentTerminal(reader, 10, expected, date, doc, recipient, user);
         else
             Assert.Throws<DBConcurrencyException>(() =>
-                SqlServerShipments.RequireFixedShipmentTerminal(reader, 10, expected));
+                SqlServerShipments.RequireFixedShipmentTerminal(reader, 10, expected, date, doc, recipient, user));
     }
 
     [Theory]
