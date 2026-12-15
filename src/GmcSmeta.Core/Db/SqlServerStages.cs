@@ -447,7 +447,7 @@ public static partial class SqlServerStages
     private static void SyncStageChildren(SqlConnection conn, SqlTransaction tx,
         long stageId, long sourceParentId, long stageParentId, long stageSystemId,
         decimal sourceQty, decimal assignedQty, bool commitmentChecked = false,
-        bool exactNativeQuantity = false)
+        bool exactNativeQuantity = false, Action<long, long>? onCreated = null)
     {
         var sourceChildren = new List<(long Id, double Qty)>();
         var existing = new Dictionary<long, (long Id, string? Formulas, double? Quantity)>();
@@ -494,9 +494,10 @@ public static partial class SqlServerStages
             else
             {
                 RequireCommitmentCheck();
-                CopyStageRow(conn, tx, stageId, stageSystemId, child.Id,
+                var created = CopyStageRow(conn, tx, stageId, stageSystemId, child.Id,
                     exactNativeQuantity ? value : (double)Convert.ToDecimal(value, CultureInfo.InvariantCulture),
                     stageParentId);
+                onCreated?.Invoke(child.Id, created);
             }
         }
         if (changes.Count != 0) WriteStageChildQuantities(conn, tx, stageParentId, changes);
