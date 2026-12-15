@@ -241,7 +241,7 @@ public sealed class SmrModeSwitchPlanTests
     [Fact]
     public void ModeCollateralIsBoundedAndNotADisplayedDependency()
     {
-        var limit=SqlFeedSnapshot.MaxLargeRows;
+        var limit=SqlServerSmrMode.MaxCollateralSystems;
         var systems=Enumerable.Range(1,limit+1)
             .Select(id=>((long)id,(long?)null,(double?)null,(long?)null)).ToArray();
         Assert.NotEmpty(Collateral(null,systems[..limit]));
