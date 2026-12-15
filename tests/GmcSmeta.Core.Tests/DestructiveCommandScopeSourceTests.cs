@@ -67,6 +67,15 @@ public sealed class DestructiveCommandScopeSourceTests
         Assert.True(native>=0 && write>native && final>write && receipt>final);
         Assert.Contains("after.Acts.Select(NativeAct)",lifecycle);
         Assert.Contains("after.Storage!.Ledger : after.Storage!.Order",lifecycle);
+        Assert.Contains("p.Shared || p.RetainOnDelete",lifecycle);
+        Assert.Contains("peerLines!=ReadNativeDeletionLines",lifecycle);
+        var extra=Source("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
+        Assert.Contains("ProtectedDeletionQueries(keys)",extra);
+        Assert.Contains("ReadProtectedDeletion(r,positions.ToDictionary",extra);
+        Assert.Contains("after.ProtectedLinks!=ProtectedLinks",extra);
+        Assert.Contains("Positions.Where(p=>p.Shared || p.RetainOnDelete)",extra);
+        Assert.Contains("ActQuantityFormulas.RequireAllowedStoredReferences(line.Formula,sources)",extra);
+        Assert.Contains("nativeLinesVerified:true",extra);
         var group=Source("GmcSmeta.Core/Db/SqlServerKsExplicitGroups.cs");
         Assert.Contains("RemoveMembership:false",group);
         Assert.Contains("if(plan.RemoveMembership) WriteMeta",group);
