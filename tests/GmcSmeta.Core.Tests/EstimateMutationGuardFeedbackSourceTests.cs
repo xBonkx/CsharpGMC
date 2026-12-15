@@ -99,6 +99,54 @@ public sealed class EstimateMutationGuardFeedbackSourceTests
                 Guid.NewGuid(), Guid.NewGuid(), "author", stamp));
     }
 
+    [Theory]
+    [InlineData("", null, false)]
+    [InlineData("dns", 40L, false)]
+    [InlineData("unknown", null, true)]
+    public void SignatureFencesExistingTagByIdentityAndOnlyAbsentNonemptyTagByCatalog(
+        string form, long? tagId, bool conflictsWithTagCreation)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var owner = new GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractLockCommand.Owner(
+            10, "dop", 20, 29, null, null, form, tagId);
+        var original = new GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractLockCommand.Original(
+            Guid.NewGuid(), 30, owner, false, "", null, new string('A', 64));
+        var command = GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractLockCommand.Create(
+            nonce, original, true, Guid.NewGuid(), Guid.NewGuid(), "author", DateTime.Now);
+        var plan = GmcSmeta.Core.Db.SqlWriteExecutor.Prepare(command.Intent, command).DomainScope;
+
+        GmcSmeta.Core.Db.SqlWriteScopePlan Exclusive(GmcSmeta.Core.Db.SqlWriteEntity entity, long id,
+            GmcSmeta.Core.Db.SqlWriteScopeRole role, string? partition = null) => new([
+                new(new(entity, id, role, partition), GmcSmeta.Core.Db.SqlWriteLockMode.Exclusive)]);
+
+        Assert.Equal(conflictsWithTagCreation, plan.ConflictsWith(Exclusive(
+            GmcSmeta.Core.Db.SqlWriteEntity.Tag, 1, GmcSmeta.Core.Db.SqlWriteScopeRole.CatalogKey, "tags")));
+        Assert.Equal(tagId.HasValue, plan.ConflictsWith(Exclusive(
+            GmcSmeta.Core.Db.SqlWriteEntity.Tag, 40, GmcSmeta.Core.Db.SqlWriteScopeRole.Identity)));
+        Assert.False(plan.ConflictsWith(Exclusive(
+            GmcSmeta.Core.Db.SqlWriteEntity.Tag, 41, GmcSmeta.Core.Db.SqlWriteScopeRole.Identity)));
+        Assert.True(plan.ConflictsWith(Exclusive(
+            GmcSmeta.Core.Db.SqlWriteEntity.Contract, 29, GmcSmeta.Core.Db.SqlWriteScopeRole.State)));
+        Assert.True(plan.ConflictsWith(Exclusive(
+            GmcSmeta.Core.Db.SqlWriteEntity.Agreement, 20, GmcSmeta.Core.Db.SqlWriteScopeRole.State)));
+        Assert.True(plan.ConflictsWith(Exclusive(
+            GmcSmeta.Core.Db.SqlWriteEntity.Object, 10, GmcSmeta.Core.Db.SqlWriteScopeRole.State)));
+        Assert.False(plan.ConflictsWith(Exclusive(
+            GmcSmeta.Core.Db.SqlWriteEntity.Contract, 31, GmcSmeta.Core.Db.SqlWriteScopeRole.State)));
+    }
+
+    [Fact]
+    public void SignaturePinsArchiveAndLegalMappingOnlyInWriteTransaction()
+    {
+        var adapter = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.ContractLockCommand.cs");
+        Assert.Contains("var shared = tx.IsolationLevel == IsolationLevel.Snapshot ? \"\" : \" WITH(HOLDLOCK)\";", adapter);
+        Assert.Contains("ON DATALENGTH(c.form)>0 AND t.[key]=c.form", adapter);
+        Assert.Contains("DATALENGTH(t.[key])=DATALENGTH(c.form)", adapter);
+        Assert.Contains("CONVERT(varbinary(64),t.[key])=CONVERT(varbinary(64),c.form)", adapter);
+        Assert.Contains("FROM dbo.meta m\" + shared", adapter);
+        Assert.Contains("FROM dbo.agreement_migration_links ml\" + shared", adapter);
+    }
+
     [Fact]
     public void RowDeleteReportsWhyTheCommandDeclines()
     {
