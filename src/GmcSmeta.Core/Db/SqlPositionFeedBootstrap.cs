@@ -128,8 +128,11 @@ internal static class SqlFeedSnapshot
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            enabled.Add(reader.GetString(0));
+            if (!enabled.Add(reader.GetString(0)))
+                throw new InvalidDataException("Duplicate enabled adapter kind.");
         }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected enabled adapter result.");
+        token.ThrowIfCancellationRequested();
         return enabled;
     }
 

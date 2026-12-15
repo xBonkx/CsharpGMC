@@ -70,6 +70,45 @@ public sealed class SqlNoteFeedReadbackTests
     }
 
     [Fact]
+    public void PublicationRejectsForeignRegressingAndIncompleteWindowEvidence()
+    {
+        var gate = new SqlNoteFeedPublicationGate(new(7, [1]), Cursor());
+        var ticket = gate.TryBegin()!;
+        var basis = ticket.Cursor;
+        var partial = new SqlWriteFeedCursor(basis.ProtocolEpoch, basis.Version,
+            basis.TrackingStartVersion, basis.JournalTableObjectId, 20, 15, Guid.NewGuid());
+        var wrong = new[]
+        {
+            new SqlWriteFeedPage(new(Guid.NewGuid(), 11, 2, 1), []),
+            new SqlWriteFeedPage(new(basis.ProtocolEpoch, 9, 2, 1), []),
+            new SqlWriteFeedPage(new(basis.ProtocolEpoch, 11, 3, 1), []),
+            new SqlWriteFeedPage(new(basis.ProtocolEpoch, 11, 2, 2), []),
+            new SqlWriteFeedPage(partial, []),
+            new SqlWriteFeedPage(basis, [], more: true),
+            new SqlWriteFeedPage(basis, [], reason: "CursorExpired")
+        };
+        foreach (var page in wrong)
+        {
+            var plan = SqlNoteFeedReadback.Plan(ticket, page);
+            Assert.Equal(SqlNoteFeedRefreshState.RequiresResync, plan.State);
+            var mislabeled = new SqlNoteFeedRefreshResult(ticket, page, SqlNoteFeedRefreshState.Ready, []);
+            Assert.False(gate.CanPublish(mislabeled));
+            Assert.False(gate.ConfirmPublished(mislabeled));
+            Assert.Same(basis, gate.Cursor);
+        }
+        Assert.True(gate.ConfirmPublished(new(ticket, new(partial, [], more: true),
+            SqlNoteFeedRefreshState.Ready, [])));
+        var continuation = gate.TryBegin()!;
+        var skipsWindow = new SqlWriteFeedPage(new(basis.ProtocolEpoch, 21, 2, 1), []);
+        Assert.Equal(SqlNoteFeedRefreshState.RequiresResync,
+            SqlNoteFeedReadback.Plan(continuation, skipsWindow).State);
+        Assert.False(gate.ConfirmPublished(new(continuation, skipsWindow, SqlNoteFeedRefreshState.Ready, [])));
+        Assert.Same(partial, gate.Cursor);
+        var completed = new SqlWriteFeedPage(new(basis.ProtocolEpoch, 20, 2, 1), []);
+        Assert.True(gate.ConfirmPublished(new(continuation, completed, SqlNoteFeedRefreshState.Ready, [])));
+    }
+
+    [Fact]
     public void SuccessfulPublicationAdvancesExactlyOnceAndResyncCannotSilentlyAdvance()
     {
         var gate = new SqlNoteFeedPublicationGate(new(7, [1]), Cursor());
