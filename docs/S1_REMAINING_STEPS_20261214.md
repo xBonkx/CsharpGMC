@@ -149,7 +149,7 @@
   - [ ] R10.04 — Переходы sum/pos/percent/systems с преобразованием данных по прежним правилам.
 - [ ] R11 (S-1.12/.26) — Довести изменения цен/наценок/массовых финансовых полей и точный пересчёт договорных и связанных итогов.
   - [x] R11.01 — Одиночная клиентская цена и зависимые суммы. 15.12: одиночный ввод независимой позиции КП сверён по реализации: pinned native FLOAT/formula и displayed owner → CreateOwnedLogical → общий FIFO/CAS/physical DML, post-audit witness → exact receipt/readback и own inverse. Зависимые расчётные суммы независимого КП используют canonical Summary/Totals. В существующий Pilot добавлен standalone price edit → exact financial delta/full parity → Undo/Redo → восстановление native original и итогов, сохранение независимой строки; [регрессия](https://github.com/xBonkx/CsharpGMC/commit/819617fadd7eed68020032683d668d10ca0ca45b). 19/19 адресных статических признаков, не запуск тестов. Context7 /microsoftdocs/sql-docs: unique target + exact original CAS, OUTPUT до AFTER trigger; документация 2012 не индексирована. Связанные договоры/этапы/КС остаются R11.06, другие числовые маршруты R11.02–.05; сборка, xUnit, SQL/WPF не выполнялись. Claim снят.
-  - [ ] R11.02 — Одиночная закупочная цена и зависимые суммы.
+  - [ ] R11.02 — Одиночная закупочная цена и зависимые суммы. **IN PROGRESS / ЗАНЯТО: main / agent-r11-02-1627 (existing single purchase-price UI/CAS and dedicated price Pilot regression; no KS graph or shared Pilot dispatcher).**
   - [ ] R11.03 — Изменение наценки и округление.
   - [ ] R11.04 — Массовое изменение цен.
   - [ ] R11.05 — Массовое изменение наценок и прочих действующих финансовых полей.
