@@ -107,7 +107,10 @@ public sealed class EstimateEditorPolicyTests
             paste.IndexOf("SqlServerDatabase.SaveNumericPasteAtomic(", StringComparison.Ordinal));
         Assert.Contains("SubmitScopedEstimateAsync(prepared", owner);
         Assert.DoesNotContain("new ContractCellSaveQueue", owner);
-        Assert.Contains("queue.EnqueueScoped(prepared, _scopedOrder.Reserve())", owner);
+        Assert.Contains("reservation = _scopedOrder.Reserve();", owner);
+        Assert.Contains("queue.EnqueueScoped(prepared, reservation)", owner);
+        Assert.Contains("reservation?.DiscardIfUnused();", owner);
+        Assert.Contains("!reservation.HasQueueAdmission", owner);
         Assert.Contains("SqlWriteQueueMode.MaxPendingCommands", owner);
         Assert.Contains("SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes", owner);
         Assert.Contains("!burst.Pending.Contains((row.Id, field))", owner);
@@ -119,7 +122,9 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("estimate.BasisAllowed", owner);
         Assert.Contains("await queue.WhenIdleAsync()", owner);
         Assert.Contains("CellBurst: true", owner);
-        Assert.Contains("receipt.UnknownCommit", owner);
+        Assert.Contains("receipt.RequiresScopedReconciliation(_scopedSession, item.Command.Intent)", owner);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, item.Command.Intent, confirmed, journalOnly: true)", owner);
+        Assert.Contains("await queue.SealScopedAndDrainAsync()", owner);
         var financial = Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("_scopedCellReadbacks.Values.All", financial);
         // Keep only the latest confirmed logical cell, not two independent
