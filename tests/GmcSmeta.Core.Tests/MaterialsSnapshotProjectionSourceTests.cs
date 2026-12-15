@@ -73,23 +73,24 @@ public sealed class MaterialsSnapshotProjectionSourceTests
     public void OwnedMaterialsNumericEditsUseDisplayedOriginalAndSharedQueueOnly()
     {
         var code=Read("EstimateView.Materials.cs","GmcSmeta.App");
-        var start=code.IndexOf("private bool CanEditScopedMaterialsCell(",StringComparison.Ordinal);
+        var start=code.IndexOf("private sealed record ScopedMaterialsEditor(",StringComparison.Ordinal);
         var end=code.IndexOf("private bool MaterialsWriteContextCurrent",start,StringComparison.Ordinal);
         Assert.True(start>=0 && end>start);
         var scoped=code[start..end];
         Assert.Contains("ScopedEstimateReady(estimate)",scoped);
         Assert.Contains("row.IsSystemHeader || row.IsWork",scoped);
-        Assert.Contains("row.IsSub && field is not (\"cost_note\" or \"cost_color\")",scoped);
-        Assert.Contains("source.ParentId is not null || !originals.Numbers.TryGetValue((id, field), out var number)",scoped);
-        Assert.Contains("number.Field == SqlPositionNumericField.PurchasePrice",scoped);
+        Assert.Contains("row.IsSub && field is not (\"qty\" or \"purchase_price\" or \"cost_note\" or \"cost_color\")",scoped);
+        Assert.Contains("!originals.Numbers.TryGetValue((id, field), out var number)",scoped);
+        Assert.Contains("number.Identity.ComponentNumeric != source.ParentId.HasValue",scoped);
+        Assert.Contains("number.Field == (field == \"qty\" ? SqlPositionNumericField.Quantity : SqlPositionNumericField.PurchasePrice)",scoped);
         Assert.Contains("number.Identity.ProtocolEpoch == cursor.ProtocolEpoch",scoped);
         Assert.Contains("number.ContractId == _contractId && number.PositionId == id",scoped);
         Assert.Contains("number.Identity.SystemId == source.SystemId",scoped);
         Assert.Contains("number.Identity.ParentId == source.ParentId",scoped);
         Assert.Contains("number.Identity.Name.Value as string ?? \"\", source.Name",scoped);
         Assert.Contains("number.Identity.Unit.Value as string ?? \"\", source.Unit",scoped);
-        Assert.Contains("null => source.Plan is null",scoped);
-        Assert.Contains("double native => source.Plan == Money.FromDouble(native)",scoped);
+        Assert.Contains("null => field == \"qty\" ? source.Qty == 0m : source.Plan is null",scoped);
+        Assert.Contains("double native => field == \"qty\" ? source.Qty == Money.FromDouble(native) : source.Plan == Money.FromDouble(native)",scoped);
         Assert.Contains("row.Plan == _materialsById[row.PositionId].Plan",scoped);
         Assert.Contains("row.HasFact == (_materialsById[row.PositionId].Fact is not null)",scoped);
         Assert.Contains("row.UnitCost == _materialsById[row.PositionId].UnitCost",scoped);
@@ -107,7 +108,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("_materialsSearchProjection.IsPending || _materialsProjection.IsPending",scoped);
         Assert.Contains("row.MemberIds.Order().ToArray()",scoped);
         Assert.Contains("включая скрытые фильтром",code);
-        Assert.Contains("Изменение группы: все {group.MemberIds.Length} позиций",code);
+        Assert.Contains("Изменение группы: все {scopedRow.MemberIds.Length} позиций",code);
         Assert.Contains("Select(p => p.Id).Order().SequenceEqual(ids)",scoped);
         Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterials(rows, groupKeys)",scoped);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup",scoped);
@@ -176,7 +177,12 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch",scoped);
         Assert.Contains("costTextIds: data.Positions.Where(p => p.ParentId is not null",scoped);
         Assert.Contains("costTextIds: includeCostNote && !noteOnly",shared);
-        Assert.Contains("SqlPlainPositionRead.ReadSchema32CostTexts(conn, tx,",shared);
+        Assert.Contains("SqlPlainPositionRead.ReadSchema32ComponentValues(conn, tx,",shared);
+        Assert.Contains("includeNumeric: chunk.Any(componentIds.Contains) && primaryAdmitted",shared);
+        Assert.Contains("if (componentIds.Contains(pair.Note.PositionId))",shared);
+        Assert.Contains("componentNumericIds: data.Positions.Where(p => p.ParentId is not null",scoped);
+        Assert.Contains("field == \"qty\" && root.IsAreaSummary",scoped);
+        Assert.Contains("includeQuantity && SqlPurchasePriceOriginal.IsPlainManualArea(reader, 16, budget)",review);
         Assert.Contains("pair.Note.ProtocolEpoch != expectedEpoch || pair.Color.ProtocolEpoch != expectedEpoch",shared);
         Assert.Contains("p.parent_id,p.cost_color",review);
         Assert.Contains("CostTextPositionEligibility",review);
@@ -184,8 +190,18 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("cp.parent_id IS NULL AND cp.stage_src IS NULL",review);
         Assert.Contains("CostTextReceiptEligibility",Read("Db/SqlNoteWriteSql.cs"));
         Assert.Contains("rows.Where(row => row.ParentId is null)",groupProof);
-        Assert.Contains("identity.EstimateNoteOnly || identity.ParentId is not null",Read("Db/SqlScopedNumericCell.cs"));
-        Assert.Contains("identity.EstimateNoteOnly || identity.ParentId is not null",Read("Db/SqlPurchasePriceOriginal.cs"));
+        foreach (var original in new[] { Read("Db/SqlScopedNumericCell.cs"), Read("Db/SqlPurchasePriceOriginal.cs") })
+        {
+            Assert.Contains("identity.ParentId is not null && !identity.ComponentNumeric",original);
+            Assert.Contains("identity.ComponentNumeric && field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice)",original);
+        }
+        Assert.Contains("this.originals.Any(o => o.ComponentNumeric)",Read("Db/SqlNoteWriteBatchAdapter.cs"));
+        Assert.Contains("now.ComponentNumeric == before.ComponentNumeric",review);
+        Assert.Contains("includeComponents: originals.Any(o => o.Identity.ComponentNumeric)",Read("Db/SqlPurchasePriceKeyCommand.cs"));
+        var numericSql=Read("Db/SqlPurchasePriceWriteSql.cs");
+        Assert.Contains("SqlPlainPositionRead.ComponentParentExtra",numericSql);
+        Assert.Contains("SqlPlainPositionRead.CostTextReceiptEligibility",numericSql);
+        Assert.Contains("edit.Original.Identity.ComponentNumeric",numericSql);
         Assert.Contains("requireInEstimate: true",scoped);
         Assert.Contains("allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields",shared);
         Assert.Contains("document.Locked ? SqlPositionFeedFields.PurchasePrice",shared);
@@ -195,7 +211,11 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("planning.Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell",readback);
         Assert.Contains("pending.Intent.Changes.Select(change => change.Target.Id), field, ct, expectedEpoch: cursor.ProtocolEpoch",readback);
         Assert.Contains("requireInEstimate: RequiresInEstimate",Read("Db/SqlPurchasePriceKeyCommand.cs"));
-        Assert.Contains("!TrySubmitScopedMaterialsCell(scopedRow",code);
+        Assert.Contains("!TrySubmitScopedMaterialsCell(scoped, scopedRow, e.Column, scopedEditor.Text)",code);
+        Assert.Contains("ReferenceEquals(editor.Originals, _scopedMaterialsCells)",scoped);
+        Assert.Contains("ids.SequenceEqual(editor.Ids)",scoped);
+        Assert.Contains("if (scoped is not null || _scopedReadNonce is not null)",code);
+        Assert.Contains("componentNumericIds: (pending?.Command.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds",readback);
         Assert.Contains("ActiveEstimateDeleteWriter() => _scopedReadNonce is null",
             Read("EstimateView.CommandSelection.cs","GmcSmeta.App"));
     }
