@@ -170,6 +170,31 @@ internal static class SqlSchema32NumericChecks
         Refuse<InvalidOperationException>(()=>logicalCommand.AdvanceOwnedLogical(peer,logicalAck));
         Pass("s1_schema32_logical_numeric_ack_reuses_only_own_key_and_preserves_peer");
 
+        // The embedded Summary submits the same single-position logical
+        // adapter for all five editable numeric columns. Exercise the exact
+        // original and inverse, not a second capture just before dispatch.
+        foreach (var field in new[] { SqlPositionNumericField.Quantity, SqlPositionNumericField.PurchasePrice,
+            SqlPositionNumericField.SalePrice, SqlPositionNumericField.WorkCost, SqlPositionNumericField.WorkSell })
+        {
+            var displayed=SqlScopedNumericCell.From(Read(logicalId,field));
+            var desired=Equals(displayed.Value.Value,123.456d) ? "234.567" : "123.456";
+            var expected=desired=="123.456" ? 123.456d : 234.567d;
+            var command=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,displayed,Guid.NewGuid(),session,
+                desired,requireInEstimate:true);
+            var stale=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,displayed,Guid.NewGuid(),peer,
+                "345.678",requireInEstimate:true);
+            var applied=Applied(command);
+            Value(logicalId,field,expected);
+            Check(Execute(stale).State==SqlWriteExecutionState.Rejected,
+                "Single Summary numeric edit accepted an outdated displayed original: "+field);
+            Value(logicalId,field,expected);
+            Applied(command.CreateInverse(session,applied,Guid.NewGuid()));
+            var restored=Read(logicalId,field);
+            Check(restored.Price.Equals(displayed.Value) && restored.FormulaEvidence.Equals(displayed.FormulaEvidence),
+                "Single Summary numeric inverse lost exact original: "+field);
+        }
+        Pass("s1_schema32_summary_single_inline_five_fields_conflict_and_inverse");
+
         var logicalGroupRows=new[]{logicalId+1,logicalId+2};
         var logicalGroupOriginals=logicalGroupRows.Select(position=>SqlScopedNumericCell.From(
             Read(position,SqlPositionNumericField.PurchasePrice))).ToArray();
