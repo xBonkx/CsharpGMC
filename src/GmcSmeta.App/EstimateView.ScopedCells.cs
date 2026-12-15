@@ -35,8 +35,9 @@ public partial class EstimateView
         CellEditRecoveryLedger.Attempt Recovery, Task<ContractCellSaveQueue.Receipt> Completion);
 
     private sealed class ScopedCellBurst(EstimateDocument document, SqlWriteFeedCursor cursor,
-        string nonce, string connection)
+        string nonce, string connection, InlineStagesSnapshot? stageSnapshot)
     {
+        internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
         internal EstimateDocument Document { get; } = document;
         internal SqlWriteFeedCursor Cursor { get; } = cursor;
         internal string Nonce { get; } = nonce;
@@ -56,21 +57,31 @@ public partial class EstimateView
     private static bool IsScopedBurstField(string? field) =>
         field is "note" or "basis" or "qty" or "price" or "purchase_price" or "work_price";
 
+    // Only the ordinary note cell is independent of the displayed stage
+    // allocations. No simultaneous stage burst or dialog may own the view.
+    private bool ScopedInlineNoteReady => !_inlineStagesOn ||
+        (_inlineStagesData is { ScopedCursor: { } stageCursor } stages &&
+         !_inlineStagesLoading && !_inlineStageCommandBusy && _stageEditSession is null &&
+         !_stageReadbackRequired && _stageCellConfirmation is null &&
+         stages.Revision == _serverRevision && stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch);
+
     private bool ScopedCellBurstCurrent(ScopedCellBurst burst) =>
         ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce &&
         burst.Connection == _sqlConnectionString && !_detached && IsLoaded && IsVisible && IsEnabled &&
         !_serverConflict && _saveError is null && _scopedUnresolved is null && _scopedQueue?.Blocked != true &&
-        !_refreshing && _reloadCancellation is null && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        !_refreshing && _reloadCancellation is null && _visibleEstimateMode == "estimate" &&
+        ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) && ScopedInlineNoteReady &&
         _publishedEstimateRevision == _serverRevision &&
         Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0);
 
     private bool ScopedCellInputReady(EstimateDocument estimate, EditableEstimateRow row, string? field) =>
-        _scopedCellBurst is { } burst
+        (!_inlineStagesOn || field == "note" && ScopedInlineNoteReady) &&
+        (_scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst) && !row.IsGroup && IsScopedBurstField(field) &&
                 burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 field is not null && !burst.Pending.Contains((row.Id, field))
-            : ScopedEstimateReady(estimate);
+            : ScopedEstimateReady(estimate));
 
     private bool TryGetConfirmedBurstNumber(long id, string field, out SqlScopedNumericCell number)
     {
@@ -86,7 +97,8 @@ public partial class EstimateView
             _scopedReadNonce is not { } nonce || !ScopedCellInputReady(document, row, field) ||
             prepared.Intent.ProtocolEpoch != cursor.ProtocolEpoch)
             return false;
-        var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString);
+        var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString,
+            _inlineStagesOn ? _inlineStagesData : null);
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {
             SetStatus("Достигнут предел пакета S-01. Дождитесь сверки.", true);
@@ -195,7 +207,8 @@ public partial class EstimateView
     // enqueued the exact cell input. That idle row must not starve readback.
     private bool ScopedEstimateEditorReadbackPending =>
         _scopedReadNonce is not null && _saveAwaitingReadback &&
-        _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        _visibleEstimateMode == "estimate" &&
+        (!_inlineStagesOn || _scopedCellBurst is { Running: false, StageSnapshot: not null }) &&
         _scopedCellBurst is not { Running: true } && !_scopedWritePending &&
         Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0;
 
@@ -213,6 +226,7 @@ public partial class EstimateView
                 !ReferenceEquals(burst.Document, _estimate) ||
                 !ReferenceEquals(burst.Cursor, _scopedCursor) ||
                 burst.Nonce != _scopedReadNonce || burst.Connection != _sqlConnectionString ||
+                !ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) ||
                 !(_serverConflict || _saveError is not null ||
                   _scopedUnresolved is not null || _scopedQueue?.Blocked == true) ||
                 EstimateGrid.CurrentCell.Item is not EditableEstimateRow row ||
@@ -359,7 +373,7 @@ public partial class EstimateView
     {
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||
-            _visibleEstimateMode != "estimate" || _inlineStagesOn || _scopedCells is not { } originals ||
+            _visibleEstimateMode != "estimate" || _scopedCells is not { } originals ||
             field is null || row.IsSystem || ((row.IsSub || row.IsAreaSummary) && field != "note") || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
