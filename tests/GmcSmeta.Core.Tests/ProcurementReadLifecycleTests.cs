@@ -131,7 +131,7 @@ public sealed class ProcurementReadLifecycleTests
             Assert.StartsWith("if (!CanPublishScopedReload()) return false;", loader[(boundary + call.Length)..].TrimStart());
         }
         var selection = loader.IndexOf("GridSelectionScope.SelectRows(BuyGrid, new[] { created });", StringComparison.Ordinal);
-        var completion = loader.IndexOf("CompleteScopedBuyReadback(pending, pendingContinuation, matches);", StringComparison.Ordinal);
+        var completion = loader.IndexOf("CompleteScopedBuyReadback(pending, pendingContinuation && !scoped!.HistoryLost, matches);", StringComparison.Ordinal);
         Assert.True(selection >= 0 && completion > selection);
         Assert.Equal(2, loader[selection..completion].Split("if (!ScopedReloadVisitCurrent() || !ReferenceEquals(scoped, _scopedBuySnapshot)) return false;", StringSplitOptions.None).Length - 1);
         var delay = loader.IndexOf("await Task.Delay(150, token)", StringComparison.Ordinal);
@@ -199,12 +199,17 @@ public sealed class ProcurementReadLifecycleTests
         var scoped = sql[sql.IndexOf("internal static Task<ScopedBuySnapshot> ReadBuySnapshotOwnedSchema32Async", StringComparison.Ordinal)..
             sql.IndexOf("private static BuySnapshot ReadBuyProjection", StringComparison.Ordinal)];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", scoped);
-        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed, out var minimum)", scoped);
+        Assert.Contains("SqlFeedSnapshot.CannotRetainHistory(cursor, displayed, minimum)", scoped);
+        Assert.Contains("SqlFeedSnapshot.CannotRetainHistory(cursor, historyBasis, minimum)", scoped);
+        Assert.Contains("if (SqlFeedSnapshot.CannotRetainHistory(current, displayed, minimum)) return null;", scoped);
+        Assert.Contains("HistoryLost = historyLost", scoped);
         Assert.Contains("ReadBuyProjection(conn, tx, contractId, day, ct, includeProcurementIdentity: true)", scoped);
         Assert.Contains("ReadCompleteWindow(conn, tx, basis.Cursor, token: ct)", scoped);
         Assert.Contains("TryPlanOwnedBuyFeed(basis, page, out var ids, ct)", scoped);
-        Assert.Contains("next with { Cursor = page.Cursor }", scoped);
-        Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed)", scoped);
+        Assert.Contains("next with { Cursor = page.Cursor, HistoryLost = false }", scoped);
+        Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed, basis.Cursor)", scoped);
+        Assert.Contains("return Full(page.RequiresResync && page.Reason != \"CompleteWindowBudgetExceeded\");", scoped);
         Assert.Contains("if (!observed.IsCompletedContinuationOf(basis.Cursor))", scoped);
         Assert.Contains("(scopeValue == 1) != basis.WriteScope", scoped);
         Assert.Contains("admitted != basis.ProjectionAdmitted", scoped);
