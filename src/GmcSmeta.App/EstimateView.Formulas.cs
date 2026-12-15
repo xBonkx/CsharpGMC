@@ -129,7 +129,9 @@ public partial class EstimateView
             SetStatus("Дождитесь сверки ячеек перед выбором ссылок в формуле.", true);
             return;
         }
-        if (row.IsSystem || row.IsVirtual || ReadEstimateFormulaValue(row, cell.Column) is not decimal value)
+        if (row.IsSystem || row.IsVirtual || (_formulaWasScoped &&
+                (row.IsPendingInsert || !_rows.Contains(row) || !EstimateGrid.Columns.Contains(cell.Column))) ||
+            ReadEstimateFormulaValue(row, cell.Column) is not decimal value)
         {
             SetStatus("Для формулы выберите числовую ячейку позиции.", true);
             return;
@@ -218,6 +220,13 @@ public partial class EstimateView
         var scoped = e.Row.Item is EditableEstimateRow { IsPendingInsert: false } &&
             !_inlineStageColumns.Contains(e.Column) && IsEstimateFormulaColumn(e.Column) &&
             (_formulaWasScoped || _scopedReadNonce is not null);
+        // A replaced row or column must not reinterpret a previously owned
+        // editor as a draft, stage editor or legacy numeric input.
+        if (_formulaWasScoped && !scoped)
+        {
+            SetStatus("Контекст формулы S-01 изменился. Отмените ввод и повторите после сверки.", true);
+            return false;
+        }
         if (scoped)
         {
             if (_scopedFormulaEdit is not { } pinned || field is null ||
@@ -274,6 +283,7 @@ public partial class EstimateView
                 if (_serverConflict ||
                     (_formulaPicks.Count != 0 && (_scopedCellBurst is not null || pending != 0 ||
                         _formulaPicks.Values.Any(pick => pick.Row.IsPendingInsert || !_rows.Contains(pick.Row) ||
+                            !EstimateGrid.Columns.Contains(pick.Column) ||
                             ReadEstimateFormulaValue(pick.Row, pick.Column) != pick.Value))) ||
                     (_formulaPicks.Count == 0 && _scopedCellBurst is null && pending != 0))
                 {
