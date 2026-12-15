@@ -39,12 +39,12 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     }
 
     internal static SqlSchema32NoteCommand Create(string nonce, SqlNoteWriteBaseline original,
-        Guid operation, Guid session, string input)
+        Guid operation, Guid session, string input, bool requireUnsignedColor = false)
     {
         ArgumentNullException.ThrowIfNull(original);
         if (!Guid.TryParseExact(nonce, "N", out _) || !original.Schema32Fixture)
             throw new InvalidOperationException("Exact schema32 fixture original required.");
-        var adapter = new SqlNoteWriteBatchAdapter([original], CommandKind);
+        var adapter = new SqlNoteWriteBatchAdapter([original], CommandKind, requireUnsignedColor: requireUnsignedColor);
         return new(nonce, adapter, adapter.CreateIntent(operation, session,
             new Dictionary<long, string> { [original.PositionId] = input }));
     }
@@ -53,15 +53,18 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     // silently split a group. The shared note adapter enforces its target budget.
     internal static SqlSchema32NoteCommand CreateGroup(string nonce,
         IEnumerable<SqlNoteWriteBaseline> originals, Guid operation, Guid session,
-        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId, SqlCostGroupOriginal? displayGroup = null)
+        IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId, SqlCostGroupOriginal? displayGroup = null,
+        bool requireUnsignedColor = false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty)
             throw new InvalidOperationException("Exact fixture nonce and atomic group required.");
         ArgumentNullException.ThrowIfNull(originals);
         var bounded = originals.Take(SqlNoteWriteBatchAdapter.MaxPositions + 1).ToArray();
-        if (bounded.Length is < 2 or > SqlNoteWriteBatchAdapter.MaxPositions)
-            throw new ArgumentException("Two to 32 exact fixture note originals required.", nameof(originals));
-        var adapter = new SqlNoteWriteBatchAdapter(bounded, CommandKind, displayGroup: displayGroup);
+        if (bounded.Length is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions ||
+            bounded.Length == 1 && displayGroup?.IsOwnedEstimateColor != true)
+            throw new ArgumentException("Two to 32 exact fixture note originals required (one for a KP color selector).", nameof(originals));
+        var adapter = new SqlNoteWriteBatchAdapter(bounded, CommandKind, displayGroup: displayGroup,
+            requireUnsignedColor: requireUnsignedColor);
         return new(nonce, adapter, adapter.CreateIntent(operation, session, inputs, atomicGroupId));
     }
 
@@ -89,7 +92,8 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     {
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, confirmed, allowUnchanged);
         var ownAfter = _implementation.AdvanceConfirmed(Intent, confirmed);
-        var adapter = new SqlNoteWriteBatchAdapter(ownAfter, CommandKind, exactHistory: true, displayGroup: _implementation.DisplayGroup);
+        var adapter = new SqlNoteWriteBatchAdapter(ownAfter, CommandKind, exactHistory: true, displayGroup: _implementation.DisplayGroup,
+            requireUnsignedColor: _implementation.RequireUnsignedColor);
         return new(Nonce, adapter, step.CreateInverse(operation, CommandKind));
     }
 
