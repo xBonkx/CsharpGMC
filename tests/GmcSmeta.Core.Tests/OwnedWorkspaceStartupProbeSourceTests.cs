@@ -46,6 +46,17 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         AssertOrdered(app, "DemoMode.IsOwnedShellInstallation(", "Shutdown(2);",
             "UpdateRestartCoordinator.WaitForPreviousProcess", "OfficeTaskbarLaunch.TryRedirect()",
             "window = new MainWindow();", "UpdateRestartCoordinator.Attach(window)");
+        // The ordinary updater does not carry an owned startup lease. Both
+        // the initial scheduling gate and the final relaunch gate must refuse it.
+        var shell = Source("MainWindow.UpdateRestart.cs");
+        Assert.Contains("CanUseLegacyAutoRestart => ScopedShellNonce is null;", shell);
+        Assert.Contains("CanUseLegacyAutoRestart && _ready", shell);
+        var restart = Source("UpdateRestartCoordinator.cs");
+        AssertOrdered(restart, "internal static void Attach(MainWindow window)",
+            "if (!window.CanUseLegacyAutoRestart ||", "new UpdateRestartCoordinator(window",
+            "!_window.CanRestartForUpdate", "_window.Close();",
+            "if (_pending is null || !_window.CanUseLegacyAutoRestart) return;",
+            "Start(target.Exe, autoRestart: true)", "Start(_currentExe, autoRestart: false)");
     }
 
     [Fact]
