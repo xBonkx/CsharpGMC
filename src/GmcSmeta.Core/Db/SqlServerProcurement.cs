@@ -408,9 +408,11 @@ public static partial class SqlServerProcurement
         CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (contractId <= 0 || !CanPublishOwnedBuyDelta(positionIds, positionIds, day, DateTime.Today))
+        if (contractId <= 0 || positionIds.Count is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions)
             throw new ArgumentException("Некорректная сверка строк закупок.");
-        var ids = positionIds.ToArray();
+        var ids = positionIds.Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1).ToArray();
+        if (!CanPublishOwnedBuyDelta(ids, ids, day, DateTime.Today))
+            throw new ArgumentException("Некорректная сверка строк закупок.");
         return SqlFeedSnapshot.RunOwnedSchema32Async<ScopedBuyDelta?>(cs, nonce, (conn, tx, ct) =>
         {
             var current = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
@@ -637,13 +639,6 @@ public static partial class SqlServerProcurement
         "THEN 1 ELSE 0 END " +
         "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id";
 
-    /// <summary>
-    /// Decode the SQL Server BuyRows SELECT. Supplier is column 17,
-    /// direct_to_site column 16 and note column 15. Additional read-only
-    /// projection columns: source 18, system ID 19, parent system ID 20,
-    /// last issue date 21. Older fixtures remain supported.
-    /// Legacy 18-column fixtures remain supported for regression tests.
-    /// </summary>
     // Common text budget for the bounded owned BuyRows projection and
     // supplier-request proof. Include every string read by MapBuyRow.
     private static readonly int[] BuyRowTextOrdinals = [1,2,3,9,10,11,14,15,17,18,22,24,26];
@@ -653,6 +648,12 @@ public static partial class SqlServerProcurement
         foreach (var ordinal in BuyRowTextOrdinals) budget.Charge(reader, ordinal);
     }
 
+    /// <summary>
+    /// Decode the SQL Server BuyRows SELECT. Supplier is column 17,
+    /// direct_to_site column 16 and note column 15. Additional read-only
+    /// projection columns: source 18, system ID 19, parent system ID 20,
+    /// last issue date 21. Legacy 18-column fixtures remain supported.
+    /// </summary>
     public static BuyRow MapBuyRow(IDataRecord r, DateTime today)
     {
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
