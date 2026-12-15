@@ -319,6 +319,59 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         decimal smr, decimal transport, decimal? sum, Guid operation, Guid session) =>
         new(nonce, original, sum, operation, session, moneyEdit: (smr, transport));
 
+    // Direct header/Totals input changes one native amount, not the pair
+    // of rounded dialog values and never the current SMR mode. Reuse the
+    // exact native money restoration DML, parent calculation and history.
+    internal static SqlStageTargetCommand CreateDirectArticleOwnedSchema32(string nonce, Original original,
+        SqlTotalsArticleOriginal displayed, SqlTotalsArticle article, decimal? amount, Guid operation, Guid session)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _) || !displayed.CanUseStageMoneyArticle(article))
+            throw new SqlWriteDependencyException("Статья этапа недоступна для независимого ввода.");
+        var h = original.Identity;
+        var stage = original.Money.Stages.Single(s => s.Id == h.StageId);
+        if (displayed.ContractId != h.StageId || displayed.LegalOwner?.StageOf != h.FullId ||
+            displayed.ProtocolEpoch != h.Epoch || displayed.ObjectId != h.ObjectId ||
+            displayed.LegalOwner.AgreementId != h.AgreementId ||
+            displayed.LegalOwner.AgreementVersion != h.AgreementVersion ||
+            displayed.LegalOwner.CompanyId != h.CompanyId ||
+            !displayed.Form.Equals(SqlWriteValue.From(stage.Form)) ||
+            !displayed.SmrMode.Equals(stage.Mode) || stage.Locked || stage.Rest || stage.Target.Value is not null ||
+            !displayed.Value(SqlTotalsArticle.SmrAmount).Equals(stage.Smr) ||
+            !displayed.Value(SqlTotalsArticle.TransportAmount).Equals(stage.Transport))
+            throw new SqlWriteDependencyException("Показанные суммы или принадлежность этапа изменились.");
+        // Do not turn a pre-existing inconsistent parent into an Undo entry
+        // that could later restore incorrect derived money.
+        if (!original.Money.Mode.Equals(SqlWriteValue.From("sum")) ||
+            !original.Money.Smr.Equals(SqlWriteValue.From((double)original.ParentSmr)) ||
+            !original.Money.Transport.Equals(SqlWriteValue.From((double)original.ParentTransport)))
+            throw new SqlWriteDependencyException("Сначала сверить денежные итоги полного КП.");
+        var desired = SqlTotalsArticlePolicy.Prepare(article, amount);
+        var wantedStage = article == SqlTotalsArticle.SmrAmount
+            ? stage with { Smr = desired } : stage with { Transport = desired };
+        var part = original.Parts.Single(p => p.Id == h.StageId);
+        var native = desired.Value is double value ? Money.FromDouble(value) : 0m;
+        part = article == SqlTotalsArticle.SmrAmount ? part with { Smr = native } : part with { Transport = native };
+        var parts = original.Parts.Select(p => p.Id == part.Id ? part : p).ToArray();
+        var parent = SqlServerStages.TotalParentMoney(parts);
+        var wantedMoney = original.Money with
+        {
+            Smr = SqlWriteValue.From((double)parent.Smr), Transport = SqlWriteValue.From((double)parent.Transport),
+            Stages = Array.AsReadOnly(original.Money.Stages.Select(s => s.Id == stage.Id ? wantedStage : s).ToArray())
+        };
+        var wanted = original with { Money = wantedMoney, Parts = parts,
+            ParentSmr = parent.Smr, ParentTransport = parent.Transport };
+        var intent = new SqlWriteIntent(operation, session, FixtureKind,
+            [
+                new(Target(h.StageId, "smr_mode"), stage.Mode, wantedStage.Mode),
+                new(Target(h.StageId, "smr_amount"), stage.Smr, wantedStage.Smr),
+                new(Target(h.StageId, "transport_amount"), stage.Transport, wantedStage.Transport),
+                new(Target(h.FullId, "smr_mode"), original.Money.Mode, wantedMoney.Mode),
+                new(Target(h.FullId, "smr_amount"), original.Money.Smr, wantedMoney.Smr),
+                new(Target(h.FullId, "transport_amount"), original.Money.Transport, wantedMoney.Transport)
+            ], protocolEpoch: h.Epoch);
+        return new(nonce, original, wanted, intent);
+    }
+
     internal static SqlStageTargetCommand CreateSystemsOwnedSchema32(string nonce, Original original,
         IReadOnlyDictionary<long, decimal> amounts, Guid operation, Guid session) =>
         new(nonce, original, null, operation, session, systemEdit: amounts);
