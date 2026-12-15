@@ -343,6 +343,40 @@ internal static class SqlSchema32NoteWriterChecks
                 DECLARE @wrong bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
                     VALUES(@wrong,N'Procurement linked invalid root',2,10,0,0,@bad);
+
+                -- AGR10 preserved multiple applications, blank original
+                -- metadata and historic DS with a missing or independent KP base.
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                    VALUES(@obj,N'main',N'S1 procurement AGR10 application',N'',N'',N'',22,0,0,N'',N'',2,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'2');
+                DECLARE @application bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by)
+                    VALUES(@obj,N'kp',N'S1 procurement AGR10 base KP',N'',N'',N'',22,0,0,N'',N'',3,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'');
+                DECLARE @kp bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,base_contract_id)
+                    VALUES(@obj,N'dop',N'S1 procurement AGR10 DS without base',N'',N'',N'',22,0,0,N'',N'',4,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'',NULL),
+                    (@obj,N'dop',N'S1 procurement AGR10 DS with KP base',N'',N'3',N'',22,0,0,N'',N'',5,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'',@kp),
+                    (@obj,N'dop',N'S1 procurement AGR10 unproved DS',N'',N'4',N'',22,0,0,N'',N'',6,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'',@kp);
+                INSERT dbo.agreement_migration_links(document_id,agreement_id)
+                    SELECT id,@agreement FROM dbo.contracts WHERE id=@application OR
+                    (object_id=@obj AND name IN(N'S1 procurement AGR10 DS without base',N'S1 procurement AGR10 DS with KP base'));
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    SELECT id,N'AGR10 procurement system',0,N'',N'' FROM dbo.contracts
+                    WHERE object_id=@obj AND name LIKE N'S1 procurement AGR10%' AND kind<>N'kp';
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    SELECT id,N'AGR10 existing procurement',1,10,0,0 FROM dbo.systems WHERE name=N'AGR10 procurement system';
+                INSERT dbo.procurement(position_id,stage)
+                    SELECT id,N'plan' FROM dbo.positions WHERE name=N'AGR10 existing procurement';
                 """,tx);
             // Independent stage group, before business guards. No changes to
             // existing ordinary estimate or legal KS fixture identities.

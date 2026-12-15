@@ -117,6 +117,7 @@ internal static class SqlProcurementFeedProjection
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
             var owner = schema32Fixture ? SqlProcurementFieldOriginal.ReadLegalOwner(reader, identity, 22, textBudget) : null;
             var (parent, outside) = SqlProcurementFieldOriginal.ReadLegalPosition(reader, 30, owner);
+            var baseOwner = SqlProcurementFieldOriginal.ReadLegalBase(reader, allowIneligible ? 36 : 32, owner, textBudget);
             SqlWriteValue? stage = null, source = null;
             SqlWriteValue Value(int ordinal) => ordinal switch
             {
@@ -128,7 +129,7 @@ internal static class SqlProcurementFeedProjection
             foreach (var (group, field, ordinal, companion) in Fields)
                 if ((fields & group) != 0)
                     originals.Add(new(identity, id, field, Value(ordinal), companion < 0 ? null : Value(companion),
-                        field == SqlProcurementField.Supplier && !reader.IsDBNull(21) ? reader.GetString(21) : null, owner, parent, outside));
+                        field == SqlProcurementField.Supplier && !reader.IsDBNull(21) ? reader.GetString(21) : null, owner, parent, outside, baseOwner));
             return true;
         }
     }

@@ -520,6 +520,45 @@ internal static class SqlSchema32FinancialFieldsChecks
                 before.Flags.SequenceEqual(after.Flags) && (before with { Flags=after.Flags })==after).All(same=>same),
             "Source receipt/inverse changed a peer component or a stage copy.");
         Pass("s1_schema32_procurement_legal_stage_source_exact_independent");
+
+        var migrated=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT id,name FROM dbo.contracts WHERE name LIKE N'S1 procurement AGR10%' AND kind<>N'kp'
+                ORDER BY id
+                """,conn,tx);
+            using var reader=cmd.ExecuteReader();
+            var docs=new List<(int Id,string Name)>();
+            while(reader.Read()) docs.Add((SqlInteger.ReadInt32(reader,0),reader.GetString(1)));
+            return docs.ToArray();
+        },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(migrated.Length==4,"AGR10 procurement fixtures missing.");
+        foreach(var doc in migrated)
+        {
+            var view=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,doc.Id)
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+            var item=view.Snapshot.Rows.Single(r=>r.Name=="AGR10 existing procurement");
+            if(doc.Name.EndsWith("unproved DS",StringComparison.Ordinal))
+            {
+                Check(view.Originals.Count==0,"Unproved historic base admitted.");
+                Refuse<SqlWriteDependencyException>(()=>P(item.PositionId,SqlProcurementField.Note,doc.Id));
+                continue;
+            }
+            Check(view.Originals.Count==11,"Approved AGR10 existing row lost field admission.");
+            var note=view.Originals[(item.PositionId,SqlProcurementField.Note)];
+            Check(note.SameEvidence(P(item.PositionId,SqlProcurementField.Note,doc.Id)) &&
+                note.LegalOwner?.AgreementId is not null &&
+                (doc.Name.EndsWith("KP base",StringComparison.Ordinal)
+                    ? note.LegalBase is { Kind:"kp", AgreementId:null }
+                    : note.LegalOwner.BaseContractId is null && note.LegalBase is null),
+                "AGR10 original inferred a base or agreement instead of reading its exact native relation.");
+            var change=Proc(note,"AGR10 procurement independent");
+            var result=SaveP(change);
+            SaveP(change.CreateInverse(session,result,Guid.NewGuid()));
+            Check(P(item.PositionId,SqlProcurementField.Note,doc.Id).SameEvidence(note),
+                "AGR10 own inverse changed the original legal identity.");
+        }
+        Pass("s1_schema32_procurement_agr10_multiple_applications_and_historic_ds");
         var cost=Proc(screen.Originals[(id,SqlProcurementField.FactCost)],"123.5");
         SetP(SqlProcurementField.Note,"foreign note");
         SetP(SqlProcurementField.InvoiceRef,"INV-1");
