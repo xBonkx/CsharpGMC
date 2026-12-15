@@ -187,7 +187,9 @@ public static partial class SqlServerProcurement
             var result = ApplyAddExtra(conn, tx, contract, destination.System?.Id,
                 name, unit, quantity, cost, intent.OperationId);
             if (!result.Saved || result.Id is not > 0) throw new SqlWriteDependencyException(result.Error ?? "Строка не создана.");
-            if (ReadCreatedId(conn, tx, default) != result.Id)
+            if (result.CreatedSystemId is not > 0 ||
+                ReadCreatedId(conn, tx, default, result.CreatedSystemId) != result.Id ||
+                ReadExtraDeleteOwner(conn, tx, contract, default) != identity)
                 throw new InvalidDataException("Созданная строка не соответствует точным исходным реквизитам.");
             var change = intent.Changes.Single();
             return new(intent, [new(change.Target, change.Expected, change.Desired)]);
@@ -195,7 +197,8 @@ public static partial class SqlServerProcurement
 
         // Resolve the unique operation marker before joining the live row.
         // OUTPUT alone is pre-trigger evidence, never proof of current data.
-        internal long? ReadCreatedId(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+        internal long? ReadCreatedId(SqlConnection conn, SqlTransaction tx, CancellationToken token,
+            long? createdSystemId = null)
         {
             using var cmd = new SqlCommand("""
                 WITH marker AS (
@@ -205,7 +208,11 @@ public static partial class SqlServerProcurement
                 ), witness AS (SELECT entity_id,COUNT_BIG(*) OVER() AS witnesses FROM marker)
                 SELECT p.id,w.witnesses FROM witness w JOIN dbo.positions p ON p.id=w.entity_id
                 JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@contract
-                WHERE ((@system IS NOT NULL AND sy.id=@system)
+                WHERE (@created_system IS NULL OR sy.id=@created_system)
+                  AND ((@system IS NOT NULL AND sy.id=@system
+                    AND (sy.parent_id=@system_parent OR sy.parent_id IS NULL AND @system_parent IS NULL)
+                    AND sy.[order]=@existing_system_order
+                    AND CONVERT(varbinary(max),sy.name)=CONVERT(varbinary(max),@system_name))
                     OR (@system IS NULL AND sy.parent_id IS NULL AND sy.[order]=@system_order
                         AND sy.name COLLATE Latin1_General_100_BIN2=N'Вне КП' AND DATALENGTH(sy.name)=DATALENGTH(N'Вне КП')
                         AND sy.smr_amount IS NULL AND DATALENGTH(sy.heading)=0 AND DATALENGTH(sy.source_num)=0))
@@ -227,14 +234,19 @@ public static partial class SqlServerProcurement
                       AND EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id AND pr.cost_price=@cost
                         AND pr.supplier_id IS NULL AND DATALENGTH(pr.stage)=0 AND DATALENGTH(pr.order_ref)=0
                         AND DATALENGTH(pr.invoice_ref)=0 AND pr.due_date IS NULL AND DATALENGTH(pr.replacement)=0
-                        AND DATALENGTH(pr.note)=0 AND pr.direct_to_site=0 AND pr.source=N'buy'
+                        AND DATALENGTH(pr.note)=0 AND pr.direct_to_site=0
+                        AND CONVERT(varbinary(max),pr.source)=CONVERT(varbinary(max),N'buy')
                         AND DATALENGTH(pr.responsible)=0 AND pr.paid_date IS NULL
                         AND pr.buy_name COLLATE Latin1_General_100_BIN2=@name AND DATALENGTH(pr.buy_name)=DATALENGTH(@name))));
                 """, conn, tx);
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = identity.ContractId;
             cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = identity.ObjectId;
             cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 64).Value = SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
+            cmd.Parameters.Add("@created_system", SqlDbType.BigInt).Value = (object?)createdSystemId ?? DBNull.Value;
             cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = (object?)destination.System?.Id ?? DBNull.Value;
+            cmd.Parameters.Add("@system_parent", SqlDbType.BigInt).Value = (object?)destination.System?.ParentId ?? DBNull.Value;
+            cmd.Parameters.Add("@existing_system_order", SqlDbType.Int).Value = (object?)destination.System?.Order ?? DBNull.Value;
+            cmd.Parameters.Add("@system_name", SqlDbType.NVarChar, -1).Value = (object?)destination.System?.Name ?? DBNull.Value;
             cmd.Parameters.Add("@system_order", SqlDbType.BigInt).Value = (object?)destination.NewSystemOrder ?? DBNull.Value;
             cmd.Parameters.Add("@position_order", SqlDbType.BigInt).Value = destination.NextPositionOrder;
             cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name;
