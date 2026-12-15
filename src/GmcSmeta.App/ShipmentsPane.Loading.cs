@@ -49,6 +49,7 @@ public partial class ShipmentsPane
         if (_scopedShipmentPoll is not null || _ordinaryShipmentCancellation is not null ||
             !CanPublishShipmentPoll() || _scopedNonce is not { } nonce) return;
         var generation = _loadGeneration;
+        var attachment = _attachmentGeneration;
         var basis = _objectSnapshot;
         var displayed = _scopedShipmentCursor;
         var selected = Current?.Id ?? 0;
@@ -56,10 +57,13 @@ public partial class ShipmentsPane
         using var cancellation = new CancellationTokenSource();
         _scopedShipmentPoll = cancellation;
         var token = cancellation.Token;
-        bool CurrentPoll() => !token.IsCancellationRequested && generation == _loadGeneration &&
+        bool SameVisit() => !token.IsCancellationRequested && generation == _loadGeneration &&
+            attachment == _attachmentGeneration && IsLoaded && IsVisible && ReadAdmissionCurrent;
+        bool CurrentPoll() => SameVisit() &&
             ReferenceEquals(basis, _objectSnapshot) && ReferenceEquals(displayed, _scopedShipmentCursor) &&
             selected == (Current?.Id ?? 0) &&
             CanPublishShipmentPoll();
+        var publishing = false;
         try
         {
             var snapshot = await ReadScopedShipmentAsync(nonce, target, displayed,
@@ -69,14 +73,17 @@ public partial class ShipmentsPane
             // Capture selection only for a changed projection, at publication.
             var state = !snapshot.ReusePublished && snapshot.ShipmentId == _shipmentId &&
                 HasPublishedShipment ? CaptureGridState() : null;
+            publishing = true;
             _building = true;
             try { PublishShipmentSnapshot(snapshot, state, target); }
             finally { _building = false; }
         }
         catch (Exception ex)
         {
-            if (!CurrentPoll()) return;
-            // Keep the last displayed rows and full journal identity, but revoke read admission.
+            // Once publication starts, selection/basis may have changed before
+            // a binding exception. Do not mistake that for a superseded read.
+            if (publishing ? !SameVisit() : !CurrentPoll()) return;
+            // Keep the last admitted full journal identity, but revoke read admission.
             _needsReloadAfterAttach = true;
             _shipmentSnapshotMayReuse = false;
             ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = false;
@@ -264,6 +271,8 @@ public partial class ShipmentsPane
         bool reuseObject = false, bool allowUnchanged = false, bool requiredReadback = true)
     {
         if (!IsLoaded || _building) return;
+        if (_scopedNonce is not null && !requiredReadback &&
+            (HasHeaderDraft() || GridEditInteraction.HasPendingEdit(LinesGrid))) return;
         _scopedShipmentPoll?.Cancel();
         if (!ReadAdmissionCurrent)
         {
@@ -290,6 +299,7 @@ public partial class ShipmentsPane
         _ordinaryShipmentCancellation = cancellation;
         var token = cancellation?.Token ?? CancellationToken.None;
         var generation = ++_loadGeneration;
+        var attachment = _attachmentGeneration;
         var previousMessage = FooterText.Text;
         var gridState = targetId == _shipmentId && HasPublishedShipment ? CaptureGridState() : null;
         var nonce = _scopedNonce;
@@ -317,7 +327,10 @@ public partial class ShipmentsPane
             var snapshot = nonce is null
                 ? await Task.Run(() => ReadSnapshot(targetId, editingFixedId, cached, reusableRevision, token), token)
                 : await ReadScopedShipmentAsync(nonce, targetId, displayed, cached, reuseScoped, token);
-            if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+            if (token.IsCancellationRequested || generation != _loadGeneration ||
+                attachment != _attachmentGeneration || !IsLoaded ||
+                !requiredReadback && !IsVisible) return;
+            if (nonce is not null && !ReferenceEquals(displayed, _scopedShipmentCursor)) return;
             if (!ReadAdmissionCurrent)
             {
                 _snapshotCanWrite = false;
@@ -383,6 +396,14 @@ public partial class ShipmentsPane
 
         if (!snapshot.ReusePublished)
         {
+            if (_scopedNonce is not null)
+            {
+                // Invalidate the old read admission before binding a changed
+                // projection. Advance the journal only after the bind succeeds.
+                _needsReloadAfterAttach = true;
+                _shipmentSnapshotMayReuse = false;
+                ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = false;
+            }
             _snapshotCanWrite = snapshot.Object.CanWrite;
             if (!_snapshotCanWrite) _editingFixedId = 0;
             _shipments = snapshot.Object.Shipments.ToList();
