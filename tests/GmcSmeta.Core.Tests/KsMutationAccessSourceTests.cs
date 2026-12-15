@@ -100,6 +100,9 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("writer.Write(agreementId.HasValue?0L:actId)",lifecycle);
         Assert.Contains("AND c.kind IN (N'main',N'dop') AND a.id<>@act",lifecycle);
         Assert.Contains("created.Total!=0m || created.Ks3Net!=0m || created.Vat!=0m",lifecycle);
+        Assert.Contains("SELECT TOP(2) l.entity_id,CONVERT(bit,CASE WHEN EXISTS(",lifecycle);
+        Assert.Contains("if(id<=0 || !exists || reader.Read() || reader.NextResult())",lifecycle);
+        Assert.DoesNotContain("requireAct:",lifecycle);
         var tree=Source("AllContractActsWindow.Selection.cs");
         Assert.Contains("return new(scope,document,cursor)",tree);
         Assert.Contains("ReferenceEquals(target.Cursor,_scopedCursor)",tree);
