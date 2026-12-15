@@ -148,7 +148,8 @@ public partial class EstimateView
             var cells = (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is "cost_note" or "cost_color") == true,
-                    expectedEpoch: cursor.ProtocolEpoch, noteOnly: metadata.Kind != "kp" || metadata.IsStage) : null;
+                    expectedEpoch: cursor.ProtocolEpoch, noteOnly: metadata.Kind != "kp" || metadata.IsStage,
+                    componentNumericIds: (pending?.Command.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds) : null;
             IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
             if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&
