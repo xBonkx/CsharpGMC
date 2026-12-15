@@ -174,12 +174,17 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal const int MaxSelectionRows = 72;
     internal const int FineGrainedFormulaRows = 96;
     internal const int MaxFormulaRows = EstimateDragPlan.MaxPositions;
+    internal sealed record SpecialWorkWitness(SqlWriteValue DsNo,SqlWriteValue DsDate,SqlWriteValue DsExtra);
+
     internal sealed record Original(SqlActChargeOriginal Header, Row[] Rows, OtherLine[] OtherLines,
         bool FullFormulaScope = false, SqlWriteValue? PositionalSmr = null,FixedExtra[]? ExtraLines = null,
         SqlActExtraCommand.FormulaDeletionEvidence? LinkedExtraEvidence=null)
     {
         // Only populated by the transaction-local full-rest Apply reads.
         internal string? RestMoneyDigest { get; init; }
+        // Unrelated DS fields are transaction-local evidence, not displayed
+        // CAS or Undo dependencies. Preserve exact NULL and ordinal text.
+        internal SpecialWorkWitness? SpecialWork { get; init; }
         internal IReadOnlyList<FixedExtra> FixedExtras=>ExtraLines??Array.Empty<FixedExtra>();
         internal IEnumerable<FixedExtra> EvidenceExtras
         {
@@ -595,10 +600,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var contractId=header.Identity.ContractId;
         var actId=header.ActId;
         var positional=header.Identity.SmrMode=="pos";
-        // Positional SMR of a special form is a work charge, not a material
-        // dependency; keep that route outside this narrow material admission.
-        if(header.Identity.SpecialForm is not null && positional)
-            throw new SqlWriteDependencyException("Special-form positional SMR is not admitted by the material quantity route.");
+        // Special positional work uses the same complete native line graph
+        // and calculator. No narrow batch may admit a positional edit.
+        var specialPositional=positional && header.Identity.SpecialForm is not null;
         if(!SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,header.Identity.SmrMode) &&
             !(positional && fullFormulaScope))
             throw new SqlWriteDependencyException("Unsupported SMR mode or incomplete positional quantity graph.");
@@ -607,6 +611,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@full",SqlDbType.Bit).Value=fullFormulaScope;
         cmd.Parameters.Add("@count",SqlDbType.Int).Value=ids.Length;
+        if(specialPositional)
+            cmd.Parameters.Add("@specialTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength*sizeof(char);
         // A complete graph is selected by contract membership itself.
         // Exact count and ID-set comparison below reject extra/missing roots;
         // no large IN list or SQL Server's 2100-parameter limit.
@@ -644,8 +650,16 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             "WHERE (al.act_id IS NULL OR al.act_id<>@act)" + peerPredicate + " ORDER BY al.id;" +
             (fullFormulaScope ? " SELECT TOP ("+(MaxFixedExtras+1)+") al.id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula"+
                 " FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id"+
-                " WHERE al.act_id=@act AND p.out_of_kp=1 ORDER BY al.position_id,al.id;" : "") +
-            (positional ? " SELECT smr_amount FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0;" : "");
+                " WHERE al.act_id=@act AND p.out_of_kp=1"+
+                (specialPositional ? " AND p.parent_id IS NULL AND p.stage_src IS NULL AND EXISTS("+
+                    "SELECT 1 FROM dbo.systems es WHERE es.id=p.system_id AND es.contract_id=@cid)" : "")+
+                " ORDER BY al.position_id,al.id;" : "") +
+            (positional ? " SELECT a.smr_amount"+
+                (specialPositional ? ",a.ds_no,a.ds_date,a.ds_extra,(SELECT COUNT_BIG(*) FROM dbo.act_lines nl WHERE nl.act_id=a.id)" : "")+
+                " FROM dbo.acts a WHERE a.id=@act AND a.contract_id=@cid AND a.signed=0"+
+                (specialPositional ? " AND (a.ds_no IS NULL OR DATALENGTH(a.ds_no)<=@specialTextBytes)"+
+                    " AND (a.ds_date IS NULL OR DATALENGTH(a.ds_date)<=@specialTextBytes)"+
+                    " AND (a.ds_extra IS NULL OR DATALENGTH(a.ds_extra)<=@specialTextBytes)" : "")+";" : "");
         // Full-rest already owns the selected contract's exclusive State fence.
         // Reuse the native totals/act kernel in the same provider command, not
         // another calculated overview or a read of other legal documents.
@@ -742,11 +756,23 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 throw new InvalidDataException("Unexpected fixed-extra result shape.");
         }
         SqlWriteValue? smr=null;
+        SpecialWorkWitness? specialWork=null;
         if(positional)
         {
-            if(!reader.Read() || reader.IsDBNull(0))
+            if(!reader.Read() || reader.IsDBNull(0) || reader.FieldCount!=(specialPositional?5:1))
                 throw new SqlWriteDependencyException("Missing native positional SMR.");
             var stored=reader.GetDouble(0);
+            if(specialPositional)
+            {
+                // A zero-value orphan/child/foreign line could otherwise
+                // hide behind an unchanged rounded aggregate. Every native
+                // line must belong to the complete reviewed root/extra set.
+                if(SqlInteger.ReadInt64(reader,4)!=rows.Count(row=>row.Quantity.Value is not null)+extras.Count ||
+                    extras.Select(line=>line.PositionId).Distinct().Count()!=extras.Count)
+                    throw new SqlWriteDependencyException("Incomplete native special-form work graph.");
+                SqlWriteValue Ds(int ordinal)=>SqlWriteValue.From(reader.IsDBNull(ordinal)?null:reader.GetString(ordinal));
+                specialWork=new(Ds(1),Ds(2),Ds(3));
+            }
             if(!double.IsFinite(stored) || Math.Abs(stored)>1_000_000_000_000d ||
                 reader.Read() || reader.NextResult()!=captureRestMoney)
                 throw new SqlWriteDependencyException("Ambiguous or unsupported positional SMR.");
@@ -758,6 +784,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var original=new Original(header,rows.ToArray(),otherLines.ToArray(),fullFormulaScope,smr,
             fullFormulaScope?extras.ToArray():null)
         {
+            SpecialWork=specialWork,
             RestMoneyDigest=captureRestMoney
                 ? FullRestMoneyDigest(actId,SqlContractDiscountCommand.ReadRatesResult(reader,token,maxActRows:MaxFullRestActRates))
                 : null
@@ -1072,12 +1099,25 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    internal bool RequiresTerminalGraph=>original.Header.Identity.SpecialForm is not null &&
+        original.Header.Identity.SmrMode=="pos";
+
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
+        ApplyCore(conn,tx,intent,recordReceipt:false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        if(!RequiresTerminalGraph)
+            throw new InvalidOperationException("The terminal graph is only for special-form positional work.");
+        return ApplyCore(conn,tx,intent,recordReceipt:true);
+    }
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool recordReceipt)
     {
         RequireIntent(intent);
         var header=original.Header;
         var ids=original.Rows.Select(row=>row.PositionId).ToArray();
-        var captureCharges=extraPlan is not null || fullRest is not null || wholeContractScope;
+        var captureCharges=extraPlan is not null || fullRest is not null || wholeContractScope || RequiresTerminalGraph;
         var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope,
             extraTargets:original.LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToArray(),
             captureUnselectedCharges:captureCharges,captureRestMoney:fullRest is not null);
@@ -1166,7 +1206,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var chargeChanges=fullRest is null ? Array.Empty<SqlWriteAppliedChange>() :
             SqlActChargeCommand.ApplySelected(conn,tx,fullRest.Charges,intent);
         var wroteQuantity=desired.Count!=0 || extraPlan is not null;
-        if(!wroteQuantity && !chargeChanges.Any(change=>!change.Before.Equals(change.After)))
+        if(!wroteQuantity && !chargeChanges.Any(change=>!change.Before.Equals(change.After)) && !recordReceipt)
             return Receipt(intent,current,current,chargeChanges);
         if(extraPlan is not null)
             foreach(var edit in extraPlan.Edits)
@@ -1187,6 +1227,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             SqlServerDatabase.SyncActWork(conn,tx,new[]{header.ActId});
         if(wroteQuantity)
             SqlServerActs.LogQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired.Count+(extraPlan?.Edits.Count??0));
+        // The journal is still provisional inside this transaction. Record
+        // the exact planned receipt, then prove all its actual values with
+        // the existing final graph read (also for a journaled no-op).
+        // Any mismatch throws before COMMIT and rolls back both records.
+        if(recordReceipt)
+            SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt(intent,
+                intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,change.Desired))));
         // Group membership was rechecked before DML under the shared legal
         // fence. Recheck native header/target group without reading every
         // peer act header again while holding this act's SQL write locks.
@@ -1210,6 +1257,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             priorExtraGraph:current.LinkedExtraEvidence is null ? null : current,
             captureRestMoney:fullRest is not null);
         if(fullRest is not null) RequireFullRestMoney(current.RestMoneyDigest,after.RestMoneyDigest);
+        if(RequiresTerminalGraph && (current.SpecialWork is null || !current.SpecialWork.Equals(after.SpecialWork)))
+            throw new SqlWriteDependencyException("Special-form work changed native DS requisites.");
         if(!after.Header.Identity.SameNative(header.Identity) || !after.OtherLines.SequenceEqual(current.OtherLines) ||
             !after.FixedExtras.SequenceEqual(ExpectedExtras(current,extraPlan)) ||
             after.Rows.Any(row=>!row.SameNative(expectedRows[row.PositionId])))

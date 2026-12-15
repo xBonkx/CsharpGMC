@@ -1033,6 +1033,98 @@ internal static class SqlSchema32ActChargeChecks
         Check(PosGraph().Rows.SequenceEqual(posBefore.Rows) && Equals(PosGraph().PositionalSmr,posBefore.PositionalSmr),
             "Historical positional fixture restoration failed.");
         Pass("s1_schema32_act_positional_smr_atomic_quantity_formula_inverse_and_peer_charge");
+
+        // A rollback-only rehearsal of the same positional graph with a
+        // real exact tag and historical work price. The ordinary fixture
+        // is restored even if the terminal journal is deliberately faulty.
+        foreach(var fault in new[]{"","ds","transport","noop-ds"})
+        {
+            var setup=Formula(PosGraph(),session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,3m,"=1+2",false));
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            void Enter(SqlActQuantityCommand command)
+            {
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "Special positional rehearsal requires fresh exact admission.");
+            }
+            Enter(setup);
+            using(var seed=new SqlCommand("""
+                INSERT dbo.tags([key],name,rules,note) VALUES(@key,@key,N'{"round_rows":true}',N'');
+                UPDATE dbo.contracts SET form=@key WHERE id=@doc;
+                UPDATE dbo.acts SET ds_no=N'QA ',ds_date=N'',ds_extra=N'QA extra',transport_amount=13
+                    WHERE id=@act AND contract_id=@doc;
+                UPDATE dbo.act_lines SET work_price=6.25 WHERE act_id=@act AND position_id=@pos;
+                """,conn,tx))
+            {
+                seed.Parameters.Add("@key",SqlDbType.NVarChar,32).Value="qa_pos_"+Guid.NewGuid().ToString("N")[..16];
+                seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=signedContract;
+                seed.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+                seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=posRow.PositionId;
+                seed.ExecuteNonQuery();
+            }
+            SqlServerDatabase.SyncActWork(conn,tx,[positionalAct]);
+            SqlActQuantityCommand.Original SpecialGraph()=>SqlActQuantityCommand.Read(conn,tx,signedContract,
+                positionalAct,posIds,fullFormulaScope:true,captureUnselectedCharges:true);
+            var specialBefore=SpecialGraph();
+            Check(specialBefore.Header.Identity.SpecialForm is {Rules:"{\"round_rows\":true}"} &&
+                specialBefore.SpecialWork?.DsNo.Equals(SqlWriteValue.From("QA "))==true &&
+                specialBefore.Rows.Single(row=>row.PositionId==posRow.PositionId).HistoricalWorkPrice==6.25d,
+                "Special positional original lost native rules, DS or historical work price.");
+            Refuse(()=>SqlActQuantityCommand.Read(conn,tx,signedContract,positionalAct,[posRow.PositionId]));
+            var specialRow=specialBefore.Rows.Single(row=>row.PositionId==posRow.PositionId);
+            var special=Formula(specialBefore,session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,
+                fault=="noop-ds"?SqlActQuantityCommand.NativeAmount(specialRow.Quantity):3m,
+                fault=="noop-ds"?specialRow.Formula:"=1+2",false));
+            Enter(special);
+            Check(special.RequiresTerminalGraph,"Special positional command bypassed terminal graph.");
+            if(fault=="noop-ds")
+                Check(special.Intent.Changes.All(change=>change.Expected.Equals(change.Desired)),
+                    "Expected a true positional no-op for the journal fault.");
+            if(fault.Length==0)
+            {
+                var receipt=special.ApplyAndRecord(conn,tx,special.Intent);
+                var after=SpecialGraph();
+                Check(after.PositionalSmr?.Equals(SqlWriteValue.From(18.75d))==true &&
+                    after.SpecialWork==specialBefore.SpecialWork &&
+                    after.Header.Value.Equals(specialBefore.Header.Value) &&
+                    receipt.Changes.Any(change=>change.Target==specialBefore.SmrTarget &&
+                        change.After.Equals(SqlWriteValue.From(18.75d))),
+                    "Special positional formula lost native historical work or protected requisites.");
+                // Model the confirmed result only within this rollback-only
+                // fixture; the production executor still requires real COMMIT.
+                var inverse=special.CreateInverse(session,
+                    new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+                Enter(inverse);
+                _=inverse.ApplyAndRecord(conn,tx,inverse.Intent);
+                var restored=SpecialGraph();
+                Check(restored.Rows.SequenceEqual(specialBefore.Rows) &&
+                    Equals(restored.PositionalSmr,specialBefore.PositionalSmr) &&
+                    restored.SpecialWork==specialBefore.SpecialWork &&
+                    restored.Header.UnselectedAmounts.SequenceEqual(specialBefore.Header.UnselectedAmounts),
+                    "Special positional inverse lost native work, peer charges or DS.");
+            }
+            else
+            {
+                using var trigger=new SqlCommand(
+                    "CREATE TRIGGER dbo.s1_fixture_special_work_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
+                    "BEGIN SET NOCOUNT ON; UPDATE dbo.acts SET "+
+                    (fault=="transport"?"transport_amount=987":"ds_no=N'corrupt'")+
+                    " WHERE id="+positionalAct.ToString(System.Globalization.CultureInfo.InvariantCulture)+"; END;",conn,tx);
+                trigger.ExecuteNonQuery();
+                var rejected=false;
+                try { _=special.ApplyAndRecord(conn,tx,special.Intent); }
+                catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException)
+                { rejected=true; }
+                Check(rejected,"Special positional journal fault was not rejected: "+fault);
+            }
+            tx.Rollback();
+        }
+        Check(PosGraph().Header.Identity.Form=="" && PosGraph().Rows.SequenceEqual(posBefore.Rows) &&
+            Equals(PosGraph().PositionalSmr,posBefore.PositionalSmr),"Special positional rehearsal escaped rollback.");
+        Pass("s1_schema32_act_special_positional_work_terminal_graph_inverse_and_faults");
         var fresh=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,contract,act,positions));
         var staleQty=Quantity(fresh,0.75m,session);
         var peerQty=Quantity(fresh,0.25m,peer);

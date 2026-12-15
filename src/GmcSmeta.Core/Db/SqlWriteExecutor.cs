@@ -115,6 +115,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(header.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActChargeCommand { RequiresTerminalGraph: true } charge)
                 return (SqlWriteJournalResult.Recorded(charge.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlActQuantityCommand { RequiresTerminalGraph: true } quantity)
+                return (SqlWriteJournalResult.Recorded(quantity.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlSmrModeCommand { RequiresTerminalProof: true } smrMode)
                 return (SqlWriteJournalResult.Recorded(smrMode.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlObjectHeaderCommand { IsEmptyMode: true } emptyMode)

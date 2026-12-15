@@ -86,6 +86,32 @@ public sealed class SqlActQuantityUndoRedoSourceTests
     }
 
     [Fact]
+    public void SpecialPositionalWorkRequiresCompleteNativeGraphAndTerminalReceiptProof()
+    {
+        var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("var specialPositional=positional && header.Identity.SpecialForm is not null;",quantity);
+        Assert.Contains("!(positional && fullFormulaScope)",quantity);
+        Assert.Contains("SELECT COUNT_BIG(*) FROM dbo.act_lines nl WHERE nl.act_id=a.id",quantity);
+        Assert.Contains("SqlInteger.ReadInt64(reader,4)!=rows.Count(row=>row.Quantity.Value is not null)+extras.Count",quantity);
+        Assert.Contains("AND p.parent_id IS NULL AND p.stage_src IS NULL AND EXISTS(",quantity);
+        Assert.Contains("DATALENGTH(a.ds_extra)<=@specialTextBytes",quantity);
+        Assert.Contains("specialWork=new(Ds(1),Ds(2),Ds(3));",quantity);
+        var apply=quantity[quantity.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..];
+        var audit=apply.IndexOf("SqlServerActs.LogQuantityBatch",StringComparison.Ordinal);
+        var journal=apply.IndexOf("SqlWriteReceiptStore.Record",StringComparison.Ordinal);
+        var read=apply.IndexOf("var afterHeader=SqlActChargeOriginal.ReadGroup",StringComparison.Ordinal);
+        var graph=apply.IndexOf("var after=ReadRows",StringComparison.Ordinal);
+        var ds=apply.IndexOf("!current.SpecialWork.Equals(after.SpecialWork)",StringComparison.Ordinal);
+        var actual=apply.IndexOf("return Receipt(intent,current,after,chargeChanges);",StringComparison.Ordinal);
+        Assert.True(audit>=0 && journal>audit && read>journal && graph>read && ds>graph && actual>ds);
+        Assert.Contains("wholeContractScope || RequiresTerminalGraph",apply);
+        Assert.Contains("&& !recordReceipt)",apply);
+        var executor=Read("GmcSmeta.Core/Db/SqlWriteExecutor.cs");
+        Assert.Contains("SqlActQuantityCommand { RequiresTerminalGraph: true } quantity",executor);
+        Assert.Contains("quantity.ApplyAndRecord(conn, tx, intent)",executor);
+    }
+
+    [Fact]
     public void QuantityReceiptReadbackChecksBothRatesInTheExistingSnapshot()
     {
         var readback=Read("GmcSmeta.Core/Db/SqlActReceiptReadback.cs");
