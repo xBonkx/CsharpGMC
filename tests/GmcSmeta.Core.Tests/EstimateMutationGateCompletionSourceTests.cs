@@ -68,8 +68,9 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("_cellRecovery.RecordFailure(recovery, false, message);", queue);
         var group = Source("EstimateView.Groups.cs");
         Assert.Contains("!ActiveEstimateWriter() || _visibleEstimateMode != \"estimate\"", group);
-        Assert.True(group.IndexOf("!AcceptedCostWriteCurrent(_contractId, _sqlConnectionString, undo)", StringComparison.Ordinal) <
-            group.IndexOf("SqlServerDatabase.SaveGroup(", StringComparison.Ordinal));
+        var groupGuard = group.IndexOf("!AcceptedCostWriteCurrent(_contractId, _sqlConnectionString, undo)", StringComparison.Ordinal);
+        var groupWrite = group.IndexOf("SqlServerDatabase.SaveGroup(", StringComparison.Ordinal);
+        Assert.True(groupGuard >= 0 && groupWrite > groupGuard);
         var cells = Source("EstimateView.Cells.cs");
         Assert.Contains("!ActiveEstimateWriter() || _visibleEstimateMode != \"estimate\"", cells);
     }
