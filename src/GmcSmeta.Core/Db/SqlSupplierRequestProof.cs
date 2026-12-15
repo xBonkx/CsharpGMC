@@ -39,6 +39,8 @@ internal sealed record SqlSupplierRequestProof(
         yield return Expected(SqlWriteEntity.Procurement,ProcurementId,"note",SqlWriteValue.From(Note));
     }
 
+    private static readonly int[] RequestTextOrdinals = [1,2,3,9,10,11,14,15,17,18,22,24,26];
+
     // The existing bounded purchase projection computes the same movement
     // quantities as the dialog. HOLDLOCK is limited to the requested IDs and
     // holds its reads until the outer write transaction ends.
@@ -47,14 +49,34 @@ internal sealed record SqlSupplierRequestProof(
     {
         if(originals.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions)
             throw new ArgumentException("Exact bounded supplier request required.");
+        // All application locks were acquired before validation. HOLDLOCK
+        // retains the physical evidence of every batch through the same tx.
+        var budget = new SqlFeedProjectionBudget();
+        var day = DateTime.Today;
+        foreach (var batch in originals.OrderBy(o => o.PositionId).Chunk(SqlServerProcurement.MaxIncrementalBuyRows))
+            RequireBatch(conn, tx, contractId, batch, budget, day);
+    }
+
+    private static void RequireBatch(SqlConnection conn,SqlTransaction tx,int contractId,
+        IReadOnlyList<SqlSupplierRequestProof> originals, SqlFeedProjectionBudget budget, DateTime day)
+    {
         using var cmd=new SqlCommand(SqlServerProcurement.BuyRowsQuery(originals.Count,
             includeProcurementIdentity:true,includeRequestEvidence:true,holdRequestLocks:true),conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
         for(var i=0;i<originals.Count;i++)
             cmd.Parameters.Add("@pos"+i,SqlDbType.BigInt).Value=originals[i].PositionId;
         using var reader=cmd.ExecuteReader();
-        var rows=SqlServerProcurement.ReadBuyRows(reader,DateTime.Today);
-        var actual=rows.Select(Capture).OrderBy(row=>row.PositionId);
+        var rows = new List<SqlSupplierRequestProof>(originals.Count);
+        while (reader.Read())
+        {
+            if (rows.Count == originals.Count || reader.FieldCount != 31)
+                throw new SqlWriteDependencyException("Изменился исходный состав заявки.");
+            // Bound every text field consumed by MapBuyRow, including values
+            // not retained in the final proof. The budget spans all chunks.
+            foreach (var ordinal in RequestTextOrdinals) budget.Charge(reader, ordinal);
+            rows.Add(Capture(SqlServerProcurement.MapBuyRow(reader, day)));
+        }
+        var actual=rows.OrderBy(row=>row.PositionId);
         if(!originals.OrderBy(row=>row.PositionId).SequenceEqual(actual) || reader.NextResult())
             throw new SqlWriteDependencyException("Количество, поставщик, состав или исходные данные заявки изменились. Excel сохранён без отметки.");
     }

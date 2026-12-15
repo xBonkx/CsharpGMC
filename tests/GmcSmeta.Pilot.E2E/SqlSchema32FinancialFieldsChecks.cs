@@ -613,7 +613,39 @@ internal static class SqlSchema32FinancialFieldsChecks
         var largePrepared=SqlWriteExecutor.Prepare(large.Intent,large);
         Check(largePrepared.ExecutionScope.Requests.Count<=SqlWriteScopeLocks.MaxRequests,
             "Large procurement group bypassed shared scope budget.");
+        Check(largeTargets.Length>=SqlProcurementFieldBatch.BulkThreshold,
+            "Large fixture no longer exercises staged DML.");
+        var faultPosition=largeTargets[^1].Item2.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,largePrepared.ExecutionScope,largePrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Staging fault requires fresh admission.");
+            large.Validate(conn,fault,large.Intent);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_large_procurement_after_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE p SET invoice_ref=N'large batch invoice '
+                    FROM dbo.procurement p WHERE p.position_id={faultPosition}
+                        AND EXISTS(SELECT 1 FROM inserted i WHERE i.entity=N'procurement' AND i.entity_id=p.position_id);
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=large.Apply(conn,fault,large.Intent); }
+            catch(InvalidOperationException ex) when(ex.Message=="Actual receipt does not match the exact submitted command.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Staged procurement accepted a late SQL text substitution.");
+        }
+        Check(largeOriginals.Zip(SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,
+            largeTargets,SqlProcurementField.InvoiceRef)).All(pair=>pair.First.SameEvidence(pair.Second)),
+            "Fault after staging left partially changed procurement.");
         var largeAck=SaveP(large);
+        Check(!largeAck.AlreadyRecorded,"Fault after staging left a durable operation.");
         Check(largeAck.Receipt?.Changes.Count==64 && Execute(large.Intent,large).AlreadyRecorded &&
             large.AdvanceConfirmed(session,largeAck).All(o=>o.InputText=="large batch invoice"),
             "Large procurement receipt is incomplete.");

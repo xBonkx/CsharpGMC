@@ -11,7 +11,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     public const int MaxPositions = SqlNoteWriteBatchAdapter.MaxPositions;
     // Owned procurement has a separate transport bound; the exact shared
     // scope budget still governs each complete command before dispatch.
-    internal const int MaxOwnedPositions = SqlNoteWriteBaseline.MaxRefreshPositions;
+    internal const int MaxOwnedPositions = SqlFeedSnapshot.MaxLargeRows;
     internal static int PositionLimit(bool owned) => owned ? MaxOwnedPositions : MaxPositions;
     internal const string FixtureKind = "fixture32_procurement_fields";
     internal string? FixtureNonce { get; }

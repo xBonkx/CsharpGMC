@@ -288,7 +288,9 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("p.id=r.id AND p.position_id=r.position_id", sql);
         Assert.Contains("expected.Remove(target, out var desired)", sql);
         Assert.Contains("!desired.Equals(SqlWriteValue.From(", sql);
-        Assert.Contains("rows != keys.Count || expected.Count != 0 || reader.NextResult()", sql);
+        Assert.Contains("rows != batch.Length || reader.NextResult()", sql);
+        Assert.Contains("if (expected.Count != 0)", sql);
+        Assert.Contains("keys.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", sql);
     }
 
 
@@ -338,12 +340,12 @@ public sealed class ProcurementCommandScopeSourceTests
     public void OwnedProcurementCapacityRetainsSharedAtomicAndProviderBudgets()
     {
         Assert.Equal(32,SqlProcurementFieldCommand.PositionLimit(false));
-        Assert.Equal(SqlNoteWriteBaseline.MaxRefreshPositions,SqlProcurementFieldCommand.PositionLimit(true));
-        Assert.InRange(SqlProcurementFieldCommand.MaxOwnedPositions,33,SqlServerProcurement.MaxIncrementalBuyRows);
-        // id, position, before, after, two companion values and audit text;
-        // up to four common parameters. VALUES has at most 1000 input rows.
-        Assert.True(7*SqlProcurementFieldCommand.MaxOwnedPositions+4<2100);
-        Assert.True(SqlProcurementFieldCommand.MaxOwnedPositions<=1000);
+        Assert.Equal(SqlFeedSnapshot.MaxLargeRows,SqlProcurementFieldCommand.PositionLimit(true));
+        Assert.Equal(2500,SqlProcurementFieldCommand.MaxOwnedPositions);
+        // Inline parameters stay bounded; bulk inputs share the transaction
+        // and still must pass the unchanged exact scope budget.
+        Assert.True(7*(SqlProcurementFieldBatch.BulkThreshold-1)+4<2100);
+        Assert.True(SqlProcurementFieldBatch.BulkThreshold<=1000);
         var command=Source("GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");
         Assert.Contains("SqlWriteScopeLocks.RequireDomainBudget(scope);",command);
         Assert.Contains("rows.Length > PositionLimit(fixtureNonce is not null)",command);
@@ -351,14 +353,56 @@ public sealed class ProcurementCommandScopeSourceTests
         var writer=Source("GmcSmeta.Core/Db/SqlProcurementFieldSql.cs");
         Assert.Contains("PositionLimit(originals[0].Identity.Schema32Fixture)",writer);
         Assert.Contains("keys.Count is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions",writer);
+        Assert.Contains("SqlProcurementFieldBatch.Bind(cmd, intent, originals, field)",writer);
+        Assert.Contains("mutation.Replace(\"@requested\", SqlProcurementFieldBatch.TableName",writer);
+        var staging=Source("GmcSmeta.Core/Db/SqlProcurementFieldBatch.cs");
+        Assert.Contains("SqlBulkCopyOptions.KeepNulls | SqlBulkCopyOptions.CheckConstraints, tx",staging);
+        Assert.Contains("copy.WriteToServer(table)",staging);
+        Assert.Contains("Procurement staging incomplete",staging);
+        Assert.DoesNotContain("UseInternalTransaction",staging);
+        Assert.DoesNotContain("Commit()",staging);
         var original=Source("GmcSmeta.Core/Db/SqlProcurementFieldOriginal.cs");
         Assert.Contains("SqlNoteWriteBaseline.BoundedTargets(targets)",original);
         Assert.Contains("targets.Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1)",original);
+        Assert.Contains("targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)",original);
+        Assert.Contains("result.AddRange(ReadBatch(batch))",original);
+        var choices=Source("GmcSmeta.Core/Db/SqlSupplierChoice.cs");
+        Assert.Contains("choices.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)",choices);
         var order=Source("GmcSmeta.Core/Db/SqlMixedCellWriteCommand.cs");
         Assert.Contains("MaxCells = SqlNoteWriteBatchAdapter.MaxPositions",order);
         Assert.Contains("r.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions",order);
         var proof=Source("GmcSmeta.Core/Db/SqlSupplierRequestProof.cs");
         Assert.Contains("originals.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions",proof);
+        Assert.Contains("Chunk(SqlServerProcurement.MaxIncrementalBuyRows)",proof);
+        Assert.Contains("budget.Charge(reader, ordinal)",proof);
+    }
+
+    [Fact]
+    public void ProcurementStagingPreservesNativeTypesAndNulls()
+    {
+        foreach (var field in Enum.GetValues<SqlProcurementField>())
+        {
+            var storage=SqlProcurementFieldPolicy.Storage(field);
+            using var table=SqlProcurementFieldBatch.CreateTable(storage.Type,storage.Size,
+                SqlProcurementFieldPolicy.CompanionSize(field));
+            object value=storage.Type switch
+            {
+                System.Data.SqlDbType.Float=>2.00000000001d,
+                System.Data.SqlDbType.BigInt=>long.MaxValue-1,
+                System.Data.SqlDbType.Bit=>true,
+                System.Data.SqlDbType.Date=>new DateTime(2026,12,15,0,0,0,DateTimeKind.Unspecified),
+                System.Data.SqlDbType.NVarChar=>"А ",
+                _=>throw new InvalidOperationException()
+            };
+            var row=table.Rows.Add(101L,201L,DBNull.Value,value,DBNull.Value,DBNull.Value,true,"точно ");
+            Assert.Equal(typeof(long),table.Columns["id"]!.DataType);
+            Assert.Equal(value.GetType(),table.Columns["a"]!.DataType);
+            Assert.True(row.IsNull("b") && row.IsNull("bs") && row.IsNull("as_"));
+            Assert.Equal(value,row["a"]);
+            Assert.Equal("точно ",row["details"]);
+            if (value is DateTime)
+                Assert.Equal(DateTimeKind.Unspecified,((DateTime)row["a"]).Kind);
+        }
     }
 
 }

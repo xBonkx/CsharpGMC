@@ -116,7 +116,9 @@ public sealed class SqlProcurementFieldOriginal
     {
         long bytes = 0;
         var budget = schema32Fixture ? new SqlFeedProjectionBudget() : null;
-        return SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, targets, field, (reader, contract, position) =>
+        if (targets.Count < 1 || targets.Count > SqlProcurementFieldCommand.PositionLimit(schema32Fixture))
+            throw new ArgumentOutOfRangeException(nameof(targets));
+        SqlProcurementFieldOriginal Project(SqlDataReader reader, long contract, long position)
         {
             if (SqlProcurementFieldPolicy.Storage(field).Type == SqlDbType.NVarChar && !reader.IsDBNull(12))
             {
@@ -139,7 +141,16 @@ public sealed class SqlProcurementFieldOriginal
                 field, SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetValue(12)),
                 SqlProcurementFieldPolicy.HasCompanion(field) ? SqlWriteValue.From(reader.GetString(13)) : null,
                 field == SqlProcurementField.Supplier && !reader.IsDBNull(14) ? reader.GetString(14) : null, owner, parent, outside);
-        }, schema32Fixture);
+        }
+        IReadOnlyList<SqlProcurementFieldOriginal> ReadBatch(IReadOnlyList<(long ContractId, long PositionId)> batch) =>
+            SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, batch, field, Project, schema32Fixture);
+        if (targets.Count <= SqlNoteWriteBaseline.MaxRefreshPositions) return ReadBatch(targets);
+        // Both evidence budgets are shared across every chunk. No partial
+        // result is exposed, and the same transaction protects the full read.
+        var result = new List<SqlProcurementFieldOriginal>(targets.Count);
+        foreach (var batch in targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            result.AddRange(ReadBatch(batch));
+        return result.AsReadOnly();
     }
 
     // Reuse the already shared document identity/dependency/lock type, not
