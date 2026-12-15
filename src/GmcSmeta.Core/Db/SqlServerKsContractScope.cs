@@ -22,7 +22,10 @@ public static class SqlServerKsContractScope
             : (string.IsNullOrWhiteSpace(Name) ? "Договор № " + Number : Name);
     }
 
-    internal sealed record GroupStorage(string? Ledger,string? Order,string? Initial);
+    internal sealed record GroupStorage(string? Ledger,string? Order,string? Initial)
+    {
+        internal string? Opening { get; init; }
+    }
 
     public sealed record Scope(long SelectedDocumentId, string AgreementNumber,
         IReadOnlyList<Document> Documents, IReadOnlyList<SqlServerActs.ActInfo> Acts,
@@ -179,15 +182,10 @@ public static class SqlServerKsContractScope
         Ks3OpeningBalance? opening = null;
         // The importer stores a gross opening amount, keyed by object and base contract.
         // Read only: no SQL write or migration, and never include another object's marker.
-        using (var marker = new SqlCommand(
-            "SELECT [value] FROM dbo.meta WHERE [key]=@key", conn, transaction))
-        {
-            marker.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value =
-                OpeningKey(objectId,agreementNumber);
-            var json = Convert.ToString(SqlReadCancellation.Scalar(marker, token), CultureInfo.InvariantCulture);
-            if (!string.IsNullOrWhiteSpace(json))
-                opening = Ks3OpeningBalance.Parse(json);
-        }
+        var openingJson=SqlServerKsExplicitGroups.ReadMeta(conn,transaction,
+            OpeningKey(objectId,agreementNumber),token);
+        if (!string.IsNullOrWhiteSpace(openingJson))
+            opening = Ks3OpeningBalance.Parse(openingJson);
         var scope = new Scope(selectedDocumentId, agreementNumber, scopeDocs, acts, opening);
         var legalId = SqlServerKsExplicitGroups.AgreementId(conn, transaction, selectedDocumentId, token);
         if (legalId is not long id)
@@ -195,7 +193,7 @@ public static class SqlServerKsContractScope
             if(requireOverview) throw new SqlWriteDependencyException("Нет действующего юридического договора КС.");
             return scope;
         }
-        var storage=ReadGroupStorage(conn,transaction,id,token);
+        var storage=ReadGroupStorage(conn,transaction,id,token) with { Opening=openingJson };
         var initialCosts=SqlServerKsInitialCosts.Parse(storage.Initial);
         scope = scope with { LegalAgreementId = id, InitialCosts = initialCosts,Storage=storage,
             OptionalDeductionsActIds = scopeDocs.Any(d => d.Form.Trim().Equals("r4", StringComparison.OrdinalIgnoreCase))
