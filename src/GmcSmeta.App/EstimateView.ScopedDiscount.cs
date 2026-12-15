@@ -137,7 +137,7 @@ public partial class EstimateView
             SqlExcelAppendCommand.Original? excelAppend = null;
             if (enabled.Contains(SqlExcelAppendCommand.FixtureKind) && !cursor.IsPartial &&
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null })
-                try { excelAppend = SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct); }
+                try { excelAppend = SqlExcelAppendCommand.ReadOriginal(conn, tx, structureIdentity, ct); }
                 catch (SqlWriteDependencyException) { /* wider import graphs remain unadmitted */ }
             var cells = metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
@@ -261,6 +261,8 @@ public partial class EstimateView
             _scopedCursor is not { IsPartial: false } cursor) return false;
         var steps = undo ? _scopedUndo : _scopedRedo;
         if (steps.Count == 0) return false;
+        if (steps[^1].Command.Adapter is SqlExcelAppendCommand excel &&
+            (!CanStartScopedExcelAppend(estimate) || undo == excel.RemovesImport)) return false;
         if (estimate.Locked && (steps[^1].Command.Adapter switch
         {
             SqlPurchasePriceKeyCommand number => SqlPositionNumericPolicy.RequiresUnsigned(number.Field),
@@ -298,6 +300,8 @@ public partial class EstimateView
                 SqlPositionOrderCommand positions => PrepareInverse(positions.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPositionIndentCommand indent => PrepareInverse(indent.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPositionTransferCommand positionTransfer => PrepareInverse(positionTransfer.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlExcelAppendCommand excel when _scopedExcelAppendOriginal is { } original =>
+                    PrepareInverse(excel.CreateInverse(_scopedSession, previous.Result, operation, original, undo)),
                 SqlStageRenameCommand stageName => PrepareInverse(stageName.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlStageAllocationCommand allocation => PrepareInverse(allocation.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlStageTargetCommand money => PrepareInverse(money.CreateInverse(_scopedSession, previous.Result, operation)),
@@ -321,6 +325,7 @@ public partial class EstimateView
             SqlPositionOrderCommand positions => SqlWriteExecutor.Prepare(positions.Intent, positions),
             SqlPositionIndentCommand indent => SqlWriteExecutor.Prepare(indent.Intent, indent),
             SqlPositionTransferCommand positionTransfer => SqlWriteExecutor.Prepare(positionTransfer.Intent, positionTransfer),
+            SqlExcelAppendCommand excel => SqlWriteExecutor.Prepare(excel.Intent, excel),
             SqlStageRenameCommand stageName => SqlWriteExecutor.Prepare(stageName.Intent, stageName),
             SqlStageAllocationCommand allocation => SqlWriteExecutor.Prepare(allocation.Intent, allocation),
             SqlStageTargetCommand money => SqlWriteExecutor.Prepare(money.Intent, money),
@@ -359,7 +364,7 @@ public partial class EstimateView
         {
             _scopedRedo.Clear();
             if (prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
-                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
+                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlStageRenameCommand ||
                 CanReverseScopedStage(prepared, confirmed))
                 Append(_scopedUndo);
             else _scopedUndo.Clear(); // explicit irreversible financial barrier

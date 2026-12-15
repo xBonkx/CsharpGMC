@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 internal static class SqlSchema32RootPositionInsertChecks
@@ -181,6 +182,134 @@ internal static class SqlSchema32RootPositionInsertChecks
             return Convert.ToInt64(SqlReadCancellation.Scalar(count,ct));
         },default));
         Check(audit==0,"Poisoned insertion audit survived rollback.");
-        return "s1_schema32_r36_owned_root_receipt_stale_replay_and_post_audit_rollback";
+        CheckExcelAppend(cs,nonce,owner,peer,target.Contract,poisonId.Contract,newId);
+        return "s1_schema32_r36_owned_root_receipt_stale_replay_and_post_audit_rollback; s1_r44_03_excel_append_owned_history_and_audit";
     }
+
+    // Reuse the two isolated structural fixtures after their root checks.
+    // No extra database, no working-schema DDL, no full suite invocation.
+    private static void CheckExcelAppend(string cs,string nonce,Guid owner,Guid peer,long good,long poison,long oldPosition)
+    {
+        T Read<T>(Func<SqlConnection,SqlTransaction,CancellationToken,T> read) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,read,default).GetAwaiter().GetResult();
+        SqlExcelAppendCommand.Original Capture(long id) =>
+            Read((conn,tx,ct)=>SqlExcelAppendCommand.ReadOriginal(conn,tx,id,ct));
+        void Check(bool ok,string message) { if(!ok) throw new InvalidOperationException(message); }
+        var block = new ExcelImportBlock { Sheet="R44", FirstRow=2, LastRow=5 };
+        var group = new ExcelImportSection { Name="R44 group" };
+        var section = new ExcelImportSection { Name="R44 section", Parent=group.Name };
+        var root = new ExcelImportPosition { Name="R44 imported root", Unit="шт", Quantity=2m, Price=3m, SourceRow=4 };
+        root.Children.Add(new ExcelImportPosition { Name="R44 kit", Unit="шт", Quantity=1m, SourceRow=5 });
+        section.Positions.Add(root);
+        block.Sections.Add(group);
+        block.Sections.Add(section);
+        SqlExcelAppendCommand Make(long id,Guid session) =>
+            SqlExcelAppendCommand.CreateOwnedSchema32(nonce,Capture(id),"R44.xlsx",[block],Guid.NewGuid(),session);
+        SqlWriteExecutionResult Execute(SqlExcelAppendCommand c)=>SqlWriteExecutor.Execute(cs,c.Intent,c);
+        void Confirm(SqlExcelAppendCommand c,SqlWriteExecutionResult r)
+        {
+            Check(SqlWriteReceipt.IsConfirmed(owner,c.Intent,r),"Excel receipt not confirmed");
+            var values=Read((conn,tx,ct)=>c.ReadReceiptValues(conn,tx,ct));
+            Check(c.Intent.Changes.All(change=>values.TryGetValue(change.Target,out var value) && value.Equals(change.Desired)),
+                "Excel authoritative graph readback failed");
+        }
+        long[] ImportedIds(long id)=>Read((conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT p.id FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+                WHERE s.contract_id=@id AND s.name=N'R44 section' ORDER BY p.id;
+                """,conn,tx);
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+            using var reader=cmd.ExecuteReader();
+            var ids=new List<long>();
+            while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
+            return ids.ToArray();
+        });
+        Check(Execute(Make(good,owner)).State==SqlWriteExecutionState.Rejected,"Disabled R44 adapter wrote");
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var cmd=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind AND protocol_version=2 AND enabled=0",conn,tx);
+            cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlExcelAppendCommand.FixtureKind;
+            Check(cmd.ExecuteNonQuery()==1,"Exact disabled Excel registration missing");
+            tx.Commit();
+        }
+        var first=Make(good,owner);
+        var stale=Make(good,peer);
+        var foreign=Make(poison,peer);
+        Check(first.PrepareScope(first.Intent).ConflictsWith(stale.PrepareScope(stale.Intent)) &&
+            !first.PrepareScope(first.Intent).ConflictsWith(foreign.PrepareScope(foreign.Intent)),
+            "Excel fences are not contract-local");
+        var ack=Execute(first);
+        Confirm(first,ack);
+        var ids=ImportedIds(good);
+        Check(ids.Length==2 && Execute(first).AlreadyRecorded && ImportedIds(good).SequenceEqual(ids),
+            "Excel replay duplicated IDs");
+        Confirm(first,SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,first.Intent));
+        Check(Execute(stale).State==SqlWriteExecutionState.Rejected &&
+              Execute(Make(good,peer)).State==SqlWriteExecutionState.Rejected,"Excel duplicate or stale original accepted");
+        var peerInverse=false;
+        try { _=first.CreateInverse(peer,ack,Guid.NewGuid(),Capture(good),true); peerInverse=true; }
+        catch(InvalidOperationException) { }
+        Check(!peerInverse,"Peer obtained inverse of another session's Excel package");
+        var undo=first.CreateInverse(owner,ack,Guid.NewGuid(),Capture(good),true);
+        var undone=Execute(undo);
+        Confirm(undo,undone);
+        Check(ImportedIds(good).Length==0 && Execute(undo).AlreadyRecorded,"Excel undo left rows or replayed");
+        var redo=undo.CreateInverse(owner,undone,Guid.NewGuid(),Capture(good),false);
+        var redone=Execute(redo);
+        Confirm(redo,redone);
+        var fresh=ImportedIds(good);
+        Check(fresh.Length==2 && !fresh.Intersect(ids).Any(),"Excel redo reused old IDs");
+        var retired=first.CreateInverse(owner,ack,Guid.NewGuid(),Capture(good),true);
+        Check(Execute(retired).State==SqlWriteExecutionState.Rejected && ImportedIds(good).SequenceEqual(fresh),
+            "Old Excel inverse removed regenerated rows");
+        // A genuine peer edits the new root through its normal note adapter.
+        var note=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(good,fresh[0])]).Single();
+        var edit=SqlSchema32NoteCommand.Create(nonce,note,Guid.NewGuid(),peer,"R44 peer note");
+        Check(SqlWriteReceipt.IsConfirmed(peer,edit.Intent,SqlWriteExecutor.Execute(cs,edit.Intent,edit)),
+            "Peer note write failed");
+        var afterPeer=Capture(good);
+        var blocked=redo.CreateInverse(owner,redone,Guid.NewGuid(),afterPeer,true);
+        Check(Execute(blocked).State==SqlWriteExecutionState.Rejected && Capture(good)==afterPeer &&
+            ImportedIds(good).SequenceEqual(fresh),"Excel inverse overwrote a peer's imported row");
+        var oldExists=Read((conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.positions WHERE id=@id",conn,tx);
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=oldPosition;
+            return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
+        });
+        Check(oldExists==1,"Excel history deleted a pre-existing root");
+
+        var baseline=Capture(poison);
+        var prepared=SqlWriteExecutor.Prepare(foreign.Intent,foreign);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Excel fault requires fresh admitted operation");
+            using var trigger=new SqlCommand("""
+                CREATE TRIGGER dbo.pilot_r44_excel_audit_fault ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE l SET details=N'wrong source key'
+                    FROM dbo.change_log l JOIN inserted i ON i.id=l.id
+                    WHERE i.entity=N'contract' AND i.action=N'excel_append';
+                END;
+                """,conn,tx);
+            trigger.ExecuteNonQuery();
+            var rejected=false;
+            try { _=foreign.Apply(conn,tx,foreign.Intent); }
+            catch(SqlException ex) when(ex.Number==51007) { rejected=true; }
+            finally { tx.Rollback(); }
+            Check(rejected,"Altered append audit after-image accepted");
+        }
+        Check(Capture(poison)==baseline && ImportedIds(poison).Length==0,
+            "Fault left partial imported graph or changed prior audit");
+    }
+
 }

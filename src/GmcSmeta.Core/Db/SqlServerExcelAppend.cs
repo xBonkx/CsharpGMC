@@ -56,7 +56,8 @@ public static class SqlServerExcelAppend
     // The same DML can be called by the existing revision wrapper or a future
     // admitted scoped adapter. No legacy revision, journal or COMMIT here.
     internal static void ApplyInTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
-        IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken)
+        IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken,
+        bool scopedUndoKeys = false)
     {
         if (!ReferenceEquals(tx.Connection, conn) || blocks.Count != keys.Count || blocks.Count == 0)
             throw new InvalidOperationException("Exact append payload and active caller transaction required.");
@@ -79,9 +80,11 @@ public static class SqlServerExcelAppend
         using (var already = new SqlCommand(
             @"SELECT l.details FROM dbo.change_log l WITH (UPDLOCK,HOLDLOCK)
               WHERE l.contract_id=@contract AND l.entity=N'contract' AND l.action=N'excel_append'
+                " + (scopedUndoKeys ? """
                 AND NOT EXISTS(SELECT 1 FROM dbo.change_log u WITH (UPDLOCK,HOLDLOCK)
                     WHERE u.entity=N'excel_append' AND u.action=N'undo_key'
-                      AND u.entity_id=l.id AND u.contract_id=l.contract_id AND u.object_id=l.object_id)", conn, tx))
+                      AND u.entity_id=l.id AND u.contract_id=l.contract_id AND u.object_id=l.object_id)
+                """ : ""), conn, tx))
         {
             already.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             var signatures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

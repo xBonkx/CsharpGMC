@@ -266,7 +266,7 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
             var undone = ReadMarker(conn, tx, history.PreviousOperation, undo: true, default);
             VerifyUndone(conn, tx, undone.Proof, history.PreviousOperation, default);
         }
-        SqlServerExcelAppend.ApplyInTransaction(conn, tx, id, blocks, keys, default);
+        SqlServerExcelAppend.ApplyInTransaction(conn, tx, id, blocks, keys, default, scopedUndoKeys: true);
         var sections = ReadIds(conn, tx, "SELECT id FROM #excel_sections ORDER BY id", SectionCount);
         var positions = ReadIds(conn, tx, "SELECT id FROM #excel_ids UNION ALL SELECT id FROM #excel_child_ids ORDER BY id", PositionCount);
         var logs = ReadIds(conn, tx, "SELECT id FROM #excel_append_logs ORDER BY id", keys.Count);

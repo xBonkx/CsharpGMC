@@ -79,6 +79,22 @@ public sealed class ExcelImportSqlSafetyTests
         var other = SqlExcelAppendCommand.CreateOwnedSchema32(nonce,
             original with { Identity = identity with { ContractId = 43 } }, "book.xlsx", [block], Guid.NewGuid(), owner);
         Assert.False(local.ConflictsWith(other.PrepareScope(other.Intent)));
+        var receipt = new SqlWriteReceipt(first.Intent, first.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var confirmed = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        Assert.Throws<InvalidOperationException>(() =>
+            first.CreateInverse(Guid.NewGuid(), confirmed, Guid.NewGuid(), original, undo: true));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            first.CreateInverse(owner, confirmed, Guid.NewGuid(), original, undo: false));
+        var inverse = first.CreateInverse(owner, confirmed, Guid.NewGuid(), original, undo: true);
+        Assert.True(inverse.RemovesImport);
+        Assert.Equal(first.Intent.Changes.Single().Desired, inverse.Intent.Changes.Single().Expected);
+        Assert.Equal(SqlWriteValue.From(null), inverse.Intent.Changes.Single().Desired);
+        Assert.Equal(first.Intent.Expectations.Single(x => x.Target.Field == "excel_append_payload").Expected,
+            inverse.Intent.Expectations.Single(x => x.Target.Field == "excel_append_payload").Expected);
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            first.CreateInverse(owner, confirmed, Guid.NewGuid(), original with
+            { Identity = identity with { ContractId = 43 } }, undo: true));
     }
 
     [Fact]
@@ -90,7 +106,7 @@ public sealed class ExcelImportSqlSafetyTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         string Read(string name) => File.ReadAllText(Path.Combine(app, name));
         var load = Read("EstimateView.ScopedDiscount.cs");
-        Assert.Contains("SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct)", load);
+        Assert.Contains("SqlExcelAppendCommand.ReadOriginal(conn, tx, structureIdentity, ct)", load);
         Assert.Contains("ExcelAppendOriginal: excelAppend", load);
         Assert.Contains("SqlRootPositionInsertCommand or SqlExcelAppendCommand", load);
         Assert.Contains("_scopedExcelAppendOriginal = loaded.ExcelAppendOriginal", Read("EstimateView.xaml.cs"));
@@ -103,6 +119,9 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command)", route[scoped..legacy]);
         Assert.Contains("return;", route[scoped..legacy]);
         Assert.Contains("scoped mode never falls through", Read("EstimateView.Import.cs"));
+        Assert.Contains("excel.CreateInverse(_scopedSession, previous.Result, operation, original, undo)", load);
+        Assert.Contains("SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlStageRenameCommand", load);
+        Assert.Contains("undo == excel.RemovesImport", load);
     }
 
     [Fact]
@@ -127,6 +146,14 @@ public sealed class ExcelImportSqlSafetyTests
             Assert.DoesNotContain("BeginTransaction(", core);
             Assert.Contains("SqlServerExcelPositionBatch.Verify(", core);
         }
+        var proof = File.ReadAllText(Path.Combine(db, "SqlExcelAppendCommand.Proof.cs"));
+        Assert.Contains("DELETE p FROM dbo.positions p", proof);
+        Assert.Contains("DELETE s FROM dbo.systems s", proof);
+        Assert.Contains("VerifyLive(conn, tx, proof, default)", proof);
+        Assert.Contains("VerifyUndone(conn, tx, undone, Intent.OperationId, default)", proof);
+        Assert.Contains("N'undo_key'", proof);
+        Assert.DoesNotContain("DELETE FROM dbo.change_log", proof);
+        Assert.DoesNotContain("DELETE FROM dbo.catalog_items", proof);
         var header = File.ReadAllText(Path.Combine(db, "SqlServerExcelImport.Headers.cs"));
         Assert.Contains("OUTPUT INSERTED.id INTO @made", header);
         Assert.Contains("BindHeader(command, header);", header);
