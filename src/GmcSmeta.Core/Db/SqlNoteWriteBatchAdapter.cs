@@ -12,6 +12,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     public string Kind { get; }
     private readonly bool exactHistory;
     private readonly string field;
+    internal bool RequireUnsignedColor { get; }
     internal SqlCostGroupOriginal? DisplayGroup { get; }
     // The adapter and intent are immutable. Reuse only a successfully checked exact
     // instance; a weak reference cannot extend the lifetime of a queued request.
@@ -20,7 +21,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     public SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals) : this(originals, CommandKind) { }
 
     internal SqlNoteWriteBatchAdapter(IEnumerable<SqlNoteWriteBaseline> originals, string kind, bool exactHistory = false,
-        SqlCostGroupOriginal? displayGroup = null)
+        SqlCostGroupOriginal? displayGroup = null, bool requireUnsignedColor = false)
     {
         ArgumentNullException.ThrowIfNull(originals);
         this.originals = originals.Take(MaxPositions + 1).ToArray();
@@ -33,6 +34,10 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         if (this.originals.Any(o => o.ComponentNumeric))
             throw new ArgumentException("Component numeric identity cannot authorize a text write.");
         field = this.originals[0].Field;
+        if (requireUnsignedColor && (field != "cost_color" || kind != SqlSchema32NoteCommand.CommandKind) ||
+            displayGroup?.IsOwnedEstimateColor == true && !requireUnsignedColor)
+            throw new ArgumentException("Unsigned KP color requires its exact owned text route.");
+        RequireUnsignedColor = requireUnsignedColor;
         if (this.originals.Any(o => o.EstimateNoteOnly) &&
             (this.originals.Length != 1 || field != "note" || displayGroup is not null))
             throw new ArgumentException("Expanded estimate note admission is single-cell only.");
@@ -63,7 +68,10 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         IReadOnlyDictionary<long, SqlWriteValue> desired, Guid? atomicGroupId) =>
         new(operationId, clientSessionId, Kind,
             originals.Select(o => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired[o.PositionId])),
-            originals.SelectMany(o => o.Dependencies(requireInEstimate: o.Schema32Fixture)).Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
+            originals.SelectMany(o => o.Dependencies(requireInEstimate: o.Schema32Fixture))
+                .Concat(DisplayGroup is { } group ? new[] { group.Evidence } : [])
+                .Concat(RequireUnsignedColor ? originals.Select(o => new SqlWriteExpectation(
+                    new(SqlWriteEntity.Contract, o.ContractId, "locked"), SqlWriteValue.From(false))).Distinct() : []),
             atomicGroupId, originals[0].ProtocolEpoch);
 
     public IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)
@@ -138,7 +146,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         var targets = originals.Select(o => (o.ContractId, o.PositionId)).ToArray();
         var current = originals[0].Schema32Fixture
             ? SqlPlainPositionRead.ReadSchema32Notes(connection, transaction, targets, field: field,
-                estimateNoteOnly: originals[0].EstimateNoteOnly)
+                estimateNoteOnly: originals[0].EstimateNoteOnly, requireUnsignedColor: RequireUnsignedColor)
             : SqlNoteWriteBaseline.ReadCurrentMany(connection, transaction, targets);
         // Check the whole group's dependencies before classifying a field conflict as isolated.
         for (var index = 0; index < originals.Length; index++)
