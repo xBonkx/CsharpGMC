@@ -17,4 +17,21 @@ public sealed class RestComponentFormulaReadbackTests
     [Fact]
     public void BrokenPayloadRejectsRatherThanPassingAsAbsentFormula() =>
         Assert.Throws<InvalidDataException>(() => SqlServerStages.RestComponentFormulaIsDerived("{"));
+    [Fact]
+    public void FinalRestVerificationRejectsDriftWithoutWritingAnotherRepair()
+    {
+        SqlServerStages.RequireFinalRestVerification(0, rootsUnchanged: true);
+        Assert.Throws<InvalidDataException>(() =>
+            SqlServerStages.RequireFinalRestVerification(1, rootsUnchanged: true));
+        Assert.Throws<InvalidDataException>(() =>
+            SqlServerStages.RequireFinalRestVerification(0, rootsUnchanged: false));
+    }
+    [Fact]
+    public void RootInputProofUsesNativeQuantityAndRatesRatherThanDisplayedAmounts()
+    {
+        var original = new SqlServerStages.RestMoneyInputs(7d, 12d, null);
+        Assert.NotEqual(original, original with { Quantity = Math.BitIncrement(7d) });
+        Assert.NotEqual(original, original with { Price = Math.BitIncrement(12d) });
+        Assert.NotEqual(original, original with { WorkPrice = 0d });
+    }
 }

@@ -1142,9 +1142,9 @@ public static partial class SqlServerStages
             }
             if (actual.Count != expectedCount)
                 throw new InvalidDataException("Не подтверждён состав остатка.");
-            changed += VerifyAndRepairRestComponents(conn, tx, fullId, restId, rows, actual);
+            changed += RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual);
         }
-        RefreshMoney(conn, tx, fullId, restId, verifyMoney);
+        else RefreshMoney(conn, tx, fullId, restId);
         return changed;
 
         void DropRestRow(long rowId)

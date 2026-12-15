@@ -9,7 +9,7 @@ namespace GmcSmeta.Core.Db;
 internal sealed record SqlSupplierRequestProof(
     long PositionId, long ProcurementId, long SystemId, string SystemName,
     string Name, string Unit, string Supplier, string Source, string Note,
-    NativeValues Native)
+    SqlSupplierRequestProof.NativeValues Native)
 {
     internal sealed record NativeValues(SqlWriteValue Qty, SqlWriteValue Received,
         SqlWriteValue Issued, long? SupplierId, SqlWriteValue Cost);

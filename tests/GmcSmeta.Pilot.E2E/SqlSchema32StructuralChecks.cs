@@ -445,11 +445,11 @@ internal static class SqlSchema32StructuralChecks
         var allocatedTargetBasis=StageArticles(stages[0].Stage);
         Check(stageCostBasis.StageGroupAllocated && fullCostBasis.StageGroupAllocated &&
             allocatedTargetBasis.StageHasTarget && !stageCostBasis.StageHasTarget,"Missing exact stage allocation flags.");
-        foreach(var basis in new[]{stageCostBasis,fullCostBasis,signedCostBasis,allocatedTargetBasis})
+        foreach(var blockedArticleBasis in new[]{stageCostBasis,fullCostBasis,signedCostBasis,allocatedTargetBasis})
         foreach(var article in SqlTotalsArticlePolicy.Articles.Where(a=>SqlTotalsArticlePolicy.IsClient(a) &&
-            (a!=SqlTotalsArticle.PnrAmount || basis.Locked.Value is true || basis.StageHasTarget)))
+            (a!=SqlTotalsArticle.PnrAmount || blockedArticleBasis.Locked.Value is true || blockedArticleBasis.StageHasTarget)))
         {
-            try { _=StageExpense(basis,article,100m,session); throw new Exception("Stage derived client article admitted as independent scalar."); }
+            try { _=StageExpense(blockedArticleBasis,article,100m,session); throw new Exception("Stage derived client article admitted as independent scalar."); }
             catch(SqlWriteDependencyException) { }
         }
         var stageCost=StageExpense(stageCostBasis,SqlTotalsArticle.PnrCost,42.5m,session);

@@ -211,9 +211,13 @@ public static partial class SqlServerStages
 
     /// <summary>СМР/транспорт/ПНР этапа пропорционально материалам (stages.refresh_money);
     /// «по поз.» и «процент» считают сами; этап с «Суммой по договору» сохраняет свои суммы.</summary>
-    private static void RefreshMoney(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
-        bool verify = false) =>
-        RefreshMoneyForStages(conn, tx, fullId, [stageId], verify);
+    private static bool RefreshMoney(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
+        bool verify = false)
+    {
+        var plans = ReadStageMoneyRefresh(conn, tx, fullId, [stageId]);
+        ApplyStageMoneyRefresh(conn, tx, fullId, plans, verify);
+        return plans.Count != 0;
+    }
 
     internal sealed record StageMoneyRefresh(long StageId, double? Smr, double Transport, double Pnr,
         IReadOnlyDictionary<long, decimal>? Systems);
