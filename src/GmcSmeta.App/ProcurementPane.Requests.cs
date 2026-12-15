@@ -95,7 +95,19 @@ public partial class ProcurementPane
                 _connectionString, nonce, _contractId, ProcurementRequestPlanner.ReportKind.Supplier, observed));
             if (!IsCurrent()) return;
             var dialog = new ProcurementRequestDialog(snapshot.Document, snapshot.Rows, snapshot.Children,
-                snapshot.Number, preferred) { Owner = Window.GetWindow(this) };
+                snapshot.Number, preferred)
+            {
+                Owner = Window.GetWindow(this),
+                PrepareMarking = (supplier, onlyNew, marked, number) =>
+                {
+                    if (!IsCurrent())
+                        throw new SqlWriteDependencyException("Изменился контекст закупок.");
+                    var rows = ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot, supplier, onlyNew, marked);
+                    var command = SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce, basis, rows,
+                        Guid.NewGuid(), _scopedBuySession, Guid.NewGuid(), number);
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                }
+            };
             if (dialog.ShowDialog() != true || !dialog.FileSaved) return;
             fileSaved = true;
             if (dialog.MarkedIds.Count == 0)
@@ -108,11 +120,8 @@ public partial class ProcurementPane
                 if (IsLoaded && IsVisible) SetStatus("Excel сохранён, но статусы не изменены: контекст закупок изменился.");
                 return;
             }
-            var rows = ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot, dialog.Supplier, dialog.OnlyNew,
-                dialog.MarkedIds);
-            var command = SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce, basis, rows,
-                Guid.NewGuid(), _scopedBuySession, Guid.NewGuid(), dialog.RequestNumber);
-            if (!SubmitScopedBuyCommand(command, basis))
+            if (dialog.PreparedMarking is not { } prepared ||
+                !SubmitScopedBuyPrepared(prepared, basis))
                 SetStatus("Excel сохранён, но статусы не изменены: контекст закупок изменился.");
         }
         catch (Exception ex)
