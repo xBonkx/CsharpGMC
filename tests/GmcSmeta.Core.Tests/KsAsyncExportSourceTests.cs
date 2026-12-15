@@ -18,6 +18,15 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("SqlServerKsPrintData.ReadOwnedAllAsync", export);
         Assert.Contains("allowFill:target.ScopedNonce is null", export);
         Assert.Contains("IsCurrentReadCommand(target)", export);
+        Assert.Contains("ScopedReadCursor is not { IsPartial:false } cursor", code);
+        Assert.Contains("!observed.IsCompletedContinuationOf(cursor)", code);
+        Assert.Contains("!observed.IsCompletedContinuationOf(target.ScopedCursor)", export);
+        Assert.Contains("exportCursor is not null && !exportCursor.IsCompletedContinuationOf(observed)", export);
+        Assert.Contains("many.All(p => ReferenceEquals(p.ReadCursor, batchCursor))", export);
+        var snapshotRead = export.IndexOf("var snapshot = await read(token);", StringComparison.Ordinal);
+        var evidence = export.IndexOf("exportCursor = snapshot switch", StringComparison.Ordinal);
+        var evidenceGuard = export.IndexOf("RequireExportContext();", evidence, StringComparison.Ordinal);
+        Assert.True(snapshotRead >= 0 && evidence > snapshotRead && evidenceGuard > evidence);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Stage(destination,", export);
         Assert.Contains("phases = render(snapshot, stream, token);", export);
         Assert.Contains("token.ThrowIfCancellationRequested();", export);
@@ -96,6 +105,12 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("SqlServerAgreements.ReadEnabled(conn, objectId, transaction, token)", package);
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", package);
         Assert.Contains("SqlFeedSnapshot.CaptureSchema32ReadCursor", package);
+        Assert.Contains("internal SqlWriteFeedCursor? ReadCursor { get; init; }", package);
+        Assert.Contains("var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);", package);
+        Assert.Contains("return read(conn,tx,scope,cursor,ct);", package);
+        Assert.Contains("with { ReadCursor = cursor }", package);
+        Assert.Contains("ScopeReports(readCursor is null ? snapshot : snapshot with { ReadCursor = readCursor }, reports, token)", package);
+        Assert.Contains("snapshot with { Report = report, Lines = lines[index].AsReadOnly() }", package);
         Assert.Contains("ReadGroupCore(conn,contractId,scope,groupKey", package);
         Assert.Contains("KsLegalRequisites.RequirePrintAgreement(scope, report, legalSources, groupReport)", package);
     }
