@@ -247,7 +247,7 @@ internal static class SqlSchema32FileChecks
                 Guid.NewGuid(),peer,command=>
                 {
                     fencedPath=command.Published.Path;
-                    return new(SqlWriteExecutionState.ConfirmedFenced,errorType:"SyntheticFence");
+                    return new(SqlWriteExecutionState.ConfirmedFenced);
                 });
             throw new Exception("Fenced PDF was reported as registered.");
         }
@@ -256,6 +256,34 @@ internal static class SqlSchema32FileChecks
             Check(fencedPath is not null && File.Exists(fencedPath),"Fenced PDF copy deleted.");
         }
         Check(History(fixture.Agreement).Files.Count==2,"Fenced PDF changed history.");
+
+        // Even a contradictory negative result must keep the actual file.
+        // No real writer is dispatched for these synthetic outcomes.
+        foreach (var invalid in new SqlWriteExecutionResult?[]
+        {
+            null,
+            new(SqlWriteExecutionState.Rejected, receipt!.Receipt),
+            new(SqlWriteExecutionState.Rejected, alreadyRecorded:true),
+            new(SqlWriteExecutionState.ConfirmedFenced,errorType:"SyntheticContradiction")
+        })
+        {
+            string? retainedPath=null;
+            try
+            {
+                SqlServerAgreementFiles.PublishOwnedSchema32(cs,nonce,History(fixture.Agreement).Original,input,
+                    Guid.NewGuid(),peer,command=>
+                    {
+                        retainedPath=command.Published.Path;
+                        return invalid!;
+                    });
+                throw new Exception("Contradictory PDF outcome accepted.");
+            }
+            catch(SqlServerAgreementFiles.RegistrationUnconfirmedException)
+            {
+                Check(retainedPath is not null && File.Exists(retainedPath),"Contradictory outcome deleted PDF copy.");
+            }
+        }
+        Check(History(fixture.Agreement).Files.Count==2,"Synthetic outcome changed PDF history.");
         // Simulate lost ACK at the caller boundary, after a real committed transaction.
         SqlAgreementPdfRegisterCommand? lost=null;
         var peerHistory=History(fixture.OtherAgreement);
