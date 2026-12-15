@@ -1,3 +1,5 @@
+15.12.2026 — R58.03 PARTIAL (focused source only): подтверждённая пустая операция (no-op inverse) не становится шагом истории КС-2 и повтор не может воспроизвести no-op; штатный гейт `pending.Direction!=0 || receipt.Changes.Any(Before!=After)` в `ActsEditorView.ScopedWrites.cs` сохранён, `SqlWriteUndoStep.FromConfirmed` отклоняет полностью неизменённую операцию. Продакшн-код не менялся; новая регрессия `ActsEditorScopedHistorySourceTests`, Release-сборка 0 ошибок, 9/9 адресных xUnit. SQL/WPF/Pilot не выполнялись; R58 открыт. Claim снят, рабочая БД/версия/релиз без изменений.
+
 15.12.2026 — R62.06 PARTIAL / RELEASED: [7090a9ec](https://github.com/xBonkx/CsharpGMC/commit/7090a9ecbcbf6c3a7fefa4c1c90fe0a4386d98a8), [153e0c8b](https://github.com/xBonkx/CsharpGMC/commit/153e0c8bd036f48e3ce4d8e6126843ceaa030b65) — общий owned admission отклоняет dirty-read и неизвестный уровень до provenance SELECT; код +12/-2, тесты +39/-0, 15/15 source checks и 8/8 JS allowlist vectors; xUnit/SQL/WPF/reconnect не выполнялись. Штатный startup/guards и стенд остаются открыты. [R-ID и доказательства](docs/S1_REMAINING_STEPS_20261214.md). Рабочая БД/версия/релиз без изменений.
 
 15.12.2026 — R57.06 PARTIAL — PR #181 / [7848f029](https://github.com/xBonkx/CsharpGMC/commit/7848f029450835ea979c3c8d491a2ce8b8195b7b): actual proof cursor для локальной истории объекта; 12/12 static, матрица 41/41 current adapters. Код +22/-5, тесты +12/-3; сборка/xUnit/live SQL/WPF недоступны, remaining structural/service owners и R70/R74 открыты. Claim снят. [Доказательства](docs/S1_UNDO_REVERSIBILITY_MATRIX_20261215.md).
@@ -14,7 +16,7 @@
 
 15.12.2026, 22:51 — S-01 PARTIAL: R31.01, R27.02, R33.03, R42.03, R06.04, R52.04. Две последовательные группы: 328/328 выбранных xUnit; App.Checks cross-target 104 предупреждения, 0 ошибок. Не включались прежняя source-проверка ThirdClickGridSortResetIsDeferredUntilSortingEventHasReturned и Python parity, требующая стенда. Product +140/−42, tests +124/−6, документы отдельно. Context7 quota, официальные Microsoft Learn сверены. Не выполнялись живые SQL/WPF, нагрузка, cutover и выпуск. [Результаты и остаток](docs/S1_REMAINING_STEPS_20261214.md).
 
-15.12.2026 — IN PROGRESS / CLAIM: R58.03 — s01-r5803-redo1215 (main; ordinary undo/redo excludes unchanged/no-op local steps so redo cannot resurrect a no-op, SqlWriteUndoStep admission, undo/redo source/unit tests and docs; no other agents' writers, no live SQL/WPF/Pilot run).
+
 
 
 
