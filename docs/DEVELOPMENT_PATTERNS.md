@@ -63,6 +63,8 @@
 
 ## Финальное значение читать после триггеров
 
+**Обычные текстовые/числовые ячейки (R21/R56):** общий [SqlPlainPositionWriteIdentity](../src/GmcSmeta.Core/Db/SqlPlainPositionWriteIdentity.cs) задаёт нативную identity shape/columns/values и final join в существующих пакетах `SqlNoteWriteSql` и `SqlPurchasePriceWriteSql`. Проверять и unchanged members; для name/unit переиспользовать параметр целевого текста; не переносить запрет подписи или out_of_kp на допустимый маршрут без соответствующего исходного контракта. Один provider batch, без отдельной очереди/снимка, но дополнительные bounded параметры/PK joins не измерены. [PR #99](https://github.com/xBonkx/CsharpGMC/pull/99), 26 статических проверок, SQL/WPF/build не запускались.
+
 **Когда:** команда должна доказать точные сохранённые значения или новый ID.
 
 **Переиспользовать:** общий точный SQL readback существующего writer; для порядка — [SqlScopedOrderWrite](../src/GmcSmeta.Core/Db/SqlScopedOrderWrite.cs), для вставки — общий `ApplyAddPosition` и адресную проверку созданной строки/маркера. Возвращать в общий executor доказанные SQL-native before/after.

@@ -126,6 +126,32 @@ internal static class SqlSchema32NumericChecks
             "Rollback retained a faulted numeric cell.");
         Pass("s1_schema32_cells_reject_post_audit_native_value_and_formula_mutation");
 
+        // A numeric receipt must still own its original row after audit DML.
+        // Test a native identity change and loss of displayed KP membership.
+        var guardedNumber=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,
+            SqlScopedNumericCell.From(original),Guid.NewGuid(),session,"5*7",requireInEstimate:true);
+        foreach (var injected in new[] { "unit=N'S1 numeric identity fault'", "out_of_kp=1" })
+        {
+            RejectPostTrigger(guardedNumber.Intent,guardedNumber,
+                "CREATE TRIGGER dbo.s1_fixture_numeric_identity_fault ON dbo.change_log AFTER INSERT AS " +
+                "BEGIN SET NOCOUNT ON; UPDATE p SET "+injected+
+                " FROM dbo.positions p JOIN inserted i ON i.entity_id=p.id "+
+                "WHERE i.entity=N'position' AND p.purchase_price=35; END;",
+                ex=>ex is InvalidDataException && ex.Message=="Unexpected numeric evidence.");
+            var restoredIdentity=Read(id,SqlPositionNumericField.PurchasePrice);
+            Check(restoredIdentity.Identity.Unit.Equals(original.Identity.Unit) &&
+                restoredIdentity.Price.Equals(original.Price) && restoredIdentity.Formulas.Equals(original.Formulas),
+                "Numeric identity fault did not roll back.");
+            using var ownershipConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var ownershipTx=ownershipConn.BeginTransaction(IsolationLevel.Snapshot);
+            SqlWriteClientAdmission.RequireOwnedFixture(ownershipConn,ownershipTx,nonce);
+            Check(SqlPurchasePriceOriginal.ReadCurrentSchema32(ownershipConn,ownershipTx,
+                [(contract,id)],SqlPositionNumericField.PurchasePrice,requireInEstimate:true).Count==1,
+                "Numeric membership fault did not roll back.");
+            ownershipTx.Rollback();
+        }
+        Pass("s1_schema32_numeric_post_audit_identity_and_membership_rollback");
+
         // A displayed logical cell carries no physical map. Advance only
         // exact own receipt, even when a peer changes a different formula key.
         var logicalId=row+230;

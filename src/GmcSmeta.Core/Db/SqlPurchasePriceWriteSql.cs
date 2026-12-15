@@ -51,16 +51,22 @@ internal static class SqlPurchasePriceWriteSql
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
             "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";
         if (markup) exactBefore += " AND (p.work_cost=r.bc OR (p.work_cost IS NULL AND r.bc IS NULL))";
+        // Match the exact membership policy used by logical-key validation.
+        // Raw purchase-price candidates intentionally retain their narrower legacy contract.
+        var requireInEstimate = !hasFormula || intent.Expectations.Any(e =>
+            e.Target.Entity == SqlWriteEntity.Position && e.Target.Field == "out_of_kp" &&
+            Equals(e.Expected.Value, false));
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
-        var sql = new StringBuilder("""
+        var sql = new StringBuilder($"""
             SET NOCOUNT ON;
             DECLARE @requested TABLE(id bigint PRIMARY KEY,bp float,ap float,bf nvarchar(max),af nvarchar(max),
-              changed bit NOT NULL,contract_id bigint,object_id bigint,details nvarchar(max)
+              changed bit NOT NULL,details nvarchar(max),{SqlPlainPositionWriteIdentity.Shape}
             """);
         if (markup) sql.Append(",bc float");
         sql.AppendLine(");");
         sql.AppendLine("DECLARE @actual TABLE(id bigint PRIMARY KEY,bp float,bf nvarchar(max));");
-        sql.Append("INSERT @requested(id,bp,ap,bf,af,changed,contract_id,object_id,details");
+        sql.Append("INSERT @requested(id,bp,ap,bf,af,changed,details,")
+            .Append(SqlPlainPositionWriteIdentity.Columns);
         if (markup) sql.Append(",bc");
         sql.Append(") VALUES ");
         var changedCount = 0;
@@ -93,13 +99,11 @@ internal static class SqlPurchasePriceWriteSql
             if (changed)
             {
                 changedCount++;
-                sql.Append("@contract").Append(suffix).Append(",@object").Append(suffix)
-                    .Append(",@details").Append(suffix);
-                cmd.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = original.ContractId;
-                cmd.Parameters.Add("@object" + suffix, SqlDbType.BigInt).Value = original.Identity.ObjectId;
+                sql.Append("@details").Append(suffix);
                 cmd.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value = edit.Details;
             }
-            else sql.Append("NULL,NULL,NULL");
+            else sql.Append("NULL");
+            SqlPlainPositionWriteIdentity.AppendValues(sql, cmd, original.Identity, suffix);
             if (markup)
             {
                 sql.Append(",@bc").Append(suffix);
@@ -145,7 +149,9 @@ internal static class SqlPurchasePriceWriteSql
         sql.Append("SELECT a.id,a.bp,p.[").Append(column).Append("],a.bf,")
             .Append(hasFormula ? "p.formulas" : "CAST(NULL AS nvarchar(max))");
         if (markup) sql.Append(",p.work_cost");
-        sql.AppendLine(" FROM @actual a JOIN dbo.positions p ON p.id=a.id ORDER BY a.id;");
+        sql.Append(" FROM @actual a ").Append(SqlPlainPositionWriteIdentity.FinalJoin(requireInEstimate,
+            SqlPositionNumericPolicy.RequiresUnsigned(field), edits[0].Original.Identity.Schema32Fixture))
+            .AppendLine(" ORDER BY a.id;");
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
         return new SqlWriteReceipt(intent, Actual());
