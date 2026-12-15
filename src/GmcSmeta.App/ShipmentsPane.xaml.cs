@@ -98,17 +98,26 @@ public partial class ShipmentsPane : UserControl
         GridSelectionScope.CaptureState<ShipmentPreviewRow>(LinesGrid, row => row.PositionId),
         GridViewportOffsets.Capture(LinesGrid) ?? new GridViewportOffsets(0, 0));
 
-    private void RestoreGridState(GridState state)
+    private void RestoreGridState(GridState state, ListCollectionView? expectedView = null)
     {
-        if (LinesGrid.ItemsSource is not ListCollectionView view) return;
+        if (LinesGrid.ItemsSource is not ListCollectionView view ||
+            expectedView is not null && !ReferenceEquals(expectedView, view)) return;
+        var generation = ++_viewportGeneration;
+        var attachment = _attachmentGeneration;
+        var shipmentId = _shipmentId;
+        bool CurrentView() => IsLoaded && generation == _viewportGeneration &&
+            attachment == _attachmentGeneration && shipmentId == _shipmentId &&
+            ReferenceEquals(LinesGrid.ItemsSource, view) && ReadAdmissionCurrent &&
+            !GridEditInteraction.HasPendingEdit(LinesGrid) && !GridEditInteraction.HasActiveCellEditor(LinesGrid);
+        if (!CurrentView()) return;
         var selection = state.Selection;
         // Enumerate only the visible view and only when a live identity is requested.
-        GridSelectionScope.RestoreCellsAndCurrent(LinesGrid, view.OfType<ShipmentPreviewRow>(),
-            selection.Cells, row => row.PositionId, selection.CurrentId, selection.Column);
-        var generation = ++_viewportGeneration;
-        var shipmentId = _shipmentId;
-        state.Viewport.RestoreDeferred(LinesGrid, () => IsLoaded && generation == _viewportGeneration &&
-                shipmentId == _shipmentId);
+        GridSelectionScope.RestoreKeyedCellsAndCurrent(LinesGrid, view.OfType<ShipmentPreviewRow>(),
+            selection.Cells, row => row.PositionId,
+            selection.CurrentId is { } id && selection.Column is { } column ? (id, column) : null,
+            isCurrent: CurrentView);
+        if (!CurrentView()) return;
+        state.Viewport.RestoreDeferred(LinesGrid, CurrentView);
     }
 
     private void ApplyGroupState(Expander expander)
@@ -312,7 +321,7 @@ public partial class ShipmentsPane : UserControl
         view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(ShipmentPreviewRow.SystemGroup)));
         view.Filter = RowVisible;
         LinesGrid.ItemsSource = view;
-        if (gridState is not null) RestoreGridState(gridState);
+        if (gridState is not null) RestoreGridState(gridState, view);
         UpdateSummary(snapshot.LineCount, snapshot.Counts);
         UpdateShipmentSteps(current);
         FooterText.Text = _scopedNonce is not null ? "Просмотр ведомости S-01. Изменение выдачи ещё не подключено." :
@@ -645,7 +654,7 @@ public partial class ShipmentsPane : UserControl
         {
             var state = CaptureGridState();
             view.Refresh();
-            RestoreGridState(state);
+            RestoreGridState(state, view);
         }
     }
 
