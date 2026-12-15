@@ -143,39 +143,43 @@ public partial class DirectorView : UserControl
         using var cancellation = new CancellationTokenSource();
         _readCancellation = cancellation;
         var token = cancellation.Token;
-        if (!poll)
-        {
-            _snapshotReady = false;
-            DirectorGrid.ItemsSource = null;
-            ExportButton.IsEnabled = false;
-            RetryButton.Visibility = Visibility.Collapsed;
-            LoadStatus.Text = "Загрузка сводки из SQL Server…";
-            LoadStatusPanel.Visibility = Visibility.Visible;
-            TileTotalValue.Text = TileClosedValue.Text = TileExtraValue.Text = TileEarnedValue.Text = "—";
-        }
         var mode = (ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "contracts";
         var kp = mode == "kp";
-        if (!poll)
-        {
-            HeadingText.Text = kp ? "КП — предварительные просчёты" : "Договоры и группы — в работе";
-            TileTotalCaption.Text = kp ? "КП всего, с НДС" : "Договоры всего, с НДС";
-            TileEarnedCaption.Text = kp ? "Расчётная прибыль" : "Заработано (материалы + монтаж)";
-            TileClosed.Visibility = kp ? Visibility.Collapsed : Visibility.Visible;
-            TileExtra.Visibility = kp ? Visibility.Collapsed : Visibility.Visible;
-            ClosedColumn.Visibility = TileClosed.Visibility;
-            ExtraColumn.Visibility = TileExtra.Visibility;
-            IssuedColumn.Visibility = TileClosed.Visibility;
-            LateColumn.Visibility = TileClosed.Visibility;
-            // Python keeps purchase coverage visible in KP mode.
-            CoverageColumn.Visibility = Visibility.Visible;
-            UpdateDirectorTileColumns();
-            TotalColumn.Header = kp ? "КП, ₽" : "Итого,\n₽";
-            EarnedColumn.Header = kp ? "Расчётная\nприбыль" : "Заработано";
-        }
-
         var entered = false;
         try
         {
+            if (!poll)
+            {
+                _snapshotReady = false;
+                ExportButton.IsEnabled = false;
+                if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+                DirectorGrid.ItemsSource = null;
+                if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+                RetryButton.Visibility = Visibility.Collapsed;
+                LoadStatus.Text = "Загрузка сводки из SQL Server…";
+                LoadStatusPanel.Visibility = Visibility.Visible;
+                TileTotalValue.Text = TileClosedValue.Text = TileExtraValue.Text = TileEarnedValue.Text = "—";
+            }
+            if (!poll)
+            {
+                HeadingText.Text = kp ? "КП — предварительные просчёты" : "Договоры и группы — в работе";
+                TileTotalCaption.Text = kp ? "КП всего, с НДС" : "Договоры всего, с НДС";
+                TileEarnedCaption.Text = kp ? "Расчётная прибыль" : "Заработано (материалы + монтаж)";
+                TileClosed.Visibility = kp ? Visibility.Collapsed : Visibility.Visible;
+                TileExtra.Visibility = kp ? Visibility.Collapsed : Visibility.Visible;
+                ClosedColumn.Visibility = TileClosed.Visibility;
+                ExtraColumn.Visibility = TileExtra.Visibility;
+                IssuedColumn.Visibility = TileClosed.Visibility;
+                LateColumn.Visibility = TileClosed.Visibility;
+                // Python keeps purchase coverage visible in KP mode.
+                CoverageColumn.Visibility = Visibility.Visible;
+                UpdateDirectorTileColumns();
+                if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+                TotalColumn.Header = kp ? "КП, ₽" : "Итого,\n₽";
+                EarnedColumn.Header = kp ? "Расчётная\nприбыль" : "Заработано";
+            }
+
+            if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             await _readGate.WaitAsync(token);
             entered = true;
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
@@ -215,9 +219,10 @@ public partial class DirectorView : UserControl
             LoadStatus.Text = "";
             LoadStatusPanel.Visibility = Visibility.Collapsed;
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+            ExportButton.IsEnabled = _exportCancellation is null;
+            if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             _snapshots[mode] = data;
             _snapshotReady = true;
-            ExportButton.IsEnabled = _exportCancellation is null;
             StartupTrace.Mark("director_load_end");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -230,6 +235,7 @@ public partial class DirectorView : UserControl
             _snapshots.Remove(mode);
             _snapshotReady = false;
             ExportButton.IsEnabled = false;
+            if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             DirectorGrid.ItemsSource = null;
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             TileTotalValue.Text = TileClosedValue.Text = TileExtraValue.Text = TileEarnedValue.Text = "—";
