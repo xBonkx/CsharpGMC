@@ -42,7 +42,7 @@ public static partial class SqlServerStages
                 SELECT p.stage_src,p.id,p.system_id,s.id,s.qty,d.id,d.qty,d.formulas,
                     CASE WHEN ss.contract_id=@full AND
                         NOT EXISTS(SELECT 1 FROM dbo.positions nested WHERE nested.parent_id=s.id)
-                        THEN 1 ELSE 0 END,p.qty,p.price,p.work_price
+                        THEN 1 ELSE 0 END,p.qty,p.price,p.work_price,p.formulas
                 FROM dbo.positions p JOIN dbo.systems ps ON ps.id=p.system_id
                 LEFT JOIN dbo.positions s ON s.parent_id=p.stage_src AND s.out_of_kp=0
                 LEFT JOIN dbo.systems ss ON ss.id=s.system_id
@@ -87,8 +87,9 @@ public static partial class SqlServerStages
                         reader.IsDBNull(10) ? null : reader.GetDouble(10),
                         reader.IsDBNull(11) ? null : reader.GetDouble(11));
                     if (!MatchesNativeStageChildQuantity(inputs.Quantity,
-                        (double)StageAllocationCommandPolicy.ComputedRest(row.Rest)))
-                        throw new InvalidDataException("Не подтверждено точное количество остатка.");
+                        (double)StageAllocationCommandPolicy.ComputedRest(row.Rest)) ||
+                        !RestComponentFormulaIsDerived(reader.IsDBNull(12) ? null : reader.GetString(12)))
+                        throw new InvalidDataException("Не подтверждены точное количество или формулы остатка.");
                     if (confirm)
                         rootsUnchanged &= roots.TryGetValue(source, out var original) && inputs.MatchesNative(original);
                     else roots.Add(source, inputs);
