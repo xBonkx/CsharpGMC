@@ -24,12 +24,14 @@ internal static class SqlPlainPositionRead
 
     // One ownership/eligibility predicate for the current original reader
     // and the read-only schema32 candidate review. No schema32 writer enabled.
-    private const string PlainEligibility = """
+    private const string PlainOwnerEligibility = """
           AND c.kind=N'kp' AND c.stage_of IS NULL AND c.base_contract_id IS NULL
           AND c.company_id IS NULL AND c.form IN (N'',N'kp')
           {{lockPredicate}} AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
-          AND p.parent_id IS NULL AND p.stage_src IS NULL
           AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
+        """;
+    private const string PlainEligibility = PlainOwnerEligibility + " " + """
+          AND p.parent_id IS NULL AND p.stage_src IS NULL
           AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
@@ -38,6 +40,21 @@ internal static class SqlPlainPositionRead
           AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)
         """;
 
+
+    // The old note DML changes only positions.note. Allow a full KP's
+    // own roots/components, even with procurement or stage allocation,
+    // without granting any financial or structural capability.
+    internal const string EstimateNotePositionEligibility = """
+          AND p.stage_src IS NULL
+          AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions np
+              WHERE np.id=p.parent_id AND np.system_id=p.system_id
+                AND np.parent_id IS NULL AND np.stage_src IS NULL AND ISNULL(np.out_of_kp,0)=0))
+          AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
+        """;
+    private const string EstimateNoteEligibility = PlainOwnerEligibility + " " + EstimateNotePositionEligibility;
 
     private const string Schema32NoteEligibility = "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") " + """
         AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0
@@ -49,9 +66,13 @@ internal static class SqlPlainPositionRead
     // batch. The caller has already checked exact owned fixture provenance.
     internal static IReadOnlyList<SqlNoteWriteBaseline> ReadSchema32Notes(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
-        SqlFeedProjectionBudget? budget = null, string field = "note")
+        SqlFeedProjectionBudget? budget = null, string field = "note",
+        bool estimateNoteOnly = false, bool allowIneligible = false)
     {
         field = SqlNoteWriteBaseline.RequireTextField(field, schema32Fixture: true);
+        if (estimateNoteOnly && field != "note" ||
+            allowIneligible && (!estimateNoteOnly || tx.IsolationLevel != IsolationLevel.Snapshot))
+            throw new ArgumentException("Only a displayed note-only Snapshot may omit ineligible targets.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         if (!ReferenceEquals(tx.Connection, conn) ||
             tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
@@ -62,8 +83,11 @@ internal static class SqlPlainPositionRead
         // Retain only the matching rule/range through write commit; ordinary
         // Snapshot reads must keep their nonblocking versioned semantics.
         var tagHint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
-        var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
-            .Replace("{{extra}}", field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
+        var template = WithSchema32Eligibility(estimateNoteOnly
+                ? CandidateSql.Replace(PlainEligibility, EstimateNoteEligibility, StringComparison.Ordinal)
+                : CandidateSql).Replace("{{value}}", "p.[" + field + "]")
+            .Replace("{{extra}}", estimateNoteOnly ? ",p.parent_id" :
+                field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
             .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0" +
                 (field is "cost_note" or "cost_color" ? "" : " AND c.locked=0"));
         var textBudget = budget ?? new SqlFeedProjectionBudget();
@@ -74,8 +98,9 @@ internal static class SqlPlainPositionRead
                 textBudget.Charge(reader, 6);
                 if (field == "basis" && !BasisAllowed(reader, 11, textBudget))
                     throw new SqlWriteDependencyException("У этой формы сметы нет колонки «Обоснование».");
-                return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true, field: field);
-            }, null, token);
+                return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true, field: field,
+                    parentOrdinal: estimateNoteOnly ? 11 : null, estimateNoteOnly: estimateNoteOnly);
+            }, null, token, allowIneligible: allowIneligible);
     }
 
     internal static bool BasisAllowed(SqlDataReader reader, int rulesOrdinal, SqlFeedProjectionBudget budget)
@@ -412,7 +437,8 @@ internal static class SqlPlainPositionRead
     }
 
     internal static bool SameIdentity(SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
-        now.Schema32Fixture == before.Schema32Fixture &&
+        now.Schema32Fixture == before.Schema32Fixture && now.EstimateNoteOnly == before.EstimateNoteOnly &&
+        now.ParentId == before.ParentId &&
         now.ProtocolEpoch == before.ProtocolEpoch && now.SystemId == before.SystemId && now.ObjectId == before.ObjectId &&
         now.ContractId == before.ContractId && now.PositionId == before.PositionId &&
         (before.Field == "name" || now.Name.Equals(before.Name)) &&
