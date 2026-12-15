@@ -228,7 +228,8 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("else SetStatus(", resume);
         Assert.DoesNotContain("EnqueueScoped", resume);
         Assert.DoesNotContain("ReconcileOwnedSchema32", resume);
-        Assert.Contains("CompleteScopedBuyAsync(pending, dispatch: false)", resume);
+        Assert.Contains("CompleteScopedBuyAsync(pending) : Task.CompletedTask", resume);
+        Assert.DoesNotContain("CompleteScopedBuyAsync(pending,", resume);
         Assert.Contains("if (!BuyReadAdmissionCurrent || !IsLoaded || _pendingScopedBuy is { Result: null }) return false;", loader);
         Assert.Contains("ReadMovementHistoryOwnedSchema32Async", Read("ProcurementPane.Loading.cs"));
         Assert.Contains("RequireBuyLaunchContinuation(refresh.Snapshot.Cursor)", Read("ProcurementPane.Loading.cs"));
