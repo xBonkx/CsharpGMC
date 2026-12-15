@@ -105,7 +105,20 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", feed);
         Assert.Contains("Mouse.LeftButton == MouseButtonState.Released && !ActGrid.IsMouseCaptureWithin", feed);
         Assert.Contains("loaded.ScopedCursor is not { IsPartial:false } next", feed);
-        Assert.Contains("new ScopedPending(command,input,direction,ScopedReadCursor!)", scoped);
+        Assert.Contains("new ScopedPending(command,input,direction,cursor,_connectionString,nonce,_contractId,_actId,owner)", scoped);
+        var admission=scoped[scoped.IndexOf("private bool ScopedCommandReady",StringComparison.Ordinal)..
+            scoped.IndexOf("private bool ScopedCanSubmit",StringComparison.Ordinal)];
+        Assert.Contains("ScopedReadCursor is { IsPartial:false } cursor",admission);
+        Assert.Contains("observed.IsCompletedContinuationOf(cursor)",admission);
+        Assert.Contains("cursor.IsCompletedContinuationOf(_scopedActLaunchCursor)",admission);
+        Assert.Contains("(_scopedQueue?.PendingCount ?? 0)==0",admission);
+        var begin=scoped[scoped.IndexOf("private Task BeginScopedActWrite",StringComparison.Ordinal)..
+            scoped.IndexOf("private void ScopedWriteClosing",StringComparison.Ordinal)];
+        Assert.Contains("Window.GetWindow(this) is not { IsLoaded:true } owner",begin);
+        Assert.Contains("command.Intent.ClientSessionId!=_scopedSession",begin);
+        Assert.Contains("command.Intent.ProtocolEpoch!=cursor.ProtocolEpoch",begin);
+        Assert.True(begin.IndexOf("_scopedPending=pending;",StringComparison.Ordinal)<
+            begin.IndexOf("RunScopedActWriteAsync(pending,reconcileOnly:false)",StringComparison.Ordinal));
         Assert.Contains("previousHistory?.IsCompletedContinuationOf(pending.Cursor)!=true", scoped);
         var historyMethod=scoped[scoped.IndexOf("internal Task ApplyScopedHistoryAsync",StringComparison.Ordinal)..
             scoped.IndexOf("private Task BeginScopedActWrite",StringComparison.Ordinal)];
@@ -121,6 +134,28 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if(failure is null && !_loadFailed && !readbackContinuous)", scoped);
         var write = scoped[scoped.IndexOf("private async Task RunScopedActWriteAsync", StringComparison.Ordinal)..];
         Assert.Contains("var unknown=reconcileOnly;", write);
+        Assert.Contains("pending.ConnectionString!=_connectionString",write);
+        Assert.Contains("pending.Nonce!=_scopedReadNonce",write);
+        Assert.Contains("pending.ContractId!=_contractId || pending.ActId!=_actId",write);
+        Assert.Contains("ReferenceEquals(pending.Owner,Window.GetWindow(this))",write);
+        Assert.Contains("var cs=pending.ConnectionString;",write);
+        Assert.Contains("var nonce=pending.Nonce;",write);
+        var reserve=write.IndexOf("reservation=_scopedOrder.Reserve();",StringComparison.Ordinal);
+        var transfer=write.IndexOf("completion=_scopedQueue.EnqueueScoped(pending.Command,reservation);",StringComparison.Ordinal);
+        var yield=write.IndexOf("await Task.Yield();",StringComparison.Ordinal);
+        var disable=write.IndexOf("EditorRoot.IsEnabled=false;",StringComparison.Ordinal);
+        Assert.True(reserve>=0 && reserve<transfer && transfer<yield && yield<disable);
+        Assert.Contains("owner.Closing+=ScopedWriteClosing;",write[..reserve]);
+        Assert.Contains("unknown=reservation.HasQueueAdmission;",write[transfer..yield]);
+        Assert.Contains("reservation?.DiscardIfUnused();",write[transfer..yield]);
+        Assert.Contains("unknown=reservation?.HasQueueAdmission==true;",write[transfer..yield]);
+        Assert.Contains("completion.Result is { Saved:false,UnknownCommit:false,ScopedResult:null }",write[transfer..yield]);
+        Assert.Contains("dispatchError=ex;",write[transfer..yield]);
+        Assert.Contains("if(dispatchError is not null)",write[yield..disable]);
+        var reconcile=write.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,pending.Command.Intent)",StringComparison.Ordinal);
+        Assert.True(reconcile>disable);
+        Assert.Contains("if(reconcileOnly || unknown)",write[disable..reconcile]);
+        Assert.DoesNotContain("EnqueueScoped",write[reconcile..]);
         Assert.Contains("applied=receipt.Saved && !receipt.UnknownCommit", write);
         Assert.Contains("receipt.Saved && !applied", write);
         var confirmed = write.IndexOf("applied=true;", StringComparison.Ordinal);
