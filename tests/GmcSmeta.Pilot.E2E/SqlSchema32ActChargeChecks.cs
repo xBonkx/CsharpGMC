@@ -1273,6 +1273,28 @@ internal static class SqlSchema32ActChargeChecks
             linked[0],createdId,[mainRoot])),1m,session);
         var newQtyAck=SqlWriteExecutor.Execute(cs,newQty.Intent,newQty);
         Check(SqlWriteReceipt.IsConfirmed(session,newQty.Intent,newQtyAck),"Created act did not accept ordinary volumes.");
+        var nativeDeleteBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId));
+        var nativeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,nativeDeleteBasis,Guid.NewGuid(),session);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prepared=SqlWriteExecutor.Prepare(nativeDelete.Intent,nativeDelete);
+            var prior=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Native deletion fault requires exact admission.");
+            using var drift=new SqlCommand("UPDATE dbo.act_lines SET qty=qty+0.00000001 WHERE act_id=@act",conn,fault);
+            drift.Parameters.Add("@act",SqlDbType.BigInt).Value=createdId;
+            Check(SqlDmlCount.Execute(drift)==1,"Exact native deletion drift missing.");
+            var rounded=SqlActSignatureCommand.Read(conn,fault,linked[0],createdId,includeAudit:false);
+            Check(rounded.Digest==nativeDeleteBasis.Digest,"Fixture drift must remain invisible in the rounded projection.");
+            var refused=false;
+            try { _=nativeDelete.Apply(conn,fault,nativeDelete.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Изменились точные исходные строки удаляемой КС-2.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Deletion admitted changed native line hidden by rounding.");
+        }
         var newSign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId)),true);
         Check(SqlWriteReceipt.IsConfirmed(session,newSign.Intent,ExecuteSignature(newSign)),"Created act did not sign.");
         try
@@ -1288,6 +1310,14 @@ internal static class SqlSchema32ActChargeChecks
             Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId)),Guid.NewGuid(),session);
         var delayedDeletedCharge=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],createdId,
             SqlActChargeField.Pnr)),14m,peer);
+        var beforeDeleteFault=Creation(linked[0]).Scope;
+        RefuseLifecycleAuditCollateral(delete,delete.Intent,
+            "UPDATE a SET pnr_amount=ISNULL(a.pnr_amount,0)+1 FROM dbo.acts a WHERE a.id="+
+            linked[3].ToString(System.Globalization.CultureInfo.InvariantCulture)+
+            " AND EXISTS(SELECT 1 FROM inserted i WHERE i.entity=N'act' AND i.action=N'delete')",
+            "Удаление КС-2 изменило соседние акты или юридические связи.");
+        Check(SqlServerKsContractScope.MatchesGroupWrite(beforeDeleteFault,Creation(linked[0]).Scope),
+            "Rejected deletion changed surviving legal acts.");
         var deleted=Lifecycle(delete);
         Check(SqlWriteReceipt.IsConfirmed(session,delete.Intent,deleted) && Lifecycle(delete).AlreadyRecorded &&
             Creation(linked[0]).Scope.Acts.All(a=>a.Id!=createdId) &&
@@ -1396,6 +1426,25 @@ internal static class SqlSchema32ActChargeChecks
             GmcSmeta.Core.Domain.KsWorkspaceProjection.Build(orderedBasis.Scope.Acts)
                 .Single(g=>g.Key=="1").Acts.Select(a=>a.Id).SequenceEqual(members.Reverse()),
             "KS-3 order or replay mismatch.");
+        // A natural KS-3 may have order metadata without explicit membership.
+        var orderOnlyCreate=Create(Creation(linked[0]),session);
+        var orderOnlyAck=Lifecycle(orderOnlyCreate);
+        Check(SqlWriteReceipt.IsConfirmed(session,orderOnlyCreate.Intent,orderOnlyAck),"Ordered draft fixture creation failed.");
+        var orderOnlyId=Await(orderOnlyCreate.ReadConfirmedCreatedIdAsync(cs,session,orderOnlyAck));
+        var orderedIds=members.Reverse().Append(orderOnlyId).ToArray();
+        GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Order,"1",orderedIds,session));
+        var orderOnlyBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],orderOnlyId));
+        Check(orderOnlyBasis.Header.Identity.ExplicitGroup is null && orderOnlyBasis.LegalScope is not null,
+            "Natural ordered draft lacked exact deletion scope.");
+        var orderOnlyDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,orderOnlyBasis,Guid.NewGuid(),session);
+        var orderOnlyResult=Lifecycle(orderOnlyDelete);
+        var orderOnlyAfter=GroupBasis(linked[0]);
+        Check(SqlWriteReceipt.IsConfirmed(session,orderOnlyDelete.Intent,orderOnlyResult) &&
+            orderOnlyResult.Receipt!.Changes.Count==2 &&
+            orderOnlyAfter.Ledger==orderedBasis.Ledger &&
+            SqlServerKsExplicitGroups.ParseOrder(orderOnlyAfter.Order)["1"].SequenceEqual(members.Reverse()) &&
+            orderOnlyAfter.Scope.Acts.All(a=>a.Id!=orderOnlyId),
+            "Order-only deletion rewrote the explicit ledger or left a deleted member.");
         var deductionsGroup=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Deductions,"1",members,
             session,deductions:new(1m,2m));
         var deductionAck=GroupApplied(deductionsGroup);
