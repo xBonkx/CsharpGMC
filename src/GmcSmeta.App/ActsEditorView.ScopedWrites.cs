@@ -175,8 +175,9 @@ public partial class ActsEditorView
         // section only when the corresponding modal command is requested.
         var extraDeletion=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind) &&
             sheet.Form.Length==0 && string.IsNullOrEmpty(details.SectionAmountsJson);
-        var extras=extraDeletion &&
-            !sheet.Positions.Any(p=>p.OutOfKp && p.LineId is not null && p.LineFormula?.Contains('@')==true);
+        // Linked extras no longer disable name/price/order. Their native
+        // formulas are validated on the same captured extra original.
+        var extras=extraDeletion;
         return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,extras,extraDeletion);
     }
 
