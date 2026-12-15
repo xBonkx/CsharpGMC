@@ -172,7 +172,8 @@ internal static class SqlSchema32FinancialFieldsChecks
         // preserve each other's independent edits and exact inverse.
         SqlTotalsArticleOriginal LegalArticles(int doc) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
-                (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,doc,ct),default)
+                (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,doc,
+                    doc==legal[1].Document?"dop":"main",ct),default)
                 .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         var legalMainArticles=LegalArticles(legal[0].Document);
         var legalAnnexArticles=LegalArticles(legal[1].Document);
