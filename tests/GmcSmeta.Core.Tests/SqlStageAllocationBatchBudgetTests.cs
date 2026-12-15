@@ -43,6 +43,29 @@ public sealed class SqlStageAllocationBatchBudgetTests
     }
 
     [Fact]
+    public void RestDigestChecksTextBeforeMaterializationWithoutChangingNativeRow()
+    {
+        using var table = new DataTable();
+        table.Columns.Add("id", typeof(long));
+        table.Columns.Add("note", typeof(string));
+        table.Columns.Add("formula", typeof(string));
+        table.Rows.Add(1L, "  ё  ", DBNull.Value);
+        table.Rows.Add(2L, new string('x', SqlWriteBinaryCodec.MaxTextLength + 1), "");
+        using var reader = table.CreateDataReader();
+        var fields = new object[reader.FieldCount];
+        Assert.True(reader.Read());
+        SqlStageCreationCommand.ReadRestDigestRow(reader, fields, [1, 2]);
+        Assert.Equal(1L, fields[0]);
+        Assert.Equal("  ё  ", fields[1]);
+        Assert.Null(fields[2]);
+        var old = fields.ToArray();
+        Assert.True(reader.Read());
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlStageCreationCommand.ReadRestDigestRow(reader, fields, [1, 2]));
+        Assert.Equal(old, fields); // oversized text rejected before GetValues
+    }
+
+    [Fact]
     public void BudgetReservesEverySeparateDependencyAndCountsBothNativeFields()
     {
         const int dependencies=2; // source row + full group
