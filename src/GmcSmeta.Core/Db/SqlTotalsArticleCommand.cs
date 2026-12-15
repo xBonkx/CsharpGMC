@@ -181,6 +181,7 @@ public sealed class SqlTotalsArticleOriginal
         StageGroup && StageGroupAllocated && !StageHasTarget && !LegalHasActs &&
         LegalOwner is { StageOf: not null, ParentKind: "kp" } &&
         Locked.Equals(SqlWriteValue.From(false)) &&
+        SmrMode.Value is ("sum" or "pos" or "percent" or "systems") &&
         (article == SqlTotalsArticle.TransportAmount ||
             article == SqlTotalsArticle.SmrAmount && SmrMode.Value is "sum" ||
             article == SqlTotalsArticle.SmrPercent && SmrMode.Value is "percent");
