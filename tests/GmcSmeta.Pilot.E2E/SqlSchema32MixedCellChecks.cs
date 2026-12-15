@@ -335,8 +335,11 @@ internal static class SqlSchema32MixedCellChecks
                 x.Key.Field==SqlProcurementField.OrderRef).All(x=>x.Value.SameEvidence(P(x.Key.PositionId,x.Key.Field))),
             "Stale request source was marked or partially changed.");
         PeerProc(procurementRow,SqlProcurementField.Note,(string)requestNote.Value.Value!);
-        var supplierInverse=requestSupplier.CreateInverse(session,supplierAck,Guid.NewGuid());
-        Applied(supplierInverse.Intent,supplierInverse);
+        if(requestSupplier.Intent.Changes.Any(c=>!c.Expected.Equals(c.Desired)))
+        {
+            var supplierInverse=requestSupplier.CreateInverse(session,supplierAck,Guid.NewGuid());
+            Applied(supplierInverse.Intent,supplierInverse);
+        }
         Pass("s1_schema32_supplier_request_native_source_and_inverse");
         return new(outcomes.ToArray(),redo,Two("delayed note","77"));
     }
