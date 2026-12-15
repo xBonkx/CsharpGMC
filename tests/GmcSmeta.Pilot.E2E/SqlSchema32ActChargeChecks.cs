@@ -679,8 +679,9 @@ internal static class SqlSchema32ActChargeChecks
         var preciseFormula=Formula(Graph(),session,new SqlServerActs.ActQuantityEdit(missing,0m,preciseExpression,false));
         var preciseFormulaAck=Queue(preciseFormula);
         var preciseGraph=Graph();
-        Check(preciseGraph.Rows.Single(r=>r.PositionId==missing) is {Formula:var preciseText,Quantity:var preciseQty} &&
-            preciseText==preciseExpression && preciseQty.Equals(SqlWriteValue.From(0.333333333333d)),
+        var preciseRow=preciseGraph.Rows.Single(r=>r.PositionId==missing);
+        var preciseQty=preciseRow.Quantity;
+        Check(preciseRow.Formula==preciseExpression && preciseQty.Equals(SqlWriteValue.From(0.333333333333d)),
             "Formula output lost native precision.");
         var preciseClear=Formula(preciseGraph,session,new SqlServerActs.ActQuantityEdit(missing,0.333333333333m,"",false));
         var preciseClearAck=Queue(preciseClear);
@@ -1822,8 +1823,17 @@ internal static class SqlSchema32ActChargeChecks
         LinkedApply(linkedPrivateRedo.CreateInverse(session,linkedPrivateRedoAck,Guid.NewGuid()));
         // Positive linked formula whose source becomes zero removes only the
         // dependent private extra, including its globally checked identity.
-        var zeroGraphExtra=AddExtra("R03 linked zero probe",session);
+        var zeroGraphExtra=SqlActExtraCommand.Add(nonce,ExtraBasis(),"R03 linked zero probe","шт",
+            preciseHistoricalQty,10.5m,Guid.NewGuid(),session);
         var zeroGraphId=Await(zeroGraphExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(zeroGraphExtra)));
+        var rawPrivateBefore=ExtraEditGraph(zeroGraphId);
+        Check(rawPrivateBefore.LinkedExtraEvidence!.Positions.Single(p=>p.Id==zeroGraphId).Qty==(double)preciseHistoricalQty,
+            "Private native aggregate fixture was rounded.");
+        var rawPrivateEdit=EditGraphExtra(rawPrivateBefore,zeroGraphId,linkedPrivateFormula,session);
+        var rawPrivateAck=LinkedApply(rawPrivateEdit);
+        LinkedApply(rawPrivateEdit.CreateInverse(session,rawPrivateAck,Guid.NewGuid()));
+        Check(ExtraGraphDigest(ExtraEditGraph(zeroGraphId))==ExtraGraphDigest(rawPrivateBefore),
+            "Private aggregate inverse rounded its original native Add quantity.");
         var zeroSource=Formula(ExtraGraph(),session,new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
         LinkedApply(zeroSource);
         var mixedExtra=AddExtra("R05 mixed selection",session);
