@@ -548,7 +548,11 @@ public partial class ProcurementPane
                 }
                 if (ack.UnknownCommit) result = null;
             }
-            if (result is null || result.State == SqlWriteExecutionState.Unconfirmed)
+            var queriedJournal = result is not { HasConsistentEvidence: true } ||
+                result.State == SqlWriteExecutionState.Unconfirmed ||
+                result.State == SqlWriteExecutionState.ConfirmedApplied &&
+                    !SqlWriteReceipt.IsConfirmed(_scopedBuySession, pending.Command.Intent, result);
+            if (queriedJournal)
                 result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
             if (SqlWriteReceipt.IsConfirmed(_scopedBuySession, pending.Command.Intent, result))
             {
@@ -568,9 +572,12 @@ public partial class ProcurementPane
                     !await ReloadAsync(preserveStatus: true))
                     SetStatus("SQL подтвердил запись. Используйте «Сверить запись закупок».");
             }
-            else if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
+            else if (result is { HasConsistentEvidence: true } &&
+                (result.State == SqlWriteExecutionState.ConfirmedFenced ||
+                    dispatch is not null && !queriedJournal && result.State == SqlWriteExecutionState.Rejected))
             {
-                // A proven CAS conflict invalidates this exact inverse chain.
+                // A rejected journal query does not prove that the earlier COMMIT failed.
+                // Only a proven direct CAS conflict invalidates this exact inverse chain.
                 // Keep history on unrelated refusals; never rebase an inverse on peer data.
                 var inverseConflict = pending.Direction != 0 &&
                     result.State == SqlWriteExecutionState.Rejected && result.HasConsistentEvidence &&
