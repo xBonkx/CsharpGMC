@@ -29,13 +29,18 @@ public partial class ActsEditorView
     private readonly OrderedWriteGate _scopedOrder=new();
     private sealed record ScopedHistory(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result);
     private readonly List<ScopedHistory> _scopedUndo=new(), _scopedRedo=new();
-    private sealed record ScopedPending(SqlWritePreparedCommand Command,string Input,int Direction,SqlWriteFeedCursor Cursor);
+    private sealed record ScopedPending(SqlWritePreparedCommand Command,string Input,int Direction,SqlWriteFeedCursor Cursor,
+        string ConnectionString,string Nonce,int ContractId,long ActId,Window Owner);
     private ScopedPending? _scopedPending;
     internal Task? ScopedWriteCompletion { get; private set; }
 
     private bool ScopedCommandReady => _scopedEditable && _scopedReadNonce is not null &&
-        ScopedReadCursor is not null && _scopedPending is null &&
-        IsLoaded && IsVisible && !_building && !_loadingAct && !_loadFailed && !ActWritePending && !_exportInProgress;
+        ScopedReadCursor is { IsPartial:false } cursor && _scopedActFeedCursor is { IsPartial:false } observed &&
+        observed.IsCompletedContinuationOf(cursor) &&
+        (_scopedActLaunchCursor is null || cursor.IsCompletedContinuationOf(_scopedActLaunchCursor)) &&
+        _scopedPending is null && (_scopedQueue?.PendingCount ?? 0)==0 &&
+        IsLoaded && IsVisible && !_building && !_loadingAct && !_actLoadRequired && !_loadFailed &&
+        !ActWritePending && !_exportInProgress;
     private bool ScopedCanSubmit => ScopedCommandReady && _scopedInputs is not null && !_signed;
     private bool ScopedSignatureCanSubmit => ScopedCommandReady && _scopedInputs?.Signature is not null;
     private bool ScopedCreateCanSubmit => ScopedCommandReady && _scopedCreationEnabled;
@@ -524,11 +529,13 @@ public partial class ActsEditorView
             SqlActLifecycleCommand lifecycle=>lifecycle.IsCreation ? ScopedCreateCanSubmit : ScopedDeleteCanSubmit,
             _=>ScopedCanSubmit
         };
-        if(!ready ||
-            command.Intent.ProtocolEpoch!=ScopedReadCursor!.ProtocolEpoch ||
-            command.Intent.ClientSessionId!=_scopedSession)
+        if(!ready || ScopedReadCursor is not { IsPartial:false } cursor ||
+            _scopedReadNonce is not { } nonce || _contractId<=0 ||
+            command.Intent.ProtocolEpoch!=cursor.ProtocolEpoch ||
+            command.Intent.ClientSessionId!=_scopedSession ||
+            Window.GetWindow(this) is not { IsLoaded:true } owner)
             throw new InvalidOperationException("Контекст S-01 изменился. Обновите КС.");
-        var pending=new ScopedPending(command,input,direction,ScopedReadCursor!);
+        var pending=new ScopedPending(command,input,direction,cursor,_connectionString,nonce,_contractId,_actId,owner);
         _scopedPending=pending;
         return ScopedWriteCompletion=RunScopedActWriteAsync(pending,reconcileOnly:false);
     }
@@ -542,33 +549,64 @@ public partial class ActsEditorView
 
     private async Task RunScopedActWriteAsync(ScopedPending pending,bool reconcileOnly)
     {
-        if(!ReferenceEquals(_scopedPending,pending) || _inSave || _scopedReadNonce is not { } nonce) return;
-        var cs=_connectionString;
-        var actId=_actId;
+        if(!ReferenceEquals(_scopedPending,pending) || _inSave) return;
+        if(pending.ConnectionString!=_connectionString || pending.Nonce!=_scopedReadNonce ||
+            pending.ContractId!=_contractId || pending.ActId!=_actId ||
+            !pending.Owner.IsLoaded || !ReferenceEquals(pending.Owner,Window.GetWindow(this)))
+        {
+            SetStatus("Изменился исходный владелец операции S-01. Не повторяйте ввод.",true);
+            return;
+        }
+        var cs=pending.ConnectionString;
+        var nonce=pending.Nonce;
+        var actId=pending.ActId;
         var previousHistory=_scopedHistoryCursor;
         var reloadId=actId;
         long selectPosition=0;
-        var owner=Window.GetWindow(this);
+        var owner=pending.Owner;
         _inSave=true;
-        if(owner is not null) owner.Closing+=ScopedWriteClosing;
+        owner.Closing+=ScopedWriteClosing;
         string? failure=null;
         var unknown=reconcileOnly;
         var applied=false;
         var historyUnavailable=false;
         try
         {
-            // Let the real WPF cell finish committing before disabling it.
+            // The input action owns the reservation synchronously. SQL runs
+            // on the existing FIFO worker; only visual disabling is deferred
+            // until the WPF cell has finished committing.
+            Task<ContractCellSaveQueue.Receipt>? completion=null;
+            if(!reconcileOnly)
+            {
+                var epoch=pending.Cursor.ProtocolEpoch;
+                _scopedQueue ??=new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedSession,epoch,
+                    command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
+                OrderedWriteGate.Ticket? reservation=null;
+                try
+                {
+                    reservation=_scopedOrder.Reserve();
+                    completion=_scopedQueue.EnqueueScoped(pending.Command,reservation);
+                    unknown=reservation.HasQueueAdmission;
+                }
+                catch
+                {
+                    reservation?.DiscardIfUnused();
+                    unknown=reservation?.HasQueueAdmission==true;
+                    throw;
+                }
+                // A synchronous refusal without a SQL result never crossed
+                // the transport, even if the FIFO already owns the ticket.
+                if(completion.IsCompletedSuccessfully &&
+                    completion.Result is { Saved:false,UnknownCommit:false,ScopedResult:null })
+                    unknown=false;
+            }
             await Task.Yield();
             EditorRoot.IsEnabled=false;
             SetStatus(reconcileOnly ? "Сверка SQL COMMIT…" : "Сохранение КС-2 · S-01…");
             SqlWriteExecutionResult? result=null;
             if(!reconcileOnly)
             {
-                var epoch=pending.Command.Intent.ProtocolEpoch!.Value;
-                _scopedQueue ??=new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedSession,epoch,
-                    command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
-                unknown=true; // the original intent may now reach SQL
-                var receipt=await _scopedQueue.EnqueueScoped(pending.Command,_scopedOrder.Reserve());
+                var receipt=await completion!;
                 result=receipt.ScopedResult;
                 applied=receipt.Saved && !receipt.UnknownCommit && result is not null &&
                     SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,result);
@@ -683,7 +721,7 @@ public partial class ActsEditorView
         finally
         {
             _inSave=false;
-            if(owner is not null) owner.Closing-=ScopedWriteClosing;
+            owner.Closing-=ScopedWriteClosing;
         }
         // The authoritative Snapshot replaces the display only after the
         // physical queue drains. Unknown outcomes keep the editor locked.
@@ -706,7 +744,7 @@ public partial class ActsEditorView
             return;
         }
         SetStatus("S-01: "+failure,true);
-        ShowActRecoveryText($"Договор ID {_contractId}, КС-2 ID {actId}\n"+
+        ShowActRecoveryText($"Договор ID {pending.ContractId}, КС-2 ID {actId}\n"+
             $"Операция {pending.Command.Intent.OperationId:N}\n{failure}\n"+
             (applied ? "Запись подтверждена SQL. Не повторяйте ввод; обновите данные.\n" :
                 unknown ? "Не повторяйте ввод до сверки COMMIT.\n" : "Сравните с серверными данными перед повторным вводом.\n")+
