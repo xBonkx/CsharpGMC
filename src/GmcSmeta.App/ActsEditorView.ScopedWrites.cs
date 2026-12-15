@@ -576,31 +576,37 @@ public partial class ActsEditorView
             // on the existing FIFO worker; only visual disabling is deferred
             // until the WPF cell has finished committing.
             Task<ContractCellSaveQueue.Receipt>? completion=null;
+            Exception? dispatchError=null;
             if(!reconcileOnly)
             {
-                var epoch=pending.Cursor.ProtocolEpoch;
-                _scopedQueue ??=new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedSession,epoch,
-                    command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
                 OrderedWriteGate.Ticket? reservation=null;
                 try
                 {
+                    var epoch=pending.Cursor.ProtocolEpoch;
+                    _scopedQueue ??=new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedSession,epoch,
+                        command=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(cs,command))));
                     reservation=_scopedOrder.Reserve();
                     completion=_scopedQueue.EnqueueScoped(pending.Command,reservation);
                     unknown=reservation.HasQueueAdmission;
+                    // A synchronous refusal without a SQL result never crossed
+                    // the transport, even if the FIFO already owns the ticket.
+                    if(completion.IsCompletedSuccessfully &&
+                        completion.Result is { Saved:false,UnknownCommit:false,ScopedResult:null })
+                        unknown=false;
                 }
-                catch
+                catch(Exception ex)
                 {
                     reservation?.DiscardIfUnused();
                     unknown=reservation?.HasQueueAdmission==true;
-                    throw;
+                    dispatchError=ex;
                 }
-                // A synchronous refusal without a SQL result never crossed
-                // the transport, even if the FIFO already owns the ticket.
-                if(completion.IsCompletedSuccessfully &&
-                    completion.Result is { Saved:false,UnknownCommit:false,ScopedResult:null })
-                    unknown=false;
             }
             await Task.Yield();
+            // Even pre-admission failure must not reload the grid reentrantly
+            // inside CellEditEnding. Retain the captured raw input for recovery.
+            if(dispatchError is not null)
+                throw new InvalidOperationException(unknown ? "Исход отправки не подтверждён." : "Правка не отправлена.",
+                    dispatchError);
             EditorRoot.IsEnabled=false;
             SetStatus(reconcileOnly ? "Сверка SQL COMMIT…" : "Сохранение КС-2 · S-01…");
             SqlWriteExecutionResult? result=null;
