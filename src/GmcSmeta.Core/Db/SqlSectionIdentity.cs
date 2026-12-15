@@ -34,8 +34,9 @@ internal sealed record SqlSectionIdentity(long ContractId,long ObjectId,Guid Pro
             budget?.Charge(reader,offset+i);
             return reader.IsDBNull(offset+i)?null:reader.GetString(offset+i);
         }
+        string RequiredText(int i)=>Text(i) ?? throw new InvalidDataException("Missing native document identity.");
         return new(contractId,SqlInteger.ReadInt64(reader,offset+1),reader.GetGuid(offset),
-            Text(2)!,Text(3)!,Id(4),Id(5),Id(6),Text(7)!,
+            RequiredText(2),RequiredText(3),Id(4),Id(5),Id(6),RequiredText(7),
             Text(8),Text(9),Text(10),SqlFlag.Read(reader,offset+11),true,Id(12),Text(13),Id(14));
     }
 
