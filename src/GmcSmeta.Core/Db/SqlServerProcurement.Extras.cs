@@ -177,8 +177,27 @@ public static partial class SqlServerProcurement
         if (rev is null) return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return SqlServerDatabase.SaveResult.Fail("Данные изменены. Обновите закупки.", rev);
+        if (!ApplyEditExtra(conn, tx, contractId, positionId, name.Trim(), unit.Trim(), (double)qty,
+            qty.ToString("0.######", CultureInfo.InvariantCulture)))
+            return SqlServerDatabase.SaveResult.Fail("Докупленная позиция не найдена, участвует в КС или документ заблокирован.", rev);
+        var next = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return new SqlServerDatabase.SaveResult(true, null, next);
+    }
+
+    // Same eligibility predicates and audit for both transaction owners.
+    // The scoped caller freezes and compares native originals first.
+    private static bool ApplyEditExtra(SqlConnection conn, SqlTransaction tx, int contractId, long positionId,
+        string name, string unit, double qty, string auditQuantity, IReadOnlySet<string>? changedFields = null)
+    {
+        if (!ReferenceEquals(tx.Connection, conn)) throw new InvalidOperationException("Требуется активная транзакция.");
+        var fields = new[] { "name", "unit", "qty" };
+        if (changedFields is not null && (changedFields.Count == 0 || changedFields.Any(f => !fields.Contains(f))))
+            throw new ArgumentException("Некорректный состав изменения закупки.");
+        var assignments = string.Join(",", fields.Where(f => changedFields is null || changedFields.Contains(f))
+            .Select(f => f + "=@" + f));
         using (var cmd = new SqlCommand(
-            "UPDATE p SET name=@name,unit=@unit,qty=@qty FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
+            "UPDATE p SET " + assignments + " FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.systems sy ON sy.id=p.system_id " +
             "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
@@ -187,13 +206,12 @@ public static partial class SqlServerProcurement
             "AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=p.id) " +
             "AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a JOIN dbo.positions ch ON ch.id=a.position_id WHERE ch.parent_id=p.id)", conn, tx))
         {
-            cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name.Trim();
-            cmd.Parameters.Add("@unit", SqlDbType.NVarChar, 32).Value = unit.Trim();
-            cmd.Parameters.Add("@qty", SqlDbType.Float).Value = (double)qty;
+            cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name;
+            cmd.Parameters.Add("@unit", SqlDbType.NVarChar, 32).Value = unit;
+            cmd.Parameters.Add("@qty", SqlDbType.Float).Value = qty;
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (cmd.ExecuteNonQuery() != 1)
-                return SqlServerDatabase.SaveResult.Fail("Докупленная позиция не найдена, участвует в КС или документ заблокирован.", rev);
+            if (SqlDmlCount.Execute(cmd) != 1) return false;
         }
         using (var log = new SqlCommand(
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
@@ -202,13 +220,12 @@ public static partial class SqlServerProcurement
             log.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
-                "вне КП: " + name.Trim() + ", " + qty.ToString("0.######", CultureInfo.InvariantCulture);
+                "вне КП: " + name + ", " + auditQuantity;
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Запись журнала изменения не подтверждена.");
         }
-        var next = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, next);
+        return true;
     }
 
     /// <summary>Single-row compatibility entrypoint shares the strict atomic bulk checks.</summary>
