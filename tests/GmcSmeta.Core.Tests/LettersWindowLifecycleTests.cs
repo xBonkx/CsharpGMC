@@ -12,6 +12,22 @@ public sealed class LettersWindowLifecycleTests
     }
 
     [Fact]
+    public void LetterSendingReadsNativeAfterImageAndOnlyPublishesAfterCommit()
+    {
+        var source = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
+        var insert = source.IndexOf("INSERT INTO dbo.gmc_letter_sending", StringComparison.Ordinal);
+        var verify = source.IndexOf("VerifySendingAfterImage(conn, tx, document.Id, sent, sentDay)", StringComparison.Ordinal);
+        var commit = source.IndexOf("CommitPreservingArchive(tx)", insert, StringComparison.Ordinal);
+        Assert.True(insert >= 0 && insert < verify && verify < commit);
+
+        var mark = source[source.IndexOf("public void MarkSent(", StringComparison.Ordinal)..];
+        Assert.Contains("var pending = document.PrepareSave(appendRelease: false);", mark);
+        Assert.DoesNotContain("try { Save(document);", mark);
+        var save = mark.IndexOf("Save(pending);", StringComparison.Ordinal);
+        Assert.True(save >= 0 && save < mark.IndexOf("document.Sent = pending.Sent;", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void LetterMutationsRecheckLegacyAdmissionInsideBothWriteTransactions()
     {
         var save = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));

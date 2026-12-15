@@ -225,8 +225,42 @@ internal static class Program
             forged.Sent = new LetterSending { Date = forged.Date, Channel = "ЭДО", Destination = "Заказчик", Release = relPath };
             Expect<InvalidOperationException>(() => sql.Save(forged), "direct Save must not bypass release fingerprint");
             Check(sql.Get(primary.Id).Sent is null, "invalid send must not reach DB");
+            var revisionBeforeSend = releaseDocument.Revision;
+            using (var probe = new SqlConnection(connection))
+            {
+                probe.Open();
+                using (var install = new SqlCommand("""
+                    CREATE TRIGGER dbo.test_letter_sending_after_insert ON dbo.gmc_letter_sending AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE s SET destination=s.destination + N' '
+                        FROM dbo.gmc_letter_sending s INNER JOIN inserted i ON i.letter_id=s.letter_id;
+                    END
+                    """, probe))
+                    install.ExecuteNonQuery();
+                try
+                {
+                    Expect<DBConcurrencyException>(
+                        () => sql.MarkSent(releaseDocument, releaseDocument.Date, "ЭДО", "Заказчик", relPath),
+                        "sending must roll back when a trigger alters even one trailing code unit");
+                    Check(releaseDocument.Sent is null && releaseDocument.Revision == revisionBeforeSend &&
+                        sql.Get(primary.Id).Sent is null && sql.Get(primary.Id).Revision == revisionBeforeSend &&
+                        sql.ReadHistory(primary.Id).All(h => h.Revision <= revisionBeforeSend),
+                        "sending rollback must preserve the editor state, SQL revision and history");
+                    using var read = new SqlCommand(
+                        "SELECT COUNT(*) FROM dbo.gmc_letter_sending WHERE letter_id=@id", probe);
+                    read.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = primary.Id;
+                    Check((int)read.ExecuteScalar()! == 0, "sending row survived rollback");
+                }
+                finally
+                {
+                    using var remove = new SqlCommand("DROP TRIGGER dbo.test_letter_sending_after_insert", probe);
+                    remove.ExecuteNonQuery();
+                }
+            }
             sql.MarkSent(releaseDocument, releaseDocument.Date, "ЭДО", "Заказчик", relPath);
-            Check(sql.Get(primary.Id).Status == "Отправлено", "sending status was not committed");
+            Check(sql.Get(primary.Id).Status == "Отправлено" && releaseDocument.Sent?.Release == relPath &&
+                releaseDocument.Revision == revisionBeforeSend + 1, "sending status was not committed and published");
             passed++;
 
             var sent = sql.Get(primary.Id);

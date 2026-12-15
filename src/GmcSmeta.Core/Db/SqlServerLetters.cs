@@ -479,21 +479,40 @@ END;
             cmd.Parameters.AddWithValue("@combined", release.Combined);
             cmd.ExecuteNonQuery();
         }
-        if (existing?.Sent is null && document.Sent is not null)
+        if (existing?.Sent is null && document.Sent is { } sent)
         {
+            var sentDay = LettersRules.ParseDate(sent.Date);
             using var cmd = new SqlCommand("INSERT INTO dbo.gmc_letter_sending " +
                 "(letter_id,date_sent,channel,destination,release_path) " +
                 "VALUES (@id,@date,@channel,@destination,@release)", conn, tx);
             cmd.Parameters.AddWithValue("@id", document.Id);
-            cmd.Parameters.Add("@date", SqlDbType.Date).Value = LettersRules.ParseDate(document.Sent.Date);
-            cmd.Parameters.AddWithValue("@channel", document.Sent.Channel);
-            cmd.Parameters.AddWithValue("@destination", document.Sent.Destination);
-            cmd.Parameters.AddWithValue("@release", document.Sent.Release);
+            cmd.Parameters.Add("@date", SqlDbType.Date).Value = sentDay;
+            cmd.Parameters.AddWithValue("@channel", sent.Channel);
+            cmd.Parameters.AddWithValue("@destination", sent.Destination);
+            cmd.Parameters.AddWithValue("@release", sent.Release);
             cmd.ExecuteNonQuery();
+            VerifySendingAfterImage(conn, tx, document.Id, sent, sentDay);
         }
         CommitPreservingArchive(tx);
         document.Revision = rev;
         original.AcceptSaved(document);
+    }
+
+    private static void VerifySendingAfterImage(SqlConnection conn, SqlTransaction tx, Guid id,
+        LetterSending sent, DateTime sentDay)
+    {
+        // Read the physical row after trigger execution on the same connection/transaction.
+        using var cmd = new SqlCommand(
+            "SELECT date_sent,channel,destination,release_path FROM dbo.gmc_letter_sending WHERE letter_id=@id",
+            conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = id;
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read() || reader.GetDateTime(0) != sentDay ||
+            !string.Equals(reader.GetString(1), sent.Channel, StringComparison.Ordinal) ||
+            !string.Equals(reader.GetString(2), sent.Destination, StringComparison.Ordinal) ||
+            !string.Equals(reader.GetString(3), sent.Release, StringComparison.Ordinal) ||
+            reader.Read())
+            throw new DBConcurrencyException("Учёт отправки не совпал с внесёнными данными. Запись отменена.");
     }
 
     public void MarkSent(LetterDocument document, string date, string channel, string destination, string releasePath)
@@ -502,15 +521,17 @@ END;
         LettersRules.ParseDate(date);
         if (string.IsNullOrWhiteSpace(channel) || string.IsNullOrWhiteSpace(destination))
             throw new ArgumentException("Укажите способ отправки и получателя.");
-        var previousStatus = document.Status;
-        document.Status = "Отправлено";
-        document.Sent = new LetterSending
+        // A failed or unacknowledged commit must not publish the attempted status to the editor.
+        var pending = document.PrepareSave(appendRelease: false);
+        pending.Status = "Отправлено";
+        pending.Sent = new LetterSending
         {
             Date = date, Channel = channel.Trim(), Destination = destination.Trim(), Release = releasePath
         };
-        try { Save(document); }
-        catch (LetterCommitUncertainException) { throw; }
-        catch { document.Status = previousStatus; document.Sent = null; throw; }
+        Save(pending);
+        document.AcceptSaved(pending);
+        document.Status = pending.Status;
+        document.Sent = pending.Sent;
     }
 
 
