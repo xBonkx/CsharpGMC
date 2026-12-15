@@ -360,11 +360,12 @@ public partial class EstimateView
             {
                 var owner = _scopedCursor;
                 var displayed = _estimate;
+                var kind = _doc.Kind;
                 if (owner is null || displayed is null) return;
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
                     var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, owner);
-                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, cursor, ct);
+                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, cursor, ct);
                 }, token);
                 // Release the SQL Snapshot before CPU-heavy UI projection.
                 var prepared = await Task.Run(() =>
@@ -1833,8 +1834,8 @@ public partial class EstimateView
             var suppliers = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
             {
                 var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-                var fresh = SqlTotalsArticleOriginal.Read(conn, tx, contract, ct,
-                    schema32Fixture: true, includeTransportNote: true);
+                var fresh = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract,
+                    original.LegalOwner?.Kind ?? "kp", ct, includeTransportNote: true);
                 if (!cursor.IsCompletedContinuationOf(displayed) || !original.SameTransportEvidence(fresh))
                     throw new SqlWriteDependencyException("Транспорт изменился. Обновите материалы.");
                 return SqlServerCostOperations.ReadSupplierCosts(conn, tx, contract, false, ct);
@@ -1846,14 +1847,15 @@ public partial class EstimateView
                 Customer: original.Value(SqlTotalsArticle.TransportAmount).Value is double sale
                     ? Convert.ToDecimal(sale) : 0m,
                 Note: note.Value as string ?? "");
-            var dialog = new CostTransportDialog(current, suppliers, original.Locked.Value is true)
+            var dialog = new CostTransportDialog(current, suppliers, original.Locked.Value is true,
+                original.LegalHasActs ? "Сумма клиента связана с КС; пока можно уточнить только наш расход." : null)
             { Owner = Window.GetWindow(this) };
             if (dialog.ShowDialog() != true) return;
             input = $"Себестоимость: {dialog.OurCost}; клиенту: {dialog.CustomerAmount}; расчёт: {dialog.CalculationNote}";
             if (!Current()) throw new SqlWriteDependencyException("Контекст транспорта изменился.");
             var command = SqlTotalsArticleCommand.CreateOwnedTransport(nonce, original,
                 Guid.NewGuid(), _scopedSession, dialog.OurCost, dialog.CustomerAmount,
-                dialog.CalculationNote, suppliers, Guid.NewGuid());
+                dialog.CalculationNote, suppliers, Guid.NewGuid(), dialog.PreserveCalculationNote);
             _materialsBusy = false;
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                 "Транспорт в материалах", "transport", input);
