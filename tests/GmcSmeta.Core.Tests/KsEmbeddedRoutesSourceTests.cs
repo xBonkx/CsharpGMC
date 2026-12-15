@@ -40,6 +40,16 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.True(admission >= 0 && binding > admission);
         Assert.Contains("launchCursor.IsPartial || contractId <= 0", ownedWorkspace);
         Assert.Contains("!prior.IsCompletedContinuationOf(launchCursor)", ownedWorkspace);
+        var rebind = ownedWorkspace.IndexOf("EmbeddedEditor.AdmitOwnedWorkspaceLaunch(connection, nonce, contractId, title, launchCursor)", StringComparison.Ordinal);
+        var hostAdvance = ownedWorkspace.IndexOf("_ownedKs2LaunchCursor = launchCursor;", rebind, StringComparison.Ordinal);
+        Assert.True(rebind >= 0 && hostAdvance > rebind);
+        var ownerGate = ownedWorkspace.IndexOf("internal void AdmitOwnedWorkspaceLaunch(", StringComparison.Ordinal);
+        var reuse = ownedWorkspace.IndexOf("displayed.IsCompletedContinuationOf(launchCursor)", ownerGate, StringComparison.Ordinal);
+        var navigation = ownedWorkspace.IndexOf("if (!TryCommitWorkspaceNavigation())", ownerGate, StringComparison.Ordinal);
+        var refresh = ownedWorkspace.IndexOf("BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, SelectedActId, launchCursor)", ownerGate, StringComparison.Ordinal);
+        Assert.True(ownerGate >= 0 && reuse > ownerGate && navigation > reuse && refresh > navigation);
+        Assert.Contains("launchCursor.IsPartial || !_scopedEditable || _scopedReadNonce != nonce", ownedWorkspace[ownerGate..reuse]);
+        Assert.Contains("_connectionString != connection || _contractId != contractId || _ownedLinkedAct is not null", ownedWorkspace[ownerGate..reuse]);
         Assert.Contains("BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, 0, launchCursor)", ownedWorkspace);
         Assert.Contains("host.Closing += GuardOwnedKs2Close", ownedWorkspace);
         Assert.Contains("host.Closing -= GuardOwnedKs2Close", ownedWorkspace);
