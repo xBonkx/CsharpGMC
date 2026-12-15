@@ -18,7 +18,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
 
     internal sealed record Original(SqlActChargeOriginal Header,string Digest,string AuditText,int LineCount,
         SqlServerKsContractScope.Scope? LegalScope=null,bool HasExtras=false,string? DeletionLinesDigest=null,
-        string? NativeLinesDigest=null,string? ReviewedContentDigest=null);
+        string? NativeLinesDigest=null,string? ReviewedContentDigest=null,long GrossAdjustmentCents=0);
+    internal long ReceiptGrossAdjustmentCents => original.GrossAdjustmentCents;
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
     private readonly bool desired;
@@ -71,7 +72,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         if(lines.Length!=act.Lines || lines.Select(p=>p.LineId).Distinct().Count()!=lines.Length)
             throw new SqlWriteDependencyException("Отображён не весь состав строк КС-2.");
         var hasExtras=lines.Any(p=>p.OutOfKp);
-        var header=ReadHeader(conn,tx,contractId,actId,act.Signed,hasExtras,token);
+        var header=ReadHeader(conn,tx,contractId,actId,act.Signed,hasExtras,act.GrossAdjustmentCents,token);
         if(header.Identity.ActNumber!=act.Number || header.Identity.Date!=act.Date ||
             header.Identity.Form!=sheet.Form)
             throw new SqlWriteDependencyException("Signature projection identity changed.");
@@ -84,12 +85,12 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         var legal=includeAudit && !act.Signed && header.Identity.ExplicitGroup is not null
             ? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true) : null;
         var original=new Original(header,digest,audit,act.Lines,legal,hasExtras,
-            ReviewedContentDigest:ReviewedContentDigest(details,sheet));
+            ReviewedContentDigest:ReviewedContentDigest(details,sheet),GrossAdjustmentCents:act.GrossAdjustmentCents);
         if(!includeAudit) return original;
         // The display rounds quantities; bind the exact persisted rows to the same
         // Snapshot as the pre-sign audit (including already signed acts).
         // If deletion evidence is requested here, reuse its native witness.
-        if(captureDeletion && !act.Signed)
+        if(captureDeletion && !act.Signed && act.GrossAdjustmentCents==0)
         {
             var captured=SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,original,token);
             return captured with { NativeLinesDigest=captured.DeletionLinesDigest };
@@ -101,10 +102,10 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     // The existing group reader returns all native charges in one SELECT,
     // including NULL and derived amounts that must not change on signing.
     private static SqlActChargeOriginal ReadHeader(SqlConnection conn,SqlTransaction tx,long contractId,
-        long actId,bool signed,bool hasExtras,CancellationToken token=default)=>
+        long actId,bool signed,bool hasExtras,long grossAdjustmentCents,CancellationToken token=default)=>
         SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
             requireUnstaged:true,expectedSigned:signed,allowExtras:hasExtras,captureUnselected:true,
-            allowSpecialForms:true).Single();
+            allowSpecialForms:true,expectedGrossAdjustmentCents:grossAdjustmentCents).Single();
 
     internal static string ProjectionDigest(SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,
         SqlServerActs.ActSheetData sheet)
@@ -193,7 +194,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         if(!current.Header.Identity.SameNative(h.Identity) || !current.Header.Value.Equals(h.Value) ||
             !current.Header.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts) ||
             current.Digest!=original.Digest || current.ReviewedContentDigest!=original.ReviewedContentDigest ||
-            current.HasExtras!=original.HasExtras ||
+            current.HasExtras!=original.HasExtras || current.GrossAdjustmentCents!=original.GrossAdjustmentCents ||
             original.NativeLinesDigest!=SqlActLifecycleCommand.ReadNativeDeletionLines(
                 conn,tx,h.ActId,original.LineCount))
             throw new SqlWriteDependencyException("КС-2 изменилась после проверки. Обновите акт и подтвердите подпись заново.");
@@ -203,7 +204,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException(error);
         // Reopening an inherited-rate act deliberately refreshes its
         // discount. Signed history and explicit/manual rates stay immutable.
-        var after=ReadHeader(conn,tx,h.Identity.ContractId,h.ActId,desired,original.HasExtras);
+        var after=ReadHeader(conn,tx,h.Identity.ContractId,h.ActId,desired,original.HasExtras,original.GrossAdjustmentCents);
         if(!after.Identity.SameNative(h.Identity with { Signed=desired,Discount=ResultRate(h.Identity,desired) }) ||
             !after.Value.Equals(h.Value) || !after.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts) ||
             original.NativeLinesDigest!=SqlActLifecycleCommand.ReadNativeDeletionLines(

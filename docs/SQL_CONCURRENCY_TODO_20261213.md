@@ -1,3 +1,5 @@
+16.12.2026, 01:00-A — S-01 PARTIAL: R08.06, R62.01, R60.02, R58.05. 41/41 адресных xUnit, 0 пропусков. App.Checks cross-target 103 предупреждения/0 ошибок. Живые SQL/WPF, нагрузка, cutover, выпуск не выполнялись. Context7 quota, официальные Microsoft Learn сверены. [Результаты и остаток](S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026, 00:30-C — S-01 PARTIAL: R59.06, R62.01, R22.04, R11.04, R36.05. 76/76 адресных xUnit, 0 пропусков. App.Checks cross-target 103 предупреждения/0 ошибок, Pilot.E2E Release 1 предупреждение/0 ошибок, бинарник не запускался. Не запускались живые SQL/WPF, нагрузка, cutover, выпуск. Context7 quota, официальные Microsoft Learn сверены. [Результаты и остаток](S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026, 00:30-B — S-01 PARTIAL: R53.04, R46.02, R57.01, R49.04, R45.06, R50.06. 170/170 адресных xUnit, 0 пропусков; App.Checks cross-target 103 предупреждения/0 ошибок, Pilot.E2E Release 2 предупреждения/0 ошибок, standalone Roslyn inventory 48/48 и scoped scan по исходникам; не запускались живые SQL/WPF, нагрузка, cutover, выпуск. Context7 quota, официальные Microsoft Learn сверены. [Результаты и остаток](S1_REMAINING_STEPS_20261214.md).

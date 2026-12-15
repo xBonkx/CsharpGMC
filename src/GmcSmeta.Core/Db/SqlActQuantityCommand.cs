@@ -102,6 +102,16 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(original.OtherLines.Length>PeerEvidenceRowBudget(original.Rows,original.FullFormulaScope))
             throw new SqlWriteDependencyException("Complete KS quantity exceeds the exact receipt target budget.");
     }
+    internal static string? ReadBoundedFormula(IDataRecord reader,int ordinal,SqlFeedProjectionBudget budget)
+    {
+        if(reader.IsDBNull(ordinal)) return null;
+        var characters=reader.GetChars(ordinal,0,null,0,0);
+        if(characters>1024)
+            throw new SqlWriteDependencyException("Formula outside exact reviewed graph.");
+        budget.Charge(characters);
+        return reader.GetString(ordinal);
+    }
+
     internal sealed record OtherLine(long LineId,long ActId,long PositionId,SqlWriteValue Quantity,
         SqlWriteValue? HistoricalPrice=null,SqlWriteValue? HistoricalWorkPrice=null,SqlWriteValue? Formula=null);
     private const int MaxFixedExtras=EstimateDragPlan.MaxPositions;
@@ -553,7 +563,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
               " WHERE p.id=al.position_id AND sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0)"
             : " AND al.position_id IN ("+string.Join(",",names)+")";
         cmd.CommandText = """
-            SELECT al.id,p.id,p.system_id,al.qty,p.qty,p.price,ISNULL(p.work_price,0),
+            SELECT TOP (@count+1) al.id,p.id,p.system_id,al.qty,p.qty,p.price,ISNULL(p.work_price,0),
                    al.price,al.work_price,al.qty_formula
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.act_lines al ON al.position_id=p.id AND al.act_id=@act
@@ -585,11 +595,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         }
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        // Count all retained native formulas across the three result sets.
+        var formulaBudget=new SqlFeedProjectionBudget();
         var rows = new List<Row>(ids.Length);
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if (Enumerable.Range(4,3).Any(reader.IsDBNull))
+            if(rows.Count==ids.Length || Enumerable.Range(4,3).Any(reader.IsDBNull))
                 throw new SqlWriteDependencyException("Exact native position evidence unavailable.");
             var limit=Native(4);
             var price=Native(5);
@@ -604,8 +616,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 if(reader.IsDBNull(3)||reader.IsDBNull(7)||reader.IsDBNull(8))
                     throw new SqlWriteDependencyException("Exact native line evidence unavailable.");
                 quantity=Native(3);
-                formula=reader.GetString(9);
-                if(formula.Length>1024 || (!fullFormulaScope && formula.Length!=0))
+                formula=ReadBoundedFormula(reader,9,formulaBudget) ??
+                    throw new SqlWriteDependencyException("Exact native line formula unavailable.");
+                if(!fullFormulaScope && formula.Length!=0)
                     throw new SqlWriteDependencyException("Formula outside exact reviewed graph.");
                 if(NativeAmount(quantity)<=0.000001m)
                     throw new SqlWriteDependencyException("Existing line quantity is not exactly reversible.");
@@ -648,8 +661,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 if(!double.IsFinite(value)) throw new SqlWriteDependencyException("Other-act native money is invalid.");
                 return SqlWriteValue.From(value);
             }
-            var formula=reader.IsDBNull(6)?null:reader.GetString(6);
-            if(formula is { Length: >1024 }) throw new SqlWriteDependencyException("Other-act formula exceeds the reviewed evidence limit.");
+            var formula=ReadBoundedFormula(reader,6,formulaBudget);
             otherLines.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
                 SqlInteger.ReadInt64(reader,2),SqlWriteValue.From(amount),NativeMoney(4),NativeMoney(5),SqlWriteValue.From(formula)));
         }
@@ -662,11 +674,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             while(reader.Read())
             {
                 token.ThrowIfCancellationRequested();
-                if(extras.Count==MaxFixedExtras || Enumerable.Range(2,4).Any(reader.IsDBNull) || reader.IsDBNull(5) ||
-                    (!ActQuantityInput.MatchesIndependentFormula(reader.GetString(5),reader.GetDouble(2)) &&
-                    !(reader.GetString(5).Length<=1024 && reader.GetString(5).Contains('@'))))
+                if(extras.Count==MaxFixedExtras || Enumerable.Range(2,3).Any(reader.IsDBNull))
                     throw new SqlWriteDependencyException("Extra formulas or incomplete fixed-extra evidence.");
                 var qty=reader.GetDouble(2);
+                var formula=ReadBoundedFormula(reader,5,formulaBudget);
+                if(formula is null || (!ActQuantityInput.MatchesIndependentFormula(formula,qty) && !formula.Contains('@')))
+                    throw new SqlWriteDependencyException("Extra formulas or incomplete fixed-extra evidence.");
                 var price=reader.GetDouble(3);
                 var work=reader.GetDouble(4);
                 if(!double.IsFinite(qty)||qty<=0.000001d||qty>1_000_000_000_000d ||
@@ -674,7 +687,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     !double.IsFinite(work)||Math.Abs(work)>1_000_000_000_000d)
                     throw new SqlWriteDependencyException("Fixed extra native values outside reviewed bounds.");
                 extras.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
-                    SqlWriteValue.From(qty),SqlWriteValue.From(price),SqlWriteValue.From(work),reader.GetString(5)));
+                    SqlWriteValue.From(qty),SqlWriteValue.From(price),SqlWriteValue.From(work),formula));
             }
             if(reader.NextResult()!=(positional||captureRestMoney))
                 throw new InvalidDataException("Unexpected fixed-extra result shape.");

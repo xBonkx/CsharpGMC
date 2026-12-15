@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Demo;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class OwnedWorkspaceStartupProbeSourceTests
@@ -31,6 +33,35 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         Assert.True(directGate < app.IndexOf("InstallWindowBranding(demo", StringComparison.Ordinal));
         Assert.True(directGate < app.IndexOf("window = new MainWindow();", StringComparison.Ordinal));
         Assert.Contains("Shutdown(2);", app[directGate..app.IndexOf("DemoMode.IsRequested(e.Args)", StringComparison.Ordinal)]);
+    }
+
+    [Fact]
+    public void OwnedInstallCannotEnterOfficeLifecycleWithoutASelector()
+    {
+        var entry = Source("StartupEntryPoint.cs");
+        AssertOrdered(entry, "return OwnedWorkspaceStartupProbe.Run(args);",
+            "DemoMode.RequireNotOwnedShellInstallation(", "DemoMode.RequireExplicitLaunch(", "return RunApplication();");
+        var app = Source("App.xaml.cs");
+        AssertOrdered(app, "DemoMode.IsOwnedShellInstallation(", "Shutdown(2);",
+            "UpdateRestartCoordinator.WaitForPreviousProcess", "OfficeTaskbarLaunch.TryRedirect()",
+            "window = new MainWindow();", "UpdateRestartCoordinator.Attach(window)");
+    }
+
+    [Fact]
+    public void OwnedInstallGuardChecksBothExecutableAndAssemblyBaseWithoutTouchingOtherInstalls()
+    {
+        var local = Path.Combine(Path.GetTempPath(), "local-data");
+        var testRoot = Path.Combine(local, "GMC-Smeta-Demo", "CSharp");
+        var owned = Path.Combine(testRoot, "owned-s01", "apps", "candidate");
+        var office = Path.Combine(local, "GMC-Smeta-Office", "apps", "release");
+        var ordinaryDemo = Path.Combine(testRoot, "apps", "demo");
+        Assert.Throws<InvalidOperationException>(() =>
+            DemoMode.RequireNotOwnedShellInstallation(local, Path.Combine(owned, "app.exe"), office));
+        Assert.Throws<InvalidOperationException>(() =>
+            DemoMode.RequireNotOwnedShellInstallation(local, Path.Combine(office, "dotnet.exe"), owned));
+        DemoMode.RequireNotOwnedShellInstallation(local, Path.Combine(office, "app.exe"), office);
+        DemoMode.RequireNotOwnedShellInstallation(local, Path.Combine(ordinaryDemo, "app.exe"), ordinaryDemo);
+        DemoMode.RequireNotOwnedShellInstallation(local, null, Path.Combine(testRoot, "owned-s01-other"));
     }
 
     [Fact]

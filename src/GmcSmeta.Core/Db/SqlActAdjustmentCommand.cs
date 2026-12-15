@@ -16,7 +16,10 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     internal sealed record Native(bool Override,long Cents,double Percent,double ContractRate,
         double Smr,double Transport,bool BySystem,string Json,double Pnr);
     internal sealed record Original(SqlActChargeOriginal.Scope Identity,long ActId,Native Values,string Projection,
-        int LineCount,string NativeLinesDigest,string ProtectedHeaderDigest,long? ProtectedTagId);
+        int LineCount,string NativeLinesDigest,string ProtectedHeaderDigest,long? ProtectedTagId,
+        [property:System.Text.Json.Serialization.JsonIgnore] long GrossAdjustmentCents=0);
+    // The existing projection and protected-header digests both bind this scalar.
+    internal long ReceiptGrossAdjustmentCents => original.GrossAdjustmentCents;
     internal sealed record SectionOriginal(Original Basis,SqlServerActs.Schema31Sections Sections,string Digest);
     internal readonly record struct ContractBudget(long? SmrBits,long? TransportBits,long? SmrPercentBits);
     private readonly Original original;
@@ -78,10 +81,11 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     // three native amounts in one row. Do not separately read the same act
     // or omit the unchanged PNR when adjusting discounts or allocations.
     private static (SqlActChargeOriginal.Scope Identity,Native Values) ReadBasis(
-        SqlConnection conn,SqlTransaction tx,long contract,long act,CancellationToken token=default)
+        SqlConnection conn,SqlTransaction tx,long contract,long act,long grossAdjustmentCents,CancellationToken token=default)
     {
         var header=SqlActChargeOriginal.ReadGroup(conn,tx,contract,act,[SqlActChargeField.Pnr],token,
-            requireUnstaged:true,captureUnselected:true,allowSpecialForms:true).Single();
+            requireUnstaged:true,captureUnselected:true,allowSpecialForms:true,
+            expectedGrossAdjustmentCents:grossAdjustmentCents).Single();
         var h=header.Identity;
         var fields=SqlActChargeOriginal.UnselectedFields([SqlActChargeField.Pnr]);
         double Amount(SqlActChargeField field)
@@ -192,14 +196,14 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         var lines=sheet.Positions.Where(p=>p.LineId is not null).ToArray();
         if(lines.Length!=info.Lines || lines.Select(p=>p.LineId).Distinct().Count()!=lines.Length)
             throw new SqlWriteDependencyException("Отображён не весь состав строк КС-2.");
-        var basis=ReadBasis(conn,tx,contract,act,token);
+        var basis=ReadBasis(conn,tx,contract,act,info.GrossAdjustmentCents,token);
         if(basis.Identity.Form!=sheet.Form)
             throw new SqlWriteDependencyException("Форма отображённого акта изменилась.");
         var protectedHeader=ReadProtectedHeader(conn,tx,basis.Identity,act,out var tagId,out budget,token);
         return new(basis.Identity,act,basis.Values,
             SqlActSignatureCommand.ProjectionDigest(info,details,sheet),info.Lines,
             SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,info.Lines,token),
-            protectedHeader,tagId);
+            protectedHeader,tagId,info.GrossAdjustmentCents);
     }
 
     private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long act,CancellationToken token=default)=>
@@ -290,7 +294,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         // DML/audit triggers can change an untargeted legal field or amount.
         // Confirm the same legal basis, allowing only the intended native
         // changes, before producing the transactional receipt.
-        var persisted=ReadBasis(conn,tx,h.ContractId,act);
+        var persisted=ReadBasis(conn,tx,h.ContractId,act,original.GrossAdjustmentCents);
         var actual=persisted.Values;
         RequirePersistedAdjustment(desired,actual);
         RequirePersistedIdentity(h,desired,persisted.Identity);

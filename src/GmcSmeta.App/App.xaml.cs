@@ -4,6 +4,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Runtime.InteropServices;
 using GmcSmeta.Core;
+using GmcSmeta.Core.Demo;
 
 namespace GmcSmeta.App;
 
@@ -61,7 +62,9 @@ public partial class App : Application
         // The owned selector is currently serviced only by the explicit
         // admission probe before WPF startup. A direct Application.Run or
         // alternate entry point must not start a legacy workspace for it.
-        if (GmcSmeta.Core.Db.SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(e.Args))
+        if (GmcSmeta.Core.Db.SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(e.Args) ||
+            DemoMode.IsOwnedShellInstallation(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.ProcessPath, AppContext.BaseDirectory))
         {
             Shutdown(2);
             return;

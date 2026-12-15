@@ -1,3 +1,5 @@
+using System.Data;
+using System.Reflection;
 using GmcSmeta.Core.Db;
 using Xunit;
 
@@ -5,6 +7,90 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlActQuantityPeerEvidenceTests
 {
+    [Fact]
+    public void OneFormulaBudgetGuardsOrdinaryPeerAndExtraRowsBeforeQuantityDml()
+    {
+        const string relative="src/GmcSmeta.Core/Db/SqlActQuantityCommand.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        var apply=source[source.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal)..];
+        Assert.Contains("if(rows.Count==ids.Length",source);
+        Assert.Contains("ReadBoundedFormula(reader,9,formulaBudget)",source);
+        Assert.Contains("ReadBoundedFormula(reader,6,formulaBudget)",source);
+        Assert.Contains("ReadBoundedFormula(reader,5,formulaBudget)",source);
+        var read=apply.IndexOf("var current=Read(conn,tx,",StringComparison.Ordinal);
+        Assert.True(read>=0 && read<apply.IndexOf("SqlActChargeCommand.ApplySelected(conn,tx,",StringComparison.Ordinal));
+        Assert.True(read<apply.IndexOf("SqlServerActs.TryApplyPlainQuantityBatch(conn,tx,",StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(1023,true)]
+    [InlineData(1024,true)]
+    [InlineData(1025,false)]
+    public void FormulaLengthIsProbedBeforeMaterialization(int characters,bool fits) =>
+        CheckFormula(characters,0,fits);
+
+    [Theory]
+    [InlineData(1023,false)]
+    [InlineData(1024,true)]
+    [InlineData(1025,true)]
+    public void FormulaUsesRemainingBytesAcrossResultSets(int remaining,bool fits) =>
+        CheckFormula(1024,remaining,fits);
+
+    private static void CheckFormula(int characters,int remaining,bool fits)
+    {
+        var budget=new SqlFeedProjectionBudget();
+        if(remaining>0)
+        {
+            for(var used=SqlWriteBinaryCodec.MaxPayloadBytes/2-remaining;used>0;)
+            {
+                var chunk=Math.Min(used,SqlWriteBinaryCodec.MaxTextLength);
+                budget.Charge(chunk);
+                used-=chunk;
+            }
+        }
+        var reader=DispatchProxy.Create<IDataRecord,FormulaRecord>();
+        var fake=(FormulaRecord)reader;
+        fake.Value="@" + new string('я',characters-2) + " ";
+        if(!fits)
+        {
+            var before=budget.Bytes;
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget));
+            Assert.Equal(before,budget.Bytes);
+            Assert.Equal(0,fake.StringReads);
+        }
+        else
+        {
+            Assert.Equal(fake.Value,SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget));
+            Assert.Equal(1,fake.StringReads);
+        }
+        Assert.Equal(1,fake.Probes);
+        fake.Value=null;
+        Assert.Null(SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget));
+        Assert.Equal(1,fake.Probes);
+        fake.Value="";
+        Assert.Equal("",SqlActQuantityCommand.ReadBoundedFormula(reader,0,budget));
+        Assert.Equal(2,fake.Probes);
+    }
+
+    public class FormulaRecord : DispatchProxy
+    {
+        public string? Value;
+        public int Probes;
+        public int StringReads;
+        protected override object? Invoke(MethodInfo? method,object?[]? args) => method?.Name switch
+        {
+            nameof(IDataRecord.IsDBNull) => Value is null,
+            nameof(IDataRecord.GetChars) => Probe(args!),
+            nameof(IDataRecord.GetString) => ReadString(),
+            _ => throw new NotSupportedException()
+        };
+        private long Probe(object?[] args) { Assert.Null(args[2]); Probes++; return Value!.Length; }
+        private string ReadString() { StringReads++; return Value!; }
+    }
+
     [Theory]
     [InlineData(0,false,0,33333)]
     [InlineData(72,false,0,33213)]

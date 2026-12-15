@@ -104,7 +104,7 @@ internal static class SqlActReceiptReadback
                 a.ds_no,a.ds_date,CASE WHEN @dsExtra=1 THEN a.ds_extra END,a.smr_amount,a.transport_amount,a.pnr_amount,
                 a.discount_override,CONVERT(bigint,a.manual_total_cents),a.discount_percent,
                 a.smr_by_system,CASE WHEN @sections=1 THEN a.section_amounts_json END,
-                CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.act_id=@act) THEN 1 ELSE 0 END)
+                CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.act_id=@act) THEN 1 ELSE 0 END),a.gross_adjustment_cents
             FROM (VALUES(1)) k(n) LEFT JOIN dbo.acts a ON a.id=@act;
             """,conn,tx);
         sql.Parameters.Add("@contract",SqlDbType.BigInt).Value=contractId;
@@ -159,6 +159,14 @@ internal static class SqlActReceiptReadback
         if (exists && (reader.IsDBNull(1) || SqlInteger.ReadInt64(reader,1)!=contractId) ||
             deleting && (exists || reader.GetBoolean(18)) || !deleting && !exists ||
             createdActId>0 && !creation) return false;
+        long? expectedGrossAdjustment=command.Adapter switch
+        {
+            SqlActSignatureCommand signature=>signature.ReceiptGrossAdjustmentCents,
+            SqlActAdjustmentCommand adjustment=>adjustment.ReceiptGrossAdjustmentCents,
+            _=>null
+        };
+        if (expectedGrossAdjustment is long grossAdjustment &&
+            !witness.Matches(reader,19,SqlWriteValue.From(grossAdjustment))) return false;
         foreach (var change in header)
         {
             var field=change.Target.Field;

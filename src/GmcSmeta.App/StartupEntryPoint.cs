@@ -20,9 +20,9 @@ internal static class StartupEntryPoint
         var smoke = DemoMode.IsSmokeRequested(args);
         try
         {
-            DemoMode.RequireExplicitLaunch(args,
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                Environment.ProcessPath);
+            var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            DemoMode.RequireNotOwnedShellInstallation(localData, Environment.ProcessPath, AppContext.BaseDirectory);
+            DemoMode.RequireExplicitLaunch(args, localData, Environment.ProcessPath);
             if (demo)
             {
                 DemoMode.ConfigureProcess(args);

@@ -269,6 +269,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     {
         var h=original.Header;
         if(h.Identity.Signed) throw new SqlWriteDependencyException("Подписанный акт удалить нельзя.");
+        if(original.GrossAdjustmentCents!=0)
+            throw new SqlWriteDependencyException("Удаление акта с ненулевой корректировкой не подключено.");
         var legal=original.LegalScope;
         if(legal is null && SqlServerKsExplicitGroups.ReadActOrder(conn,tx,h.Identity.AgreementId,token)
             .Values.Any(ids=>ids.Contains(h.ActId)))

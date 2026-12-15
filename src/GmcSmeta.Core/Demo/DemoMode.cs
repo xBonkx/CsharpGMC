@@ -74,6 +74,22 @@ public static class DemoMode
             throw new InvalidOperationException("Откройте тестовую программу отдельным ярлыком --demo.");
     }
 
+    // Keep owned S-01 clients under the installed test tree, never the
+    // normal DEMO database profile or a path inherited from the launcher.
+    private static string OwnedShellRoot(string localData) =>
+        Path.Combine(localData, "GMC-Smeta-Demo", "CSharp", "owned-s01");
+
+    internal static bool IsOwnedShellInstallation(string localData, string? executable, string? baseDirectory) =>
+        Path.IsPathFullyQualified(localData) &&
+        (IsWithin(OwnedShellRoot(localData), executable) ||
+         IsWithin(OwnedShellRoot(localData), baseDirectory));
+
+    internal static void RequireNotOwnedShellInstallation(string localData, string? executable, string? baseDirectory)
+    {
+        if (IsOwnedShellInstallation(localData, executable, baseDirectory))
+            throw new InvalidOperationException("В тестовой установке S-01 обычный запуск запрещён.");
+    }
+
     public static bool IsWithin(string root, string? candidate)
     {
         if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root) ||
