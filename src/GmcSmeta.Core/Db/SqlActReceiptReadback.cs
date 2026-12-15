@@ -114,9 +114,15 @@ internal static class SqlActReceiptReadback
         if (positions.Count != 0)
         {
             BindKeys(sql,"@positions",positions.Keys);
+            var fields=positions.Values.SelectMany(c=>c.Select(x=>x.Field)).ToHashSet(StringComparer.Ordinal);
+            sql.Parameters.Add("@names",SqlDbType.Bit).Value=fields.Contains("name") || fields.Contains("extra_name");
+            sql.Parameters.Add("@units",SqlDbType.Bit).Value=fields.Contains("unit") || fields.Contains("extra_unit");
+            sql.Parameters.Add("@numbers",SqlDbType.Bit).Value=fields.Contains("extra_number");
+            sql.Parameters.Add("@formulas",SqlDbType.Bit).Value=fields.Contains("logical_formula");
             sql.CommandText += """
-                SELECT k.id,p.id,sy.contract_id,p.parent_id,p.out_of_kp,p.name,p.unit,p.qty,p.price,
-                    CONVERT(int,p.[order]),p.num,al.id,al.qty,al.qty_formula,al.price,al.work_price,ISNULL(p.work_price,0),p.system_id
+                SELECT k.id,p.id,sy.contract_id,p.parent_id,p.out_of_kp,CASE WHEN @names=1 THEN p.name END,CASE WHEN @units=1 THEN p.unit END,p.qty,p.price,
+                    CONVERT(int,p.[order]),CASE WHEN @numbers=1 THEN p.num END,al.id,al.qty,
+                    CASE WHEN @formulas=1 THEN al.qty_formula END,al.price,al.work_price,ISNULL(p.work_price,0),p.system_id
                 FROM (SELECT x.n.value('@id','bigint') AS id FROM @positions.nodes('/ids/i') x(n)) k
                 LEFT JOIN dbo.positions p ON p.id=k.id LEFT JOIN dbo.systems sy ON sy.id=p.system_id
                 LEFT JOIN dbo.act_lines al ON al.position_id=p.id AND al.act_id=@act;
@@ -194,6 +200,8 @@ internal static class SqlActReceiptReadback
                     if (!present) return false;
                     if (field.StartsWith("extra_",StringComparison.Ordinal) &&
                         (!hasLine || !reader.IsDBNull(3) || reader.IsDBNull(4) || !SqlFlag.Read(reader,4))) return false;
+                    if (field.StartsWith("logical_",StringComparison.Ordinal) &&
+                        (!reader.IsDBNull(3) || reader.IsDBNull(4) || SqlFlag.Read(reader,4))) return false;
                     if (field=="extra_create")
                     {
                         if(!change.After.MatchesNative(receipt.OperationId.ToString("N"))) return false;
@@ -271,12 +279,13 @@ internal static class SqlActReceiptReadback
         {
             if(!reader.NextResult()) return false;
             var values=SqlServerKsContractScope.ReadStorageValues(reader,token);
+            var ledgerKey=SqlServerKsExplicitGroups.Key(agreementId);
+            var orderKey=SqlServerKsExplicitGroups.OrderKey(agreementId);
+            if(values.Keys.Any(k=>k!=ledgerKey && k!=orderKey)) return false;
             foreach(var change in storage)
             {
-                var key=change.Target.Field=="ks3_explicit" ? SqlServerKsExplicitGroups.Key(agreementId) :
-                    SqlServerKsExplicitGroups.OrderKey(agreementId);
-                if(values.Keys.Any(k=>StringComparer.OrdinalIgnoreCase.Equals(k,key) && !StringComparer.Ordinal.Equals(k,key)) ||
-                    !change.After.MatchesNative(values.GetValueOrDefault(key))) return false;
+                var key=change.Target.Field=="ks3_explicit" ? ledgerKey : orderKey;
+                if(!change.After.MatchesNative(values.GetValueOrDefault(key))) return false;
             }
         }
         return !reader.NextResult();
