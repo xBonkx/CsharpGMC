@@ -177,7 +177,8 @@ public partial class EstimateView
         }
 
         if (!row.IsGroup)
-            return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId])
+            return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId]) &&
+                (field != "cost_note" || string.Equals(row.NoteText, _materialsById[row.PositionId].CostNote, StringComparison.Ordinal))
                 ? new[] { row.PositionId } : null;
 
         // Filtering changes visibility, never the displayed aggregate's member IDs.
@@ -190,8 +191,16 @@ public partial class EstimateView
             return null;
         var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);
         var ids = row.MemberIds.Order().ToArray();
-        return _materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key)
-            .Select(p => p.Id).Order().SequenceEqual(ids) ? ids : null;
+        if (!_materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key)
+            .Select(p => p.Id).Order().SequenceEqual(ids)) return null;
+        if (field == "cost_note")
+        {
+            var first = _materialsById[ids[0]].CostNote;
+            var shown = ids.Any(id => !string.Equals(_materialsById[id].CostNote, first, StringComparison.Ordinal))
+                ? "разные" : first;
+            if (!string.Equals(row.NoteText, shown, StringComparison.Ordinal)) return null;
+        }
+        return ids;
     }
 
     private bool TrySubmitScopedMaterialsCell(MaterialsRow row, string column, string input)
