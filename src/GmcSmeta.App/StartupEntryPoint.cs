@@ -70,7 +70,10 @@ internal static class StartupEntryPoint
         StartupTrace.Mark("app_application_ctor_begin");
         App app;
         using (StartupTrace.Measure("app_application_ctor"))
-            app = lease is null ? new App() : new App(lease);
+        {
+            if (lease is null) app = new App();
+            else app = new App(lease);
+        }
         StartupTrace.Mark("app_application_ctor_end");
         StartupTrace.Mark("app_application_initialize_begin");
         using (StartupTrace.Measure("app_application_initialize"))

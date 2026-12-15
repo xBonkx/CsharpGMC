@@ -255,8 +255,10 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
     public void CancelledExplicitLaunchRejectsBeforeOpeningTransport()
     {
         Assert.Throws<OperationCanceledException>(() =>
-            SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(
-                "not a connection string", "", Guid.Empty, new CancellationToken(canceled: true)));
+        {
+            _ = SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(
+                "not a connection string", "", Guid.Empty, new CancellationToken(canceled: true));
+        });
     }
 
     private static void AssertOrdered(string source, params string[] tokens)
