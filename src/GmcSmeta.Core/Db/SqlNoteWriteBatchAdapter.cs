@@ -30,6 +30,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             throw new ArgumentException("One to 32 distinct note originals in one protocol epoch required.", nameof(originals));
         if (this.originals.Any(o => o.Schema32Fixture != (kind == SqlSchema32NoteCommand.CommandKind)))
             throw new ArgumentException("Schema32 fixture originals require the dedicated note kind.", nameof(originals));
+        if (this.originals.Any(o => o.ComponentNumeric))
+            throw new ArgumentException("Component numeric identity cannot authorize a text write.");
         field = this.originals[0].Field;
         if (this.originals.Any(o => o.EstimateNoteOnly) &&
             (this.originals.Length != 1 || field != "note" || displayGroup is not null))
