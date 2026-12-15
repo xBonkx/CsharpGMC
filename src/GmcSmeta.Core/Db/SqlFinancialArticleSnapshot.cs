@@ -92,7 +92,10 @@ public sealed class SqlFinancialArticleSnapshot
         {
             Rows = includePlanningRows ? SqlServerCostSummary.OwnFinancialRows(summary.Rows, token) : Freeze(summary.Rows), Systems = Freeze(summary.Systems),
             Extra = Freeze(summary.Extra), Notes = Freeze(summary.Notes),
-            SystemParents = new ReadOnlyDictionary<long, long>(summary.SystemParents.ToDictionary(p => p.Key, p => p.Value))
+            // Summary creates its own local dictionary; this bootstrap is its
+            // sole owner before publication. No second parent map is required.
+            SystemParents = new ReadOnlyDictionary<long, long>(summary.SystemParents is Dictionary<long, long> parents
+                ? parents : summary.SystemParents.ToDictionary(p => p.Key, p => p.Value))
         };
         var amounts = CostSummaryAmounts.PrepareSnapshot(summary, token);
         var totals = SqlServerCostTotals.BuildTotals(conn, contractId, summary, documentTotals, rules, token, tx, amounts);
@@ -279,12 +282,14 @@ public sealed class SqlFinancialArticleSnapshot
         }
         var amounts = CostSummaryAmounts.TryUpdateSnapshot(Amounts, summary, token) ??
             CostSummaryAmounts.PrepareSnapshot(summary, token);
+        // The row membership patch and the financial projection independently
+        // witness the same count in their existing passes. Never publish a
+        // partially applied or mismatched missing-cost count.
+        var noCost = checked(totals.NoCost + missingCostDelta);
+        if (noCost < 0 || noCost > summary.Rows.Count || noCost != amounts.NoCost)
+            return Resync("InvalidMissingCostCount");
         if (rows.Count != 0 || clientArticlesChanged)
-        {
-            var noCost = checked(totals.NoCost + missingCostDelta);
-            if (noCost < 0 || noCost > summary.Rows.Count) return Resync("InvalidMissingCostCount");
             totals = SqlServerCostTotals.ApplyFinancialAmounts(totals, amounts.Amounts, document, noCost);
-        }
         token.ThrowIfCancellationRequested();
         return new(readback, new(original, View, page.Cursor, amounts, totals, basis, fixtureNonce), clientCalculation);
     }
