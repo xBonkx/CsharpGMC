@@ -25,6 +25,13 @@ internal sealed partial class SqlActExtraCommand
     internal sealed record FormulaDeletionEvidence(IReadOnlyList<Position> Positions,IReadOnlyList<PeerLine> Peers,
         IReadOnlyList<long> ExistingLineIds,ProtectedDeletionEvidence? ProtectedLinks);
 
+    internal static bool SameFormulaEvidence(FormulaDeletionEvidence? left,FormulaDeletionEvidence? right) =>
+        left is null ? right is null : right is not null &&
+            SameNativeSequence(left.Positions,right.Positions,SameNative) &&
+            SameNativeSequence(left.Peers,right.Peers,SameNative) &&
+            left.ExistingLineIds.SequenceEqual(right.ExistingLineIds) &&
+            left.ProtectedLinks==right.ProtectedLinks;
+
     internal sealed record FormulaDeletionPlan(IReadOnlyList<FormulaDeletionEdit> Edits,FormulaDeletionEvidence Evidence)
     {
         private readonly Dictionary<long,FormulaDeletionEdit> byPosition=Edits.ToDictionary(e=>e.Position.Id);
