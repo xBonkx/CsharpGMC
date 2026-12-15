@@ -57,12 +57,19 @@ public static partial class SqlServerStages
         RefreshMoneyForStages(conn, tx, fullId, stages);
     }
 
+    internal sealed record StageSystemMoneyWitness(long? SourceId, SqlWriteValue Amount);
+
+    private static StageSystemMoneyWitness ReadStageSystemMoneyWitness(SqlDataReader reader, int start) =>
+        new(reader.IsDBNull(start) ? null : SqlInteger.ReadInt64(reader, start),
+            SqlWriteValue.From(reader.IsDBNull(start + 1) ? null : (object)reader.GetDouble(start + 1)));
+
     // All eligible stages in this bounded refresh share the same full KP.
     // Read its systems and material rows once, in the caller's transaction.
     // Preserve the original conversion (not Money.FromDouble's six decimals),
     // per-line rule and per-system accumulation; retain no position snapshots.
     private static Dictionary<long, IReadOnlyDictionary<long, decimal>> ReadSystemMoneyForStages(
-        SqlConnection conn, SqlTransaction tx, long fullId, IReadOnlyList<long> stageIds)
+        SqlConnection conn, SqlTransaction tx, long fullId, IReadOnlyList<long> stageIds,
+        Dictionary<long, SortedDictionary<long, StageSystemMoneyWitness>>? terminal)
     {
         if (stageIds.Count is < 1 or > 250 || stageIds.Contains(fullId))
             throw new ArgumentException("One to 250 distinct child stages required.");
@@ -89,7 +96,14 @@ public static partial class SqlServerStages
             {
                 var contract = Id(reader,1);
                 if (contract == fullId) sources.Add(new(Id(reader,0),D(reader,3)));
-                else destinations[contract].Add(new(Id(reader,0),reader.IsDBNull(2)?null:Id(reader,2)));
+                else
+                {
+                    var id = Id(reader,0);
+                    var source = reader.IsDBNull(2) ? (long?)null : Id(reader,2);
+                    destinations[contract].Add(new(id, source));
+                    if (terminal is not null)
+                        terminal[contract].Add(id, ReadStageSystemMoneyWitness(reader, 2));
+                }
             }
             if (!reader.NextResult()) throw new InvalidDataException("Missing stage system materials.");
             string? lastRules = null;
@@ -108,9 +122,26 @@ public static partial class SqlServerStages
             }
             if (reader.NextResult()) throw new InvalidDataException("Unexpected stage system materials result.");
         }
-        return destinations.ToDictionary(stage => stage.Key,
+        var amounts = destinations.ToDictionary(stage => stage.Key,
             stage => StageSystemMoneyPolicy.CalculateFromMaterials(sources,stage.Value,material));
+        if (terminal is not null)
+            foreach (var (stage, systems) in terminal)
+                foreach (var id in systems.Keys.ToArray())
+                {
+                    systems[id] = ProjectStageSystemMoneyWitness(systems[id],
+                        amounts[stage].TryGetValue(id, out var value) ? value : null);
+                }
+        return amounts;
     }
+
+    internal static StageSystemMoneyWitness ProjectStageSystemMoneyWitness(
+        StageSystemMoneyWitness before, decimal? written) =>
+        (before.SourceId, written) switch
+        {
+            (null, null) => before,
+            (not null, decimal amount) => before with { Amount = SqlWriteValue.From((double)amount) },
+            _ => throw new SqlWriteDependencyException("Не подтверждён исходный раздел полного КП.")
+        };
 
     // Shared for proportional refresh and explicit stage system amounts.
     // The callers retain their different rounding and permission policies.

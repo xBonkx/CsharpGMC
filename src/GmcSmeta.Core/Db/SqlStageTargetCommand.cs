@@ -105,12 +105,14 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                     changes.Add(new(Target(h.StageId, "pnr_amount"), stage.Pnr, expectedStage.Pnr));
                     if (proportional.Systems is { } systems)
                     {
-                        if (systems.Count != finance.Systems.Count ||
-                            finance.Systems.Any(s => !systems.ContainsKey(s.Id)))
+                        if (proportional.TerminalSystems is not { } terminal ||
+                            terminal.Count != finance.Systems.Count ||
+                            finance.Systems.Any(s => !terminal.ContainsKey(s.Id)))
                             throw new SqlWriteDependencyException("Состав систем пропорционального расчёта изменился.");
                         foreach (var system in finance.Systems)
-                            changes.Add(new(new(SqlWriteEntity.System, system.Id, "smr_amount"), system.Amount,
-                                SqlWriteValue.From((double)systems[system.Id])));
+                            if (systems.TryGetValue(system.Id, out var amount))
+                                changes.Add(new(new(SqlWriteEntity.System, system.Id, "smr_amount"), system.Amount,
+                                    SqlWriteValue.From((double)amount)));
                     }
                 }
                 else
@@ -599,7 +601,8 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             var amounts = systemEdit ?? proportional?.Systems;
             var expectedSystems = finance.Systems.Select(s => restoreSystems is not null
                 ? s with { Amount = restoreSystems[s.Id] }
-                : amounts is null ? s : s with { Amount = SqlWriteValue.From((double)amounts[s.Id]) });
+                : amounts is not null && amounts.TryGetValue(s.Id, out var amount)
+                    ? s with { Amount = SqlWriteValue.From((double)amount) } : s);
             if (confirmed.Display.Materials != finance.Display.Materials || !confirmed.Systems.SequenceEqual(expectedSystems))
                 throw new InvalidDataException("Не подтверждены суммы систем или зависимые документы этапа.");
             savedSystems = confirmed.Systems.ToDictionary(s => s.Id, s => s.Amount);

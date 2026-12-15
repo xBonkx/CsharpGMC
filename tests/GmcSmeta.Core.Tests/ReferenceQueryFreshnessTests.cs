@@ -27,24 +27,77 @@ public sealed class ReferenceQueryFreshnessTests
     [Fact]
     public void CompatibilityReadersDoNotBypassRevisionFence()
     {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        const string relative = "src/GmcSmeta.Core/Db/SqlServerWorkspaceNavigation.cs";
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
-            root = root.Parent;
-        Assert.NotNull(root);
-        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var source = Source("src/GmcSmeta.Core/Db/SqlServerWorkspaceNavigation.cs");
         Assert.Contains("CatalogSnapshot(connectionString, query, skip, take).Rows", source);
         Assert.Contains("ReadFreshReference(connectionString, ReadCompanies)", source);
         Assert.Contains("ReadFreshReference(connectionString, ReadTags)", source);
-        var start = source.IndexOf("private static IReadOnlyList<T> ReadFreshReference<T>", StringComparison.Ordinal);
-        var end = source.IndexOf("public static IReadOnlyList<CompanyEntry> ReadCompanies", start, StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start);
-        var helper = source[start..end];
-        var first = helper.IndexOf("var before = SqlServerDatabase.Revision(conn)", StringComparison.Ordinal);
-        var read = helper.IndexOf("var rows = read(conn)", StringComparison.Ordinal);
-        var after = helper.IndexOf("before != SqlServerDatabase.Revision(conn)", StringComparison.Ordinal);
-        Assert.True(first >= 0 && first < read && read < after);
-        Assert.Contains("string.IsNullOrWhiteSpace(before)", helper);
-        Assert.Contains("throw new DBConcurrencyException", helper);
+        var helper = Slice(source, "private static IReadOnlyList<T> ReadFreshReference<T>",
+            "public static IReadOnlyList<CompanyEntry> ReadCompanies");
+        const string revision = "SqlWriteClientAdmission.ReadLegacyRevision(conn)";
+        AssertFence(helper, revision, "var rows = read(conn);", "return rows;", "throw new DBConcurrencyException");
+
+        var catalog = Slice(source, "public static (IReadOnlyList<CatalogEntry> Rows, string Revision) CatalogSnapshot",
+            "internal static Task<(IReadOnlyList<CatalogEntry> Rows,SqlWriteFeedCursor Cursor)> CatalogOwnedPageAsync");
+        Assert.Contains("string Revision() => SqlReadCancellation.Revision(conn, token);", catalog);
+        AssertFence(catalog, "Revision()", "var rows = ReadCatalogPage(", "return (rows, before);",
+            "throw new DBConcurrencyException");
+        Assert.Contains("SqlWriteClientAdmission.ReadLegacyRevision(connection, token);",
+            Source("src/GmcSmeta.Core/Db/SqlReadCancellation.cs"));
+    }
+
+    [Theory]
+    [InlineData("ReadCompanies")]
+    [InlineData("ReadTags")]
+    public void RetainedWindowRejectsMissingRevisionBeforeReadingRows(string reader)
+    {
+        var source = Source("src/GmcSmeta.App/WorkspaceReferenceWindows.cs");
+        var projection = source.IndexOf($"var rows = SqlServerWorkspaceNavigation.{reader}(conn, token);", StringComparison.Ordinal);
+        Assert.True(projection >= 0);
+        var start = source.LastIndexOf("string Revision()", projection, StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var helper = Slice(source[start..], "string Revision()", "}, token);");
+        Assert.Contains("SqlServerDatabase.RevisionAsync(conn, token)", helper);
+        Assert.Contains("SqlServerDatabase.Revision(conn);", helper);
+        AssertFence(helper, "Revision()", $"var rows = SqlServerWorkspaceNavigation.{reader}(conn, token);",
+            "return (Rows: rows, Revision: before);", "throw new System.Data.DBConcurrencyException");
+        var db = Source("src/GmcSmeta.Core/Db/SqlServerDatabase.cs");
+        foreach (var method in new[]
+        {
+            Slice(db, "public static string Revision(DbConnection conn)", "public static async Task<string> RevisionAsync"),
+            Slice(db, "public static async Task<string> RevisionAsync", "public static async Task<SqlConnection> OpenAsync")
+        })
+        {
+            Assert.Contains("cmd.CommandText = SqlWriteClientAdmission.LegacyRevisionSql;", method);
+            Assert.Contains("return SqlWriteClientAdmission.DecodeLegacyRevision(", method);
+        }
+    }
+
+    private static void AssertFence(string source, string revision, string read, string result, string rejection)
+    {
+        var first = source.IndexOf($"var before = {revision};", StringComparison.Ordinal);
+        var load = source.IndexOf(read, StringComparison.Ordinal);
+        var second = source.IndexOf($"if (before != {revision})", StringComparison.Ordinal);
+        var publish = source.IndexOf(result, StringComparison.Ordinal);
+        Assert.True(first >= 0 && first < load && load < second && second < publish);
+        Assert.Matches(@"if \(string\.IsNullOrWhiteSpace\(before\).*\r?\n\s*" + rejection, source[first..load]);
+        Assert.Contains(rejection, source[second..publish]);
+    }
+
+    private static string Slice(string source, string start, string end)
+    {
+        var first = source.IndexOf(start, StringComparison.Ordinal);
+        Assert.True(first >= 0, $"Missing {start}");
+        var last = source.IndexOf(end, first + start.Length, StringComparison.Ordinal);
+        Assert.True(last > first, $"Missing {end}");
+        return source[first..last];
+    }
+
+    private static string Source(string relative)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, relative));
     }
 }

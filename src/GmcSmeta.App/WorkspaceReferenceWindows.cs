@@ -176,8 +176,10 @@ public sealed class CompanyWindow : Window
                     ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
                     : SqlServerDatabase.Revision(conn);
                 var before = Revision();
+                if (string.IsNullOrWhiteSpace(before))
+                    throw new System.Data.DBConcurrencyException("Ревизия справочника отсутствует.");
                 var rows = SqlServerWorkspaceNavigation.ReadCompanies(conn, token);
-                if (string.IsNullOrWhiteSpace(before) || before != Revision())
+                if (before != Revision())
                     throw new System.Data.DBConcurrencyException("Организации изменены другим клиентом. Обновите список.");
                 token.ThrowIfCancellationRequested();
                 return (Rows: rows, Revision: before);
@@ -572,8 +574,10 @@ public sealed class TagsWindow : Window
                     ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
                     : SqlServerDatabase.Revision(conn);
                 var before = Revision();
+                if (string.IsNullOrWhiteSpace(before))
+                    throw new System.Data.DBConcurrencyException("Ревизия справочника отсутствует.");
                 var rows = SqlServerWorkspaceNavigation.ReadTags(conn, token);
-                if (string.IsNullOrWhiteSpace(before) || before != Revision())
+                if (before != Revision())
                     throw new System.Data.DBConcurrencyException("Теги изменены другим клиентом. Обновите список.");
                 token.ThrowIfCancellationRequested();
                 return (Rows: rows, Revision: before);

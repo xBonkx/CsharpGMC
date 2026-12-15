@@ -229,14 +229,17 @@ public static partial class SqlServerStages
     private static bool RefreshMoney(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
         bool verify = false, List<StageMoneyRefresh>? deferred = null)
     {
-        var plans = ReadStageMoneyRefresh(conn, tx, fullId, [stageId]);
+        var plans = ReadStageMoneyRefresh(conn, tx, fullId, [stageId], verify);
         ApplyStageMoneyRefresh(conn, tx, fullId, plans, verify && deferred is null);
         if (verify) deferred?.AddRange(plans);
         return plans.Count != 0;
     }
 
     internal sealed record StageMoneyRefresh(long StageId, double? Smr, double Transport, double Pnr,
-        IReadOnlyDictionary<long, decimal>? Systems, StageMoneyRefreshHeader Header);
+        IReadOnlyDictionary<long, decimal>? Systems, StageMoneyRefreshHeader Header)
+    {
+        public IReadOnlyDictionary<long, StageSystemMoneyWitness>? TerminalSystems { get; init; }
+    }
 
     // Keep the native values used by the calculation, including untouched
     // mode/percent/SMR and parent amounts. A trigger must not silently change them.
@@ -277,14 +280,14 @@ public static partial class SqlServerStages
     {
         foreach (var ids in stageIds.Distinct().Chunk(250))
         {
-            var plans = ReadStageMoneyRefresh(conn, tx, fullId, ids);
+            var plans = ReadStageMoneyRefresh(conn, tx, fullId, ids, verify);
             ApplyStageMoneyRefresh(conn, tx, fullId, plans, verify && deferred is null);
             if (verify) deferred?.AddRange(plans);
         }
     }
 
     private static IReadOnlyList<StageMoneyRefresh> ReadStageMoneyRefresh(SqlConnection conn, SqlTransaction tx,
-        long fullId, long[] ids)
+        long fullId, long[] ids, bool verify)
     {
         var eligible = new List<long>();
         var headers = new Dictionary<long, StageMoneyRefreshHeader>();
@@ -313,8 +316,10 @@ public static partial class SqlServerStages
         var materials = MaterialsOfMany(conn, tx, eligible.Prepend(fullId));
         var fullMaterials = materials[fullId];
         var updateSmr = fullMode == "sum";
+        var terminal = verify && fullMode == "systems" ? eligible.ToDictionary(
+            id => id, _ => new SortedDictionary<long, StageSystemMoneyWitness>()) : null;
         var systemAmounts = fullMode == "systems"
-            ? ReadSystemMoneyForStages(conn, tx, fullId, eligible) : null;
+            ? ReadSystemMoneyForStages(conn, tx, fullId, eligible, terminal) : null;
         var result = new List<StageMoneyRefresh>(eligible.Count);
         foreach (var stageId in eligible)
         {
@@ -323,14 +328,15 @@ public static partial class SqlServerStages
                 (double)StageMoneyAllocation.Proportional(fullTransport, share),
                 (double)StageMoneyAllocation.Proportional(fullPnr, share),
                 systemAmounts is null ? null : new SortedDictionary<long, decimal>(
-                    systemAmounts[stageId].ToDictionary(p => p.Key, p => p.Value)), headers[stageId]));
+                    systemAmounts[stageId].ToDictionary(p => p.Key, p => p.Value)), headers[stageId])
+            { TerminalSystems = terminal?[stageId] });
         }
         return result.AsReadOnly();
     }
 
     internal static StageMoneyRefresh ReadProportionalStageMoney(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId) =>
-        ReadStageMoneyRefresh(conn, tx, fullId, [stageId]).SingleOrDefault()
+        ReadStageMoneyRefresh(conn, tx, fullId, [stageId], verify: true).SingleOrDefault()
             ?? throw new SqlWriteDependencyException("Этап больше не допускает пропорциональный расчёт.");
 
     internal static void ApplyProportionalStageMoney(SqlConnection conn, SqlTransaction tx, long fullId,
@@ -389,14 +395,15 @@ public static partial class SqlServerStages
         if (plans.Count == 0) return;
         var expected = plans.ToDictionary(p => p.StageId);
         var systems = plans.Any(p => p.Systems is not null)
-            ? plans.Where(p => p.Systems is not null).ToDictionary(p => p.StageId, p => p.Systems!)
+            ? plans.Where(p => p.Systems is not null).ToDictionary(p => p.StageId,
+                p => p.TerminalSystems ?? throw new InvalidDataException("Нет исходных данных СМР разделов."))
             : null;
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         var names = AddStageMoneyIds(cmd, expected.Keys.ToArray());
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.CommandText = "SELECT s.id,s.transport_amount,s.pnr_amount," + StageMoneyRefreshHeaderColumns +
             StageMoneyRefreshFrom + names + ");" + (systems is null ? "" :
-                "SELECT contract_id,id,smr_amount FROM dbo.systems WHERE contract_id IN (" + names + ");");
+                "SELECT contract_id,id,stage_sys_src,smr_amount FROM dbo.systems WHERE contract_id IN (" + names + ");");
         using var reader = cmd.ExecuteReader();
         bool Exact(int col, double value) => !reader.IsDBNull(col) &&
             SqlWriteValue.From(reader.GetDouble(col)).Equals(SqlWriteValue.From(value));
@@ -418,10 +425,11 @@ public static partial class SqlServerStages
             var stage = SqlInteger.ReadInt64(reader, 0);
             var system = SqlInteger.ReadInt64(reader, 1);
             if (!seenSystems.Add(system) || !systems.TryGetValue(stage, out var amounts) ||
-                !amounts.TryGetValue(system, out var value) || !Exact(2, (double)value))
+                !amounts.TryGetValue(system, out var expectedSystem) ||
+                expectedSystem != ReadStageSystemMoneyWitness(reader, 2))
                 throw new InvalidDataException("СМР раздела этапа не подтверждены.");
         }
-        if (seenSystems.Count != systems.Values.Sum(a => a.Count) || reader.NextResult())
+        if (seenSystems.Count != systems.Sum(byStage => byStage.Value.Count) || reader.NextResult())
             throw new InvalidDataException("Нет полного результата СМР разделов.");
     }
 

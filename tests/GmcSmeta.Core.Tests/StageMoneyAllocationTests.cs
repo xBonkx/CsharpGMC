@@ -180,8 +180,8 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("StageMoneyAllocation.RoundParent(calculatedSmr[stage.Id])", source);
         Assert.Contains("NextResult() != (index + 1 < chunk.Length)", source);
         Assert.Contains("KsFinancialPolicy.HasRule(json, \"round_rows\")", source);
-        Assert.Contains("ReadSystemMoneyForStages(conn, tx, fullId, eligible)", source);
-        Assert.Contains("var plans = ReadStageMoneyRefresh(conn, tx, fullId, ids);", source);
+        Assert.Contains("ReadSystemMoneyForStages(conn, tx, fullId, eligible, terminal)", source);
+        Assert.Contains("var plans = ReadStageMoneyRefresh(conn, tx, fullId, ids, verify);", source);
         Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, plans, verify && deferred is null);", source);
         Assert.Contains("if (verify) deferred?.AddRange(plans);", source);
         Assert.Contains("a.Header.After(a.Smr) != ReadStageMoneyRefreshHeader(reader, 3)", source);
