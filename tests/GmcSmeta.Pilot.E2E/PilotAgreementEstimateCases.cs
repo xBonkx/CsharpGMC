@@ -63,7 +63,8 @@ internal static class PilotAgreementEstimateCases
                     cost.Totals.Total == payable, "Cost scope or independent amount mismatch");
                 var amounts = cost.Summary.Amounts;
                 var gridTotal = CostSummaryPresentation.Build(cost.Summary).Single(row => row.IsTotal);
-                PilotRunner.Check(amounts.TotalCost == cost.Totals.Lines.Sum(line => line.Cost ?? 0m) &&
+                PilotRunner.Check(cost.Totals.ArticleSubtotals() == (amounts.TotalCost, amounts.DocumentSell) &&
+                    amounts.TotalCost == cost.Totals.Lines.Sum(line => line.Cost ?? 0m) &&
                     amounts.DocumentSell == cost.Totals.Lines.Sum(line => line.Sell ?? 0m) &&
                     amounts.DocumentSell == totals!.Net && gridTotal.TotalCost == amounts.TotalCost &&
                     gridTotal.TotalSell == amounts.PositionSell &&
