@@ -104,8 +104,8 @@ internal sealed class SqlSectionOrderOriginal
     // stage membership follows the existing stage creation/rename policy.
     // A signed KS uses live section names/order in print, so retain its
     // explicit guard until immutable historical presentation is available.
-    private const string OwnedIdentityProjection = """
-        SELECT pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
+    internal const string OwnedIdentityColumns = """
+        pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
                CONVERT(varchar(16),g.row_version,2),c.number,b.number,c.locked,c.stage_of,
                CASE WHEN c.stage_of IS NOT NULL THEN r.kind END,
                CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END
@@ -161,7 +161,7 @@ internal sealed class SqlSectionOrderOriginal
               OR EXISTS(SELECT 1 FROM dbo.contracts nested WHERE nested.stage_of=d.id OR nested.base_contract_id=d.id)))
         """;
 
-    internal static readonly string OwnedIdentitySql = OwnedIdentityProjection + " " + OwnedIdentityFrom + """
+    internal static readonly string OwnedIdentitySql = "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityFrom + """
           AND c.locked=0 AND (c.stage_of IS NULL OR c.stage_sum IS NULL)
           AND NOT EXISTS(SELECT 1 FROM dbo.acts a
               WHERE a.contract_id=c.id AND (a.signed<>0 OR c.kind=N'kp'))
