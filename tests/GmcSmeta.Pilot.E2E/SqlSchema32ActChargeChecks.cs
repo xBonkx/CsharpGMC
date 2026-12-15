@@ -2419,6 +2419,32 @@ internal static class SqlSchema32ActChargeChecks
             linkedPosRecalc.FixedExtras.Single().Quantity.Equals(SqlWriteValue.From(4d)) &&
             linkedPosRecalc.OtherLines.SequenceEqual(linkedPosBefore.OtherLines),
             "Linked positional source edit lost native work price or foreign evidence.");
+        // Keep the receipt quantity, formula and derived header unchanged:
+        // a native historical rate drift alone must prevent publication.
+        var linkedPrepared=SqlWriteExecutor.Prepare(linkedPosSource.Intent,linkedPosSource);
+        var linkedReceipt=SqlWriteReceipt.RequireConfirmed(session,linkedPosSource.Intent,linkedPosSourceAck);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            bool Matches()=>SqlActReceiptReadback.Matches(conn,tx,signedContract,positionalAct,
+                linkedPrepared,linkedReceipt,0,0,default);
+            Check(Matches(),"Exact linked positional receipt did not match.");
+            foreach(var position in new[]{posRow.PositionId,positionalExtraId})
+            foreach(var field in new[]{"price","work_price"})
+            {
+                using var change=new SqlCommand(
+                    $"UPDATE dbo.act_lines SET {field}={field}+1 WHERE act_id=@act AND position_id=@pos;",conn,tx);
+                change.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+                change.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
+                Check(change.ExecuteNonQuery()==1,"Missing rollback-only historical rate row.");
+                Check(!Matches(),"A changed historical rate matched the exact quantity receipt.");
+                change.CommandText=$"UPDATE dbo.act_lines SET {field}={field}-1 WHERE act_id=@act AND position_id=@pos;";
+                Check(change.ExecuteNonQuery()==1 && Matches(),"Restored native rate did not match the receipt.");
+            }
+            tx.Rollback();
+        }
+        Pass("s1_schema32_act_quantity_receipt_rejects_historical_rate_drift");
         var linkedPosSourceUndo=linkedPosSource.CreateInverse(session,linkedPosSourceAck,Guid.NewGuid());
         var linkedPosSourceUndoAck=LinkedApply(linkedPosSourceUndo);
         Check(ExtraGraphDigest(PosExtraGraph())==ExtraGraphDigest(linkedPosAfter),"Linked positional source inverse lost native SMR.");
