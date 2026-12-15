@@ -730,6 +730,8 @@ public partial class EstimateView
         {
             if (pending.Command.Adapter is SqlSchema32NoteCommand)
                 return loaded.Cells?.Matches(change) == true;
+            if (pending.Command.Adapter is SqlServerWorkspace.SqlContractLockCommand)
+                return MatchesScopedStructuralChange(loaded, change);
             if (pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);

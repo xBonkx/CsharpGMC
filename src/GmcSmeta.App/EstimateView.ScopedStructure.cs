@@ -312,6 +312,8 @@ public partial class EstimateView
             if (lifecycle is not null) return lifecycle;
             if (IsScopedStageCommand(pending.Adapter))
                 return ReadScopedStageReceipt(conn, tx, contractId, pending, ct);
+            if (pending.Adapter is SqlServerWorkspace.SqlContractLockCommand signature)
+                return signature.ReadReceiptValues(conn, tx, contractId, ct);
             if (pending.Adapter is SqlSystemSmrTransferCommand smr)
             {
                 var current = SqlSystemSmrTransferOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true,
