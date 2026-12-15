@@ -25,6 +25,11 @@ public sealed class OrderIssueLifecycleTests
         var worker = issue.IndexOf("await Task.Run(() => OrderIssueService.Issue(_db, request))", StringComparison.Ordinal);
         Assert.True(worker > issue.IndexOf("new OrderIssueService.Request(", StringComparison.Ordinal));
         Assert.True(worker > issue.IndexOf("_issuing = true;", StringComparison.Ordinal));
+        var admission = issue.LastIndexOf("if (!LegacyAdmissionCurrent)", worker, StringComparison.Ordinal);
+        Assert.True(admission > issue.IndexOf("_issuing = true;", StringComparison.Ordinal) && admission < worker);
+        Assert.Contains("MainWindow.LegacyServiceAdmissionCurrent(this, connectionString)", source);
+        Assert.Contains("MainWindow.LegacyServiceAdmissionCurrent(this, null)", source);
+        Assert.Contains("ProtectOwnerCloseWhile(this, () => _issuing)", source);
         Assert.Contains("if (!result.Registered)", issue);
         Assert.Contains("_registrationUncertain = true;", issue);
         Assert.Contains("_revision = result.Revision ?? "+(char)34+(char)34+";", issue);
