@@ -34,10 +34,11 @@ public sealed class ScopedEstimateHistorySourceTests
         var stageHistory = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedStages.cs"));
         Assert.Contains("allocation.CreateInverse(_scopedSession, result, Guid.NewGuid())", stageHistory);
         Assert.Contains("money.CreateInverse(_scopedSession, result, Guid.NewGuid())", stageHistory);
-        foreach (var adapterType in new[] { "SqlStageRenameCommand", "SqlStageAllocationCommand", "SqlStageTargetCommand" })
+        foreach (var (adapterType, local) in new[] { ("SqlStageRenameCommand", "stageName"),
+            ("SqlStageAllocationCommand", "allocation"), ("SqlStageTargetCommand", "money") })
         {
-            Assert.Contains(adapterType + " ", history[end..]);
-            Assert.Contains("CreateInverse(_scopedSession, previous.Result, operation)", history[end..]);
+            Assert.Contains(adapterType + " " + local + " => PrepareInverse(" + local +
+                ".CreateInverse(_scopedSession, previous.Result, operation))", history[end..]);
         }
         Assert.Contains("steps[^1].Command.Intent", guard);
         Assert.Contains("source.ClientSessionId == _scopedSession && source.ProtocolEpoch == cursor.ProtocolEpoch", guard);
