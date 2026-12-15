@@ -761,6 +761,48 @@ internal static class SqlSchema32NoteWriterChecks
         Check(Equals(Scalar("SELECT note FROM dbo.positions WHERE id=@row"),"schema32 left"),"Authoritative note changed.");
         Pass("s1_schema32_note_overlap_ack_reconciliation_and_fence_preserve_meta_rev");
 
+        // Rollback-only fault injection after admission, on the owned fixture.
+        // An AFTER trigger can change identity without changing the note receipt.
+        // Test both the changed member and an otherwise unchanged group member.
+        foreach (var faultId in new[] { row, row+1 })
+        {
+            var faultOriginals = new[] { Capture(row), Capture(row+1) };
+            var fault = SqlSchema32NoteCommand.CreateGroup(nonce,faultOriginals,Guid.NewGuid(),session,
+                new Dictionary<long,string> { [row]="S01 identity fault probe",
+                    [row+1]=(string?)faultOriginals[1].OriginalNote.Value ?? "" },Guid.NewGuid());
+            var preparedFault = SqlWriteExecutor.Prepare(fault.Intent,fault);
+            using (var faultConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using (var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn,faultTx,nonce);
+                var journal = SqlWritePreparation.Read(faultConn,faultTx,preparedFault.ExecutionScope,
+                    fault.Intent,admitMissing:true,schema32FixtureNonce:nonce);
+                Check(journal.State == SqlWriteJournalState.NotRecorded,"Fault operation must be fresh.");
+                fault.Validate(faultConn,faultTx,fault.Intent);
+                using (var inject = new SqlCommand(
+                    "CREATE TRIGGER dbo.s01_note_identity_fault ON dbo.positions AFTER UPDATE AS " +
+                    "BEGIN SET NOCOUNT ON; IF NOT UPDATE(note) RETURN; " +
+                    "IF NOT EXISTS(SELECT 1 FROM inserted WHERE note=N'S01 identity fault probe') RETURN; " +
+                    "UPDATE dbo.positions SET unit=N'S01 injected identity' WHERE id=" +
+                    faultId.ToString(System.Globalization.CultureInfo.InvariantCulture) + "; END;",
+                    faultConn,faultTx))
+                    inject.ExecuteNonQuery();
+                var refused = false;
+                try { _ = fault.Apply(faultConn,faultTx,fault.Intent); }
+                catch (InvalidOperationException ex) when (ex.Message == "Incomplete actual receipt.") { refused = true; }
+                Check(refused,"Note receipt accepted post-trigger identity drift.");
+                faultTx.Rollback();
+            }
+            foreach (var original in faultOriginals)
+            {
+                var restored = Capture(original.PositionId);
+                Check(restored.Unit.Equals(original.Unit) && restored.OriginalNote.Equals(original.OriginalNote),
+                    "Rollback did not restore note and identity.");
+            }
+        }
+        Check(SqlServerDatabase.Revision(conn) == rev,"Fault probe touched global revision.");
+        Pass("s1_schema32_note_post_trigger_changed_and_noop_identity_rollback");
+
         // Explicit displayed colour selection shares note CAS and history,
         // but never owns or changes the actual note field.
         var colorIds = new[] { row, row+1 };
