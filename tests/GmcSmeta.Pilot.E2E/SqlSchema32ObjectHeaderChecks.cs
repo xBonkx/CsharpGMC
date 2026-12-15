@@ -89,6 +89,28 @@ internal static class SqlSchema32ObjectHeaderChecks
                 "Superseded object header receipt was shown as current.");
             applied=false;
             Check(AtBefore(),"Own undo failed to restore all six exact object fields.");
+
+            // Capture name before a peer edits another header field. A rename
+            // must not restore that peer's previous customer or require a rebase.
+            var renameBasis=Command.CaptureRenameAsync(cs,nonce,original.Id,cursor).GetAwaiter().GetResult();
+            var rename=Command.CreateRename(nonce,renameBasis,"S1 scoped rename",Guid.NewGuid(),session);
+            var staleRename=Command.CreateRename(nonce,renameBasis,"S1 stale rename",Guid.NewGuid(),peer);
+            var peerBasis=Command.CaptureAsync(cs,nonce,original.Id,original.Display.Form).GetAwaiter().GetResult();
+            var peerHeader=Command.Create(nonce,peerBasis,original.Display with {Customer="S1 peer customer"},Guid.NewGuid(),peer,
+                preserveUnchangedDisplay:true);
+            var peerResult=SqlWriteExecutor.Execute(cs,peerHeader.Intent,peerHeader);
+            _=SqlWriteReceipt.RequireConfirmed(peer,peerHeader.Intent,peerResult);
+            var renameResult=SqlWriteExecutor.Execute(cs,rename.Intent,rename);
+            _=SqlWriteReceipt.RequireConfirmed(session,rename.Intent,renameResult);
+            Check(rename.IsConfirmedCurrentAsync(cs,renameBasis.Cursor,session,renameResult).GetAwaiter().GetResult(),
+                "Name-only receipt did not survive an independent header edit.");
+            Check(SqlWriteExecutor.Execute(cs,staleRename.Intent,staleRename).State==SqlWriteExecutionState.Rejected,
+                "Stale name-only command overwrote a peer's name.");
+            var renameUndo=rename.CreateInverse(session,renameResult,Guid.NewGuid());
+            _=SqlWriteReceipt.RequireConfirmed(session,renameUndo.Intent,SqlWriteExecutor.Execute(cs,renameUndo.Intent,renameUndo));
+            var peerUndo=peerHeader.CreateInverse(peer,peerResult,Guid.NewGuid());
+            _=SqlWriteReceipt.RequireConfirmed(peer,peerUndo.Intent,SqlWriteExecutor.Execute(cs,peerUndo.Intent,peerUndo));
+            Check(AtBefore(),"Name-only write/undo did not preserve the peer's header evidence.");
         }
         finally
         {
