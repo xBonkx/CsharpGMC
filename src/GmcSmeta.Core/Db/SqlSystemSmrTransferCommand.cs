@@ -257,6 +257,10 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             !final.Entries.Single().Original.Equals(change.Desired) ||
             current.Identity.TransportNote is not { } noteBefore ||
             !noteBefore.Equals(final.Identity.TransportNote) ||
+            // Compare the actual transaction preimage, never the displayed
+            // discount. A prior independent discount edit must remain valid.
+            entry.DirectDiscount is not { } discountBefore ||
+            !discountBefore.Equals(final.Entries.Single().DirectDiscount) ||
             SqlTotalsArticlePolicy.Articles.Any(article =>
                 !current.Identity.Value(article).Equals(final.Identity.Value(article))))
             throw new SqlWriteDependencyException("Direct system amount verification changed identity, amount or unrelated articles.");

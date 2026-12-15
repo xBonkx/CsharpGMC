@@ -188,6 +188,14 @@ public sealed class CostSummaryCommandScopeSourceTests
         var receipt = directWrite.IndexOf("return new(intent, actual);", StringComparison.Ordinal);
         Assert.True(audit >= 0 && finalRead > audit && noteProof > finalRead && receipt > noteProof);
         Assert.Contains("current.Identity.TransportNote is not { } noteBefore", directWrite);
+        Assert.Contains("sy.parent_id,c.discount_percent", nativeRead);
+        Assert.Contains("ReadValue(reader, 4)", nativeRead);
+        Assert.Contains("entry.DirectDiscount is not { } discountBefore", directWrite);
+        var discountProof = directWrite.IndexOf("!discountBefore.Equals(final.Entries.Single().DirectDiscount)", StringComparison.Ordinal);
+        Assert.True(discountProof > finalRead && receipt > discountProof);
+        var sourceProof = writer[writer.IndexOf("internal bool SameSource", StringComparison.Ordinal)..
+            writer.IndexOf("public sealed class SqlSystemSmrTransferCommand", StringComparison.Ordinal)];
+        Assert.DoesNotContain("DirectDiscount", sourceProof);
     }
 
     [Fact]
