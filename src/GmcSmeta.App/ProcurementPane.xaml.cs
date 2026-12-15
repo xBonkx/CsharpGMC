@@ -799,22 +799,22 @@ public partial class ProcurementPane : UserControl
         else RequestBuyFilter();
     }
 
-    public void RefreshFromSqlServer()
-    {
-        if (IsLoaded && !_batchBusy && !GridEditInteraction.HasPendingEdit(BuyGrid))
-            _ = TryReloadAsync(requiredReadback: false);
-    }
+    public void RefreshFromSqlServer() => _ = RefreshBuyExplicitAsync();
 
     internal void RefreshOnTabReturn()
     {
-        if (IsLoaded && !_batchBusy && _ordinaryReloadCancellation is null &&
-            !GridEditInteraction.HasPendingEdit(BuyGrid))
-            _ = TryReloadAsync(allowUnchanged: true, requiredReadback: false);
+        if (!IsLoaded || !IsVisible || _batchBusy || _ordinaryReloadCancellation is not null ||
+            GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+        if (ResumeScopedBuyPending()) return;
+        _ = TryReloadAsync(allowUnchanged: true, requiredReadback: false);
     }
 
     private async void ProcurementRefresh_Click(object sender, RoutedEventArgs e)
+        => await RefreshBuyExplicitAsync();
+
+    private async Task RefreshBuyExplicitAsync()
     {
-        if (_batchBusy || GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+        if (!IsLoaded || !IsVisible || _batchBusy || GridEditInteraction.HasPendingEdit(BuyGrid)) return;
         if (_pendingScopedBuy is not null)
         {
             await RecoverScopedBuyAsync();
