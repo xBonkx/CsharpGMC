@@ -53,15 +53,17 @@ public partial class ActsEditorView
 
     private async Task<SqlActExtraCommand.Original> ReadScopedExtraAsync(ActCommandTarget target,
         SqlServerActs.ActSheetData sheet,long systemId,long? linkedDeletionTarget=null,bool captureFormulaEffects=false,
-        string deletionInputFormula="")
+        string deletionInputFormula="",long? quantityGraphTarget=null,string quantityGraphFormula="")
     {
-        bool Ready()=>linkedDeletionTarget.HasValue?ScopedExtraDeleteCanSubmit:ScopedExtraCanSubmit;
+        bool Ready()=>linkedDeletionTarget.HasValue || quantityGraphTarget.HasValue
+            ? ScopedExtraDeleteCanSubmit : ScopedExtraCanSubmit;
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
         var basis=await SqlActExtraCommand.CaptureForSheetAsync(target.ConnectionString,target.ScopedNonce!,
             target.ContractId,target.ActId,systemId,sheet,target.ScopedCursor!.ProtocolEpoch,
             linkedDeletionTarget:linkedDeletionTarget,captureFormulaEffects:captureFormulaEffects,
-            deletionInputFormula:deletionInputFormula);
+            deletionInputFormula:deletionInputFormula,captureQuantityGraph:quantityGraphTarget.HasValue,
+            quantityGraphTarget:quantityGraphTarget,quantityGraphFormula:quantityGraphFormula);
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
         return basis;
@@ -286,9 +288,12 @@ public partial class ActsEditorView
             // Finish WPF's current edit before the asynchronous capture. Do
             // not retain an editor that may belong to a newer cell afterward.
             await Task.Yield();
+            var linked=parsed.Formula.Contains('@');
+            var deletion=!linked && parsed.Quantity<=0.000001m;
+            var graph=!deletion && (linked || sheet.Positions.Any(p=>p.OutOfKp && p.LineFormula?.Contains('@')==true));
             var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId,
-                parsed.Quantity<=0.000001m ? row.PositionId : null,captureFormulaEffects:parsed.Quantity<=0.000001m,
-                deletionInputFormula:parsed.Formula.Contains('@')?parsed.Formula:"");
+                deletion ? row.PositionId : null,captureFormulaEffects:deletion,
+                quantityGraphTarget:graph?row.PositionId:null,quantityGraphFormula:parsed.Formula);
             if(!ScopedExtraRowAvailable(row) || GridEditInteraction.HasPendingEdit(ActGrid) ||
                 ScopedChargeHasPendingInput())
                 throw new InvalidOperationException("Появился новый ввод; объём доппозиции не отправлен.");
@@ -425,7 +430,7 @@ public partial class ActsEditorView
             SqlActSignatureCommand=>ScopedSignatureCanSubmit,
             SqlActPropertiesCommand=>ScopedPropertiesCanSubmit,
             SqlActAdjustmentCommand=>ScopedAdjustmentCanSubmit,
-            SqlActExtraCommand { IsDeletion:true }=>ScopedExtraDeleteCanSubmit,
+            SqlActExtraCommand extra when extra.IsDeletion || extra.IsQuantity=>ScopedExtraDeleteCanSubmit,
             SqlActExtraCommand=>ScopedExtraCanSubmit,
             SqlActLifecycleCommand lifecycle=>lifecycle.IsCreation ? ScopedCreateCanSubmit : ScopedDeleteCanSubmit,
             _=>ScopedCanSubmit
