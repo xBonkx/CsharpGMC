@@ -109,6 +109,21 @@ public sealed class SqlPositionNumericPolicyTests
         Assert.Throws<ArgumentException>(() => SqlPositionNumericPolicy.Prepare(field, empty, SqlWriteValue.From("formula"), "1"));
     }
 
+    [Theory]
+    [InlineData(1.0000000000000002)]
+    [InlineData(1e-30)]
+    public void QuantityAuditRoundTripsNativeValueWithoutDecimalRounding(double original)
+    {
+        var native = SqlWriteValue.From(original);
+        var text = SqlPurchasePriceKeyCommand.FormatAuditValue(SqlPositionNumericField.Quantity, native);
+        var roundTrip = double.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(original), BitConverter.DoubleToInt64Bits(roundTrip));
+        Assert.InRange(text.Length, 1, 24);
+        Assert.Equal("", SqlPurchasePriceKeyCommand.FormatAuditValue(SqlPositionNumericField.Quantity, SqlWriteValue.From(null)));
+        Assert.Equal("1", SqlPurchasePriceKeyCommand.FormatAuditValue(SqlPositionNumericField.SalePrice,
+            SqlWriteValue.From(Math.BitIncrement(1d))));
+    }
+
     [Fact]
     public void UnknownEnumDoesNotBecomeSqlIdentifier()
     {

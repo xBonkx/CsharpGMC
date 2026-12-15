@@ -46,6 +46,37 @@ public sealed class PendingCostResumeSourceTests
         Assert.Contains("_pendingCostResumeOnAttach = false;",code[start..resume]);
     }
     [Fact]
+    public void AdmittedTotalsDrainChecksRetainedOwnerNotSelectedDocument()
+    {
+        var code = Source("EstimateView.CostTabQueue.cs");
+        var start = code.IndexOf("void CheckContext()", StringComparison.Ordinal);
+        var end = code.IndexOf("await _writeLock.WaitWithoutBaselineAsync()", start, StringComparison.Ordinal);
+        var guard = code[start..end];
+        Assert.Contains("!AcceptedCostWriteCurrent(contract, connection, undo)", guard);
+        Assert.DoesNotContain("ActiveEstimateWriter()", guard);
+        Assert.DoesNotContain("_visibleEstimateMode", guard);
+        var released = code.IndexOf("Interlocked.Decrement(ref _pendingWrites);", end, StringComparison.Ordinal);
+        var resumed = code.IndexOf("ResumeCostViewAfterSave(mode);", released, StringComparison.Ordinal);
+        var settlement = code[released..resumed];
+        Assert.Contains("if (failed) RunRequestedRefreshNow();\n            else\n            {\n                DetachConfirmedCostCloseGuard();",
+            settlement.Replace("\r\n", "\n"));
+    }
+    [Fact]
+    public void FailedDrainRetainsRecoveryBeforeFencingPublicationAndRechecksUndoAfterRead()
+    {
+        var code = Source("EstimateView.CostTabQueue.cs");
+        var start = code.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+        var end = code.IndexOf("finally", start, StringComparison.Ordinal);
+        var failure = code[start..end];
+        var retain = failure.IndexOf("RecordFailedCostEdits(", StringComparison.Ordinal);
+        var fence = failure.IndexOf("if (AcceptedCostWriteCurrent(contract, connection, undo))", StringComparison.Ordinal);
+        var publish = failure.IndexOf("publish(confirmed);", StringComparison.Ordinal);
+        Assert.True(retain >= 0 && fence > retain && publish > fence);
+        Assert.Contains("_saveAwaitingReadback = true;", failure[..fence]);
+        Assert.Contains("!await ConfirmCostUndoHeadAsync(connection, contract, revision, historyHead) &&\n                    AcceptedCostWriteCurrent(contract, connection, undo))\n                    undo?.Forget(contract);",
+            failure.Replace("\r\n", "\n"));
+    }
+    [Fact]
     public void SummaryDoesNotEraseQueueRevisionByStartingCompetingLoad()
     {
         var code=Source("EstimateView.CostSummary.cs");var load=code.IndexOf("private async Task LoadCostSummaryAsync",StringComparison.Ordinal);

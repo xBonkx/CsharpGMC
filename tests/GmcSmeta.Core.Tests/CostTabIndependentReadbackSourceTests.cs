@@ -21,8 +21,17 @@ public sealed class CostTabIndependentReadbackSourceTests
         Assert.Equal(1, Count(source, "ReconcilePublishedDocument("));
         Assert.Contains("if (observed.Independent) undo?.ReconcilePublishedDocument(contract, observed.Baseline);", source);
         Assert.Equal(2, Count(source, "Independent: accepted.Independent"));
-        Assert.Contains("if (!await ConfirmCostUndoHeadAsync(connection, contract, revision, historyHead))", source);
-        Assert.Contains("undo?.Forget(contract);", source);
+        if (file == "EstimateView.CostTabQueue.cs")
+        {
+            Assert.Contains("if (!await ConfirmCostUndoHeadAsync(connection, contract, revision, historyHead) &&\n" +
+                "                    AcceptedCostWriteCurrent(contract, connection, undo))\n" +
+                "                    undo?.Forget(contract);", source.Replace("\r\n", "\n"));
+        }
+        else
+        {
+            Assert.Contains("if (!await ConfirmCostUndoHeadAsync(connection, contract, revision, historyHead))", source);
+            Assert.Contains("undo?.Forget(contract);", source);
+        }
         Assert.Contains("RecordFailedCostEdits(", source);
         Assert.Contains("knownRejected: ex is CostTabWriteRejected", source);
         var recorded = source.IndexOf("writtenSince ??= before;", StringComparison.Ordinal);

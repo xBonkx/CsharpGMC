@@ -147,7 +147,6 @@ public partial class EstimateView
         {
             if (_serverConflict || _contractId != contract || _sqlConnectionString != connection ||
                 _serverRevision != revision ||
-                mode == "totals" && (_visibleEstimateMode != mode || !ActiveEstimateWriter()) ||
                 !AcceptedCostWriteCurrent(contract, connection, undo))
                 throw new InvalidOperationException("Документ изменился во время сохранения.");
         }
@@ -343,13 +342,19 @@ public partial class EstimateView
             RecordFailedCostEdits(queue, writing, sqlStarted, acknowledged, ex,
                 knownRejected: ex is CostTabWriteRejected,
                 recovery: pending => pending.Recovery, completion: pending => pending.Completion);
-            publish(confirmed);
             setRevision("");
             _serverConflict = true;
             _saveAwaitingReadback = true;
             _saveError = $"{caption}: сохранение не подтверждено — {ex.Message}";
-            if (!await ConfirmCostUndoHeadAsync(connection, contract, revision, historyHead))
-                undo?.Forget(contract);
+            // Keep receipt/recovery on the original view, but a retired owner
+            // cannot publish or change the shared Undo after a delayed read.
+            if (AcceptedCostWriteCurrent(contract, connection, undo))
+            {
+                publish(confirmed);
+                if (!await ConfirmCostUndoHeadAsync(connection, contract, revision, historyHead) &&
+                    AcceptedCostWriteCurrent(contract, connection, undo))
+                    undo?.Forget(contract);
+            }
         }
         finally
         {
@@ -369,7 +374,7 @@ public partial class EstimateView
             if (failed) RunRequestedRefreshNow();
             else
             {
-                if (mode == "materials") DetachConfirmedCostCloseGuard();
+                DetachConfirmedCostCloseGuard();
                 ResumeCostViewAfterSave(mode);
             }
         }

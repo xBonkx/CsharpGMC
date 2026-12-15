@@ -83,9 +83,33 @@ public sealed class TrashReadLifecycleTests
         Assert.True(start >= 0);
         var end = navigation.IndexOf("private long _stageNavigationRequest", start, StringComparison.Ordinal);
         var route = navigation[start..end];
-        Assert.Contains("new EstimateView(_serverConn, restored, connection, nonce)", route);
-        Assert.Contains("ReferenceEquals(PageHost.Content, source)", route);
-        Assert.Contains("source.ScopedCursor", route);
+        Assert.Contains("source.ScopedCursor != navigation.Cursor ||\n            !ReferenceEquals(PageHost.Content, source) || !source.CanOpenOwnedFiles(connection, nonce)) return;", route);
+        Assert.Contains("_sqlConnectionString == connection && _scopedReadNonce == nonce &&\n        _scopedCursor is { IsPartial: false } && IsLoaded && !_detached && CanTransferDocument", scoped);
+        var publishRows = route.IndexOf("PublishScopedObjectRows(navigation);", StringComparison.Ordinal);
+        var openRestored = route.IndexOf("OpenScopedEstimate(restored, connection, nonce, rebuildTree: true);", StringComparison.Ordinal);
+        Assert.True(publishRows >= 0 && openRestored > publishRows);
+        Assert.Contains("RetainScopedNavigationCursor(navigation.Cursor);", navigation);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(RequireScopedShellCursor())", navigation);
+        Assert.Contains("if (_serverConn is null || ScopedShellNonce != nonce || _sqlConnectionString != connection ||", route);
+        Assert.Contains("var cursor = RequireScopedShellCursor();", route);
+
+        // Reusing the editor must fence writes before reattach; creating it
+        // must seed the owned read with the complete shell cursor.
+        Assert.Contains("cached.MatchesDocumentIdentity(restored))", route);
+        Assert.Contains("cursor.IsCompletedContinuationOf(cachedCursor) || cachedCursor.IsCompletedContinuationOf(cursor)", route);
+        Assert.Contains("page = new EstimateView(_serverConn, restored, connection, nonce, cursor);", route);
+        var refreshOnAttach = route.IndexOf("page.RequireScopedRefreshOnAttach();", StringComparison.Ordinal);
+        var attach = route.IndexOf("ShowPage(page);", StringComparison.Ordinal);
+        var refreshCached = route.IndexOf("if (ReferenceEquals(cached, page)) page.RequestRefresh();", StringComparison.Ordinal);
+        Assert.True(refreshOnAttach >= 0 && attach > refreshOnAttach && refreshCached > attach);
+        var invalidate = scoped.IndexOf("internal void RequireScopedRefreshOnAttach()", StringComparison.Ordinal);
+        var lifecycle = scoped.IndexOf("internal void OnScopedTrashLifecycleConfirmed()", StringComparison.Ordinal);
+        Assert.True(invalidate >= 0 && lifecycle > invalidate);
+        Assert.Contains("_publishedEstimateRevision = \"\";\n        _reloadAfterAttach = true;", scoped[invalidate..lifecycle]);
+        Assert.Contains("_publishedEstimateRevision == _serverRevision &&", scoped);
+        Assert.Contains("_publishedEstimateRevision = identityChanged ? \"\" : loaded.Revision;", view);
+        Assert.Contains("_scopedLaunchCursor = scopedLaunchCursor;", view);
+        Assert.Contains("RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor", scoped);
         Assert.DoesNotContain("ReloadAndSelect(", route);
         Assert.DoesNotContain("SqlServerDatabase.Revision(", route);
         Assert.DoesNotContain("OpenEstimate(", route);
