@@ -101,7 +101,7 @@ public sealed class DocumentMenuMutationSourceTests
         Assert.Contains("tx.Commit();", wrapper);
         Assert.DoesNotContain("UPDATE dbo.contracts", wrapper);
         Assert.Contains("RequireKpActive(conn, tx, id)", kernel);
-        Assert.Contains("WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", kernel);
+        Assert.Contains("ReadContractPropertiesRow(conn, tx, id, lockForWrite: true).Display", kernel);
         Assert.Contains("original.Info != old", kernel);
         Assert.Contains("RequireOriginalDocumentMetadata(conn, tx, original.Document)", kernel);
         Assert.Contains("RequireOriginalTags(conn, tx, old.Form, value.Form, original.Tags)", kernel);
@@ -114,6 +114,19 @@ public sealed class DocumentMenuMutationSourceTests
         Assert.DoesNotContain("expectedRevision", kernel);
         Assert.DoesNotContain("BumpRevision", kernel);
         Assert.DoesNotContain("Commit()", kernel);
+    }
+
+    [Fact]
+    public void ContractHeaderDisplayAndWriteUseOneNativeProjectionWithTheOriginalLock()
+    {
+        var route = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.cs").Split(
+            "public static ContractInfo ReadContract(", StringSplitOptions.None)[1].Split(
+            "public static bool SetKpPhase(", StringSplitOptions.None)[0];
+        Assert.Contains("ReadContractPropertiesRow(conn, null, id).Display", route);
+        Assert.Contains("ReadContractPropertiesRow(conn, tx, id, lockForWrite: true).Display", route);
+        Assert.Single(route.Split("SELECT id,object_id,kind,number,[date],name", StringSplitOptions.None).Skip(1));
+        Assert.Contains("lockForWrite ? \"WITH (UPDLOCK,HOLDLOCK) \" : \"\"", route);
+        Assert.Contains("return DecodeContractPropertiesRow(reader);", route);
     }
 
     [Fact]

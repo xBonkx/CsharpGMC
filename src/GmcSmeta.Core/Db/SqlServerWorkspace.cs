@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -501,24 +502,47 @@ public static partial class SqlServerWorkspace
     }
 
     /// <summary>Реквизиты документа для диалога свойств (та же запись, что и в SQLite-линии).</summary>
-    public static ContractInfo ReadContract(SqlConnection conn, long id)
+    public static ContractInfo ReadContract(SqlConnection conn, long id) =>
+        ReadContractPropertiesRow(conn, null, id).Display;
+
+    // Preserve native editable text beside the familiar empty-string display.
+    // The row identity lives in Display; neither the SQL reader nor decoder
+    // establishes write admission on its own.
+    internal readonly record struct ContractPropertiesRow(ContractInfo Display,
+        string? Name, string? Note, string? Form);
+
+    private static ContractPropertiesRow ReadContractPropertiesRow(SqlConnection conn,
+        SqlTransaction? tx, long id, bool lockForWrite = false)
     {
+        if (lockForWrite && tx is null)
+            throw new ArgumentNullException(nameof(tx));
         using var cmd = new SqlCommand(
             "SELECT id,object_id,kind,number,[date],name,company_id,base_contract_id,vat_rate,note,form," +
             "locked,stage_of,smr_mode,smr_percent,smr_amount,transport_amount,m2_mode,pnr_amount," +
-            "transport_cost,transport_note,ks_site_part FROM dbo.contracts WHERE id=@id", conn);
+            "transport_cost,transport_note,ks_site_part FROM dbo.contracts " +
+            (lockForWrite ? "WITH (UPDLOCK,HOLDLOCK) " : "") + "WHERE id=@id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        using var r = cmd.ExecuteReader();
+        using var reader = cmd.ExecuteReader();
+        return DecodeContractPropertiesRow(reader);
+    }
+
+    internal static ContractPropertiesRow DecodeContractPropertiesRow(DbDataReader r)
+    {
         if (!r.Read()) throw new ArgumentException("Документ не найден.");
-        string Text(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
+        string? NativeText(int i) => r.IsDBNull(i) ? null : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture);
+        string Text(int i) => NativeText(i) ?? "";
         double Dbl(int i) => Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture);
         long? Id(int i) => r.IsDBNull(i) ? null : Convert.ToInt64(r.GetValue(i), CultureInfo.InvariantCulture);
-        return new ContractInfo(
-            Id(0)!.Value, Id(1)!.Value, Text(2), Text(3), Text(4), Text(5),
-            Id(6), Id(7), Dbl(8), Text(9), Text(10),
+        var name = NativeText(5);
+        var note = NativeText(9);
+        var form = NativeText(10);
+        var display = new ContractInfo(
+            Id(0)!.Value, Id(1)!.Value, Text(2), Text(3), Text(4), name ?? "",
+            Id(6), Id(7), Dbl(8), note ?? "", form ?? "",
             Convert.ToBoolean(r.GetValue(11), CultureInfo.InvariantCulture), Id(12),
             Text(13), Dbl(14), Dbl(15), Dbl(16), Text(17), Dbl(18),
             r.IsDBNull(19) ? null : Dbl(19), Text(20), Text(21));
+        return new(display, name, note, form);
     }
 
     /// <summary>
@@ -571,26 +595,7 @@ public static partial class SqlServerWorkspace
     {
         RequireKpActive(conn, tx, id);
 
-        ContractInfo old;
-        using (var current = new SqlCommand(
-            "SELECT id,object_id,kind,number,[date],name,company_id,base_contract_id,vat_rate,note,form," +
-            "locked,stage_of,smr_mode,smr_percent,smr_amount,transport_amount,m2_mode,pnr_amount," +
-            "transport_cost,transport_note,ks_site_part " +
-            "FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
-        {
-            current.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            using var r = current.ExecuteReader();
-            if (!r.Read()) throw new ArgumentException("Документ не найден.");
-            string Text(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
-            double Dbl(int i) => Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture);
-            long? Id(int i) => r.IsDBNull(i) ? null : Convert.ToInt64(r.GetValue(i), CultureInfo.InvariantCulture);
-            old = new ContractInfo(
-                Id(0)!.Value, Id(1)!.Value, Text(2), Text(3), Text(4), Text(5),
-                Id(6), Id(7), Dbl(8), Text(9), Text(10),
-                Convert.ToBoolean(r.GetValue(11), CultureInfo.InvariantCulture), Id(12),
-                Text(13), Dbl(14), Dbl(15), Dbl(16), Text(17), Dbl(18),
-                r.IsDBNull(19) ? null : Dbl(19), Text(20), Text(21));
-        }
+        var old = ReadContractPropertiesRow(conn, tx, id, lockForWrite: true).Display;
         if (old.Locked)
             throw new InvalidOperationException("Документ подписан. Изменение реквизитов недоступно.");
         if (old.StageOf is not null)

@@ -8,6 +8,40 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlServerWorkspaceTests
 {
     [Fact]
+    public void ContractHeaderDecoderKeepsNativeFieldsAndExactOwnerAlongsideLegacyView()
+    {
+        var sqlNull = Read(11, 22, null, null, null);
+        var empty = Read(11, 22, "", "", "");
+        var padded = Read(11, 22, "title ", "note ", "form ");
+        Assert.Equal(empty.Display, sqlNull.Display);
+        Assert.NotEqual(sqlNull, empty);
+        Assert.Null(sqlNull.Name);
+        Assert.Null(sqlNull.Note);
+        Assert.Null(sqlNull.Form);
+        Assert.Equal("title ", padded.Name);
+        Assert.Equal("note ", padded.Note);
+        Assert.Equal("form ", padded.Form);
+        Assert.Equal("title ", padded.Display.Name);
+        Assert.Equal("note ", padded.Display.Note);
+        Assert.Equal("form ", padded.Display.Form);
+        Assert.NotEqual(padded, Read(11, 22, "title", "note ", "form "));
+        Assert.NotEqual(empty, Read(11, 23, "", "", ""));
+        Assert.NotEqual(empty, Read(12, 22, "", "", ""));
+        Assert.Equal(0d, empty.Display.TransportAmount);
+        Assert.Null(empty.Display.TransportCost);
+
+        static SqlServerWorkspace.ContractPropertiesRow Read(long id, long objectId, string? name, string? note, string? form)
+        {
+            using var table = new DataTable();
+            for (var i = 0; i < 22; i++) table.Columns.Add(new DataColumn("c" + i, typeof(object)));
+            table.Rows.Add(id, objectId, "kp", "", "", name, null, null, 20d, note, form,
+                false, null, "", 0d, 0d, 0d, "", 0d, null, null, "");
+            using var reader = table.CreateDataReader();
+            return SqlServerWorkspace.DecodeContractPropertiesRow(reader);
+        }
+    }
+
+    [Fact]
     public void ContractCopyBindsSectionNameAndOrderAndReturnsInsertedPositionIdentity()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

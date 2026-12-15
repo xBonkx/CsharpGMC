@@ -347,6 +347,17 @@ public partial class ProcurementPane
         SqlWritePreparedCommand inverse;
         try
         {
+            // A sparse ACK can advance the observed cursor without making
+            // untouched rows current. Only use the full published watermark
+            // for a local rejection; absent evidence still goes through CAS.
+            if (ReferenceEquals(basis.Cursor, _scopedBuyHistoryCursor) &&
+                !ScopedBuyFieldsMatch(previous.Command, previous.Result, basis, requireAll: false))
+            {
+                ClearScopedBuyHistory();
+                UpdateHistoryButtons();
+                SetStatus("Данные закупок изменились. Отмена или повтор не отправлены, история сброшена.");
+                return;
+            }
             if (previous.Command.Adapter is SqlProcurementFieldCommand command)
             {
                 var scalar = command.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid());
@@ -472,15 +483,21 @@ public partial class ProcurementPane
             return deletion.MatchesReadback(current, _scopedBuySession, result);
         if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraCreate creation)
             return creation.MatchesReadback(current, _scopedBuySession, result);
-        var expected = pending.Command.Adapter switch
+        return ScopedBuyFieldsMatch(pending.Command, result, current, requireAll: true);
+    }
+
+    private bool ScopedBuyFieldsMatch(SqlWritePreparedCommand prepared, SqlWriteExecutionResult result,
+        SqlServerProcurement.ScopedBuySnapshot current, bool requireAll)
+    {
+        var expected = prepared.Adapter switch
         {
             SqlProcurementFieldCommand command => command.AdvanceConfirmed(_scopedBuySession, result),
             SqlMixedCellWriteCommand mixed => mixed.AdvanceOwnedLogical(_scopedBuySession, result).Procurements,
             SqlServerProcurement.OwnedSheetInvoiceWrite invoice => invoice.AdvanceConfirmed(_scopedBuySession, result),
             _ => throw new InvalidOperationException("Неизвестная операция закупок.")
         };
-        return expected.All(o => current.Originals.TryGetValue((o.PositionId, o.Field), out var actual) &&
-            o.SameEvidence(actual));
+        return expected.All(o => current.Originals.TryGetValue((o.PositionId, o.Field), out var actual) ?
+            o.SameEvidence(actual) : !requireAll);
     }
 
     // Returning to either host may resume only a confirmed readback. An

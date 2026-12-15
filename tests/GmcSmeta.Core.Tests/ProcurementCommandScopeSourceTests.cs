@@ -227,6 +227,24 @@ public sealed class ProcurementCommandScopeSourceTests
     }
 
     [Fact]
+    public void ProcurementHistoryRejectsKnownNativeMismatchBeforePreparingInverse()
+    {
+        var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        var run = owner.IndexOf("private void RunScopedBuyHistory", StringComparison.Ordinal);
+        Assert.True(run >= 0);
+        var prepare = owner.IndexOf("command.CreateInverse(", run, StringComparison.Ordinal);
+        Assert.True(prepare > run);
+        var guard = owner[run..prepare];
+        Assert.Contains("ReferenceEquals(basis.Cursor, _scopedBuyHistoryCursor)", guard);
+        Assert.Contains("!ScopedBuyFieldsMatch(previous.Command, previous.Result, basis, requireAll: false)", guard);
+        Assert.Contains("ClearScopedBuyHistory();", guard);
+        var proof = owner.IndexOf("private bool ScopedBuyFieldsMatch(", StringComparison.Ordinal);
+        Assert.True(proof > prepare);
+        Assert.Contains("o.SameEvidence(actual) : !requireAll", owner[proof..]);
+        Assert.Contains("return ScopedBuyFieldsMatch(pending.Command, result, current, requireAll: true);", owner);
+    }
+
+    [Fact]
     public void OwnedRightClickSupplierReusesExactPickerAndFencesSelectionChanges()
     {
         var navigation = Source("GmcSmeta.App/ProcurementPane.Navigation.cs");

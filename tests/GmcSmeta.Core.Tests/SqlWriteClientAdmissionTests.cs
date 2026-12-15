@@ -297,6 +297,20 @@ public sealed class SqlWriteClientAdmissionTests
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs + option, nonce));
     }
 
+    [Theory]
+    [InlineData("90abcdef1234567890ABCDEF12345678", "90abcdef1234")]
+    [InlineData("90abcdef1234567890abcdef12345678 ", "90abcdef1234")]
+    [InlineData("00000000000000000000000000000000", "000000000000")]
+    public void OwnedReconnectRequiresTheSameCanonicalNonceAsStartupBeforeTransport(string nonce, string catalogSuffix)
+    {
+        // Keep the catalog prefix exact: this rejection must come from the full
+        // nonce identity, not from an incidental mismatch of the catalog name.
+        var cs = $@"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_{catalogSuffix};Integrated Security=True;";
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce));
+    }
+
     [Fact]
     public void OwnedStartupRejectsIneligibleAndCancelledRequestsBeforeAnySqlOrProjection()
     {

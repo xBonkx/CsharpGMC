@@ -15,7 +15,8 @@ public partial class ActsEditorView
         ContractTotals? Totals, TagRules? Rules, HashSet<long> SharedExtraIds, bool ContractCanWrite,
         CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null,
         ScopedActInputs? ScopedInputs = null,bool ScopedCreationEnabled=false,
-        IReadOnlySet<string>? EnabledKinds=null,bool ReusePublished=false,bool FeedHistoryLost=false);
+        IReadOnlySet<string>? EnabledKinds=null,bool ReusePublished=false,bool FeedHistoryLost=false,
+        (string? Key, DateTime? Date)? LinkedGroup = null);
 
     // Explicit isolated binding. Never fabricate a legacy revision
     // from a feed watermark: legacy commands remain unavailable.
@@ -42,7 +43,8 @@ public partial class ActsEditorView
     }
 
     private sealed record OwnedLinkedAct(string Connection, string Nonce, int OverviewDocumentId,
-        long AgreementId, int SourceDocumentId, SqlServerActs.ActInfo ExpectedAct, SqlWriteFeedCursor Cursor)
+        long AgreementId, int SourceDocumentId, SqlServerActs.ActInfo ExpectedAct,
+        (string? Key, DateTime? Date) ExpectedGroup, SqlWriteFeedCursor Cursor)
     {
         public long ActId => ExpectedAct.Id;
     }
@@ -65,7 +67,8 @@ public partial class ActsEditorView
             SourceName = "", PreviewKs3Group = null, ExplicitKs3Group = null,
             ExplicitKs3Date = null, Ks3OrderGroup = null, Ks3OrderIndex = null
         };
-        _ownedLinkedAct = new(connection, nonce, overviewDocumentId, agreementId, sourceDocumentId, nativeAct, expectedCursor);
+        _ownedLinkedAct = new(connection, nonce, overviewDocumentId, agreementId, sourceDocumentId, nativeAct,
+            (expectedAct.ExplicitKs3Group, expectedAct.ExplicitKs3Date), expectedCursor);
         return BindDocument(connection, sourceDocumentId, expectedAct.SourceName, expectedAct.Id,
             exactAct: true, scopedReadNonce: nonce);
     }
@@ -200,6 +203,7 @@ public partial class ActsEditorView
                 requiredDisplayed is not null && !cursor.IsCompletedContinuationOf(requiredDisplayed) ||
                 launchCursor is not null && !cursor.IsCompletedContinuationOf(launchCursor))
                 throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
+            (string? Key, DateTime? Date)? linkedGroup = null;
             if (linked is { } target)
             {
                 if (editable || !exactRequested || contractId != target.SourceDocumentId || requestedId != target.ActId ||
@@ -211,8 +215,12 @@ public partial class ActsEditorView
                         requireOverview: true, membershipOnly: true);
                     if (scope.LegalAgreementId != target.AgreementId ||
                         !scope.Documents.Any(d => d.Id == target.SourceDocumentId) ||
-                        !scope.Acts.Any(a => a.ContractId == target.SourceDocumentId && a.Id == target.ActId))
+                        scope.Acts.SingleOrDefault(a => a.ContractId == target.SourceDocumentId && a.Id == target.ActId)
+                            is not { } member)
                         throw new SqlWriteDependencyException("КС-2 больше не относится к открытому договору.");
+                    // A present (null, null) means the selected member has no
+                    // persisted assignment; absence of evidence is different.
+                    linkedGroup = (member.ExplicitKs3Group, member.ExplicitKs3Date);
                 }
             }
             if(checkpoint.Unchanged)
@@ -228,7 +236,7 @@ public partial class ActsEditorView
             var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct);
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,
-                EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost);
+                EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost,LinkedGroup:linkedGroup);
         },token);
     }
 
@@ -383,7 +391,8 @@ public partial class ActsEditorView
             if (linked is not null && _publishedActId == 0)
             {
                 if (loaded.ActId != linked.ExpectedAct.Id ||
-                    loaded.Acts.SingleOrDefault(a => a.Id == linked.ExpectedAct.Id) != linked.ExpectedAct)
+                    loaded.Acts.SingleOrDefault(a => a.Id == linked.ExpectedAct.Id) != linked.ExpectedAct ||
+                    loaded.LinkedGroup != linked.ExpectedGroup)
                     throw new SqlWriteDependencyException("КС-2 изменилась после выбора. Откройте её заново из актуального списка.");
             }
             // Keep the accepted SQL observation even if clearing history or binding the UI fails.

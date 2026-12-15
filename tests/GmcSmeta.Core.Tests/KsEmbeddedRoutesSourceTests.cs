@@ -162,6 +162,12 @@ public sealed class KsEmbeddedRoutesSourceTests
         var publish = source.IndexOf("ApplyActSnapshot(loaded);", StringComparison.Ordinal);
         Assert.True(readResult >= 0 && exactOriginal > readResult && publish > exactOriginal);
         Assert.Contains("if (linked is not null && _publishedActId == 0)", source[readResult..publish]);
+        Assert.Contains("(expectedAct.ExplicitKs3Group, expectedAct.ExplicitKs3Date)", admission);
+        Assert.Contains("linkedGroup = (member.ExplicitKs3Group, member.ExplicitKs3Date);", gate);
+        var groupProof = source.IndexOf("loaded.LinkedGroup != linked.ExpectedGroup", exactOriginal,
+            StringComparison.Ordinal);
+        Assert.True(groupProof > exactOriginal && groupProof < publish);
+
 
     }
 

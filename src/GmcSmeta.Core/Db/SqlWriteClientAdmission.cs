@@ -149,12 +149,20 @@ public static class SqlWriteClientAdmission
             throw new InvalidOperationException("S-1 requires the original admitted open database.");
     }
 
+    // The generator writes the exact lowercase nonempty N-format token to
+    // both the fixture catalog prefix and its provenance. Never normalize a
+    // caller's different identity (even if it has the same catalog prefix).
+    internal static bool IsCanonicalOwnedFixtureNonce(string? nonce) =>
+        nonce is { Length: 32 } && Guid.TryParseExact(nonce, "N", out var value) &&
+        value != Guid.Empty && string.Equals(nonce, value.ToString("N"), StringComparison.Ordinal);
+
     internal static void RequireOwnedFixtureTarget(string connectionString, string nonce)
     {
+        if (!IsCanonicalOwnedFixtureNonce(nonce))
+            throw new InvalidOperationException("Canonical nonzero owned SQL fixture nonce required.");
         var builder = new SqlConnectionStringBuilder(connectionString);
         RequireScopedPilot(builder);
-        if (!Guid.TryParseExact(nonce, "N", out _) ||
-            !System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
+        if (!System.Text.RegularExpressions.Regex.IsMatch(builder.DataSource,
                 @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
             !string.Equals(builder.InitialCatalog, "GmcSmetaPilot_SqlConcur_" + nonce[..12], StringComparison.Ordinal) ||
             !builder.IntegratedSecurity)
