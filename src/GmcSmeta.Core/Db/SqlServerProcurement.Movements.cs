@@ -54,11 +54,29 @@ public static partial class SqlServerProcurement
         CellWriteBaseline? documentBefore;
         try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
         catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
+        var problem = ApplyIndependentMovementBatch(conn, tx, contractId, rows, kind, when, doc, note);
+        if (problem is not null) return SqlServerDatabase.SaveResult.Fail(problem, rev);
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
+        tx.Commit();
+        return receipt;
+    }
+
+    // Caller owns the transaction, admission, original values and final receipt.
+    // The existing legacy wrapper and future scoped adapter share this DML.
+    private static string? ApplyIndependentMovementBatch(SqlConnection conn, SqlTransaction tx,
+        int contractId, IReadOnlyList<MovementInput> rows, string kind, DateTime? when, string doc, string note)
+    {
         var names = ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: false);
         if (names is null)
-            return SqlServerDatabase.SaveResult.Fail(
-                "Позиция не найдена в выбранном договоре. Операция отменена.", rev);
+            return "Позиция не найдена в выбранном договоре. Операция отменена.";
 
+        // Capture only generated IDs and numeric inputs; the common text/date
+        // parameters are sent once more for verification, not copied per row.
+        using (var create = new SqlCommand(
+            "CREATE TABLE #gmc_independent_movements(id bigint NOT NULL PRIMARY KEY, position_id bigint NOT NULL UNIQUE, qty float NOT NULL)", conn, tx))
+            create.ExecuteNonQuery();
+        var user = ChangeLog.CurrentUser;
         // Preserve the per-row INSERT and audit statement order/trigger semantics,
         // but send at most 64 movement/audit pairs per provider batch.
         var pending = new List<SqlBatchCommand>(128);
@@ -74,6 +92,7 @@ public static partial class SqlServerProcurement
             var name = names[row.PositionId];
             var insert = new SqlBatchCommand(
                 "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user]) " +
+                "OUTPUT INSERTED.id,@position,@qty INTO #gmc_independent_movements(id,position_id,qty) " +
                 "VALUES (@position,@kind,@qty,@date,@doc,@note,@user)");
             insert.Parameters.Add(new SqlParameter("@position", SqlDbType.BigInt) { Value = row.PositionId });
             insert.Parameters.Add(new SqlParameter("@kind", SqlDbType.NVarChar, 30) { Value = kind });
@@ -81,13 +100,13 @@ public static partial class SqlServerProcurement
             insert.Parameters.Add(new SqlParameter("@date", SqlDbType.Date) { Value = (object?)when?.Date ?? DBNull.Value });
             insert.Parameters.Add(new SqlParameter("@doc", SqlDbType.NVarChar, -1) { Value = doc ?? "" });
             insert.Parameters.Add(new SqlParameter("@note", SqlDbType.NVarChar, -1) { Value = note ?? "" });
-            insert.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = ChangeLog.CurrentUser });
+            insert.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = user });
             pending.Add(insert);
 
             var log = new SqlBatchCommand(
                 "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
                 "VALUES (SYSDATETIME(),@user,N'movement',@position,@kind,@details,@contract)");
-            log.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = ChangeLog.CurrentUser });
+            log.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = user });
             log.Parameters.Add(new SqlParameter("@position", SqlDbType.BigInt) { Value = row.PositionId });
             log.Parameters.Add(new SqlParameter("@kind", SqlDbType.NVarChar, 30) { Value = kind });
             log.Parameters.Add(new SqlParameter("@details", SqlDbType.NVarChar, -1) { Value =
@@ -99,10 +118,48 @@ public static partial class SqlServerProcurement
             if (pending.Count >= 128) FlushWrites();
         }
         FlushWrites();
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
-        tx.Commit();
-        return receipt;
+        // OUTPUT is pre-trigger evidence of identity only. Re-read all created
+        // rows after the entire movement/audit batch; reject missing, moved,
+        // linked or altered rows before a caller is allowed to commit.
+        using (var verify = new SqlCommand("""
+            IF (SELECT COUNT_BIG(*) FROM #gmc_independent_movements)<>@count
+               OR EXISTS(
+                SELECT e.id FROM #gmc_independent_movements e
+                LEFT JOIN dbo.movements m ON m.id=e.id
+                LEFT JOIN dbo.positions p ON p.id=m.position_id
+                LEFT JOIN dbo.systems sy ON sy.id=p.system_id
+                LEFT JOIN dbo.contracts c ON c.id=sy.contract_id
+                LEFT JOIN dbo.objects o ON o.id=c.object_id
+                WHERE m.id IS NULL OR c.id IS NULL OR o.id IS NULL
+                   OR c.id<>@contract OR c.locked<>0
+                   OR ISNULL(o.archived,0)<>0 OR ISNULL(c.stage_rest,0)<>0
+                   OR m.shipment_id IS NOT NULL
+                   OR EXISTS(
+                    SELECT m.position_id,m.qty,m.[date],
+                        CONVERT(varbinary(max),m.kind),DATALENGTH(m.kind),
+                        CONVERT(varbinary(max),m.doc),DATALENGTH(m.doc),
+                        CONVERT(varbinary(max),m.note),DATALENGTH(m.note),
+                        CONVERT(varbinary(max),m.[user]),DATALENGTH(m.[user])
+                    EXCEPT
+                    SELECT e.position_id,e.qty,@date,
+                        CONVERT(varbinary(max),@kind),DATALENGTH(@kind),
+                        CONVERT(varbinary(max),@doc),DATALENGTH(@doc),
+                        CONVERT(varbinary(max),@note),DATALENGTH(@note),
+                        CONVERT(varbinary(max),@user),DATALENGTH(@user)))
+                THROW 51007,'Independent movement batch readback mismatch',1;
+            DROP TABLE #gmc_independent_movements;
+            """, conn, tx))
+        {
+            verify.Parameters.Add("@count", SqlDbType.Int).Value = rows.Count;
+            verify.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            verify.Parameters.Add("@kind", SqlDbType.NVarChar, 30).Value = kind;
+            verify.Parameters.Add("@date", SqlDbType.Date).Value = (object?)when?.Date ?? DBNull.Value;
+            verify.Parameters.Add("@doc", SqlDbType.NVarChar, -1).Value = doc ?? "";
+            verify.Parameters.Add("@note", SqlDbType.NVarChar, -1).Value = note ?? "";
+            verify.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = user;
+            verify.ExecuteNonQuery();
+        }
+        return null;
     }
 
     // Same exact contract/lock/archive/work-name guards as the original single
@@ -171,6 +228,20 @@ public static partial class SqlServerProcurement
         CellWriteBaseline? documentBefore;
         try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
         catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
+        var problem = ApplyIndependentMovementEdit(conn, tx, contractId, positionId, movementId, qty, when, doc, note);
+        if (problem is not null) return SqlServerDatabase.SaveResult.Fail(problem, rev);
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
+        tx.Commit();
+        return receipt;
+    }
+
+    private static string? ApplyIndependentMovementEdit(SqlConnection conn, SqlTransaction tx,
+        int contractId, long positionId, long movementId, decimal qty, DateTime? when, string doc, string note)
+    {
+        var before = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId);
+        if (before is null || IndependentMovementError(before.Id, before.PositionId, before.Kind, before.ShipmentId, positionId) is not null)
+            return "Движение не найдено или связано с ведомостью. Редактирование отменено.";
         using (var update = new SqlCommand(
             "UPDATE m SET qty=@qty,[date]=@date,doc=@doc,note=@note " +
             "FROM dbo.movements m WITH (UPDLOCK,HOLDLOCK) " +
@@ -189,9 +260,8 @@ public static partial class SqlServerProcurement
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = movementId;
             update.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
             update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (update.ExecuteNonQuery() != 1)
-                return SqlServerDatabase.SaveResult.Fail(
-                    "Движение не найдено или связано с ведомостью. Редактирование отменено.", rev);
+            if (SqlDmlCount.Execute(update) != 1)
+                return "Движение не найдено или связано с ведомостью. Редактирование отменено.";
         }
         using (var log = new SqlCommand(
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
@@ -202,12 +272,52 @@ public static partial class SqlServerProcurement
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
                 $"Изменено движение позиции {positionId}: {qty:0.######}, {when:dd.MM.yyyy}, {doc}";
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            log.ExecuteNonQuery();
+            if (SqlDmlCount.Execute(log) != 1)
+                throw new DBConcurrencyException("Не удалось записать аудит изменения движения.");
         }
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
-        tx.Commit();
-        return receipt;
+        var expected = before with { Quantity = (double)qty, Date = when?.Date,
+            Document = doc ?? "", Note = note ?? "" };
+        if (ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId) != expected)
+            throw new DBConcurrencyException("SQL не подтвердил точное изменение движения.");
+        return null;
+    }
+
+    // SQL-native originals are separate from the rounded/null-normalized
+    // display history. Preserve identity, author, kind and owner on edit.
+    private sealed record MovementMutationOriginal(long Id, long PositionId, string Kind,
+        double Quantity, DateTime? Date, string? Document, string? Note, string? User,
+        long? ShipmentId, string? PositionName, long SystemId, long ObjectId);
+
+    private static MovementMutationOriginal? ReadMovementMutationOriginal(SqlConnection conn, SqlTransaction tx,
+        int contractId, long positionId, long movementId)
+    {
+        using var read = new SqlCommand("""
+            SELECT m.id,m.position_id,m.kind,m.qty,m.[date],m.doc,m.note,m.[user],
+                   m.shipment_id,p.name,p.system_id,c.object_id
+            FROM dbo.movements m WITH (UPDLOCK,HOLDLOCK)
+            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=m.position_id
+            JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=p.system_id
+            JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id
+            JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id
+            WHERE m.id=@mid AND m.position_id=@position AND sy.contract_id=@contract
+              AND c.locked=0 AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0;
+            """, conn, tx);
+        read.Parameters.Add("@mid", SqlDbType.BigInt).Value = movementId;
+        read.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
+        read.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        using var reader = read.ExecuteReader();
+        if (!reader.Read())
+        {
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected movement read result.");
+            return null;
+        }
+        string? Text(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+        var original = new MovementMutationOriginal(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1),
+            Text(2) ?? "", reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4),
+            Text(5), Text(6), Text(7), reader.IsDBNull(8) ? null : SqlInteger.ReadInt64(reader, 8),
+            Text(9), SqlInteger.ReadInt64(reader, 10), SqlInteger.ReadInt64(reader, 11));
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous movement original.");
+        return original;
     }
 
     /// <summary>
