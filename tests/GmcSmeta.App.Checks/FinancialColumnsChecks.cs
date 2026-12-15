@@ -59,7 +59,13 @@ internal static class FinancialColumnsChecks
             Program.PumpUntil(() => Ready("TotalsSnapshotReady"), "financial totals load");
             var totals = (EstimateTotalsPanel)((Border)page.FindName("TotalsPanel")).Child;
             Require(((TextBlock)totals.FindName("TotalsTileCostValue")).Text == Text("SummaryTileCostValue"), "Visible cost tabs mismatch");
-            Require(((TextBlock)totals.FindName("TotalsTileSellValue")).Text == Text("SummaryTileSellValue"), "Visible sale tabs mismatch");
+            var totalRows = ((DataGrid)totals.FindName("TotalsGrid")).Items.OfType<EstimateView.TotalsRow>().ToArray();
+            var subtotal = totalRows.Single(row => row.Kind == "total");
+            Require(subtotal.CostText == Text("SummaryTileCostValue"), "Visible article cost mismatch");
+            Require(subtotal.SellText == Text("SummaryTileSellValue"), "Visible article sale mismatch");
+            Require(((TextBlock)totals.FindName("TotalsTileSellValue")).Text ==
+                Money.Format(snapshot.Totals.VatTop ? snapshot.Totals.Total : amounts.DocumentSell),
+                "Visible payable/subtotal tile mismatch");
             Console.WriteLine("PASS WPF: summary/totals cost, sale and margins; installation row; displayed Excel.");
         }
         finally { window.Close(); }
@@ -74,8 +80,8 @@ internal static class FinancialColumnsChecks
         Require(SummaryRoundTripWorkbook.Read(reopened).Edits.Count == 0, "Untouched workbook changes inputs");
         var ws = reopened.Worksheet(SummaryRoundTrip.Sheet);
         var totalRow = ws.RowsUsed().Single(r => r.Cell(21).GetString() == "total").RowNumber();
-        Require(decimal.Round((decimal)ws.Cell(totalRow, 18).GetDouble(), 2) == amounts.TotalCost, "Editable Excel cost mismatch");
-        Require(decimal.Round((decimal)ws.Cell(totalRow, 19).GetDouble(), 2) == amounts.PositionSell, "Editable Excel sale mismatch");
+        Require(Money.Format((decimal)ws.Cell(totalRow, 18).GetDouble()) == Money.Format(amounts.TotalCost), "Editable Excel cost mismatch");
+        Require(Money.Format((decimal)ws.Cell(totalRow, 19).GetDouble()) == Money.Format(amounts.PositionSell), "Editable Excel sale mismatch");
         Require(before == SqlServerDatabase.Revision(conn), "Read-only check changed database revision");
         Console.WriteLine("PASS editable Excel save/reopen, round-trip and totals; database revision unchanged.");
     }
