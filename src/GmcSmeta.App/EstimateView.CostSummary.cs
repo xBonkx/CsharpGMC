@@ -561,6 +561,9 @@ public partial class EstimateView
                 {
                     if (!IsCurrent() || HasGridEdit(grid) || GridViewportOffsets.FindScrollViewer(grid) is not { } scroll) return;
                     scroll.ScrollToHorizontalOffset(state.Horizontal);
+                    // Scrolling can synchronously change the view or begin a new edit.
+                    // Never move the vertical anchor of that newly owned view.
+                    if (!IsCurrent() || HasGridEdit(grid)) return;
                     if (anchor is not { } target ||
                         scroll.CanContentScroll && VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel ||
                         GridViewportOffsets.FindViewport(scroll) is not { } viewport)
