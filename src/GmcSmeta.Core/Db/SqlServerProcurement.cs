@@ -89,6 +89,8 @@ public static partial class SqlServerProcurement
     {
         // Native procurement membership is captured only by the owned full/delta readers.
         internal long? ProcurementId { get; init; }
+        // Exact SQL FLOAT for reversible edits of extra root rows; the display quantity can be rounded.
+        internal double? NativeExtraQuantity { get; init; }
         internal SqlSupplierRequestProof.NativeValues? RequestValues { get; init; }
         public BuyRowStructure Structure => new(PositionId, SystemId, ParentSystemId,
             ParentPositionId, SystemOrder, PositionOrder);
@@ -733,6 +735,9 @@ public static partial class SqlServerProcurement
             r.FieldCount > 28 && !r.IsDBNull(28) ? SqlInteger.ReadInt64(r, 28) : null)
         {
             ProcurementId = r.FieldCount > 29 && !r.IsDBNull(29) ? SqlInteger.ReadInt64(r, 29) : null,
+            NativeExtraQuantity = r.FieldCount > 29 && outOfKp && r.IsDBNull(25) &&
+                !r.IsDBNull(2) && !r.IsDBNull(3) && r.GetValue(4) is double nativeQty && double.IsFinite(nativeQty)
+                ? nativeQty : null,
             RequestValues = r.FieldCount > 30 ? new(
                 SqlWriteValue.From(r.IsDBNull(4) ? null : r.GetValue(4)),
                 SqlWriteValue.From(r.GetValue(7)), SqlWriteValue.From(r.GetValue(8)),
