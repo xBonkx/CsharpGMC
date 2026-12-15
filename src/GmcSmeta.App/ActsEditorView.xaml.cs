@@ -106,7 +106,7 @@ public partial class ActsEditorView : UserControl
     internal bool TryStartOverviewActLoad(string connectionString, int contractId, string title, long actId, out Task load)
     {
         load = Task.CompletedTask;
-        if (contractId <= 0 || actId <= 0 || _building || _actLoadRequired || HasCacheActivity)
+        if (_scopedReadNonce is not null || contractId <= 0 || actId <= 0 || _building || _actLoadRequired || HasCacheActivity)
             return false;
         if (!TryCommitWorkspaceNavigation()) return false;
         load = BindDocument(connectionString, contractId, title, actId, exactAct: true);
@@ -125,7 +125,9 @@ public partial class ActsEditorView : UserControl
         long? selectedActId, bool exactAct, string? scopedReadNonce = null, bool scopedEditable = false,
         SqlWriteFeedCursor? scopedLaunchCursor = null)
     {
-        if (ActWritePending || _actLoadRequired || _scopedPending is not null || ScopedChargeHasPendingInput())
+        // A retained owned editor must never be rebound through a legacy route.
+        if (_scopedReadNonce is not null && scopedReadNonce is null ||
+            ActWritePending || _actLoadRequired || _scopedPending is not null || ScopedChargeHasPendingInput())
             return Task.CompletedTask;
         RememberActViewport();
         var sameDocument = _contractId == contractId && _connectionString == connectionString &&
@@ -220,7 +222,7 @@ public partial class ActsEditorView : UserControl
     // Prevent a selection change from redirecting a pending write to another act.
     private async Task<T> RunActWriteAsync<T>(Func<T> action)
     {
-        if (_contractLocked || !IsLoaded || _loadFailed || _loadingAct)
+        if (_scopedReadNonce is not null || _contractLocked || !IsLoaded || _loadFailed || _loadingAct)
             throw new InvalidOperationException("Запись КС недоступна для текущего документа.");
         _pendingActWrites++;
         try { return await Task.Run(action); }
