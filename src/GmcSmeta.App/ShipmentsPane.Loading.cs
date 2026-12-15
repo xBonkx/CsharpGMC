@@ -75,8 +75,12 @@ public partial class ShipmentsPane
                 HasPublishedShipment ? CaptureGridState() : null;
             publishing = true;
             _building = true;
-            try { PublishShipmentSnapshot(snapshot, state, target); }
-            finally { _building = false; }
+            try { PublishShipmentSnapshot(snapshot, state, target, SameVisit); }
+            finally
+            {
+                if (generation == _loadGeneration && attachment == _attachmentGeneration)
+                    _building = false;
+            }
         }
         catch (Exception ex)
         {
@@ -358,7 +362,12 @@ public partial class ShipmentsPane
                 return;
             }
             if (!snapshot.ReusePublished && reusableRevision.Length > 0) ++_viewportGeneration;
-            PublishShipmentSnapshot(snapshot, gridState, targetId);
+            bool ScopedVisitCurrent() => !token.IsCancellationRequested &&
+                generation == _loadGeneration && attachment == _attachmentGeneration &&
+                IsLoaded && IsVisible && ReadAdmissionCurrent &&
+                ReferenceEquals(displayed, _scopedShipmentCursor);
+            if (!PublishShipmentSnapshot(snapshot, gridState, targetId,
+                    nonce is null ? null : ScopedVisitCurrent)) return;
             if (snapshot.ReusePublished || (preserveStatus && !string.IsNullOrWhiteSpace(previousMessage)))
                 FooterText.Text = previousMessage;
             StartupTrace.Mark("shipment_load_end");
@@ -386,8 +395,11 @@ public partial class ShipmentsPane
         }
     }
 
-    private void PublishShipmentSnapshot(ShipmentSnapshot snapshot, GridState? gridState, long targetId)
+    private bool PublishShipmentSnapshot(ShipmentSnapshot snapshot, GridState? gridState, long targetId,
+        Func<bool>? scopedVisitCurrent)
     {
+        bool CurrentVisit() => scopedVisitCurrent?.Invoke() ?? true;
+        if (!CurrentVisit()) return false;
         if (_scopedNonce is not null &&
             (snapshot.Object.Cursor is not { IsPartial: false } incoming ||
              !incoming.IsCompletedContinuationOf(_scopedShipmentCursor) ||
@@ -411,15 +423,23 @@ public partial class ShipmentsPane
             {
                 ShipmentCombo.Items.Clear();
                 foreach (var sh in _shipments)
+                {
+                    if (!CurrentVisit()) return false;
                     ShipmentCombo.Items.Add(new ShipmentItem(sh.Id, sh));
+                }
             }
+            if (!CurrentVisit()) return false;
             ShipmentCombo.SelectedIndex = _shipments.FindIndex(s => s.Id == snapshot.ShipmentId);
+            if (!CurrentVisit()) return false;
             if (Current is not null)
                 ApplyShipment(snapshot, snapshot.ShipmentId == targetId ? gridState : null);
             else
                 ClearShipment(_scopedNonce is null ? "Ведомостей пока нет — создайте «+ Ведомость»." :
                     "Ведомостей пока нет. Создание в S-01 ещё не подключено.");
         }
+        // WPF selection and binding can synchronously retire this visit.
+        // Never admit the old projection or advance its journal in that case.
+        if (!CurrentVisit()) return false;
         _objectSnapshot = snapshot.Object;
         if (snapshot.Object.Cursor is { } cursor) _scopedShipmentCursor = cursor;
         _revision = snapshot.Object.Revision;
@@ -427,5 +447,6 @@ public partial class ShipmentsPane
         _needsReloadAfterAttach = false;
         NewShipmentButton.IsEnabled = _snapshotCanWrite;
         _resumeShipmentId = null;
+        return true;
     }
 }
