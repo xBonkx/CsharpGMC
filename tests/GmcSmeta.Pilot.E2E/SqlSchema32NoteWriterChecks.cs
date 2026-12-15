@@ -759,6 +759,28 @@ internal static class SqlSchema32NoteWriterChecks
             "Note-only original native value not restored.");
         Pass("s1_schema32_estimate_note_purchase_linked_capture_clear_undo");
 
+        SqlNoteWriteBaseline[] CaptureKpColors(int doc,params long[] ids)
+        {
+            using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var colors=SqlPlainPositionRead.ReadSchema32Notes(conn,tx,ids.Select(id=>((long)doc,id)).ToArray(),
+                field:"cost_color",requireUnsignedColor:true).ToArray();
+            tx.Commit();
+            return colors;
+        }
+        var purchasedColor=CaptureKpColors(contract,purchasedId).Single();
+        var purchasedPaint=SqlSchema32NoteCommand.Create(nonce,purchasedColor,Guid.NewGuid(),session,
+            "#ABCDEF",requireUnsignedColor:true);
+        var purchasedPaintAck=Execute(purchasedPaint);
+        Check(SqlWriteReceipt.IsConfirmed(session,purchasedPaint.Intent,purchasedPaintAck) &&
+            Equals(CaptureKpColors(contract,purchasedId).Single().OriginalNote.Value,"#ABCDEF"),
+            "Independent procurement row could not be colored in KP.");
+        var purchasedColorUndo=purchasedPaint.CreateInverse(session,purchasedPaintAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,purchasedColorUndo.Intent,Execute(purchasedColorUndo)) &&
+            CaptureKpColors(contract,purchasedId).Single().OriginalNote.Equals(purchasedColor.OriginalNote) &&
+            CaptureEstimateNote(purchasedId).OriginalNote.Equals(purchasedNote.OriginalNote),
+            "KP procurement color inverse changed note or native color.");
+
         // A legal document's note is independent of historical act prices
         // and quantities. It still owns the exact agreement and document.
         SqlNoteWriteBaseline LegalNote(long id) =>
@@ -868,6 +890,23 @@ internal static class SqlSchema32NoteWriterChecks
             ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
             SqlServerDatabase.Revision(conn)==rev,
             "Note-only component or parent changed unrelated state/revision.");
+        var componentColors=CaptureKpColors(reorderContract,parentId,childId);
+        Check(componentColors.Length==2 && componentColors[0].ParentId is null &&
+            componentColors[1].ParentId==parentId, "KP color did not capture root and direct component.");
+        var paintComponents=SqlSchema32NoteCommand.CreateGroup(nonce,componentColors,Guid.NewGuid(),session,
+            componentColors.ToDictionary(o=>o.PositionId,_=>"#E8F0FE"),Guid.NewGuid(),requireUnsignedColor:true);
+        var paintComponentsAck=Execute(paintComponents);
+        Check(SqlWriteReceipt.IsConfirmed(session,paintComponents.Intent,paintComponentsAck) &&
+            CaptureKpColors(reorderContract,parentId,childId).All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),
+            "Root and component color did not commit atomically.");
+        var undoComponentColors=paintComponents.CreateInverse(session,paintComponentsAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoComponentColors.Intent,Execute(undoComponentColors)) &&
+            CaptureKpColors(reorderContract,parentId,childId).Select(o=>o.OriginalNote)
+                .SequenceEqual(componentColors.Select(o=>o.OriginalNote)) &&
+            ComponentNote(childId).OriginalNote.Equals(childOriginal.OriginalNote) &&
+            ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote),
+            "KP root/component color inverse lost native originals or changed notes.");
+        Pass("s1_schema32_kp_color_root_component_procurement_exact_inverse");
         // Material formatting is a separate capability: capture both fields
         // in one Snapshot, keep the exact parent and use the same local inverse.
         (SqlNoteWriteBaseline Note, SqlNoteWriteBaseline Color) ComponentCostTexts() =>
