@@ -95,10 +95,17 @@ public sealed record SqlWriteFeedPage
 /// </summary>
 public static class SqlWriteNotificationFeed
 {
-    public static SqlWriteFeedCursor CaptureCursor(SqlConnection connection, SqlTransaction transaction, CancellationToken token = default, bool requireCompleteGuardCoverage = false)
+    public static SqlWriteFeedCursor CaptureCursor(SqlConnection connection, SqlTransaction transaction, CancellationToken token = default, bool requireCompleteGuardCoverage = false) =>
+        CaptureCursor(connection, transaction, out _, token, requireCompleteGuardCoverage);
+
+    // Keep retention evidence from the very same metadata query. A full
+    // projection can replace expired data, but cannot prove retained history.
+    internal static SqlWriteFeedCursor CaptureCursor(SqlConnection connection, SqlTransaction transaction,
+        out long minimum, CancellationToken token, bool requireCompleteGuardCoverage)
     {
         var metadata = ReadMetadata(connection, transaction, token, requireCompleteGuardCoverage);
         if (!metadata.Ready) throw new InvalidOperationException("Notification tracking or immutable journal admission is unavailable.");
+        minimum = metadata.Minimum;
         return new(metadata.Epoch, metadata.Current, metadata.Begin, metadata.Table);
     }
 
