@@ -1198,11 +1198,51 @@ internal static class SqlSchema32StructuralChecks
         var leftCell=left.DescribeSingleCellReadback(leftAck.Receipt!);
         SqlStageAllocationCommand.Original Selection(long[] targets)=>Await(
             SqlStageAllocationCommand.CaptureOwnedSelectionAsync(cs,nonce,creationParent,targets,[allocationSource]));
-        var put=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,Selection([secondId]),
+        var putBasis=Selection([secondId]);
+        var sourceSystemForPut=putBasis.Rows.Single().Source[0].SystemId;
+        Check(putBasis.SectionFor(secondId,sourceSystemForPut) is null,
+            "Expected absent target section before transfer.");
+        var put=SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce,putBasis,
             StageBatchPlanner.Action.PutRemaining,secondId,Guid.NewGuid(),peer)
             ?? throw new InvalidOperationException("Missing positive remaining batch.");
         var putAck=Applied(put.Intent,put);
-        var rightCell=put.DescribeSingleCellReadback(putAck.Receipt!);
+        var createdPath=Selection([secondId]);
+        var ownedSystem=createdPath.SectionFor(secondId,sourceSystemForPut)?.Id
+            ?? throw new InvalidOperationException("Missing newly allocated section.");
+        var undoPut=put.CreateInverse(peer,putAck,Guid.NewGuid());
+        // A peer independent row in the new section must block structural
+        // undo, even though its selected allocation quantities are unchanged.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var seed=new SqlCommand("INSERT dbo.positions(system_id,name,qty,price) VALUES(@system,N'peer independent row',1,1);",conn,tx);
+            seed.Parameters.Add("@system",SqlDbType.BigInt).Value=ownedSystem;
+            seed.ExecuteNonQuery();
+            var refused=false;
+            try { _=undoPut.Apply(conn,tx,undoPut.Intent); }
+            catch(SqlException ex) when(ex.Number==51007 &&
+                ex.Message.Contains("Owned section contains peer rows or links",StringComparison.Ordinal))
+            { refused=true; }
+            finally { tx.Rollback(); }
+            Check(refused,"Section inverse removed a section containing a peer row.");
+        }
+        // Rebuild the inverse after the isolated, explicitly rolled-back fault.
+        undoPut=put.CreateInverse(peer,putAck,Guid.NewGuid());
+        var undoPutAck=Applied(undoPut.Intent,undoPut);
+        Check(Selection([secondId]).SectionFor(secondId,sourceSystemForPut) is null &&
+            Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+                .Rows.Single().PerStage.SequenceEqual(new[]{3m,0m}),
+            "Undo of positive transfer left its own new section or changed the peer allocation.");
+        var redoPut=undoPut.CreateInverse(peer,undoPutAck,Guid.NewGuid());
+        var redoPutAck=Applied(redoPut.Intent,redoPut);
+        Check(Selection([secondId]).SectionFor(secondId,sourceSystemForPut) is { } recreated &&
+            recreated.Id!=ownedSystem &&
+            Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+                .Rows.Single().PerStage.SequenceEqual(new[]{3m,7m}),
+            "Redo did not create an exact new section and restore the allocation.");
+        Pass("s1_schema32_stage_transfer_own_section_undo_redo_and_peer_protection");
+        var rightCell=redoPut.DescribeSingleCellReadback(redoPutAck.Receipt!);
         bool VerifyCells(params SqlStageAllocationCommand.ReadbackCell[] cells)=>Await(
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
                 (conn,tx,ct)=>SqlStageAllocationCommand.VerifyReadbackCells(conn,tx,creationParent,cells,ct),default));

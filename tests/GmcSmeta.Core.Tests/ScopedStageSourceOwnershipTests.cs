@@ -30,6 +30,18 @@ public sealed class ScopedStageSourceOwnershipTests
         Assert.Contains("VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds, token)", source);
         Assert.Contains("batch.SelectMany(cell => cell.RemovedPhysicalIds).Distinct().ToArray()", source);
         Assert.Contains("!MatchesReceiptIdentity(before[input.SourceId], row, input,", source);
+        Assert.Contains("OPTION(MAXRECURSION 128)", source);
+        Assert.Contains("Path = SectionPathEvidence(snapshot, x.StageId, sourceSystem, pathDigests)", source);
+        Assert.Contains("GroupEvidence(current, pruneSections) != GroupEvidence(original, pruneSections)", source);
+        var transition = source.IndexOf("var removedSections = VerifySectionTransitions(current, after, inputs, pruneSections);",
+            postDml, StringComparison.Ordinal);
+        var sectionAbsence = source.IndexOf("VerifyScopedRemovedAllocationSections(conn, tx, removedSections);",
+            transition, StringComparison.Ordinal);
+        Assert.True(transition > postDml && sectionAbsence > transition && receipt > sectionAbsence);
+        Assert.Contains("var prune = PlanOwnedSectionUndo(original, after, inputs);", source);
+        Assert.Contains("confirmedRemovedSections ?? pruneSections.Select(s => s.Section.Id).ToArray()", source);
+        Assert.Contains("batch.SelectMany(cell => cell.RemovedPhysicalSectionIds).Distinct().ToArray()", source);
+        Assert.Contains("!MatchesReadbackSectionEdges(current, SectionEdges)", source);
 
         var bulk = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db",
             "SqlServerStages.ScopedAllocation.cs"));
@@ -37,6 +49,14 @@ public sealed class ScopedStageSourceOwnershipTests
         var audit = bulk.IndexOf("SqlServerDatabase.LogPositionChanges", StringComparison.Ordinal);
         var refresh = bulk.IndexOf("RefreshAllocationMoneyAndRest", StringComparison.Ordinal);
         Assert.True(apply >= 0 && audit > apply && refresh > audit);
+        var prune = bulk.IndexOf("PruneOwnedAllocationSections(conn, tx, fullId, prune);", StringComparison.Ordinal);
+        Assert.True(prune > audit && refresh > prune);
+        Assert.Contains("Owned section contains peer rows or links", bulk);
+        Assert.Contains("WHILE @depth>=0", bulk);
+        Assert.Contains("IF @@ROWCOUNT<>@wanted", bulk);
+        Assert.Contains("AND DATALENGTH(sy.source_num)=0", bulk);
+        Assert.Contains("AND (sy.smr_amount=m.amount OR sy.smr_amount IS NULL AND m.amount IS NULL)", bulk);
+        Assert.Contains("referenced_object_id=OBJECT_ID(N'dbo.systems') AND delete_referential_action<>0", bulk);
         var proof = bulk.IndexOf("Stage deletion row ownership changed", StringComparison.Ordinal);
         var deps = bulk.IndexOf("Stage deletion has dependent data", StringComparison.Ordinal);
         var fk = bulk.IndexOf("Unexpected stage foreign-key cascade", StringComparison.Ordinal);
@@ -76,6 +96,10 @@ public sealed class ScopedStageSourceOwnershipTests
         Assert.Equal(2, scoped.Split("!MatchesScopedBatchSource(original)").Length - 1);
         Assert.Contains("data.Cursor.IsCompletedContinuationOf(cursor)", scoped);
         Assert.Contains("cursor.IsCompletedContinuationOf(_scopedCursor)", scoped);
+        Assert.Contains("shown.PerStage.Length != snapshot.Stages.Count", scoped);
+        Assert.Contains("shown.StageFormulas.Count != snapshot.Stages.Count", scoped);
+        Assert.Contains("if (remaining != shown.Rest) return false;", scoped);
+        Assert.Contains("var targetStages = original.TargetStages.ToHashSet()", scoped);
         Assert.Contains("displayed: session.Snapshot.ScopedCursor", scoped);
         Assert.Equal(2, scoped.Split("displayed: snapshot.ScopedCursor").Length - 1);
         var queue=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.InlineStages.Queue.cs"));

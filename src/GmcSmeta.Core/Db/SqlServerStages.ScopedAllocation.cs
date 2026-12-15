@@ -11,7 +11,8 @@ public static partial class SqlServerStages
     // allocations. Do not call the public revision-based writer per cell.
     // The adapter proves every selected source and target before this call.
     internal static void ApplyScopedAllocations(SqlConnection conn, SqlTransaction tx,
-        long fullId, IReadOnlyList<SqlStageAllocationCommand.Edit> edits)
+        long fullId, IReadOnlyList<SqlStageAllocationCommand.Edit> edits,
+        IReadOnlyList<SqlStageAllocationCommand.OwnedSectionRemoval>? prune = null)
     {
         var stages = edits.Select(edit => edit.Input.StageId).Distinct().OrderBy(id => id).ToArray();
         foreach (var stage in stages)
@@ -56,7 +57,105 @@ public static partial class SqlServerStages
         {
             SqlServerDatabase.LogPositionChanges(conn, tx, fullId, objectId, "edit", audit);
         }
+        if (prune is { Count: > 0 })
+            PruneOwnedAllocationSections(conn, tx, fullId, prune);
         RefreshAllocationMoneyAndRest(conn, tx, fullId, stages, verify: true);
+    }
+
+    // Only the confirmed inverse may supply this plan. Delete the exact
+    // formerly absent canonical sections leaf-first, never sweep a stage.
+    private static void PruneOwnedAllocationSections(SqlConnection conn, SqlTransaction tx,
+        long fullId, IReadOnlyList<SqlStageAllocationCommand.OwnedSectionRemoval> sections)
+    {
+        using var cmd = new SqlCommand("""
+            SET NOCOUNT ON;
+            DECLARE @sections TABLE(id bigint PRIMARY KEY, source_id bigint NOT NULL, stage_id bigint NOT NULL,
+                parent_id bigint NULL, depth int NOT NULL, amount float NULL);
+            INSERT @sections
+            SELECT n.value('(@id)[1]','bigint'),n.value('(@source)[1]','bigint'),
+                n.value('(@stage)[1]','bigint'),NULLIF(n.value('(@parent)[1]','bigint'),0),
+                n.value('(@depth)[1]','int'),
+                CASE WHEN n.value('(@hasAmount)[1]','int')=1 THEN n.value('(@amount)[1]','float') END
+            FROM @sectionRows.nodes('/rows/r') AS x(n);
+            IF (SELECT COUNT(*) FROM @sections)<>@expected
+                THROW 51007,'Unexpected owned section membership',1;
+            IF EXISTS (SELECT 1 FROM sys.foreign_keys
+                    WHERE referenced_object_id=OBJECT_ID(N'dbo.systems') AND delete_referential_action<>0)
+                THROW 51007,'Unexpected section foreign-key cascade',1;
+            IF EXISTS (SELECT 1 FROM @sections m
+                LEFT JOIN dbo.systems sy WITH (UPDLOCK,HOLDLOCK) ON sy.id=m.id
+                LEFT JOIN dbo.systems src WITH (HOLDLOCK) ON src.id=m.source_id
+                WHERE sy.id IS NULL OR src.id IS NULL OR src.contract_id<>@full OR
+                    sy.contract_id<>m.stage_id OR sy.stage_sys_src IS NULL OR sy.stage_sys_src<>m.source_id OR
+                    (sy.parent_id IS NULL AND m.parent_id IS NOT NULL) OR
+                    (sy.parent_id IS NOT NULL AND m.parent_id IS NULL) OR sy.parent_id<>m.parent_id OR
+                    (sy.smr_amount IS NULL AND m.amount IS NOT NULL) OR
+                    (sy.smr_amount IS NOT NULL AND m.amount IS NULL) OR sy.smr_amount<>m.amount OR
+                    sy.source_num IS NULL OR DATALENGTH(sy.source_num)<>0 OR sy.[order]<>src.[order] OR
+                    CONVERT(varbinary(max),sy.name)<>CONVERT(varbinary(max),src.name) OR
+                    CONVERT(varbinary(max),sy.heading)<>CONVERT(varbinary(max),src.heading))
+                THROW 51007,'Owned section original changed',1;
+            IF EXISTS (SELECT 1 FROM dbo.positions p WITH (HOLDLOCK)
+                    JOIN @sections m ON p.system_id=m.id) OR
+               EXISTS (SELECT 1 FROM dbo.systems sy WITH (HOLDLOCK)
+                    JOIN @sections m ON sy.parent_id=m.id
+                    WHERE NOT EXISTS(SELECT 1 FROM @sections own WHERE own.id=sy.id)) OR
+               EXISTS (SELECT 1 FROM dbo.systems sy WITH (HOLDLOCK)
+                    JOIN @sections m ON sy.stage_sys_src=m.id)
+                THROW 51007,'Owned section contains peer rows or links',1;
+            DECLARE @depth int=(SELECT MAX(depth) FROM @sections);
+            WHILE @depth>=0
+            BEGIN
+                DECLARE @wanted int=(SELECT COUNT(*) FROM @sections WHERE depth=@depth);
+                DELETE sy FROM dbo.systems sy JOIN @sections m ON m.id=sy.id
+                JOIN dbo.systems src ON src.id=m.source_id
+                WHERE m.depth=@depth AND sy.contract_id=m.stage_id AND sy.stage_sys_src=m.source_id
+                    AND src.contract_id=@full
+                    AND (sy.parent_id=m.parent_id OR sy.parent_id IS NULL AND m.parent_id IS NULL)
+                    AND (sy.smr_amount=m.amount OR sy.smr_amount IS NULL AND m.amount IS NULL)
+                    AND DATALENGTH(sy.source_num)=0 AND sy.[order]=src.[order]
+                    AND CONVERT(varbinary(max),sy.name)=CONVERT(varbinary(max),src.name)
+                    AND CONVERT(varbinary(max),sy.heading)=CONVERT(varbinary(max),src.heading)
+                    AND NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.system_id=sy.id)
+                    AND NOT EXISTS(SELECT 1 FROM dbo.systems child WHERE child.parent_id=sy.id OR child.stage_sys_src=sy.id);
+                IF @@ROWCOUNT<>@wanted THROW 51007,'Owned section deletion incomplete',1;
+                SET @depth=@depth-1;
+            END;
+            SELECT CAST(1 AS int);
+            """, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@expected", SqlDbType.Int).Value = sections.Count;
+        cmd.Parameters.Add("@sectionRows", SqlDbType.Xml).Value = new XElement("rows", sections.Select(s =>
+            new XElement("r", new XAttribute("id", s.Section.Id), new XAttribute("source", s.SourceSystem),
+                new XAttribute("stage", s.StageId), new XAttribute("parent", s.Section.ParentId ?? 0),
+                new XAttribute("depth", s.Depth), new XAttribute("hasAmount", s.Section.Smr.HasValue ? 1 : 0),
+                new XAttribute("amount", s.Section.Smr ?? 0d)))).ToString(SaveOptions.DisableFormatting);
+        if (SqlInteger.RequireInt32(cmd.ExecuteScalar()) != 1)
+            throw new SqlWriteDependencyException("Не подтверждено удаление собственных разделов.");
+    }
+
+    internal static void VerifyScopedRemovedAllocationSections(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyCollection<long> ids, CancellationToken token = default)
+    {
+        if (ids.Count == 0) return;
+        if (ids.Count > SqlWriteBinaryCodec.MaxItems || ids.Any(id => id <= 0) ||
+            ids.Distinct().Count() != ids.Count)
+            throw new SqlWriteDependencyException("Некорректные ID удаляемых разделов.");
+        var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH (HOLDLOCK)";
+        using var cmd = new SqlCommand($"""
+            SET NOCOUNT ON;
+            DECLARE @ids TABLE(id bigint PRIMARY KEY);
+            INSERT @ids SELECT n.value('(@id)[1]','bigint') FROM @deletedRows.nodes('/rows/r') AS x(n);
+            SELECT CASE WHEN
+                EXISTS(SELECT 1 FROM dbo.systems s{hint} JOIN @ids d ON d.id=s.id OR d.id=s.parent_id OR d.id=s.stage_sys_src) OR
+                EXISTS(SELECT 1 FROM dbo.positions p{hint} JOIN @ids d ON d.id=p.system_id)
+                THEN 0 ELSE 1 END;
+            """, conn, tx);
+        cmd.Parameters.Add("@deletedRows", SqlDbType.Xml).Value = new XElement("rows", ids.Select(id =>
+            new XElement("r", new XAttribute("id", id)))).ToString(SaveOptions.DisableFormatting);
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        if (SqlInteger.RequireInt32(SqlReadCancellation.Scalar(cmd, token)) != 1)
+            throw new SqlWriteDependencyException("Собственный удалённый раздел или ссылки ещё существуют.");
     }
 
     private static void DeleteScopedAllocationBatch(SqlConnection conn, SqlTransaction tx,
