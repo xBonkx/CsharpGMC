@@ -85,9 +85,13 @@ public partial class EstimateView
         context.Identity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null } &&
         _scopedFeedKinds?.Contains(SqlSystemSmrTransferCommand.FixtureKind) == true;
 
+    private bool _scopedSystemAmountPromptBusy;
+
     private async Task EditScopedSystemAmountAsync(ScopedSectionContext context)
     {
-        if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !ScopedSystemAmountReady(context)) return;
+        if (_scopedSystemAmountPromptBusy || !GridEditInteraction.TryCommitEditor(EstimateGrid) ||
+            !ScopedSystemAmountReady(context)) return;
+        _scopedSystemAmountPromptBusy = true;
         try
         {
             // Capture the exact native value before the input dialog opens.
@@ -127,6 +131,7 @@ public partial class EstimateView
                 "СМР системы", "smr_amount", input);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
+        finally { _scopedSystemAmountPromptBusy = false; }
     }
 
     private async Task RenameScopedSectionAsync()
