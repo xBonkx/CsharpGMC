@@ -74,6 +74,13 @@ public sealed class DestructiveCommandScopeSourceTests
         Assert.Contains("captureDeletion:false",capture);
         Assert.Contains("SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,original,token)",capture);
         Assert.Contains("DeletionLinesDigest=ReadNativeDeletionLines",lifecycle);
+        Assert.DoesNotContain("original.Header.Identity.Form.Length==0",capture);
+        Assert.Contains("RequireDeletionEligibility(original)",lifecycle);
+        Assert.Contains("Dependencies(bindGrossAdjustment:true)",lifecycle);
+        Assert.Contains("current.Header.Identity.SameNative(h.Identity)",lifecycle);
+        var specialReadback=lifecycle.IndexOf("RequireSurvivingSpecialForm(conn,tx,h.Identity,special)",StringComparison.Ordinal);
+        Assert.True(specialReadback>write);
+        Assert.Contains("reader.GetDouble(4),expected.RowsExact)!=expected",lifecycle);
         Assert.Contains("current.Header.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts)",lifecycle);
         Assert.Contains("SELECT id,position_id,qty,qty_formula,price,work_price",lifecycle);
         Assert.Contains("SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(column)?null:reader.GetValue(column)))",lifecycle);
