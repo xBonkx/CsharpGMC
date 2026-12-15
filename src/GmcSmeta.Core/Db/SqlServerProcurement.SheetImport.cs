@@ -340,7 +340,7 @@ public static partial class SqlServerProcurement
         int contractId, IReadOnlySet<long> ids, CancellationToken token, bool preserveOthersOnly = false)
     {
         if (ids.Count == 0) return "";
-        if (ids.Count > 2500 || ids.Any(id => id <= 0))
+        if (ids.Count > MaxOwnedSheetRows || ids.Any(id => id <= 0))
             throw new SqlWriteDependencyException("Недопустимый состав строк импорта.");
         // Exact native positive integers only; no external text in SQL.
         var idList = string.Join(",",ids.OrderBy(id => id).Select(id =>
@@ -393,7 +393,7 @@ public static partial class SqlServerProcurement
     public static SqlServerDatabase.SaveResult ApplySheet(string connectionString, int contractId,
         IReadOnlyList<SheetRow> rows, string expectedRevision)
     {
-        if (rows.Count is 0 or > 2500)
+        if (rows.Count is 0 or > MaxOwnedSheetRows)
             return SqlServerDatabase.SaveResult.Fail("Допускается 1–2500 строк за одну операцию.", expectedRevision);
         RequirePilotWrite(connectionString);
         using var conn = SqlServerDatabase.Open(connectionString);

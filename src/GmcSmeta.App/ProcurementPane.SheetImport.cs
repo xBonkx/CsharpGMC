@@ -111,7 +111,8 @@ public partial class ProcurementPane
         var rows = await Task.Run(() => ParseSheet(path, sheet));
         if (!isCurrent()) return null;
         if (rows.Count == 0) throw new InvalidOperationException("Не найдены строки закупок.");
-        if (rows.Count > 2500) throw new InvalidOperationException("За один импорт допускается не более 2500 строк.");
+        if (rows.Count > SqlServerProcurement.MaxOwnedSheetRows)
+            throw new InvalidOperationException($"За один импорт допускается не более {SqlServerProcurement.MaxOwnedSheetRows} строк.");
         return (sheet, rows);
     }
 
@@ -321,6 +322,10 @@ public partial class ProcurementPane
                     throw new FormatException($"Строка {nr}: отсутствует наименование позиции.");
                 continue;
             }
+            // Reject the whole sheet before allocating or decoding an excess record.
+            // Blank gaps do not count as data rows; never return a truncated plan.
+            if (result.Count >= SqlServerProcurement.MaxOwnedSheetRows)
+                throw new FormatException($"Строка {nr}: за один импорт допускается не более {SqlServerProcurement.MaxOwnedSheetRows} строк.");
             var id = columns.TryGetValue("id", out var idColumn)
                 ? ReadProcurementSheetPositionId(sheet.Cell(nr,idColumn),nr) : null;
             var qty = ParseMoney(Get(nr, "qty"), "количество", nr);
