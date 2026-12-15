@@ -96,7 +96,13 @@ internal static class SqlProcurementFieldSql
                 FROM @requested r WHERE r.changed=1 ORDER BY r.id OFFSET 0 ROWS;
                 IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded procurement audit incomplete',1;
                 """);
-        sql.AppendLine("SELECT id,b,a,bs,as_ FROM @actual ORDER BY id;");
+        // OUTPUT is pre-trigger. Read the actual committed candidate after both
+        // procurement DML and its audit; the receipt validates native values
+        // against the intent, including unchanged targets and NULL.
+        sql.Append("SELECT a.id,a.b,p.[").Append(column).Append("],a.bs,")
+            .Append(stage ? "p.[" + companion + "]" : "NULL")
+            .AppendLine(" FROM @actual a JOIN @requested r ON r.id=a.id " +
+                "JOIN dbo.procurement p ON p.id=a.id AND p.position_id=r.position_id ORDER BY a.id;");
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
         return new SqlWriteReceipt(intent, Actual());
@@ -112,5 +118,50 @@ internal static class SqlProcurementFieldSql
             }
             if (reader.NextResult()) throw new InvalidDataException("Unexpected procurement evidence.");
         }
+    }
+
+    // A later order part (or its audit trigger) may modify a target already
+    // checked by an earlier part. Recheck the outer intent in one bounded read,
+    // before its receipt can reach the journal. Only explicit order columns
+    // are admitted; unrelated fields are not read or asserted.
+    internal static void RequireOrderReadback(SqlConnection connection, SqlTransaction transaction,
+        SqlWriteIntent intent, IReadOnlyList<(long ProcurementId, long PositionId)> keys)
+    {
+        string[] fields = ["order_ref", "stage", "supplier_id", "source", "invoice_ref", "paid_date"];
+        var expected = intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
+        if (keys.Count is < 1 or > SqlProcurementFieldCommand.MaxPositions ||
+            keys.Select(k => k.ProcurementId).Distinct().Count() != keys.Count ||
+            keys.Select(k => k.PositionId).Distinct().Count() != keys.Count ||
+            expected.Keys.Any(t => t.Entity != SqlWriteEntity.Procurement || !fields.Contains(t.Field)))
+            throw new InvalidOperationException("Exact bounded order readback required.");
+        using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
+        var sql = new StringBuilder("SELECT p.id,p.order_ref,p.stage,CONVERT(bigint,p.supplier_id),p.source,p.invoice_ref,p.paid_date " +
+            "FROM dbo.procurement p JOIN (VALUES ");
+        for (var i = 0; i < keys.Count; i++)
+        {
+            if (i != 0) sql.Append(',');
+            var suffix = i.ToString(CultureInfo.InvariantCulture);
+            sql.Append("(@id").Append(suffix).Append(",@position").Append(suffix).Append(')');
+            cmd.Parameters.Add("@id" + suffix, SqlDbType.BigInt).Value = keys[i].ProcurementId;
+            cmd.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = keys[i].PositionId;
+        }
+        sql.Append(") r(id,position_id) ON p.id=r.id AND p.position_id=r.position_id ORDER BY p.id;");
+        cmd.CommandText = sql.ToString();
+        using var reader = cmd.ExecuteReader();
+        var rows = 0;
+        while (reader.Read())
+        {
+            rows++;
+            var id = SqlInteger.ReadInt64(reader, 0);
+            for (var i = 0; i < fields.Length; i++)
+            {
+                var target = new SqlWriteTarget(SqlWriteEntity.Procurement, id, fields[i]);
+                if (!expected.Remove(target, out var desired)) continue;
+                if (!desired.Equals(SqlWriteValue.From(reader.IsDBNull(i + 1) ? null : reader.GetValue(i + 1))))
+                    throw new InvalidDataException("Сохранённые реквизиты заказа / оплаты отличаются от операции.");
+            }
+        }
+        if (rows != keys.Count || expected.Count != 0 || reader.NextResult())
+            throw new InvalidDataException("Не получен полный итог заказа / оплаты.");
     }
 }
