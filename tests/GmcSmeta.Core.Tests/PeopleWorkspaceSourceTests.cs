@@ -59,6 +59,15 @@ public sealed class PeopleWorkspaceSourceTests
         Assert.Contains("PeopleWorkspaceHost.Content = null;", host);
         Assert.Contains("_peopleWorkspace?.CloseView();", Source("MainWindow.xaml.cs"));
         Assert.Contains("_peopleWorkspace.CanRestart", Source("MainWindow.UpdateRestart.cs"));
-        Assert.Contains("if (!_view.TryLeave()) e.Cancel = true;", Source("PeopleWindow.Host.cs"));
+        var compatibility = Source("PeopleWindow.Host.cs");
+        Assert.Contains("if (!_view.TryLeave()) e.Cancel = true;", compatibility);
+        Assert.Contains("ProtectOwnerCloseWhile(this, () => _view.HasPendingMutation)", compatibility);
+        Assert.Contains("Window.GetWindow(this) is { } owner && MainWindow.LegacyServiceAdmissionCurrent(owner, connectionString)", people);
+        Assert.Contains("new OrdersWindow(_db, _objectId.Value, () => !_closed && LegacyAdmissionCurrent)", people);
+        var shell = Source("MainWindow.SqlServer.cs");
+        Assert.Contains("window.Dispatcher.VerifyAccess();", shell);
+        Assert.Contains("if (owner is MainWindow shell)", shell);
+        Assert.Contains("connection is not null && Dispatcher.CheckAccess() && !_startupClosed", shell);
+        Assert.Contains("SqlWritesEnabled && connection == _sqlConnectionString", shell);
     }
 }
