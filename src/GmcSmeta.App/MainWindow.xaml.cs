@@ -1506,6 +1506,11 @@ public partial class MainWindow : Window
         if (_startupClosed || _serverConn is null || _sqlConnectionString is null) return;
         if (ScopedShellNonce is { } nonce)
         {
+            if (ScopedShellCursor is null)
+            {
+                StatusText.Text = "Не удалось подтвердить поколение журнала S-01. Требуется сверка.";
+                return;
+            }
             if (_openDocumentId == contractId && PageHost.Content is EstimateView current && current.ScopedNonce == nonce)
             {
                 if (showStages) current.RequestInlineStages();
