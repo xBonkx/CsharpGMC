@@ -487,20 +487,24 @@ public partial class EstimateView
         var nonce = _scopedReadNonce;
         var cursor = _scopedCursor;
         var originals = _scopedCells;
+        var inlineStages = _inlineStagesOn;
+        var stageSnapshot = inlineStages ? _inlineStagesData : null;
         string[] GroupKeys() => selection.Where(row => row.IsGroup).Select(row => row.GroupKey)
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        long[] SystemIds() => selection.Where(row => row.IsSystem && !row.IsGroup)
+        long[] SystemIds() => selection.Where(row => row.IsSystem && !row.IsGroup && !row.IsTypeHeader)
             .Select(row => (long)row.Source.SystemId).Distinct().Order().ToArray();
         var groupKeys = GroupKeys();
         var systemIds = SystemIds();
         bool Current() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
             contract == _contractId && connection == _sqlConnectionString && revision == _serverRevision &&
-            nonce == _scopedReadNonce &&
+            nonce == _scopedReadNonce && inlineStages == _inlineStagesOn &&
+            ReferenceEquals(stageSnapshot, _inlineStagesOn ? _inlineStagesData : null) &&
+            (nonce is null || ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells)) &&
             selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids) &&
             GroupKeys().SequenceEqual(groupKeys) && SystemIds().SequenceEqual(systemIds);
         bool CanApply() => ids.Length > 0 && Current() &&
             (nonce is not null
-                ? ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells) &&
+                ? groupKeys.Length + systemIds.Length <= SqlNoteWriteBatchAdapter.MaxEstimateColorPositions &&
                     EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid) &&
                     ScopedColorReady(snapshot, ids)
                 : CanAppendImport(revision) && !HasUnsettledCacheWrites);
@@ -513,7 +517,7 @@ public partial class EstimateView
             }
             if (nonce is not null)
             {
-                await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds);
+                await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds, CanApply);
                 return;
             }
             var baseline = _cellWriteBaselineRevision == revision &&
@@ -542,9 +546,15 @@ public partial class EstimateView
             GridEditInteraction.HasActiveCellEditor(EstimateGrid)) return;
         var revision = _serverRevision;
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-        if (EstimateColorIds(snapshot, selection).Length == 0)
+        var selectedIds = EstimateColorIds(snapshot, selection);
+        if (selectedIds.Length == 0)
         {
             SetStatus("Выделите позиции, систему или группу для изменения цвета.", true);
+            return;
+        }
+        if (_scopedReadNonce is not null && selectedIds.Length > SqlNoteWriteBatchAdapter.MaxEstimateColorPositions)
+        {
+            SetStatus($"Выбрано {selectedIds.Length} строк; предел атомарной заливки S-01 — {SqlNoteWriteBatchAdapter.MaxEstimateColorPositions}.", true);
             return;
         }
         bool SelectionCurrent() => EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()

@@ -720,9 +720,9 @@ internal static class SqlSchema32NoteWriterChecks
         // Permit the actual note-only KP route without widening numeric capture.
         var purchasedId = row+400;
         SqlNoteWriteBaseline CaptureEstimateNote(long id) =>
-            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(contract,id)],estimateNoteOnly:true).Single();
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(contract,id)],estimateScalarOnly:true).Single();
         var purchasedNote = CaptureEstimateNote(purchasedId);
-        Check(purchasedNote.EstimateNoteOnly && purchasedNote.ParentId is null,
+        Check(purchasedNote.EstimateScalarOnly && purchasedNote.ParentId is null,
             "Purchased position missing estimate-note identity.");
         try
         {
@@ -735,7 +735,7 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
             var notes=SqlPlainPositionRead.ReadSchema32Notes(conn,tx,
                 [(contract,purchasedId),(contract,row+210),(otherContract,row)],
-                estimateNoteOnly:true,allowIneligible:true);
+                estimateScalarOnly:true,allowIneligible:true);
             Check(notes.Count==1 && notes[0].PositionId==purchasedId &&
                 notes[0].OriginalNote.Equals(purchasedNote.OriginalNote),
                 "Estimate note projection admitted excluded/foreign row.");
@@ -757,6 +757,21 @@ internal static class SqlSchema32NoteWriterChecks
         Check(SqlWriteReceipt.IsConfirmed(session,undoPurchasedWrite.Intent,Execute(undoPurchasedWrite)) &&
             CaptureEstimateNote(purchasedId).OriginalNote.Equals(purchasedNote.OriginalNote),
             "Note-only original native value not restored.");
+        // The same owned scalar identity admits only the selected color,
+        // never the financial cells that procurement-linked roots excluded.
+        SqlNoteWriteBaseline PurchasedColor() => SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            [(contract,purchasedId)],field:"cost_color",estimateScalarOnly:true).Single();
+        var originalPurchasedColor=PurchasedColor();
+        var purchasedColorEdit=Make(originalPurchasedColor,session,"#E8F0FE");
+        var purchasedColorAck=Execute(purchasedColorEdit);
+        Check(SqlWriteReceipt.IsConfirmed(session,purchasedColorEdit.Intent,purchasedColorAck) &&
+            Equals(PurchasedColor().OriginalNote.Value,"#E8F0FE") &&
+            CaptureEstimateNote(purchasedId).OriginalNote.Equals(purchasedNote.OriginalNote),
+            "Purchase-linked color changed customer note or was not confirmed.");
+        var purchasedColorUndo=purchasedColorEdit.CreateInverse(session,purchasedColorAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,purchasedColorUndo.Intent,Execute(purchasedColorUndo)) &&
+            PurchasedColor().OriginalNote.Equals(originalPurchasedColor.OriginalNote),
+            "Purchase-linked color inverse lost native evidence.");
         Pass("s1_schema32_estimate_note_purchase_linked_capture_clear_undo");
 
         SqlNoteWriteBaseline[] CaptureKpColors(int doc,params long[] ids)
@@ -784,13 +799,13 @@ internal static class SqlSchema32NoteWriterChecks
         // A legal document's note is independent of historical act prices
         // and quantities. It still owns the exact agreement and document.
         SqlNoteWriteBaseline LegalNote(long id) =>
-            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(ksContract,id)],estimateNoteOnly:true).Single();
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(ksContract,id)],estimateScalarOnly:true).Single();
         var legalNoteOriginal=LegalNote(ksRow);
         Check(legalNoteOriginal.NoteOwner is { Kind:"main", AgreementId: not null, Locked:false },
             "Legal note did not capture its exact document/agreement.");
         try
         {
-            _=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(signedContract,signedRow)],estimateNoteOnly:true);
+            _=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(signedContract,signedRow)],estimateScalarOnly:true);
             throw new Exception("Signed document note admitted.");
         }
         catch(SqlWriteDependencyException) { }
@@ -832,6 +847,25 @@ internal static class SqlSchema32NoteWriterChecks
             LegalNote(ksRow).OriginalNote.Equals(legalNoteOriginal.OriginalNote) &&
             LegalNoteActEvidence()==legalActsBefore && SqlServerDatabase.Revision(conn)==rev,
             "Legal note inverse changed historical acts or lost native evidence.");
+        SqlNoteWriteBaseline LegalColor() => SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            [(ksContract,ksRow)],field:"cost_color",estimateScalarOnly:true).Single();
+        var legalColorOriginal=LegalColor();
+        var legalColorEdit=Make(legalColorOriginal,session,"#ABCDEF");
+        var legalColorAck=Execute(legalColorEdit);
+        Check(SqlWriteReceipt.IsConfirmed(session,legalColorEdit.Intent,legalColorAck) &&
+            Equals(LegalColor().OriginalNote.Value,"#ABCDEF") && LegalNoteActEvidence()==legalActsBefore,
+            "Legal color did not preserve draft/signed act evidence.");
+        var legalColorUndo=legalColorEdit.CreateInverse(session,legalColorAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,legalColorUndo.Intent,Execute(legalColorUndo)) &&
+            LegalColor().OriginalNote.Equals(legalColorOriginal.OriginalNote) && LegalNoteActEvidence()==legalActsBefore,
+            "Legal color inverse changed historical acts or lost native evidence.");
+        try
+        {
+            _=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(signedContract,signedRow)],
+                field:"cost_color",estimateScalarOnly:true);
+            throw new Exception("Signed estimate color admitted.");
+        }
+        catch(SqlWriteDependencyException) { }
         Pass("s1_schema32_estimate_note_legal_owner_signed_draft_act_isolation");
 
         // A component and its parent share the exact owner/system, but each
@@ -857,7 +891,7 @@ internal static class SqlSchema32NoteWriterChecks
             componentTx.Commit();
         }
         SqlNoteWriteBaseline ComponentNote(long id) =>
-            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(reorderContract,id)],estimateNoteOnly:true).Single();
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(reorderContract,id)],estimateScalarOnly:true).Single();
         var childOriginal=ComponentNote(childId);
         var parentOriginal=ComponentNote(parentId);
         Check(childOriginal.ParentId==parentId && parentOriginal.ParentId is null &&
@@ -1002,6 +1036,90 @@ internal static class SqlSchema32NoteWriterChecks
             ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
             SqlServerDatabase.Revision(conn)==rev,
             "Component formatting inverse lost native originals or changed customer notes/revision.");
+        // Explicit parent/component palette selection is one atomic group;
+        // it must not reuse customer-note originals or a numeric admission.
+        SqlNoteWriteBaseline[] ComponentColors() => SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            [(reorderContract,parentId),(reorderContract,childId)],field:"cost_color",estimateScalarOnly:true).ToArray();
+        var componentColorOriginals=ComponentColors();
+        // The paired projection preserves native originals and shares one
+        // decoded owner; an unrequested note is not a fabricated SQL NULL.
+        var pairedComponents=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (connection,transaction,token)=>SqlPlainPositionRead.ReadSchema32EstimateColors(
+                connection,transaction,[(reorderContract,parentId),(reorderContract,childId)],
+                new HashSet<long>{childId},new SqlFeedProjectionBudget(),token),default).GetAwaiter().GetResult();
+        Check(pairedComponents.Count==2 && pairedComponents[0].Note is null &&
+            pairedComponents[1].Note is { } pairedChild &&
+            ReferenceEquals(pairedChild.NoteOwner,pairedComponents[1].Color.NoteOwner) &&
+            SqlPlainPositionRead.SameIdentity(childOriginal,pairedChild) &&
+            pairedChild.OriginalNote.Equals(childOriginal.OriginalNote) &&
+            pairedComponents.Select(p=>p.Color.OriginalNote).SequenceEqual(componentColorOriginals.Select(o=>o.OriginalNote)),
+            "Paired palette projection altered native note/color evidence.");
+        // Existing reorder fixture's other top-level sibling belongs to the
+        // same system. A partial selection cannot masquerade as a full system.
+        var incompleteSystem=SqlSchema32NoteCommand.CreateEstimateColor(nonce,componentColorOriginals,
+            Guid.NewGuid(),session,"#E8F0FE",Guid.NewGuid(),[],[childOriginal.SystemId]);
+        Check(Execute(incompleteSystem).State==SqlWriteExecutionState.Rejected &&
+            ComponentColors().Select(o=>o.OriginalNote).SequenceEqual(componentColorOriginals.Select(o=>o.OriginalNote)),
+            "Palette accepted incomplete system membership.");
+        var completeColorIds=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(connection,transaction,token)=>
+        {
+            using var command=new SqlCommand("""
+                SELECT id FROM dbo.positions WHERE system_id=@system AND parent_id IS NULL
+                    AND ISNULL(out_of_kp,0)=0 ORDER BY id;
+                """,connection,transaction);
+            command.Parameters.Add("@system",SqlDbType.BigInt).Value=childOriginal.SystemId;
+            using var reader=command.ExecuteReader();
+            var ids=new List<long>();
+            while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
+            return ids.Append(childId).ToArray();
+        },default).GetAwaiter().GetResult();
+        var fullSystemColors=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            completeColorIds.Select(id=>((long)reorderContract,id)),field:"cost_color",estimateScalarOnly:true).ToArray();
+        var fullSystemPaint=SqlSchema32NoteCommand.CreateEstimateColor(nonce,fullSystemColors,
+            Guid.NewGuid(),session,"#ABCDEF",Guid.NewGuid(),[],[childOriginal.SystemId]);
+        var fullSystemAck=Execute(fullSystemPaint);
+        Check(SqlWriteReceipt.IsConfirmed(session,fullSystemPaint.Intent,fullSystemAck) &&
+            fullSystemAck.Receipt!.Changes.Count==completeColorIds.Length,"Full system palette failed.");
+        var fullSystemUndo=fullSystemPaint.CreateInverse(session,fullSystemAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,fullSystemUndo.Intent,Execute(fullSystemUndo)) &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,completeColorIds.Select(id=>((long)reorderContract,id)),
+                field:"cost_color",estimateScalarOnly:true).Select(o=>o.OriginalNote)
+                .SequenceEqual(fullSystemColors.Select(o=>o.OriginalNote)),
+            "Full system palette inverse lost original values.");
+        Check(componentColorOriginals.All(o=>o.Field=="cost_color" && o.EstimateScalarOnly) &&
+            componentColorOriginals.Single(o=>o.PositionId==childId).ParentId==parentId,
+            "Component color missing exact selected parent identity.");
+        try
+        {
+            _=new SqlScopedNumericCell(componentColorOriginals[0],SqlPositionNumericField.Quantity,
+                SqlWriteValue.From(1d),SqlWriteValue.From(null));
+            throw new Exception("Component color evidence admitted a numeric cell.");
+        }
+        catch(ArgumentException) { }
+        SqlSchema32NoteCommand ComponentColorGroup(SqlNoteWriteBaseline[] originals,string color)=>
+            SqlSchema32NoteCommand.CreateGroup(nonce,originals,Guid.NewGuid(),session,
+                originals.ToDictionary(o=>o.PositionId,_=>color),Guid.NewGuid());
+        var componentPaint=ComponentColorGroup(componentColorOriginals,"#E8F0FE");
+        var componentPaintAck=Execute(componentPaint);
+        Check(SqlWriteReceipt.IsConfirmed(session,componentPaint.Intent,componentPaintAck) &&
+            ComponentColors().All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),
+            "Component color group was not confirmed atomically.");
+        var componentClear=ComponentColorGroup(ComponentColors(),"");
+        var componentPeer=Make(ComponentColors()[1],peer,"#ABCDEF");
+        var componentPeerAck=Execute(componentPeer);
+        Check(SqlWriteReceipt.IsConfirmed(peer,componentPeer.Intent,componentPeerAck) &&
+            Execute(componentClear).State==SqlWriteExecutionState.Rejected &&
+            Equals(ComponentColors()[0].OriginalNote.Value,"#E8F0FE"),
+            "Component color conflict changed an independent selected row.");
+        var componentPeerUndo=componentPeer.CreateInverse(peer,componentPeerAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,componentPeerUndo.Intent,Execute(componentPeerUndo)),
+            "Component peer color inverse failed.");
+        var componentPaintUndo=componentPaint.CreateInverse(session,componentPaintAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,componentPaintUndo.Intent,Execute(componentPaintUndo)) &&
+            ComponentColors().Select(o=>o.OriginalNote).SequenceEqual(componentColorOriginals.Select(o=>o.OriginalNote)) &&
+            ComponentNote(childId).OriginalNote.Equals(childOriginal.OriginalNote) &&
+            ComponentNote(parentId).OriginalNote.Equals(parentOriginal.OriginalNote) &&
+            SqlServerDatabase.Revision(conn)==rev,"Component color inverse changed note or global revision.");
         Pass("s1_schema32_estimate_note_component_parent_independent_history");
 
         // One admitted Snapshot across the whole large eligibility selection.
@@ -1239,7 +1357,15 @@ internal static class SqlSchema32NoteWriterChecks
             Colors().All(o=>Equals(o.OriginalNote.Value,"")),"Color clear failed.");
         var undoClear = clear.CreateInverse(session,clearAck,Guid.NewGuid());
         var undoClearAck = Execute(undoClear);
-        Check(SqlWriteReceipt.IsConfirmed(session,undoClear.Intent,undoClearAck),"Color Undo failed.");
+        Check(SqlWriteReceipt.IsConfirmed(session,undoClear.Intent,undoClearAck) &&
+            Colors().All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),"Color Undo failed.");
+        var redoClear = undoClear.CreateInverse(session,undoClearAck,Guid.NewGuid());
+        var redoClearAck = Execute(redoClear);
+        Check(SqlWriteReceipt.IsConfirmed(session,redoClear.Intent,redoClearAck) &&
+            Colors().All(o=>Equals(o.OriginalNote.Value,"")),"Color Redo failed.");
+        var undoRedoClear = redoClear.CreateInverse(session,redoClearAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoRedoClear.Intent,Execute(undoRedoClear)) &&
+            Colors().All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),"Color inverse after Redo failed.");
         var staleColor = ColorGroup(Colors(),"#FFFF00");
         var foreignColor = SqlSchema32NoteCommand.Create(nonce,Colors()[1],Guid.NewGuid(),peer,"#ABCDEF");
         var foreignAck = Execute(foreignColor);
@@ -1253,6 +1379,90 @@ internal static class SqlSchema32NoteWriterChecks
             Colors().Select(o=>o.OriginalNote).SequenceEqual(originalColors.Select(o=>o.OriginalNote)) &&
             Equals(Capture(row).OriginalNote.Value,"schema32 left") && SqlServerDatabase.Revision(conn)==rev,
             "Color inverse did not preserve original SQL values, note or revision.");
+        // Exercise the real supported 2500-row limit using the existing
+        // independent percent fixture (including procurement-linked rows),
+        // rather than adding a second fixture or another suite. Capture
+        // the complete native selector in one owned Snapshot.
+        SqlNoteWriteBaseline[] LargeColors() => SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (connection,transaction,token) =>
+            {
+                using var command = new SqlCommand("""
+                    SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id=@doc AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0 ORDER BY p.id;
+                    """,connection,transaction);
+                command.Parameters.Add("@doc",SqlDbType.BigInt).Value=percentContract;
+                var ids=new List<long>();
+                using (var reader=command.ExecuteReader())
+                    while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
+                Check(ids.Count==2500,"Missing exact 2500-row palette fixture.");
+                var budget = new SqlFeedProjectionBudget();
+                return ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)
+                    .SelectMany(batch => SqlPlainPositionRead.ReadSchema32EstimateColors(connection,transaction,
+                        batch.Select(id => ((long)percentContract,id)).ToArray(),new HashSet<long>(),budget,token)
+                        .Select(pair=>pair.Color)).ToArray();
+            },
+            default).GetAwaiter().GetResult();
+        // A narrow material color capture may legitimately describe a signed
+        // KP, but cannot authorize the distinct unsigned estimate palette.
+        var signedMaterialColor=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            [(signedContract,signedRow)],field:"cost_color").Single();
+        var signedPalette=SqlSchema32NoteCommand.CreateEstimateColor(nonce,[signedMaterialColor],
+            Guid.NewGuid(),session,"#E8F0FE",Guid.NewGuid(),[],[]);
+        Check(signedPalette.Intent.Expectations.Any(x=>x.Target==
+            new SqlWriteTarget(SqlWriteEntity.Contract,signedContract,"locked") &&
+            x.Expected.Equals(SqlWriteValue.From(false))) &&
+            Execute(signedPalette).State==SqlWriteExecutionState.Rejected &&
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(signedContract,signedRow)],field:"cost_color")
+                .Single().OriginalNote.Equals(signedMaterialColor.OriginalNote),
+            "Signed material color original authorized the estimate palette.");
+        var largeColorOriginals=LargeColors();
+        Check(largeColorOriginals.Length==2500 &&
+            largeColorOriginals.Select(o=>o.SystemId).Distinct().Count()==1,"Incomplete full-system palette fixture.");
+        var largeColorIds=largeColorOriginals.Select(o=>o.PositionId).ToArray();
+        SqlSchema32NoteCommand LargePalette(SqlNoteWriteBaseline[] selected,string color) =>
+            SqlSchema32NoteCommand.CreateEstimateColor(nonce,selected,Guid.NewGuid(),session,color,Guid.NewGuid(),[],
+                [largeColorOriginals[0].SystemId]);
+        var largePaint=LargePalette(largeColorOriginals,"#E8F0FE");
+        // Factored evidence must match the former complete per-row
+        // canonical evidence exactly, including owner and system originals.
+        var submitted = largePaint.Intent;
+        var unfactored = new SqlWriteIntent(submitted.OperationId,submitted.ClientSessionId,submitted.Kind,submitted.Changes,
+            largeColorOriginals.SelectMany(o=>o.Dependencies(requireInEstimate:true,requireUnsignedColor:true))
+                .Concat(submitted.Expectations.Where(e=>e.Target.Field=="display_group")),
+            submitted.AtomicGroupId,submitted.ProtocolEpoch);
+        Check(unfactored.RequestFingerprint==submitted.RequestFingerprint,
+            "Factored palette changed canonical dependency evidence.");
+        var largePrepared=SqlWriteExecutor.Prepare(largePaint.Intent,largePaint);
+        Check(largePrepared.DomainScope.Requests.Count>SqlWriteScopeLocks.MaxDomainRequests &&
+            largePrepared.DomainScope.IsEstimateColorSelection,"Large palette did not use exact expanded scopes.");
+        var largePaintAck=Execute(largePaint);
+        Check(SqlWriteReceipt.IsConfirmed(session,largePaint.Intent,largePaintAck) &&
+            largePaintAck.Receipt!.Changes.Count==largeColorIds.Length &&
+            LargeColors().All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),
+            "large estimate palette lost atomic members.");
+        // The admitted S-01 server is SQL Server 2016+ (R62.02).
+        // Exercise the common journal digest on a genuinely large feed event.
+        // Never dispatch the mutation again to recover it.
+        _ = SqlWriteNotificationCodec.Digest(largePaintAck.Receipt!,largePaint.Intent.ProtocolEpoch,out var notificationBytes);
+        Check(notificationBytes>8000,"Large palette did not cross the small notification range.");
+        var largeRecovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,largePaint.Intent);
+        Check(SqlWriteReceipt.IsConfirmed(session,largePaint.Intent,largeRecovered) &&
+            largeRecovered.Receipt!.Changes.SequenceEqual(largePaintAck.Receipt!.Changes),
+            "Large palette journal recovery lost its exact receipt.");
+        var largeClear=LargePalette(LargeColors(),"");
+        var largePeer=Make(LargeColors()[^1],peer,"#ABCDEF");
+        var largePeerAck=Execute(largePeer);
+        Check(SqlWriteReceipt.IsConfirmed(peer,largePeer.Intent,largePeerAck) &&
+            Execute(largeClear).State==SqlWriteExecutionState.Rejected &&
+            LargeColors().Take(largeColorIds.Length-1).All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),
+            "Stale large palette partially changed its selection.");
+        var largePeerUndo=largePeer.CreateInverse(peer,largePeerAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,largePeerUndo.Intent,Execute(largePeerUndo)),
+            "large palette peer inverse failed.");
+        var largePaintUndo=largePaint.CreateInverse(session,largePaintAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,largePaintUndo.Intent,Execute(largePaintUndo)) &&
+            LargeColors().Select(o=>o.OriginalNote).SequenceEqual(largeColorOriginals.Select(o=>o.OriginalNote)),
+            "large palette inverse lost native originals.");
         Pass("s1_schema32_color_atomic_clear_history_peer_guard");
 
         // Materials use a distinct SQL column from the customer's note.

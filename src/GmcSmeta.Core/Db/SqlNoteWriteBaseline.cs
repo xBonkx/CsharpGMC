@@ -13,7 +13,7 @@ public sealed class SqlNoteWriteBaseline
     internal const int MaxRefreshPositions = 256;
     public Guid ProtocolEpoch { get; }
     internal bool Schema32Fixture { get; }
-    internal bool EstimateNoteOnly { get; }
+    internal bool EstimateScalarOnly { get; }
     // A native component numeric read is not a customer or cost-text capability.
     internal bool ComponentNumeric { get; }
     internal SqlSectionIdentity? NoteOwner { get; }
@@ -36,17 +36,19 @@ public sealed class SqlNoteWriteBaseline
         field == "note" || schema32Fixture && field is ("cost_color" or "cost_note" or "basis" or "name" or "unit")
             ? field : throw new ArgumentException("Unsupported scoped text field.", nameof(field));
 
+    internal static bool IsEstimateScalarField(string field) => field is "note" or "cost_color";
+
     internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
-        string field = "note", int valueOrdinal = 6, int? parentOrdinal = null, bool estimateNoteOnly = false,
+        string field = "note", int valueOrdinal = 6, int? parentOrdinal = null, bool estimateScalarOnly = false,
         SqlSectionIdentity? noteOwner = null, long? stageSourceId = null, bool componentNumeric = false)
     {
         Field = RequireTextField(field, schema32Fixture);
         Schema32Fixture = schema32Fixture;
-        if (estimateNoteOnly != (noteOwner is not null) ||
-            estimateNoteOnly && (!schema32Fixture || Field != "note" || parentOrdinal is null) ||
+        if (estimateScalarOnly != (noteOwner is not null) ||
+            estimateScalarOnly && (!schema32Fixture || !IsEstimateScalarField(Field) || parentOrdinal is null) ||
             stageSourceId is not null && noteOwner?.StageOf is null)
-            throw new ArgumentException("Expanded estimate admission is only for the exact owned customer note.");
-        EstimateNoteOnly = estimateNoteOnly;
+            throw new ArgumentException("Expanded estimate admission requires an exact owned note or color field.");
+        EstimateScalarOnly = estimateScalarOnly;
         ComponentNumeric = componentNumeric;
         NoteOwner = noteOwner; StageSourceId = stageSourceId;
         ProtocolEpoch = reader.GetGuid(0);
@@ -55,8 +57,8 @@ public sealed class SqlNoteWriteBaseline
         SystemId = SqlInteger.ReadInt64(reader, 1);
         ObjectId = SqlInteger.ReadInt64(reader, 2);
         ParentId = parentOrdinal is int ordinal && !reader.IsDBNull(ordinal) ? SqlInteger.ReadInt64(reader, ordinal) : null;
-        if (componentNumeric && (!schema32Fixture || estimateNoteOnly || Field != "note" || ParentId is not > 0) ||
-            ParentId is not null && !estimateNoteOnly && !componentNumeric &&
+        if (componentNumeric && (!schema32Fixture || estimateScalarOnly || Field != "note" || ParentId is not > 0) ||
+            ParentId is not null && !estimateScalarOnly && !componentNumeric &&
                 (!schema32Fixture || Field is not ("cost_note" or "cost_color")))
             throw new ArgumentException("Only reviewed owned text routes can target a component.");
         Name = Value(reader, 3);
@@ -69,21 +71,25 @@ public sealed class SqlNoteWriteBaseline
         if (NoteOwner is { } owner &&
             (!owner.Schema32Fixture || owner.Locked || owner.ContractId != ContractId ||
              owner.ObjectId != ObjectId || owner.ProtocolEpoch != ProtocolEpoch ||
-             !Form.Equals(SqlWriteValue.From(owner.Form)) || StageSourceId == PositionId))
-            throw new SqlWriteDependencyException("Customer note document identity is inconsistent.");
+             !Form.Equals(SqlWriteValue.From(owner.Form)) || StageSourceId == PositionId ||
+             Field == "cost_color" && (owner.StageOf is not null || StageSourceId is not null)))
+            throw new SqlWriteDependencyException("Estimate scalar document identity is inconsistent.");
     }
 
-    private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after, string? projectedField = null)
+    private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after, string? projectedField = null,
+        bool pairedEstimateNote = false)
     {
         Schema32Fixture = original.Schema32Fixture;
-        EstimateNoteOnly = original.EstimateNoteOnly;
+        EstimateScalarOnly = original.EstimateScalarOnly;
         ComponentNumeric = original.ComponentNumeric;
         NoteOwner = original.NoteOwner; StageSourceId = original.StageSourceId;
         Field = projectedField is null ? original.Field : RequireTextField(projectedField, Schema32Fixture);
         if (ComponentNumeric && (projectedField is not null || after.Value is not null) ||
-            EstimateNoteOnly && Field != "note" ||
-            original.ParentId is not null && !EstimateNoteOnly && !ComponentNumeric && Field is not ("cost_note" or "cost_color"))
-            throw new ArgumentException("A restricted text original cannot authorize another field.");
+            pairedEstimateNote && (!EstimateScalarOnly || original.Field != "cost_color" || Field != "note" ||
+            original.NoteOwner is not { StageOf: null } || original.StageSourceId is not null) ||
+            EstimateScalarOnly && Field != original.Field && !pairedEstimateNote ||
+            original.ParentId is not null && !EstimateScalarOnly && !ComponentNumeric && Field is not ("cost_note" or "cost_color"))
+            throw new ArgumentException("An estimate scalar original cannot authorize another field.");
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
         SystemId = original.SystemId; ObjectId = original.ObjectId; ParentId = original.ParentId;
         Name = projectedField is null && original.Field == "name" ? after : original.Name;
@@ -191,6 +197,12 @@ public sealed class SqlNoteWriteBaseline
     internal SqlNoteWriteBaseline WithProjectedText(SqlDataReader reader, string field, int ordinal) =>
         new(this, Value(reader, ordinal), field);
 
+    // Only the paired native Snapshot SELECT may decode the distinct note
+    // column alongside a full-document color. No value is inferred from the
+    // color or from a display string; the ordinary projection stays closed.
+    internal SqlNoteWriteBaseline WithPairedEstimateNote(SqlDataReader reader, int ordinal) =>
+        new(this, Value(reader, ordinal), "note", pairedEstimateNote: true);
+
     // Reuse already decoded native identity values; no duplicate strings or SQL columns.
     internal SqlNoteWriteBaseline WithProjectedIdentityText(string field) => field switch
     {
@@ -199,9 +211,18 @@ public sealed class SqlNoteWriteBaseline
         _ => throw new ArgumentException("Exact identity text field required.",nameof(field))
     };
 
-    internal IEnumerable<SqlWriteExpectation> Dependencies(bool requireUnsigned = true, bool requireInEstimate = false)
+    internal IEnumerable<SqlWriteExpectation> Dependencies(bool requireUnsigned = true, bool requireInEstimate = false,
+        bool requireUnsignedColor = false) => PositionDependencies(requireInEstimate).Append(SystemDependency())
+            .Concat(OwnerDependencies(requireUnsigned, requireUnsignedColor));
+
+    private static SqlWriteExpectation Expected(SqlWriteEntity entity, long id, string field, object? value) =>
+        new(new(entity, id, field), SqlWriteValue.From(value));
+
+    // Separate repeated owner/system evidence from per-position originals.
+    // The ordinary path emits the identical sequence; large palettes can
+    // retain shared evidence once without changing canonical fingerprints.
+    internal IEnumerable<SqlWriteExpectation> PositionDependencies(bool requireInEstimate)
     {
-        SqlWriteExpectation Expected(SqlWriteEntity entity, long id, string field, object? value) => new(new(entity, id, field), SqlWriteValue.From(value));
         yield return Expected(SqlWriteEntity.Position, PositionId, "system_id", SystemId);
         yield return new(new(SqlWriteEntity.Position, PositionId, "name"), Name);
         yield return new(new(SqlWriteEntity.Position, PositionId, "unit"), Unit);
@@ -209,7 +230,13 @@ public sealed class SqlNoteWriteBaseline
         yield return Expected(SqlWriteEntity.Position, PositionId, "parent_id", ParentId);
         yield return Expected(SqlWriteEntity.Position, PositionId, "stage_src", StageSourceId);
         if (requireInEstimate || Field is ("cost_note" or "cost_color")) yield return Expected(SqlWriteEntity.Position, PositionId, "out_of_kp", false);
-        yield return Expected(SqlWriteEntity.System, SystemId, "contract_id", ContractId);
+    }
+
+    internal SqlWriteExpectation SystemDependency() =>
+        Expected(SqlWriteEntity.System, SystemId, "contract_id", ContractId);
+
+    internal IEnumerable<SqlWriteExpectation> OwnerDependencies(bool requireUnsigned = true, bool requireUnsignedColor = false)
+    {
         if (NoteOwner is { } owner)
         {
             foreach (var dependency in owner.Dependencies()) yield return dependency;
@@ -226,7 +253,8 @@ public sealed class SqlNoteWriteBaseline
             yield return Expected(SqlWriteEntity.Contract, ContractId, "annex_number", "");
             yield return Expected(SqlWriteEntity.Contract, ContractId, "agreement_mapping_present", false);
         }
-        if (requireUnsigned && Field is not ("cost_note" or "cost_color"))
+        if (requireUnsignedColor && Field == "cost_color" ||
+            requireUnsigned && Field is not ("cost_note" or "cost_color"))
             yield return Expected(SqlWriteEntity.Contract, ContractId, "locked", false);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_rest", false);
         yield return Expected(SqlWriteEntity.Contract, ContractId, "stage_of", null);

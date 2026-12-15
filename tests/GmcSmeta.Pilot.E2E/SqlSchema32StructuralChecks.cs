@@ -1196,7 +1196,7 @@ internal static class SqlSchema32StructuralChecks
         // Allocation holds an exclusive state fence for the full document;
         // it must not copy a racing source note into stage/rest.
         var linkedOriginal=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
-            [(creationParent,allocationSource)],estimateNoteOnly:true).Single();
+            [(creationParent,allocationSource)],estimateScalarOnly:true).Single();
         var linkedEdit=SqlSchema32NoteCommand.Create(nonce,linkedOriginal,Guid.NewGuid(),peer,"S1 linked source note");
         Check(allocate.PrepareScope(allocate.Intent).ConflictsWith(linkedEdit.PrepareScope(linkedEdit.Intent)),
             "Stage allocation and source note lacked a shared transaction fence.");
@@ -1216,13 +1216,13 @@ internal static class SqlSchema32StructuralChecks
         var linkedAck=Applied(linkedEdit.Intent,linkedEdit);
         Check(LinkedStageNotes()==linkedBefore &&
             Equals(SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
-                [(creationParent,allocationSource)],estimateNoteOnly:true).Single().OriginalNote.Value,"S1 linked source note"),
+                [(creationParent,allocationSource)],estimateScalarOnly:true).Single().OriginalNote.Value,"S1 linked source note"),
             "Source note changed stage/rest or was not confirmed.");
         var linkedInverse=linkedEdit.CreateInverse(peer,linkedAck,Guid.NewGuid());
         Applied(linkedInverse.Intent,linkedInverse);
         Check(LinkedStageNotes()==linkedBefore &&
             SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
-                [(creationParent,allocationSource)],estimateNoteOnly:true).Single().OriginalNote.Equals(linkedOriginal.OriginalNote),
+                [(creationParent,allocationSource)],estimateScalarOnly:true).Single().OriginalNote.Equals(linkedOriginal.OriginalNote),
             "Source note inverse changed stage/rest or lost native evidence.");
         Pass("s1_schema32_estimate_note_stage_source_fence_and_history");
 
@@ -1239,7 +1239,7 @@ internal static class SqlSchema32StructuralChecks
             return SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct));
         },default));
         SqlNoteWriteBaseline DirectStageNote() =>
-            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(createdId,directStageRow)],estimateNoteOnly:true).Single();
+            SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(createdId,directStageRow)],estimateScalarOnly:true).Single();
         var directStageOriginal=DirectStageNote();
         Check(directStageOriginal.NoteOwner?.StageOf==creationParent &&
             directStageOriginal.StageSourceId==allocationSource,"Missing exact stage/source note identity.");
@@ -1249,7 +1249,7 @@ internal static class SqlSchema32StructuralChecks
         var directStageAck=Applied(directStageWrite.Intent,directStageWrite);
         Check(Equals(DirectStageNote().OriginalNote.Value,"S1 direct stage note") &&
             SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[(creationParent,allocationSource)],
-                estimateNoteOnly:true).Single().OriginalNote.Equals(linkedOriginal.OriginalNote),
+                estimateScalarOnly:true).Single().OriginalNote.Equals(linkedOriginal.OriginalNote),
             "Direct stage note overwrote its source.");
         var directStageUndo=directStageWrite.CreateInverse(session,directStageAck,Guid.NewGuid());
         Applied(directStageUndo.Intent,directStageUndo);

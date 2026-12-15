@@ -7,53 +7,73 @@ namespace GmcSmeta.Core.Db;
 /// <summary>One bounded set-based DML/audit batch; exact actual values for every target, including no-ops.</summary>
 internal static class SqlNoteWriteSql
 {
+    // 128 * at most 12 parameters + batch parameters stays below 2100.
+    // Large owned palettes stage only data; the same one UPDATE, audit and
+    // final native receipt execute after the complete staging count check.
+    internal const int InlineEstimateColorLimit = 128;
+    private const string StagedColors = "#scoped_estimate_colors";
+    private const string RequestedShape = "(id bigint PRIMARY KEY,before_value nvarchar(max),after_value nvarchar(max)," +
+        "changed bit NOT NULL,details nvarchar(max)," + SqlPlainPositionWriteIdentity.Shape + ")";
+
     internal static SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction,
-        SqlWriteIntent intent, IReadOnlyList<SqlNoteWriteBaseline> originals)
+        SqlWriteIntent intent, IReadOnlyList<SqlNoteWriteBaseline> originals, bool estimateColorSelection = false)
     {
-        if (originals.Count is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions || originals.Count != intent.Changes.Count)
+        var limit = estimateColorSelection ? SqlNoteWriteBatchAdapter.MaxEstimateColorPositions : SqlNoteWriteBatchAdapter.MaxPositions;
+        if (originals.Count < 1 || originals.Count > limit || originals.Count != intent.Changes.Count)
             throw new ArgumentException("Exact bounded note group required.");
         var field = SqlNoteWriteBaseline.RequireTextField(originals[0].Field, originals[0].Schema32Fixture);
+        if (estimateColorSelection && (field != "cost_color" || !originals[0].Schema32Fixture))
+            throw new ArgumentException("Exact owned estimate color group required.");
         var membership = originals[0].Schema32Fixture ? " AND ISNULL(p.out_of_kp,0)=0" : "";
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
-        var sql = new StringBuilder($"""
+        var sql = new StringBuilder("""
             SET NOCOUNT ON;
-            DECLARE @requested TABLE(id bigint PRIMARY KEY,before_value nvarchar(max),after_value nvarchar(max),
-              changed bit NOT NULL,details nvarchar(max),{SqlPlainPositionWriteIdentity.Shape});
             DECLARE @actual TABLE(id bigint PRIMARY KEY,before_value nvarchar(max));
-            INSERT @requested(id,before_value,after_value,changed,details,{SqlPlainPositionWriteIdentity.Columns}) VALUES
             """);
+        var bulk = estimateColorSelection && originals.Count > InlineEstimateColorLimit;
         var changedCount = 0;
-        for (var index = 0; index < originals.Count; index++)
+        if (bulk)
         {
-            var original = originals[index];
-            var change = intent.Changes[index];
-            if (change.Target.Id != original.PositionId || change.Target.Entity != SqlWriteEntity.Position || change.Target.Field != field || original.Field != field)
-                throw new InvalidOperationException("Note group target order mismatch.");
-            var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var id = "@id" + suffix;
-            var before = "@before" + suffix;
-            var after = "@after" + suffix;
-            var changed = !change.Expected.Equals(change.Desired);
-            if (index != 0) sql.Append(',');
-            sql.Append('(').Append(id).Append(',').Append(before).Append(',').Append(after)
-                .Append(changed ? ",1," : ",0,");
-            command.Parameters.Add(id, SqlDbType.BigInt).Value = original.PositionId;
-            command.Parameters.Add(before, SqlDbType.NVarChar, -1).Value = change.Expected.Value ?? DBNull.Value;
-            command.Parameters.Add(after, SqlDbType.NVarChar, -1).Value = change.Desired.Value ?? DBNull.Value;
-            if (changed)
-            {
-                changedCount++;
-                sql.Append("@details").Append(suffix);
-                command.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value =
-                    $"{original.ContractName} / {original.SystemName} / {original.Name.Value}: {field}: «{change.Expected.Value ?? ""}» → «{change.Desired.Value ?? ""}»";
-            }
-            else sql.Append("NULL");
-            var identityField = field is "name" or "unit" ? field : null;
-            SqlPlainPositionWriteIdentity.AppendValues(sql, command, original, suffix,
-                identityField, identityField is null ? null : after);
-            sql.Append(')');
+            changedCount = StageEstimateColors(connection, transaction, intent, originals);
+            sql.AppendLine("IF (SELECT COUNT(*) FROM @requested)<>@expected_count THROW 51007,'Incomplete palette staging',1;");
         }
-        sql.AppendLine(";");
+        else
+        {
+            sql.AppendLine("DECLARE @requested TABLE" + RequestedShape + ";");
+            sql.AppendLine("INSERT @requested(id,before_value,after_value,changed,details," +
+                SqlPlainPositionWriteIdentity.Columns + ") VALUES");
+            for (var index = 0; index < originals.Count; index++)
+            {
+                var original = originals[index];
+                var change = intent.Changes[index];
+                if (change.Target.Id != original.PositionId || change.Target.Entity != SqlWriteEntity.Position || change.Target.Field != field || original.Field != field)
+                    throw new InvalidOperationException("Note group target order mismatch.");
+                var suffix = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var id = "@id" + suffix;
+                var before = "@before" + suffix;
+                var after = "@after" + suffix;
+                var changed = !change.Expected.Equals(change.Desired);
+                if (index != 0) sql.Append(',');
+                sql.Append('(').Append(id).Append(',').Append(before).Append(',').Append(after)
+                    .Append(changed ? ",1," : ",0,");
+                command.Parameters.Add(id, SqlDbType.BigInt).Value = original.PositionId;
+                command.Parameters.Add(before, SqlDbType.NVarChar, -1).Value = change.Expected.Value ?? DBNull.Value;
+                command.Parameters.Add(after, SqlDbType.NVarChar, -1).Value = change.Desired.Value ?? DBNull.Value;
+                if (changed)
+                {
+                    changedCount++;
+                    sql.Append("@details").Append(suffix);
+                    command.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value =
+                        AuditDetails(original, change, field);
+                }
+                else sql.Append("NULL");
+                var identityField = field is "name" or "unit" ? field : null;
+                SqlPlainPositionWriteIdentity.AppendValues(sql, command, original, suffix,
+                    identityField, identityField is null ? null : after);
+                sql.Append(')');
+            }
+            sql.AppendLine(";");
+        }
         // Skip empty business DML entirely: a statement with zero affected rows can still fire a trigger.
         if (changedCount > 0)
         {
@@ -89,9 +109,9 @@ internal static class SqlNoteWriteSql
         // OUTPUT is pre-trigger evidence. Only the deleted value belongs in
         // the witness table; confirm the persisted target after UPDATE and
         // audit triggers in the same transaction, including no-op members.
-        var estimateNoteOnly = originals[0].EstimateNoteOnly;
-        if (estimateNoteOnly)
-            sql.AppendLine(SqlPlainPositionRead.EstimateNoteReceiptSql());
+        var estimateScalarOnly = originals[0].EstimateScalarOnly;
+        if (estimateScalarOnly)
+            sql.AppendLine(SqlPlainPositionRead.EstimateScalarReceiptSql(field));
         else
         {
             var costText = field is "cost_note" or "cost_color";
@@ -105,32 +125,36 @@ internal static class SqlNoteWriteSql
                     ? SqlPlainPositionRead.EstimateColorReceiptEligibility : SqlPlainPositionRead.CostTextReceiptEligibility);
             sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}] FROM @actual a {actualJoin} ORDER BY a.id;");
         }
-        command.CommandText = sql.ToString();
+        command.CommandText = bulk
+            ? sql.ToString().Replace("@requested", StagedColors, StringComparison.Ordinal) + "\nDROP TABLE " + StagedColors + ";"
+            : sql.ToString();
         using var reader = command.ExecuteReader();
         var witness = new SqlNativeValueWitness();
         return new SqlWriteReceipt(intent, Actual());
 
         IEnumerable<SqlWriteAppliedChange> Actual()
         {
-            if (estimateNoteOnly)
+            if (estimateScalarOnly)
             {
-                var original = originals.Single(); // only a single-cell note can use this route
-                if (reader.Read())
+                var budget = new SqlFeedProjectionBudget();
+                var index = 0;
+                while (reader.Read())
                 {
-                    if (reader.GetInt32(10) != 0) throw new InvalidDataException("Unexpected note receipt ordinal.");
-                    var budget = new SqlFeedProjectionBudget();
-                    var actual = SqlPlainPositionRead.ReadEstimateNoteOriginal(reader,
-                        original.ContractId, original.PositionId, budget);
+                    if (index >= originals.Count || reader.GetInt32(10) != index)
+                        throw new InvalidDataException("Unexpected scalar receipt ordinal.");
+                    var original = originals[index];
+                    var change = intent.Changes[index++];
+                    var actual = SqlPlainPositionRead.ReadEstimateScalarOriginal(reader,
+                        original.ContractId, original.PositionId, budget, field);
                     if (!SqlPlainPositionRead.SameIdentity(original, actual))
                         throw new InvalidOperationException("Incomplete actual receipt.");
-                    var ordinal = SqlPlainPositionRead.EstimateNoteBeforeOrdinal;
+                    var ordinal = SqlPlainPositionRead.EstimateScalarBeforeOrdinal;
                     budget.Charge(reader, ordinal);
-                    var change = intent.Changes.Single();
                     if (!witness.Matches(reader, ordinal, change.Expected) || !change.Desired.Equals(actual.OriginalNote))
                         throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
                     yield return new(change.Target, change.Expected, change.Desired);
                 }
-                if (reader.Read()) throw new InvalidDataException("Ambiguous note receipt.");
+                if (index != originals.Count) throw new InvalidOperationException("Incomplete actual receipt.");
             }
             else
             {
@@ -152,5 +176,67 @@ internal static class SqlNoteWriteSql
             }
             if (reader.NextResult()) throw new InvalidDataException("Unexpected guarded note mutation result.");
         }
+    }
+
+    private static string AuditDetails(SqlNoteWriteBaseline original, SqlWriteChange change, string field) =>
+        $"{original.ContractName} / {original.SystemName} / {original.Name.Value}: {field}: «{change.Expected.Value ?? ""}» → «{change.Desired.Value ?? ""}»";
+
+    // Match RequestedShape exactly; explicit column mappings and KeepNulls
+    // preserve native SQL NULL/empty/whitespace and UTF-16 values. This is
+    // local staging in the existing transaction, never bulk business DML.
+    private static int StageEstimateColors(SqlConnection connection, SqlTransaction transaction,
+        SqlWriteIntent intent, IReadOnlyList<SqlNoteWriteBaseline> originals)
+    {
+        using var table = new DataTable();
+        foreach (var name in new[] { "id", "contract_id", "object_id", "system_id", "parent_id", "after_catalog" })
+            table.Columns.Add(name, typeof(long));
+        foreach (var name in new[] { "before_value", "after_value", "details", "after_name", "after_unit", "after_form" })
+            table.Columns.Add(name, typeof(string));
+        table.Columns.Add("changed", typeof(bool));
+        var budget = new SqlFeedProjectionBudget();
+        var changedCount = 0;
+        for (var index = 0; index < originals.Count; index++)
+        {
+            var original = originals[index];
+            var change = intent.Changes[index];
+            if (change.Target != new SqlWriteTarget(SqlWriteEntity.Position, original.PositionId, "cost_color") ||
+                original.Field != "cost_color")
+                throw new InvalidOperationException("Palette staging target order mismatch.");
+            var changed = !change.Expected.Equals(change.Desired);
+            var row = table.NewRow();
+            row["id"] = original.PositionId;
+            row["contract_id"] = original.ContractId;
+            row["object_id"] = original.ObjectId;
+            row["system_id"] = original.SystemId;
+            row["parent_id"] = (object?)original.ParentId ?? DBNull.Value;
+            row["after_catalog"] = original.CatalogId.Value ?? DBNull.Value;
+            void Text(string column, object? value)
+            {
+                if (value is string text) budget.Charge(text.Length);
+                else if (value is not null) throw new InvalidOperationException("Non-text palette staging value.");
+                row[column] = value ?? DBNull.Value;
+            }
+            Text("before_value", change.Expected.Value);
+            Text("after_value", change.Desired.Value);
+            Text("after_name", original.Name.Value);
+            Text("after_unit", original.Unit.Value);
+            Text("after_form", original.Form.Value);
+            Text("details", changed ? AuditDetails(original, change, "cost_color") : null);
+            row["changed"] = changed;
+            table.Rows.Add(row);
+            if (changed) changedCount++;
+        }
+        using (var create = new SqlCommand("CREATE TABLE " + StagedColors + RequestedShape, connection, transaction))
+            create.ExecuteNonQuery();
+        using (var copy = new SqlBulkCopy(connection, SqlBulkCopyOptions.KeepNulls, transaction)
+        {
+            DestinationTableName = StagedColors, BatchSize = 1000, BulkCopyTimeout = 60
+        })
+        {
+            foreach (DataColumn column in table.Columns)
+                copy.ColumnMappings.Add(column.ColumnName, column.ColumnName);
+            copy.WriteToServer(table);
+        }
+        return changedCount;
     }
 }

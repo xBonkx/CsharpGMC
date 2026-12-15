@@ -9,6 +9,11 @@ internal sealed class SqlFeedProjectionBudget
 {
     internal long Bytes { get; private set; }
 
+    // Optional paired projection may fail after reading some rows. Commit
+    // its charge only with its complete publication, leaving required
+    // note-only capture able to use the original remaining budget.
+    internal SqlFeedProjectionBudget Fork() => new() { Bytes = Bytes };
+
     internal void Charge(long characters)
     {
         if (characters < 0 || characters > SqlWriteBinaryCodec.MaxTextLength ||

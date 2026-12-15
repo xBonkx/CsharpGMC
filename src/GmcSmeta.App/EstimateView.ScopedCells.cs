@@ -277,7 +277,8 @@ public partial class EstimateView
     // Reuse the bounded reader and keep only logical numeric keys, not raw maps.
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false,
-        Guid? expectedEpoch = null, bool noteOnly = false, IReadOnlyCollection<long>? componentNumericIds = null)
+        Guid? expectedEpoch = null, bool noteOnly = false, IReadOnlyCollection<long>? componentNumericIds = null,
+        bool includeEstimateColor = false)
     {
         if (document is null || noteOnly && document.Locked) return null;
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
@@ -292,7 +293,7 @@ public partial class EstimateView
             costTextIds: includeCostNote && !noteOnly ? document.Rows
                 .Where(r => !r.IsSystem && r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id) : null,
             componentNumericIds: noteOnly ? null : componentNumericIds,
-            estimateColorIds: noteOnly || document.Locked ? null : document.Rows
+            estimateColorIds: !includeEstimateColor || document.Locked ? null : document.Rows
                 .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id));
     }
 
@@ -371,6 +372,44 @@ public partial class EstimateView
             // note-only read, with the same snapshot and text budget.
             if (!primaryAdmitted && (noteAdmitted || costAdmitted || colorAdmitted))
                 SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+            var pairedPalette = false;
+            // If strict projection misses a selectable color, retain a
+            // uniform owner-aware color route for the entire palette. Fetch
+            // the missing note values from those same native rows, sharing
+            // the decoded identity. Publish neither optional dictionary
+            // until the entire bounded scan completes.
+            if (colorAdmitted && noteAdmitted &&
+                colorIds.Any(id => !additionalText.ContainsKey((id, "cost_color"))))
+            {
+                var colors = new Dictionary<long, SqlNoteWriteBaseline>();
+                var pairedNotes = new Dictionary<long, SqlNoteWriteBaseline>();
+                var missingNotes = noteIds.Where(id => !notes.ContainsKey(id)).ToHashSet();
+                var pairedBudget = budget.Fork();
+                try
+                {
+                    foreach (var chunk in colorIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        foreach (var pair in SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,
+                            chunk.Select(id => ((long)contractId, id)).ToArray(), missingNotes, pairedBudget, token))
+                        {
+                            if (pair.Color.ProtocolEpoch != expectedEpoch ||
+                                pair.Note is { } paired && paired.ProtocolEpoch != expectedEpoch)
+                                throw new SqlWriteDependencyException("Изменилось поколение исходных цветов S-01.");
+                            colors.Add(pair.Color.PositionId, pair.Color);
+                            if (pair.Note is { } note) pairedNotes.Add(note.PositionId, note);
+                        }
+                    }
+                    foreach (var id in colorIds) additionalText.Remove((id, "cost_color"));
+                    foreach (var color in colors.Values) additionalText.Add((color.PositionId, color.Field), color);
+                    foreach (var note in pairedNotes.Values) notes.Add(note.PositionId, note);
+                    budget = pairedBudget;
+                    pairedPalette = true;
+                }
+                catch (SqlWriteDependencyException) { /* retain strict originals; required notes still use their own reader */ }
+            }
+            // Direct stages, or optional color capture that could not
+            // complete, still use the independent original note-only path.
             if (noteAdmitted)
             {
                 foreach (var chunk in noteIds.Where(id => !notes.ContainsKey(id)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
@@ -378,7 +417,7 @@ public partial class EstimateView
                     token.ThrowIfCancellationRequested();
                     foreach (var note in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
                         chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget,
-                        estimateNoteOnly: true, allowIneligible: true))
+                        estimateScalarOnly: true, allowIneligible: true))
                     {
                         if (note.ProtocolEpoch != expectedEpoch)
                             throw new SqlWriteDependencyException("Изменилось поколение исходных примечаний S-01.");
@@ -402,7 +441,8 @@ public partial class EstimateView
                         if (pair.Note.ProtocolEpoch != expectedEpoch || pair.Color.ProtocolEpoch != expectedEpoch)
                             throw new SqlWriteDependencyException("Изменилось поколение исходных пометок S-01.");
                         additionalText.Add((pair.Note.PositionId, pair.Note.Field), pair.Note);
-                        additionalText.Add((pair.Color.PositionId, pair.Color.Field), pair.Color);
+                        if (!pairedPalette || !colorIds.Contains(pair.Color.PositionId))
+                            additionalText.TryAdd((pair.Color.PositionId, pair.Color.Field), pair.Color);
                         if (componentIds.Contains(pair.Note.PositionId))
                             foreach (var number in SqlScopedNumericCell.FromProjection(pair.Numbers, token))
                                 numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
@@ -411,7 +451,7 @@ public partial class EstimateView
             // The combined plain projection already carries root colors. Read
             // only missing eligible colors (including direct components), in
             // this same Snapshot, without fetching unrelated cost-note text.
-            if (colorAdmitted)
+            if (colorAdmitted && !pairedPalette)
                 foreach (var chunk in colorIds.Where(id => !additionalText.ContainsKey((id, "cost_color")))
                     .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 {
@@ -533,31 +573,74 @@ public partial class EstimateView
     }
 
     private bool ScopedColorReady(EstimateDocument snapshot, IReadOnlyList<long> ids) =>
-        !snapshot.Locked && ScopedEstimateReady(snapshot) && _visibleEstimateMode == "estimate" &&
-        !_inlineStagesOn && _scopedCells is { } originals && _scopedCursor is { } cursor &&
+        !snapshot.Locked && ScopedEstimateReady(snapshot) && _scopedCursor is { IsPartial: false } cursor &&
+        _visibleEstimateMode == "estimate" &&
+        ScopedInlineNoteReady && _scopedCells is { } originals &&
         _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) == true &&
-        ids.Count is >= 1 and <= SqlNoteWriteBatchAdapter.MaxPositions &&
+        ids.Count is >= 1 and <= SqlNoteWriteBatchAdapter.MaxEstimateColorPositions &&
         ids.All(id => originals.AdditionalText.TryGetValue((id, "cost_color"), out var original) &&
             original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch);
 
     private async Task SaveScopedColorAsync(EstimateDocument snapshot, IReadOnlyList<long> ids, string color,
-        IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds)
+        IReadOnlyList<string> groupKeys, IReadOnlyList<long> systemIds, Func<bool> current)
     {
         try
         {
-            if (!ScopedColorReady(snapshot, ids) || _scopedReadNonce is not { } nonce || _scopedCells is not { } originals)
+            if (!current() || !ScopedColorReady(snapshot, ids) ||
+                _scopedReadNonce is not { } nonce || _scopedCells is not { } originals)
                 throw new SqlWriteDependencyException("Недоступен точный пакет цвета S-01.");
             var rows = ids.Select(id => originals.AdditionalText[(id, "cost_color")]).ToArray();
-            var group = groupKeys.Count == 0 && systemIds.Count == 0 ? null :
-                SqlCostGroupOriginal.FromOwnedEstimateColors(rows, groupKeys, systemIds);
             var operation = Guid.NewGuid();
-            var command = rows.Length == 1 && group is null
-                ? SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, color, requireUnsignedColor: true)
-                : SqlSchema32NoteCommand.CreateGroup(nonce, rows, operation, _scopedSession,
-                    ids.ToDictionary(id => id, _ => color), Guid.NewGuid(), group, requireUnsignedColor: true);
-            await SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids, "Цвет строк", "cost_color", color);
+            var group = Guid.NewGuid();
+            var session = _scopedSession;
+            await RunScopedPalettePreparationAsync(() =>
+            {
+                var command = SqlSchema32NoteCommand.CreateEstimateColor(nonce, rows, operation, session,
+                    color, group, groupKeys, systemIds);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            }, current, prepared => SubmitScopedCellAsync(prepared, ids, "Цвет строк", "cost_color", color));
         }
-        catch (Exception ex) { SetStatus(ex.Message, true); }
+        catch (Exception ex)
+        {
+            // Preparation failure is not an unknown SQL COMMIT. Preserve
+            // the exact selected input, without dispatch or a journal fence.
+            if (ids.Count != 0)
+            {
+                _cellRecovery.RecordFailure(_cellRecovery.Begin(ids, "cost_color", color, "Цвет строк"), false, ex.Message);
+                if (!_detached) AttachSaveCloseGuard();
+            }
+            SetStatus(ex.Message, true);
+            ScheduleCellRecoveryReport();
+        }
+    }
+
+    // Only immutable command preparation leaves the Dispatcher. Reuse the
+    // existing pending/close/cache guard; no worker queue or SQL reservation
+    // is started until the complete proof returns to its original owner.
+    private async Task RunScopedPalettePreparationAsync(Func<SqlWritePreparedCommand> prepare,
+        Func<bool> current, Func<SqlWritePreparedCommand, Task> submit)
+    {
+        if (!current()) throw new SqlWriteDependencyException("Исходный снимок цвета изменился.");
+        var resumeReload = _reloadTimer.IsEnabled;
+        _reloadTimer.Stop();
+        AttachSaveCloseGuard();
+        _scopedWritePending = true;
+        Interlocked.Increment(ref _pendingWrites);
+        SqlWritePreparedCommand prepared;
+        try
+        {
+            SetStatus("Подготовка пакета цвета…", false);
+            prepared = await Task.Run(prepare);
+        }
+        finally
+        {
+            _scopedWritePending = false;
+            Interlocked.Decrement(ref _pendingWrites);
+            if (resumeReload && !_detached && IsLoaded) _reloadTimer.Start();
+            if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
+        }
+        if (!current()) throw new SqlWriteDependencyException("Исходный снимок цвета изменился. Запись не отправлена.");
+        await submit(prepared);
     }
 
     private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input)
