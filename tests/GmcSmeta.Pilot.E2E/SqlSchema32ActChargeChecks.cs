@@ -1055,11 +1055,22 @@ internal static class SqlSchema32ActChargeChecks
         var groupKey=GmcSmeta.Core.Domain.KsWorkspaceProjection.GroupKey(printAct);
         var groupPrint=Await(SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,view.cursor,contract,groupKey));
         var memberGroup=Await(SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,view.cursor,contract,act,
-            printAct.Number,printAct.Date,single:false,forceGroup:true));
+            printAct.Number,printAct.Date,single:false,forceGroup:true,expectedGroup:groupKey));
         Check(groupPrint.Report.Key==groupKey && groupPrint.Report.Acts.Any(a=>a.Id==act) &&
             memberGroup.Report.PeriodGross==groupPrint.Report.PeriodGross &&
             memberGroup.Lines.SequenceEqual(groupPrint.Lines),
             "Scoped saved-group and member-based print differ.");
+        // Exact member number and date alone are not sufficient: the same
+        // act can be reassigned to another KS-3 without changing either.
+        var staleGroupRefused=false;
+        try
+        {
+            _=Await(SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,view.cursor,contract,act,
+                printAct.Number,printAct.Date,single:false,forceGroup:true,expectedGroup:groupKey+"-stale"));
+        }
+        catch(InvalidOperationException ex) when(ex.Message=="КС-2 перенесена в другую КС-3. Обновите список актов.")
+        { staleGroupRefused=true; }
+        Check(staleGroupRefused,"Member report silently changed its displayed KS-3 group.");
         try
         {
             _=Await(SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,view.cursor,contract,"999",
