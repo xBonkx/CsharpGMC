@@ -116,6 +116,12 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("_scopedCellReadbacks.Values.All", financial);
         Assert.Contains("pending.CellBurst", financial);
         Assert.Contains("GetOrCreateScopedQueue", financial);
+        Assert.Contains("!ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch)", owner);
+        Assert.Contains("!ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch)", financial);
+        Assert.Contains("_scopedReadNonce == nonce && _sqlConnectionString == connectionString", financial);
+        Assert.Contains("_scopedCursor is { IsPartial: false } cursor && cursor.ProtocolEpoch == epoch", financial);
+        Assert.Contains("prepared.Intent.ClientSessionId == _scopedSession && prepared.Intent.ProtocolEpoch == epoch", financial);
+        Assert.Contains("Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0", financial);
         Assert.Contains("TryGetConfirmedBurstNumber", Source("EstimateView.Formulas.cs"));
         Assert.Contains("loaded.Cells?.Matches(change)", Source("EstimateView.ScopedDiscount.cs"));
         // A cell-only WPF commit can retain an idle row transaction.
