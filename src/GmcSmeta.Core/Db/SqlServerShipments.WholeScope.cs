@@ -41,7 +41,9 @@ public static partial class SqlServerShipments
         long shipmentId, long objectId, IReadOnlyDictionary<long, (long Line, long Movement)> expected)
     {
         using var cmd = new SqlCommand("""
-            SELECT object_id,fixed FROM dbo.shipments WHERE id=@id;
+            SELECT sh.object_id,sh.fixed FROM dbo.shipments sh
+            JOIN dbo.objects o ON o.id=sh.object_id
+            WHERE sh.id=@id AND ISNULL(o.archived,0)=0;
             SELECT sl.position_id,sl.qty,
                 CASE WHEN c.object_id=@object AND c.kind IN (N'main',N'dop') THEN 1 ELSE 0 END
             FROM dbo.shipment_lines sl

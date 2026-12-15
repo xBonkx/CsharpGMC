@@ -19,11 +19,13 @@ public sealed class ShipmentFixAtomicSourceTests
         var end = source.IndexOf("public static SqlServerDatabase.SaveResult Unfix(", start, StringComparison.Ordinal);
         Assert.True(end > start);
         var method = source[start..end];
-        var audit = method.IndexOf("log.ExecuteNonQuery();", StringComparison.Ordinal);
+        var mark = method.IndexOf("SqlDmlCount.Execute(mark) != 1", StringComparison.Ordinal);
+        var audit = method.IndexOf("SqlDmlCount.Execute(log) != 1", StringComparison.Ordinal);
         var bump = method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
         var proof = method.IndexOf("RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected);", StringComparison.Ordinal);
         var commit = method.IndexOf("tx.Commit();", StringComparison.Ordinal);
-        Assert.True(audit >= 0 && bump > audit && proof > bump && commit > proof);
+        Assert.True(mark >= 0 && audit > mark && bump > audit && proof > bump && commit > proof);
+        Assert.Contains("WHERE id=@id AND object_id=@object AND fixed=0", method[..mark]);
         Assert.Contains("BitConverter.DoubleToInt64Bits(row.NativeQty)", method[..audit]);
     }
 
