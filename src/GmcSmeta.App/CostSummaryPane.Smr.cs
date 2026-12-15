@@ -27,11 +27,23 @@ public partial class CostSummaryPane
     private void ApplySmrTab(List<SmrExpensePreviewRow> expenses, string mode,
         List<CostSummaryPreviewRow> workRows)
     {
-        ReplaceCostRows(SmrWorkGrid, new ObservableCollection<CostSummaryPreviewRow>(workRows));
-        ReplaceCostRows(SmrExpenseGrid, new ObservableCollection<SmrExpensePreviewRow>(expenses));
+        var generation = _loadGeneration;
+        bool IsCurrent() => _attached && generation == _loadGeneration && CostTabs.SelectedIndex == 1;
+        if (!IsCurrent()) return;
+        var work = new ObservableCollection<CostSummaryPreviewRow>(workRows);
+        ReplaceCostRows(SmrWorkGrid, work);
+        if (!IsCurrent() || !ReferenceEquals(SmrWorkGrid.ItemsSource, work)) return;
+        var articles = new ObservableCollection<SmrExpensePreviewRow>(expenses);
+        ReplaceCostRows(SmrExpenseGrid, articles);
+        bool OwnsRows() => IsCurrent() && ReferenceEquals(SmrWorkGrid.ItemsSource, work) &&
+            ReferenceEquals(SmrExpenseGrid.ItemsSource, articles);
+        if (!OwnsRows()) return;
         SmrModeCaption.Text = "Режим СМР: " + mode;
         foreach (var item in SmrModePicker.Items.OfType<ComboBoxItem>())
+        {
+            if (!OwnsRows()) return;
             if ((string?)item.Tag == mode) SmrModePicker.SelectedItem = item;
+        }
     }
 
     private IReadOnlyList<long> SelectedWorkIds(bool allWhenEmpty = false, DataGridColumn? column = null)
