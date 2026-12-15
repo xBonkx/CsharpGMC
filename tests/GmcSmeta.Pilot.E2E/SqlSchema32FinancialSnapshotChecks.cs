@@ -291,13 +291,14 @@ internal static class SqlSchema32FinancialSnapshotChecks
             [((long)contract,target)],SqlPositionNumericField.SalePrice)[0];
         var priceEdit=SqlPurchasePriceKeyCommand.CreateOwnedSchema32(nonce,priceOriginal,
             Guid.NewGuid(),session,"63.25-1");
-        SqlWriteExecutionResult ExecutePrice(SqlPurchasePriceKeyCommand command)
+        SqlWriteExecutionResult ExecutePrice(SqlPurchasePriceKeyCommand command,
+            SqlClientCalculation expectedCalculation=SqlClientCalculation.ExactDelta)
         {
             var result=SqlWriteExecutor.Execute(cs,command.Intent,command);
             Check(SqlWriteReceipt.IsConfirmed(session,command.Intent,result),
-                "Single client-price write or inverse lacks exact own receipt.");
-            Check(Publish().ClientCalculation==SqlClientCalculation.ExactDelta,
-                "Single client-price write or inverse did not use exact financial delta.");
+                "Single price write or inverse lacks exact own receipt.");
+            Check(Publish().ClientCalculation==expectedCalculation,
+                "Single price write or inverse used an unexpected client calculation.");
             return result;
         }
         void CheckClientPrice(decimal expected)
@@ -344,11 +345,8 @@ internal static class SqlSchema32FinancialSnapshotChecks
             Guid.NewGuid(),session,"22.25-1",requireInEstimate:true);
         SqlWriteExecutionResult ExecutePurchase(SqlPurchasePriceKeyCommand command,decimal? expected)
         {
-            var result=SqlWriteExecutor.Execute(cs,command.Intent,command);
-            Check(SqlWriteReceipt.IsConfirmed(session,command.Intent,result),
-                "Single purchase price or inverse lacks exact own receipt.");
-            Check(Publish().ClientCalculation==SqlClientCalculation.None && snapshot.HasExactClientBasis,
-                "Purchase-only change recalculated client revenue.");
+            var result=ExecutePrice(command,SqlClientCalculation.None);
+            Check(snapshot.HasExactClientBasis,"Purchase-only change lost the client basis.");
             var native=SqlScopedNumericCell.From(SqlPurchasePriceOriginal.CaptureOwnedSchema32(
                 cs,nonce,[((long)contract,target)],SqlPositionNumericField.PurchasePrice)[0]);
             Check(command.MatchesOwnedReadback(result.Receipt!,
