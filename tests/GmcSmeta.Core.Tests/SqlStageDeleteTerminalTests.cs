@@ -20,6 +20,39 @@ public sealed class SqlStageDeleteTerminalTests
         Assert.Contains("ReadDeletionProof(conn, tx, token)", source[..apply]);
     }
 
+    [Fact]
+    public void DeleteProtectsCapturedTagIdentityAndRechecksRawPostimageBeforeReceipt()
+    {
+        var source = File.ReadAllText(Source());
+        var apply = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var capture = source.IndexOf("private static Context ReadContext", StringComparison.Ordinal);
+        var delete = source.IndexOf("SqlServerStages.DeleteStageCore(", apply, StringComparison.Ordinal);
+        var tags = source.IndexOf("after.MaterialTags.SequenceEqual", delete, StringComparison.Ordinal);
+        var proof = source.IndexOf("ReadDeletionProof(conn, tx, default, expectedTrashId: trash)", delete, StringComparison.Ordinal);
+        Assert.Contains("MaterialTagScopes(original.Context.Financial.Money.MaterialTags)", source[..capture]);
+        Assert.Contains("captureLifecycleTags: true", source[capture..apply]);
+        Assert.True(tags > delete && proof > tags);
+    }
+
+    [Theory]
+    [InlineData("SqlStageRestoreCommand.cs", "MaterialTagScopes(original.MaterialTags)",
+        "SqlServerTrash.RestoreCore", "after.MaterialTags.Where", "return new(intent,")]
+    [InlineData("SqlStageAllocationCommand.cs", "MaterialTagScopes(materialTags)",
+        "SqlServerStages.ApplyScopedAllocations", "after.TagsFor(inputs).SequenceEqual", "var receipt = new SqlWriteReceipt")]
+    [InlineData("SqlStageCreationCommand.cs", "MaterialTagScopes([tag])",
+        "SqlServerStages.ApplyCreateRest", "ReadContractMaterialTags(conn, tx, [current.FullId, id]", "return new(intent,")]
+    public void ScopedLifecycleChecksConsumedFormAfterMutationBeforeReceipt(
+        string file, string scope, string mutation, string proof, string receipt)
+    {
+        var source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Source())!, file));
+        var apply = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var write = source.IndexOf(mutation, apply, StringComparison.Ordinal);
+        var tagCheck = source.IndexOf(proof, write, StringComparison.Ordinal);
+        Assert.Contains(scope, source[..apply]);
+        Assert.True(write > apply && tagCheck > write &&
+            source.IndexOf(receipt, write, StringComparison.Ordinal) > tagCheck);
+    }
+
     [Theory]
     [InlineData("SqlStageDeleteCommand.cs", "current.ExpectedParts", "expectedTrashId: trash")]
     [InlineData("SqlStageRestoreCommand.cs", "current.ExpectedParts.Select", "ReceiptValue(c.Target.Field, after)")]

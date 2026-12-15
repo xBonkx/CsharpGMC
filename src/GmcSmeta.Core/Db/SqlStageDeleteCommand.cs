@@ -65,6 +65,7 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
             requests.Add(new(new(SqlWriteEntity.Contract, h.FullId, role), SqlWriteLockMode.Exclusive));
         foreach (var role in new[] { SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership, SqlWriteScopeRole.Structure })
             requests.Add(new(new(SqlWriteEntity.Contract, h.StageId, role), SqlWriteLockMode.Exclusive));
+        requests.AddRange(SqlStageTargetCommand.MaterialTagScopes(original.Context.Financial.Money.MaterialTags));
         scope = new(requests.Concat(Intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
     }
 
@@ -75,7 +76,7 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
     private static Context ReadContext(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
         CancellationToken token = default)
     {
-        var finance = SqlStageTargetCommand.Read(conn, tx, fullId, stageId, token);
+        var finance = SqlStageTargetCommand.Read(conn, tx, fullId, stageId, token, captureLifecycleTags: true);
         var group = SqlStageCreationCommand.Read(conn, tx, fullId, false, token, validateCreation: false);
         if (group.AgreementId != finance.Identity.AgreementId || finance.Money.HasProtectedDocuments)
             throw new SqlWriteDependencyException("Юридическая принадлежность этапа изменилась или существуют защищённые КС/документы.");
@@ -204,10 +205,12 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Состав этапов или остатка изменился после подтверждения.");
         var trash = SqlServerStages.DeleteStageCore(conn, tx, h.FullId, h.StageId, original.Proof, intent.OperationId);
         if (trash <= 0) throw new InvalidDataException("Копия этапа в корзине не подтверждена.");
-        var after = SqlStageTargetCommand.ReadNative(conn, tx, h, default, expectStage: false);
+        var after = SqlStageTargetCommand.ReadNative(conn, tx, h.FullId, h.StageId, default,
+            expectStage: false, expectedOwner: h, captureMaterialTags: true, captureLifecycleTags: true);
         var before = current.Financial.Money;
         var remaining = before.Stages.Where(s => s.Id != h.StageId).ToArray();
-        if (after.HasProtectedDocuments || !after.PreservesIndependentParentMoney(before) || !after.Stages.Select(s => s.Id).SequenceEqual(remaining.Select(s => s.Id)) ||
+        if (!after.MaterialTags.SequenceEqual(before.MaterialTags.Where(t => t.ContractId != h.StageId)) ||
+            after.HasProtectedDocuments || !after.PreservesIndependentParentMoney(before) || !after.Stages.Select(s => s.Id).SequenceEqual(remaining.Select(s => s.Id)) ||
             !after.Mode.Equals(refreshParent ? SqlWriteValue.From("sum") : before.Mode) ||
             !after.Smr.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Smr) : before.Smr) ||
             !after.Transport.Equals(refreshParent ? SqlWriteValue.From((double)expectedParent.Transport) : before.Transport))

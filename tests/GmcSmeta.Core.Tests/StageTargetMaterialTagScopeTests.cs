@@ -30,7 +30,8 @@ public sealed class StageTargetMaterialTagScopeTests
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
         Assert.Contains("LEFT JOIN dbo.tags t ON t.[key]=s.form", source);
         Assert.Contains("s.smr_mode COLLATE Latin1_General_100_BIN2=N'percent' AND LEN(s.smr_mode+N'#')=8", source);
-        Assert.Contains("includeFullMaterials ?? !rows.Any(s => !s.Rest && s.Target.Value is not null)", source);
+        Assert.Contains("var signed = rows.Any(s => !s.Rest && s.Target.Value is not null);", source);
+        Assert.Contains("captureLifecycleTags ? lifecycleHasRestDigest || rows.Any(s => s.Rest) : includeFullMaterials ?? !signed", source);
         Assert.Contains("requests.AddRange(MaterialTagScopes(money.MaterialTags))", source);
         Assert.Contains("parts, finance, proportional, money.MaterialTags", source);
         var apply = source[source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)..];

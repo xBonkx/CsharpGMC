@@ -23,7 +23,8 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     internal sealed record Original(Snapshot Snapshot, SqlStageCreationCommand.Original Group,
         SqlStageTargetCommand.NativeMoney Money, IReadOnlyList<SqlServerStages.ParentMoneyPart> Parts,
         string DistributionDigest, decimal ParentSmrAfter, decimal ParentTransportAfter,
-        IReadOnlyList<SqlServerStages.ParentMoneyPart> ExpectedParts);
+        IReadOnlyList<SqlServerStages.ParentMoneyPart> ExpectedParts,
+        IReadOnlyList<SqlStageTargetCommand.TagWitness> MaterialTags);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
     private readonly bool refreshParent;
@@ -73,6 +74,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             foreach (var role in new[] { SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership,
                 SqlWriteScopeRole.Structure, SqlWriteScopeRole.Aggregate })
                 requests.Add(new(new(SqlWriteEntity.Contract, id, role), SqlWriteLockMode.Exclusive));
+        requests.AddRange(SqlStageTargetCommand.MaterialTagScopes(original.MaterialTags));
         scope = new(requests.Concat(Intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
     }
 
@@ -103,12 +105,14 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             if (SqlReadCancellation.Scalar(old, token) is not null)
                 throw new SqlWriteDependencyException("Старый ID этапа уже занят.");
         }
-        var money = SqlStageTargetCommand.ReadNative(conn, tx, snapshot.FullId, snapshot.OldId, token, expectStage: false);
+        var money = SqlStageTargetCommand.ReadNative(conn, tx, snapshot.FullId, snapshot.OldId, token, expectStage: false,
+            captureMaterialTags: true, captureLifecycleTags: true, lifecycleHasRestDigest: true);
         if (money.HasProtectedDocuments)
             throw new SqlWriteDependencyException("Связанные КС или документы требуют отдельной проверки.");
         var parts = SqlServerStages.ReadParentMoneyParts(conn, tx, snapshot.FullId, force: true)
             ?? Array.Empty<SqlServerStages.ParentMoneyPart>();
         IEnumerable<SqlServerStages.ParentMoneyPart> expectedParts = parts;
+        var tags = money.MaterialTags.ToList();
         if (money.Stages.Any(s => !s.Rest && s.Target.Value is not null))
         {
             var rest = money.Stages.SingleOrDefault(s => s.Rest);
@@ -122,13 +126,20 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
                     parts.Single(p => p.Id == rest.Id), null, allocations, token);
                 expectedParts = expectedParts.Select(p => p.Id == rest.Id ? projected : p);
             }
-            var restoredSmr = ReadSnapshotSmr(conn, tx, root, stage, snapshot, token);
+            var snapshotTag = snapshot.Mode == "percent" ? SqlStageTargetCommand.ReadSnapshotMaterialTag(
+                conn, tx, snapshot.OldId, stage.GetProperty("form").GetString(), token) : null;
+            if (snapshotTag is not null)
+            {
+                _ = SqlStageTargetCommand.MaterialTagScopes([snapshotTag]).Count();
+                tags.Add(snapshotTag);
+            }
+            var restoredSmr = ReadSnapshotSmr(root, stage, snapshot, snapshotTag?.Rules);
             expectedParts = expectedParts.Append(new(snapshot.OldId, restoredSmr, snapshot.Transport));
         }
         var projectedParts = Array.AsReadOnly(expectedParts.ToArray());
         var expected = SqlServerStages.TotalParentMoney(projectedParts);
         var distribution = SqlStageCreationCommand.ReadRestDigest(conn, tx, snapshot.FullId, token, includeExistingRest: true);
-        return new(snapshot, group, money, parts, distribution, expected.Smr, expected.Transport, projectedParts);
+        return new(snapshot, group, money, parts, distribution, expected.Smr, expected.Transport, projectedParts, tags.AsReadOnly());
 
         decimal Amount(string field) => stage.GetProperty(field).ValueKind == JsonValueKind.Null
             ? 0m : Money.FromDouble(stage.GetProperty(field).GetDouble());
@@ -149,8 +160,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
 
     private static decimal JsonAmount(JsonElement row, string field) => Money.FromDouble(JsonNumber(row, field));
 
-    private static decimal ReadSnapshotSmr(SqlConnection conn, SqlTransaction tx, JsonElement root,
-        JsonElement stage, Snapshot snapshot, CancellationToken token)
+    private static decimal ReadSnapshotSmr(JsonElement root, JsonElement stage, Snapshot snapshot, string? rules)
     {
         if (snapshot.Mode is "systems")
             return StageMoneyAllocation.RoundParent(Money.FromDouble(root.GetProperty("systems").EnumerateArray()
@@ -160,9 +170,6 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         if (snapshot.Mode is "pos")
             return StageMoneyAllocation.RoundParent(Money.FromDouble(
                 roots.Sum(p => JsonNumber(p, "qty") * JsonNumber(p, "work_price"))));
-        using var cmd = new SqlCommand("SELECT rules FROM dbo.tags WHERE [key]=@form", conn, tx);
-        cmd.Parameters.Add("@form", SqlDbType.NVarChar, 64).Value = stage.GetProperty("form").GetString() ?? "";
-        var rules = SqlReadCancellation.Scalar(cmd, token) as string;
         var roundRows = KsFinancialPolicy.HasRule(rules, "round_rows");
         var materials = Money.Round2(roots.Sum(p =>
             StageMoneyAllocation.MaterialLine(JsonAmount(p, "qty"), JsonAmount(p, "price"), roundRows)));
@@ -294,7 +301,14 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         if (created.Number != s.Number || created.Name != s.Name || created.Rest || created.Locked || created.HasTarget ||
             !group.Members.Where(m => m.Id != restored.Id).SequenceEqual(current.Group.Members))
             throw new InvalidDataException("Восстановление изменило чужие этапы.");
-        var after = SqlStageTargetCommand.ReadNative(conn, tx, s.FullId, restored.Id, default);
+        var after = SqlStageTargetCommand.ReadNative(conn, tx, s.FullId, restored.Id, default,
+            captureMaterialTags: true, captureLifecycleTags: true, lifecycleHasRestDigest: true);
+        // A newly restored percent form is consumed only in the signed group.
+        if (!after.MaterialTags.Where(t => t.ContractId != restored.Id || refreshParent)
+                .OrderBy(t => t.ContractId).SequenceEqual(current.MaterialTags
+                    .Select(t => t.ContractId == s.OldId ? t with { ContractId = restored.Id } : t)
+                    .OrderBy(t => t.ContractId)))
+            throw new InvalidDataException("Изменены теги денежного расчёта при восстановлении.");
         var before = current.Money;
         var remaining = after.Stages.Where(m => m.Id != restored.Id).ToArray();
         if (after.HasProtectedDocuments || !after.PreservesIndependentParentMoney(before) || remaining.Length != before.Stages.Count ||

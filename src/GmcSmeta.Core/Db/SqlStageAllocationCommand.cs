@@ -43,6 +43,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         IReadOnlyList<long> TargetStages, IReadOnlyList<Row> Rows, bool WholeDocument,
         IReadOnlyDictionary<(long Contract, long Source), Section> Sections)
     {
+        internal IReadOnlyList<SqlStageTargetCommand.TagWitness> MaterialTags { get; init; } =
+            Array.Empty<SqlStageTargetCommand.TagWitness>();
+        internal IEnumerable<SqlStageTargetCommand.TagWitness> TagsFor(IEnumerable<Input> edits)
+        {
+            var affected = edits.Select(x => x.StageId).ToHashSet();
+            return MaterialTags.Where(t => t.ContractId == Group.FullId || affected.Contains(t.ContractId) ||
+                Group.Members.Any(m => m.Rest && m.Id == t.ContractId));
+        }
         internal Section? SectionFor(long stage, long sourceSystem) =>
             Sections.GetValueOrDefault((stage, sourceSystem));
     }
@@ -138,6 +146,9 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             dependencies.Add(new(new(SqlWriteEntity.Position, row.Id, "stage_allocation_original"),
                 SqlWriteValue.From(Evidence(original, row, perSource[row.Id], pathDigests))));
         var groupEvidence = GroupEvidence(original, pruneSections);
+        var materialTags = original.TagsFor(inputs).ToArray();
+        if (materialTags.Length != 0)
+            groupEvidence = SqlActSignatureCommand.Digest(new { Group = groupEvidence, Tags = materialTags });
         dependencies.Add(new(new(SqlWriteEntity.Contract, g.FullId, "stage_group"),
             SqlWriteValue.From(this.preserveClearMembership && !original.WholeDocument
                 ? SqlActSignatureCommand.Digest(new { groupEvidence, ClearReplay = true }) : groupEvidence)));
@@ -160,6 +171,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 requests.Add(new(new(SqlWriteEntity.Agreement, agreement, role), SqlWriteLockMode.Shared));
         foreach (var id in g.Members.Select(m => m.Id).Append(g.FullId))
             requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
+        requests.AddRange(SqlStageTargetCommand.MaterialTagScopes(materialTags));
         scope = new(requests);
     }
 
@@ -610,7 +622,12 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // identities with the actual retained graph, including late batches.
         if (sections.Count > SqlWriteBinaryCodec.MaxItems - totalNodes)
             throw new SqlWriteDependencyException("Состав распределения превышает допустимый пакет.");
-        return new(group, Array.AsReadOnly(targets), result.AsReadOnly(), whole, sections);
+        var tags = group.Members.Any(m => !m.Rest && m.HasTarget)
+            ? Array.Empty<SqlStageTargetCommand.TagWitness>()
+            : SqlStageTargetCommand.ReadContractMaterialTags(conn, tx, group.Members
+                .Where(m => !m.HasTarget && (m.Rest || !m.Locked && targets.Contains(m.Id)))
+                .Select(m => m.Id).Append(fullId), token);
+        return new(group, Array.AsReadOnly(targets), result.AsReadOnly(), whole, sections) { MaterialTags = tags };
     }
 
     private static long[] ReadSourceIds(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token)
@@ -795,6 +812,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var current = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids,
             allocationMoney: beforeMoney);
         if (GroupEvidence(current, pruneSections) != GroupEvidence(original, pruneSections) ||
+            !current.TagsFor(inputs).SequenceEqual(original.TagsFor(inputs)) ||
             pruneSections.Any(s => current.SectionFor(s.StageId, s.SourceSystem) != s.Section ||
                 !CanonicalCopy(current, s.StageId, s.SourceSystem)) ||
             !current.Rows.Select(r => r.Id).SequenceEqual(ids))
@@ -825,7 +843,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             allocationMoney: afterMoney);
         SqlServerStages.RequireAllocationMoney(g.FullId, inputs.Select(x => x.StageId).ToHashSet(),
             beforeMoney, afterMoney, moneyPlans);
-        if (GroupEvidence(after) != GroupEvidence(current) || !after.Rows.Select(r => r.Id).SequenceEqual(ids))
+        if (GroupEvidence(after) != GroupEvidence(current) || !after.Rows.Select(r => r.Id).SequenceEqual(ids) ||
+            !after.TagsFor(inputs).SequenceEqual(current.TagsFor(inputs)))
             throw new InvalidDataException("Принадлежность этапа изменилась при записи.");
         var applied = new List<SqlWriteAppliedChange>();
         var prunedKeys = pruneSections.Select(s => (s.StageId, s.SourceSystem)).ToHashSet();

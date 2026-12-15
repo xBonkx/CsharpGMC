@@ -237,6 +237,57 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         }
     }
 
+    private const string MaterialTagColumns = ",t.id,t.[key],CASE WHEN DATALENGTH(t.rules)<=32000 THEN t.rules END," +
+        "CASE WHEN DATALENGTH(t.rules)>32000 THEN 1 ELSE 0 END";
+
+    // One bounded, set-based lookup by selected contract PKs; retain
+    // the same SQL form collation and raw tag payload as the native reader.
+    internal static IReadOnlyList<TagWitness> ReadContractMaterialTags(SqlConnection conn, SqlTransaction tx,
+        IEnumerable<long> contracts, CancellationToken token)
+    {
+        var ids = contracts.Distinct().OrderBy(id => id).ToArray();
+        if (ids.Length is < 1 or > 201 || ids[0] <= 0)
+            throw new SqlWriteDependencyException("Некорректный состав форм этапов.");
+        using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+        var parameters = new string[ids.Length];
+        for (var i = 0; i < ids.Length; i++)
+        {
+            parameters[i] = $"@contract{i}";
+            cmd.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = ids[i];
+        }
+        cmd.CommandText = "SELECT c.id,c.form" + MaterialTagColumns +
+            " FROM dbo.contracts c LEFT JOIN dbo.tags t ON t.[key]=c.form WHERE c.id IN (" +
+            string.Join(",", parameters) + ") ORDER BY c.id";
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var result = new TagWitness[ids.Length];
+        for (var i = 0; i < ids.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != ids[i])
+                throw new SqlWriteDependencyException("Не подтверждён состав форм этапов.");
+            result[i] = ReadMaterialTag(reader, ids[i], reader.IsDBNull(1) ? null : reader.GetString(1), 2);
+        }
+        if (reader.Read() || reader.NextResult())
+            throw new SqlWriteDependencyException("Неоднозначный состав форм этапов.");
+        return Array.AsReadOnly(result);
+    }
+
+    internal static TagWitness ReadSnapshotMaterialTag(SqlConnection conn, SqlTransaction tx, long contractId,
+        string? form, CancellationToken token)
+    {
+        using var cmd = new SqlCommand("SELECT requested.form" + MaterialTagColumns +
+            " FROM (VALUES(@form)) requested(form) LEFT JOIN dbo.tags t ON t.[key]=requested.form", conn, tx);
+        cmd.Parameters.Add("@form", SqlDbType.NVarChar, 64).Value = form ?? "";
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!reader.Read()) throw new SqlWriteDependencyException("Не подтверждён тег снимка этапа.");
+        var tag = ReadMaterialTag(reader, contractId, form, 1);
+        if (reader.Read() || reader.NextResult())
+            throw new SqlWriteDependencyException("Неоднозначный тег снимка этапа.");
+        return tag;
+    }
+
     private static TagWitness ReadMaterialTag(System.Data.Common.DbDataReader reader, long contractId,
         string? form, int start) => new(contractId, form,
         reader.IsDBNull(start) ? null : SqlInteger.ReadInt64(reader, start),
@@ -264,14 +315,13 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     internal static NativeMoney ReadNative(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, CancellationToken token, bool expectStage = true,
         SqlStageRenameCommand.Original? expectedOwner = null, bool captureMaterialTags = false,
-        bool includeMoney = false, bool? includeFullMaterials = null)
+        bool includeMoney = false, bool? includeFullMaterials = null,
+        bool captureLifecycleTags = false, bool lifecycleHasRestDigest = false)
     {
         // Preserve the calculator's SQL equality (including the database
         // collation), but compare the actual returned values ordinally.
-        const string tagColumns = ",t.id,t.[key],CASE WHEN DATALENGTH(t.rules)<=32000 THEN t.rules END," +
-            "CASE WHEN DATALENGTH(t.rules)>32000 THEN 1 ELSE 0 END";
-        var parentTag = captureMaterialTags && includeMoney ? ",c.form" + tagColumns : "";
-        var stageTag = captureMaterialTags ? tagColumns : "";
+        var parentTag = captureMaterialTags && (includeMoney || captureLifecycleTags) ? ",c.form" + MaterialTagColumns : "";
+        var stageTag = captureMaterialTags ? MaterialTagColumns : "";
         using var cmd = new SqlCommand("""
             SELECT smr_mode,smr_amount,transport_amount,
                 CASE WHEN EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id IN (@full,@stage))
@@ -296,7 +346,11 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             """ + stageTag + " FROM dbo.contracts s JOIN dbo.contracts f ON f.id=s.stage_of " +
             (captureMaterialTags ? "LEFT JOIN dbo.tags t ON t.[key]=s.form AND " +
                 "((s.smr_mode COLLATE Latin1_General_100_BIN2=N'percent' AND LEN(s.smr_mode+N'#')=8) " +
-                "OR (@money=1 AND s.id=@stage)) " : "") + """
+                "OR (@money=1 AND s.id=@stage)" +
+                (captureLifecycleTags ? " OR (s.stage_rest=1 AND " +
+                    "((s.smr_mode COLLATE Latin1_General_100_BIN2=N'pos' AND LEN(s.smr_mode+N'#')=4) " +
+                    "OR NOT EXISTS(SELECT 1 FROM dbo.contracts signed WHERE signed.stage_of=f.id " +
+                    "AND ISNULL(signed.stage_rest,0)=0 AND signed.stage_sum IS NOT NULL)))" : "") + ") " : "") + """
             WHERE f.id=@full ORDER BY s.id;
             """, conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
@@ -318,6 +372,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Неоднозначный состав полного КП.");
         var rows = new List<StageMoney>();
         var witnesses = new List<TagWitness>();
+        var lifecycleRestTags = new List<TagWitness>();
         var seen = new HashSet<long>();
         while (reader.Read())
         {
@@ -329,11 +384,17 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             rows.Add(row);
             if (captureMaterialTags && (row.Mode.Value is "percent" || includeMoney && row.Id == stageId))
                 witnesses.Add(ReadMaterialTag(reader, row.Id, row.Form, 11));
+            else if (captureLifecycleTags && row.Rest)
+                lifecycleRestTags.Add(ReadMaterialTag(reader, row.Id, row.Form, 11));
         }
         if (reader.NextResult() || rows.Count(s => s.Id == stageId) != (expectStage ? 1 : 0))
             throw new SqlWriteDependencyException("Этап изменил принадлежность.");
+        var signed = rows.Any(s => !s.Rest && s.Target.Value is not null);
+        if (captureLifecycleTags)
+            witnesses.AddRange(lifecycleRestTags.Where(tag => !signed ||
+                rows.Any(s => s.Id == tag.ContractId && s.Mode.Value is "pos")));
         if (parentWitness is not null &&
-            (includeFullMaterials ?? !rows.Any(s => !s.Rest && s.Target.Value is not null)))
+            (captureLifecycleTags ? lifecycleHasRestDigest || rows.Any(s => s.Rest) : includeFullMaterials ?? !signed))
             witnesses.Add(parentWitness);
         return new(mode, smr, transport, Array.AsReadOnly(rows.ToArray()), protectedDocuments)
         { ParentPnr = pnr, ParentPercent = percent, MaterialTags = witnesses.AsReadOnly() };
@@ -349,11 +410,11 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
-        CancellationToken token = default, bool includeMoney = false)
+        CancellationToken token = default, bool includeMoney = false, bool captureLifecycleTags = false)
     {
         var h = SqlStageRenameCommand.Read(conn, tx, fullId, stageId, token);
         var money = ReadNative(conn, tx, fullId, stageId, token, expectedOwner: h,
-            captureMaterialTags: true, includeMoney: includeMoney);
+            captureMaterialTags: true, includeMoney: includeMoney, captureLifecycleTags: captureLifecycleTags);
         var stage = money.Stages.Single(s => s.Id == stageId);
         if (stage.Rest || stage.Locked || stage.Target.Value is not null)
             throw new SqlWriteDependencyException("Сумма подписанного этапа не изменяется.");

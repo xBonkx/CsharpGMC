@@ -16,7 +16,10 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
     public string Kind => FixtureKind;
     internal sealed record Member(long Id, int Number, bool Rest, bool Locked, string Name, bool HasTarget);
     internal sealed record Original(Guid Epoch, long FullId, long ObjectId, long? AgreementId,
-        string Name, string HeaderDigest, IReadOnlyList<Member> Members, bool Rest, string? RestDigest);
+        string Name, string HeaderDigest, IReadOnlyList<Member> Members, bool Rest, string? RestDigest)
+    {
+        public SqlStageTargetCommand.TagWitness? RestMaterialTag { get; init; }
+    }
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
 
@@ -54,6 +57,8 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         requests.AddRange(original.Members.Select(m => new SqlWriteScopeRequest(
             new(SqlWriteEntity.Contract, m.Id, SqlWriteScopeRole.State),
             original.Rest ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared)));
+        if (original.RestMaterialTag is { } tag)
+            requests.AddRange(SqlStageTargetCommand.MaterialTagScopes([tag]));
         scope = new(requests);
     }
 
@@ -150,7 +155,11 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         // quantities and money. Hash native SQL values in bounded row order,
         // not an additional retained full-document Undo snapshot.
         var restDigest = rest ? ReadRestDigest(conn, tx, fullId, token) : null;
-        return new(epoch, fullId, objectId, agreement, name, digest, members.AsReadOnly(), rest, restDigest);
+        return new(epoch, fullId, objectId, agreement, name, digest, members.AsReadOnly(), rest, restDigest)
+        {
+            RestMaterialTag = rest
+                ? SqlStageTargetCommand.ReadContractMaterialTags(conn, tx, [fullId], token).Single() : null
+        };
     }
 
     internal static string ReadRestDigest(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token,
@@ -317,6 +326,13 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
             ReadCreatedId(conn, tx, original.FullId, intent.OperationId) != id)
             throw new InvalidDataException("Созданный этап не соответствует операции.");
         SqlServerStages.VerifyCreatedStage(conn, tx, original.FullId, id, original.Rest, distribution, beforeMoney);
+        if (current.RestMaterialTag is { } tag)
+        {
+            var forms = SqlStageTargetCommand.ReadContractMaterialTags(conn, tx, [current.FullId, id], default);
+            if (forms.Single(t => t.ContractId == current.FullId) != tag ||
+                forms.Single(t => t.ContractId == id) != (tag with { ContractId = id }))
+                throw new InvalidDataException("Изменены формы полного КП или созданного остатка.");
+        }
         var change = intent.Changes.Single();
         return new(intent, [new(change.Target, change.Expected, change.Desired)]);
     }
