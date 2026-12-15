@@ -71,8 +71,8 @@ public partial class EstimateView
             }
             // Typed activation already contains the user's replacement input.
             // Otherwise a single cell starts from native formula/NULL/FLOAT evidence.
-            var preserveUntouched = !row.IsGroup && e.EditingEventArgs is not TextCompositionEventArgs;
-            if (preserveUntouched)
+            var preserveUntouched = e.EditingEventArgs is not TextCompositionEventArgs;
+            if (preserveUntouched && !row.IsGroup)
             {
                 editor.Text = originals[0].InputText;
                 editor.SelectAll();
