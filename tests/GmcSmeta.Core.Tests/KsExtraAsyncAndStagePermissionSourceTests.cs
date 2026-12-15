@@ -170,6 +170,22 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     }
 
     [Fact]
+    public void StageReceiptReadbackRetainsOriginalOwnerWithoutComparingUnrelatedValues()
+    {
+        var rename = Read("GmcSmeta.Core/Db/SqlStageRenameCommand.cs");
+        Assert.Contains("if(fullId!=original.FullId)", rename);
+        Assert.Contains("current.Epoch!=original.Epoch || current.ObjectId!=original.ObjectId", rename);
+        Assert.Contains("current.AgreementId!=original.AgreementId || current.CompanyId!=original.CompanyId", rename);
+        var target = Read("GmcSmeta.Core/Db/SqlStageTargetCommand.cs");
+        Assert.Contains("ReadNative(conn, tx, h.FullId, h.StageId, token, expectStage, h)", target);
+        Assert.Contains("NullableId(6) != owner.ObjectId", target);
+        Assert.Contains("NullableId(7) != owner.AgreementId || NullableId(8) != owner.CompanyId", target);
+        var ui = Read("GmcSmeta.App/EstimateView.ScopedStages.cs");
+        Assert.Contains("rename.ReadReceiptName(conn, tx, fullId, token)", ui);
+        Assert.Contains("money.ReadReceiptValues(conn, tx, token)", ui);
+    }
+
+    [Fact]
     public void FullStagePermissionUsesSamePolicyForReadsAndTransactionalWrites()
     {
         var sql = Read("GmcSmeta.Core/Db/SqlServerStages.Safety.cs");
