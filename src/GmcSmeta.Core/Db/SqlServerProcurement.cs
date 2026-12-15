@@ -408,10 +408,11 @@ public static partial class SqlServerProcurement
         CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (contractId <= 0 || positionIds.Count is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions)
+        var count = positionIds.Count;
+        if (contractId <= 0 || count is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions)
             throw new ArgumentException("Некорректная сверка строк закупок.");
         var ids = positionIds.Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1).ToArray();
-        if (!CanPublishOwnedBuyDelta(ids, ids, day, DateTime.Today))
+        if (ids.Length != count || !CanPublishOwnedBuyDelta(ids, ids, day, DateTime.Today))
             throw new ArgumentException("Некорректная сверка строк закупок.");
         return SqlFeedSnapshot.RunOwnedSchema32Async<ScopedBuyDelta?>(cs, nonce, (conn, tx, ct) =>
         {
@@ -467,7 +468,8 @@ public static partial class SqlServerProcurement
             {
                 ct.ThrowIfCancellationRequested();
                 if (selected.Count == ids.Length || reader.FieldCount != 30) return null;
-                ChargeBuyRowText(reader, budget);
+                try { ChargeBuyRowText(reader, budget); }
+                catch (SqlWriteDependencyException) { return null; }
                 selected.Add(MapBuyRow(reader, day));
             }
             if (reader.NextResult()) return null;
@@ -475,7 +477,9 @@ public static partial class SqlServerProcurement
         }
         if (!CanPublishBuyDelta(ids, rows.Select(row => row.PositionId).ToArray(), day, DateTime.Today))
             return null;
-        var originals = SqlProcurementFeedProjection.CaptureEligibleOwned(conn, tx, contractId, ids, ct, budget);
+        IReadOnlyList<SqlProcurementFieldOriginal> originals;
+        try { originals = SqlProcurementFeedProjection.CaptureEligibleOwned(conn, tx, contractId, ids, ct, budget); }
+        catch (SqlWriteDependencyException) { return null; }
         var keys = originals.Select(o => (o.PositionId, SqlProcurementFeedProjection.ProjectionGroup(o.Field))).ToHashSet();
         var membership = rows.ToDictionary(row => row.PositionId, row => row.ProcurementId);
         if (originals.Count != keys.Count || originals.Any(o => o.ContractId != contractId ||
@@ -524,7 +528,8 @@ public static partial class SqlServerProcurement
             if (delta is null || basis.Snapshot.Day != DateTime.Today) return Full();
             // Complete window proves the untouched rows and directory remain
             // valid; advancing here is NOT the sparse own-write ACK path.
-            var next = ids.Length == 0 ? basis : MergeOwnedBuyDelta(basis, delta);
+            var next = ids.Length == 0 ? basis : TryMergeOwnedBuyDelta(basis, delta);
+            if (next is null) return Full();
             return new ScopedBuyRefresh(ReferenceEquals(next.Cursor, page.Cursor) ? next :
                 next with { Cursor = page.Cursor }, delta);
         }, token);
@@ -585,23 +590,41 @@ public static partial class SqlServerProcurement
         return true;
     }
 
-    internal static ScopedBuySnapshot MergeOwnedBuyDelta(ScopedBuySnapshot basis, ScopedBuyDelta delta)
+    internal static ScopedBuySnapshot? TryMergeOwnedBuyDelta(ScopedBuySnapshot basis, ScopedBuyDelta delta)
     {
-        if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(basis.Cursor))
-            throw new InvalidOperationException("История закупок изменилась. Требуется полный снимок.");
-        var changed = delta.Rows.ToDictionary(row => row.PositionId);
+        if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(basis.Cursor) ||
+            basis.Snapshot.Day != DateTime.Today) return null;
+        var changed = new Dictionary<long, BuyRow>(delta.Rows.Count);
+        foreach (var row in delta.Rows)
+            if (!changed.TryAdd(row.PositionId, row)) return null;
+        // The fresh snapshot proves its own membership; the old snapshot must
+        // independently prove that every changed original is still the same
+        // owned row. A recreated procurement ID or changed owner needs a full
+        // publication, not a patch of the old dictionary.
+        foreach (var original in delta.Originals)
+            if (!changed.ContainsKey(original.PositionId) ||
+                !basis.Originals.TryGetValue((original.PositionId, original.Field), out var old) ||
+                !old.SameOwnership(original)) return null;
         var rows = (ImmutableList<BuyRow>)basis.Snapshot.Rows;
-        for (var i = 0; i < rows.Count && changed.Count != 0; i++)
+        var builder = rows.ToBuilder();
+        var index = 0;
+        foreach (var row in rows)
         {
-            if (changed.Remove(rows[i].PositionId, out var updated))
-                rows = rows.SetItem(i, updated);
+            if (changed.Remove(row.PositionId, out var updated))
+            {
+                if (row.ProcurementId != updated.ProcurementId || row.Structure != updated.Structure ||
+                    row.Work != updated.Work || row.OutOfKp != updated.OutOfKp) return null;
+                builder[index] = updated;
+            }
+            if (changed.Count == 0) break;
+            index++;
         }
-        if (changed.Count != 0) throw new InvalidOperationException("Состав закупок изменился.");
-        // Persistent collections share unaffected nodes; no copy of every
-        // original after a one-cell ACK. The original full cursor is retained.
+        if (changed.Count != 0) return null;
+        // Use the transient builder for multiple replacements while retaining
+        // unchanged nodes. The original full-list cursor is retained.
         return basis with
         {
-            Snapshot = basis.Snapshot with { Rows = rows },
+            Snapshot = basis.Snapshot with { Rows = builder.ToImmutable() },
             Originals = basis.Originals.SetItems(delta.Originals.Select(o =>
                 new KeyValuePair<(long, SqlProcurementField), SqlProcurementFieldOriginal>((o.PositionId, o.Field), o)))
         };
