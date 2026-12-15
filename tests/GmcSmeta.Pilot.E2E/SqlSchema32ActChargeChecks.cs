@@ -2188,6 +2188,19 @@ internal static class SqlSchema32ActChargeChecks
                 resigned.Header.Identity.SpecialForm==reopened.Header.Identity.SpecialForm &&
                 resigned.NativeLinesDigest==reopened.NativeLinesDigest,
                 "Legal edit and re-sign lost the special gross or edited discount.");
+
+            // Exercise the same deletion original captured by the editor,
+            // including the nonzero native adjustment and exact special tag.
+            Refuse(()=>SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,resigned));
+            var deletionBasis=SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,ToggleSpecial(false));
+            var specialDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,deletionBasis,Guid.NewGuid(),session);
+            Enter(specialDelete.Intent,specialDelete);
+            specialDelete.Validate(conn,tx,specialDelete.Intent);
+            var deletionReceipt=specialDelete.Apply(conn,tx,specialDelete.Intent);
+            Check(deletionReceipt.Changes.Any(c=>c.Target.Field=="exists" &&
+                c.After.Equals(SqlWriteValue.From(false))) &&
+                !SqlServerActs.ActsOfVersion(conn,linked[1],tx,32).Any(a=>a.Id==linked[3]),
+                "Reviewed special draft deletion was not proved by its native lifecycle receipt.");
             tx.Rollback();
         }
         Check(AdjustmentBasis().GrossAdjustmentCents==0 && AdjustmentBasis().Identity.Form=="",
