@@ -22,6 +22,8 @@ internal static class FinancialColumnsChecks
         var snapshot = CostFinancialSnapshot.ReadTotals(conn, doc.Id);
         var amounts = snapshot.Summary.Amounts;
         var lines = snapshot.Totals.Lines;
+        Require(snapshot.Totals.ArticleSubtotals() == (amounts.TotalCost, amounts.DocumentSell),
+            "Canonical shared article subtotal mismatch");
         Require(amounts.TotalCost == lines.Sum(l => l.Cost ?? 0m), "Total cost mismatch");
         Require(amounts.DocumentSell == lines.Sum(l => l.Sell ?? 0m), "Total sale mismatch");
         Require(amounts.MaterialCost == lines.Single(l => l.Key == "mat").Cost, "Material cost mismatch");
@@ -69,6 +71,36 @@ internal static class FinancialColumnsChecks
             Console.WriteLine("PASS WPF: summary/totals cost, sale and margins; installation row; displayed Excel.");
         }
         finally { window.Close(); }
+
+        // Compatibility window retains the same article layout and must
+        // publish the same numbers, including after switching its tabs.
+        var compatibility = new CostSummaryWindow(cs, doc.Id, "Проверка итогов", readOnly: true)
+            { ShowInTaskbar = false };
+        compatibility.Show();
+        try
+        {
+            var pane = (CostSummaryPane)((ContentControl)compatibility.FindName("InlinePaneHost")).Content;
+            var tabs = (TabControl)pane.FindName("CostTabs");
+            bool Ready() => (bool)typeof(CostSummaryPane).GetProperty("CanUseSnapshot", Private)!.GetValue(pane)!;
+            tabs.SelectedIndex = 2;
+            Program.PumpUntil(() => Ready() && tabs.SelectedIndex == 2, "compatibility summary load");
+            var footer = ((TextBlock)pane.FindName("FooterText")).Text;
+            Require(footer.Contains("Итого закуп: " + Money.Format(amounts.TotalCost)) &&
+                footer.Contains("Итого розница: " + Money.Format(amounts.DocumentSell)) &&
+                footer.Contains("Маржа: " + Money.Format(amounts.Margin)),
+                "Compatibility Summary footer mismatch");
+            tabs.SelectedIndex = 3;
+            Program.PumpUntil(() => Ready() && tabs.SelectedIndex == 3, "compatibility totals load");
+            var subtotal = ((DataGrid)pane.FindName("TotalsGrid")).Items
+                .OfType<CostSummaryPane.CostTotalsPreviewRow>().Single(row => row.IsSubtotal);
+            Require(subtotal.Cost == Money.Format(amounts.TotalCost) &&
+                subtotal.Sell == Money.Format(amounts.DocumentSell), "Compatibility article subtotal mismatch");
+            Require(((TextBlock)pane.FindName("TotCostValue")).Text == Money.Format(amounts.TotalCost) &&
+                ((TextBlock)pane.FindName("TotSellValue")).Text ==
+                    Money.Format(snapshot.Totals.VatTop ? snapshot.Totals.Total : amounts.DocumentSell),
+                "Compatibility payable/subtotal tile mismatch");
+        }
+        finally { compatibility.Close(); }
 
         var export = SqlServerSummaryExcel.Capture(cs, doc.Id, before);
         using var book = SummaryRoundTripExport.Create(new(export.Document.Identity, export.Document.Title,
