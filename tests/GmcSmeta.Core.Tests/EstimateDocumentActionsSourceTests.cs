@@ -170,6 +170,9 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,", scoped);
         Assert.Contains("stageGroupHint: metadata.IsStage || document.MoneyFromStages", scoped);
         Assert.Contains("!articleCommand.MatchesReadbackOwner(articles)", scoped);
+        Assert.Contains("change.Target.Field == \"smr_mode\" && modeCommand.MatchesReadbackOwner(articles)", scoped);
+        Assert.Contains("discountCommand.MatchesReadback(discount, pending.Receipt)", scoped);
+        Assert.DoesNotContain("discount.Acts.Any(act => act.Id == change.Target.Id", scoped);
         Assert.Contains("loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null", Source("EstimateView.xaml.cs"));
         var totals = Source("EstimateView.CostTotals.cs");
         Assert.Contains("SqlServerCostTotals.CaptureOwnedTotalsAsync", totals);
