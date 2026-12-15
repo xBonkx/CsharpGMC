@@ -20,12 +20,9 @@ public partial class MainWindow
 
     private void GuardShellTrashClose(object? sender, CancelEventArgs e)
     {
-        if (_shellTrashBusy) { e.Cancel = true; return; }
-        if (_shellTrashPending is { } pending && MessageBox.Show(this,
-            "Результат операции корзины ещё не сверён. ID: " + pending.Command.Intent.OperationId +
-            ". Повторять операцию нельзя. Закрыть программу без сверки?",
-            "Корзина", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
-            e.Cancel = true;
+        if (!_shellTrashBusy && _shellTrashPending is null) return;
+        e.Cancel = true;
+        StatusText.Text = "Завершите запись или сверку операции в корзине перед закрытием.";
     }
 
     private async Task OpenOwnedShellTrashAsync(string nonce)
