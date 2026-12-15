@@ -212,9 +212,10 @@ public partial class EstimateView
         }), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    private bool ResolveEstimateFormulaEdit(DataGridCellEditEndingEventArgs e, out bool unchanged)
+    private bool ResolveEstimateFormulaEdit(DataGridCellEditEndingEventArgs e, out bool unchanged, out string? scopedInput)
     {
         unchanged = false;
+        scopedInput = null;
         TextBox? scopedEditor = null;
         var field = Field(e.Column);
         var scoped = e.Row.Item is EditableEstimateRow { IsPendingInsert: false } &&
@@ -272,7 +273,6 @@ public partial class EstimateView
                 ReferenceEquals(_formulaStageSnapshot, _inlineStagesData) &&
                 _formulaRow is { } row && CanEditInlineStage(row, e.Column, out _);
             var pending = System.Threading.Volatile.Read(ref _pendingWrites);
-            var values = _formulaPicks.ToDictionary(p => p.Key, p => p.Value.Value);
             (string? Input, string? Error) resolved;
             if (scoped)
             {
@@ -280,20 +280,33 @@ public partial class EstimateView
                 // become literal constants, not persisted cross-row references.
                 // Keep their displayed projection settled and never substitute
                 // a newer value; pure arithmetic may use the admitted FIFO burst.
-                if (_serverConflict ||
-                    (_formulaPicks.Count != 0 && (_scopedCellBurst is not null || pending != 0 ||
-                        _formulaPicks.Values.Any(pick => pick.Row.IsPendingInsert || !_rows.Contains(pick.Row) ||
-                            !EstimateGrid.Columns.Contains(pick.Column) ||
-                            ReadEstimateFormulaValue(pick.Row, pick.Column) != pick.Value))) ||
-                    (_formulaPicks.Count == 0 && _scopedCellBurst is null && pending != 0))
+                const string staleFormula = "Исходные значения формулы S-01 изменились. Отмените ввод и повторите после сверки.";
+                var references = EstimateCellFormula.References(editor.Text);
+                if (_serverConflict || (references.Count != 0
+                    ? _scopedCellBurst is not null || pending != 0
+                    : _scopedCellBurst is null && pending != 0))
                 {
-                    SetStatus("Исходные значения формулы S-01 изменились. Отмените ввод и повторите после сверки.", true);
+                    SetStatus(staleFormula, true);
                     return false;
+                }
+                var values = new Dictionary<int, decimal>(references.Count);
+                foreach (var index in references)
+                {
+                    if (!_formulaPicks.TryGetValue(index, out var pick) ||
+                        pick.Row.IsPendingInsert || !_rows.Contains(pick.Row) ||
+                        !EstimateGrid.Columns.Contains(pick.Column) ||
+                        ReadEstimateFormulaValue(pick.Row, pick.Column) != pick.Value)
+                    {
+                        SetStatus(staleFormula, true);
+                        return false;
+                    }
+                    values.Add(index, pick.Value);
                 }
                 resolved = EstimateCellFormula.ResolveInput(editor.Text, values, stage: false);
             }
             else
             {
+                var values = _formulaPicks.ToDictionary(p => p.Key, p => p.Value.Value);
                 resolved = EstimateCellFormula.ResolveCommit(editor.Text, values,
                     _formulaRevision, stageCurrent ? _formulaStageSnapshot!.Revision : _serverRevision,
                     _serverConflict || stage && !stageCurrent, stageCurrent ? 0 : pending, stage);
@@ -303,7 +316,10 @@ public partial class EstimateView
                 SetStatus(resolved.Error!, true);
                 return false;
             }
-            editor.Text = resolved.Input;
+            // Only the accepted submission may replace the editor text.
+            // Rejection must preserve the user's exact numbered references.
+            if (scoped) scopedInput = resolved.Input;
+            else editor.Text = resolved.Input;
         }
         // A rejected scoped commit keeps the original and the editor until
         // cancel/unload; a second attempt cannot recapture a newer baseline.

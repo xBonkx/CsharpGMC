@@ -53,11 +53,13 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     private readonly SqlWriteScopePlan scope;
     private readonly long[] removedPhysicalIds;
     private readonly OwnedSectionRemoval[] pruneSections;
+    private readonly bool preserveClearMembership;
     private Original? confirmedReadback;
     private long[]? confirmedRemovedSections;
 
     private SqlStageAllocationCommand(string nonce, Original original, IEnumerable<Input> requested,
-        Guid operation, Guid session, IReadOnlyList<OwnedSectionRemoval>? prune = null)
+        Guid operation, Guid session, IReadOnlyList<OwnedSectionRemoval>? prune = null,
+        bool preserveClearMembership = false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _))
             throw new ArgumentException("Exact owned fixture nonce required.", nameof(nonce));
@@ -79,6 +81,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         if (inputs.Length == 0 || inputs.Select(x => (x.StageId, x.SourceId)).Distinct().Count() != inputs.Length ||
             inputs.Any(x => !rows.ContainsKey(x.SourceId) || !original.TargetStages.Contains(x.StageId)))
             throw new ArgumentException("Exact selected allocation originals required.");
+        this.preserveClearMembership = preserveClearMembership ||
+            original.WholeDocument && original.TargetStages.Count == 1 &&
+            pruneSections.Length == 0 && inputs.All(x => !x.Inline && Removes(x));
+        if (this.preserveClearMembership && (original.TargetStages.Count != 1 || pruneSections.Length != 0))
+            throw new SqlWriteDependencyException("Изменился состав этапа для точной отмены очистки.");
         // Intent counts all changes and separate row/group dependencies
         // together. Reject impossible receipts before materializing formulas.
         var targets=0;
@@ -130,8 +137,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         foreach (var row in original.Rows)
             dependencies.Add(new(new(SqlWriteEntity.Position, row.Id, "stage_allocation_original"),
                 SqlWriteValue.From(Evidence(original, row, perSource[row.Id], pathDigests))));
+        var groupEvidence = GroupEvidence(original, pruneSections);
         dependencies.Add(new(new(SqlWriteEntity.Contract, g.FullId, "stage_group"),
-            SqlWriteValue.From(GroupEvidence(original, pruneSections))));
+            SqlWriteValue.From(this.preserveClearMembership && !original.WholeDocument
+                ? SqlActSignatureCommand.Digest(new { groupEvidence, ClearReplay = true }) : groupEvidence)));
         Intent = new(operation, session, FixtureKind, changes, dependencies, protocolEpoch: g.Epoch);
         // All edits of one group share the derived money/rest fence. Other
         // full KPs never take it; unrelated selected rows can confirm
@@ -637,18 +646,39 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     // Whole-stage clear removes only the linked allocations. Independent
     // positions and even empty/unmapped sections must survive the transaction.
     // Keep a narrow identity projection, not a second full estimate snapshot.
-    internal readonly record struct ClearPosition(long Id, long System, long? Parent, long? Source, bool? OutOfKp, long? ProcurementId = null);
+    internal readonly record struct ClearPosition(long Id, long System, long? Parent, long? Source, bool? OutOfKp,
+        long? ProcurementId = null, int Order = 0, long? QuantityBits = null);
     internal readonly record struct ClearSection(long Id, long? Parent, long? Source);
-    internal sealed record ClearMembership(IReadOnlyList<ClearPosition> Positions, IReadOnlyList<ClearSection> Sections);
+    internal readonly record struct ClearAuxLink(int Kind, long Id, long Position, long? Owner);
+    internal sealed record ClearMembership(IReadOnlyList<ClearPosition> Positions, IReadOnlyList<ClearSection> Sections)
+    {
+        internal IReadOnlyList<ClearAuxLink> Auxiliary { get; init; } = [];
+    }
 
     internal static bool MatchesClearMembership(ClearMembership before, ClearMembership after,
-        IReadOnlyCollection<long> removed)
+        IReadOnlyCollection<long> removed, IReadOnlyCollection<long>? restored = null)
     {
-        var ids = removed.ToHashSet();
-        return ids.Count == removed.Count &&
-            before.Positions.Count - after.Positions.Count == ids.Count &&
-            before.Positions.Where(p => !ids.Contains(p.Id)).SequenceEqual(after.Positions) &&
-            before.Sections.SequenceEqual(after.Sections);
+        var gone = removed.ToHashSet();
+        var added = restored?.ToHashSet() ?? [];
+        if (gone.Count != removed.Count || added.Count != (restored?.Count ?? 0) || gone.Overlaps(added) ||
+            before.Positions.Count - gone.Count != after.Positions.Count - added.Count ||
+            before.Positions.Count(p => gone.Contains(p.Id)) != gone.Count ||
+            after.Positions.Count(p => added.Contains(p.Id)) != added.Count ||
+            before.Positions.Any(p => added.Contains(p.Id) || gone.Contains(p.Id) && p.ProcurementId is not null) ||
+            after.Positions.Any(p => gone.Contains(p.Id) || added.Contains(p.Id) && p.ProcurementId is not null))
+            return false;
+        return before.Positions.Where(p => !gone.Contains(p.Id))
+                .SequenceEqual(after.Positions.Where(p => !added.Contains(p.Id))) &&
+            before.Sections.SequenceEqual(after.Sections) &&
+            before.Auxiliary.SequenceEqual(after.Auxiliary) &&
+            !after.Auxiliary.Any(link => gone.Contains(link.Position) || added.Contains(link.Position));
+    }
+
+    internal static void RequireCreatedIdentity(Dictionary<(long Stage, long Source), long> created,
+        long stage, long source, long readbackId)
+    {
+        if (!created.Remove((stage, source), out var expected) || expected != readbackId)
+            throw new SqlWriteDependencyException("Не подтверждён собственный ID восстановленной строки этапа.");
     }
 
     private static ClearMembership ReadClearMembership(SqlConnection conn, SqlTransaction tx, long stage)
@@ -656,12 +686,24 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // The owned schema gate requires an unfiltered unique procurement
         // position_id key. This lookup cannot expand the stage position set.
         using var cmd = new SqlCommand("""
-            SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,pr.id AS procurement_id
+            SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,pr.id AS procurement_id,p.[order],p.qty
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
             WHERE sy.contract_id=@stage ORDER BY p.id;
             SELECT id,parent_id,stage_sys_src FROM dbo.systems
             WHERE contract_id=@stage ORDER BY id;
+            WITH stage_rows AS (
+                SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@stage)
+            SELECT 1 AS kind,m.id,m.position_id,m.shipment_id AS owner_id
+            FROM dbo.movements m JOIN stage_rows p ON p.id=m.position_id
+            UNION ALL
+            SELECT 2,l.id,l.position_id,l.shipment_id
+            FROM dbo.shipment_lines l JOIN stage_rows p ON p.id=l.position_id
+            UNION ALL
+            SELECT 3,l.id,l.position_id,l.act_id
+            FROM dbo.act_lines l JOIN stage_rows p ON p.id=l.position_id
+            ORDER BY kind,id;
             """, conn, tx);
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stage;
         using var reader = cmd.ExecuteReader();
@@ -669,8 +711,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var positions = new List<ClearPosition>();
         var sections = new List<ClearSection>();
         long previous = 0;
-        if (reader.FieldCount != 6 || reader.GetName(0) != "id" || reader.GetName(4) != "out_of_kp" ||
-            reader.GetName(5) != "procurement_id")
+        if (reader.FieldCount != 8 || reader.GetName(0) != "id" || reader.GetName(4) != "out_of_kp" ||
+            reader.GetName(5) != "procurement_id" || reader.GetName(6) != "order" || reader.GetName(7) != "qty")
             throw new InvalidDataException("Unexpected stage clear position result.");
         while (reader.Read())
         {
@@ -678,7 +720,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             if (id <= previous || positions.Count >= SqlWriteBinaryCodec.MaxItems)
                 throw new SqlWriteDependencyException("Некорректный или слишком большой состав этапа.");
             positions.Add(new(id, SqlInteger.ReadInt64(reader, 1), OptionalId(2), OptionalId(3),
-                reader.IsDBNull(4) ? null : SqlFlag.Read(reader, 4), OptionalId(5)));
+                reader.IsDBNull(4) ? null : SqlFlag.Read(reader, 4), OptionalId(5), SqlInteger.ReadInt32(reader, 6),
+                reader.IsDBNull(7) ? null : BitConverter.DoubleToInt64Bits(reader.GetDouble(7))));
             previous = id;
         }
         if (!reader.NextResult() || reader.FieldCount != 3 || reader.GetName(0) != "id" ||
@@ -693,9 +736,30 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             sections.Add(new(id, OptionalId(1), OptionalId(2)));
             previous = id;
         }
+        if (!reader.NextResult() || reader.FieldCount != 4 || reader.GetName(0) != "kind" ||
+            reader.GetName(1) != "id" || reader.GetName(2) != "position_id" || reader.GetName(3) != "owner_id")
+            throw new InvalidDataException("Unexpected stage clear auxiliary result.");
+        var auxiliary = new List<ClearAuxLink>();
+        var previousKind = 0;
+        previous = 0;
+        while (reader.Read())
+        {
+            var kind = SqlInteger.ReadInt32(reader, 0);
+            var id = SqlInteger.ReadInt64(reader, 1);
+            var position = SqlInteger.ReadInt64(reader, 2);
+            var owner = OptionalId(3);
+            if (kind is < 1 or > 3 || kind < previousKind || id <= 0 ||
+                kind == previousKind && id <= previous || position <= 0 || owner is <= 0 ||
+                (kind != 1 && owner is null) ||
+                auxiliary.Count >= SqlWriteBinaryCodec.MaxItems - positions.Count - sections.Count)
+                throw new SqlWriteDependencyException("Некорректный или слишком большой состав связанных строк этапа.");
+            auxiliary.Add(new(kind, id, position, owner));
+            previousKind = kind;
+            previous = id;
+        }
         if (reader.NextResult())
             throw new InvalidDataException("Unexpected stage clear membership result.");
-        return new(positions, sections);
+        return new(positions, sections) { Auxiliary = auxiliary };
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -730,11 +794,16 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // Transaction-local proof for a whole-stage removal only. Unrelated
         // position edits made before this transaction are not compared to
         // the display baseline; they must merely survive our own DML.
-        var clearStage = original.WholeDocument && original.TargetStages.Count == 1 &&
-            pruneSections.Length == 0 && inputs.All(x => !x.Inline && Removes(x));
-        var clearBefore = clearStage ? ReadClearMembership(conn, tx, original.TargetStages[0]) : null;
+        var clearBefore = preserveClearMembership ? ReadClearMembership(conn, tx, original.TargetStages[0]) : null;
+        var restoredPhysicalIds = clearBefore is null ? null : new List<long>();
+        var createdPhysicalIds = clearBefore is null ? null : new Dictionary<(long Stage, long Source), long>();
         var moneyPlans = SqlServerStages.ApplyScopedAllocations(conn, tx, g.FullId,
-            inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray(), pruneSections);
+            inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray(), pruneSections,
+            createdPhysicalIds is null ? null : (stage, source, physical) =>
+            {
+                if (!createdPhysicalIds.TryAdd((stage, source), physical))
+                    throw new SqlWriteDependencyException("Неоднозначный ID восстановленной строки этапа.");
+            });
         var afterMoney = new List<SqlStageTargetCommand.StageMoney>();
         var after = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids,
             allocationMoney: afterMoney);
@@ -774,6 +843,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                         : next.Id != previous.Id || next.CopyDigest != previous.CopyDigest ||
                           next.SourceRow != previous.SourceRow))
                         throw new InvalidDataException("Не подтверждена точная копия позиции или сохранение её полей.");
+                    if (previous is null && next is not null && createdPhysicalIds is not null)
+                    {
+                        RequireCreatedIdentity(createdPhysicalIds, input.StageId, node.Id, next.Id);
+                        restoredPhysicalIds!.Add(next.Id);
+                    }
                     applied.Add(new(Target(input.StageId, node.Id, "qty"), previous?.Quantity ?? SqlWriteValue.From(null),
                         next?.Quantity ?? SqlWriteValue.From(null)));
                     applied.Add(new(Target(input.StageId, node.Id, "formulas"), previous?.Formulas ?? SqlWriteValue.From(null),
@@ -784,8 +858,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var removedSections = VerifySectionTransitions(current, after, inputs, pruneSections);
         SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds);
         SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx, removedSections);
+        if (createdPhysicalIds?.Count is > 0)
+            throw new SqlWriteDependencyException("Не подтверждён полный состав восстановленных строк этапа.");
         if (clearBefore is not null &&
-            !MatchesClearMembership(clearBefore, ReadClearMembership(conn, tx, original.TargetStages[0]), removedPhysicalIds))
+            !MatchesClearMembership(clearBefore, ReadClearMembership(conn, tx, original.TargetStages[0]),
+                removedPhysicalIds, restoredPhysicalIds))
             throw new InvalidDataException("Очистка изменила посторонние строки или разделы этапа.");
         var receipt = new SqlWriteReceipt(intent, applied);
         // A private post-DML original becomes usable only with the exact
@@ -1091,7 +1168,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var touchedRows = request.Select(x => x.SourceId).ToHashSet();
         var command = new SqlStageAllocationCommand(FixtureNonce,
             after with { Rows = after.Rows.Where(r => touchedRows.Contains(r.Id)).ToArray(), WholeDocument = false },
-            request, operation, owner, prune);
+            request, operation, owner, prune, preserveClearMembership: preserveClearMembership);
         if (!command.Intent.Changes.SequenceEqual(inverse.Changes))
             throw new InvalidOperationException("Точное обратное распределение не подтверждено.");
         return command;

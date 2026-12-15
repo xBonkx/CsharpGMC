@@ -166,7 +166,7 @@ public partial class EstimateView
             return;
         }
         if (e.Row.Item is not EditableEstimateRow row || row.IsSystem) return;
-        if (!ResolveEstimateFormulaEdit(e, out var formulaUnchanged)) { e.Cancel = true; return; }
+        if (!ResolveEstimateFormulaEdit(e, out var formulaUnchanged, out var scopedFormulaInput)) { e.Cancel = true; return; }
         if (_inlineStageColumns.Contains(e.Column))
         {
             if (FindTextBox(e.EditingElement) is not { } stageEditor ||
@@ -180,7 +180,7 @@ public partial class EstimateView
 
         // CellEditEnding fires BEFORE WPF writes its binding. Capture the editor's exact text,
         // including an unfinished formula, rather than reading the previous model value.
-        var input = editor.Text;
+        var input = scopedFormulaInput ?? editor.Text;
         if (row.IsPendingInsert)
         {
             if (!CommitPendingInsertCell(row, field, input)) e.Cancel = true;
@@ -247,6 +247,8 @@ public partial class EstimateView
                 return;
             }
             e.Cancel = !TrySubmitScopedCell(row, field, input);
+            if (!e.Cancel && scopedFormulaInput is not null)
+                editor.SetCurrentValue(TextBox.TextProperty, scopedFormulaInput);
             if (!e.Cancel && field == "area_manual") _scopedAreaEdit = null;
             if (!e.Cancel && IsEstimateTextField(field)) EndScopedTextEdit();
             if (!e.Cancel && IsEstimateFormulaColumn(e.Column)) EndEstimateFormulaEdit();

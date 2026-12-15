@@ -124,7 +124,7 @@ public static partial class SqlServerProcurement
         private readonly string name, unit;
         private readonly decimal quantity;
         private readonly decimal? cost;
-        private long? confirmedPositionId, confirmedSystemId;
+        private long? confirmedPositionId, confirmedSystemId, confirmedProcurementId;
 
         internal OwnedExtraCreate(string nonce, SqlWriteFeedCursor cursor, SqlSectionIdentity identity,
             long? selectedSystem, ExtraDestination destination, string name, string unit, decimal quantity,
@@ -188,21 +188,22 @@ public static partial class SqlServerProcurement
             var result = ApplyAddExtra(conn, tx, contract, destination.System?.Id,
                 name, unit, quantity, cost, intent.OperationId);
             if (!result.Saved || result.Id is not > 0) throw new SqlWriteDependencyException(result.Error ?? "Строка не создана.");
-            if (result.CreatedSystemId is not > 0 ||
-                ReadCreatedId(conn, tx, default, result.CreatedSystemId) != result.Id ||
+            if (result.CreatedSystemId is not > 0 || cost.HasValue != (result.CreatedProcurementId is > 0) ||
+                ReadCreatedId(conn, tx, default, result.CreatedSystemId, result.CreatedProcurementId) != result.Id ||
                 ReadExtraDeleteOwner(conn, tx, contract, default) != identity)
                 throw new InvalidDataException("Созданная строка не соответствует точным исходным реквизитам.");
             var change = intent.Changes.Single();
             var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)]);
             confirmedPositionId = result.Id;
             confirmedSystemId = result.CreatedSystemId;
+            confirmedProcurementId = result.CreatedProcurementId;
             return receipt;
         }
 
         // Count marker candidates before checking the full audit payload and live row.
         // OUTPUT alone is pre-trigger evidence, never proof of current data.
         internal long? ReadCreatedId(SqlConnection conn, SqlTransaction tx, CancellationToken token,
-            long? createdSystemId = null)
+            long? createdSystemId = null, long? createdProcurementId = null)
         {
             using var cmd = new SqlCommand("""
                 WITH marker AS (
@@ -213,8 +214,6 @@ public static partial class SqlServerProcurement
                 SELECT p.id,w.witnesses FROM witness w JOIN dbo.positions p ON p.id=w.entity_id
                 JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@contract
                 WHERE (@created_system IS NULL OR sy.id=@created_system)
-                  AND DATALENGTH(w.details)=DATALENGTH(@audit_details)
-                  AND CONVERT(varbinary(max),w.details)=CONVERT(varbinary(max),@audit_details)
                   AND ((@system IS NOT NULL AND sy.id=@system
                     AND (sy.parent_id=@system_parent OR sy.parent_id IS NULL AND @system_parent IS NULL)
                     AND sy.[order]=@existing_system_order
@@ -235,9 +234,17 @@ public static partial class SqlServerProcurement
                   AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=p.id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
-                  AND ((@cost IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id))
+                  AND ((@cost IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)
+                        AND DATALENGTH(w.details)=DATALENGTH(@audit_details)
+                        AND CONVERT(varbinary(max),w.details)=CONVERT(varbinary(max),@audit_details))
                     OR (@cost IS NOT NULL AND (SELECT COUNT_BIG(*) FROM dbo.procurement pr WHERE pr.position_id=p.id)=1
-                      AND EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id AND pr.cost_price=@cost
+                      AND EXISTS(SELECT 1 FROM dbo.procurement pr
+                        CROSS APPLY (VALUES (@pair_prefix+CONVERT(nvarchar(20),p.id)+N':'+
+                            CONVERT(nvarchar(20),sy.id)+N':'+CONVERT(nvarchar(20),pr.id)+N']'+@marker)) pair(audit_details)
+                        WHERE pr.position_id=p.id AND pr.id>0 AND pr.cost_price=@cost
+                        AND (@created_procurement IS NULL OR pr.id=@created_procurement)
+                        AND DATALENGTH(w.details)=DATALENGTH(pair.audit_details)
+                        AND CONVERT(varbinary(max),w.details)=CONVERT(varbinary(max),pair.audit_details)
                         AND pr.supplier_id IS NULL AND DATALENGTH(pr.stage)=0 AND DATALENGTH(pr.order_ref)=0
                         AND DATALENGTH(pr.invoice_ref)=0 AND pr.due_date IS NULL AND DATALENGTH(pr.replacement)=0
                         AND DATALENGTH(pr.note)=0 AND pr.direct_to_site=0
@@ -250,6 +257,8 @@ public static partial class SqlServerProcurement
             var marker = SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
             cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 64).Value = marker;
             cmd.Parameters.Add("@audit_details", SqlDbType.NVarChar, -1).Value = "вне КП: " + name + marker;
+            cmd.Parameters.Add("@pair_prefix", SqlDbType.NVarChar, -1).Value = "вне КП: " + name + " [S-01-PAIR:";
+            cmd.Parameters.Add("@created_procurement", SqlDbType.BigInt).Value = (object?)createdProcurementId ?? DBNull.Value;
             cmd.Parameters.Add("@created_system", SqlDbType.BigInt).Value = (object?)createdSystemId ?? DBNull.Value;
             cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = (object?)destination.System?.Id ?? DBNull.Value;
             cmd.Parameters.Add("@system_parent", SqlDbType.BigInt).Value = (object?)destination.System?.ParentId ?? DBNull.Value;
@@ -280,9 +289,10 @@ public static partial class SqlServerProcurement
             SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
             if (!next.IsCompletedContinuationOf(cursor) || !ExtraReadbackOwnerMatches(conn, tx, identity, token))
                 return null;
-            // Normal ACK has exact post-DML identities; journal-only recovery
-            // can use the unique marker but cannot invent an original system ID.
-            var id = ReadCreatedId(conn, tx, token, confirmedSystemId);
+            // Normal ACK carries the captured keys. A fresh cost-bearing recovery
+            // must match the durable pair in the audit; old marker-only audits
+            // cannot prove a procurement PK and must not accept a replacement row.
+            var id = ReadCreatedId(conn, tx, token, confirmedSystemId, confirmedProcurementId);
             return confirmedPositionId is long expected && id != expected ? null : id;
         }
 

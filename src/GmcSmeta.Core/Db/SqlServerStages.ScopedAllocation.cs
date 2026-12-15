@@ -13,7 +13,8 @@ public static partial class SqlServerStages
     // The adapter proves every selected source and target before this call.
     internal static IReadOnlyList<StageMoneyRefresh> ApplyScopedAllocations(SqlConnection conn, SqlTransaction tx,
         long fullId, IReadOnlyList<SqlStageAllocationCommand.Edit> edits,
-        IReadOnlyList<SqlStageAllocationCommand.OwnedSectionRemoval>? prune = null)
+        IReadOnlyList<SqlStageAllocationCommand.OwnedSectionRemoval>? prune = null,
+        Action<long, long, long>? onCreated = null)
     {
         var stages = edits.Select(edit => edit.Input.StageId).Distinct().OrderBy(id => id).ToArray();
         foreach (var stage in stages)
@@ -54,9 +55,12 @@ public static partial class SqlServerStages
                     ScopedRootQuantityChanges(prior.Quantity, input.Quantity);
                 if (commitmentChecked)
                     RequireStageUncommitted(conn, tx, prior!.Id);
+                Action<long, long>? recordCreated = onCreated is null ? null :
+                    (source, id) => onCreated(stageId, source, id);
                 SetQtyCore(conn, tx, stageId, fullId, root.Id, root.SystemId, root.DisplayQuantity,
                     input.Quantity, prior?.Id, input.Formula, input.Inline,
-                    scopedCommitmentChecked: commitmentChecked);
+                    scopedCommitmentChecked: commitmentChecked,
+                    onCreatedComponent: recordCreated, onCreatedRoot: recordCreated);
             }
             audit.Add((root.Id, $"Распределение: {names[stageId]} / {prior?.DisplayQuantity ?? 0m:0.######} → {input.Quantity:0.######}"));
             if (audit.Count == 250)

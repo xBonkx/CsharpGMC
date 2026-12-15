@@ -11,6 +11,7 @@ public static partial class SqlServerProcurement
     public sealed record ExtraResult(bool Saved, long? Id, string? Error, string Revision)
     {
         internal long? CreatedSystemId { get; init; }
+        internal long? CreatedProcurementId { get; init; }
         public static ExtraResult Fail(string message, string revision) => new(false, null, message, revision);
     }
 
@@ -115,17 +116,23 @@ public static partial class SqlServerProcurement
             insert.Parameters.Add("@qty", SqlDbType.Float).Value = (double)qty;
             id = ReadExtraInsertedId(insert);
         }
+        long? procurementId = null;
         if (purchaseCost is not null)
         {
+            var captureId = operation.HasValue;
             using var cost = new SqlCommand(
+                (captureId ? "SET NOCOUNT ON; DECLARE @created TABLE(id bigint NOT NULL); " : "") +
                 "INSERT dbo.procurement (position_id,supplier_id,stage,order_ref,invoice_ref,cost_price," +
                 "due_date,replacement,note,direct_to_site,source,updated_at,updated_by,responsible,buy_name) " +
-                "VALUES (@id,NULL,N'',N'',N'',@cost,NULL,N'',N'',0,N'buy',SYSDATETIME(),@user,N'',@name)", conn, tx);
+                (captureId ? "OUTPUT INSERTED.id INTO @created " : "") +
+                "VALUES (@id,NULL,N'',N'',N'',@cost,NULL,N'',N'',0,N'buy',SYSDATETIME(),@user,N'',@name)" +
+                (captureId ? "; SELECT id FROM @created;" : ""), conn, tx);
             cost.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             cost.Parameters.Add("@cost", SqlDbType.Float).Value = (double)purchaseCost.Value;
             cost.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name.Trim();
             cost.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
-            if (SqlDmlCount.Execute(cost) != 1)
+            if (captureId) procurementId = ReadExtraInsertedId(cost);
+            else if (SqlDmlCount.Execute(cost) != 1)
                 throw new DBConcurrencyException("Закупочная строка не создана.");
         }
         using (var log = new SqlCommand(
@@ -134,14 +141,17 @@ public static partial class SqlServerProcurement
         {
             log.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = ChangeLog.CurrentUser;
             log.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            // The owned receipt's desired value is predeclared, so the generated
+            // keys travel in the same transactional operation-tagged audit row.
             log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = "вне КП: " + name.Trim() +
+                (procurementId is long pk ? FormattableString.Invariant($" [S-01-PAIR:{id}:{systemId}:{pk}]") : "") +
                 (operation is Guid op ? SqlActLifecycleCommand.CreationMarker(op) : "");
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
             if (SqlDmlCount.Execute(log) != 1)
                 throw new DBConcurrencyException("Запись журнала создания не подтверждена.");
         }
-        return new ExtraResult(true, id, null, "") { CreatedSystemId = systemId };
+        return new ExtraResult(true, id, null, "") { CreatedSystemId = systemId, CreatedProcurementId = procurementId };
     }
 
     // OUTPUT INTO must yield exactly one positive bigint ID, not a scalar

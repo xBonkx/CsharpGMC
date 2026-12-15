@@ -176,13 +176,13 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Equal(2, incremental.Split("PublishBuyDisplayChange(view, () =>", StringSplitOptions.None).Length - 1);
         var restore = incremental[incremental.IndexOf("private void PublishBuyDisplayChange(ListCollectionView expectedView, Action publish)", StringComparison.Ordinal)..
             incremental.IndexOf("private async Task<bool> TryPatchCommittedBuyRowsAsync", StringComparison.Ordinal)];
-        var publish = restore.IndexOf("publish();", StringComparison.Ordinal);
-        Assert.True(publish > 0 && restore.IndexOf("++_buyViewportGeneration", StringComparison.Ordinal) < publish);
-        foreach (var guard in new[] { "generation == _buyViewportGeneration", "attachment == _attachmentGeneration",
+        var displayPublish = restore.IndexOf("publish();", StringComparison.Ordinal);
+        Assert.True(displayPublish > 0 && restore.IndexOf("++_buyViewportGeneration", StringComparison.Ordinal) < displayPublish);
+        foreach (var viewportGuard in new[] { "generation == _buyViewportGeneration", "attachment == _attachmentGeneration",
             "reload == _reloadGeneration", "visit == _controlExportVisibilityGeneration", "BuyReadAdmissionCurrent",
             "ReferenceEquals(BuyGrid.ItemsSource, expectedView)", "ReferenceEquals(expectedView.SourceCollection, _buyDisplay)",
             "!GridEditInteraction.HasPendingEdit(BuyGrid)", "!GridEditInteraction.HasActiveCellEditor(BuyGrid)" })
-            Assert.Contains(guard, restore);
+            Assert.Contains(viewportGuard, restore);
         Assert.Contains("if (CurrentView())", restore);
         Assert.Contains("GridSelectionScope.RestoreKeyedCellsAndCurrent(BuyGrid, expectedView.OfType<ProcurementPreviewRow>()", restore);
         Assert.Contains("isCurrent: CurrentView", restore);

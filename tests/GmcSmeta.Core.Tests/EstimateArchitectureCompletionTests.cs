@@ -27,6 +27,30 @@ public sealed class EstimateArchitectureCompletionTests
             captured, current, conflict, pending, false).Input);
 
     [Fact]
+    public void RejectedOwnedFormulaKeepsTheReferenceExpressionForRetry()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string file) => File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", file));
+
+        var formulas = Read("EstimateView.Formulas.cs");
+        Assert.Contains("if (scoped) scopedInput = resolved.Input;", formulas);
+        Assert.Contains("else editor.Text = resolved.Input;", formulas);
+        Assert.Contains("var references = EstimateCellFormula.References(editor.Text);", formulas);
+        Assert.Contains("!_formulaPicks.TryGetValue(index, out var pick)", formulas);
+        Assert.DoesNotContain("_formulaPicks.Values.Any", formulas);
+
+        var cells = Read("EstimateView.Cells.cs");
+        var input = cells.IndexOf("var input = scopedFormulaInput ?? editor.Text;", StringComparison.Ordinal);
+        var submit = cells.IndexOf("e.Cancel = !TrySubmitScopedCell(row, field, input);", StringComparison.Ordinal);
+        var sync = cells.IndexOf("if (!e.Cancel && scopedFormulaInput is not null)", StringComparison.Ordinal);
+        Assert.True(input >= 0 && submit > input && sync > submit);
+        Assert.Contains("editor.SetCurrentValue(TextBox.TextProperty, scopedFormulaInput);", cells);
+    }
+
+    [Fact]
     public void OwnedFormulaClearUsesPinnedEditorAndNoopBeforeDispatch()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -76,7 +100,7 @@ public sealed class EstimateArchitectureCompletionTests
             EstimateCellFormula.ResolveInput("=[1]+2", refs, false));
         Assert.Null(EstimateCellFormula.ResolveInput("=[2]", refs, false).Input);
         Assert.Null(EstimateCellFormula.ResolveCommit("=[1]+2", refs, "old", "new", false, 0, false).Input);
-        var resolve = cells.IndexOf("ResolveEstimateFormulaEdit(e, out var formulaUnchanged)", StringComparison.Ordinal);
+        var resolve = cells.IndexOf("ResolveEstimateFormulaEdit(e, out var formulaUnchanged, out var scopedFormulaInput)", StringComparison.Ordinal);
         var noOp = cells.IndexOf("if (formulaUnchanged)", resolve, StringComparison.Ordinal);
         var submit = cells.IndexOf("TrySubmitScopedCell(row, field, input)", noOp, StringComparison.Ordinal);
         Assert.True(resolve >= 0 && noOp > resolve && submit > noOp);

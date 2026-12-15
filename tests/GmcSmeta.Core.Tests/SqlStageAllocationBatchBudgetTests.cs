@@ -321,6 +321,19 @@ public sealed class SqlStageAllocationBatchBudgetTests
     }
 
     [Fact]
+    public void ClearUndoUsesEachInsertedIdentityExactlyOnce()
+    {
+        var created = new Dictionary<(long, long), long> { [(2, 10)] = 100, [(2, 11)] = 101 };
+        SqlStageAllocationCommand.RequireCreatedIdentity(created, 2, 10, 100);
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlStageAllocationCommand.RequireCreatedIdentity(created, 2, 10, 100));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlStageAllocationCommand.RequireCreatedIdentity(created, 3, 11, 101));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlStageAllocationCommand.RequireCreatedIdentity(created, 2, 11, 102));
+    }
+
+    [Fact]
     public void FullPlannerBoundWithComponentsProducesOneExactIntent()
     {
         const long full = 1, stage = 2, sourceSection = 4, targetSection = 5;
@@ -385,6 +398,36 @@ public sealed class SqlStageAllocationBatchBudgetTests
         var beforeClear = new SqlStageAllocationCommand.ClearMembership([retained, .. physical], [section, emptySection]);
         var afterClear = new SqlStageAllocationCommand.ClearMembership([retained], [section, emptySection]);
         Assert.True(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear, removedIds));
+        var movement = new SqlStageAllocationCommand.ClearAuxLink(1, 120, retained.Id, null);
+        var shipment = new SqlStageAllocationCommand.ClearAuxLink(2, 121, retained.Id, 12);
+        var act = new SqlStageAllocationCommand.ClearAuxLink(3, 122, retained.Id, 13);
+        beforeClear = beforeClear with { Auxiliary = [movement, shipment, act] };
+        afterClear = afterClear with { Auxiliary = [movement, shipment, act] };
+        Assert.True(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Auxiliary = [movement, shipment with { Owner = 14 }, act] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Auxiliary = [movement with { Id = 123 }, shipment, act] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Auxiliary = [shipment, act] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { Order = 15 }] }, removedIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
+            { Positions = [retained with { QuantityBits = BitConverter.DoubleToInt64Bits(2.5d) }] }, removedIds));
+
+        // Undo is allowed to create exactly the native IDs proved by its own
+        // new ordinary allocations, not to recreate a link or erase a peer row.
+        var restored = physical.Select(p => p with { Id = p.Id + 100_000 }).ToArray();
+        var restoredIds = restored.Select(p => p.Id).ToArray();
+        var undo = afterClear with { Positions = [retained, .. restored] };
+        Assert.True(SqlStageAllocationCommand.MatchesClearMembership(afterClear, undo, [], restoredIds));
+        Assert.True(SqlStageAllocationCommand.MatchesClearMembership(undo, afterClear, restoredIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(afterClear, undo, [],
+            [.. restoredIds.SkipLast(1), 999999L]));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(afterClear, undo with
+            { Auxiliary = [movement with { Position = restoredIds[^1] }, shipment, act] }, [], restoredIds));
+        Assert.False(SqlStageAllocationCommand.MatchesClearMembership(afterClear, undo with
+            { Positions = [retained, .. restored.SkipLast(1), restored[^1] with { ProcurementId = 99 }] }, [], restoredIds));
         Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with
             { Positions = [retained with { ProcurementId = null }] }, removedIds));
         Assert.False(SqlStageAllocationCommand.MatchesClearMembership(beforeClear, afterClear with

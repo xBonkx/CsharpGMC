@@ -1,3 +1,5 @@
+15.12.2026, 23:15 — S-01 PARTIAL: 48 открытых R-ID (включая R64), 133 микро-ID реализации, 20 пунктов аудита. [Результаты и остаток](S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026 — R62.06 PARTIAL / RELEASED: [7090a9ec](https://github.com/xBonkx/CsharpGMC/commit/7090a9ecbcbf6c3a7fefa4c1c90fe0a4386d98a8), [153e0c8b](https://github.com/xBonkx/CsharpGMC/commit/153e0c8bd036f48e3ce4d8e6126843ceaa030b65) — общий owned admission отклоняет dirty-read и неизвестный уровень до provenance SELECT; код +12/-2, тесты +39/-0, 15/15 source checks и 8/8 JS allowlist vectors; xUnit/SQL/WPF/reconnect не выполнялись. Штатный startup/guards и стенд остаются открыты. [R-ID и доказательства](S1_REMAINING_STEPS_20261214.md). Рабочая БД/версия/релиз без изменений.
 
 15.12.2026 — R57.06 PARTIAL — PR #181: исправлен курсор истории объекта, актуализирована матрица обратимости 41/41; сборка/SQL/WPF не выполнены, статус S-01 без повышения. [Остаток и доказательства](S1_REMAINING_STEPS_20261214.md).

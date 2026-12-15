@@ -455,7 +455,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("scoped?.ConfirmedExtraCreation is { PositionId: long id }", load);
         Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contract, ct, displayed, historyBasis)", creation);
         Assert.Contains("ReadExtraDestination(conn, tx, contract, selectedSystem, default) != destination", creation);
-        Assert.Contains("ReadCreatedId(conn, tx, default, result.CreatedSystemId) != result.Id", creation);
+        Assert.Contains("ReadCreatedId(conn, tx, default, result.CreatedSystemId, result.CreatedProcurementId) != result.Id", creation);
         Assert.Contains("result.CreatedSystemId is not > 0", creation);
         Assert.Contains("(@created_system IS NULL OR sy.id=@created_system)", creation);
         Assert.Contains("sy.parent_id=@system_parent OR sy.parent_id IS NULL AND @system_parent IS NULL", creation);
@@ -464,7 +464,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("CONVERT(varbinary(max),pr.source)=CONVERT(varbinary(max),N'buy')", creation);
         Assert.Contains("systemId = ReadExtraInsertedId(create);", legacyCreate);
         Assert.Contains("id = ReadExtraInsertedId(insert);", legacyCreate);
-        var created = creation.IndexOf("ReadCreatedId(conn, tx, default, result.CreatedSystemId)", StringComparison.Ordinal);
+        var created = creation.IndexOf("ReadCreatedId(conn, tx, default, result.CreatedSystemId, result.CreatedProcurementId)", StringComparison.Ordinal);
         var ownerAfterCreate = creation.IndexOf("ReadExtraDeleteOwner(conn, tx, contract, default) != identity", created, StringComparison.Ordinal);
         var deleted = deletion.IndexOf("ApplyExtraDeletion(conn, tx, contract, plan, procurementIds)", StringComparison.Ordinal);
         var ownerAfterDelete = deletion.IndexOf("ReadExtraDeleteOwner(conn, tx, contract, default) != identity", deleted, StringComparison.Ordinal);
@@ -652,5 +652,29 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.True(suffix >= 0 && count > suffix && exact > count);
         Assert.Contains("DATALENGTH(w.details)=DATALENGTH(@audit_details)", witness);
         Assert.Contains("Value = \"вне КП: \" + name + marker;", witness);
+    }
+    [Fact]
+    public void OwnedExtraCreationPinsTheProcurementInsertOutputThroughTerminalReadback()
+    {
+        var insert = Source("GmcSmeta.Core/Db/SqlServerProcurement.Extras.cs");
+        var creation = Source("GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraCreate.cs");
+        var costStart = insert.IndexOf("if (purchaseCost is not null)", StringComparison.Ordinal);
+        Assert.True(costStart >= 0);
+        var costInsert = insert[costStart..insert.IndexOf("using (var log", costStart, StringComparison.Ordinal)];
+        Assert.Contains("OUTPUT INSERTED.id INTO @created", costInsert);
+        Assert.Contains("procurementId = ReadExtraInsertedId(cost);", costInsert);
+        Assert.Contains("else if (SqlDmlCount.Execute(cost) != 1)", costInsert);
+        Assert.Contains("CreatedProcurementId = procurementId", insert);
+        Assert.Contains("ReadCreatedId(conn, tx, default, result.CreatedSystemId, result.CreatedProcurementId) != result.Id", creation);
+        Assert.Contains("pr.position_id=p.id AND pr.id>0 AND pr.cost_price=@cost", creation);
+        Assert.Contains("(@created_procurement IS NULL OR pr.id=@created_procurement)", creation);
+        Assert.Contains("confirmedProcurementId = result.CreatedProcurementId", creation);
+        Assert.Contains("ReadCreatedId(conn, tx, token, confirmedSystemId, confirmedProcurementId)", creation);
+        Assert.Contains("cost.HasValue != (result.CreatedProcurementId is > 0)", creation);
+        Assert.Contains(" [S-01-PAIR:", insert);
+        Assert.Contains(" [S-01-PAIR:", creation);
+        Assert.Contains("DATALENGTH(w.details)=DATALENGTH(pair.audit_details)", creation);
+        Assert.Contains("CONVERT(varbinary(max),w.details)=CONVERT(varbinary(max),pair.audit_details)", creation);
+        Assert.Contains("CONVERT(nvarchar(20),pr.id)+N']'+@marker", creation);
     }
 }

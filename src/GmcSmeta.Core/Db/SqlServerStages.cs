@@ -1352,7 +1352,7 @@ public static partial class SqlServerStages
         long fullId, long sourceId, long sourceSystemId, decimal sourceQty,
         decimal qty, long? currentId, string? qtyFormula, bool inlineEdit, ScopedRemoval? removal = null,
         bool? scopedCommitmentChecked = null, bool exactNativeQuantity = false,
-        Action<long, long>? onCreatedComponent = null)
+        Action<long, long>? onCreatedComponent = null, Action<long, long>? onCreatedRoot = null)
     {
         // The scoped caller has already compared the native original and
         // performed the commitment check if the root changes. A false proof
@@ -1378,6 +1378,7 @@ public static partial class SqlServerStages
         {
             var stageSystemId = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId);
             currentId = CopyStageRow(conn, tx, stageId, stageSystemId, sourceId, (double)qty, null);
+            onCreatedRoot?.Invoke(sourceId, currentId.Value);
             if (!string.IsNullOrEmpty(qtyFormula))
             {
                 using var formula = new SqlCommand("UPDATE dbo.positions SET formulas=@f WHERE id=@id", conn, tx);
