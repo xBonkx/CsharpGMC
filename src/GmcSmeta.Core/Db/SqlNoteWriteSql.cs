@@ -101,7 +101,8 @@ internal static class SqlNoteWriteSql
             var actualJoin = SqlPlainPositionWriteIdentity.FinalJoin(originals[0].Schema32Fixture,
                 requireUnsigned, originals[0].Schema32Fixture);
             if (costText)
-                actualJoin += " " + SqlPlainPositionRead.CostTextReceiptEligibility;
+                actualJoin += " " + (requireUnsigned && field == "cost_color"
+                    ? SqlPlainPositionRead.EstimateColorReceiptEligibility : SqlPlainPositionRead.CostTextReceiptEligibility);
             sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}] FROM @actual a {actualJoin} ORDER BY a.id;");
         }
         command.CommandText = sql.ToString();
