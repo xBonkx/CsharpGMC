@@ -80,6 +80,10 @@ public partial class EstimateView
         Add("Скидка на всю смету…", Discount_Click, "Download", () => ordinary && Write(false));
         Add("Цены работ из справочника (где пусто)", FillWork_Click, "Book", () => ordinary && Write(false));
         Group("Изменения проекта (спецификация)");
+        // In scoped mode the legacy add toolbar stays disabled.
+        Add("Загрузить строки из файла Excel…", ImportFile_Click, "Upload",
+            () => Current() && CanStartScopedExcelAppend(snapshot),
+            kp && _scopedReadNonce is not null);
         Add("Актуализировать из спецификации…", SpecificationUpdate_Click, "Upload",
             () => Current() && CanOpenSpecificationUpdate(), kp);
         Add("Отчёты по прежним изм. спецификации…", SpecHistory_Click, "History", Current);

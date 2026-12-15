@@ -1,0 +1,291 @@
+using System.Data;
+using System.Security.Cryptography;
+using System.Text.Json;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Owned schema32 append-only candidate for an independent draft KP.
+/// Reuses the existing SQL batch and the executor's transaction and journal.</summary>
+internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind = "fixture32_excel_append";
+    private const int MaxRows = 100_000;
+    private const int MaxSections = 10_000;
+    internal sealed record Original(SqlSectionIdentity Identity, string Digest);
+    internal string FixtureNonce { get; }
+    internal SqlWriteIntent Intent { get; }
+    public string Kind => FixtureKind;
+    private readonly Original original;
+    private readonly IReadOnlyList<ExcelImportBlock> blocks;
+    private readonly IReadOnlyList<string> keys;
+    private readonly string payloadDigest;
+    private readonly SqlWriteScopePlan scope;
+
+    private SqlExcelAppendCommand(string nonce, Original original, string sourceFile,
+        IReadOnlyList<ExcelImportBlock> submitted, Guid operation, Guid owner)
+    {
+        if (!Guid.TryParseExact(nonce, "N", out _) || !Eligible(original.Identity))
+            throw new SqlWriteDependencyException("Требуется исходный снимок независимого черновика КП.");
+        FixtureNonce = nonce;
+        this.original = original;
+        if (submitted.Count is < 1 or > MaxSections ||
+            submitted.Sum(b => (long)b.PositionCount) > MaxRows ||
+            submitted.Sum(b => (long)b.Sections.Count) > MaxSections)
+            throw new SqlWriteDependencyException("Импорт превышает предел одного атомарного пакета.");
+        _ = SqlServerExcelAppend.ValidateInput(sourceFile, submitted, default);
+        // Preview DTOs are mutable. Detach exactly the fields used by append.
+        blocks = Array.AsReadOnly(submitted.Select(CopyBlock).ToArray());
+        keys = SqlServerExcelAppend.ValidateInput(sourceFile, blocks, default);
+        payloadDigest = SqlActSignatureCommand.Digest(new { Keys = keys, Blocks = blocks });
+        var id = original.Identity.ContractId;
+        var target = new SqlWriteTarget(SqlWriteEntity.Contract, id, "excel_append_operation");
+        Intent = new(operation, owner, FixtureKind,
+            [new(target, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],
+            original.Identity.Dependencies().Concat([
+                new(new(SqlWriteEntity.Contract, id, "excel_append_original"), SqlWriteValue.From(original.Digest)),
+                new(new(SqlWriteEntity.Contract, id, "excel_append_payload"), SqlWriteValue.From(payloadDigest))
+            ]), protocolEpoch: original.Identity.ProtocolEpoch);
+        scope = new(original.Identity.IdentityScopes().Concat([
+            new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive)
+        ]));
+    }
+
+    private static bool Eligible(SqlSectionIdentity identity) =>
+        identity.Schema32Fixture && !identity.Locked && identity.Kind == "kp" &&
+        identity.StageOf is null && identity.BaseContractId is null && identity.AgreementId is null;
+
+    internal static SqlExcelAppendCommand CreateOwnedSchema32(string nonce, Original original,
+        string sourceFile, IReadOnlyList<ExcelImportBlock> blocks, Guid operation, Guid owner) =>
+        new(nonce, original, sourceFile, blocks, operation, owner);
+
+    private static ExcelImportBlock CopyBlock(ExcelImportBlock source)
+    {
+        var block = new ExcelImportBlock { Sheet = source.Sheet, FirstRow = source.FirstRow, LastRow = source.LastRow };
+        foreach (var section in source.Sections)
+        {
+            var copy = new ExcelImportSection { Name = section.Name, Parent = section.Parent,
+                Heading = section.Heading, SourceNumber = section.SourceNumber };
+            foreach (var position in section.Positions)
+            {
+                var root = CopyPosition(position);
+                foreach (var child in position.Children) root.Children.Add(CopyPosition(child));
+                copy.Positions.Add(root);
+            }
+            block.Sections.Add(copy);
+        }
+        return block;
+    }
+
+    private static ExcelImportPosition CopyPosition(ExcelImportPosition source)
+    {
+        var copy = new ExcelImportPosition
+        {
+            Number = source.Number, Name = source.Name, Unit = source.Unit,
+            Quantity = source.Quantity, Price = source.Price, PurchasePrice = source.PurchasePrice,
+            WorkPrice = source.WorkPrice, Note = source.Note, SourceRow = source.SourceRow
+        };
+        foreach (var pair in source.Extra) copy.Extra.Add(pair.Key, pair.Value);
+        return copy;
+    }
+
+    internal static Original ReadOriginal(SqlConnection conn, SqlTransaction tx, long contractId,
+        CancellationToken token = default)
+    {
+        var identity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, contractId, token);
+        if (!Eligible(identity))
+            throw new SqlWriteDependencyException("Добавление Excel пока доступно только для независимого черновика КП.");
+        RequireIndependent(conn, tx, contractId);
+        return new(identity, ExistingDigest(conn, tx, contractId, excludeAdded: false, token));
+    }
+
+    private static void RequireIndependent(SqlConnection conn, SqlTransaction tx, long id)
+    {
+        using var cmd = new SqlCommand("""
+            IF EXISTS(SELECT 1 FROM dbo.contracts WHERE stage_of=@id OR base_contract_id=@id)
+              OR EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@id)
+              OR EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+                WHERE s.contract_id=@id AND (
+                    p.stage_src IS NOT NULL OR
+                    EXISTS(SELECT 1 FROM dbo.positions child WHERE child.stage_src=p.id) OR
+                    EXISTS(SELECT 1 FROM dbo.positions child JOIN dbo.systems sy ON sy.id=child.system_id
+                           WHERE child.parent_id=p.id AND sy.contract_id<>@id) OR
+                    EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id) OR
+                    EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id) OR
+                    EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id) OR
+                    EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)))
+              THROW 51007,'Excel append requires an independent unlinked draft',1;
+            """, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        try { cmd.ExecuteNonQuery(); }
+        catch (SqlException ex) when (ex.Number == 51007)
+        { throw new SqlWriteDependencyException("КП имеет связанные документы или позиции; этот маршрут S-01 пока не допущен."); }
+    }
+
+    private static string ExistingDigest(SqlConnection conn, SqlTransaction tx, long id,
+        bool excludeAdded, CancellationToken token)
+    {
+        var exclude = excludeAdded ? " AND NOT EXISTS(SELECT 1 FROM #excel_sections n WHERE n.id=s.id)" : "";
+        using var cmd = new SqlCommand("""
+            SELECT c.* FROM dbo.contracts c WHERE c.id=@id;
+            SELECT s.* FROM dbo.systems s WHERE s.contract_id=@id
+            """ + exclude + " ORDER BY s.id; " + """
+            SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+            WHERE s.contract_id=@id
+            """ + exclude + " ORDER BY p.id;", conn, tx) { CommandTimeout = 180 };
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        return DigestRows(cmd, token);
+    }
+
+    private static string ImportedDigest(SqlConnection conn, SqlTransaction tx, long id,
+        string sectionIds, CancellationToken token)
+    {
+        using var cmd = new SqlCommand("""
+            SELECT s.* FROM dbo.systems s JOIN OPENJSON(@sections) WITH (id bigint '$') n ON n.id=s.id
+            WHERE s.contract_id=@id ORDER BY s.id;
+            SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+            JOIN OPENJSON(@sections) WITH (id bigint '$') n ON n.id=s.id
+            WHERE s.contract_id=@id ORDER BY p.id;
+            """, conn, tx) { CommandTimeout = 180 };
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        cmd.Parameters.Add("@sections", SqlDbType.NVarChar, -1).Value = sectionIds;
+        return DigestRows(cmd, token);
+    }
+
+    // Same streaming row framing as the existing stage-rest digest, without
+    // retaining a second full Undo snapshot or workbook-sized JSON string.
+    private static string DigestRows(SqlCommand cmd, CancellationToken token)
+    {
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        using var sha = SHA256.Create();
+        using var stream = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
+        var count = 0;
+        do
+        {
+            stream.WriteByte(0x1e);
+            var fields = new object[reader.FieldCount];
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if (++count > MaxRows + MaxSections + 1)
+                    throw new SqlWriteDependencyException("Исходный состав КП превышает проверенный предел импорта.");
+                reader.GetValues(fields);
+                for (var i = 0; i < fields.Length; i++)
+                    if (fields[i] is DBNull) fields[i] = null!;
+                JsonSerializer.Serialize(stream, fields);
+                stream.WriteByte(0x0a);
+            }
+        } while (reader.NextResult());
+        stream.FlushFinalBlock();
+        return Convert.ToHexString(sha.Hash!);
+    }
+
+    private void RequireIntent(SqlWriteIntent intent)
+    {
+        if (!StringComparer.Ordinal.Equals(intent.RequestFingerprint, Intent.RequestFingerprint))
+            throw new ArgumentException("Expected exact Excel append intent.");
+    }
+
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
+    public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        RequireIntent(intent);
+        var id = original.Identity.ContractId;
+        if (ReadOriginal(conn, tx, id) != original)
+            throw new SqlWriteDependencyException("Исходное КП изменилось; повторите импорт после обновления.");
+        SqlServerExcelAppend.ApplyInTransaction(conn, tx, id, blocks, keys, default);
+        var sectionIds = JsonSerializer.Serialize(ReadAddedIds(conn, tx));
+        var digest = ImportedDigest(conn, tx, id, sectionIds, default);
+        WriteMarker(conn, tx, sectionIds, digest);
+        SqlServerExcelPositionBatch.Verify(conn, tx, default);
+        RequireIndependent(conn, tx, id);
+        if (ExistingDigest(conn, tx, id, excludeAdded: true, default) != original.Digest ||
+            ReadMarker(conn, tx, default) != (sectionIds, digest) ||
+            ImportedDigest(conn, tx, id, sectionIds, default) != digest)
+            throw new DBConcurrencyException("Добавление Excel изменило исходный документ или квитанцию.");
+        var change = intent.Changes.Single();
+        return new(intent, [new(change.Target, SqlWriteValue.From(null), SqlWriteValue.From(intent.OperationId.ToString("N")))]);
+    }
+
+    private long[] ReadAddedIds(SqlConnection conn, SqlTransaction tx)
+    {
+        using var cmd = new SqlCommand("SELECT id FROM #excel_sections WHERE contract_id=@id ORDER BY id", conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.Identity.ContractId;
+        using var reader = cmd.ExecuteReader();
+        var ids = new List<long>();
+        while (reader.Read())
+        {
+            if (ids.Count >= MaxSections) throw new DBConcurrencyException("Слишком много новых разделов.");
+            ids.Add(SqlInteger.ReadInt64(reader, 0));
+        }
+        if (ids.Count != blocks.Sum(b => b.Sections.Count) || ids.Any(id => id <= 0) || reader.NextResult())
+            throw new DBConcurrencyException("Неполная карта новых разделов Excel.");
+        return ids.ToArray();
+    }
+
+    private string MarkerPrefix => "ExcelAppendV2|" + Intent.OperationId.ToString("N") + "|" + payloadDigest + "|";
+
+    private void WriteMarker(SqlConnection conn, SqlTransaction tx, string sectionIds, string digest)
+    {
+        using var cmd = new SqlCommand("""
+            INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+            VALUES(SYSDATETIME(),@user,N'contract',@id,N'excel_append_operation',@details,@id,@object);
+            """, conn, tx);
+        cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value =
+            Environment.UserName[..Math.Min(64, Environment.UserName.Length)];
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.Identity.ContractId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
+        cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = MarkerPrefix + digest + "|" + sectionIds;
+        if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Не записана квитанция добавления Excel.");
+    }
+
+    private (string Sections, string Digest) ReadMarker(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        using var cmd = new SqlCommand("""
+            SELECT TOP(2) details FROM dbo.change_log
+            WHERE entity=N'contract' AND action=N'excel_append_operation'
+              AND entity_id=@id AND contract_id=@id AND object_id=@object
+              AND LEFT(details,LEN(@prefix)) COLLATE Latin1_General_100_BIN2=@prefix
+            ORDER BY id;
+            """, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.Identity.ContractId;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
+        cmd.Parameters.Add("@prefix", SqlDbType.NVarChar, 128).Value = MarkerPrefix;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!reader.Read() || reader.IsDBNull(0))
+            throw new SqlWriteDependencyException("Нет квитанции добавления Excel.");
+        var details = reader.GetString(0);
+        if (reader.Read() || reader.NextResult() || !details.StartsWith(MarkerPrefix, StringComparison.Ordinal) ||
+            details.Length > MaxSections * 22 + 256)
+            throw new SqlWriteDependencyException("Неоднозначная квитанция добавления Excel.");
+        var tail = details[MarkerPrefix.Length..];
+        var separator = tail.IndexOf('|');
+        if (separator != 64 || tail[..separator].Any(c => !Uri.IsHexDigit(c)))
+            throw new SqlWriteDependencyException("Неверная контрольная сумма добавления Excel.");
+        var sections = tail[(separator + 1)..];
+        long[]? ids;
+        try { ids = JsonSerializer.Deserialize<long[]>(sections); }
+        catch (JsonException) { throw new SqlWriteDependencyException("Некорректная карта новых разделов Excel."); }
+        if (ids is null || ids.Length != blocks.Sum(b => b.Sections.Count) || ids.Length > MaxSections ||
+            ids.Any(id => id <= 0) || !ids.SequenceEqual(ids.Distinct().OrderBy(id => id)))
+            throw new SqlWriteDependencyException("Неполная карта новых разделов Excel.");
+        return (sections, tail[..separator]);
+    }
+
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
+        SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        var marker = ReadMarker(conn, tx, token);
+        if (ImportedDigest(conn, tx, original.Identity.ContractId, marker.Sections, token) != marker.Digest)
+            throw new SqlWriteDependencyException("Записанные разделы Excel уже изменились.");
+        return new Dictionary<SqlWriteTarget, SqlWriteValue>
+        {
+            [Intent.Changes.Single().Target] = SqlWriteValue.From(Intent.OperationId.ToString("N"))
+        };
+    }
+}

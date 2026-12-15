@@ -157,6 +157,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     [InlineData(SqlSectionOrderCommand.FixtureKind)]
     [InlineData(SqlPositionOrderCommand.FixtureKind)]
     [InlineData(SqlPositionIndentCommand.FixtureKind)]
+    [InlineData(SqlExcelAppendCommand.FixtureKind)]
     [InlineData(SqlActChargeCommand.FixtureKind)]
     [InlineData(SqlActQuantityCommand.FixtureKind)]
     [InlineData(SqlActExtraCommand.FixtureKind)]
@@ -226,6 +227,7 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.Contains(SqlServerProcurement.OwnedExtraCreate.FixtureKind, kinds);
         Assert.Contains(SqlServerProcurement.OwnedExtraDelete.FixtureKind, kinds);
         Assert.Contains(SqlRootPositionInsertCommand.FixtureKind, kinds);
+        Assert.Contains(SqlExcelAppendCommand.FixtureKind, kinds);
         Assert.Contains(SqlOwnedEmptyAgreementCreate.FixtureKind, kinds);
         Assert.Contains(SqlServerProcurement.OwnedSheetInvoiceWrite.FixtureKind, kinds);
         Assert.Contains(SqlServerWorkspace.SqlObjectHeaderCommand.FixtureKind, kinds);
