@@ -84,6 +84,22 @@ public sealed class ActMutationLineScopeTests
         Assert.DoesNotContain("if(linked)", evidence[output..result]);
         Assert.Contains("deleted.[{SqlActChargeOriginal.Column(field)}]", evidence[output..reread]);
         Assert.Contains("persisted[0].UnselectedAmounts.SequenceEqual(untouched)", evidence[reread..result]);
+
+        // Direct special forms reuse the existing quantity graph fence and
+        // exact streaming historical witness only for real transaction writes.
+        var count = evidence.IndexOf("captureNativeLineCount:allowSpecialForms", StringComparison.Ordinal);
+        var noOp = evidence.IndexOf("if(changed.Count==0) return actual;", StringComparison.Ordinal);
+        var nativeBefore = evidence.IndexOf("SqlActLifecycleCommand.ReadNativeDeletionLines", StringComparison.Ordinal);
+        var nativeAfter = evidence.LastIndexOf("SqlActLifecycleCommand.ReadNativeDeletionLines", StringComparison.Ordinal);
+        Assert.True(count > original && noOp > count && nativeBefore > noOp && nativeBefore < output &&
+            nativeAfter > reread && nativeAfter < result);
+        Assert.Contains("if(nativeLines is not null && nativeLines!=", evidence[reread..result]);
+        Assert.Contains("SqlWriteScopeRole.Aggregate,\"quantity_graph\"),SqlWriteLockMode.Exclusive", source);
+        Assert.Contains("originals[0].Identity.SpecialForm is null ? Array.Empty<SqlWriteScopeRequest>()", source);
+        Assert.Contains("if(captureNativeLineCount)", source);
+        Assert.Contains("COUNT_BIG(*) FROM dbo.act_lines l WHERE l.act_id=a.id", source);
+        Assert.Contains("financial+6+unselected.Length+(allowSpecialForms?5:0)", source);
+        Assert.Contains("result[i].NativeLineCount", source);
     }
 
     [Fact]
