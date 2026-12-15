@@ -203,6 +203,9 @@ internal static class SqlSchema32FinancialFieldsChecks
             "Unstaged direct-article fixture unexpectedly owns acts.");
         var ownLegalSale=Article(legalMainArticles,SqlTotalsArticle.PnrAmount,45m);
         var peerLegalSale=Article(legalAnnexArticles,SqlTotalsArticle.PnrAmount,18m,peer);
+        Check(!SqlWriteExecutor.Prepare(ownLegalSale.Intent,ownLegalSale).DomainScope.ConflictsWith(
+            SqlWriteExecutor.Prepare(peerLegalSale.Intent,peerLegalSale).DomainScope),
+            "Independent legal client articles have conflicting logical lock scopes.");
         var peerLegalSaleAck=SaveA(peerLegalSale);
         var ownLegalSaleAck=SaveA(ownLegalSale);
         Check(LegalArticles(legal[0].Document).Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(45d)) &&
