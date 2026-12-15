@@ -353,7 +353,9 @@ public partial class ProcurementPane
                 throw new InvalidOperationException("Обратная операция не изменила данные.");
             return;
         }
-        var entry = new ScopedBuyHistory(pending.Command, result, pending.Cursor);
+        if (_scopedBuyHistoryCursor is not { } observed || !observed.IsCompletedContinuationOf(pending.Cursor))
+            throw new InvalidOperationException("Поколение истории закупок изменилось.");
+        var entry = new ScopedBuyHistory(pending.Command, result, observed);
         if (pending.Direction == 0)
         {
             _scopedBuyRedo.Clear();
