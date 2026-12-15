@@ -329,7 +329,7 @@ public static class SqlWriteNotificationFeed
         // on the empty-window/initial-bootstrap shortcut.
         if (reader.NextResult()) throw new InvalidDataException("Unexpected notification metadata result.");
         token.ThrowIfCancellationRequested();
-        if (metadata.Ready && !DemoMode.OwnedProcessCursorAllowed(
+        if (metadata.Ready && DemoMode.OwnedShellActive && !DemoMode.OwnedProcessCursorAllowed(
                 new SqlWriteFeedCursor(metadata.Epoch, metadata.Current, metadata.Begin, metadata.Table)))
             return metadata with { Ready = false };
         return metadata;

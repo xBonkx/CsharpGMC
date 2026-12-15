@@ -26,9 +26,13 @@ internal static class SqlWriteProtocolAdmission
     // query and missing-operation admission batch. No extra SQL command and
     // no check of retention minimum: expired local history is recovered by
     // the existing full read, but a different journal generation is not.
-    internal static string BindOwnedLaunchGeneration(SqlCommand command)
+    internal static string BindOwnedLaunchGeneration(SqlCommand command) =>
+        BindOwnedLaunchGeneration(command, DemoMode.OwnedLaunchCursor);
+
+    internal static string BindOwnedLaunchGeneration(SqlCommand command, SqlWriteFeedCursor? launch)
     {
-        if (DemoMode.OwnedLaunchCursor is not { } launch) return "";
+        if (launch is null) return "";
+        if (launch.IsPartial) throw new InvalidOperationException("Complete launch generation required.");
         command.Parameters.Add("@s01LaunchEpoch", SqlDbType.UniqueIdentifier).Value = launch.ProtocolEpoch;
         command.Parameters.Add("@s01LaunchBegin", SqlDbType.BigInt).Value = launch.TrackingStartVersion;
         command.Parameters.Add("@s01LaunchTable", SqlDbType.Int).Value = launch.JournalTableObjectId;

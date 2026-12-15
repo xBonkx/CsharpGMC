@@ -167,6 +167,12 @@ public static class SqlWriteClientAdmission
         ArgumentNullException.ThrowIfNull(connection);
         var builder = new SqlConnectionStringBuilder(connection.ConnectionString);
         RequireScopedPilot(builder);
+        // The pre-open string may contain defaults which the owned opener
+        // overrides, but an already-open shell transport must actually use
+        // the pinned no-pooling/no-reconnect/no-enlist policy.
+        if (DemoMode.OwnedShellActive && (builder.Pooling || builder.ConnectRetryCount != 0 ||
+            builder.Enlist || builder.MultipleActiveResultSets))
+            throw new InvalidOperationException("Owned shell transport policy changed.");
         var configured = builder.InitialCatalog;
         // Instance collation may distinguish database names by case. A
         // caller-owned connection switched to a differently cased catalog
