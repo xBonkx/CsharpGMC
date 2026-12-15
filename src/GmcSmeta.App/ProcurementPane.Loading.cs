@@ -96,8 +96,7 @@ public partial class ProcurementPane
                 if (!CanPublish()) return;
                 if (!full.Cursor.IsCompletedContinuationOf(refresh.Snapshot.Cursor))
                 {
-                    _scopedBuyUndo.Clear();
-                    _scopedBuyRedo.Clear();
+                    ClearScopedBuyHistory();
                     _scopedBuyHistoryCursor = null;
                 }
                 refresh = new(full, null);
@@ -334,8 +333,7 @@ public partial class ProcurementPane
                 _needsReloadAfterAttach = false;
                 if (scoped is not null && !scopedContinuation)
                 {
-                    _scopedBuyUndo.Clear();
-                    _scopedBuyRedo.Clear();
+                    ClearScopedBuyHistory();
                 }
                 _scopedBuySnapshot = scoped;
                 _scopedBuyHistoryCursor = scoped?.Cursor;
