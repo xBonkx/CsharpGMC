@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Xunit;
@@ -181,6 +182,54 @@ public sealed class SqlObjectHeaderCommandTests
         var fallback=executor.IndexOf("var receipt = adapter.Apply",StringComparison.Ordinal);
         Assert.True(route>=0 && fallback>route);
         Assert.Contains("emptyMode.ApplyAndRecordEmptyMode(conn, tx, intent)",executor[route..fallback]);
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("missing")]
+    [InlineData("id")]
+    [InlineData("user")]
+    [InlineData("entity")]
+    [InlineData("entity_id")]
+    [InlineData("action")]
+    [InlineData("details")]
+    [InlineData("contract_id")]
+    [InlineData("object_id")]
+    [InlineData("duplicate")]
+    [InlineData("extra")]
+    public void EmptyFolderAuditRequiresOneExactNativeRow(string fault)
+    {
+        using var table = new DataTable();
+        table.Columns.Add("id", typeof(long));
+        table.Columns.Add("user", typeof(string));
+        table.Columns.Add("entity", typeof(string));
+        table.Columns.Add("entity_id", typeof(long));
+        table.Columns.Add("action", typeof(string));
+        table.Columns.Add("details", typeof(string));
+        table.Columns.Add("contract_id", typeof(long));
+        table.Columns.Add("object_id", typeof(long));
+        var row = table.Rows.Add(101L, "agent", "object", 42L, "empty_object_mode",
+            "Пустая папка → Договоры", DBNull.Value, 42L);
+        switch (fault)
+        {
+            case "missing": table.Rows.Clear(); break;
+            case "id": row[0] = 102L; break;
+            case "user": row[1] = "AGENT"; break;
+            case "entity": row[2] = "object "; break;
+            case "entity_id": row[3] = 43L; break;
+            case "action": row[4] = "update"; break;
+            case "details": row[5] = "Пустая папка → Договоры "; break;
+            case "contract_id": row[6] = 42L; break;
+            case "object_id": row[7] = DBNull.Value; break;
+            case "duplicate": table.Rows.Add(row.ItemArray); break;
+        }
+        using var extra = table.Clone();
+        using var reader = new DataTableReader(fault == "extra" ? new[] { table, extra } : new[] { table });
+        var expected = new SqlServerWorkspace.WorkspaceAuditEvidence(101L, new DateTime(2026,12,15),
+            "agent", "object", 42, "empty_object_mode", "Пустая папка → Договоры", null, 42);
+        void Verify() => SqlServerWorkspace.RequireExactWorkspaceAudit(reader, expected);
+        if (fault == "valid") Verify();
+        else Assert.Throws<DBConcurrencyException>(Verify);
     }
 
     [Fact]

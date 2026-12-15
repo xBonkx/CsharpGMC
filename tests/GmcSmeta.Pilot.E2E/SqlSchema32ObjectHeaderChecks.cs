@@ -211,6 +211,36 @@ internal static class SqlSchema32ObjectHeaderChecks
                     finally { tx.Rollback(); }
                     Check(refused,"Empty mode accepted a changed native key after the journal insert.");
                 }
+                // A journal trigger can change the audit without touching the
+                // native key. The same terminal batch must reject that too.
+                using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+                using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                    var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,active.Intent,
+                        admitMissing:true,schema32FixtureNonce:nonce);
+                    Check(prior.State==SqlWriteJournalState.NotRecorded,"Audit fault requires a fresh operation.");
+                    active.Validate(conn,tx,active.Intent);
+                    using var trigger=new SqlCommand(FormattableString.Invariant($"""
+                        CREATE TRIGGER dbo.pilot_r4902_bad_mode_audit ON dbo.gmc_write_operations AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            UPDATE dbo.change_log SET details=details+N' '
+                            WHERE id=(SELECT MAX(id) FROM dbo.change_log
+                                WHERE object_id={basis.Object.Id} AND entity=N'object' AND action=N'empty_object_mode')
+                                AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{active.Intent.OperationId:D}');
+                        END;
+                        """),conn,tx);
+                    trigger.ExecuteNonQuery();
+                    var refused=false;
+                    try { _=active.ApplyAndRecordEmptyMode(conn,tx,active.Intent); }
+                    catch(DBConcurrencyException e) when(e.Message=="Не подтверждена собственная запись аудита.")
+                    {
+                        refused=SqlWriteReceiptStore.Lookup(conn,tx,active.Intent).State==SqlWriteJournalState.Recorded;
+                    }
+                    finally { tx.Rollback(); }
+                    Check(refused,"Terminal metadata proof accepted corrupted own audit.");
+                }
                 var applied=SqlWriteExecutor.Execute(cs,active.Intent,active);
                 Check(!applied.AlreadyRecorded,"Faulted empty mode left a durable receipt.");
                 _=SqlWriteReceipt.RequireConfirmed(session,active.Intent,applied);

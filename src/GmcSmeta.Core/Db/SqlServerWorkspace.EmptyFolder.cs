@@ -29,7 +29,7 @@ public static partial class SqlServerWorkspace
     // The displayed native value distinguishes missing keys, empty strings,
     // case and trailing spaces. A collation alias is never a writable key.
     private static string? ReadEmptyMode(SqlConnection conn,SqlTransaction tx,long id,bool write,
-        CancellationToken token=default)
+        CancellationToken token=default,WorkspaceAuditEvidence? audit=null)
     {
         var hint=write ? " WITH(UPDLOCK,HOLDLOCK)" : "";
         using var cmd=new SqlCommand(
@@ -37,11 +37,21 @@ public static partial class SqlServerWorkspace
             "FROM dbo.objects o"+hint+" OUTER APPLY (SELECT [key],[value] FROM dbo.meta"+hint+
             " WHERE [key]=@key) em WHERE o.id=@id AND o.archived=0 "+
             "AND NOT EXISTS(SELECT 1 FROM dbo.contracts"+hint+" WHERE object_id=@id) "+
-            "AND NOT EXISTS(SELECT 1 FROM dbo.agreements"+hint+" WHERE object_id=@id)",conn,tx);
+            "AND NOT EXISTS(SELECT 1 FROM dbo.agreements"+hint+" WHERE object_id=@id)"+
+            (audit is null ? "" : "; SELECT id,[user],entity,entity_id,action,details,contract_id,object_id "+
+                "FROM dbo.change_log WHERE id=@audit AND ts=@auditTs"),conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
         cmd.Parameters.Add("@key",SqlDbType.NVarChar,64).Value=EmptyObjectModeKey(id);
+        if(audit is { } own)
+        {
+            cmd.Parameters.Add("@audit",SqlDbType.BigInt).Value=own.AuditId;
+            cmd.Parameters.Add("@auditTs",SqlDbType.DateTime2).Scale=7;
+            cmd.Parameters["@auditTs"].Value=own.Timestamp;
+        }
         using var registration=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        if(reader.FieldCount!=2)
+            throw new InvalidDataException("Unexpected empty folder result shape.");
         if(!reader.Read())
             throw new SqlWriteDependencyException("Папка не найдена, архивирована или уже содержит документы.");
         string? value=null;
@@ -51,7 +61,14 @@ public static partial class SqlServerWorkspace
                 throw new SqlWriteDependencyException("Исходный ключ режима папки не подтверждён.");
             value=reader.GetString(1);
         }
-        if(reader.Read() || reader.NextResult()) throw new InvalidDataException("Unexpected empty folder result.");
+        if(reader.Read()) throw new InvalidDataException("Unexpected empty folder result.");
+        if(audit is { } evidence)
+        {
+            if(!reader.NextResult())
+                throw new DBConcurrencyException("Не подтверждена собственная запись аудита.");
+            RequireExactWorkspaceAudit(reader,evidence);
+        }
+        else if(reader.NextResult()) throw new InvalidDataException("Unexpected empty folder result.");
         token.ThrowIfCancellationRequested();
         return value;
     }
@@ -94,6 +111,7 @@ public static partial class SqlServerWorkspace
             var expected=SqlWriteValue.From(before);
             if(!change.Expected.Equals(expected))
                 throw new SqlWriteConflictException(new(change.Target,change.Expected,expected,change.Desired,Isolated:false));
+            WorkspaceAuditEvidence? audit=null;
             if(!change.Expected.Equals(change.Desired))
             {
                 var desired=(string?)change.Desired.Value;
@@ -103,14 +121,15 @@ public static partial class SqlServerWorkspace
                 cmd.Parameters.Add("@key",SqlDbType.NVarChar,64).Value=EmptyObjectModeKey(ObjectId);
                 if(desired is not null) cmd.Parameters.Add("@value",SqlDbType.NVarChar,-1).Value=desired;
                 if(SqlDmlCount.Execute(cmd)!=1) throw new DBConcurrencyException("Режим папки изменился.");
-                Log(conn,tx,"object",ObjectId,"empty_object_mode",
-                    desired=="contracts" ? "Пустая папка → Договоры" : "Пустая папка → КП",null,ObjectId);
+                audit=Log(conn,tx,"object",ObjectId,"empty_object_mode",
+                    desired=="contracts" ? "Пустая папка → Договоры" : "Пустая папка → КП",null,ObjectId,
+                    captureExact:true) ?? throw new DBConcurrencyException("Не получен ID собственной записи аудита.");
             }
             // The journal entry is provisional until the terminal native read
             // proves both the exact value and active/empty membership.
             var receipt=new SqlWriteReceipt(intent,[new(change.Target,expected,change.Desired)]);
             SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
-            var after=ReadEmptyMode(conn,tx,ObjectId,true);
+            var after=ReadEmptyMode(conn,tx,ObjectId,true,audit:audit);
             if(!change.Desired.Equals(SqlWriteValue.From(after)))
                 throw new SqlWriteDependencyException("Не подтверждён итоговый режим пустой папки.");
             return receipt;

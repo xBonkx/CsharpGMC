@@ -1272,20 +1272,61 @@ public static partial class SqlServerWorkspace
             throw new DBConcurrencyException("Не удалось обновить meta.rev.");
     }
 
-    private static void Log(SqlConnection conn, SqlTransaction tx,
-        string entity, long id, string action, string details, long? contractId, long? objectId)
+    internal sealed record WorkspaceAuditEvidence(long AuditId, DateTime Timestamp, string User,
+        string Entity, long EntityId, string Action, string Details, long? ContractId, long? ObjectId);
+
+    private static WorkspaceAuditEvidence? Log(SqlConnection conn, SqlTransaction tx,
+        string entity, long id, string action, string details, long? contractId, long? objectId,
+        bool captureExact = false)
     {
+        var user = Environment.UserName;
+        user = user[..Math.Min(64, user.Length)];
         using var cmd = new SqlCommand(
+            (captureExact ? "DECLARE @audit table (id bigint NOT NULL,ts datetime2 NOT NULL); " : "") +
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
-            "VALUES (@ts,@user,@entity,@id,@action,@details,@contract,@obj)", conn, tx);
+            (captureExact ? "OUTPUT INSERTED.id,INSERTED.ts INTO @audit " : "") +
+            "VALUES (@ts,@user,@entity,@id,@action,@details,@contract,@obj)" +
+            (captureExact ? "; SELECT id,ts FROM @audit;" : ""), conn, tx);
         cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
-        cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName[..Math.Min(64, Environment.UserName.Length)];
+        cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = user;
         cmd.Parameters.Add("@entity", SqlDbType.NVarChar, 32).Value = entity;
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         cmd.Parameters.Add("@action", SqlDbType.NVarChar, 32).Value = action;
         cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId is null ? DBNull.Value : contractId.Value;
         cmd.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId is null ? DBNull.Value : objectId.Value;
-        cmd.ExecuteNonQuery();
+        if (!captureExact)
+        {
+            cmd.ExecuteNonQuery();
+            return null;
+        }
+        // OUTPUT is pre-trigger evidence: retain only the identity and native
+        // timestamp for the caller's terminal proof after its last write.
+        using var reader = cmd.ExecuteReader();
+        if (reader.FieldCount != 2 || reader.GetFieldType(0) != typeof(long) ||
+            reader.GetFieldType(1) != typeof(DateTime) || !reader.Read() ||
+            reader.IsDBNull(0) || reader.IsDBNull(1))
+            throw new DBConcurrencyException("Не получен ID собственной записи аудита.");
+        var auditId = reader.GetInt64(0);
+        var timestamp = reader.GetDateTime(1);
+        if (auditId <= 0 || reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("Неоднозначный ID собственной записи аудита.");
+        return new(auditId, timestamp, user, entity, id, action, details, contractId, objectId);
+    }
+
+    internal static void RequireExactWorkspaceAudit(DbDataReader reader, WorkspaceAuditEvidence expected)
+    {
+        var witness = new SqlNativeValueWitness(bufferedSqlText: true);
+        if (reader.FieldCount != 8 || reader.GetFieldType(0) != typeof(long) ||
+            !reader.Read() || reader.IsDBNull(0) || reader.GetInt64(0) != expected.AuditId ||
+            !witness.Matches(reader, 1, SqlWriteValue.From(expected.User)) ||
+            !witness.Matches(reader, 2, SqlWriteValue.From(expected.Entity)) ||
+            !witness.Matches(reader, 3, SqlWriteValue.From(expected.EntityId)) ||
+            !witness.Matches(reader, 4, SqlWriteValue.From(expected.Action)) ||
+            !witness.Matches(reader, 5, SqlWriteValue.From(expected.Details)) ||
+            !witness.Matches(reader, 6, SqlWriteValue.From(expected.ContractId)) ||
+            !witness.Matches(reader, 7, SqlWriteValue.From(expected.ObjectId)) ||
+            reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("Не подтверждена собственная запись аудита.");
     }
 }
