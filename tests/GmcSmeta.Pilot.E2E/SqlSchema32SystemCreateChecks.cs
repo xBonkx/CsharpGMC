@@ -53,34 +53,51 @@ internal static class SqlSchema32SystemCreateChecks
         {
             // Introduce a fault only after reviewed admission, then roll back
             // the entire disposable SQL transaction including this trigger.
-            var badTitle = Create(owner, "Title fault");
-            var prepared = SqlWriteExecutor.Prepare(badTitle.Intent, badTitle);
-            using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            foreach (var journalFault in new[] { false, true })
             {
-                SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
-                var prior = SqlWritePreparation.Read(conn, tx, prepared.ExecutionScope, prepared.Intent,
-                    admitMissing: true, schema32FixtureNonce: nonce);
-                Check(prior.State == SqlWriteJournalState.NotRecorded, "Fresh fault intent had terminal evidence.");
-                using var fault = new SqlCommand("""
-                    CREATE TRIGGER dbo.s1_fixture_system_title_fault ON dbo.change_log AFTER INSERT AS
-                    BEGIN
-                        SET NOCOUNT ON;
-                        UPDATE c SET name=c.name+N' ' FROM dbo.contracts c
-                        JOIN inserted i ON i.contract_id=c.id AND i.entity=N'system' AND i.action=N'create';
-                    END;
-                    """, conn, tx);
-                fault.ExecuteNonQuery();
-                try
+                var badTitle = Create(owner, journalFault ? "Journal title fault" : "Audit title fault");
+                var prepared = SqlWriteExecutor.Prepare(badTitle.Intent, badTitle);
+                using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
                 {
-                    _ = badTitle.Apply(conn, tx, badTitle.Intent);
-                    throw new InvalidOperationException("Post-audit raw title drift escaped terminal proof.");
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+                    var prior = SqlWritePreparation.Read(conn, tx, prepared.ExecutionScope, prepared.Intent,
+                        admitMissing: true, schema32FixtureNonce: nonce);
+                    Check(prior.State == SqlWriteJournalState.NotRecorded, "Fresh fault intent had terminal evidence.");
+                    using var fault = new SqlCommand(journalFault ? $"""
+                        CREATE TRIGGER dbo.s1_fixture_system_journal_title_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            UPDATE dbo.contracts SET name=name+N' ' WHERE id={contract.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+                        END;
+                        """ : """
+                        CREATE TRIGGER dbo.s1_fixture_system_title_fault ON dbo.change_log AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            UPDATE c SET name=c.name+N' ' FROM dbo.contracts c
+                            JOIN inserted i ON i.contract_id=c.id AND i.entity=N'system' AND i.action=N'create';
+                        END;
+                        """, conn, tx);
+                    fault.ExecuteNonQuery();
+                    try
+                    {
+                        _ = badTitle.ApplyAndRecord(conn, tx, badTitle.Intent);
+                        throw new InvalidOperationException("Raw title drift escaped terminal proof.");
+                    }
+                    catch (DBConcurrencyException)
+                    {
+                        Check(SqlWriteReceiptStore.Lookup(conn, tx, badTitle.Intent).State == SqlWriteJournalState.Recorded,
+                            "Fault was detected before terminal proof of the recorded receipt.");
+                    }
+                    finally { tx.Rollback(); }
                 }
-                catch (DBConcurrencyException) { }
-                finally { tx.Rollback(); }
+                using var noJournal = new SqlCommand(
+                    "SELECT COUNT(*) FROM dbo.gmc_write_operations WHERE operation_id=@operation;", conn);
+                noJournal.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = badTitle.Intent.OperationId;
+                Check((int)noJournal.ExecuteScalar()! == 0, "Title fault committed a receipt.");
+                var restored = Capture();
+                Check(restored.Identity == baseline.Identity && restored.Title == baseline.Title &&
+                      restored.Sections.SequenceEqual(baseline.Sections), "Title fault left partial changes.");
             }
-            var restored = Capture();
-            Check(restored.Identity == baseline.Identity && restored.Title == baseline.Title &&
-                  restored.Sections.SequenceEqual(baseline.Sections), "Title fault left partial changes.");
 
             var first = Create(owner, "П1 scoped native");
             var stale = Create(peer, "Peer stale");

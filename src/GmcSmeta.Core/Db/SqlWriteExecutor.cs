@@ -97,6 +97,8 @@ public static class SqlWriteExecutor
             if (prior.State != SqlWriteJournalState.NotRecorded)
                 return (prior, prior.State == SqlWriteJournalState.Recorded);
             adapter.Validate(conn, tx, intent);
+            if (adapter is SqlSectionCreateCommand creation)
+                return (SqlWriteJournalResult.Recorded(creation.ApplyAndRecord(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (adapter is SqlServerProcurement.OwnedExtraDelete deletion)

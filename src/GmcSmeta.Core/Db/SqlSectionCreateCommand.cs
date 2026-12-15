@@ -129,7 +129,10 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
                 new SqlSectionOrderOriginal.Entry(row.Id, row.ParentId, row.Order)).ToArray(), displayed, minEntries: 0);
     }
 
-    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    SqlWriteReceipt ISqlWriteAdapter.Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        throw new InvalidOperationException("System creation requires the executor's terminal journal proof.");
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
         var contract = original.Identity.ContractId;
@@ -140,15 +143,17 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         var inserted = SqlServerDatabase.InsertSectionInTransaction(conn, tx, contract, name, plan);
         if (inserted.Id > int.MaxValue) throw new SqlWriteDependencyException("ID системы вне диапазона сметы.");
         var audit = SqlServerDatabase.InsertSectionAudit(conn, tx, contract, original.Identity.ObjectId, inserted.Id, Details);
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
+        {
+            GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [inserted.Id])
+        };
+        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         if (ReadMarker(conn, tx, default) != (audit, inserted.Id) ||
             SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, contract) != original.Identity)
             throw new SqlWriteDependencyException("Не подтверждён собственный ID новой системы.");
         SqlServerDatabase.VerifySectionInsertion(conn, tx, contract, original.Identity.ObjectId, name,
             original.Sections, inserted, audit, Details, titleBasis: original.Title);
-        return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
-        {
-            GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [inserted.Id])
-        };
+        return receipt;
     }
 
     private string Details => $"{original.Title.Display}: {name}" + SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
