@@ -174,8 +174,22 @@ static void RunPilot(string connectionString, string folder)
     Require(registered.File == access && registered.ObjectId == objects[0] &&
         registered.Kind == "list" && registered.Data == JsonSerializer.Serialize(snapshot),
         "SQL pilot: history file and JSON roundtrip");
-    Require(store.WasRegistered(objects[0], number), "SQL pilot: registered operation");
-    Require(!store.WasRegistered(objects[1], number), "SQL pilot: object isolation");
+    var payload = JsonSerializer.Serialize(snapshot);
+    Require(store.WasRegistered(objects[0], "list", access, payload, number), "SQL pilot: exact registered operation");
+    Require(!store.WasRegistered(objects[1], "list", access, payload, number), "SQL pilot: object isolation");
+    Require(!store.WasRegistered(objects[0], "order", access, payload, number), "SQL pilot: kind isolation");
+    try
+    {
+        store.WasRegistered(objects[0], "list", access + ".other", payload, number);
+        throw new Exception("SQL pilot: recovery accepted another file.");
+    }
+    catch (InvalidOperationException) { /* expected */ }
+    try
+    {
+        store.WasRegistered(objects[0], "list", access, payload + " ", number);
+        throw new Exception("SQL pilot: recovery accepted another JSON snapshot.");
+    }
+    catch (InvalidOperationException) { /* expected */ }
     Require(store.History(objects[1], "list").Count == oldOther, "SQL pilot: object history unchanged");
 
     var failedOp = Guid.NewGuid();

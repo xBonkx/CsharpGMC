@@ -49,7 +49,10 @@ public sealed class OrderIssueLifecycleTests
         var after = source[register..];
         Assert.DoesNotContain("File.Delete(", after);
         Assert.Equal(1, source.Split("db.RegisterExport(", StringSplitOptions.None).Length - 1);
-        Assert.Contains("db.WasRegistered(request.ObjectId, request.Operation)", after);
+        Assert.Contains("payload = JsonSerializer.Serialize(snapshot);", source);
+        Assert.Contains("payload, request.Operation, request.Revision", after);
+        Assert.Contains("recorded = payload is not null &&", after);
+        Assert.Contains("db.WasRegistered(request.ObjectId, \"order\", request.Folder, payload, request.Operation)", after);
         Assert.Contains("new Result(false, generated.Count, null, null, ex.Message)", after);
         Assert.Contains("new Result(true, generated.Count, null, history,", after);
         Assert.Contains("new Result(true, generated.Count, null, null,", after);

@@ -64,6 +64,7 @@ internal static class OrderIssueService
         }
 
         string revision;
+        string? payload = null;
         try
         {
             var snapshot = new OrderSnapshot(request.Person.Id, request.Person.Fio,
@@ -74,14 +75,16 @@ internal static class OrderIssueService
                 AgreementCompanyId = request.SiteSnapshot.AgreementCompanyId,
                 ContractReference = request.Contract
             };
+            payload = JsonSerializer.Serialize(snapshot);
             revision = db.RegisterExport(request.ObjectId, "order", request.Folder,
-                JsonSerializer.Serialize(snapshot), request.Operation, request.Revision, request.SiteName).Revision;
+                payload, request.Operation, request.Revision, request.SiteName).Revision;
         }
         catch (Exception ex)
         {
             // From this point on the commit may have succeeded. Never delete or retry.
             bool recorded = false;
-            try { recorded = db.WasRegistered(request.ObjectId, request.Operation); }
+            try { recorded = payload is not null &&
+                db.WasRegistered(request.ObjectId, "order", request.Folder, payload, request.Operation); }
             catch { /* unknown commit must remain unknown */ }
             if (!recorded)
                 return new Result(false, generated.Count, null, null, ex.Message);

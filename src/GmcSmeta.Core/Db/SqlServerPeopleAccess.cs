@@ -523,6 +523,36 @@ public sealed partial class SqlServerPeopleAccess
         string.Equals(storedFile, file, StringComparison.Ordinal) &&
         string.Equals(storedPayload, payload, StringComparison.Ordinal);
 
+    // The same exact receipt contract is used for replay, terminal proof and recovery.
+    internal static long? ReadMatchingExportReceipt(IDataReader reader, long objectId, string kind,
+        string file, string payloadJson)
+    {
+        if (!reader.Read()) return null;
+        var id = SqlInteger.ReadInt64(reader, 0);
+        if (id <= 0 || reader.IsDBNull(1) || reader.IsDBNull(2) ||
+            SqlInteger.ReadInt64(reader, 1) != objectId ||
+            !string.Equals(reader.GetString(2), kind, StringComparison.Ordinal) ||
+            reader.IsDBNull(3) || reader.IsDBNull(4) ||
+            !MatchesExportReceipt(reader.GetString(3), reader.GetString(4), file, payloadJson))
+            throw new InvalidOperationException("Идентификатор экспорта относится к другому файлу или снимку. Повтор запрещён.");
+        if (reader.Read() || reader.NextResult())
+            throw new InvalidOperationException("Обнаружены дубли записи экспорта. Проверьте историю.");
+        return id;
+    }
+
+    private static long? FindExportReceipt(SqlConnection conn, SqlTransaction? tx, long objectId,
+        string kind, string file, string payloadJson, Guid operationId)
+    {
+        var hints = tx is null ? "WITH (READCOMMITTEDLOCK)" : "WITH (UPDLOCK,HOLDLOCK)";
+        using var cmd = Command(conn, tx, $$"""
+            SELECT id,object_id,kind,[file],[data] FROM dbo.access_lists {{hints}}
+            WHERE object_id=@oid AND kind=@kind AND
+            JSON_VALUE(CASE WHEN ISJSON([data])=1 THEN [data] ELSE N'{}' END, '$.OperationId')=@operation
+            """, ("@oid", objectId), ("@kind", kind), ("@operation", operationId.ToString()));
+        using var reader = cmd.ExecuteReader();
+        return ReadMatchingExportReceipt(reader, objectId, kind, file, payloadJson);
+    }
+
     /// <summary>
     /// Called only AFTER file creation and validation. OperationId makes a retry detectable
     /// after an uncertain COMMIT; callers must not blindly run the export a second time.
@@ -558,24 +588,9 @@ public sealed partial class SqlServerPeopleAccess
         AppLock(conn, tx);
         CheckRevision(conn, tx, expectedRevision);
         CheckObject(conn, tx, objectId);
-        using (var find = Command(conn, tx, """
-            SELECT id,[file],[data] FROM dbo.access_lists WITH (UPDLOCK,HOLDLOCK)
-            WHERE object_id=@oid AND kind=@kind AND
-            JSON_VALUE(CASE WHEN ISJSON([data])=1 THEN [data] ELSE N'{}' END, '$.OperationId')=@operation
-            """, ("@oid", objectId), ("@kind", kind), ("@operation", operationId.ToString())))
-        {
-            using var receipt = find.ExecuteReader();
-            if (receipt.Read())
-            {
-                var receiptId = SqlInteger.ReadInt64(receipt, 0);
-                if (receipt.IsDBNull(1) || receipt.IsDBNull(2) ||
-                    !MatchesExportReceipt(receipt.GetString(1), receipt.GetString(2), file, payloadJson))
-                    throw new InvalidOperationException("Идентификатор экспорта уже относится к другому файлу или снимку. Повтор запрещён.");
-                if (receipt.Read())
-                    throw new InvalidOperationException("Обнаружены дубли записи экспорта. Проверьте историю.");
-                return (receiptId, expectedRevision);
-            }
-        }
+        var existingId = FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId);
+        if (existingId.HasValue)
+            return (existingId.Value, expectedRevision);
         if (kind == "order" && !string.IsNullOrWhiteSpace(rememberSite))
         {
             var siteName = PeopleRules.Clean(rememberSite);
@@ -593,18 +608,27 @@ public sealed partial class SqlServerPeopleAccess
             ("@path", file), ("@json", payloadJson));
         var id = SqlInteger.RequireInt64(insert.ExecuteScalar());
         var rev = Bump(conn, tx);
+        // OUTPUT is not an authoritative persisted after-image. Verify the physical ID
+        // after the last write (including revision triggers), in the same transaction.
+        using (var proof = Command(conn, tx, """
+            SELECT id,object_id,kind,[file],[data] FROM dbo.access_lists WHERE id=@id
+            """, ("@id", id)))
+        using (var reader = proof.ExecuteReader())
+        {
+            if (ReadMatchingExportReceipt(reader, objectId, kind, file, payloadJson) != id)
+                throw new DBConcurrencyException("Не подтверждена точная запись экспорта.");
+        }
         tx.Commit();
         return (id, rev);
     }
 
-    public bool WasRegistered(long objectId, Guid operationId)
+    public bool WasRegistered(long objectId, string kind, string file, string payloadJson, Guid operationId)
     {
+        if (kind is not ("list" or "order") || operationId == Guid.Empty)
+            throw new ArgumentException("Неизвестный тип экспорта или пустой идентификатор операции.");
+        if (System.Transactions.Transaction.Current is not null)
+            throw new InvalidOperationException("Подтверждение регистрации требует независимого чтения после COMMIT.");
         using var conn = Open();
-        using var cmd = Command(conn, null, """
-            SELECT COUNT_BIG(*) FROM dbo.access_lists
-            WHERE object_id=@oid AND JSON_VALUE(CASE WHEN ISJSON([data])=1 THEN [data] ELSE N'{}' END,
-                '$.OperationId')=@operation
-            """, ("@oid", objectId), ("@operation", operationId.ToString()));
-        return SqlInteger.RequireInt64(cmd.ExecuteScalar()) > 0;
+        return FindExportReceipt(conn, null, objectId, kind, file, payloadJson, operationId).HasValue;
     }
 }

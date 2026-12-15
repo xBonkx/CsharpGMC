@@ -88,6 +88,43 @@ public sealed class PeopleMutationLifecycleTests
         Assert.Equal(expected, GmcSmeta.Core.Db.SqlServerPeopleAccess.MatchesExportReceipt(
             storedFile, storedPayload, file, payload));
 
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("zero-id")]
+    [InlineData("other-object")]
+    [InlineData("other-kind")]
+    [InlineData("case-kind")]
+    [InlineData("other-file")]
+    [InlineData("other-payload")]
+    [InlineData("null-file")]
+    [InlineData("null-payload")]
+    public void ExactExportReceiptRequiresOneNativeRow(string scenario)
+    {
+        using var table = new System.Data.DataTable();
+        table.Columns.Add("id", typeof(long));
+        table.Columns.Add("object_id", typeof(long));
+        table.Columns.Add("kind", typeof(string));
+        table.Columns.Add("file", typeof(string));
+        table.Columns.Add("data", typeof(string));
+        if (scenario != "missing")
+            table.Rows.Add(scenario == "zero-id" ? 0L : 42L,
+                scenario == "other-object" ? 8L : 7L,
+                scenario == "other-kind" ? "list" : scenario == "case-kind" ? "ORDER" : "order",
+                scenario == "null-file" ? (object)DBNull.Value : scenario == "other-file" ? "B" : "A",
+                scenario == "null-payload" ? (object)DBNull.Value : scenario == "other-payload" ? "other" : "snapshot");
+        if (scenario == "duplicate")
+            table.Rows.Add(43L, 7L, "order", "A", "snapshot");
+        using var reader = table.CreateDataReader();
+        if (scenario is "valid" or "missing")
+            Assert.Equal<long?>(scenario == "valid" ? 42L : null,
+                GmcSmeta.Core.Db.SqlServerPeopleAccess.ReadMatchingExportReceipt(reader, 7L, "order", "A", "snapshot"));
+        else
+            Assert.Throws<InvalidOperationException>(() =>
+                GmcSmeta.Core.Db.SqlServerPeopleAccess.ReadMatchingExportReceipt(reader, 7L, "order", "A", "snapshot"));
+    }
+
     [Fact]
     public void PeopleSqlMutationGuardRejectsBlankRevisionAndChecksReceiptBeforeInsert()
     {
@@ -120,12 +157,19 @@ public sealed class PeopleMutationLifecycleTests
         Assert.Contains("birth=CASE WHEN DATALENGTH(birth)=0 THEN @birth ELSE birth END", import);
         var register = sql[sql.IndexOf("public (long Id, string Revision) RegisterExport(", StringComparison.Ordinal)..];
         var revision = register.IndexOf("CheckRevision(conn, tx, expectedRevision)", StringComparison.Ordinal);
-        var receipt = register.IndexOf("!MatchesExportReceipt(", StringComparison.Ordinal);
+        var receipt = register.IndexOf("FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId)", StringComparison.Ordinal);
         var insert = register.IndexOf("INSERT dbo.access_lists", StringComparison.Ordinal);
-        Assert.True(revision >= 0 && revision < receipt && receipt < insert);
-        Assert.Contains("SELECT id,[file],[data] FROM dbo.access_lists WITH (UPDLOCK,HOLDLOCK)", register);
-        Assert.Contains("WHERE object_id=@oid AND kind=@kind", register);
-        Assert.Contains("Обнаружены дубли записи экспорта", register);
+        var bump = register.IndexOf("var rev = Bump(conn, tx);", insert, StringComparison.Ordinal);
+        var proof = register.IndexOf("ReadMatchingExportReceipt(reader, objectId, kind, file, payloadJson) != id", StringComparison.Ordinal);
+        var commit = register.IndexOf("tx.Commit();", StringComparison.Ordinal);
+        Assert.True(revision >= 0 && revision < receipt && receipt < insert && insert < bump && bump < proof && proof < commit);
+        Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", sql);
+        Assert.Contains("WITH (READCOMMITTEDLOCK)", sql);
+        Assert.Contains("WHERE object_id=@oid AND kind=@kind", sql);
+        Assert.Contains("Обнаружены дубли записи экспорта", sql);
+        Assert.Contains("FROM dbo.access_lists WHERE id=@id", register);
+        Assert.Contains("FindExportReceipt(conn, null, objectId, kind, file, payloadJson, operationId).HasValue", register);
+        Assert.Contains("System.Transactions.Transaction.Current is not null", register);
     }
 
     [Theory]
