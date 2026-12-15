@@ -39,6 +39,20 @@ public sealed class CostSummaryReadCancellationSourceTests
         Assert.Contains("if (!CanPublish())", method[enable..]);
         Assert.Contains("if (selectedChanged && _attached && generation == _loadGeneration)", method[enable..]);
         Assert.Contains("if (selectedChanged && _attached) _ = ReloadAsync();", method);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var smr = File.ReadAllText(Path.Combine(app, "CostSummaryPane.Smr.cs"));
+        Assert.Contains("generation == _loadGeneration && CostTabs.SelectedIndex == 1", smr);
+        Assert.Contains("ReplaceCostRows(SmrWorkGrid, work);\n        if (!IsCurrent() || !ReferenceEquals(SmrWorkGrid.ItemsSource, work)) return;", smr);
+        Assert.Contains("ReferenceEquals(SmrExpenseGrid.ItemsSource, articles)", smr);
+        Assert.Contains("if (!OwnsRows()) return;\n        SmrModeCaption.Text", smr);
+        Assert.Contains("if (!OwnsRows()) return;\n            if ((string?)item.Tag == mode)", smr);
+        var total = File.ReadAllText(Path.Combine(app, "CostSummaryWindow.Totals.cs"));
+        Assert.Contains("generation == _loadGeneration && CostTabs.SelectedIndex == 3", total);
+        Assert.Contains("bool OwnsRows() => IsCurrent() && ReferenceEquals(TotalsGrid.ItemsSource, items)", total);
+        Assert.Contains("if (!OwnsRows()) return;\n        TotMarginValue.Text", total);
+        Assert.Contains("if (OwnsRows()) _totalsData = d;", total);
+        Assert.True(total.IndexOf("ReplaceCostRows(TotalsGrid, items);", StringComparison.Ordinal) <
+            total.IndexOf("_totalsData = d;", StringComparison.Ordinal));
         Assert.Contains("owner.ReloadAsync(); // includes failed/unknown COMMIT; never replay the write", code);
         foreach (var owner in new[] { "EstimateView.CostTotals.cs", "CostSummaryWindow.Totals.cs" })
         {
