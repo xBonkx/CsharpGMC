@@ -95,7 +95,7 @@ public partial class EstimateView
     {
         if (_estimate is not { } document || _scopedCursor is not { IsPartial: false } cursor ||
             _scopedReadNonce is not { } nonce || !ScopedCellInputReady(document, row, field) ||
-            prepared.Intent.ProtocolEpoch != cursor.ProtocolEpoch)
+            !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
             return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString,
             _inlineStagesOn ? _inlineStagesData : null);
