@@ -770,6 +770,10 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         var noteColumns = ",note_before nvarchar(max) NULL" + (note is null ? "" : ",note_after nvarchar(max) NULL");
         var noteOutput = ",deleted.transport_note" + (note is null ? "" : ",inserted.transport_note");
         var noteSelect = note is null ? "" : ",note_before,note_after";
+        // Schema28 has no contract discount column. Preserve its original
+        // physical projection; only the schema32 route can witness discount.
+        var discountOutput = FixtureNonce is null ? ",CAST(NULL AS float)" : ",deleted.discount_percent";
+        var discountSelect = FixtureNonce is null ? ",CAST(NULL AS float)," : ",c.discount_percent,";
         var protectedNote = note is null
             ? "CONVERT(bit,CASE WHEN (CONVERT(varbinary(max),c.transport_note)=CONVERT(varbinary(max),a.note_before) " +
                 "AND DATALENGTH(c.transport_note)=DATALENGTH(a.note_before)) OR (c.transport_note IS NULL AND a.note_before IS NULL) " +
@@ -779,12 +783,12 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             string.Join(",", actualColumns.Select(c => c + " float NULL")) +
             ",locked_before bit NULL,mode_before nvarchar(max) NULL,discount_before float NULL" + noteColumns + "); UPDATE dbo.contracts SET " +
             string.Join(",", setters) + " OUTPUT " + string.Join(",", output) +
-            ",deleted.locked,deleted.smr_mode,deleted.discount_percent" + noteOutput + " INTO @actual WHERE id=@id AND object_id=@object AND " +
+            ",deleted.locked,deleted.smr_mode" + discountOutput + noteOutput + " INTO @actual WHERE id=@id AND object_id=@object AND " +
             string.Join(" AND ", guards) + "; IF @@ROWCOUNT<>1 THROW 51007,'Guarded totals article changed',1; " +
             "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES " +
             string.Join(",", audit) + "; IF @@ROWCOUNT<>" + audit.Count.ToString(CultureInfo.InvariantCulture) +
             " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before" + noteSelect +
-            ",a.discount_before,c.discount_percent," + protectedNote + " FROM @actual a JOIN dbo.contracts c ON c.id=@id;" +
+            ",a.discount_before" + discountSelect + protectedNote + " FROM @actual a JOIN dbo.contracts c ON c.id=@id;" +
             SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null,
                 original.LegalOwner is not null && !original.ExtendedOwner, original.ExtendedOwner) +
             (verifyActs ? SqlContractDiscountCommand.RatesSql(includeArticleDetails: verifyActDetails) : "") +
