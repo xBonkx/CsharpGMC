@@ -389,17 +389,18 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
 
+    internal bool MatchesReadbackOwner(SqlTotalsArticleOriginal observed) =>
+        original.SameIdentity(observed);
+
     private SqlTotalsArticleCommand(SqlTotalsArticleOriginal original, SqlWriteIntent intent, string? fixtureNonce = null)
     {
         FixtureNonce = fixtureNonce;
         this.original = original;
         Intent = intent;
-        var legalClient = original.LegalOwner is not null &&
-            intent.Changes.Any(change => SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&
-                SqlTotalsArticlePolicy.IsClient(article));
+        // Legal lifecycle already takes the same Agreement Membership /
+        // Aggregate and Contract State scopes exclusively. Keep these shared
+        // here; independent article fields on a main/annex remain compatible.
         scope = new(original.IdentityScopes()
-            .Concat(legalClient ? [new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, original.ContractId,
-                SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive)] : Array.Empty<SqlWriteScopeRequest>())
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
     }
