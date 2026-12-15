@@ -7,6 +7,7 @@ namespace GmcSmeta.Core.Db;
 /// <summary>Exact scalar encoding shared by request identity and transactional receipts.</summary>
 internal static class SqlWriteBinaryCodec
 {
+    private const int TextChunkUnits = 256;
     internal const int MaxTextLength = 1_000_000;
     internal const int MaxItems = 100_000;
     internal const int MaxPayloadBytes = 16 * 1024 * 1024;
@@ -122,13 +123,18 @@ internal static class SqlWriteBinaryCodec
         writer.Write(text.Length);
         // Preserve exact UTF-16 code units, including unpaired surrogates.
         // Chunking avoids a hash/stream call per character.
-        Span<byte> bytes = stackalloc byte[512];
+        Span<byte> bytes = stackalloc byte[TextChunkUnits * 2];
         for (var offset = 0; offset < text.Length;)
         {
-            var count = Math.Min(bytes.Length / 2, text.Length - offset);
-            for (var index = 0; index < count; index++)
-                BinaryPrimitives.WriteUInt16LittleEndian(bytes.Slice(index * 2, 2), text[offset + index]);
-            writer.Write(bytes[..(count * 2)]);
+            var count = Math.Min(TextChunkUnits, text.Length - offset);
+            if (BitConverter.IsLittleEndian)
+                writer.Write(MemoryMarshal.AsBytes(text.AsSpan(offset, count)));
+            else
+            {
+                for (var index = 0; index < count; index++)
+                    BinaryPrimitives.WriteUInt16LittleEndian(bytes.Slice(index * 2, 2), text[offset + index]);
+                writer.Write(bytes[..(count * 2)]);
+            }
             offset += count;
         }
     }
@@ -195,7 +201,7 @@ internal static class SqlWriteBinaryCodec
         var count = ReadTextLength(reader, MaxTextLength);
         if (expected.Value is not string text || text.Length != count)
             throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
-        Span<char> scratch = stackalloc char[256];
+        Span<char> scratch = stackalloc char[TextChunkUnits];
         for (var offset = 0; offset < count;)
         {
             var length = Math.Min(scratch.Length, count - offset);
