@@ -52,13 +52,18 @@ internal sealed partial class SqlActExtraCommand
         {
             var after=ReadFormulaEvidence(conn,tx,header,Edits.Select(e=>e.Before).ToArray(),
                 Edits.Where(e=>e.Position.Extra).ToDictionary(e=>e.Position.Id,e=>e.Position.SystemId),default);
+            RequireAfter(after);
+            return after;
+        }
+
+        internal void RequireAfter(FormulaDeletionEvidence after)
+        {
             var expectedPositions=Evidence.Positions.Select(ExpectedPosition).OfType<Position>();
-            var expectedLineIds=Edits.Where(e=>e.AfterLine is not null).Select(e=>e.Before.Id).Order();
+            var expectedLineIds=Evidence.ExistingLineIds.Where(id=>!byLine.TryGetValue(id,out var edit) || edit.AfterLine is not null);
             if(!after.Positions.SequenceEqual(expectedPositions) ||
                 !after.Peers.SequenceEqual(Evidence.Peers) ||
                 !after.ExistingLineIds.SequenceEqual(expectedLineIds) || after.ProtectedLinks!=Evidence.ProtectedLinks)
-                throw new InvalidDataException("Пересчёт при удалении доппозиции изменил непредусмотренные строки или связи.");
-            return after;
+                throw new InvalidDataException("Пересчёт формул изменил непредусмотренные строки или связи.");
         }
     }
 
@@ -73,7 +78,7 @@ internal sealed partial class SqlActExtraCommand
         ORDER BY sh.id;
         """;
 
-    private static FormulaDeletionEvidence ReadFormulaEvidence(SqlConnection conn,SqlTransaction tx,
+    internal static FormulaDeletionEvidence ReadFormulaEvidence(SqlConnection conn,SqlTransaction tx,
         SqlActChargeOriginal header,IReadOnlyList<Line> lines,IReadOnlyDictionary<long,long>? extraSystems,
         CancellationToken token,IReadOnlySet<long>? ordinarySources=null)
     {
@@ -143,6 +148,16 @@ internal sealed partial class SqlActExtraCommand
         if(evidence.Positions.Count!=selected.Length ||
             !evidence.ExistingLineIds.SequenceEqual(selected.Select(l=>l.Id).Order()))
             throw new SqlWriteDependencyException("Состав зависимых строк изменился.");
+        return BuildFormulaPlan(lines,sources,updates,evidence,token);
+    }
+
+    // Both zero-input deletion and ordinary quantity graphs use the same
+    // native aggregate, reference and protected-link validation.
+    internal static FormulaDeletionPlan BuildFormulaPlan(IReadOnlyList<Line> lines,IReadOnlySet<long> sources,
+        IReadOnlyList<(long PositionId,decimal Qty,string Formula,bool FromEdit)> updates,
+        FormulaDeletionEvidence evidence,CancellationToken token=default)
+    {
+        var byPosition=lines.ToDictionary(l=>l.PositionId);
         var positions=evidence.Positions.ToDictionary(p=>p.Id);
         var peers=evidence.Peers.ToLookup(p=>p.Line.PositionId);
         var edits=new List<FormulaDeletionEdit>(updates.Count);
