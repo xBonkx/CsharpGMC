@@ -28,7 +28,7 @@ public sealed class SqlNoteWriteBaseline
     internal string SystemName { get; }
 
     internal static string RequireTextField(string field, bool schema32Fixture) =>
-        field == "note" || schema32Fixture && field is ("cost_color" or "cost_note" or "basis")
+        field == "note" || schema32Fixture && field is ("cost_color" or "cost_note" or "basis" or "name" or "unit")
             ? field : throw new ArgumentException("Unsupported scoped text field.", nameof(field));
 
     internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
@@ -58,7 +58,9 @@ public sealed class SqlNoteWriteBaseline
         Schema32Fixture = original.Schema32Fixture;
         Field = projectedField is null ? original.Field : RequireTextField(projectedField, Schema32Fixture);
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
-        SystemId = original.SystemId; ObjectId = original.ObjectId; ParentId = original.ParentId; Name = original.Name; Unit = original.Unit;
+        SystemId = original.SystemId; ObjectId = original.ObjectId; ParentId = original.ParentId;
+        Name = projectedField is null && original.Field == "name" ? after : original.Name;
+        Unit = projectedField is null && original.Field == "unit" ? after : original.Unit;
         CatalogId = original.CatalogId; Form = original.Form; ContractName = original.ContractName; SystemName = original.SystemName; OriginalNote = after;
     }
 
@@ -134,10 +136,10 @@ public sealed class SqlNoteWriteBaseline
             var basis = SqlServerDatabase.NormalizeBasis(input);
             return OriginalNote.Value is null && basis.Length == 0 ? OriginalNote : SqlWriteValue.From(basis);
         }
-        var problem = SqlServerDatabase.ValidateCellInput("note", input, out _, out var trimmed, out _);
+        var problem = SqlServerDatabase.ValidateCellInput(Field is "name" or "unit" ? Field : "note", input, out _, out var trimmed, out _);
         if (problem is not null) throw new ArgumentException(problem, nameof(input));
         // Preserve the existing no-op semantics of an empty edit over a SQL NULL note.
-        return OriginalNote.Value is null && trimmed.Length == 0 ? OriginalNote : SqlWriteValue.From(trimmed);
+        return Field == "note" && OriginalNote.Value is null && trimmed.Length == 0 ? OriginalNote : SqlWriteValue.From(trimmed);
     }
 
     /// <summary>
@@ -161,6 +163,14 @@ public sealed class SqlNoteWriteBaseline
     // text value, retaining exact NULL, field policy and shared identity values.
     internal SqlNoteWriteBaseline WithProjectedText(SqlDataReader reader, string field, int ordinal) =>
         new(this, Value(reader, ordinal), field);
+
+    // Reuse already decoded native identity values; no duplicate strings or SQL columns.
+    internal SqlNoteWriteBaseline WithProjectedIdentityText(string field) => field switch
+    {
+        "name" => new(this, Name, field),
+        "unit" => new(this, Unit, field),
+        _ => throw new ArgumentException("Exact identity text field required.",nameof(field))
+    };
 
     internal IEnumerable<SqlWriteExpectation> Dependencies(bool requireUnsigned = true, bool requireInEstimate = false)
     {

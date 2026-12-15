@@ -22,6 +22,8 @@ internal static class SqlPositionFeedProjection
     internal static SqlPositionFeedFields GroupFor(string field) => field switch
     {
         "note" => SqlPositionFeedFields.Note,
+        // An identity change invalidates every group/field projection for this row.
+        "name" or "unit" => SqlPositionFeedFields.All,
         "purchase_price" or "formula_purchase_price" => SqlPositionFeedFields.PurchasePrice,
         "qty" or "formula_qty" => SqlPositionFeedFields.Quantity,
         "price" or "formula_price" => SqlPositionFeedFields.SalePrice,
@@ -67,6 +69,8 @@ internal static class SqlPositionFeedProjection
                         SqlPositionNumericPolicy.HasFormula(field) ? map : SqlWriteValue.From(null), field));
             if (includeEstimateFields)
             {
+                additionalText.Add(identity.WithProjectedIdentityText("name"));
+                additionalText.Add(identity.WithProjectedIdentityText("unit"));
                 if (SqlPurchasePriceOriginal.IsPlainManualArea(reader, 20, textBudget))
                     numbers.Add(new(identity, SqlWriteValue.From(reader.IsDBNull(19) ? null : reader.GetDouble(19)),
                         SqlWriteValue.From(null), SqlPositionNumericField.ManualArea));

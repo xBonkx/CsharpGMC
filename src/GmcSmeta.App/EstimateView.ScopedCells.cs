@@ -17,7 +17,7 @@ public partial class EstimateView
             if (target.Entity != SqlWriteEntity.Position) return false;
             if (target.Field == "note")
                 return Notes.TryGetValue(target.Id, out var note) && change.After.Equals(note.OriginalNote);
-            if (target.Field is "cost_color" or "basis" or "cost_note")
+            if (target.Field is "cost_color" or "basis" or "cost_note" or "name" or "unit")
                 return AdditionalText.TryGetValue((target.Id, target.Field), out var text) &&
                     change.After.Equals(text.OriginalNote);
             var formula = target.Field.StartsWith("formula_", StringComparison.Ordinal);
@@ -234,6 +234,7 @@ public partial class EstimateView
                 var requiredNumbers = batch.Count * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
                 var requiredNotes = (fields & SqlPositionFeedFields.Note) != 0 ? batch.Count : 0;
                 if (projection.Notes.Count != requiredNotes || projection.Numbers.Count < requiredNumbers ||
+                    (includeEstimateFields && projection.AdditionalText.Count(t => t.Field is "name" or "unit") != batch.Count * 2) ||
                     (!includeEstimateFields && projection.Numbers.Count != requiredNumbers) ||
                     ((includeEstimateFields || includeCostNote) &&
                         projection.AdditionalText.Count(t => t.Field == "cost_color") != batch.Count) ||
@@ -272,7 +273,7 @@ public partial class EstimateView
                 row.GroupMemberIds.Count <= SqlPurchasePriceWriteCommand.MaxPositions &&
                 row.GroupMemberIds.All(id => originals.Numbers.ContainsKey((id, field)));
         return field == "note" ? originals.Notes.ContainsKey(row.Id) :
-            field == "basis" ? originals.AdditionalText.ContainsKey((row.Id, field)) :
+            field is "basis" or "name" or "unit" ? originals.AdditionalText.ContainsKey((row.Id, field)) :
             originals.Numbers.ContainsKey((row.Id, field));
     }
 
@@ -329,7 +330,7 @@ public partial class EstimateView
             if (EstimateEditorPolicy.IsMixedPricePlaceholder(row.IsGroup, field, input)) return true;
             var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
             SqlWritePreparedCommand prepared;
-            if (field is "note" or "basis")
+            if (field is "note" or "basis" or "name" or "unit")
             {
                 var original = _scopedCellBurst?.Text.GetValueOrDefault((row.Id, field))
                     ?? (field == "note" ? originals.Notes[row.Id] : originals.AdditionalText[(row.Id, field)]);

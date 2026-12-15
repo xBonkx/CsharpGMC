@@ -415,7 +415,8 @@ internal static class SqlPlainPositionRead
         now.Schema32Fixture == before.Schema32Fixture &&
         now.ProtocolEpoch == before.ProtocolEpoch && now.SystemId == before.SystemId && now.ObjectId == before.ObjectId &&
         now.ContractId == before.ContractId && now.PositionId == before.PositionId &&
-        now.Name.Equals(before.Name) && now.Unit.Equals(before.Unit) &&
+        (before.Field == "name" || now.Name.Equals(before.Name)) &&
+        (before.Field == "unit" || now.Unit.Equals(before.Unit)) &&
         now.CatalogId.Equals(before.CatalogId) && now.Form.Equals(before.Form);
 
     internal static IEnumerable<SqlWriteScopeRequest> IdentityScopes(SqlNoteWriteBaseline original) => [

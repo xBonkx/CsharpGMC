@@ -33,6 +33,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         field = this.originals[0].Field;
         if (this.originals.Any(o => o.Field != field))
             throw new ArgumentException("A text group requires one exact field.");
+        if ((field is "name" or "unit") && (this.originals.Length != 1 || displayGroup is not null))
+            throw new ArgumentException("Identity text uses the existing single-row editor, not a displayed group write.");
         Array.Sort(this.originals, (a, b) => a.PositionId.CompareTo(b.PositionId));
         Kind = kind;
         this.exactHistory = exactHistory;
@@ -100,7 +102,13 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     {
         RequireIntent(intent);
         return new(originals.SelectMany(DomainScopes).Concat(intent.Expectations.Select(e => new SqlWriteScopeRequest(
-            new(e.Target.Entity, e.Target.Id, SqlWriteScopeRole.Field, e.Target.Field), SqlWriteLockMode.Shared))));
+            new(e.Target.Entity, e.Target.Id, SqlWriteScopeRole.Field, e.Target.Field), SqlWriteLockMode.Shared)))
+            // SqlCostGroupOriginal requires this existing fence for every writer
+            // that can move rows into/out of a group. Ordinary note edits retain Shared.
+            .Concat(originals.Where(o => (o.Field is "name" or "unit") &&
+                intent.Changes.Any(change => change.Target.Id == o.PositionId && !change.Expected.Equals(change.Desired)))
+                .Select(o => new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,o.ContractId,SqlWriteScopeRole.Membership),
+                    SqlWriteLockMode.Exclusive))));
     }
 
     private static IEnumerable<SqlWriteScopeRequest> DomainScopes(SqlNoteWriteBaseline original) =>
