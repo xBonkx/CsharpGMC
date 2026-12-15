@@ -240,7 +240,7 @@ public static partial class SqlServerStages
     // desired values plus canonical parent money afterwards.
     internal static IReadOnlyList<ParentMoneyPart>? RestoreStageMoneyCore(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, SqlStageTargetCommand.StageMoney wanted,
-        IReadOnlyDictionary<long, SqlWriteValue>? systems)
+        IReadOnlyDictionary<long, SqlWriteValue>? systems, bool restorePercent = false)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
         if (!HasSignedStage(conn, tx, fullId) || wanted.Id != stageId ||
@@ -249,10 +249,12 @@ public static partial class SqlServerStages
         if (systems is not null)
             WriteNativeStageSystemAmounts(conn, tx, stageId, systems.Select(entry =>
                 new KeyValuePair<long, double?>(entry.Key, (double?)entry.Value.Value)));
-        using var update = new SqlCommand("""
-            UPDATE dbo.contracts SET smr_mode=@mode,smr_amount=@smr,transport_amount=@tr
-            WHERE id=@id AND stage_of=@full AND stage_sum IS NULL AND locked=0 AND stage_rest=0;
-            """, conn, tx);
+        using var update = new SqlCommand(
+            "UPDATE dbo.contracts SET smr_mode=@mode,smr_amount=@smr,transport_amount=@tr" +
+            (restorePercent ? ",smr_percent=@percent" : "") +
+            " WHERE id=@id AND stage_of=@full AND stage_sum IS NULL AND locked=0 AND stage_rest=0;", conn, tx);
+        if (restorePercent)
+            update.Parameters.Add("@percent", SqlDbType.Float).Value = wanted.Percent.Value ?? DBNull.Value;
         update.Parameters.Add("@mode", SqlDbType.NVarChar, 16).Value = wanted.Mode.Value!;
         update.Parameters.Add("@smr", SqlDbType.Float).Value = wanted.Smr.Value ?? DBNull.Value;
         update.Parameters.Add("@tr", SqlDbType.Float).Value = wanted.Transport.Value ?? DBNull.Value;
