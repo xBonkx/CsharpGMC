@@ -160,6 +160,11 @@ public sealed class AgreementPdfHistorySourceTests
         var scope = GmcSmeta.Core.Db.SqlWriteExecutor.Prepare(first.Intent, first).DomainScope;
         Assert.True(scope.ConflictsWith(GmcSmeta.Core.Db.SqlWriteExecutor.Prepare(different.Intent, different).DomainScope));
         Assert.False(scope.ConflictsWith(GmcSmeta.Core.Db.SqlWriteExecutor.Prepare(other.Intent, other).DomainScope));
+        GmcSmeta.Core.Db.SqlWriteScopePlan ObjectEdit(long id) => new([
+            new(new(GmcSmeta.Core.Db.SqlWriteEntity.Object,id,GmcSmeta.Core.Db.SqlWriteScopeRole.Identity),
+                GmcSmeta.Core.Db.SqlWriteLockMode.Exclusive)]);
+        Assert.True(scope.ConflictsWith(ObjectEdit(basis.ObjectId)));
+        Assert.False(scope.ConflictsWith(ObjectEdit(basis.ObjectId + 1)));
         Assert.Throws<ArgumentException>(() => Command(basis, "bad"));
         Assert.Throws<ArgumentException>(() => GmcSmeta.Core.Db.SqlAgreementPdfRegisterCommand.Create(cs, nonce, basis,
             new("scan.pdf", Path.Combine(root, "scan.pdf"), new string('A', 64)), operation, session));
