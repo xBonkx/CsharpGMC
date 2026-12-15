@@ -1,3 +1,5 @@
+16.12.2026 — S-01 R59.06 PARTIAL: [PR #207](https://github.com/xBonkx/CsharpGMC/pull/207) — staged publication fence для закупочных отчётов; статус/счётчики без изменения. [Доказательства и остаток](S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026 — R58.06 (№ 040) PARTIAL / RELEASED: [PR #206 / 218f552d](https://github.com/xBonkx/CsharpGMC/pull/206) — КС-2: отдельная retention basis отображённой истории при полном/фоновом восстановлении, без нового SQL-запроса и replay; 21/21 static, 2076/2076 независимых JS случаев (не xUnit). SDK/SQL/WPF недоступны; прочие owners и живая приёмка открыты. [Доказательства](S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026 — R59.07 (№ 041) PARTIAL / RELEASED (s01-r5907-active-edit-1612-b8e3): [PR #205 / main 611929a3](https://github.com/xBonkx/CsharpGMC/pull/205) — focus-independent existing editor fence at EstimateView reload/cache transfer and delta entry/selection restore; mandatory readback/retry and explicit full publication preserved. 13/13 static checks, 5/5 main blobs; build/xUnit/live SQL/WPF unavailable. Remaining procurement/other owners and full publication fallback proof open. [Evidence](S1_REMAINING_STEPS_20261214.md).
