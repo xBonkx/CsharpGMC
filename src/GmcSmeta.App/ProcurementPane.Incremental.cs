@@ -271,13 +271,15 @@ public partial class ProcurementPane
             _contractId, ids, observed, _snapshotDay);
         if (!IsLoaded || attachment != _attachmentGeneration || generation != _reloadGeneration ||
             !ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(pending, _pendingScopedBuy) ||
+            !ReferenceEquals(observed, _scopedBuyHistoryCursor) ||
             _snapshotDay != DateTime.Today || delta is null ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false }) return false;
         if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(pending.Cursor))
         {
-            // Never revive an already disproved history after a second read.
-            _scopedBuyHistoryCursor = null;
+            // Preserve the last admitted watermark across failed readback.
+            // A full reload must not revive an earlier/different journal.
             ClearScopedBuyHistory();
+            _needsReloadAfterAttach = true;
             return false;
         }
         if (!TryPrepareBuyReplacements(delta.Rows, ids.Length, out var replacements)) return false;
