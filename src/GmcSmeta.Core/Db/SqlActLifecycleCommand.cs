@@ -65,7 +65,11 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.Act,h.ActId,"exists"),SqlWriteValue.From(true),SqlWriteValue.From(false))
             };
             var dependencies=h.Dependencies().Append(new(SqlActChargeCommand.Target(h),h.Value))
-                .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_snapshot"),SqlWriteValue.From(delete.Digest)));
+                .Concat(SqlActChargeOriginal.UnselectedFields([h.Field]).Select((field,index)=>
+                    new SqlWriteExpectation(new(SqlWriteEntity.Act,h.ActId,SqlActChargeOriginal.Column(field)),
+                        h.UnselectedAmounts[index])))
+                .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_snapshot"),SqlWriteValue.From(delete.Digest)))
+                .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_native_lines"),SqlWriteValue.From(delete.DeletionLinesDigest)));
             if(extraCascade is not null)
             {
                 dependencies=dependencies.Append(new(new(SqlWriteEntity.Act,h.ActId,"extra_deletion_snapshot"),
@@ -163,17 +167,70 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         return new(nonce,original,null,period with { Date=period.Date.Date,From=period.From.Date,To=period.To.Date },operation,session);
     }
 
+    // Keep an exact native witness in the displayed deletion snapshot. The
+    // normal sheet rounds doubles to six decimals and is not sufficient for
+    // an irreversible removal. Stream through the shared bounded codec.
+    internal static string ReadNativeDeletionLines(SqlConnection conn,SqlTransaction tx,long actId,int expectedCount,
+        CancellationToken token=default)
+    {
+        using var cmd=new SqlCommand("""
+            SELECT id,position_id,qty,qty_formula,price,work_price
+            FROM dbo.act_lines WHERE act_id=@act ORDER BY id
+            """,conn,tx);
+        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        var count=0;
+        try
+        {
+            var digest=SqlWriteFingerprint.ComputeEvidence(writer=>
+            {
+                SqlWriteBinaryCodec.Text(writer,"act-deletion-native-lines-v1");
+                writer.Write(actId);
+                writer.Write(expectedCount);
+                while(reader.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(++count>expectedCount)
+                        throw new SqlWriteDependencyException("Изменился исходный состав строк удаляемой КС-2.");
+                    writer.Write(SqlInteger.ReadInt64(reader,0));
+                    writer.Write(SqlInteger.ReadInt64(reader,1));
+                    for(var column=2;column<6;column++)
+                        SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(column)?null:reader.GetValue(column)));
+                }
+            });
+            if(count!=expectedCount || reader.NextResult())
+                throw new SqlWriteDependencyException("Изменился исходный состав строк удаляемой КС-2.");
+            token.ThrowIfCancellationRequested();
+            return digest;
+        }
+        catch(ArgumentException)
+        {
+            throw new SqlWriteDependencyException("Точный исходный состав строк КС-2 превышает допустимый формат операции.");
+        }
+    }
+
+    private static void RequireDeletionOriginal(SqlActSignatureCommand.Original displayed,SqlActSignatureCommand.Original current)
+    {
+        var h=displayed.Header;
+        if(current.Header.Identity!=h.Identity || current.Header.Identity.Signed ||
+            !current.Header.Value.Equals(h.Value) ||
+            !current.Header.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts) ||
+            current.Digest!=displayed.Digest || current.HasExtras!=displayed.HasExtras)
+            throw new SqlWriteDependencyException("КС изменилась после подтверждения удаления.");
+    }
+
     internal static Task<SqlActExtraCommand.DeletionCascade> CaptureDeletionExtrasAsync(string cs,string nonce,
-        SqlActSignatureCommand.Original displayed,CancellationToken token=default)=>
+        SqlActSignatureCommand.Original displayed,CancellationToken token=default,SqlWriteFeedCursor? displayedCursor=null)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var h=displayed.Header;
-            if(!displayed.HasExtras || SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=h.Identity.Epoch)
+            if(!displayed.HasExtras || SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayedCursor).ProtocolEpoch!=h.Identity.Epoch)
                 throw new SqlWriteDependencyException("Изменился контекст удаления КС.");
             var current=SqlActSignatureCommand.Read(conn,tx,h.Identity.ContractId,h.ActId,ct,includeAudit:false);
-            if(current.Header.Identity!=h.Identity || !current.Header.Value.Equals(h.Value) ||
-                current.Digest!=displayed.Digest || !current.HasExtras || current.Header.Identity.Signed)
-                throw new SqlWriteDependencyException("Отображаемая КС изменилась. Подтвердите удаление заново.");
+            RequireDeletionOriginal(displayed,current);
+            if(displayed.DeletionLinesDigest!=ReadNativeDeletionLines(conn,tx,h.ActId,displayed.LineCount,ct))
+                throw new SqlWriteDependencyException("Изменились точные исходные строки удаляемой КС-2.");
             return SqlActExtraCommand.ReadDeletionCascade(conn,tx,h.Identity.ContractId,h.ActId,token:ct);
         },token);
 
@@ -182,6 +239,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     {
         ArgumentNullException.ThrowIfNull(original);
         if(original.Header.Identity.Signed) throw new ArgumentException("Подписанный акт удалить нельзя.");
+        if(original.DeletionLinesDigest is null)
+            throw new SqlWriteDependencyException("Нет точного исходного состава строк удаляемой КС-2.");
         if(original.HasExtras!=(extraCascade is not null))
             throw new SqlWriteDependencyException("Удаление целого акта с доппозициями требует подтверждённого состава каскада.");
         return new(nonce,null,original,null,operation,session,extraCascade);
@@ -282,9 +341,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         {
             var h=deletion!.Header;
             var current=SqlActSignatureCommand.Read(conn,tx,h.Identity.ContractId,h.ActId,includeAudit:false);
-            if(current.Header.Identity!=h.Identity || current.Header.Identity.Signed ||
-                !current.Header.Value.Equals(h.Value) || current.Digest!=deletion.Digest || current.HasExtras!=deletion.HasExtras)
-                throw new SqlWriteDependencyException("КС изменилась после подтверждения удаления.");
+            RequireDeletionOriginal(deletion,current);
+            if(deletion.DeletionLinesDigest!=ReadNativeDeletionLines(conn,tx,h.ActId,deletion.LineCount))
+                throw new SqlWriteDependencyException("Изменились точные исходные строки удаляемой КС-2.");
             if(extraCascade is not null && SqlActExtraCommand.ReadDeletionCascade(conn,tx,h.Identity.ContractId,h.ActId).Digest!=extraCascade.Digest)
                 throw new SqlWriteDependencyException("Состав доппозиций изменился после подтверждения удаления.");
             SqlServerKsExplicitGroups.DraftDeletionPlan? plan=null;
