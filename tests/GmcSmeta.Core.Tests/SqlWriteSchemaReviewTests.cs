@@ -57,6 +57,15 @@ public sealed class SqlWriteSchemaReviewTests
         {
             var shape = (c.Table,c.Column) switch
             {
+                ("meta","key") => (128,false),
+                ("objects","archived") or ("contracts","stage_rest") or ("agreements","archived") => (1,false),
+                ("contracts","object_id") or ("systems","contract_id") or ("positions","system_id") or
+                    ("agreements","object_id") or ("companies","id") or
+                    ("agreement_migration_links","document_id") or ("agreement_migration_links","agreement_id") => (8,false),
+                ("contracts","company_id") or ("contracts","base_contract_id") or ("contracts","stage_of") or
+                    ("positions","parent_id") or ("positions","stage_src") or ("positions","catalog_item_id") or
+                    ("agreements","company_id") => (8,true),
+                ("companies","name") => (510,false),
                 ("contracts","agreement_id") => (8,true),
                 ("contracts","locked") => (1,false),
                 ("contracts","locked_by") => (128,false),
@@ -102,13 +111,14 @@ public sealed class SqlWriteSchemaReviewTests
                 ("attachments","is_primary") or ("agreement_files","signed") => (1,false),
                 ("agreement_files","file_address") => (4000,false),
                 ("agreement_files","sha256") => (32,false),
-                ("agreement_files","created_utc") => (8,false),
+                ("agreement_files","created_utc") or ("attachments","added_at") or ("trash","deleted_at") or
+                    ("change_log","ts") or ("procurement","updated_at") => (8,false),
                 ("change_log","entity_id") or ("change_log","contract_id") or ("change_log","object_id") => (8,true),
                 _ when c.Table=="act_lines" => (8,false),
                 _ when c.Type == "float" => (8,true),
                 _ => (-1,false)
             };
-            return new Column(c.Table,c.Column,c.Type,shape.Item1,c.Type=="float"?53:0,(c.Table,c.Column) is ("contracts","locked_at") or ("agreement_files","created_utc") ? 7 : 0,shape.Item2,false,false,null,false);
+            return new Column(c.Table,c.Column,c.Type,shape.Item1,c.Type=="float"?53:0,c.Type=="datetime2" ? 7 : 0,shape.Item2,false,false,null,false);
         }).ToArray();
     }
 
@@ -121,11 +131,17 @@ public sealed class SqlWriteSchemaReviewTests
     ];
 
     private static IndexColumn[] Keys() =>
-        new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers", "acts", "act_lines",
+        new[] { "objects", "contracts", "systems", "positions", "agreements", "companies", "procurement", "suppliers", "acts", "act_lines",
             "tags", "trash", "attachments", "agreement_files", "change_log" }
-            .Select(t => new IndexColumn(t,"pk","id",1,true,true,false,false,false))
-            .Append(new IndexColumn("procurement","uq_position","position_id",1,false,true,false,false,false))
-            .Append(new IndexColumn("tags","uq_key","key",1,false,true,false,false,false)).ToArray();
+            .Select(t => new IndexColumn(t,"pk","id",1,true,true,false,false,false) { DiskBasedRowstore = true })
+            .Concat(new[]
+            {
+                new IndexColumn("meta","pk","key",1,true,true,false,false,false),
+                new IndexColumn("agreement_migration_links","pk","document_id",1,true,true,false,false,false),
+                new IndexColumn("procurement","uq_position","position_id",1,false,true,false,false,false),
+                new IndexColumn("suppliers","uq_name","name",1,false,true,false,false,false),
+                new IndexColumn("tags","uq_key","key",1,false,true,false,false,false)
+            }.Select(i => i with { DiskBasedRowstore = true })).ToArray();
 
     [Theory]
     [InlineData("missing", "Missing or incompatible column")]
@@ -164,6 +180,65 @@ public sealed class SqlWriteSchemaReviewTests
         Assert.Contains(message + ": agreement_files.created_utc", Assess(Healthy(), columns, Composite(), Keys(), []));
         Assert.Throws<InvalidOperationException>(() =>
             RequireSyntheticInstallShape(new Report(Healthy(), columns, Composite(), Keys(), [], [])));
+    }
+
+    [Theory]
+    [InlineData("meta","key",126,false,0)]
+    [InlineData("meta","key",-1,false,0)]
+    [InlineData("meta","key",128,true,0)]
+    [InlineData("meta","value",256,false,0)]
+    [InlineData("contracts","object_id",8,true,0)]
+    [InlineData("positions","parent_id",8,false,0)]
+    [InlineData("agreements","archived",1,true,0)]
+    [InlineData("agreement_migration_links","document_id",8,true,0)]
+    [InlineData("attachments","added_at",8,false,6)]
+    [InlineData("trash","deleted_at",8,false,5)]
+    [InlineData("change_log","ts",8,true,7)]
+    [InlineData("procurement","updated_at",8,false,6)]
+    public void StructuralAndServiceOriginalsRequireNativeStorage(string table, string name, int length, bool nullable, int scale)
+    {
+        var report = new Report(Healthy(), Columns(), Composite(), Keys(), [], []);
+        RequireSyntheticInstallShape(report);
+        var invalid = report.Columns.Select(c => c.Table == table && c.Name == name
+            ? c with { Length=length, Nullable=nullable, Scale=scale } : c).ToArray();
+        Assert.Contains(Assess(report.Environment, invalid, report.ForeignKeys, report.Indexes, report.Triggers),
+            b => b.StartsWith("Unreviewed", StringComparison.Ordinal) && b.EndsWith(table+"."+name, StringComparison.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report with { Columns=invalid }));
+    }
+
+    [Theory]
+    [InlineData("meta","key","metadata key identity")]
+    [InlineData("agreement_migration_links","document_id","agreement migration document identity")]
+    [InlineData("suppliers","name","supplier name identity")]
+    [InlineData("companies","id","primary identity: companies")]
+    public void ServiceIdentityRequiresAnEnforcedDiskBasedSingleColumnKey(string table, string column, string reason)
+    {
+        var report = new Report(Healthy(), Columns(), Composite(), Keys(), [], []);
+        RequireSyntheticInstallShape(report);
+        bool Target(IndexColumn i) => i.Table == table && i.Column == column;
+        var target = Assert.Single(report.Indexes.Where(Target));
+        foreach (var invalid in new[]
+        {
+            report.Indexes.Where(i => !Target(i)).ToArray(),
+            report.Indexes.Select(i => Target(i) ? i with { DiskBasedRowstore=false } : i).ToArray(),
+            report.Indexes.Select(i => Target(i) ? i with { Disabled=true } : i).ToArray(),
+            report.Indexes.Select(i => Target(i) ? i with { Filtered=true } : i).ToArray(),
+            report.Indexes.Select(i => Target(i) ? i with { Hypothetical=true } : i).ToArray(),
+            report.Indexes.Append(target with { Column="other", Ordinal=2 }).ToArray(),
+            report.Indexes.Select(i => Target(i) ? i with { Included=true } : i).ToArray()
+        })
+        {
+            Assert.Contains(Assess(report.Environment, report.Columns, report.ForeignKeys, invalid, report.Triggers),
+                b => b.Contains(reason, StringComparison.Ordinal));
+            Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report with { Indexes=invalid }));
+        }
+        // INCLUDE columns are not part of uniqueness. Neither is the wider
+        // nvarchar key capacity an incompatibility for a bounded input.
+        RequireSyntheticInstallShape(report with
+        {
+            Indexes=report.Indexes.Append(target with { Column="included", Ordinal=0, Included=true }).ToArray(),
+            Columns=report.Columns.Select(c => (c.Table,c.Name)==("meta","key") ? c with { Length=512 } : c).ToArray()
+        });
     }
 
     [Fact]
