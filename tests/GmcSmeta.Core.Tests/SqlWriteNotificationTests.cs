@@ -80,6 +80,12 @@ public sealed class SqlWriteNotificationTests
         Assert.Throws<InvalidDataException>(() => Decode(payload, owner: Guid.NewGuid()));
         Assert.Throws<EndOfStreamException>(() => Decode(payload[..^1]));
         Assert.Throws<InvalidDataException>(() => Decode([.. payload, 0]));
+        // A forged in-range count must not allocate a huge target array from a tiny payload.
+        var impossibleCount = payload.ToArray();
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(impossibleCount.AsSpan(84, 4), 100_000);
+        Assert.Throws<EndOfStreamException>(() => Decode(impossibleCount));
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(impossibleCount.AsSpan(84, 4), 100_001);
+        Assert.Throws<InvalidDataException>(() => Decode(impossibleCount));
         var badVersion = payload.ToArray(); badVersion[0] = 100;
         Assert.Throws<InvalidDataException>(() => Decode(badVersion));
         // Header 88 + entity/id/length 16. The v1 writer always emits lowercase fields.

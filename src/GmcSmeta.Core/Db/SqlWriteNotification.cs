@@ -25,7 +25,7 @@ internal static class SqlWriteNotificationCodec
 
     private static (int Size, int Count) Measure(SqlWriteReceipt receipt)
     {
-        var size = 88; // v1 header, including the protocol epoch
+        var size = SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch: true);
         var count = 0;
         foreach (var change in receipt.Changes)
         {
@@ -79,8 +79,7 @@ internal static class SqlWriteNotificationCodec
         using var reader = new BinaryReader(buffer);
         if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, Version, operation, session, epoch, fingerprint))
             throw new InvalidDataException("Notification identity, epoch or version mismatch.");
-        var count = reader.ReadInt32();
-        if (count is < 0 or > SqlWriteBinaryCodec.MaxItems) throw new InvalidDataException("Notification target count invalid.");
+        var count = SqlWriteBinaryCodec.ReadJournalCount(reader, SqlWriteBinaryCodec.MinTargetSize);
         var targets = new SqlWriteTarget[count];
         var distinct = new HashSet<SqlWriteTarget>();
         for (var index = 0; index < count; index++)

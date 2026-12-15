@@ -9,6 +9,24 @@ internal static class SqlWriteBinaryCodec
     internal const int MaxTextLength = 1_000_000;
     internal const int MaxItems = 100_000;
     internal const int MaxPayloadBytes = 16 * 1024 * 1024;
+    // Entity (int32), ID (int64), field length (int32), at least one UTF-16 code unit.
+    internal const int MinTargetSize = 4 + 8 + 4 + 2;
+
+    // Version + operation + session + optional epoch + SHA-256 + target count.
+    internal static int JournalHeaderSize(bool includesEpoch) => 4 + 16 + 16 + (includesEpoch ? 16 : 0) + 32 + 4;
+
+    internal static int ReadJournalCount(BinaryReader reader, int minEntrySize, int? expectedCount = null)
+    {
+        var count = reader.ReadInt32();
+        if (count < 0 || count > MaxItems || (expectedCount.HasValue && count != expectedCount.Value))
+            throw new InvalidDataException("Journal target count invalid.");
+        // Reject impossible counts before allocating arrays or a distinct-target set.
+        // The precise scalar/target decoding and trailing-data checks still follow.
+        var stream = reader.BaseStream;
+        if (stream.CanSeek && stream.Length - stream.Position < (long)count * minEntrySize)
+            throw new EndOfStreamException("Truncated journal targets.");
+        return count;
+    }
 
     // Receipt and notification v1 share the identity fields; notification
     // alone includes an epoch between session and fingerprint. Keep the

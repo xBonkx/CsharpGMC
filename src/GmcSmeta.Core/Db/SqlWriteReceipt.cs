@@ -91,7 +91,7 @@ internal static class SqlWriteReceiptCodec
     internal static byte[] Encode(SqlWriteReceipt receipt)
     {
         if (receipt.Changes.Count > MaxChanges) throw new InvalidOperationException("Receipt target limit exceeded.");
-        var size = 72; // v1 header
+        var size = SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch: false);
         foreach (var change in receipt.Changes)
         {
             size = SqlWriteBinaryCodec.AddPayloadSize(size, SqlWriteBinaryCodec.TargetSize(change.Target));
@@ -124,9 +124,8 @@ internal static class SqlWriteReceiptCodec
         if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, Version,
             intent.OperationId, intent.ClientSessionId, null, intent.RequestFingerprint))
             throw new InvalidDataException("Receipt identity/version mismatch.");
-        var count = reader.ReadInt32();
-        if (count < 1 || count > MaxChanges || count != intent.Changes.Count)
-            throw new InvalidDataException("Receipt target count mismatch.");
+        // Each entry includes a target and two scalar tags, even when both values are null.
+        var count = SqlWriteBinaryCodec.ReadJournalCount(reader, SqlWriteBinaryCodec.MinTargetSize + 2, intent.Changes.Count);
         return new SqlWriteReceipt(intent, ReadChanges());
 
         IEnumerable<SqlWriteAppliedChange> ReadChanges()
