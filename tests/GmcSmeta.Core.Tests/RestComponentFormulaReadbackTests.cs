@@ -45,6 +45,11 @@ public sealed class RestComponentFormulaReadbackTests
         var legacy = group.IndexOf("SyncParentMoney(conn, tx, fullId);", StringComparison.Ordinal);
         Assert.True(scoped >= 0 && parent > scoped && exit > parent && legacy > exit);
         Assert.Contains("RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney)", stages);
+        Assert.Contains("!MatchesNativeStageChildQuantity(existing!.NativeQuantity, (double)want)", stages);
+        Assert.Contains("RequireStageUncommitted(conn, tx, mine.Value);", stages);
+        Assert.Contains("saved.Id != expectedId", stages);
+        Assert.Contains("!MatchesNativeStageChildQuantity(saved.NativeQuantity, (double)wanted)", stages);
+        Assert.Contains("var affected = SqlDmlCount.Execute(update);", stages);
 
         var proof = File.ReadAllText(Path.ChangeExtension(stagesPath, ".RestReadback.cs"));
         var refresh = proof.IndexOf("var wroteMoney = RefreshMoney", StringComparison.Ordinal);
@@ -63,6 +68,11 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.NotEqual(original, original with { Quantity = Math.BitIncrement(7d) });
         Assert.NotEqual(original, original with { Price = Math.BitIncrement(12d) });
         Assert.NotEqual(original, original with { WorkPrice = 0d });
+        Assert.True(original.MatchesNative(original));
+        Assert.False(original.MatchesNative(original with { Quantity = Math.BitIncrement(7d) }));
+        Assert.False(original.MatchesNative(original with { Price = Math.BitIncrement(12d) }));
+        Assert.False(original.MatchesNative(original with { WorkPrice = 0d }));
+        Assert.False((original with { Price = -0d }).MatchesNative(original with { Price = 0d }));
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(Math.BitIncrement(7d), 7d));
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(null, 0d));
     }
