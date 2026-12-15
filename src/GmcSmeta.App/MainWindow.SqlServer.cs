@@ -35,7 +35,9 @@ public partial class MainWindow
     private string? _ownedShellNonce;
     private SqlWriteFeedCursor? _ownedShellCursor;
     private bool _ownedShellBindingInvalid;
-    private string? ScopedShellNonce => _ownedShellNonce ?? (PageHost?.Content as EstimateView)?.ScopedNonce;
+    // Observation itself is irreversible for this shell. Even a failed or
+    // incomplete owned read must not permit a later legacy page or relaunch.
+    private string? ScopedShellNonce => _ownedShellNonce ??= (PageHost?.Content as EstimateView)?.ScopedNonce;
 
     // A shell may outlive its editor. Preserve the journal generation, not
     // merely the fixture nonce. A cached older editor is not a new protocol.
