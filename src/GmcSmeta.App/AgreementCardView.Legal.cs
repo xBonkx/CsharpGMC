@@ -192,12 +192,11 @@ public partial class AgreementCardView
         }
         finally { await queue.SealScopedAndDrainAsync(); }
         var result = ack.ScopedResult;
-        var queriedJournal = false;
-        if (!ack.Saved && !ack.UnknownCommit && result is null)
+        var queriedJournal = ack.RequiresScopedReconciliation(_pdfSession, command.Intent);
+        if (!queriedJournal && !ack.Saved && result is null)
             result = new(SqlWriteExecutionState.Rejected, errorType: "NotDispatched");
-        else if (ack.UnknownCommit || result is null || result.State == SqlWriteExecutionState.Unconfirmed)
+        else if (queriedJournal)
         {
-            queriedJournal = true;
             result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connection, nonce, command.Intent));
         }
         if (SqlWriteReceipt.IsConfirmed(_pdfSession, command.Intent, result))
