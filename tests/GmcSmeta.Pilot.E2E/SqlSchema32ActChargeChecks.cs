@@ -1208,6 +1208,28 @@ internal static class SqlSchema32ActChargeChecks
             Check(enable.ExecuteNonQuery()==1,"Exact lifecycle registration missing.");
             tx.Commit();
         }
+        void RefuseLifecycleAuditCollateral(ISqlWriteAdapter adapter,SqlWriteIntent intent,string mutation,string error)
+        {
+            var prepared=SqlWriteExecutor.Prepare(intent,adapter);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Lifecycle fault requires exact admission.");
+            using var trigger=new SqlCommand("""
+                CREATE TRIGGER dbo.s1_fixture_lifecycle_audit_collateral ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 RETURN;
+                """+mutation+"; END;",conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=adapter.Apply(conn,fault,intent); }
+            catch(Exception ex) when(ex.Message==error) { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Lifecycle accepted an audit-trigger modified persisted value.");
+        }
         var mainCreation=Creation(linked[0]);
         var annexCreation=Creation(linked[1]);
         var create=Create(mainCreation,session);
@@ -1217,6 +1239,11 @@ internal static class SqlSchema32ActChargeChecks
         var independentCreate=Create(Creation(contract),peer);
         Check(!create.PrepareScope(create.Intent).ConflictsWith(independentCreate.PrepareScope(independentCreate.Intent)),
             "Independent legal creation scopes conflict.");
+        RefuseLifecycleAuditCollateral(create,create.Intent,
+            "UPDATE a SET number=N'9999' FROM dbo.acts a JOIN inserted i ON i.entity_id=a.id WHERE i.entity=N'act' AND i.action=N'create'",
+            "Новая КС не соответствует подтверждённой операции.");
+        Check(SqlServerKsContractScope.MatchesGroupWrite(mainCreation.Scope,Creation(linked[0]).Scope),
+            "Rejected creation changed the legal scope.");
         var created=Lifecycle(create);
         Check(SqlWriteReceipt.IsConfirmed(session,create.Intent,created),"Creation not confirmed: "+created.ErrorType);
         var independentCreated=Lifecycle(independentCreate);
@@ -1524,6 +1551,14 @@ internal static class SqlSchema32ActChargeChecks
             linked[1],linked[3],SqlActChargeField.Pnr)),29m,peer);
         Check(!props.PrepareScope(props.Intent).ConflictsWith(unrelatedPropsPeer.PrepareScope(unrelatedPropsPeer.Intent)),
             "DS text change locked the peer document.");
+        var propsBeforeFault=PropertiesBasis();
+        RefuseLifecycleAuditCollateral(props,props.Intent,
+            "UPDATE a SET transport_amount=ISNULL(a.transport_amount,0)+1 FROM dbo.acts a JOIN inserted i ON i.entity_id=a.id WHERE i.entity=N'act' AND i.action=N'edit'",
+            "Изменились точные финансовые суммы при сохранении реквизитов КС-2.");
+        var propsAfterFault=PropertiesBasis();
+        Check(propsAfterFault.Native==propsBeforeFault.Native &&
+            SqlServerKsContractScope.MatchesGroupWrite(propsBeforeFault.Scope,propsAfterFault.Scope),
+            "Rejected property edit changed the legal scope.");
         var propsAck=PropsWrite(props);
         Check(SqlWriteReceipt.IsConfirmed(session,props.Intent,propsAck) && PropsWrite(props).AlreadyRecorded &&
             PropertiesBasis().Native.DsExtra=="S-01 properties" &&
