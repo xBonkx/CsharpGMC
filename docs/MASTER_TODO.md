@@ -1,3 +1,5 @@
+16.12.2026, 07:00-WAIT — S-01 PARTIAL: R16.04, R22.06, R25.02, R27.02, R36.06, R44.05. Семь независимых доработок зафиксированы, ждут сверки поверх новой версии main. [Проверки](S1_REMAINING_STEPS_20261214.md#s01-check-1612-07-00-wait).
+
 15.12.2026 — S-01 R60.02 PARTIAL: [PR #192](https://github.com/xBonkx/CsharpGMC/pull/192) — bounded scoped SMR root and formula transport; прежние лимиты и расчёт сохранены, без новых SQL-команд. 29 source checks, 56 independent model cases; build/xUnit/live SQL/WPF unavailable. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026 — S-01 R52.04 PARTIAL: [PR #188](https://github.com/xBonkx/CsharpGMC/pull/188) — усилена точная проверка native schema метаданных и служебных ключей; фактическая восстановленная копия не проверена. [Результаты и остаток](S1_REMAINING_STEPS_20261214.md).
