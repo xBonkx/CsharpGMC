@@ -98,6 +98,33 @@ internal static class ColumnMenuChecks
             Require(resetReopened.Columns[3].Visibility == Visibility.Collapsed &&
                 resetReopened.Columns[1].Width.Value == 147 && resetReopened.Columns[1].DisplayIndex == 3,
                 "Visibility-only reset was not persisted.");
+            // A synchronous Width property callback can recreate the layout with
+            // the same column instances. Do not reset the rest or save into it.
+            File.WriteAllText(Path.Combine(directory, "width-from.json"),
+                """{"Widths":{"name#0":180,"cost#0":140}}""");
+            File.WriteAllText(Path.Combine(directory, "width-to.json"),
+                """{"Widths":{"cost#0":155,"legacy#0":166}}""");
+            var reentrant = CreateGrid("width-from");
+            var oldReset = Item(Menu(reentrant), "Вернуть ширину столбцов по умолчанию");
+            var firstColumn = reentrant.Columns[0];
+            var widthObserver = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+                DataGridColumn.WidthProperty, firstColumn.GetType());
+            Require(widthObserver is not null, "Width observer missing.");
+            var rebound = false;
+            EventHandler rebindOnWidth = (_, _) =>
+            {
+                if (rebound) return;
+                rebound = true;
+                TableColumnMenu.RefreshDynamic(reentrant, "width-to", ownHeaderMenu: true);
+            };
+            widthObserver!.AddValueChanged(firstColumn, rebindOnWidth);
+            try { oldReset.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); }
+            finally { widthObserver.RemoveValueChanged(firstColumn, rebindOnWidth); }
+            Require(rebound && reentrant.Columns[1].Width.Value == 155 &&
+                reentrant.Columns[3].Width.Value == 166, "Old reset touched the replacement profile's widths.");
+            Require(CreateGrid("width-to").Columns[1].Width.Value == 155,
+                "Old reset overwrote the replacement profile on disk.");
+
             // Duplicate binding identities can occur in dynamically generated
             // columns. Removing an earlier sibling must not renumber the retained
             // column or cause its saved visibility to be lost.

@@ -618,7 +618,13 @@ public static class TableColumnMenu
             });
             AddLayoutCommand(menu, LayoutCommand.ResetWidths, Current, () =>
             {
-                foreach (var entry in _entries.Where(x => !x.Excluded)) entry.Column.Width = entry.Width;
+                foreach (var entry in snapshot.Where(x => !x.Excluded))
+                {
+                    if (!Current()) return;
+                    entry.Column.Width = entry.Width;
+                }
+                // A width setter may synchronously replace the column profile.
+                if (!Current()) return;
                 Save(prefs => prefs.Widths.Clear());
                 _legacyCostFit?.Invalidate();
                 _documentFit?.Invalidate();
@@ -632,6 +638,7 @@ public static class TableColumnMenu
                 {
                     if (!Current()) return;
                     flex.Column.Width = flex.Width;
+                    if (!Current()) return;
                     Save(prefs => prefs.Widths.Remove(flex.Id));
                     RequestSummaryFit();
                 };

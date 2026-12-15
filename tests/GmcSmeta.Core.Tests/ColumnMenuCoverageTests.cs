@@ -159,6 +159,24 @@ public sealed class ColumnMenuCoverageTests
     }
 
     [Fact]
+    public void OrdinaryWidthResetDoesNotPersistAReboundProfile()
+    {
+        var common = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "TableColumnMenu.cs"));
+        var start = common.IndexOf("AddLayoutCommand(menu, LayoutCommand.ResetWidths, Current", StringComparison.Ordinal);
+        var end = common.IndexOf("AddLayoutCommand(menu, LayoutCommand.ResetOrder", start, StringComparison.Ordinal);
+        var body = common[start..end];
+        var set = body.IndexOf("entry.Column.Width = entry.Width;", StringComparison.Ordinal);
+        var save = body.IndexOf("Save(prefs => prefs.Widths.Clear());", StringComparison.Ordinal);
+        Assert.True(set >= 0 && save > set);
+        Assert.Contains("if (!Current()) return;", body[..set]);
+        Assert.Contains("if (!Current()) return;", body[set..save]);
+        var flex = body.IndexOf("flex.Column.Width = flex.Width;", StringComparison.Ordinal);
+        var saveFlex = body.IndexOf("Save(prefs => prefs.Widths.Remove(flex.Id));", StringComparison.Ordinal);
+        Assert.True(flex > save && saveFlex > flex);
+        Assert.Contains("if (!Current()) return;", body[flex..saveFlex]);
+    }
+
+    [Fact]
     public void ProgrammaticallyCreatedTablesHaveExplicitColumnLayoutRoutes()
     {
         var app = AppResourceSource.AppDirectory();
