@@ -255,20 +255,29 @@ public partial class EstimateView
             {
                 var preview = PriceLikeBatchPlan.Preview(snapshot.PositionsInOrder, selected.Id);
                 var culture = CultureInfo.GetCultureInfo("ru-RU");
+                // The menu preview is an intent, not permission to rebase native
+                // originals after a refresh (even if displayed prices round equally).
+                var priceNonce = _scopedReadNonce;
+                var priceCursor = _scopedCursor;
+                var priceOriginals = _scopedCells;
                 bool PriceReady(string field) => CanStartPriceLike() &&
-                    (_scopedReadNonce is null ? CanWrite() : ScopedPriceLikeReady(preview, field));
+                    priceNonce == _scopedReadNonce &&
+                    (priceNonce is null ? CanWrite() && revision == _serverRevision :
+                        ReferenceEquals(priceCursor, _scopedCursor) &&
+                        ReferenceEquals(priceOriginals, _scopedCells) &&
+                        ScopedPriceLikeReady(preview, field));
                 if (preview.ClientCount > 0)
                     Add($"Цену {preview.ClientPrice.ToString("N2", culture)} ₽ — всем таким же строкам ({preview.ClientCount})",
                         () => _ = SavePriceLikeAsync(selected.Id, "price", preview.ExpectedPlan("price"), SelectionCurrent),
                         preview.ClientCount <= PriceLikeBatchPlan.MaxChanges && PriceReady("price"), glyph: "Check",
-                        writeGuard: _scopedReadNonce is null ? null : () => PriceReady("price"));
+                        writeGuard: () => PriceReady("price"));
                 // C# extension: only a positive purchase price, never silently
                 // clear other rows with an empty/zero source.
                 if (preview.PurchaseCount > 0 && preview.PurchasePrice is decimal purchase)
                     Add($"Закупочную цену {purchase.ToString("N2", culture)} ₽ — всем таким же строкам ({preview.PurchaseCount})",
                         () => _ = SavePriceLikeAsync(selected.Id, "purchase_price", preview.ExpectedPlan("purchase_price"), SelectionCurrent),
                         preview.PurchaseCount <= PriceLikeBatchPlan.MaxChanges && PriceReady("purchase_price"),
-                        writeGuard: _scopedReadNonce is null ? null : () => PriceReady("purchase_price"));
+                        writeGuard: () => PriceReady("purchase_price"));
             }
         }
         if (realSelected)
