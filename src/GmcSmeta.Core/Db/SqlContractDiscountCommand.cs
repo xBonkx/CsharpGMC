@@ -225,6 +225,38 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
             SqlWriteValue.From(change.Target.Entity==SqlWriteEntity.Contract?rate:afterById[change.Target.Id].Rate))));
     }
 
+    // A later authoritative Snapshot is not the original COMMIT receipt.
+    // Compare its owner and the exact submitted rate targets, not unrelated
+    // financial edits or a new agreement row version.
+    internal bool MatchesReadback(Original observed,SqlWriteReceipt receipt)
+    {
+        if(observed.Epoch!=original.Epoch || observed.ContractId!=original.ContractId ||
+            observed.ObjectId!=original.ObjectId || observed.AgreementId!=original.AgreementId ||
+            observed.BaseId!=original.BaseId ||
+            receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
+            receipt.RequestFingerprint!=Intent.RequestFingerprint) return false;
+        // The observed act list is ordered by native ID. Walk it once;
+        // receipt targets are in canonical entity/ID/field order.
+        var index=0;
+        foreach(var change in receipt.Changes)
+        {
+            if(change.Target.Field!="discount_percent") return false;
+            if(change.Target.Entity==SqlWriteEntity.Contract)
+            {
+                if(change.Target.Id!=observed.ContractId ||
+                    !change.After.Equals(SqlWriteValue.From(observed.Rate))) return false;
+            }
+            else if(change.Target.Entity==SqlWriteEntity.Act)
+            {
+                while(index<observed.Acts.Length && observed.Acts[index].Id<change.Target.Id) index++;
+                if(index==observed.Acts.Length || observed.Acts[index].Id!=change.Target.Id ||
+                    !change.After.Equals(SqlWriteValue.From(observed.Acts[index].Rate))) return false;
+            }
+            else return false;
+        }
+        return true;
+    }
+
     internal static void RequirePersistedRates(Original current,double desired,double actual,
         IReadOnlyList<ActRate> after,DependentMoney money)
     {
