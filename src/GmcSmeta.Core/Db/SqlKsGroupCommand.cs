@@ -129,7 +129,16 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
     {
         if (!SqlWriteReceipt.IsConfirmed(owner, Intent, result) ||
             current.Epoch != original.Epoch || current.AgreementId != original.AgreementId ||
+            current.Scope.LegalAgreementId != original.AgreementId ||
             current.Scope.SelectedDocumentId != original.Scope.SelectedDocumentId)
+            return false;
+        // A coincidentally equal ledger on a moved document does not prove
+        // the original legal owner. Do not compare unrelated act amounts,
+        // captions or agreement row_version in this later Snapshot.
+        var selected = original.Scope.Documents.Single(d => d.Id == original.Scope.SelectedDocumentId);
+        var observed = current.Scope.Documents.SingleOrDefault(d => d.Id == selected.Id);
+        if (observed is null || observed.ObjectId != selected.ObjectId ||
+            observed.Kind != selected.Kind || observed.BaseContractId != selected.BaseContractId)
             return false;
         var change = result.Receipt!.Changes.Single();
         var value = change.Target.Field switch
