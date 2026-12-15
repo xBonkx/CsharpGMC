@@ -18,7 +18,7 @@ public sealed class SqlScopedNumericCell
     internal SqlScopedNumericCell(SqlNoteWriteBaseline identity, SqlPositionNumericField field,
         SqlWriteValue value, SqlWriteValue formula)
     {
-        if (identity.EstimateNoteOnly ||
+        if (identity.EstimateScalarOnly ||
             identity.ParentId is not null && !identity.ComponentNumeric ||
             identity.ComponentNumeric && field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice))
             throw new ArgumentException("A restricted text original cannot authorize a numeric cell.");

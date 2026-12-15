@@ -85,10 +85,10 @@ internal static class SqlPlainPositionRead
         ActiveKpArchive + " " + NoAgreementMapping;
 
 
-    // Customer notes are scalar even on legal documents and stages.
-    // Reuse the exact owner/group predicate, not the structural writer's
-    // graph-wide scans or its exclusive contract fence.
-    private const string EstimateNotePositionEligibility = """
+    // Customer notes and the ordinary estimate color are scalar fields even
+    // on linked/legal documents. Reuse the exact owner/group predicate;
+    // a color original is never a financial or stage editor admission.
+    private const string EstimateScalarPositionEligibility = """
           AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0
           AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions np
               WHERE np.id=p.parent_id AND np.system_id=p.system_id
@@ -103,7 +103,7 @@ internal static class SqlPlainPositionRead
           AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
               WHERE al.position_id=p.id AND a.contract_id<>c.id)
         """;
-    private static readonly string EstimateNoteFrom = SqlSectionOrderOriginal.OwnedIdentityFrom
+    private static readonly string EstimateScalarFrom = SqlSectionOrderOriginal.OwnedIdentityFrom
         .Replace("FROM dbo.contracts c", """
             FROM {{noteFrom}} JOIN dbo.contracts c ON c.id=requested.contract_id
             JOIN dbo.systems sy ON sy.contract_id=c.id
@@ -111,31 +111,66 @@ internal static class SqlPlainPositionRead
             """, StringComparison.Ordinal)
         .Replace("c.id=@id", "c.id=requested.contract_id", StringComparison.Ordinal);
 
-    private const int EstimateNoteOwnerOrdinal = 13;
-    internal const int EstimateNoteBeforeOrdinal = EstimateNoteOwnerOrdinal + 15;
+    private const int EstimateScalarOwnerOrdinal = 13;
+    internal const int EstimateScalarBeforeOrdinal = EstimateScalarOwnerOrdinal + 15;
 
-    private static string EstimateNoteSql(string targets, string evidence = "") =>
-        "SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.note,c.name,sy.name,c.form," +
-        "requested.ordinal,p.parent_id,p.stage_src," + SqlSectionOrderOriginal.OwnedIdentityColumns + evidence +
-        " " + EstimateNoteFrom.Replace("{{noteFrom}}", targets, StringComparison.Ordinal) +
-        " " + EstimateNotePositionEligibility + " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
-        ") ORDER BY requested.ordinal;";
+    private static string EstimateScalarSql(string targets, string field, string evidence = "")
+    {
+        if (!SqlNoteWriteBaseline.IsEstimateScalarField(field))
+            throw new ArgumentException("Exact estimate scalar field required.", nameof(field));
+        return "SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.[" + field +
+            "],c.name,sy.name,c.form,requested.ordinal,p.parent_id,p.stage_src," +
+            SqlSectionOrderOriginal.OwnedIdentityColumns + evidence +
+            " " + EstimateScalarFrom.Replace("{{noteFrom}}", targets, StringComparison.Ordinal) +
+            " " + EstimateScalarPositionEligibility +
+            (field == "cost_color" ? " AND c.stage_of IS NULL AND p.stage_src IS NULL" : "") +
+            " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") ORDER BY requested.ordinal;";
+    }
 
-    // Final readback is the very same query, in the mutation batch. The
-    // deleted value comes from @actual, the owner and note from persisted SQL.
-    internal static string EstimateNoteReceiptSql() => EstimateNoteSql(
-        "(SELECT q.contract_id,q.id AS position_id,0 AS ordinal,a.before_value FROM @requested q JOIN @actual a ON a.id=q.id) requested",
-        ",requested.before_value");
+    // Final readback is the same query inside the mutation batch. Stable
+    // ordinals are assigned to the exact complete @actual set before any
+    // identity/eligibility filters; a missing member cannot shift a receipt.
+    internal static string EstimateScalarReceiptSql(string field) => EstimateScalarSql(
+        "(SELECT q.contract_id,q.id AS position_id,CONVERT(int,ROW_NUMBER() OVER(ORDER BY q.id)-1) AS ordinal," +
+        "a.before_value FROM @requested q JOIN @actual a ON a.id=q.id) requested",
+        field, ",requested.before_value");
 
-    internal static SqlNoteWriteBaseline ReadEstimateNoteOriginal(SqlDataReader reader, long contractId,
-        long positionId, SqlFeedProjectionBudget budget)
+    internal static SqlNoteWriteBaseline ReadEstimateScalarOriginal(SqlDataReader reader, long contractId,
+        long positionId, SqlFeedProjectionBudget budget, string field)
     {
         budget.ChargeIdentity(reader);
         budget.Charge(reader, 6);
-        var owner = SqlSectionIdentity.ReadOwnedRow(reader, contractId, EstimateNoteOwnerOrdinal, budget);
+        var owner = SqlSectionIdentity.ReadOwnedRow(reader, contractId, EstimateScalarOwnerOrdinal, budget);
         return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
-            parentOrdinal: 11, estimateNoteOnly: true, noteOwner: owner,
+            field: field, parentOrdinal: 11, estimateScalarOnly: true, noteOwner: owner,
             stageSourceId: reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader, 12));
+    }
+
+    // Full unsigned documents: project color and only the still-missing
+    // customer notes in a single native row/owner layout. A mask rather
+    // than NULL decides whether the note column was requested.
+    internal static IReadOnlyList<(SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note)> ReadSchema32EstimateColors(
+        SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
+        IReadOnlySet<long> missingNotes, SqlFeedProjectionBudget budget, CancellationToken token)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot ||
+            targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            targets.Any(t => t.ContractId != targets[0].ContractId || t.ContractId <= 0 || t.PositionId <= 0) ||
+            targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
+            throw new ArgumentException("Exact displayed full-document color Snapshot required.");
+        var masks = targets.Select(t => missingNotes.Contains(t.PositionId) ? 1 : 0).ToArray();
+        const int noteOrdinal = EstimateScalarOwnerOrdinal + 15;
+        return ReadCore<(SqlNoteWriteBaseline Color, SqlNoteWriteBaseline? Note)>(conn, tx, targets,
+            EstimateScalarSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal,mask)", "cost_color",
+                ",CASE WHEN requested.mask=1 THEN p.note ELSE NULL END"),
+            (reader, contractId, positionId) =>
+            {
+                var color = ReadEstimateScalarOriginal(reader, contractId, positionId, budget, "cost_color");
+                if (!missingNotes.Contains(positionId)) return (color, null);
+                budget.Charge(reader, noteOrdinal);
+                return (color, color.WithPairedEstimateNote(reader, noteOrdinal));
+            }, masks, token, allowIneligible: true);
     }
 
     private const string Schema32NoteEligibility = "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") " +
@@ -147,28 +182,28 @@ internal static class SqlPlainPositionRead
     internal static IReadOnlyList<SqlNoteWriteBaseline> ReadSchema32Notes(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
         SqlFeedProjectionBudget? budget = null, string field = "note",
-        bool estimateNoteOnly = false, bool allowIneligible = false, bool requireUnsignedColor = false)
+        bool estimateScalarOnly = false, bool allowIneligible = false, bool requireUnsignedColor = false)
     {
         field = SqlNoteWriteBaseline.RequireTextField(field, schema32Fixture: true);
         var costText = field is "cost_note" or "cost_color";
         if (requireUnsignedColor && field != "cost_color")
             throw new ArgumentException("Unsigned color policy requires cost_color.");
-        if ((estimateNoteOnly && field != "note") ||
-            (allowIneligible && ((!estimateNoteOnly && !costText) || tx.IsolationLevel != IsolationLevel.Snapshot)))
+        if ((estimateScalarOnly && !SqlNoteWriteBaseline.IsEstimateScalarField(field)) ||
+            (allowIneligible && ((!estimateScalarOnly && !costText) || tx.IsolationLevel != IsolationLevel.Snapshot)))
             throw new ArgumentException("Only displayed owned note or cost-text Snapshots may omit ineligible targets.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         if (!ReferenceEquals(tx.Connection, conn) ||
             tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
             targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
             throw new InvalidOperationException("Active bounded schema32 fixture read required.");
-        if ((estimateNoteOnly || costText) && (targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
+        if ((estimateScalarOnly || costText) && (targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count))
             throw new ArgumentException("Exact distinct displayed note targets required.", nameof(targets));
         var textBudget = budget ?? new SqlFeedProjectionBudget();
-        if (estimateNoteOnly)
+        if (estimateScalarOnly)
             return ReadCore(conn, tx, targets,
-                EstimateNoteSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal)"),
-                (reader, contractId, positionId) => ReadEstimateNoteOriginal(reader, contractId, positionId, textBudget),
+                EstimateScalarSql("(VALUES {{targets}}) requested(contract_id,position_id,ordinal)", field),
+                (reader, contractId, positionId) => ReadEstimateScalarOriginal(reader, contractId, positionId, textBudget, field),
                 null, token, allowIneligible: allowIneligible);
         // Basis eligibility depends on the current form rule. The scoped
         // tag writer can update it independently of the position lock.
@@ -644,7 +679,8 @@ internal static class SqlPlainPositionRead
     }
 
     internal static bool SameIdentity(SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
-        now.Schema32Fixture == before.Schema32Fixture && now.EstimateNoteOnly == before.EstimateNoteOnly &&
+        now.Schema32Fixture == before.Schema32Fixture && now.EstimateScalarOnly == before.EstimateScalarOnly &&
+        (!before.EstimateScalarOnly || now.Field == before.Field) &&
         now.ComponentNumeric == before.ComponentNumeric &&
         now.ParentId == before.ParentId && now.StageSourceId == before.StageSourceId &&
         Equals(now.NoteOwner, before.NoteOwner) &&

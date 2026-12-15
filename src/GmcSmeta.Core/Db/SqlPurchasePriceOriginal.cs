@@ -28,7 +28,7 @@ public sealed class SqlPurchasePriceOriginal
     internal SqlPurchasePriceOriginal(SqlNoteWriteBaseline identity, SqlWriteValue price, SqlWriteValue formulas,
         SqlPositionNumericField field, SqlWriteValue? markupCost = null)
     {
-        if (identity.EstimateNoteOnly ||
+        if (identity.EstimateScalarOnly ||
             identity.ParentId is not null && !identity.ComponentNumeric ||
             identity.ComponentNumeric && field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice))
             throw new ArgumentException("A restricted text original cannot authorize a numeric write.");
