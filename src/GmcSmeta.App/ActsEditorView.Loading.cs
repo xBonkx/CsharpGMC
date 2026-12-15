@@ -20,6 +20,7 @@ public partial class ActsEditorView
     // Explicit isolated binding. Never fabricate a legacy revision
     // from a feed watermark: legacy commands remain unavailable.
     private string? _scopedReadNonce;
+    private SqlWriteFeedCursor? _scopedActLaunchCursor;
     internal SqlWriteFeedCursor? ScopedReadCursor { get; private set; }
 
     internal Task BindOwnedSchema32ReadOnlyAsync(string connectionString, string nonce,
@@ -31,12 +32,13 @@ public partial class ActsEditorView
     }
 
     internal Task BindOwnedSchema32EditableAsync(string connectionString, string nonce,
-        int contractId, string title, long actId)
+        int contractId, string title, long actId, SqlWriteFeedCursor? launchCursor = null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
+        if (launchCursor is { IsPartial:true }) throw new ArgumentException("Требуется полный исходный курсор КС-2.");
         if (contractId <= 0 || actId < 0) throw new ArgumentOutOfRangeException(nameof(actId));
         return BindDocument(connectionString, contractId, title, actId, exactAct: actId>0,
-            scopedReadNonce: nonce, scopedEditable: true);
+            scopedReadNonce: nonce, scopedEditable: true, scopedLaunchCursor: launchCursor);
     }
 
     private sealed record OwnedLinkedAct(string Connection, string Nonce, int OverviewDocumentId,
@@ -322,7 +324,7 @@ public partial class ActsEditorView
         var exactRequested = _exactOverviewActId == requested || (_scopedReadNonce is not null && requested > 0);
         var scopedNonce = _scopedReadNonce;
         var scopedEditable = _scopedEditable;
-        var ownerCursor = _scopedActFeedCursor ?? ScopedReadCursor;
+        var ownerCursor = _scopedActFeedCursor ?? ScopedReadCursor ?? _scopedActLaunchCursor;
         var linked = _ownedLinkedAct;
         ScopedReadCursor = null;
         _scopedInputs = null;
