@@ -602,14 +602,24 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (reader.FieldCount != 1 || reader.GetName(0) != "id" ||
+            (reader.GetFieldType(0) != typeof(long) && reader.GetFieldType(0) != typeof(int)))
+            throw new InvalidDataException("Unexpected full-stage membership result.");
         var ids = new List<long>();
+        long previous = 0;
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
             if (ids.Count >= StageBatchPlanner.MaxPositions)
                 throw new SqlWriteDependencyException("Состав полного КП превышает допустимый пакет.");
-            ids.Add(SqlInteger.ReadInt64(reader, 0));
+            var id = SqlInteger.ReadInt64(reader, 0);
+            if (id <= previous)
+                throw new SqlWriteDependencyException("Неоднозначный состав полного КП.");
+            ids.Add(id);
+            previous = id;
         }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected full-stage membership result.");
+        token.ThrowIfCancellationRequested();
         return ids.ToArray();
     }
 
