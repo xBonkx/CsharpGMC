@@ -38,6 +38,61 @@ public static partial class SqlServerExcelExistingUpdate
         "(DATALENGTH(ISNULL(p.extra_json,N''))<>DATALENGTH(" + expected + ")" +
         " OR CONVERT(varbinary(max),ISNULL(p.extra_json,N''))<>CONVERT(varbinary(max)," + expected + "))";
 
+    // Transaction-local witness for only the existing quantity targets. Capture
+    // SQL-native values, not the rounded preview or the historical undo payload.
+    // Quantity/extra_json are the only fields the existing update is allowed to change.
+    private const string ExistingPreservedProjection = @"
+        p.id AS position_id,p.system_id,p.parent_id,p.catalog_item_id,p.[order],p.source_row,
+        p.out_of_kp,p.stage_src,p.area_manual,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,
+        CONVERT(varbinary(max),p.num) AS num,DATALENGTH(p.num) AS num_len,
+        CONVERT(varbinary(max),p.basis) AS basis,DATALENGTH(p.basis) AS basis_len,
+        CONVERT(varbinary(max),p.name) AS name,DATALENGTH(p.name) AS name_len,
+        CONVERT(varbinary(max),p.unit) AS unit,DATALENGTH(p.unit) AS unit_len,
+        CONVERT(varbinary(max),p.note) AS position_note,DATALENGTH(p.note) AS position_note_len,
+        CONVERT(varbinary(max),p.formulas) AS formulas,DATALENGTH(p.formulas) AS formulas_len,
+        CONVERT(varbinary(max),p.cost_note) AS cost_note,DATALENGTH(p.cost_note) AS cost_note_len,
+        CONVERT(varbinary(max),p.cost_color) AS cost_color,DATALENGTH(p.cost_color) AS cost_color_len,
+        q.id AS procurement_id,q.position_id AS procurement_position_id,q.supplier_id,
+        q.paid_date,q.due_date,q.cost_price,q.direct_to_site,q.updated_at,
+        CONVERT(varbinary(max),q.source) AS source,DATALENGTH(q.source) AS source_len,
+        CONVERT(varbinary(max),q.stage) AS stage,DATALENGTH(q.stage) AS stage_len,
+        CONVERT(varbinary(max),q.order_ref) AS order_ref,DATALENGTH(q.order_ref) AS order_ref_len,
+        CONVERT(varbinary(max),q.invoice_ref) AS invoice_ref,DATALENGTH(q.invoice_ref) AS invoice_ref_len,
+        CONVERT(varbinary(max),q.responsible) AS responsible,DATALENGTH(q.responsible) AS responsible_len,
+        CONVERT(varbinary(max),q.replacement) AS replacement,DATALENGTH(q.replacement) AS replacement_len,
+        CONVERT(varbinary(max),q.note) AS procurement_note,DATALENGTH(q.note) AS procurement_note_len,
+        CONVERT(varbinary(max),q.buy_name) AS buy_name,DATALENGTH(q.buy_name) AS buy_name_len,
+        CONVERT(varbinary(max),q.updated_by) AS updated_by,DATALENGTH(q.updated_by) AS updated_by_len";
+
+    private static void CaptureExistingPreserved(SqlConnection conn, SqlTransaction tx, bool undo)
+    {
+        var targets = undo ? "#excel_undo_qty" : "#excel_changes";
+        using var capture = new SqlCommand("SELECT " + ExistingPreservedProjection +
+            " INTO #excel_preserved FROM " + targets + @" e
+            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=e.id
+            LEFT JOIN dbo.procurement q WITH (HOLDLOCK) ON q.position_id=p.id;
+            CREATE UNIQUE CLUSTERED INDEX IX_excel_preserved ON #excel_preserved(position_id);", conn, tx);
+        capture.CommandTimeout = 180;
+        capture.ExecuteNonQuery();
+    }
+
+    private static void VerifyExistingPreserved(SqlConnection conn, SqlTransaction tx)
+    {
+        // EXCEPT is NULL-aware. Binary text plus lengths distinguishes case,
+        // whitespace and NULL; both directions catch missing/replaced/added procurement.
+        // Check the final tables after all business and journal DML, not OUTPUT.
+        using var verify = new SqlCommand("WITH actual AS (SELECT " + ExistingPreservedProjection + @"
+            FROM #excel_preserved e
+            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=e.position_id
+            LEFT JOIN dbo.procurement q WITH (HOLDLOCK) ON q.position_id=p.id)
+            SELECT CASE WHEN EXISTS(SELECT * FROM #excel_preserved EXCEPT SELECT * FROM actual)
+                OR EXISTS(SELECT * FROM actual EXCEPT SELECT * FROM #excel_preserved)
+                THEN CAST(1 AS bigint) ELSE CAST(0 AS bigint) END;", conn, tx);
+        verify.CommandTimeout = 180;
+        if (SqlInteger.RequireInt64(verify.ExecuteScalar()) != 0)
+            throw new DBConcurrencyException("Excel: изменились цены, реквизиты или закупка существующей позиции. Операция отменена целиком.");
+    }
+
     // A supplier assignment alone is not an order. Only an uncommitted buy
     // plan is eligible; missing/unknown states and any purchase evidence block.
     // The identical predicate is used in preview, transaction and Undo.
@@ -266,6 +321,7 @@ public static partial class SqlServerExcelExistingUpdate
         var adds = chosen.Where(x => x.Action == ExcelExistingAction.AddPosition).ToArray();
         var createdAreaIds = new List<long>();
         var quantitySnapshot = PrepareAreaEdits(conn, tx, plan.ContractId, areaMode, edits, cancellationToken);
+        var hasExistingQuantityTargets = quantitySnapshot.Length > 0;
         using (var create = new SqlCommand(
             @"CREATE TABLE #excel_changes(
                 id BIGINT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, parent BIGINT NULL,
@@ -341,6 +397,7 @@ public static partial class SqlServerExcelExistingUpdate
                 if (SqlInteger.RequireInt64(validate.ExecuteScalar()) != 0)
                     throw new DBConcurrencyException("Позиция, формула или связь изменились. Импорт отменён целиком.");
             }
+            CaptureExistingPreserved(conn, tx, undo: false);
             using (var update = new SqlCommand(
                 @"UPDATE p SET qty=e.new_qty,extra_json=e.new_extra
                   FROM dbo.positions p JOIN #excel_changes e ON e.id=p.id", conn, tx))
@@ -555,6 +612,7 @@ public static partial class SqlServerExcelExistingUpdate
             if (evidence.ExecuteNonQuery() != 1)
                 throw new DBConcurrencyException("Снимок отката Excel не записан.");
         }
+        if (hasExistingQuantityTargets) VerifyExistingPreserved(conn, tx);
         cancellationToken.ThrowIfCancellationRequested();
         // Do not observe cancellation after this point: an exception from Commit may
         // mean the server committed while the client lost its acknowledgement.
