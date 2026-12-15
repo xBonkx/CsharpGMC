@@ -159,6 +159,7 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("probeCursor: cursor, probeKinds: kinds", source);
         Assert.Contains("connection == _connectionString && contract == _contractId", source);
         Assert.Contains("nonce is not null", source[stage..probe]);
+        Assert.Matches(@"if \(nonce is null\)\s*await Task\.Run\(prepared\.Publish\);\s*else\s*prepared\.Publish\(\);", source[recheck..]);
         Assert.DoesNotContain("SqlServerDatabase.Revision", source);
     }
 

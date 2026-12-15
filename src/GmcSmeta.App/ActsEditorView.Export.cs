@@ -155,6 +155,7 @@ public partial class ActsEditorView
         bool IsSameView() => IsLoaded && IsVisible &&
             generation == _actLoadGeneration && attachment == _exportAttachmentGeneration;
         SqlWriteFeedCursor? exportCursor = null;
+        IReadOnlySet<string>? exportKinds = null;
         void RequireExportContext()
         {
             token.ThrowIfCancellationRequested();
@@ -179,12 +180,15 @@ public partial class ActsEditorView
             if (target.ScopedNonce is not null)
             {
                 // Every package in an owned export must come from the same complete SQL Snapshot.
-                exportCursor = snapshot switch
+                (exportCursor, exportKinds) = snapshot switch
                 {
-                    SqlServerKsPrintData.Package { ReadCursor: { } singleCursor } => singleCursor,
+                    SqlServerKsPrintData.Package { ReadCursor: { IsPartial:false } singleCursor, ReadKinds: { } singleKinds }
+                        => (singleCursor, singleKinds),
                     IReadOnlyList<SqlServerKsPrintData.Package> { Count: > 0 } many
-                        when many[0].ReadCursor is { } batchCursor &&
-                            many.All(p => ReferenceEquals(p.ReadCursor, batchCursor)) => batchCursor,
+                        when many[0].ReadCursor is { IsPartial:false } batchCursor &&
+                            many[0].ReadKinds is { } batchKinds &&
+                            many.All(p => ReferenceEquals(p.ReadCursor, batchCursor) &&
+                                ReferenceEquals(p.ReadKinds, batchKinds)) => (batchCursor, batchKinds),
                     _ => throw new InvalidOperationException("Нет подтверждённого снимка экспорта КС S-01.")
                 };
             }
@@ -220,6 +224,12 @@ public partial class ActsEditorView
             // The owned check and final sibling rename share one Dispatcher
             // turn. Legacy publication keeps its existing worker behavior.
             RequireExportContext();
+            if (target.ScopedNonce is { } exportNonce)
+            {
+                await SqlServerKsPrintData.RequireOwnedExportUnchangedAsync(
+                    target.ConnectionString, exportNonce, exportCursor, exportKinds, token);
+                RequireExportContext();
+            }
             timings.Restart();
             if (target.ScopedNonce is null)
                 await Task.Run(prepared.Publish);
