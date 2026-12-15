@@ -182,7 +182,9 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("if (componentIds.Contains(pair.Note.PositionId))",shared);
         Assert.Contains("componentNumericIds: data.Positions.Where(p => p.ParentId is not null",scoped);
         Assert.Contains("field == \"qty\" && root.IsAreaSummary",scoped);
-        Assert.Contains("includeQuantity && SqlPurchasePriceOriginal.IsPlainManualArea(reader, 16, budget)",review);
+        Assert.Contains("includeQuantity && !SqlFlag.Read(reader, 18)",review);
+        Assert.Contains("SqlPurchasePriceOriginal.IsPlainManualArea(reader, 16, budget)",review);
+        Assert.Contains("SqlPurchasePriceOriginal.IsPlainManualArea(reader, 17, budget)",review);
         Assert.Contains("pair.Note.ProtocolEpoch != expectedEpoch || pair.Color.ProtocolEpoch != expectedEpoch",shared);
         Assert.Contains("p.parent_id,p.cost_color",review);
         Assert.Contains("CostTextPositionEligibility",review);
