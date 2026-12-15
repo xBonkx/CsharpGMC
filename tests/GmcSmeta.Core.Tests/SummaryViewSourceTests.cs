@@ -261,7 +261,17 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("ConditionalWeakTable<DataGrid, SortGeneration>", source);
         Assert.Contains("var requested = ++generation.Value;", source);
         Assert.Contains("generation.Value != requested || !grid.IsLoaded || !grid.IsVisible", source);
-        Assert.Contains("if (generation.Value != requested || !ReferenceEquals(grid.ItemsSource, itemsSource)) return;", source);
+        // The collection refresh raised by Clear can change the view or
+        // synchronously restore another order without another header click.
+        var arrows = source.IndexOf("column.SortDirection = null;", clear, StringComparison.Ordinal);
+        Assert.True(arrows > clear);
+        var postRefresh = source[clear..arrows];
+        Assert.Contains("generation.Value != requested", postRefresh);
+        Assert.Contains("!grid.IsLoaded || !grid.IsVisible || !grid.IsEnabled", postRefresh);
+        Assert.Contains("!ReferenceEquals(grid.ItemsSource, itemsSource)", postRefresh);
+        Assert.Contains("!ReferenceEquals(CollectionViewSource.GetDefaultView(itemsSource), view)", postRefresh);
+        Assert.Contains("view.SortDescriptions.Count != 0 || view.CustomSort is not null || view.GroupDescriptions.Count != 0", postRefresh);
+        Assert.Contains("return;", postRefresh);
     }
 
     [Fact]
