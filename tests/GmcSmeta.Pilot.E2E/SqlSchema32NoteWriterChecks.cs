@@ -795,8 +795,8 @@ internal static class SqlSchema32NoteWriterChecks
             }
             foreach (var faultOriginal in faultOriginals)
             {
-                var restored = Capture(faultOriginal.PositionId);
-                Check(restored.Unit.Equals(faultOriginal.Unit) && restored.OriginalNote.Equals(faultOriginal.OriginalNote),
+                var restoredFaultNote = Capture(faultOriginal.PositionId);
+                Check(restoredFaultNote.Unit.Equals(faultOriginal.Unit) && restoredFaultNote.OriginalNote.Equals(faultOriginal.OriginalNote),
                     "Rollback did not restore note and identity.");
             }
         }
