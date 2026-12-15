@@ -96,7 +96,10 @@ public partial class ContractActsWorkspace
             // Commit point: after this check publication is allowed to finish.
             // Navigation cannot start another export until this one exits.
             timer.Restart();
-            await Task.Run(prepared.Publish);
+            if (nonce is null)
+                await Task.Run(prepared.Publish);
+            else
+                prepared.Publish();
             Trace.WriteLine($"KS progress export: render+stage={renderMs}ms; publish={timer.ElapsedMilliseconds}ms");
             if (!IsCurrent()) return;
             try { Process.Start(new ProcessStartInfo(destination) { UseShellExecute = true }); }

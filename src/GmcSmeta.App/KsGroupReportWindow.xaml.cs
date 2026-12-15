@@ -21,6 +21,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly long[]? _selectedActIds;
     private readonly long? _memberActId;
     private readonly Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? _scopedRead;
+    private readonly string? _scopedNonce;
+    private long _visibilityGeneration;
     internal bool IsScopedReadOnly => _scopedRead is not null;
     internal Func<SqlServerActs.ActInfo, IReadOnlyList<SqlServerKsPrintData.Line>, SqlWriteFeedCursor, bool>? OpenOwnedReadOnlyAct { get; set; }
     private string DraftPrefix => _selectedActIds is null ? "" : "Черновик · ";
@@ -57,14 +59,15 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         return new(cs,contractId,key,null,selected,member?.Id,token=>member is not null
             ? SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,cursor,contractId,member.Id,
                 member.Number,member.Date,single:false,token:token,forceGroup:true,expectedGroup:key)
-            : SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,cursor,contractId,key,selected,token));
+            : SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,cursor,contractId,key,selected,token),nonce);
     }
 
     private KsGroupReportWindow(string connectionString,long contractId,string groupKey,string? expectedRevision,
         IReadOnlyList<long>? selectedActIds,long? memberActId,
-        Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? scopedRead)
+        Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? scopedRead,string? scopedNonce=null)
     {
         _scopedRead=scopedRead;
+        _scopedNonce=scopedNonce;
         _connectionString=connectionString;
         _contractId=contractId;
         _groupKey=groupKey;
@@ -77,6 +80,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         ContextMenuIcons.Set(VorButton, "Download");
         TitleText.Text="КС-3 № " + groupKey;
         Loaded += OnLoaded;
+        IsVisibleChanged += (_,_) => ++_visibilityGeneration;
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -95,7 +99,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 : SqlServerKsPrintData.ReadSelected(_connectionString, _contractId, _groupKey,
                     _selectedActIds, _expectedRevision, token), token);
             if (_closed || !IsLoaded || token.IsCancellationRequested) return;
-            if (IsScopedReadOnly && package.ReadCursor is not { IsPartial:false })
+            if (IsScopedReadOnly && (package.ReadCursor is not { IsPartial:false } || package.ReadKinds is null))
                 throw new SqlWriteDependencyException("Нет полного снимка отчёта КС-3.");
             var r=package.Report;
             TitleText.Text=DraftPrefix + "КС-3 № " + r.Key;
@@ -282,6 +286,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         var package = _package;
         if (package is null || printPackage is not null && !ReferenceEquals(package, printPackage)) return;
         var selectionGeneration = _actSelectionGeneration;
+        var visit = _visibilityGeneration;
         _exportInProgress = true;
         SetExportButtons(false);
         UpdateCardCommands();
@@ -289,6 +294,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         var token = _lifetime.Token;
         bool IsCurrent() => !_closed && !token.IsCancellationRequested &&
             (!IsScopedReadOnly || IsLoaded && IsVisible && ReferenceEquals(package, _package) &&
+                visit == _visibilityGeneration &&
                 (selectedAct is null || selectionGeneration == _actSelectionGeneration &&
                     ReferenceEquals(selectedAct, ActGrid.SelectedItem)));
         try
@@ -318,13 +324,27 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             var renderMs = timer.ElapsedMilliseconds;
             if (!IsCurrent()) return;
 
-            // Commit point: until here an existing destination is untouched.
-            timer.Restart();
-            await Task.Run(() =>
+            // A read-only group can remain open while another client writes.
+            // Revalidate the exact rendered package before allowing publication.
+            if (IsScopedReadOnly)
             {
-                token.ThrowIfCancellationRequested();
+                await SqlServerKsPrintData.RequireOwnedExportUnchangedAsync(_connectionString,
+                    _scopedNonce ?? throw new InvalidOperationException("Нет владельца отчёта КС."),
+                    package.ReadCursor, package.ReadKinds, token);
+                if (!IsCurrent()) return;
+            }
+
+            // Commit point: until here an existing destination is untouched.
+            // The owned guard and short rename share one Dispatcher turn.
+            timer.Restart();
+            if (IsScopedReadOnly)
                 prepared.Publish();
-            }, token);
+            else
+                await Task.Run(() =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    prepared.Publish();
+                }, token);
             Trace.WriteLine($"KS group export: render+stage={renderMs}ms; publish={timer.ElapsedMilliseconds}ms");
             if (!IsCurrent()) return;
             StatusText.Text = "Сохранено: " + Path.GetFileName(destination);

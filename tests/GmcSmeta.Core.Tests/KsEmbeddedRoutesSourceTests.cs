@@ -129,7 +129,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         var report = Source("KsGroupReportWindow.xaml.cs");
         Assert.Contains("package.ReadCursor is not { IsPartial:false } printCursor", report);
         Assert.Contains("OpenOwnedReadOnlyAct?.Invoke(act, package.LinesFor(act.Id), printCursor)", report);
-        Assert.Contains("IsScopedReadOnly && package.ReadCursor is not { IsPartial:false }", report);
+        Assert.Contains("IsScopedReadOnly && (package.ReadCursor is not { IsPartial:false } || package.ReadKinds is null)", report);
         Assert.True(report.IndexOf("PreviousGrid.ItemsSource=r.Previous;", StringComparison.Ordinal) <
             report.IndexOf("_package=package;", StringComparison.Ordinal));
         Assert.Contains("Откройте КС-3 заново из актуального списка", report);
@@ -144,7 +144,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         var print = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerKsPrintData.cs"));
         var gate = print.IndexOf("!string.Equals(KsWorkspaceProjection.GroupKey(act),expectedGroup,StringComparison.Ordinal)", StringComparison.Ordinal);
         Assert.True(gate >= 0);
-        Assert.True(print.IndexOf("return read(conn,tx,scope,cursor,ct);", gate, StringComparison.Ordinal) > gate);
+        Assert.True(print.IndexOf("return read(conn,tx,scope,cursor,kinds,ct);", gate, StringComparison.Ordinal) > gate);
     }
 
     [Fact]
