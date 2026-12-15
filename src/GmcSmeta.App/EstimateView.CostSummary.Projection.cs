@@ -401,6 +401,16 @@ public partial class EstimateView
                 ? CostSummaryAmounts.TryUpdateSnapshot(previous, data, token)
                 : null) ?? CostSummaryAmounts.PrepareSnapshot(data, token);
         var amounts = amountSnapshot.Amounts;
+        // Grouping and sorting are presentation only. The unfiltered total row
+        // and tiles must use the same ordered financial breakdown as Totals,
+        // not an independently accumulated set of visible groups.
+        if (!filtered)
+        {
+            totMCost = amounts.MaterialCost;
+            totMSell = amounts.MaterialSell;
+            totWCost = amounts.WorkCost;
+            totWSell = amounts.WorkSell;
+        }
         // ИТОГО
         var matMargin = SummaryMoneyDisplay.Margin(totMCost, totMSell);
         var workMargin = SummaryMoneyDisplay.Margin(totWCost, totWSell);
