@@ -78,6 +78,16 @@ public sealed class DirectorReadLifecycleTests
         Assert.Contains("DirectorGrid.Items.OfType<DirectorPreviewRow>().ToArray()", code);
         Assert.Contains("await ContractDocumentSave.XlsxAsync", code);
         Assert.Contains("() => CreateWorkbook(rows, token), token", code);
+        var export = code[code.IndexOf("private async void Export_Click", StringComparison.Ordinal)..
+            code.IndexOf("private static XLWorkbook CreateWorkbook", StringComparison.Ordinal)];
+        Assert.Contains("var generation = _loadGeneration;", export);
+        Assert.Contains("var displayed = _ownedCursor;", export);
+        Assert.Contains("var source = DirectorGrid.ItemsSource;", export);
+        Assert.Contains("_snapshotReady && generation == _loadGeneration", export);
+        Assert.Contains("ReferenceEquals(source, DirectorGrid.ItemsSource)", export);
+        Assert.Contains("displayed is { IsPartial: false } && ReferenceEquals(displayed, _ownedCursor)", export);
+        Assert.Contains("OwnedNonce is null ? null : CurrentExport", export);
+        Assert.Contains("if (ReferenceEquals(_exportCancellation, cancellation))", export);
         Assert.Contains("_exportCancellation?.Cancel();", code);
         Assert.DoesNotContain("foreach (var rowItem in DirectorGrid.Items", code);
     }

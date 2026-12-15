@@ -354,21 +354,31 @@ public partial class DirectorView : UserControl
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
         if (!_snapshotReady || _exportCancellation is not null) return;
+        var generation = _loadGeneration;
+        var displayed = _ownedCursor;
+        var source = DirectorGrid.ItemsSource;
         var rows = DirectorGrid.Items.OfType<DirectorPreviewRow>().ToArray();
         var title = HeadingText.Text;
         using var cancellation = new CancellationTokenSource();
         _exportCancellation = cancellation;
         var token = cancellation.Token;
-        ExportButton.IsEnabled = false;
+        bool CurrentExport() => !token.IsCancellationRequested && IsLoaded && IsVisible &&
+            _snapshotReady && generation == _loadGeneration &&
+            ReferenceEquals(source, DirectorGrid.ItemsSource) &&
+            displayed is { IsPartial: false } && ReferenceEquals(displayed, _ownedCursor);
         try
         {
+            ExportButton.IsEnabled = false;
             await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), title,
-                () => CreateWorkbook(rows, token), token);
+                () => CreateWorkbook(rows, token), token, OwnedNonce is null ? null : CurrentExport);
         }
         finally
         {
-            _exportCancellation = null;
-            if (IsLoaded) ExportButton.IsEnabled = _snapshotReady;
+            if (ReferenceEquals(_exportCancellation, cancellation))
+            {
+                _exportCancellation = null;
+                if (IsLoaded) ExportButton.IsEnabled = _snapshotReady;
+            }
         }
     }
 
