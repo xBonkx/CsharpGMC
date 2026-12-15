@@ -592,6 +592,43 @@ internal static class SqlSchema32FinancialFieldsChecks
         Check(Equals(P(id,SqlProcurementField.Supplier).Companion?.Value,"shop"),"Supplier inverse did not restore source.");
         Pass("s1_schema32_existing_supplier_and_source_exact_inverse");
 
+        // Explicit clear is a separate user action, not merely the inverse
+        // of assignment. An older clear must not remove a peer's supplier.
+        var assigned=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[P(id,SqlProcurementField.Supplier)],
+            Guid.NewGuid(),session,choice,Guid.NewGuid());
+        var assignedAck=SaveP(assigned);
+        var displayedSupplier=assigned.AdvanceConfirmed(session,assignedAck).Single();
+        var clearSupplier=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[displayedSupplier],
+            Guid.NewGuid(),session,null,Guid.NewGuid());
+        var staleClear=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[displayedSupplier],
+            Guid.NewGuid(),session,null,Guid.NewGuid());
+        var clearAck=SaveP(clearSupplier);
+        var clearedDisplay=clearSupplier.AdvanceConfirmed(session,clearAck).Single();
+        Check(clearedDisplay.SameEvidence(P(id,SqlProcurementField.Supplier)) &&
+            clearedDisplay.Value.Value is null && Equals(clearedDisplay.Companion?.Value,"buy"),
+            "Explicit supplier clear did not preserve source or exact NULL.");
+        SetP(SqlProcurementField.Note,"peer note during supplier clear");
+        SaveP(clearSupplier.CreateInverse(session,clearAck,Guid.NewGuid()));
+        PV(SqlProcurementField.Supplier,choice.Id);
+        PV(SqlProcurementField.Note,"peer note during supplier clear");
+        // Source is part of the CAS: the peer changes only source via stage.
+        SetP(SqlProcurementField.Stage,"shop_queued");
+        var refusedClear=Execute(staleClear.Intent,staleClear);
+        Check(refusedClear.State==SqlWriteExecutionState.Rejected,
+            "Stale clear removed a supplier after a peer changed source.");
+        PV(SqlProcurementField.Supplier,choice.Id);
+        Check(Equals(P(id,SqlProcurementField.Supplier).Companion?.Value,"shop"),
+            "Stale clear changed peer procurement source.");
+        var finalClear=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[P(id,SqlProcurementField.Supplier)],
+            Guid.NewGuid(),session,null,Guid.NewGuid());
+        SaveP(finalClear);
+        PV(SqlProcurementField.Supplier,null);
+        PV(SqlProcurementField.Note,"peer note during supplier clear");
+        Check(Equals(P(id,SqlProcurementField.Supplier).Companion?.Value,"shop"),
+            "Clearing a shop supplier changed source.");
+        Pass("s1_schema32_supplier_explicit_clear_and_peer_source_conflict");
+
+
         var procBoot=SqlProcurementFeedBootstrap.CaptureOwnedSchema32Async(cs,nonce,contract,[id],SqlPositionFeedFields.ProcurementAll)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(procBoot.Originals.Count==7 && procBoot.Originals.All(o=>o.Identity.Schema32Fixture && o.ProcurementId==original.ProcurementId),"Wrong procurement view identity.");

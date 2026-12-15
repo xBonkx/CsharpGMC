@@ -211,6 +211,24 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("OpenOwnedTreeWorkspace(doc, \"procurement\")", Read("MainWindow.SqlServer.cs"));
         Assert.Contains("RunDocumentCommand(() => OpenProcurement(doc))", Read("MainWindow.xaml.cs"));
         Assert.Contains("DocumentFileRouteCurrent(route)", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("new ProcurementPane(connectionString, contractId, title, scopedNonce, displayed)", Read("ProcurementWindow.xaml.cs"));
+        Assert.Contains("_contractProcurementPane?.HasCacheActivity == true", Read("EstimateView.xaml.cs"));
+        var pane = Read("ProcurementPane.xaml.cs");
+        var loader = Read("ProcurementPane.Loading.cs");
+        var owner = Read("ProcurementPane.ScopedCells.cs");
+        Assert.Contains("public void RefreshFromSqlServer() => _ = RefreshBuyExplicitAsync();", pane);
+        Assert.Contains("=> await RefreshBuyExplicitAsync();", pane);
+        Assert.Contains("await RecoverScopedBuyAsync();", pane);
+        Assert.Contains("if (ResumeScopedBuyPending()) return;", pane);
+        Assert.Contains("if (ResumeScopedBuyPending()) return;", loader);
+        var resume = owner[owner.IndexOf("private bool ResumeScopedBuyPending()", StringComparison.Ordinal)..
+            owner.IndexOf("private async Task CompleteScopedBuyAsync", StringComparison.Ordinal)];
+        Assert.Contains("if (pending.Result is not null) _ = RecoverScopedBuyAsync();", resume);
+        Assert.Contains("else SetStatus(", resume);
+        Assert.DoesNotContain("EnqueueScoped", resume);
+        Assert.DoesNotContain("ReconcileOwnedSchema32", resume);
+        Assert.Contains("CompleteScopedBuyAsync(pending, dispatch: false)", resume);
+        Assert.Contains("if (!IsLoaded || _pendingScopedBuy is { Result: null }) return false;", loader);
         Assert.Contains("ReadMovementHistoryOwnedSchema32Async", Read("ProcurementPane.Loading.cs"));
         Assert.Contains("RequireBuyLaunchContinuation(refresh.Snapshot.Cursor)", Read("ProcurementPane.Loading.cs"));
         Assert.Contains("displayed: _scopedBuyLaunchCursor", Read("ProcurementPane.Loading.cs"));

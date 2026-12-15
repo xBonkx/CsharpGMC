@@ -172,6 +172,7 @@ public partial class ProcurementPane
         StartScopedBuyPolling();
         if (!IsLoaded || !IsVisible || _batchBusy || _ordinaryReloadCancellation is not null ||
             GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+        if (ResumeScopedBuyPending()) return;
         if (_needsReloadAfterAttach)
             _ = TryReloadAsync(requiredReadback: false);
         else if (_historyNeedsResume)

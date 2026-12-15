@@ -356,6 +356,16 @@ public partial class ProcurementPane
             o.SameEvidence(actual));
     }
 
+    // Returning to either host may resume only a confirmed readback. An
+    // unknown COMMIT requires the user's explicit refresh/recovery command.
+    private bool ResumeScopedBuyPending()
+    {
+        if (_pendingScopedBuy is not { } pending) return false;
+        if (pending.Result is not null) _ = RecoverScopedBuyAsync();
+        else SetStatus("Исход записи неизвестен. Используйте «Сверить запись закупок»; повторная отправка запрещена.");
+        return true;
+    }
+
     private Task RecoverScopedBuyAsync() =>
         _pendingScopedBuy is { } pending && !_batchBusy
             ? CompleteScopedBuyAsync(pending, dispatch: false) : Task.CompletedTask;
