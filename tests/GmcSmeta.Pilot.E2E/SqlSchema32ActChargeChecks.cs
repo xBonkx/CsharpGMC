@@ -707,8 +707,23 @@ internal static class SqlSchema32ActChargeChecks
         Check(Graph().Rows.SequenceEqual(graphAfter.Rows),"Formula redo did not restore expression.");
         Queue(redoFormula.CreateInverse(session,redoAck,Guid.NewGuid()));
         Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Formula restoration failed.");
-        // Formula-only change and exact fractional native quantity must not
-        // get rounded to six decimal places by the scoped writer/history.
+        // Preserve the actual SQL value, not its six-decimal calculator
+        // input, including a separate row that the formula did not edit.
+        var preciseSource=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,contract,act,positions)),preciseHistoricalQty,session);
+        var preciseSourceAck=Queue(preciseSource);
+        var preciseSourceGraph=Graph();
+        var independentFormula=Formula(preciseSourceGraph,session,
+            new SqlServerActs.ActQuantityEdit(missing,2m,"=1+1",false));
+        var independentFormulaAck=Queue(independentFormula);
+        var independentFormulaGraph=Graph();
+        Check(independentFormulaGraph.Rows.Single(r=>r.PositionId==positions.Single())==
+            preciseSourceGraph.Rows.Single(r=>r.PositionId==positions.Single()) &&
+            independentFormulaGraph.OtherLines.SequenceEqual(preciseSourceGraph.OtherLines),
+            "An ordinary formula rounded or changed an untouched native source.");
+        Queue(independentFormula.CreateInverse(session,independentFormulaAck,Guid.NewGuid()));
+        Queue(preciseSource.CreateInverse(session,preciseSourceAck,Guid.NewGuid()));
+        Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Independent formula fixture restoration failed.");
         var preciseExpression="@"+positions.Single()+"/3";
         var preciseFormula=Formula(Graph(),session,new SqlServerActs.ActQuantityEdit(missing,0m,preciseExpression,false));
         var preciseFormulaAck=Queue(preciseFormula);
@@ -717,10 +732,21 @@ internal static class SqlSchema32ActChargeChecks
         var preciseQty=preciseRow.Quantity;
         Check(preciseRow.Formula==preciseExpression && preciseQty.Equals(SqlWriteValue.From(0.333333333333d)),
             "Formula output lost native precision.");
+        var changedExpression="@"+positions.Single()+"/4";
+        var changedFormula=Formula(preciseGraph,session,new SqlServerActs.ActQuantityEdit(missing,0m,changedExpression,false));
+        var changedFormulaAck=Queue(changedFormula);
+        var changedGraph=Graph();
+        Check(changedGraph.Rows.Single(r=>r.PositionId==missing) is {Formula:var changedText,Quantity:var changedQty} &&
+            changedText==changedExpression && changedQty.Equals(SqlWriteValue.From(0.25d)) &&
+            changedGraph.OtherLines.SequenceEqual(preciseGraph.OtherLines),
+            "Ordinary formula edit changed foreign line evidence.");
+        Queue(changedFormula.CreateInverse(session,changedFormulaAck,Guid.NewGuid()));
+        Check(Graph().Rows.SequenceEqual(preciseGraph.Rows),"Exact formula change inverse failed.");
         var preciseClear=Formula(preciseGraph,session,new SqlServerActs.ActQuantityEdit(missing,0.333333333333m,"",false));
         var preciseClearAck=Queue(preciseClear);
         Check(Graph().Rows.Single(r=>r.PositionId==missing) is {Formula:"",Quantity:var clearedQty} &&
-            clearedQty.Equals(preciseQty),"Clearing a formula changed its confirmed quantity.");
+            clearedQty.Equals(preciseQty) && Graph().OtherLines.SequenceEqual(preciseGraph.OtherLines),
+            "Clearing a formula changed its confirmed quantity or foreign rows.");
         Queue(preciseClear.CreateInverse(session,preciseClearAck,Guid.NewGuid()));
         Check(Graph().Rows.SequenceEqual(preciseGraph.Rows),"Exact formula inverse lost text or native quantity.");
         Queue(preciseFormula.CreateInverse(session,preciseFormulaAck,Guid.NewGuid()));
