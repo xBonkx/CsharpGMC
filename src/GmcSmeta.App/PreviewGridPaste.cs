@@ -54,13 +54,14 @@ internal static class PreviewGridPaste
         { error = "Начальная ячейка изменилась."; return false; }
         var columns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).OrderBy(c => c.DisplayIndex).ToArray();
         int col = Array.IndexOf(columns, anchor.Column), row = grid.Items.IndexOf(anchor.Item);
+        var plannedFields = new Dictionary<T, HashSet<string>>(ReferenceEqualityComparer.Instance);
         bool Resolve(ClipboardRangePlan.Cell cell, out (T Row, PropertyInfo Property, object? Value) target, out string error)
         {
             target = default;
             error = "Строка не поддерживает вставку.";
             if (grid.Items[cell.Row] is not T item) return false;
             if (columns[cell.Column] is not DataGridTextColumn column || column.IsReadOnly ||
-                column.Binding is not Binding binding || binding.Mode == BindingMode.OneWay ||
+                column.Binding is not Binding binding || binding.Mode is not (BindingMode.Default or BindingMode.TwoWay) ||
                 binding.Path?.Path is not string propertyName || !editableProperties.Contains(propertyName))
             { error = "В диапазоне есть недоступная для редактирования колонка."; return false; }
             var property = typeof(T).GetProperty(propertyName);
@@ -78,6 +79,13 @@ internal static class PreviewGridPaste
                 else { error = $"Некорректное число: строка {cell.Row - row + 1}, колонка {cell.Column - col + 1}."; return false; }
             }
             else { error = "Колонка не поддерживает вставку."; return false; }
+            if (!plannedFields.TryGetValue(item, out var seen))
+                plannedFields.Add(item, seen = new(StringComparer.Ordinal));
+            if (!seen.Add(propertyName))
+            {
+                error = "Одно поле попало в диапазон дважды. Выберите другой диапазон.";
+                return false;
+            }
             target = (item, property, value);
             error = "";
             return true;
@@ -87,6 +95,10 @@ internal static class PreviewGridPaste
         if (!ClipboardRangePlan.TryCreate<(T Row, PropertyInfo Property, object? Value)>(
             values, row, col, grid.Items.Count, columns.Length, Resolve, out var targets, out error))
             return false;
+        if (!SameView() || !ReferenceEquals(grid.CurrentCell.Item, anchor.Item) ||
+            !ReferenceEquals(grid.CurrentCell.Column, anchor.Column) ||
+            !GridSelectionScope.IsCurrentVisibleCell(grid, anchor))
+        { error = "Начальная ячейка изменилась."; return false; }
 
         // Only public auto-properties of the three detached preview DTOs are allowed.
         // Setters do not write to storage or invoke application commands.

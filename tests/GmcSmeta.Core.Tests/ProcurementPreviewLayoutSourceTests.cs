@@ -72,6 +72,20 @@ public sealed class ProcurementPreviewLayoutSourceTests
     }
 
     [Fact]
+    public void RangePasteRejectsAliasedTargetsAndNonEditableBindingsBeforeMutation()
+    {
+        var source = Source("PreviewGridPaste.cs");
+        Assert.Contains("binding.Mode is not (BindingMode.Default or BindingMode.TwoWay)", source);
+        Assert.Contains("new Dictionary<T, HashSet<string>>(ReferenceEqualityComparer.Instance)", source);
+        var alias = source.IndexOf("!seen.Add(propertyName)", StringComparison.Ordinal);
+        var plan = source.IndexOf("ClipboardRangePlan.TryCreate<", StringComparison.Ordinal);
+        var final = source.IndexOf("!SameView()", plan, StringComparison.Ordinal);
+        var mutation = source.IndexOf("target.Property.SetValue(", StringComparison.Ordinal);
+        Assert.True(alias >= 0 && plan > alias && final > plan && mutation > final);
+        Assert.Contains("return false;", source[alias..plan]);
+    }
+
+    [Fact]
     public void RangePasteCannotRestoreSelectionIntoASupersedingView()
     {
         var source = Source("PreviewGridPaste.cs");
