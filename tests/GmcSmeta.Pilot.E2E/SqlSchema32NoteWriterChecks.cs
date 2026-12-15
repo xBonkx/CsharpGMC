@@ -1742,10 +1742,10 @@ internal static class SqlSchema32NoteWriterChecks
         Check(ExecuteComponent(staleArea).State==SqlWriteExecutionState.Rejected,
             "Stale component area overwrote another user's confirmed value.");
         var clearArea=AreaEdit(areaAfter,session,"");
-        var clearAck=ExecuteComponent(clearArea);
-        Check(SqlWriteReceipt.IsConfirmed(session,clearArea.Intent,clearAck) &&
+        var areaClearAck=ExecuteComponent(clearArea);
+        Check(SqlWriteReceipt.IsConfirmed(session,clearArea.Intent,areaClearAck) &&
             ComponentArea().Value.Value is null,"Component manual area clear lost SQL NULL.");
-        var undoArea=clearArea.CreateInverse(session,clearAck,Guid.NewGuid());
+        var undoArea=clearArea.CreateInverse(session,areaClearAck,Guid.NewGuid());
         var undoAreaAck=ExecuteComponent(undoArea);
         Check(SqlWriteReceipt.IsConfirmed(session,undoArea.Intent,undoAreaAck) &&
             ComponentArea().Value.Equals(SqlWriteValue.From(3d)),"Component clear inverse failed.");
