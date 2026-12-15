@@ -31,6 +31,9 @@ public partial class AllContractActsWindow
     {
         if(_scopedNonce is not { } nonce)
         {
+            if(_closed || !IsLoaded || !CanRead || !_mutating ||
+                !ReferenceEquals(scope,_scope) || !HasGroupWriteSnapshot(scope))
+                throw new InvalidOperationException("Снимок КС-3 изменился.");
             var result=await Task.Run(legacy);
             if(!result.Saved) throw new InvalidOperationException(result.Error);
             return;
