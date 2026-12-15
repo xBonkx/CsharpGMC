@@ -442,7 +442,8 @@ public sealed class SqlNoteFeedPublicationGate
         RequireOwner();
         ArgumentNullException.ThrowIfNull(result);
         return result.State == SqlNoteFeedRefreshState.Ready &&
-            ReferenceEquals(_active, result.Ticket) && !_retired && !_closed && !_requiresResync;
+            ReferenceEquals(_active, result.Ticket) && !_retired && !_closed && !_requiresResync &&
+            result.Page.HasValidContinuationFrom(_cursor);
     }
 
     /// <summary>
