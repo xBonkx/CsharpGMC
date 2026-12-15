@@ -34,13 +34,18 @@ public sealed class SqlCostGroupOriginal
     private readonly HashSet<(string Name, string Unit)>? materialKeys;
     private readonly IReadOnlyList<long>? materialGroupIds;
     private readonly IReadOnlyList<long>? summaryFullGroupIds;
+    private readonly HashSet<string>? estimateColorKeys;
+    private readonly HashSet<long>? estimateColorSystems;
+    private readonly IReadOnlyList<long>? estimateColorGroupIds;
+    internal bool IsOwnedEstimateColor => estimateColorKeys is not null;
     internal bool RequiresUnsigned => Mode == SqlCostGroupMode.EstimateCatalog || ownedMaterials && ownedMaterialsUnsigned ||
-        IsOwnedSummary && ownedSummaryUnsigned;
+        IsOwnedSummary && ownedSummaryUnsigned || IsOwnedEstimateColor;
 
     private SqlCostGroupOriginal(long contractId, SqlCostGroupMode mode, long? systemId,
         string? name, string? unit, string? supplier, IEnumerable<long> displayedIds, bool ownedMaterials = false, bool ownedMaterialsUnsigned = true,
         (string Name, string Unit)[]? selectedMaterialKeys = null, long[]? selectedGroupIds = null,
-        bool ownedSummary = false, bool summaryUnsigned = true, IEnumerable<long>? fullSummaryIds = null)
+        bool ownedSummary = false, bool summaryUnsigned = true, IEnumerable<long>? fullSummaryIds = null,
+        string[]? colorKeys = null, long[]? colorSystems = null, long[]? colorGroupIds = null)
     {
         this.ownedMaterials = ownedMaterials;
         this.ownedMaterialsUnsigned = ownedMaterialsUnsigned;
@@ -93,7 +98,15 @@ public sealed class SqlCostGroupOriginal
             materialKeys = selectedMaterialKeys.ToHashSet();
             materialGroupIds = Array.AsReadOnly(selectedGroupIds!);
         }
-        var evidence = summaryFullGroupIds is not null
+        if (colorKeys is not null)
+        {
+            estimateColorKeys = colorKeys.ToHashSet(StringComparer.Ordinal);
+            estimateColorSystems = colorSystems!.ToHashSet();
+            estimateColorGroupIds = Array.AsReadOnly(colorGroupIds!);
+        }
+        var evidence = colorKeys is not null
+            ? JsonSerializer.Serialize(new { Mode, Ids = ids, ColorKeys = colorKeys, ColorSystems = colorSystems, GroupIds = colorGroupIds })
+            : summaryFullGroupIds is not null
             ? JsonSerializer.Serialize(new
             {
                 Mode, SystemId, Name, Unit, Supplier, Ids = ids, FullIds = summaryFullGroupIds,
@@ -312,8 +325,49 @@ public sealed class SqlCostGroupOriginal
         RequireOwnedMaterialIdentities(rows.Select(row => row.Identity).ToArray());
     }
 
+    // KP color selection may combine full same-groups, sections and explicit
+    // individual rows. Reuse the existing root membership scan once for the union.
+    internal static SqlCostGroupOriginal FromOwnedEstimateColors(IReadOnlyList<SqlNoteWriteBaseline> rows,
+        IEnumerable<string> groupKeys, IEnumerable<long> systemIds)
+    {
+        if (rows.Count is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions)
+            throw new ArgumentException("Exact bounded color selection required.");
+        var keys = groupKeys.Take(SqlNoteWriteBatchAdapter.MaxPositions + 1).Order(StringComparer.Ordinal).ToArray();
+        var systems = systemIds.Take(SqlNoteWriteBatchAdapter.MaxPositions + 1).Order().ToArray();
+        if (keys.Length + systems.Length is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions ||
+            keys.Any(key => key.Length == 0 || key.Length > MaxKeyChars) ||
+            keys.Distinct(StringComparer.Ordinal).Count() != keys.Length ||
+            systems.Any(id => id <= 0) || systems.Distinct().Count() != systems.Length)
+            throw new SqlWriteDependencyException("Exact color group selectors required.");
+        var keySet = keys.ToHashSet(StringComparer.Ordinal);
+        var systemSet = systems.ToHashSet();
+        var groupIds = rows.Where(row => row.ParentId is null &&
+            (systemSet.Contains(row.SystemId) ||
+             keySet.Contains(EstimateGroups.Key(row.Name.Value as string, row.Unit.Value as string))))
+            .Select(row => row.PositionId).Order().ToArray();
+        if (keys.Any(key => !rows.Any(row => row.ParentId is null &&
+            EstimateGroups.Key(row.Name.Value as string, row.Unit.Value as string) == key)))
+            throw new SqlWriteDependencyException("Displayed color group has no original members.");
+        var result = new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.EstimateSame, null,
+            null, null, null, rows.Select(row => row.PositionId), colorKeys: keys, colorSystems: systems,
+            colorGroupIds: groupIds) { ProtocolEpoch = rows[0].ProtocolEpoch };
+        result.RequireOwnedMaterialNotes(rows);
+        return result;
+    }
+
     internal void RequireOwnedMaterialNotes(IReadOnlyList<SqlNoteWriteBaseline> rows)
     {
+        if (IsOwnedEstimateColor)
+        {
+            if (ProtocolEpoch == Guid.Empty || !rows.Select(row => row.PositionId).Order().SequenceEqual(PositionIds) ||
+                rows.Any(row => row.Field != "cost_color" || !row.Schema32Fixture ||
+                    row.ContractId != ContractId || row.ProtocolEpoch != ProtocolEpoch) ||
+                !rows.Where(row => row.ParentId is null &&
+                    Matches(row.SystemId, row.Name.Value as string, row.Unit.Value as string, null))
+                    .Select(row => row.PositionId).Order().SequenceEqual(estimateColorGroupIds!))
+                throw new SqlWriteDependencyException("Originals do not exactly cover the displayed KP color selection.");
+            return;
+        }
         if (RequiresUnsigned || rows.Any(row => row.Field is not ("cost_note" or "cost_color")))
             throw new SqlWriteDependencyException("Material group requires exact cost formatting originals.");
         RequireOwnedMaterialIdentities(rows);
@@ -333,6 +387,8 @@ public sealed class SqlCostGroupOriginal
 
     internal bool Matches(long system, string? name, string? unit, string? supplier)
     {
+        if (IsOwnedEstimateColor) return estimateColorSystems!.Contains(system) ||
+            estimateColorKeys!.Contains(EstimateGroups.Key(name, unit));
         if (materialKeys is not null) return materialKeys.Contains(MaterialsMerge.IdentityKey(name, unit));
         if (Mode == SqlCostGroupMode.EstimateSame) return EstimateGroups.Key(name, unit) == estimateKey;
         if (Mode == SqlCostGroupMode.EstimateCatalog) return Catalog.Key(name, unit) == estimateKey;
@@ -377,7 +433,7 @@ public sealed class SqlCostGroupOriginal
         cmd.Parameters.Add("@supplierDependent", SqlDbType.Bit).Value =
             Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame;
         using var reader = cmd.ExecuteReader();
-        var expectedIds = summaryFullGroupIds ?? materialGroupIds ?? PositionIds;
+        var expectedIds = estimateColorGroupIds ?? summaryFullGroupIds ?? materialGroupIds ?? PositionIds;
         var index = 0;
         var scanned = 0;
         long previous = 0;
