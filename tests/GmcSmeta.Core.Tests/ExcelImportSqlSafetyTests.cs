@@ -53,6 +53,35 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void ScopedAppendBindsDetachedPayloadAndContractLocalFence()
+    {
+        var identity = new SqlSectionIdentity(42, 8, Guid.NewGuid(), "", "kp", null,
+            null, null, "", null, "", null, false, true);
+        var original = new SqlExcelAppendCommand.Original(identity, new string('A', 64));
+        var section = new ExcelImportSection { Name = "П1" };
+        var root = new ExcelImportPosition { Name = "Root", Quantity = 2m, SourceRow = 3 };
+        section.Positions.Add(root);
+        var block = new ExcelImportBlock { Sheet = "Лист", FirstRow = 2, LastRow = 3 };
+        block.Sections.Add(section);
+        var nonce = Guid.NewGuid().ToString("N");
+        var operation = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var first = SqlExcelAppendCommand.CreateOwnedSchema32(nonce, original, "book.xlsx", [block], operation, owner);
+        var hash = first.Intent.RequestFingerprint;
+        root.Quantity = 3m;
+        var changed = SqlExcelAppendCommand.CreateOwnedSchema32(nonce, original, "book.xlsx", [block], operation, owner);
+        Assert.NotEqual(hash, changed.Intent.RequestFingerprint);
+        Assert.Equal(hash, first.Intent.RequestFingerprint);
+        Assert.Throws<ArgumentException>(() => first.PrepareScope(changed.Intent));
+        var local = first.PrepareScope(first.Intent);
+        Assert.True(local.TryGetMode(new(SqlWriteEntity.Contract, 42, SqlWriteScopeRole.Structure), out var mode));
+        Assert.Equal(SqlWriteLockMode.Exclusive, mode);
+        var other = SqlExcelAppendCommand.CreateOwnedSchema32(nonce,
+            original with { Identity = identity with { ContractId = 43 } }, "book.xlsx", [block], Guid.NewGuid(), owner);
+        Assert.False(local.ConflictsWith(other.PrepareScope(other.Intent)));
+    }
+
+    [Fact]
     public void ImportTransactionCoresDoNotOwnRevisionOrCommit()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
