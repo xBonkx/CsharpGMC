@@ -41,7 +41,10 @@ public sealed class StageAndPaletteMenuSnapshotSourceTests
         var scoped = method.IndexOf("if (nonce is not null)", StringComparison.Ordinal);
         Assert.True(scoped >= 0 && scoped < method.IndexOf("SqlServerDatabase.Open(connection)", StringComparison.Ordinal));
         Assert.Contains("Workspace.ReadScopedObjectNavigation", method);
-        Assert.Contains("cursor.ProtocolEpoch != sourceCursor.ProtocolEpoch", method);
+        var cursorGuard = method.IndexOf("SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, sourceCursor)", StringComparison.Ordinal);
+        Assert.True(cursorGuard > scoped && cursorGuard < method.IndexOf("Workspace.ReadScopedObjectNavigation", StringComparison.Ordinal));
+        Assert.DoesNotContain("cursor.ProtocolEpoch != sourceCursor.ProtocolEpoch", method);
+        Assert.Contains("source.ScopedCursor == sourceCursor", method);
         Assert.Contains("PublishScopedObjectRows(owned)", method);
         Assert.Contains("OpenScopedEstimate(target, connection, nonce, rebuildTree: true)", method);
         Assert.Contains("source.ScopedNonce == nonce", method);
