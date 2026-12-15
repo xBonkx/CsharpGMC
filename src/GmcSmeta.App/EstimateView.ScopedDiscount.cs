@@ -266,7 +266,10 @@ public partial class EstimateView
             SqlPurchasePriceKeyCommand number => SqlPositionNumericPolicy.RequiresUnsigned(number.Field),
             SqlTotalsArticleCommand => steps[^1].Command.Intent.Changes.Any(change =>
                 change.Target.Field != "transport_note" &&
-                (!SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) || SqlTotalsArticlePolicy.IsClient(article))),
+                (!SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) ||
+                    SqlTotalsArticlePolicy.IsClient(article) &&
+                    !(article == SqlTotalsArticle.TransportAmount && change.Expected.Equals(change.Desired) &&
+                      steps[^1].Command.Intent.Expectations.Any(e => e.Target.Field == "locked" && e.Expected.Value is true)))),
             _ => true
         })) return false;
         // Availability, keyboard execution and the asynchronous root history

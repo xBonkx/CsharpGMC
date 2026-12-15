@@ -15,13 +15,19 @@ public partial class EstimateView
     private SqlWriteFeedCursor? _materialsFeedObserved;
     private IReadOnlySet<string>? _materialsFeedKinds;
 
-    private sealed record ScopedMaterialsSnapshot(SqlWriteFeedCursor Cursor, CostMaterialsData Data, ScopedCells? Cells);
+    private SqlTotalsArticleOriginal? _scopedMaterialsArticles;
+    private sealed record ScopedMaterialsSnapshot(SqlWriteFeedCursor Cursor, CostMaterialsData Data, ScopedCells? Cells,
+        SqlTotalsArticleOriginal? Articles);
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, SqlWriteFeedCursor cursor, CancellationToken token)
     {
         var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token);
-        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token));
+        SqlTotalsArticleOriginal? articles = null;
+        try { articles = SqlTotalsArticleOriginal.Read(conn, tx, contract, token,
+            schema32Fixture: true, includeTransportNote: true); }
+        catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
+        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token), articles);
     }
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
@@ -40,6 +46,7 @@ public partial class EstimateView
         _materialsCellBaseline = null;
         _materialsCellBaselineRevision = "";
         _scopedMaterialsCells = scoped.Cells;
+        _scopedMaterialsArticles = scoped.Articles;
         _scopedMaterialsCursor = scoped.Cursor;
     }
 
@@ -99,6 +106,7 @@ public partial class EstimateView
             {
                 _materialsRevision = "";
                 _scopedMaterialsCells = null;
+                _scopedMaterialsArticles = null;
                 _scopedMaterialsCursor = null;
                 SetStatus("Изменилось поколение S-01. Повторно откройте документ для обновления материалов.", true);
                 return;

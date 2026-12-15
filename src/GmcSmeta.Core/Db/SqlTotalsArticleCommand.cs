@@ -104,6 +104,13 @@ public sealed class SqlTotalsArticleOriginal
         new(SqlWriteEntity.Contract, ContractId, SqlTotalsArticlePolicy.Column(article));
 
     internal SqlWriteTarget TransportNoteTarget => new(SqlWriteEntity.Contract, ContractId, "transport_note");
+    internal SqlWriteTarget TransportSupplierBasisTarget => new(SqlWriteEntity.Contract, ContractId, "transport_supplier_basis");
+
+    internal bool SameTransportEvidence(SqlTotalsArticleOriginal other) =>
+        SameIdentity(other) && Locked.Equals(other.Locked) && TransportNote is not null &&
+        TransportNote.Equals(other.TransportNote) &&
+        Value(SqlTotalsArticle.TransportCost).Equals(other.Value(SqlTotalsArticle.TransportCost)) &&
+        Value(SqlTotalsArticle.TransportAmount).Equals(other.Value(SqlTotalsArticle.TransportAmount));
 
     internal bool SameIdentity(SqlTotalsArticleOriginal other) =>
         ContractId == other.ContractId && ObjectId == other.ObjectId &&
@@ -349,6 +356,43 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             original.Dependencies([article]), atomicGroupId, original.ProtocolEpoch), nonce);
     }
 
+    // The existing Materials calculator owns these three values together.
+    // Even an unchanged customer amount is exact evidence, not a second write.
+    internal static SqlTotalsArticleCommand CreateOwnedTransport(string nonce, SqlTotalsArticleOriginal original,
+        Guid operationId, Guid session, decimal? cost, decimal customer, string calculationNote,
+        IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, Guid atomicGroupId)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        ArgumentNullException.ThrowIfNull(calculationNote);
+        ArgumentNullException.ThrowIfNull(suppliers);
+        if (!Guid.TryParseExact(nonce, "N", out _) || !original.Schema32Fixture ||
+            original.TransportNote is not { } note || atomicGroupId == Guid.Empty)
+            throw new ArgumentException("Exact owned transport evidence required.");
+
+        var costArticle = SqlTotalsArticle.TransportCost;
+        var saleArticle = SqlTotalsArticle.TransportAmount;
+        var beforeCost = original.Value(costArticle);
+        var beforeSale = original.Value(saleArticle);
+        var desiredCost = SqlTotalsArticlePolicy.Prepare(costArticle, cost);
+        var desiredSale = SqlTotalsArticlePolicy.Prepare(saleArticle, customer);
+        // Keep SQL-native NULL and float when the displayed amount is unchanged.
+        if (cost == (beforeCost.Value is double rawCost ? Convert.ToDecimal(rawCost) : (decimal?)null))
+            desiredCost = beforeCost;
+        if (customer == (beforeSale.Value is double rawSale ? Convert.ToDecimal(rawSale) : 0m))
+            desiredSale = beforeSale;
+        if (!beforeSale.Equals(desiredSale)) original.RequireEditable([saleArticle]);
+
+        var dependencies = original.Dependencies([costArticle, saleArticle]);
+        if (calculationNote.Length != 0)
+            dependencies = dependencies.Append(new(original.TransportSupplierBasisTarget,
+                SqlWriteValue.From(SqlServerCostOperations.SupplierCostsFingerprint(suppliers))));
+        return new(original, new(operationId, session, FixtureKind,
+            [new(original.Target(costArticle), beforeCost, desiredCost),
+             new(original.Target(saleArticle), beforeSale, desiredSale),
+             new(original.TransportNoteTarget, note, SqlWriteValue.From(calculationNote))],
+            dependencies, atomicGroupId, original.ProtocolEpoch), nonce);
+    }
+
     private static SqlTotalsArticleCommand CreateCore(SqlTotalsArticleOriginal original, Guid operationId, Guid session,
         IReadOnlyDictionary<SqlTotalsArticle, decimal?> amounts, Guid? atomicGroupId, string? fixtureNonce)
     {
@@ -371,6 +415,12 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     {
         var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId,
             FixtureNonce is not null ? FixtureKind : Intent.Kind is ClientKind or ClientHistoryKind ? ClientHistoryKind : HistoryKind);
+        // Undo/redo restores confirmed native values; it never recalculates
+        // old transport using the current supplier purchases.
+        if (inverse.Expectations.Any(e => e.Target == original.TransportSupplierBasisTarget))
+            inverse = new(inverse.OperationId, inverse.ClientSessionId, inverse.Kind, inverse.Changes,
+                inverse.Expectations.Where(e => e.Target != original.TransportSupplierBasisTarget),
+                inverse.AtomicGroupId, inverse.ProtocolEpoch);
         return new(original.Advance(result.Receipt!), inverse, FixtureNonce);
     }
 
@@ -400,7 +450,14 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         var conflicts = 0;
         var articleChanges = intent.Changes.Where(change => change.Target != original.TransportNoteTarget).ToArray();
         var articles = articleChanges.Select(c => SqlTotalsArticlePolicy.Articles.Single(a => original.Target(a) == c.Target)).ToArray();
-        current.RequireEditable(articles);
+        var transportGroup = note is not null && articles.Length == 2 &&
+            articles.Contains(SqlTotalsArticle.TransportCost) && articles.Contains(SqlTotalsArticle.TransportAmount);
+        // Signed transport permits our cost/note, but never a changed customer
+        // amount. The unchanged sale is still in CAS, receipt and lock evidence.
+        current.RequireEditable(transportGroup
+            ? articles.Where((article, index) => article != SqlTotalsArticle.TransportAmount ||
+                !articleChanges[index].Expected.Equals(articleChanges[index].Desired))
+            : articles);
         if (articles.Any(SqlTotalsArticlePolicy.IsClient) && !original.Locked.Equals(current.Locked) ||
             articles.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null) && !original.SmrMode.Equals(current.SmrMode))
             throw new SqlWriteDependencyException("Displayed client article editability changed.");
@@ -418,6 +475,10 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             conflicts++;
         }
         if (conflict is not null) throw new SqlWriteConflictException(conflict with { Isolated = conflicts == 1 });
+        var supplierBasis = intent.Expectations.SingleOrDefault(e => e.Target == original.TransportSupplierBasisTarget);
+        if (supplierBasis is not null && !transportGroup)
+            throw new InvalidOperationException("Unexpected transport supplier proof.");
+        RequireSupplierBasis();
         if (intent.Changes.All(c => c.Expected.Equals(c.Desired)))
             return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
 
@@ -510,7 +571,19 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         }
         if (actualNote is not null && !actualNote.After.Equals(final.TransportNote))
             throw new SqlWriteDependencyException("Transport note verification changed the selected value.");
+        // OUTPUT is pre-trigger. Recheck the calculation basis after audit
+        // as well, while holding the same transaction-owned source locks.
+        reader.Close();
+        RequireSupplierBasis();
         return new(intent, actualNote is null ? actual : actual.Append(actualNote));
+
+        void RequireSupplierBasis()
+        {
+            if (supplierBasis is null) return;
+            var costs = SqlServerCostOperations.ReadSupplierCosts(conn, tx, original.ContractId, true, default);
+            if (!supplierBasis.Expected.Equals(SqlWriteValue.From(SqlServerCostOperations.SupplierCostsFingerprint(costs))))
+                throw new SqlWriteDependencyException("Закуп поставщиков изменился. Пересчитайте транспорт.");
+        }
 
         SqlWriteValue ReadValue(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal));
         SqlWriteValue ReadText(int ordinal)

@@ -27,6 +27,25 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("PublishScopedMaterialsEvidence(snapshot);", equalBranch);
         Assert.DoesNotContain("MaterialsRebuild", equalBranch);
         Assert.Contains("_scopedMaterialsCells = scoped.Cells;", route);
+        Assert.Contains("_scopedMaterialsArticles = scoped.Articles;", route);
+        Assert.Contains("schema32Fixture: true, includeTransportNote: true", route);
+        var materials = Source("EstimateView.Materials.cs");
+        var click = materials[materials.IndexOf("private async void MatTileTrans_Click", StringComparison.Ordinal)..];
+        var owned = click.IndexOf("await EditScopedMaterialsTransportAsync();", StringComparison.Ordinal);
+        var legacy = click.IndexOf("SqlServerCostOperations.SaveTransport", StringComparison.Ordinal);
+        Assert.True(owned >= 0 && legacy > owned);
+        Assert.Contains("return;", click[owned..legacy]);
+        var scoped = click[click.IndexOf("private async Task EditScopedMaterialsTransportAsync", StringComparison.Ordinal)..];
+        Assert.Contains("original.SameTransportEvidence(fresh)", scoped);
+        Assert.Contains("ReferenceEquals(original, _scopedMaterialsArticles)", scoped);
+        Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor)", scoped);
+        Assert.Contains("SqlServerCostOperations.ReadSupplierCosts(conn, tx, contract, false, ct)", scoped);
+        Assert.Contains("SqlTotalsArticleCommand.CreateOwnedTransport(nonce, original", scoped);
+        Assert.Contains("await SubmitScopedEstimateAsync", scoped);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
+        Assert.DoesNotContain("SqlServerCostOperations.SaveTransport", scoped);
+        Assert.True(scoped.IndexOf("if (!Current()) throw", StringComparison.Ordinal) <
+            scoped.IndexOf("await SubmitScopedEstimateAsync", StringComparison.Ordinal));
         Assert.Contains("_scopedMaterialsCursor = scoped.Cursor;", route);
         Assert.DoesNotContain("SqlServerDatabase.Revision", route);
     }
