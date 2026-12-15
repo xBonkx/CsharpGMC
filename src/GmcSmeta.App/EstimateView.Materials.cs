@@ -1847,8 +1847,7 @@ public partial class EstimateView
                 Customer: original.Value(SqlTotalsArticle.TransportAmount).Value is double sale
                     ? Convert.ToDecimal(sale) : 0m,
                 Note: note.Value as string ?? "");
-            var dialog = new CostTransportDialog(current, suppliers, original.Locked.Value is true,
-                original.LegalHasActs ? "Сумма клиента связана с КС; пока можно уточнить только наш расход." : null)
+            var dialog = new CostTransportDialog(current, suppliers, original.Locked.Value is true)
             { Owner = Window.GetWindow(this) };
             if (dialog.ShowDialog() != true) return;
             input = $"Себестоимость: {dialog.OurCost}; клиенту: {dialog.CustomerAmount}; расчёт: {dialog.CalculationNote}";
