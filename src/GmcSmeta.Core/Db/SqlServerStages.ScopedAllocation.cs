@@ -1,3 +1,5 @@
+using System.Data;
+using System.Xml.Linq;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -17,6 +19,13 @@ public static partial class SqlServerStages
         var audit = new List<(long Id, string Details)>(250);
         var names = StagesOf(conn, fullId, rest: false, tx: tx).ToDictionary(s => s.Id, s => s.Name);
         var objectId = ObjectOfContract(conn, tx, fullId);
+        // Return/clear remove linked rows but preserve their sections. For
+        // this homogeneous bulk shape prove the entire physical deletion set
+        // before any DML, then use one set-based child/root delete. Mixed
+        // inverse and inline pruning retain the existing SetQtyCore route.
+        var bulkRemoval = edits.All(e => !e.Input.Inline && e.Input.Quantity <= 0m);
+        if (bulkRemoval)
+            DeleteScopedAllocationBatch(conn, tx, edits);
         foreach (var edit in edits)
         {
             var input = edit.Input;
@@ -25,16 +34,17 @@ public static partial class SqlServerStages
             var prior = edit.Current.Destination(stageId).FirstOrDefault();
             var removes = input.Quantity <= (input.Inline ? (decimal)Eps : 0m);
             ScopedRemoval? removal = null;
-            if (removes)
+            if (removes && prior is null) continue;
+            if (removes && !bulkRemoval)
             {
-                if (prior is null) continue;
-                removal = RequireNoAllocationCascade(conn, tx, prior.Id);
+                removal = RequireNoAllocationCascade(conn, tx, prior!.Id);
                 if (removal.SystemId != prior.SystemId ||
                     removal.Children != edit.Current.Destination(stageId).Count - 1)
                     throw new SqlWriteDependencyException("Состав удаляемой позиции этапа изменился.");
             }
-            SetQtyCore(conn, tx, stageId, fullId, root.Id, root.SystemId, root.DisplayQuantity,
-                input.Quantity, prior?.Id, input.Formula, input.Inline, removal);
+            if (!bulkRemoval)
+                SetQtyCore(conn, tx, stageId, fullId, root.Id, root.SystemId, root.DisplayQuantity,
+                    input.Quantity, prior?.Id, input.Formula, input.Inline, removal);
             audit.Add((root.Id, $"Распределение: {names[stageId]} / {prior?.DisplayQuantity ?? 0m:0.######} → {input.Quantity:0.######}"));
             if (audit.Count == 250)
             {
@@ -47,5 +57,130 @@ public static partial class SqlServerStages
             SqlServerDatabase.LogPositionChanges(conn, tx, fullId, objectId, "edit", audit);
         }
         RefreshAllocationMoneyAndRest(conn, tx, fullId, stages, verify: true);
+    }
+
+    private static void DeleteScopedAllocationBatch(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<SqlStageAllocationCommand.Edit> edits)
+    {
+        using var cmd = new SqlCommand("""
+            SET NOCOUNT ON;
+            DECLARE @members TABLE(id bigint PRIMARY KEY, system_id bigint NOT NULL,
+                parent_id bigint NULL, stage_src bigint NOT NULL, stage_id bigint NOT NULL);
+            INSERT @members
+            SELECT n.value('@id','bigint'),n.value('@system','bigint'),
+                NULLIF(n.value('@parent','bigint'),0),n.value('@source','bigint'),
+                n.value('@stage','bigint')
+            FROM @allocationRows.nodes('/rows/r') AS x(n);
+            IF (SELECT COUNT(*) FROM @members)<>@expected
+                THROW 51007,'Unexpected stage deletion membership',1;
+            IF EXISTS (
+                SELECT 1 FROM @members m
+                LEFT JOIN dbo.positions p WITH (UPDLOCK,HOLDLOCK) ON p.id=m.id
+                LEFT JOIN dbo.systems s WITH (HOLDLOCK) ON s.id=p.system_id
+                WHERE p.id IS NULL OR p.system_id<>m.system_id OR s.id IS NULL OR
+                    s.contract_id<>m.stage_id OR p.stage_src IS NULL OR p.stage_src<>m.stage_src OR
+                    p.out_of_kp<>0 OR
+                    (p.parent_id IS NULL AND m.parent_id IS NOT NULL) OR
+                    (p.parent_id IS NOT NULL AND m.parent_id IS NULL) OR p.parent_id<>m.parent_id)
+                THROW 51007,'Stage deletion row ownership changed',1;
+            IF EXISTS (SELECT 1 FROM dbo.positions p WITH (HOLDLOCK)
+                    JOIN @members m ON p.parent_id=m.id
+                    WHERE NOT EXISTS(SELECT 1 FROM @members own WHERE own.id=p.id)) OR
+               EXISTS (SELECT 1 FROM dbo.positions p WITH (HOLDLOCK)
+                    JOIN @members m ON p.stage_src=m.id) OR
+               EXISTS (SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK)
+                    JOIN @members m ON m.id=a.position_id) OR
+               EXISTS (SELECT 1 FROM dbo.procurement p WITH (HOLDLOCK)
+                    JOIN @members m ON m.id=p.position_id) OR
+               EXISTS (SELECT 1 FROM dbo.movements p WITH (HOLDLOCK)
+                    JOIN @members m ON m.id=p.position_id) OR
+               EXISTS (SELECT 1 FROM dbo.shipment_lines p WITH (HOLDLOCK)
+                    JOIN @members m ON m.id=p.position_id)
+                THROW 51007,'Stage deletion has dependent data',1;
+            IF EXISTS (SELECT 1 FROM sys.foreign_keys
+                    WHERE referenced_object_id=OBJECT_ID(N'dbo.positions')
+                      AND delete_referential_action<>0)
+                THROW 51007,'Unexpected stage foreign-key cascade',1;
+            -- No auxiliary row is approved for deletion. Do not execute a
+            -- cascade DELETE even if it would currently match zero rows.
+            DELETE p FROM dbo.positions p JOIN @members m ON m.id=p.id
+                WHERE m.parent_id IS NOT NULL AND p.parent_id=m.parent_id
+                  AND p.system_id=m.system_id AND p.stage_src=m.stage_src;
+            IF @@ROWCOUNT<>@children THROW 51007,'Stage component membership changed',1;
+            DELETE p FROM dbo.positions p JOIN @members m ON m.id=p.id
+                WHERE m.parent_id IS NULL AND p.parent_id IS NULL
+                  AND p.system_id=m.system_id AND p.stage_src=m.stage_src;
+            IF @@ROWCOUNT<>@expected-@children THROW 51007,'Stage root membership changed',1;
+            SELECT CAST(1 AS int);
+            """, conn, tx);
+        if (!BindScopedAllocationRemoval(cmd, edits)) return;
+        if (SqlInteger.RequireInt32(cmd.ExecuteScalar()) != 1)
+            throw new SqlWriteDependencyException("Не подтверждён состав удалённых строк этапов.");
+    }
+
+    // One typed XML parameter instead of thousands of SQL parameters. The
+    // input graph is already read under the caller's exact allocation scope.
+    internal static bool BindScopedAllocationRemoval(SqlCommand cmd,
+        IReadOnlyList<SqlStageAllocationCommand.Edit> edits)
+    {
+        var ids = new HashSet<long>();
+        var payload = new XElement("rows");
+        var children = 0;
+        foreach (var edit in edits)
+        {
+            if (edit.Input.Inline || edit.Input.Quantity > 0m)
+                throw new SqlWriteDependencyException("Требуется пакет возврата или очистки этапа.");
+            var rows = edit.Current.Destination(edit.Input.StageId);
+            if (rows.Count == 0) continue;
+            var root = rows[0];
+            foreach (var row in rows)
+            {
+                if (row.Id <= 0 || row.SystemId != root.SystemId || row.SourceId is not long source ||
+                    source <= 0 || edit.Input.StageId <= 0 ||
+                    (row.Id == root.Id ? row.ParentId is not null : row.ParentId != root.Id) ||
+                    ids.Count >= SqlWriteBinaryCodec.MaxItems || !ids.Add(row.Id))
+                    throw new SqlWriteDependencyException("Некорректный состав удаления этапов.");
+                if (row.ParentId is not null) children++;
+                payload.Add(new XElement("r", new XAttribute("id", row.Id),
+                    new XAttribute("system", row.SystemId), new XAttribute("parent", row.ParentId ?? 0),
+                    new XAttribute("source", source), new XAttribute("stage", edit.Input.StageId)));
+            }
+        }
+        if (ids.Count == 0) return false;
+        cmd.Parameters.Add("@allocationRows", SqlDbType.Xml).Value = payload.ToString(SaveOptions.DisableFormatting);
+        cmd.Parameters.Add("@expected", SqlDbType.Int).Value = ids.Count;
+        cmd.Parameters.Add("@children", SqlDbType.Int).Value = children;
+        return true;
+    }
+
+    // Read after all DML, audit and derived refresh, not OUTPUT/row counts.
+    // A row that lost its stage_src must not masquerade as a deletion.
+    internal static void VerifyScopedRemovedAllocationRows(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyCollection<long> ids, CancellationToken token = default)
+    {
+        if (ids.Count == 0) return;
+        if (ids.Count > SqlWriteBinaryCodec.MaxItems || ids.Any(id => id <= 0) ||
+            ids.Distinct().Count() != ids.Count)
+            throw new SqlWriteDependencyException("Некорректные ID удаляемого распределения.");
+        var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH (HOLDLOCK)";
+        using var cmd = new SqlCommand($"""
+            DECLARE @ids TABLE(id bigint PRIMARY KEY);
+            INSERT @ids SELECT n.value('@id','bigint') FROM @deletedRows.nodes('/rows/r') AS x(n);
+            SELECT CASE WHEN
+                EXISTS(SELECT 1 FROM dbo.positions p{hint} JOIN @ids d ON d.id=p.id) OR
+                EXISTS(SELECT 1 FROM dbo.positions p{hint} JOIN @ids d ON d.id=p.parent_id) OR
+                EXISTS(SELECT 1 FROM dbo.positions p{hint} JOIN @ids d ON d.id=p.stage_src) OR
+                EXISTS(SELECT 1 FROM dbo.act_lines p{hint} JOIN @ids d ON d.id=p.position_id) OR
+                EXISTS(SELECT 1 FROM dbo.procurement p{hint} JOIN @ids d ON d.id=p.position_id) OR
+                EXISTS(SELECT 1 FROM dbo.movements p{hint} JOIN @ids d ON d.id=p.position_id) OR
+                EXISTS(SELECT 1 FROM dbo.shipment_lines p{hint} JOIN @ids d ON d.id=p.position_id)
+                THEN 0 ELSE 1 END;
+            """, conn, tx);
+        cmd.Parameters.Add("@deletedRows", SqlDbType.Xml).Value =
+            new XElement("rows", ids.Select(id => new XElement("r", new XAttribute("id", id))))
+                .ToString(SaveOptions.DisableFormatting);
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        if (SqlInteger.RequireInt32(SqlReadCancellation.Scalar(cmd, token)) != 1)
+            throw new SqlWriteDependencyException("Удалённые строки этапа или связанные записи ещё существуют.");
     }
 }
