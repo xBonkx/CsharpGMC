@@ -32,5 +32,13 @@ public sealed class ScopedStageSourceOwnershipTests
         var exact = scoped.IndexOf("!MatchesFrozenStageSource(edit, original)", capture, StringComparison.Ordinal);
         var enqueue = scoped.IndexOf("await DispatchScopedEstimateAsync(prepared, connection, nonce, epoch)", exact, StringComparison.Ordinal);
         Assert.True(capture >= 0 && exact > capture && enqueue > exact);
+
+        // Bulk and whole-stage actions use the same graph matcher as a cell.
+        Assert.Contains("MatchesStageSourceGraph(shown, original.Rows[0].Source)", scoped);
+        Assert.Contains("original.Rows.SelectMany(r => r.Source)", scoped);
+        Assert.Contains("roots.Contains(r.ParentPositionId ?? r.Id)", scoped);
+        Assert.Contains("!byId.Remove(row.Id, out var n)", scoped);
+        Assert.Contains("return byId.Count == 0;", scoped);
+        Assert.Equal(2, scoped.Split("!MatchesScopedBatchSource(original)").Length - 1);
     }
 }
