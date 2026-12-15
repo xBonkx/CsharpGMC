@@ -12,6 +12,7 @@ public partial class ContractActsWorkspace
     private string? _ownedKs2Nonce;
     private SqlWriteFeedCursor? _ownedKs2LaunchCursor;
     private Window? _ownedKs2Host;
+    private IDisposable? _ownedKs2AncestorCloseGuard;
     private DispatcherTimer? _ownedProgressTimer;
     private SqlWriteFeedCursor? _ownedProgressCursor;
     // Observation survives an invalidated/failed UI publication; it is not export admission.
@@ -332,13 +333,14 @@ public partial class ContractActsWorkspace
         DetachOwnedKs2CloseGuard();
         _ownedKs2Host = host;
         host.Closing += GuardOwnedKs2Close;
+        _ownedKs2AncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(host, GuardOwnedKs2Close);
         host.Closed += OwnedKs2HostClosed;
     }
 
     // Navigation can unload a cached editor while its SQL outcome is still
     // pending. Keep the original window protected until that owner settles.
     private bool HasPendingOwnedWorkspaceOutcome =>
-        _creatingAct || _treeCommandPending || EmbeddedEditor.HasPendingOwnedKs2Outcome;
+        _creatingAct || _treeCommandPending || _allActs?.IsMutating == true || EmbeddedEditor.HasPendingOwnedKs2Outcome;
 
     private void ReleaseOwnedKs2CloseGuardIfSettled()
     {
@@ -357,6 +359,8 @@ public partial class ContractActsWorkspace
             host.Closing -= GuardOwnedKs2Close;
             host.Closed -= OwnedKs2HostClosed;
         }
+        _ownedKs2AncestorCloseGuard?.Dispose();
+        _ownedKs2AncestorCloseGuard = null;
         _ownedKs2Host = null;
     }
 
@@ -368,7 +372,7 @@ public partial class ContractActsWorkspace
             return;
         }
         args.Cancel = true;
-        EmbeddedEditor.ReportPendingOwnedKs2Close(_creatingAct || _treeCommandPending);
+        EmbeddedEditor.ReportPendingOwnedKs2Close(_creatingAct || _treeCommandPending || _allActs?.IsMutating == true);
     }
 }
 
