@@ -73,15 +73,19 @@ public partial class MainWindow
         var cursor = route.Cursor;
         bool CurrentScopedTarget() => DocumentFileRouteCurrent(route) && mode == CurrentMode &&
             ReferenceEquals(page, PageHost.Content) && CanStartDocumentMutation(doc) &&
-            DocumentLocallyCurrent(doc) && _objects.Any(o => Equals(o, obj)) &&
-            (route.ScopedOwner is null || cursor is not null &&
-                route.ScopedOwner.ScopedCursor?.ProtocolEpoch == cursor.ProtocolEpoch);
+            DocumentLocallyCurrent(doc) && _objects.Any(o => Equals(o, obj));
         async Task<bool> ReadMatchesAsync()
         {
-            if (!CurrentScopedTarget()) return false;
+            if (!CurrentScopedTarget() || ScopedShellCursor is not { } liveCursor || cursor is null)
+                return false;
+            // Keep the newest complete floor from the live shell and the
+            // preceding metadata read, including across the modal dialog.
+            if (liveCursor.IsCompletedContinuationOf(cursor)) cursor = liveCursor;
+            else if (!cursor.IsCompletedContinuationOf(liveCursor)) return false;
             var snapshot = await Workspace.ReadOwnedDocumentLinkMetadataAsync(
                 route.Connection, route.Nonce!, obj.Id, doc.Id, cursor);
-            if (!CurrentScopedTarget() || !Equals(obj, snapshot.Object) ||
+            if (!CurrentScopedTarget() || !snapshot.Cursor.IsCompletedContinuationOf(cursor) ||
+                !snapshot.Cursor.IsCompletedContinuationOf(ScopedShellCursor) || !Equals(obj, snapshot.Object) ||
                 snapshot.Document is not { } actual || !Equals(DocumentMetadata(doc), DocumentMetadata(actual)))
                 return false;
             cursor = snapshot.Cursor;
