@@ -73,6 +73,14 @@ internal static class SqlSchema32ReviewChecks
             throw new InvalidOperationException("Fixture administrator must not be reported as a restricted runtime writer.");
         Pass("s1_schema_review_schema28_does_not_claim_schema32");
         using var conn = SqlServerDatabase.Open(cs);
+        if (before.Environment.RuntimeServerPrivilegeScreenPassed is not bool serverScreen ||
+            (!serverScreen) != before.Blockers.Any(b => b.StartsWith(
+                "Restricted runtime server privileges not established", StringComparison.Ordinal)))
+            throw new InvalidOperationException("Server privilege screen and diagnostic must agree.");
+        using (var serverControl = new SqlCommand("SELECT HAS_PERMS_BY_NAME(NULL,NULL,N'CONTROL SERVER');", conn))
+            if (Equals(serverControl.ExecuteScalar(), 1) && serverScreen)
+                throw new InvalidOperationException("Server administrator must not pass the runtime privilege screen.");
+        Pass("s1_schema_review_reports_actual_server_privilege_screen");
         SqlWriteSchemaReview.Report shape;
         using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
