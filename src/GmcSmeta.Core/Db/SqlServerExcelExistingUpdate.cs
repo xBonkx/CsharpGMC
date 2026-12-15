@@ -14,6 +14,7 @@ public sealed record ExcelExistingSnapshot(
 {
     public Func<ExcelExistingSourceRow, string?>? AdditionBlocker { get; init; }
     public CellWriteBaseline? DocumentBaseline { get; init; }
+    public ExcelExistingComposition? Composition { get; init; }
 }
 
 public sealed class ExcelExistingCommitUncertainException : Exception
@@ -208,7 +209,11 @@ public static partial class SqlServerExcelExistingUpdate
         tx.Commit();
         token.ThrowIfCancellationRequested();
         return new ExcelExistingSnapshot(contractId, objectId, revision, protection,
-            projection.Rows, projection.InsertionSystems) { AdditionBlocker = projection.AdditionIssue, DocumentBaseline = baseline };
+            projection.Rows, projection.InsertionSystems)
+        {
+            AdditionBlocker = projection.AdditionIssue, DocumentBaseline = baseline,
+            Composition = new ExcelExistingComposition(contractId, objectId, areaMode, projection.NativeSections)
+        };
     }
 
     public static ExcelExistingUpdatePlan Prepare(string connectionString, long contractId,
@@ -221,7 +226,8 @@ public static partial class SqlServerExcelExistingUpdate
             ExcelExistingUpdatePlan.Flatten(blocks, token), snapshot.UniqueSystems,
             snapshot.Protected, string.Join(";", blocks.Select(x =>
                 x.Sheet + ":" + x.FirstRow + "-" + x.LastRow)), token: token,
-            additionBlocker: snapshot.AdditionBlocker, documentBaseline: snapshot.DocumentBaseline);
+            additionBlocker: snapshot.AdditionBlocker, documentBaseline: snapshot.DocumentBaseline,
+            composition: snapshot.Composition);
     }
 
     public static bool WasCommitted(string connectionString, long contractId, string operationId)
@@ -336,8 +342,10 @@ public static partial class SqlServerExcelExistingUpdate
         {
             // Compare the detached preview before any DML; meta.rev alone cannot see peer writes.
             compatibilityProjection = ReadSpecificationRows(conn, tx, plan.ContractId, areaMode, cancellationToken);
+            var composition = new ExcelExistingComposition(plan.ContractId, objectId, areaMode,
+                compatibilityProjection.NativeSections);
             if (!plan.MatchesSourceComposition(compatibilityProjection.Rows,
-                    compatibilityProjection.InsertionSystems, cancellationToken))
+                    compatibilityProjection.InsertionSystems, cancellationToken, composition))
                 throw new DBConcurrencyException("Исходный состав КП изменился. Повтори сравнение Excel.");
         }
 
