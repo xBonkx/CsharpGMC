@@ -234,7 +234,8 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
             observed.ObjectId!=original.ObjectId || observed.AgreementId!=original.AgreementId ||
             observed.BaseId!=original.BaseId ||
             receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
-            receipt.RequestFingerprint!=Intent.RequestFingerprint) return false;
+            receipt.RequestFingerprint!=Intent.RequestFingerprint ||
+            receipt.Changes.Count!=Intent.Changes.Count) return false;
         // The observed act list is ordered by native ID. Walk it once;
         // receipt targets are in canonical entity/ID/field order.
         var index=0;
