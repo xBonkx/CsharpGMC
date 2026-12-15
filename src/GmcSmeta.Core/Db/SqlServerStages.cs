@@ -1116,19 +1116,25 @@ public static partial class SqlServerStages
     }
 
     internal static void RefreshStageGroup(SqlConnection conn, SqlTransaction tx, long fullId, bool verifyMoney = false,
-        IReadOnlyList<StageTableRow>? distribution = null)
+        IReadOnlyList<StageTableRow>? distribution = null, Action? afterRefresh = null)
     {
         if (RestDoc(conn, tx, fullId) is long restId)
         {
             if (verifyMoney)
             {
                 SyncRestCore(conn, tx, fullId, restId, verifyMoney: true, distribution: distribution,
-                    afterRestMoney: () => SyncParentMoney(conn, tx, fullId) is not null);
+                    afterRestMoney: () =>
+                    {
+                        var wroteParent = SyncParentMoney(conn, tx, fullId) is not null;
+                        afterRefresh?.Invoke();
+                        return wroteParent || afterRefresh is not null;
+                    });
                 return;
             }
             SyncRestCore(conn, tx, fullId, restId, distribution: distribution);
         }
         SyncParentMoney(conn, tx, fullId);
+        afterRefresh?.Invoke();
     }
 
     // All allocations and derived amounts/rest use the same caller transaction.
