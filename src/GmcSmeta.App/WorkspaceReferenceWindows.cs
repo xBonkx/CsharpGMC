@@ -13,6 +13,7 @@ namespace GmcSmeta.App;
 public sealed class CompanyWindow : Window
 {
     private readonly string _connectionString;
+    private readonly Func<bool>? _legacyAdmission;
     private readonly ListBox _list = new() { Width = 220, DisplayMemberPath = "Name" };
     private readonly Dictionary<string, TextBox> _fields = [];
     private readonly Image _logoView = new() { Height = 86, Width = 250, Stretch = System.Windows.Media.Stretch.Uniform };
@@ -35,9 +36,10 @@ public sealed class CompanyWindow : Window
         ("SignerName","Для КС: ФИО подписанта",false)
     ];
 
-    public CompanyWindow(string connectionString)
+    public CompanyWindow(string connectionString, Func<bool>? legacyAdmission = null)
     {
         _connectionString = connectionString;
+        _legacyAdmission = legacyAdmission;
         Title = "Наши организации"; Width = 860; Height = 620;
         MinWidth = 750; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         WorkspaceWindowUi.ApplyChrome(this);
@@ -148,13 +150,17 @@ public sealed class CompanyWindow : Window
         finally { _readCancellation = null; }
     }
 
+    private bool LegacyAdmissionCurrent => !_closed && (_legacyAdmission?.Invoke() ?? true);
+
     private async Task LoadCoreAsync(long? selectId = null, CancellationToken token = default)
     {
+        if (!LegacyAdmissionCurrent) return;
         if (_dirty)
         {
             if (MessageBox.Show(this, "Сбросить несохранённые изменения организации?",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         }
+        if (!LegacyAdmissionCurrent) return;
         _revision = "";
         try
         {
@@ -176,6 +182,7 @@ public sealed class CompanyWindow : Window
                 return (Rows: rows, Revision: before);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
+            if (!LegacyAdmissionCurrent) return;
             _loading = true;
             _dirty = false;
             _companies = tuple.Rows;
@@ -308,6 +315,7 @@ public sealed class CompanyWindow : Window
             _fields["LegalFull"].Text, _fields["SignerPost"].Text, _fields["SignerName"].Text,
             previous?.Order ?? _companies.Count, previous?.Uses ?? 0)
         { Logo = _logo?.ToArray() };
+        if (!LegacyAdmissionCurrent) return;
         try
         {
             var saved = await Task.Run(() =>
@@ -326,7 +334,7 @@ public sealed class CompanyWindow : Window
 
     private bool RequireRevision()
     {
-        if (!string.IsNullOrWhiteSpace(_revision)) return true;
+        if (LegacyAdmissionCurrent && !string.IsNullOrWhiteSpace(_revision)) return true;
         MessageBox.Show(this, "Сначала обновите список и проверьте состояние записи на сервере.", Title);
         return false;
     }
@@ -354,6 +362,7 @@ public sealed class CompanyWindow : Window
         }
         if (MessageBox.Show(this, $"Удалить «{item.Name}»?", "Организации",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (!LegacyAdmissionCurrent || revision != _revision || _editingId != item.Id) return;
         try
         {
             await Task.Run(() =>
@@ -374,6 +383,7 @@ public sealed class CompanyWindow : Window
 public sealed class TagsWindow : Window
 {
     private readonly string _connectionString;
+    private readonly Func<bool>? _legacyAdmission;
     private readonly string? _scopedNonce;
     private SqlTagUpdateCommand.Snapshot? _scopedBasis;
     private readonly Guid _tagSession = Guid.NewGuid();
@@ -411,12 +421,13 @@ public sealed class TagsWindow : Window
 
     public TagsWindow(string connectionString) : this(connectionString, null) { }
 
-    internal TagsWindow(string connectionString, string? ownedSchema32Nonce)
+    internal TagsWindow(string connectionString, string? ownedSchema32Nonce, Func<bool>? legacyAdmission = null)
     {
         if (ownedSchema32Nonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
         _scopedNonce = ownedSchema32Nonce;
         _connectionString = connectionString;
+        _legacyAdmission = legacyAdmission;
         Title = "Теги заказчиков"; Width = 830; Height = 560;
         MinWidth = 700; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         WorkspaceWindowUi.ApplyChrome(this);
@@ -523,13 +534,17 @@ public sealed class TagsWindow : Window
         finally { _readCancellation = null; }
     }
 
+    private bool LegacyAdmissionCurrent => !_closed && _scopedNonce is null && (_legacyAdmission?.Invoke() ?? true);
+
     private async Task LoadCoreAsync(long? selectId = null, CancellationToken token = default)
     {
+        if (_scopedNonce is null && !LegacyAdmissionCurrent) return;
         if (_dirty)
         {
             if (MessageBox.Show(this, "Сбросить несохранённые изменения тега?",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         }
+        if (_scopedNonce is null && !LegacyAdmissionCurrent) return;
         _revision = "";
         _scopedBasis = null;
         try
@@ -560,6 +575,7 @@ public sealed class TagsWindow : Window
                 return (Rows: rows, Revision: before);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
+            if (!LegacyAdmissionCurrent) return;
             PublishTagRows(tuple.Rows, tuple.Revision, selectId);
         }
         catch (Exception ex)
@@ -659,6 +675,7 @@ public sealed class TagsWindow : Window
                 await SaveScopedTagAsync(command, basis.Cursor);
                 return;
             }
+            if (!LegacyAdmissionCurrent) return;
             var saved = await Task.Run(() =>
                 SqlServerWorkspaceReferenceWrites.SaveTag(_connectionString, entry, revision));
             _dirty = false;
@@ -738,7 +755,7 @@ public sealed class TagsWindow : Window
     {
         if (_scopedNonce is not null)
             return _pendingTag is null && _scopedBasis is not null;
-        if (!string.IsNullOrWhiteSpace(_revision)) return true;
+        if (LegacyAdmissionCurrent && !string.IsNullOrWhiteSpace(_revision)) return true;
         MessageBox.Show(this, "Сначала обновите список и проверьте состояние записи на сервере.", Title);
         return false;
     }
@@ -787,6 +804,7 @@ public sealed class TagsWindow : Window
         if (MessageBox.Show(this,
             $"Удалить тег «{item.Name}»? У {item.Objects} объектов будет снято наследование тега.",
             "Удаление тега", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (!LegacyAdmissionCurrent || revision != _revision || _editingId != item.Id) return;
         try
         {
             await Task.Run(() => SqlServerWorkspaceReferenceWrites.DeleteTag(
