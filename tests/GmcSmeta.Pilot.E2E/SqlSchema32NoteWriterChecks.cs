@@ -294,6 +294,56 @@ internal static class SqlSchema32NoteWriterChecks
                 DECLARE @extra bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.procurement(position_id,stage) VALUES(@component,N'plan'),(@extra,N'plan');
                 """,tx);
+            // A legal procurement source may have ordinary/rest stage copies.
+            // Separate from the unstaged legal financial/act fixtures.
+            Exec("""
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                    archived,form,works_start)
+                    VALUES(N'S1 procurement linked object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+                DECLARE @obj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.agreements(object_id,number) VALUES(@obj,N'S1-PROC-STAGE');
+                DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                    VALUES(@obj,N'main',N'S1 procurement linked main',N'',N'S1-PROC-STAGE',N'14.12.2026',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'');
+                DECLARE @main bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,stage_of,stage_no,stage_sum)
+                    VALUES(@obj,N'kp',N'S1 procurement linked stage',N'',N'',N'',22,0,0,N'',N'',1,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@agreement,N'',@main,1,NULL);
+                DECLARE @stage bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@main,N'Procurement linked source system',0,N'',N'');
+                DECLARE @sourceSystem bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@sourceSystem,N'Procurement linked valid root',4,10,0,0);
+                DECLARE @root bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],parent_id)
+                    VALUES(@sourceSystem,N'Procurement linked valid component',1,2,0,1,@root);
+                DECLARE @component bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@sourceSystem,N'Procurement linked invalid root',4,10,0,2);
+                DECLARE @bad bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.procurement(position_id,stage) VALUES(@root,N'plan'),(@component,N'plan'),(@bad,N'plan');
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                    VALUES(@stage,N'Procurement linked stage system',0,N'',N'',@sourceSystem);
+                DECLARE @stageSystem bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
+                    VALUES(@stageSystem,N'Procurement linked valid root',2,10,0,0,@root);
+                DECLARE @copy bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],parent_id,stage_src)
+                    VALUES(@stageSystem,N'Procurement linked valid component',1,2,0,1,@copy,@component);
+                INSERT dbo.procurement(position_id,stage) VALUES(@copy,N'plan');
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@stage,N'Procurement wrong stage system',1,N'',N'');
+                DECLARE @wrong bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
+                    VALUES(@wrong,N'Procurement linked invalid root',2,10,0,0,@bad);
+                """,tx);
             // Independent stage group, before business guards. No changes to
             // existing ordinary estimate or legal KS fixture identities.
             Exec("""

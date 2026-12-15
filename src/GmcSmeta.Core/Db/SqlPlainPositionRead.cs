@@ -292,7 +292,24 @@ internal static class SqlPlainPositionRead
               AND parent.parent_id IS NULL AND parent.stage_src IS NULL))
         AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id
             AND (child.system_id<>p.system_id OR p.parent_id IS NOT NULL))
-        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=p.id)
+        -- Existing source procurement is independent of stage quantities.
+        -- Require every copy to be a genuine child of this full document,
+        -- with the same system and root/component source mapping.
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked
+            WHERE linked.stage_src=p.id AND NOT EXISTS(
+                SELECT 1 FROM dbo.systems dest JOIN dbo.contracts d ON d.id=dest.contract_id
+                WHERE dest.id=linked.system_id AND dest.stage_sys_src=p.system_id
+                  AND d.stage_of=c.id AND d.object_id=c.object_id AND d.kind=N'kp'
+                  AND d.base_contract_id IS NULL AND DATALENGTH(d.annex_number)=0
+                  AND (d.company_id=c.company_id OR (d.company_id IS NULL AND c.company_id IS NULL))
+                  AND (d.agreement_id=c.agreement_id OR (d.agreement_id IS NULL AND c.agreement_id IS NULL))
+                  AND ISNULL(linked.out_of_kp,0)=0 AND ISNULL(p.out_of_kp,0)=0
+                  AND ((p.parent_id IS NULL AND linked.parent_id IS NULL) OR EXISTS(
+                      SELECT 1 FROM dbo.positions parent
+                      WHERE parent.id=linked.parent_id AND parent.system_id=linked.system_id
+                        AND parent.stage_src=p.parent_id AND parent.parent_id IS NULL))))
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked JOIN dbo.systems dest ON dest.id=linked.system_id
+            WHERE linked.stage_src=p.id GROUP BY dest.contract_id HAVING COUNT(*)>1)
         AND g.id IS NOT NULL AND g.object_id=c.object_id AND g.archived=0
         AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
         AND DATALENGTH(c.number)>0 AND c.form IS NOT NULL AND c.annex_number IS NOT NULL
