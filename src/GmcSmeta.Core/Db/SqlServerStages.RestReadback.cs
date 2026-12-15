@@ -55,7 +55,7 @@ public static partial class SqlServerStages
                   AND p.out_of_kp=0 AND (srcsys.id IS NULL OR srcsys.contract_id<>@full
                     OR src.parent_id IS NOT NULL OR src.out_of_kp<>0
                     OR ps.stage_sys_src IS NULL OR ps.stage_sys_src<>src.system_id
-                    OR p.name<>src.name OR p.unit<>src.unit OR p.price<>src.price
+                    OR p.name<>src.name OR p.unit<>src.unit OR ISNULL(p.price,0)<>ISNULL(src.price,0)
                     OR ISNULL(p.purchase_price,0)<>ISNULL(src.purchase_price,0)
                     OR p.note<>src.note OR ISNULL(p.work_price,0)<>ISNULL(src.work_price,0)
                     OR ISNULL(p.area_manual,0)<>ISNULL(src.area_manual,0) OR p.num<>src.num)
@@ -90,7 +90,7 @@ public static partial class SqlServerStages
                         (double)StageAllocationCommandPolicy.ComputedRest(row.Rest)))
                         throw new InvalidDataException("Не подтверждено точное количество остатка.");
                     if (confirm)
-                        rootsUnchanged &= roots.TryGetValue(source, out var original) && inputs == original;
+                        rootsUnchanged &= roots.TryGetValue(source, out var original) && inputs.MatchesNative(original);
                     else roots.Add(source, inputs);
                 }
                 if (reader.IsDBNull(3)) continue; // roots with no components still carry money
@@ -115,7 +115,15 @@ public static partial class SqlServerStages
         }
     }
 
-    internal readonly record struct RestMoneyInputs(double Quantity, double? Price, double? WorkPrice);
+    internal readonly record struct RestMoneyInputs(double Quantity, double? Price, double? WorkPrice)
+    {
+        internal bool MatchesNative(RestMoneyInputs other) =>
+            MatchesNativeStageChildQuantity(Quantity, other.Quantity) &&
+            SameNullable(Price, other.Price) && SameNullable(WorkPrice, other.WorkPrice);
+
+        private static bool SameNullable(double? left, double? right) =>
+            right is double value ? MatchesNativeStageChildQuantity(left, value) : left is null;
+    }
 
     internal static void RequireFinalRestVerification(int repairs, bool rootsUnchanged)
     {
