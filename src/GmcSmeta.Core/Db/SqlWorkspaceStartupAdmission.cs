@@ -11,8 +11,10 @@ internal enum SqlWorkspaceStartupProtocol
 /// <summary>Explicit startup admission; database names and failed reads never select another protocol.</summary>
 internal static class SqlWorkspaceStartupAdmission
 {
-    private const string OwnedLaunchPrefix = "--s01-owned";
-    private const string OwnedProbeSwitch = OwnedLaunchPrefix + "-startup-check";
+    // Reserve the entire S-01 option namespace, not just the current probe
+    // spelling. A malformed or future S-01 switch must never launch legacy.
+    private const string OwnedLaunchPrefix = "--s01";
+    private const string OwnedProbeSwitch = OwnedLaunchPrefix + "-owned-startup-check";
 
     // Reserve the owned selector namespace: invalid owned requests are never
     // ordinary launches, regardless of argument position or other switches.
@@ -25,13 +27,20 @@ internal static class SqlWorkspaceStartupAdmission
         epoch = Guid.Empty;
         if (args is not [var selector, var candidate, var expected] ||
             !string.Equals(selector, OwnedProbeSwitch, StringComparison.OrdinalIgnoreCase) ||
-            !Guid.TryParseExact(candidate, "N", out _) ||
-            !Guid.TryParseExact(expected, "N", out var parsed) || parsed == Guid.Empty)
+            !IsCanonicalOwnedNonce(candidate) ||
+            expected.Length != 32 || !Guid.TryParseExact(expected, "N", out var parsed) || parsed == Guid.Empty)
             return false;
         nonce = candidate;
         epoch = parsed;
         return true;
     }
+
+    // The fixture generator writes a nonempty lowercase N-format token
+    // into the database name and provenance. Do not normalize user input into
+    // a different fixture identity or accept the all-zero placeholder.
+    private static bool IsCanonicalOwnedNonce(string candidate) =>
+        candidate.Length == 32 && Guid.TryParseExact(candidate, "N", out var value) &&
+        value != Guid.Empty && string.Equals(candidate, value.ToString("N"), StringComparison.Ordinal);
 
     internal static void RequireTarget(string connectionString, SqlWorkspaceStartupProtocol protocol,
         string? ownedNonce, Guid? expectedEpoch)
@@ -41,8 +50,12 @@ internal static class SqlWorkspaceStartupAdmission
             case SqlWorkspaceStartupProtocol.Legacy when ownedNonce is null && expectedEpoch is null:
                 return; // Normal legacy storage/schema and footprint checks still run on the opened connection.
             case SqlWorkspaceStartupProtocol.OwnedSchema32 when ownedNonce is not null &&
-                expectedEpoch is Guid epoch && epoch != Guid.Empty:
+                IsCanonicalOwnedNonce(ownedNonce) && expectedEpoch is Guid epoch && epoch != Guid.Empty:
                 SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedNonce);
+                // Admission is for the named local fixture only. Do not let a
+                // connection-string option select a second server on failure.
+                if (!string.IsNullOrEmpty(new SqlConnectionStringBuilder(connectionString).FailoverPartner))
+                    throw new InvalidOperationException("Owned startup does not admit a failover partner.");
                 return;
             default:
                 throw new InvalidOperationException("Explicit and consistent startup protocol evidence required.");
