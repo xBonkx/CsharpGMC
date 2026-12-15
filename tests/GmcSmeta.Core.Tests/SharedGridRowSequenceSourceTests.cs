@@ -13,7 +13,7 @@ public sealed class SharedGridRowSequenceSourceTests
         var capture = body.IndexOf("GridViewportOffsets.Capture(grid)", StringComparison.Ordinal);
         var map = body.IndexOf("EstimateSelectionRestore.Find(next", StringComparison.Ordinal);
         Assert.True(noOp >= 0 && capture > noOp && map > capture);
-        Assert.Contains("grid.Items.Filter is null && !GridEditInteraction.HasLayoutBlockingEdit(grid)", body);
+        Assert.Contains("grid.Items.Filter is null && !GridEditInteraction.HasPendingEdit(grid)", body);
     }
 
     [Theory]
