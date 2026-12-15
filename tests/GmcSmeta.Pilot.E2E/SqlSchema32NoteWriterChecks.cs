@@ -663,7 +663,10 @@ internal static class SqlSchema32NoteWriterChecks
             "UPDATE dbo.gmc_write_adapters SET protocol_version=1 WHERE kind=N'fixture32_position_note';",
             "UPDATE dbo.gmc_write_adapters SET kind=UPPER(kind) WHERE kind=N'fixture32_position_note';",
             "UPDATE dbo.gmc_write_adapters SET kind=kind+N' ' WHERE kind=N'fixture32_position_note';",
-            "INSERT dbo.gmc_write_adapters VALUES(N'fixture32_unknown_disabled',2,0);" })
+            "INSERT dbo.gmc_write_adapters VALUES(N'fixture32_unknown_disabled',2,0);",
+            // All rows still match; a value-only manifest misses this drift.
+            "ALTER TABLE dbo.gmc_write_adapters ALTER COLUMN protocol_version smallint NOT NULL;",
+            "ALTER TABLE dbo.gmc_write_adapters ALTER COLUMN enabled bit NULL;" })
         {
             using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
@@ -673,7 +676,7 @@ internal static class SqlSchema32NoteWriterChecks
             check.CommandText="SELECT CASE WHEN "+
                 SqlWriteProtocolAdmission.BindAdapterManifest(check,SqlWriteProtocolAdmission.Fixture32Kinds.ToArray(),requireDisabled:false)+
                 " THEN 1 ELSE 0 END;";
-            Check(Equals(check.ExecuteScalar(),0),"Incomplete or aliased adapter manifest was admitted.");
+            Check(Equals(check.ExecuteScalar(),0),"Incomplete, aliased or non-native adapter manifest was admitted.");
             tx.Rollback();
         }
         using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))

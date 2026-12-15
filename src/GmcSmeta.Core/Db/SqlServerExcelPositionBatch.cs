@@ -76,7 +76,7 @@ internal static class SqlServerExcelPositionBatch
         return section.Positions.Count;
     }
 
-    private static void FlushRows(DataTable data, Action<DataTable> stage, CancellationToken token)
+    internal static void FlushRows(DataTable data, Action<DataTable> stage, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (data.Rows.Count == 0) return;

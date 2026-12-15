@@ -27,10 +27,14 @@ internal static class SqlSystemSmrTransfer
 
     // A manually entered system amount owns only one native scalar; no
     // work_sell aggregation or priced-position eligibility is needed.
+    // Reject incoming stage references too, even if a stale cross-contract
+    // link no longer has a matching stage_of header. The same predicate
+    // serves capture, transactional postimage and authoritative readback.
     private const string DirectSql = """
         SELECT sy.id,sy.smr_amount,sy.name,sy.parent_id,c.discount_percent,sy.[order],sy.heading,sy.source_num
         FROM dbo.systems sy JOIN dbo.contracts c ON c.id=sy.contract_id
         WHERE sy.contract_id=@id AND sy.id=@system AND sy.stage_sys_src IS NULL
+          AND NOT EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)
           AND (sy.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.systems parent
                WHERE parent.id=sy.parent_id AND parent.contract_id=sy.contract_id));
         """;

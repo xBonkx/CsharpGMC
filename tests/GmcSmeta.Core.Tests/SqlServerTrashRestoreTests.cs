@@ -76,7 +76,9 @@ public sealed class SqlServerTrashRestoreTests
         var (changedDocument, changedDigest) = SqlServerTrash.ReadStagePayload(changed);
         using (changedDocument) Assert.NotEqual(digest, changedDigest);
         using var bad = new MemoryStream(System.Text.Encoding.Unicode.GetBytes("{"));
-        Assert.Throws<JsonException>(() => SqlServerTrash.ReadStagePayload(bad));
+        var malformed = Assert.ThrowsAny<JsonException>(() => SqlServerTrash.ReadStagePayload(bad));
+        Assert.Equal(0L, malformed.LineNumber);
+        Assert.Equal(1L, malformed.BytePositionInLine);
         using var cancelled = new MemoryStream(bytes);
         Assert.Throws<OperationCanceledException>(() =>
             SqlServerTrash.ReadStagePayload(cancelled, new CancellationToken(true)));

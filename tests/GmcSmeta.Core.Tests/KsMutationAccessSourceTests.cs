@@ -16,15 +16,21 @@ public sealed class KsMutationAccessSourceTests
     public void ContractAccessIsReadEvenForAnEmptyActListAndRevisionFenced()
     {
         var source = Source("ActsEditorView.Loading.cs");
-        var before = source.IndexOf("var before = Revision()", StringComparison.Ordinal);
-        var access = source.IndexOf("ReadContractWriteAccess(conn, contractId, token)", StringComparison.Ordinal);
-        var resolve = source.IndexOf("KsWorkspaceProjection.ResolveActId", StringComparison.Ordinal);
-        var after = source.IndexOf("var after = Revision()", StringComparison.Ordinal);
-        Assert.True(before >= 0 && access > before && resolve > access && after > resolve);
-        Assert.Contains("IsStable(before, after)", source);
+        var before = source.IndexOf("var before = Revision();", StringComparison.Ordinal);
+        var access = source.IndexOf("var contractCanWrite = ReadContractWriteAccess(conn, contractId, token);", StringComparison.Ordinal);
+        var acts = source.IndexOf("var acts = cachedActs", StringComparison.Ordinal);
+        var resolve = source.IndexOf("var id = ResolveRequestedAct(acts, requestedId, exactRequested);", StringComparison.Ordinal);
+        var projection = source.IndexOf("ReadActProjection(conn, contractId, id, totals, rules, token);", StringComparison.Ordinal);
+        var baseline = source.IndexOf("var writeBaseline = contractCanWrite", StringComparison.Ordinal);
+        var after = source.IndexOf("var after = Revision();", StringComparison.Ordinal);
+        var fence = source.IndexOf("if (KsReadRevisionPolicy.IsStable(before, after))", StringComparison.Ordinal);
+        var publish = source.IndexOf("return new ActLoadSnapshot(acts, id, after, sheet, details, totals, rules, sharedExtras, contractCanWrite, writeBaseline);", StringComparison.Ordinal);
+        Assert.True(before >= 0 && access > before && acts > access && resolve > acts &&
+            projection > resolve && baseline > projection && after > baseline && fence > after && publish > fence);
+        Assert.Contains("SqlServerDatabase.ReadCellWriteBaseline(conn, null, contractId, token) : null;", source[baseline..after]);
+        Assert.Contains("return KsWorkspaceProjection.ResolveActId(acts, requestedId);", source);
+        Assert.Contains("if(id==0) return (null,null,new());", source);
         Assert.Contains("ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", source);
-        Assert.Contains("sharedExtras, contractCanWrite", source);
-        Assert.Contains("var writeBaseline = contractCanWrite", source);
     }
 
     [Fact]
@@ -112,7 +118,21 @@ public sealed class KsMutationAccessSourceTests
         Assert.True(insert>=0 && verify>insert);
         Assert.Contains("SELECT c.vat_rate FROM dbo.contracts c WHERE c.id=@cid",lifecycle);
         Assert.Contains("verifyCreatedFields && NativeVatRateBits(reader,2)!=contractVatRateBits",lifecycle);
-        Assert.Contains("return ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId);",lifecycle);
+        Assert.Contains("bool verifyCreatedFields=false",lifecycle);
+        Assert.Contains("ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId,token:token);",lifecycle);
+    }
+
+    [Fact]
+    public void CreationSourceCannotChangeDuringEditorCommitOrPeriodSelection()
+    {
+        var host=Source("ContractActsWorkspace.CreateAct.cs");
+        Assert.Contains("if(ReferenceEquals(e.Source,ActSourceCombo)) ++_creationSourceGeneration;",host);
+        var capture=host.IndexOf("var sourceGeneration = _creationSourceGeneration;",StringComparison.Ordinal);
+        var guard=host.IndexOf("_creationSourceGeneration == sourceGeneration",StringComparison.Ordinal);
+        var commit=host.IndexOf("!EmbeddedEditor.TryCommitWorkspaceNavigation()",StringComparison.Ordinal);
+        Assert.True(capture>=0 && guard>capture && commit>guard);
+        Assert.Contains("ReferenceEquals(ActSourceCombo.SelectedItem,source)",host);
+        Assert.Contains("if (!StillCurrent() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || !StillCurrent()) return;",host);
     }
 
     [Fact]
@@ -161,7 +181,17 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("CONVERT(varbinary(max),a.ds_extra)=CONVERT(varbinary(max),ISNULL(p.ds_extra,N''))",lifecycle);
         Assert.Contains("a.ds_date IS NULL AND p.ds_date IS NULL",lifecycle);
         Assert.Contains("@previous IS NULL AND DATALENGTH(a.ds_date)=0",lifecycle);
-        Assert.Contains("return ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId);",lifecycle);
+        var receiptId=lifecycle.IndexOf("internal long ReadReceiptCreatedId",StringComparison.Ordinal);
+        var confirmedId=lifecycle.IndexOf("internal Task<long> ReadConfirmedCreatedIdAsync",StringComparison.Ordinal);
+        var requireIntent=lifecycle.IndexOf("private void RequireIntent",StringComparison.Ordinal);
+        Assert.True(receiptId>=0 && confirmedId>receiptId && requireIntent>confirmedId);
+        Assert.Contains("ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId,token:token);",lifecycle[receiptId..confirmedId]);
+        Assert.DoesNotContain("verifyCreatedFields:true",lifecycle[receiptId..confirmedId]);
+        var receipt=lifecycle[confirmedId..requireIntent];
+        var confirmed=receipt.IndexOf("SqlWriteReceipt.RequireConfirmed(session,Intent,result)",StringComparison.Ordinal);
+        var epoch=receipt.IndexOf("if(cursor.ProtocolEpoch!=Intent.ProtocolEpoch)",StringComparison.Ordinal);
+        var receiptRead=receipt.IndexOf("return ReadReceiptCreatedId(conn,tx,ct);",StringComparison.Ordinal);
+        Assert.True(confirmed>=0 && epoch>confirmed && receiptRead>epoch);
         Assert.Contains("createdHeader.Identity.AgreementVersion!=current.AgreementVersion",lifecycle);
         Assert.Contains("BitConverter.DoubleToInt64Bits(createdHeader.Identity.Discount)!=BitConverter.DoubleToInt64Bits(current.ContractDiscount)",lifecycle);
         Assert.DoesNotContain("requireAct:",lifecycle);

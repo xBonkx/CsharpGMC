@@ -122,7 +122,7 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("_scopedCellBurst?.Text.GetValueOrDefault((id, field))", cells);
         Assert.Contains("editor.Unloaded += ScopedTextEditor_Unloaded;", cells);
         Assert.Contains("textEdit.Editor.Unloaded -= ScopedTextEditor_Unloaded;", cells);
-        Assert.Contains("(_scopedTextEditStarted || _scopedReadNonce is not null)", cells);
+        Assert.Contains("_scopedTextEditStarted || ", cells);
         Assert.Contains("!ReferenceEquals(textEdit.Editor, editor)", cells);
         Assert.Contains("textEdit.Nonce != _scopedReadNonce", cells);
         Assert.Contains("textEdit.Connection != _sqlConnectionString", cells);
@@ -132,6 +132,14 @@ public sealed class GridEditInteractionSourceTests
         var textGuard = cells.IndexOf("!ReferenceEquals(textEdit.Original, DisplayedTextOriginal(row.Id, field))", StringComparison.Ordinal);
         var textNoOp = cells.IndexOf("string.Equals(input, text.InitialInput, StringComparison.Ordinal)", StringComparison.Ordinal);
         Assert.True(textGuard >= 0 && textNoOp > textGuard && submit > textNoOp && legacy > submit);
+        // A retained scoped text edit must not be reinterpreted as a draft,
+        // stage or other field when a stale event comes back from WPF.
+        var formula = cells.IndexOf("ResolveEstimateFormulaEdit(e, out var formulaUnchanged, out var scopedFormulaInput)", StringComparison.Ordinal);
+        var stage = cells.IndexOf("!SaveInlineStageCell(row, e.Column, stageEditor.Text)", StringComparison.Ordinal);
+        var draft = cells.IndexOf("!CommitPendingInsertCell(row, field, input)", StringComparison.Ordinal);
+        Assert.True(textGuard < formula && textGuard < stage && textGuard < draft);
+        Assert.Contains("row is not { IsPendingInsert: false, IsSystem: false, IsTypeHeader: false }", cells);
+
         Assert.Contains("_scopedTextEdit is { PreserveUntouched: true }", cells);
         Assert.Contains("editor.Text, e.EditingEventArgs is not TextCompositionEventArgs", cells);
         Assert.Contains("if (!e.Cancel && IsEstimateTextField(field)) EndScopedTextEdit();", cells);
@@ -161,7 +169,16 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("IEditableCollectionView { IsEditingItem: true }", Source("GridEditInteraction.cs"));
         Assert.Contains("IEditableCollectionView { IsAddingNew: true }", Source("GridEditInteraction.cs"));
         Assert.Contains("MaterialsVisibleRows.SameReferences(existing, result)", materials);
-        Assert.Contains("if (text == (column switch", Source("EstimateView.CostSummary.cs"));
+        var summary = Source("EstimateView.CostSummary.cs");
+        var summaryEdit = summary.IndexOf("internal void SummaryGrid_CellEditEnding(", StringComparison.Ordinal);
+        Assert.True(summaryEdit >= 0);
+        const string noOp = "if (text == SummaryInlineText(row, column))";
+        var guard = summary.IndexOf(noOp, summaryEdit, StringComparison.Ordinal);
+        var scopedWrite = summary.IndexOf("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text);", summaryEdit, StringComparison.Ordinal);
+        var legacyWrite = summary.IndexOf("_ = SummaryCommitAsync(column, ids, text, _summaryRevision);", summaryEdit, StringComparison.Ordinal);
+        Assert.True(guard >= summaryEdit && scopedWrite > guard && legacyWrite > scopedWrite);
+        var noOpBranch = summary[(guard + noOp.Length)..summary.IndexOf('}', guard)];
+        Assert.Matches(@"^\s*\{\s*_scopedSummaryInlineEdit = null;\s*return;\s*$", noOpBranch);
         Assert.Contains("if (editor.Text == (column == \"cost\" ? row.CostRaw : row.SellRaw)) return;", Source("EstimateView.CostTotals.cs"));
     }
 }

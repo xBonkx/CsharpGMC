@@ -141,6 +141,15 @@ internal static class SqlWriteProtocolAdmission
     internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys;
     internal static bool IsFixture32Kind(string kind) => Fixture32.ContainsKey(kind);
 
+    // Row equality alone accepts converted protocol values or a nullable /
+    // computed policy column. Prove the physical registry shape first.
+    private const string NativeAdapterRegistryPredicate =
+        "(SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.gmc_write_adapters',N'U') " +
+        "AND user_type_id=system_type_id AND is_nullable=0 AND is_computed=0 " +
+        "AND ((name=N'kind' AND system_type_id=TYPE_ID(N'nvarchar') AND max_length=128) " +
+        "OR (name=N'protocol_version' AND system_type_id=TYPE_ID(N'int') AND max_length=4) " +
+        "OR (name=N'enabled' AND system_type_id=TYPE_ID(N'bit') AND max_length=1)))=3";
+
     // Reuse the installer's exact binary set proof at runtime. Disabled
     // registered kinds remain valid read-only capabilities, but a missing,
     // extra, aliased or wrong-version row is not a complete manifest.
@@ -159,7 +168,7 @@ internal static class SqlWriteProtocolAdmission
             command.Parameters.Add(parameter, SqlDbType.NVarChar, 64).Value = kinds[index];
             values[index] = "(" + parameter + ")";
         }
-        return "(SELECT COUNT(*) FROM dbo.gmc_write_adapters)=@manifestKindCount AND " +
+        return NativeAdapterRegistryPredicate + " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=@manifestKindCount AND " +
             "NOT EXISTS(SELECT DATALENGTH(expected.kind),CONVERT(varbinary(128),expected.kind) FROM (VALUES " +
             string.Join(",", values) + ") expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind) " +
             "FROM dbo.gmc_write_adapters WHERE protocol_version=2" + (requireDisabled ? " AND enabled=0" : "") + ")";

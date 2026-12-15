@@ -18,6 +18,21 @@ public sealed class SqlSystemSmrTransferTests
     }
 
     [Fact]
+    public void DirectAmountReaderRejectsReverseStageSystemMembership()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlSystemSmrTransfer.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var directSql = source.Split("private const string DirectSql", StringSplitOptions.None)[1]
+            .Split("\"\"\"", StringSplitOptions.None)[1];
+        Assert.Contains("sy.stage_sys_src IS NULL", directSql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)", directSql);
+    }
+
+    [Fact]
     public async Task CancelledScopedTransferPreviewNeverConnects()
     {
         using var cts = new CancellationTokenSource();

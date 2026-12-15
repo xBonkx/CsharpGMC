@@ -61,14 +61,27 @@ public sealed class WorkspaceDestructiveScopeSourceTests
     public void ConfirmAndTrashNeverDefaultToDestructiveAction()
     {
         var dialog = Source("GmcSmeta.App/ConfirmDeleteDialog.xaml");
-        Assert.Contains("IsCancel=\"True\"", dialog);
+        Assert.Contains("IsCancel=\"True\" Click=\"Cancel_Click\"", dialog);
         Assert.DoesNotContain("IsDefault=\"True\"", dialog);
-        var code = Source("GmcSmeta.App/ConfirmDeleteDialog.xaml.cs");
+        Assert.Contains("IsEnabled=\"False\" IsDefault=\"False\" Click=\"Delete_Click\"", dialog);
+        Assert.Contains("PreviewKeyDown=\"AnswerBox_PreviewKeyDown\"", dialog);
+        var code = Source("GmcSmeta.App/ConfirmDeleteDialog.xaml.cs").ReplaceLineEndings("\n");
+        Assert.Contains("if (e.Key == Key.Enter)\n            e.Handled = true;", code);
         Assert.Contains("if (AnswerConfirmed && DeleteButton.IsEnabled) DialogResult = true;", code);
-        var trash = Source("GmcSmeta.App/TrashWindow.xaml.cs");
-        Assert.Contains("if (!_commitUncertain && _canWrite)", trash);
-        Assert.Contains("MessageBoxImage.Warning, MessageBoxResult.No", trash);
-        Assert.Contains("!ReferenceEquals(TrashGrid.SelectedItem, row)", trash);
+        Assert.Contains("Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;", code);
+
+        var trash = Source("GmcSmeta.App/TrashWindow.xaml.cs").ReplaceLineEndings("\n");
+        Assert.Contains("if (!_commitUncertain && _canWrite && (_scopedNonce is not null || LegacyAdmissionCurrent))", trash);
+        var scopedStart = trash.IndexOf("private async Task SelectScopedStageAsync(", StringComparison.Ordinal);
+        var legacyStart = trash.IndexOf("private async Task ForgetAsync()", StringComparison.Ordinal);
+        Assert.True(scopedStart >= 0 && legacyStart > scopedStart);
+        var scoped = trash[scopedStart..legacyStart];
+        var legacy = trash[legacyStart..];
+        Assert.Contains("MessageBoxButton.YesNo, forget ? MessageBoxImage.Warning : MessageBoxImage.Question,\n" +
+            "                MessageBoxResult.No) != MessageBoxResult.Yes) return;\n" +
+            "            if (!token.IsCancellationRequested && IsLoaded && ReferenceEquals(TrashGrid.SelectedItem, row))", scoped);
+        Assert.Contains("MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;", legacy);
+        Assert.Contains("!ReferenceEquals(TrashGrid.SelectedItem, row) || _commitUncertain) return;", legacy);
         var restore = Source("GmcSmeta.Core/Db/SqlServerTrashRestore.cs");
         Assert.Contains("WHERE id=@id AND archived=0", restore);
     }

@@ -127,6 +127,53 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.Throws<ArgumentException>(()=>SqlServerExcelImport.ValidateInput(null, "Новый объект", "estimate.xlsx", [choice], default));
     }
 
+    [Fact]
+    public void AreaWitnessStagesFullChunksAndKeepsBoundedTailsUntilFinalFlush()
+    {
+        const int limit = SqlServerExcelPositionBatch.StagingBufferRows;
+        var batches = new List<(string Destination, long[] Ids)>();
+        using var witness = new SqlExcelAreaWitness((rows, destination) => batches.Add(
+            (destination, rows.Rows.Cast<DataRow>().Select(row => (long)row["id"]).ToArray())), default);
+        for (long id = 1; id <= 2L * limit + 1; id++)
+        {
+            witness.RecordSystem(id, 1, (int)id, "м²");
+            witness.RecordSummary(id, id, 0, "Итого", 1, 2, null, "", "{}");
+            witness.RecordMove(id, id, 1, id, id, "{}");
+        }
+
+        Assert.Equal(6, batches.Count);
+        Assert.All(batches, batch => Assert.Equal(limit, batch.Ids.Length));
+        witness.Flush();
+        witness.Flush(); // a successful flush clears the buffers
+        Assert.Equal(9, batches.Count);
+        foreach (var destination in new[] { "#excel_sections", "#excel_area_summaries", "#excel_area_moves" })
+        {
+            var chunks = batches.Where(batch => batch.Destination == destination).ToArray();
+            Assert.Equal(new[] { limit, limit, 1 }, chunks.Select(chunk => chunk.Ids.Length));
+            Assert.Equal(Enumerable.Range(1, 2 * limit + 1).Select(id => (long)id),
+                chunks.SelectMany(chunk => chunk.Ids));
+        }
+    }
+
+    [Fact]
+    public void AreaWitnessPropagatesFinalChunkFailureAndDoesNotStageLaterTables()
+    {
+        const int limit = SqlServerExcelPositionBatch.StagingBufferRows;
+        var attempts = new List<(string Destination, int Count)>();
+        var failure = new DBConcurrencyException("Failed to stage the final moves.");
+        using var witness = new SqlExcelAreaWitness((rows, destination) =>
+        {
+            attempts.Add((destination, rows.Rows.Count));
+            if (destination == "#excel_area_moves" && rows.Rows.Count == 1) throw failure;
+        }, default);
+        for (long id = 1; id <= limit + 1L; id++)
+            witness.RecordMove(id, 1, (int)id, 1, 1, "{}");
+        witness.RecordSummary(1, 1, 0, "Итого", 1, 2, null, "", "{}");
+
+        Assert.Same(failure, Assert.Throws<DBConcurrencyException>(witness.Flush));
+        Assert.Equal(new[] { ("#excel_area_moves", limit), ("#excel_area_moves", 1) }, attempts);
+    }
+
     private static string Source(string file)
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);

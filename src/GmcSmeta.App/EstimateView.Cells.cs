@@ -165,7 +165,27 @@ public partial class EstimateView
             }
             return;
         }
-        if (e.Row.Item is not EditableEstimateRow row || row.IsSystem) return;
+        var row = e.Row.Item as EditableEstimateRow;
+        var field = Field(e.Column);
+        var editor = FindTextBox(e.EditingElement);
+        // Fail before any competing route, even when the stale event now
+        // advertises a different row kind, column or editor.
+        if ((_scopedTextEditStarted || (_scopedReadNonce is not null && IsEstimateTextField(field) &&
+                row is { IsPendingInsert: false } && !_inlineStageColumns.Contains(e.Column))) &&
+            (row is not { IsPendingInsert: false, IsSystem: false, IsTypeHeader: false } ||
+             field is null || !IsEstimateTextField(field) || _inlineStageColumns.Contains(e.Column) ||
+             _scopedTextEdit is not { } textEdit || !ReferenceEquals(textEdit.Row, row) ||
+             !ReferenceEquals(textEdit.Column, e.Column) || !ReferenceEquals(textEdit.Editor, editor) ||
+             textEdit.Nonce != _scopedReadNonce || textEdit.Connection != _sqlConnectionString ||
+             textEdit.Contract != _contractId || textEdit.Session != _scopedSession ||
+             !ReferenceEquals(textEdit.Cursor, _scopedCursor) ||
+             !ReferenceEquals(textEdit.Original, DisplayedTextOriginal(row.Id, field))))
+        {
+            e.Cancel = true;
+            SetStatus("Исходный текст S-01 изменился. Отмените ввод и повторите после сверки.", true);
+            return;
+        }
+        if (row is null || row.IsSystem) return;
         if (!ResolveEstimateFormulaEdit(e, out var formulaUnchanged, out var scopedFormulaInput)) { e.Cancel = true; return; }
         if (_inlineStageColumns.Contains(e.Column))
         {
@@ -173,8 +193,6 @@ public partial class EstimateView
                 !SaveInlineStageCell(row, e.Column, stageEditor.Text)) e.Cancel = true;
             return;
         }
-        var field = Field(e.Column);
-        var editor = FindTextBox(e.EditingElement);
         if (field is null || editor is null) return;
         if (row.IsTypeHeader) return;
 
@@ -202,18 +220,6 @@ public partial class EstimateView
         {
             e.Cancel = true;
             SetStatus("Исходная площадь S-01 изменилась. Отмените ввод и повторите после сверки.", true);
-            return;
-        }
-        if (IsEstimateTextField(field) && (_scopedTextEditStarted || _scopedReadNonce is not null) &&
-            (_scopedTextEdit is not { } textEdit || !ReferenceEquals(textEdit.Row, row) ||
-             !ReferenceEquals(textEdit.Column, e.Column) || !ReferenceEquals(textEdit.Editor, editor) ||
-             textEdit.Nonce != _scopedReadNonce || textEdit.Connection != _sqlConnectionString ||
-             textEdit.Contract != _contractId || textEdit.Session != _scopedSession ||
-             !ReferenceEquals(textEdit.Cursor, _scopedCursor) ||
-             !ReferenceEquals(textEdit.Original, DisplayedTextOriginal(row.Id, field))))
-        {
-            e.Cancel = true;
-            SetStatus("Исходный текст S-01 изменился. Отмените ввод и повторите после сверки.", true);
             return;
         }
         if (!CanEditEstimateCell(row, field))
