@@ -134,14 +134,17 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if(failure is null && !_loadFailed && !readbackContinuous)", scoped);
         var write = scoped[scoped.IndexOf("private async Task RunScopedActWriteAsync", StringComparison.Ordinal)..];
         Assert.Contains("var unknown=reconcileOnly;", write);
-        Assert.Contains("pending.ConnectionString!=_connectionString",write);
-        Assert.Contains("pending.Nonce!=_scopedReadNonce",write);
-        Assert.Contains("pending.ContractId!=_contractId || pending.ActId!=_actId",write);
-        Assert.Contains("ReferenceEquals(pending.Owner,Window.GetWindow(this))",write);
+        var ownerGuard=scoped[scoped.IndexOf("private bool ScopedPendingOwnerCurrent",StringComparison.Ordinal)..
+            scoped.IndexOf("private async Task RunScopedActWriteAsync",StringComparison.Ordinal)];
+        Assert.Contains("pending.ConnectionString==_connectionString",ownerGuard);
+        Assert.Contains("pending.Nonce==_scopedReadNonce",ownerGuard);
+        Assert.Contains("pending.ContractId==_contractId && pending.ActId==_actId",ownerGuard);
+        Assert.Contains("ReferenceEquals(pending.Owner,Window.GetWindow(this))",ownerGuard);
+        Assert.Contains("if(!ScopedPendingOwnerCurrent(pending))",write);
         Assert.Contains("var cs=pending.ConnectionString;",write);
         Assert.Contains("var nonce=pending.Nonce;",write);
         var reserve=write.IndexOf("reservation=_scopedOrder.Reserve();",StringComparison.Ordinal);
-        var transfer=write.IndexOf("completion=_scopedQueue.EnqueueScoped(pending.Command,reservation);",StringComparison.Ordinal);
+        var transfer=write.IndexOf("completion=queue.EnqueueScoped(pending.Command,reservation);",StringComparison.Ordinal);
         var yield=write.IndexOf("await Task.Yield();",StringComparison.Ordinal);
         var disable=write.IndexOf("EditorRoot.IsEnabled=false;",StringComparison.Ordinal);
         Assert.True(reserve>=0 && reserve<transfer && transfer<yield && yield<disable);
@@ -156,6 +159,15 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.True(reconcile>disable);
         Assert.Contains("if(reconcileOnly || unknown)",write[disable..reconcile]);
         Assert.DoesNotContain("EnqueueScoped",write[reconcile..]);
+        Assert.Contains("await queue!.SealScopedAndDrainAsync();",write[transfer..reconcile]);
+        Assert.Contains("if(ReferenceEquals(_scopedQueue,queue)) _scopedQueue=null;",write);
+        var publication=write.LastIndexOf("if(!ScopedPendingOwnerCurrent(pending)) return;",StringComparison.Ordinal);
+        var unresolved=write.IndexOf("if(unknown)",publication,StringComparison.Ordinal);
+        var readback=write.IndexOf("else await ReloadAsync(reloadId,reuseList:false,requiredReadback:true);",unresolved,StringComparison.Ordinal);
+        Assert.True(publication>reconcile && unresolved>publication && readback>unresolved);
+        Assert.Contains("ShowActUnavailable(",write[unresolved..readback]);
+        Assert.Contains("ScopedReadCursor=null;",write[unresolved..readback]);
+        Assert.DoesNotContain("ReloadAsync(",write[unresolved..readback]);
         Assert.Contains("applied=receipt.Saved && !receipt.UnknownCommit", write);
         Assert.Contains("receipt.Saved && !applied", write);
         var confirmed = write.IndexOf("applied=true;", StringComparison.Ordinal);
