@@ -193,12 +193,12 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         if(after!= (before with { Number=edit.Number,Date=edit.Date,PeriodFrom=edit.PeriodFrom,PeriodTo=edit.PeriodTo,
             DsNo=edit.DsNo,DsDate=edit.DsDate,DsExtra=edit.DsExtra }))
             throw new InvalidDataException("Свойства или финансовые поля не совпали с подтверждённой операцией.");
+        var expectedIdentity=h with { ActNumber=edit.Number,Date=edit.Date,From=edit.PeriodFrom,To=edit.PeriodTo };
+        if(groupPlan is not null)
+            expectedIdentity=expectedIdentity with { ExplicitGroup=readback.Identity.ExplicitGroup,
+                GroupFingerprint=readback.Identity.GroupFingerprint };
         if(readback.DsNo!=edit.DsNo || readback.DsDate!=edit.DsDate || readback.DsExtra!=edit.DsExtra ||
-            readback.Identity.ActNumber!=edit.Number || readback.Identity.Date!=edit.Date ||
-            readback.Identity.From!=edit.PeriodFrom || readback.Identity.To!=edit.PeriodTo ||
-            readback.Identity.ContractDiscount!=h.ContractDiscount || readback.Identity.Discount!=h.Discount ||
-            readback.Identity.DiscountOverride!=h.DiscountOverride || readback.Identity.ManualTotalCents!=h.ManualTotalCents ||
-            readback.Identity.SectionJson!=h.SectionJson || readback.Identity.SmrBySystem!=h.SmrBySystem)
+            readback.Identity!=expectedIdentity)
             throw new InvalidDataException("Точные реквизиты КС-2 не подтверждены.");
         if(legal is not null)
         {
