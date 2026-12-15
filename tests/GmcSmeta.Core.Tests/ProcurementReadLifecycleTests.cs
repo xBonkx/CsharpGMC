@@ -44,6 +44,22 @@ public sealed class ProcurementReadLifecycleTests
     }
 
     [Fact]
+    public void OwnedSparseReadUsesLogicalLimitWithoutRelaxingPhysicalOrLegacyLimit()
+    {
+        var day = new DateTime(2026, 12, 15);
+        var ids = Enumerable.Range(1, SqlProcurementFieldCommand.MaxOwnedPositions).Select(i => (long)i).ToArray();
+        Assert.True(SqlServerProcurement.CanPublishOwnedBuyDelta(ids, ids.Reverse().ToArray(), day, day));
+        Assert.False(SqlServerProcurement.CanPublishBuyDelta(ids, ids, day, day));
+        Assert.False(SqlServerProcurement.CanPublishOwnedBuyDelta(ids, ids[..^1], day, day));
+        Assert.False(SqlServerProcurement.CanPublishOwnedBuyDelta(ids, ids[..^1].Append(1L).ToArray(), day, day));
+        Assert.False(SqlServerProcurement.CanPublishOwnedBuyDelta(ids, ids[..^1].Append(long.MaxValue).ToArray(), day, day));
+        Assert.False(SqlServerProcurement.CanPublishOwnedBuyDelta(ids, ids, day, day.AddDays(1)));
+        var tooLarge = ids.Append((long)ids.Length+1).ToArray();
+        Assert.False(SqlServerProcurement.CanPublishOwnedBuyDelta(tooLarge, tooLarge, day, day));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlServerProcurement.BuyRowsQuery(SqlServerProcurement.MaxIncrementalBuyRows+1));
+    }
+
+    [Fact]
     public void SparseStructureTracksExactParentAndOrder()
     {
         var key = new SqlServerProcurement.BuyRowStructure(1, 2, 3, 4, 5, 6);
@@ -158,6 +174,18 @@ public sealed class ProcurementReadLifecycleTests
         Assert.DoesNotContain("if (!basis.Snapshot.CanWrite", scoped);
         Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", scoped);
         Assert.Contains("SqlFeedSnapshot.MaxLargeRows", scoped);
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)", scoped);
+        Assert.Contains("ids.Chunk(MaxIncrementalBuyRows)", scoped);
+        Assert.Contains("ReadOwnedBuyDeltaBatch(conn, tx, contractId, batch, current, day, ct, budget)", scoped);
+        Assert.Contains("if (delta is null) return null;", scoped);
+        Assert.Contains("ChargeBuyRowText(reader, budget)", scoped);
+        Assert.Contains("if (next is null) return Full();", scoped);
+        Assert.Contains("!old.SameOwnership(original)", scoped);
+        Assert.Contains("row.ProcurementId != updated.ProcurementId", scoped);
+        Assert.Contains("builder.ToImmutable()", scoped);
+        var incremental = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementPane.Incremental.cs"));
+        Assert.Contains("TryMergeOwnedBuyDelta(basis, delta)", incremental);
+        Assert.Contains("if (merged is null) return false;", incremental);
         Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
         Assert.DoesNotContain("ReadCellWriteBaseline", scoped);
         var exact = File.ReadAllText(Path.Combine(db, "SqlPlainPositionRead.cs"));
