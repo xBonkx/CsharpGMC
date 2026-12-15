@@ -240,12 +240,13 @@ public partial class MainWindow
             throw;
         }
         finally { await queue.SealScopedAndDrainAsync(); }
-        if(!ack.Saved && !ack.UnknownCommit && ack.ScopedResult is null)
+        var unknown=ack.RequiresScopedReconciliation(_objectHeaderSession,command.Intent);
+        if(!unknown && !ack.Saved && ack.ScopedResult is null)
         {
             _objectHeaderPending=null;
             throw new InvalidOperationException(ack.Error??"Изменение не отправлено.");
         }
-        await ResolveOwnedObjectHeaderAsync(pending,ack.UnknownCommit ? null : ack.ScopedResult);
+        await ResolveOwnedObjectHeaderAsync(pending,unknown ? null : ack.ScopedResult);
     }
 
     private void ReportOwnedObjectHeaderError(Exception ex)
@@ -264,20 +265,17 @@ public partial class MainWindow
         var command=pending.Command;
         if(!ReferenceEquals(_objectHeaderPending,pending)) return;
         result??=pending.Confirmed;
-        var queriedJournal=result is not {HasConsistentEvidence:true} ||
-            result.State==SqlWriteExecutionState.Unconfirmed ||
-            result.State==SqlWriteExecutionState.ConfirmedApplied &&
-                !SqlWriteReceipt.IsConfirmed(_objectHeaderSession,command.Intent,result);
+        var queriedJournal=!SqlWriteReceipt.IsConfirmed(_objectHeaderSession,command.Intent,result) &&
+            !SqlWriteReceipt.IsConfirmedNonApplication(_objectHeaderSession,command.Intent,result,journalOnly:false);
         if(queriedJournal)
             result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection,pending.Nonce,command.Intent));
         if(!ReferenceEquals(_objectHeaderPending,pending)) return;
-        if(result is {HasConsistentEvidence:true} &&
-            (result.State==SqlWriteExecutionState.ConfirmedFenced || !queriedJournal && result.State==SqlWriteExecutionState.Rejected))
+        if(SqlWriteReceipt.IsConfirmedNonApplication(_objectHeaderSession,command.Intent,result,journalOnly:queriedJournal))
         {
             if (pending.Direction!=0 && pending.HistorySource is { } history &&
                 HeaderHistoryOwner(history,pending.Connection,pending.Nonce,pending.ObjectId) &&
                 pending.Cursor.IsCompletedContinuationOf(history.Cursor) &&
-                command.IsRejectedHistoryEvidence(result))
+                command.IsRejectedHistoryEvidence(result!))
             {
                 ClearOwnedObjectHeaderHistory(pending);
                 _objectHeaderPending=null;
