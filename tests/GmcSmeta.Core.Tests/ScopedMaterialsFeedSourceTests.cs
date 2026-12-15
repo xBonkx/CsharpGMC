@@ -57,6 +57,45 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.DoesNotContain("SqlServerDatabase.Revision", route);
     }
 
+    [Fact]
+    public void SupplierRequestUsesTheEstimateOwnerAndChecksExactAckAndUndo()
+    {
+        var materials=Source("EstimateView.Materials.cs");
+        var click=materials[materials.IndexOf("private async void MaterialsRequest_Click",StringComparison.Ordinal)..
+            materials.IndexOf("private async void MaterialsExport_Click",StringComparison.Ordinal)];
+        var scoped=click.IndexOf("await OpenScopedMaterialsRequestAsync();",StringComparison.Ordinal);
+        var legacy=click.IndexOf("SqlServerProcurement.SetProc(",StringComparison.Ordinal);
+        Assert.True(scoped>=0 && legacy>scoped);
+        Assert.Contains("return;",click[scoped..legacy]);
+        Assert.Contains("else if (scopedRequest)",materials);
+        var route=Source("EstimateView.MaterialsRequest.cs");
+        Assert.Contains("captureRequestOriginals: true",route);
+        Assert.Contains("visit == _materialsFeedVisit",route);
+        Assert.Contains("version == _materialsLoadVersion",route);
+        Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor)",route);
+        Assert.Contains("ReferenceEquals(owner, _scopedCursor)",route);
+        Assert.Contains("ReferenceEquals(data, _materialsData)",route);
+        var saved=route.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal);
+        var proof=route.IndexOf("RequireMarkedRequestRows",StringComparison.Ordinal);
+        var prepare=route.IndexOf("CreateOwnedSupplierRequest",StringComparison.Ordinal);
+        var submit=route.IndexOf("await SubmitScopedEstimateAsync",StringComparison.Ordinal);
+        Assert.True(saved>=0 && proof>saved && prepare>proof && submit>prepare);
+        Assert.Contains("if (!Current() || estimate.Locked",route);
+        Assert.Contains("snapshot.RequestBasis",route);
+        Assert.Contains("recoveryPositions: rows.Select",route);
+        Assert.DoesNotContain("SetProc(",route);
+        Assert.DoesNotContain("SqlServerDatabase.Revision",route);
+        Assert.DoesNotContain("new ProcurementPane(",route);
+        var history=Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("SqlProcurementFieldCommand procurement => PrepareInverse(procurement.CreateInverse",history);
+        Assert.Contains("SqlProcurementFieldCommand procurement => SqlWriteExecutor.Prepare",history);
+        Assert.Contains("or SqlProcurementFieldCommand or SqlTotalsArticleCommand",history);
+        Assert.Contains("pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand",history);
+        Assert.Contains("return MatchesScopedStructuralChange(loaded,change)",history);
+        Assert.Contains("return procurement.ReadRequestReceiptValues(conn, tx, contractId, ct);",
+            Source("EstimateView.ScopedStructure.cs"));
+    }
+
     private static string Source(string name)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
