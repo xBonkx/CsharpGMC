@@ -137,6 +137,19 @@ public sealed class ProcurementReadLifecycleTests
         var delay = loader.IndexOf("await Task.Delay(150, token)", StringComparison.Ordinal);
         var historySql = loader.IndexOf("SqlServerDatabase.OpenAsync(_connectionString, token)", delay, StringComparison.Ordinal);
         Assert.True(delay >= 0 && historySql > delay);
+        var historyLoad = loader[loader.IndexOf("private async Task LoadSelectedMovementHistoryAsync", StringComparison.Ordinal)..];
+        Assert.Contains("!ReferenceEquals(_historyCancellation, cancellation)", historyLoad);
+        Assert.Contains("ReferenceEquals(selected, row)", historyLoad);
+        Assert.Contains("_buyCellSession is not null || _pendingScopedBuy is not null", historyLoad);
+        Assert.True(historyLoad.IndexOf("_historyCancellation = cancellation;", StringComparison.Ordinal) <
+            historyLoad.IndexOf("MovementHistoryGrid.ItemsSource = null;", StringComparison.Ordinal));
+        foreach (var call in new[] { "MovementHistoryGrid.ItemsSource = null;", "MovementDeleteButton.IsEnabled = false;",
+            "MovementEditButton.IsEnabled = false;", "MovementHistoryGrid.ItemsSource = rows;", "UpdateHistoryButtons();" })
+        {
+            var boundary = historyLoad.IndexOf(call, StringComparison.Ordinal);
+            Assert.True(boundary >= 0);
+            Assert.StartsWith("if (!HistoryVisitCurrent()) return;", historyLoad[(boundary + call.Length)..].TrimStart());
+        }
         Assert.Contains("TryReloadAsync(allowUnchanged: true, requiredReadback: false)", loader);
         Assert.Contains("old.SnapshotStructure != row.Structure", incremental);
         Assert.Contains("CanPublishBuyDelta(ids, rows.Select", incremental);
