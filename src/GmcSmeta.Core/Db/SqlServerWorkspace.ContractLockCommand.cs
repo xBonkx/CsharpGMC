@@ -75,7 +75,10 @@ public static partial class SqlServerWorkspace
                     Add(SqlWriteEntity.Contract, parent, role);
             if (original.Identity.TagId is long tag)
                 Add(SqlWriteEntity.Tag, tag, SqlWriteScopeRole.Identity);
-            if (original.Identity.Form.Length != 0)
+            else if (original.Identity.Form.Length != 0)
+                // No exact tag ID exists to fence an absent nonempty key.
+                // Known tags already conflict with update/delete on Tag.Identity;
+                // unrelated tag creation must not block their signatures.
                 requests.Add(new(new(SqlWriteEntity.Tag, 1, SqlWriteScopeRole.CatalogKey, "tags"), SqlWriteLockMode.Shared));
             scope = new(requests.Concat(Intent.Changes.Select(c =>
                 SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
@@ -140,14 +143,15 @@ public static partial class SqlServerWorkspace
                 " JOIN dbo.objects o" + shared + " ON o.id=c.object_id" +
                 " LEFT JOIN dbo.agreements g" + shared + " ON g.id=c.agreement_id AND g.object_id=c.object_id" +
                 " LEFT JOIN dbo.companies co" + shared + " ON co.id=c.company_id" +
-                " LEFT JOIN dbo.tags t" + shared + " ON t.[key]=c.form" +
+                " LEFT JOIN dbo.tags t" + shared + " ON DATALENGTH(c.form)>0 AND t.[key]=c.form" +
                 " AND DATALENGTH(t.[key])=DATALENGTH(c.form) AND CONVERT(varbinary(64),t.[key])=CONVERT(varbinary(64),c.form)" +
                 (includeContent ? " LEFT JOIN dbo.contracts b" + shared + " ON b.id=c.base_contract_id" +
                     " LEFT JOIN dbo.contracts pdoc" + shared + " ON pdoc.id=c.stage_of" : "") +
                 " WHERE c.id=@id AND c.stage_rest=0 AND o.archived=0" +
                 " AND (c.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0))" +
-                " AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND m.[value] IS NOT NULL)" +
-                " AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id AND" +
+                " AND NOT EXISTS(SELECT 1 FROM dbo.meta m" + shared +
+                " WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND m.[value] IS NOT NULL)" +
+                " AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml" + shared + " WHERE ml.document_id=c.id AND" +
                 " (c.agreement_id IS NULL OR ml.agreement_id<>c.agreement_id));" +
                 (includeContent ? """
                     SELECT sy.id,sy.parent_id,sy.name,sy.[order],sy.smr_amount,sy.source_num,sy.stage_sys_src
