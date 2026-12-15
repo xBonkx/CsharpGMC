@@ -19,7 +19,8 @@ public sealed class SqlWriteSchemaReviewTests
                 ("contracts","discount_percent") or ("acts","discount_percent") or
                     ("acts","manual_total_cents") or ("agreements","row_version") => (8,false),
                 ("acts","discount_override") or ("positions","out_of_kp") => (1,false),
-                ("positions","qty") or ("positions","price") => (8,false),
+                ("positions","qty") or ("positions","price") or
+                    ("shipment_lines","qty") or ("movements","qty") => (8,false),
                 ("positions","purchase_price") or ("positions","work_price") or
                     ("positions","work_cost") or ("positions","work_sell") => (8,true),
                 ("procurement","id") or ("procurement","position_id") => (8,false),
@@ -288,6 +289,41 @@ public sealed class SqlWriteSchemaReviewTests
             Assess(header, report.Columns, report.ForeignKeys, report.Indexes, report.Triggers));
         Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report));
         RequireSyntheticInstallShape(report with { Triggers = [ddl with { Disabled = true }] });
+    }
+
+    [Theory]
+    [InlineData("shipment_lines", "missing", "Missing or incompatible column")]
+    [InlineData("movements", "missing", "Missing or incompatible column")]
+    [InlineData("shipment_lines", "real", "Missing or incompatible column")]
+    [InlineData("movements", "real", "Missing or incompatible column")]
+    [InlineData("shipment_lines", "low-precision", "Unreviewed numeric storage")]
+    [InlineData("movements", "low-precision", "Unreviewed numeric storage")]
+    [InlineData("shipment_lines", "nullable", "Unreviewed length/nullability")]
+    [InlineData("movements", "nullable", "Unreviewed length/nullability")]
+    public void ShipmentTerminalProofRequiresNativeLedgerQuantityShape(string table, string fault, string reason)
+    {
+        // Model the fixture DDL explicitly; the invalid cases must also fail
+        // when a column is entirely absent from the preflight metadata.
+        var valid = Columns().Where(c => c.Name != "qty" || c.Table is not ("shipment_lines" or "movements"))
+            .Concat(new[]
+            {
+                new Column("shipment_lines","qty","float",8,53,0,false,false,false,null,false),
+                new Column("movements","qty","float",8,53,0,false,false,false,null,false)
+            }).ToArray();
+        var report = new Report(Healthy(), valid, Composite(), Keys(), [], []);
+        RequireSyntheticInstallShape(report);
+        bool Target(Column c) => c.Table == table && c.Name == "qty";
+        var invalid = fault == "missing" ? valid.Where(c => !Target(c)).ToArray()
+            : valid.Select(c => !Target(c) ? c : fault switch
+            {
+                "real" => c with { Type = "real", Length = 4, Precision = 24 },
+                "low-precision" => c with { Length = 4, Precision = 24 },
+                "nullable" => c with { Nullable = true },
+                _ => throw new ArgumentOutOfRangeException(nameof(fault))
+            }).ToArray();
+        Assert.Contains(reason + ": " + table + ".qty",
+            Assess(report.Environment, invalid, report.ForeignKeys, report.Indexes, report.Triggers));
+        Assert.Throws<InvalidOperationException>(() => RequireSyntheticInstallShape(report with { Columns = invalid }));
     }
 
     [Fact]

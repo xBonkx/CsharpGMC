@@ -70,6 +70,28 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
+    public void OwnedSummaryUnitUsesFrozenNativeIdentityOnlyForAnUncataloguedSingleton()
+    {
+        var source = SummarySource("EstimateView.CostSummary.cs");
+        var proofStart = source.IndexOf("private SqlNoteWriteBaseline? ScopedSummaryUnitIdentity(", StringComparison.Ordinal);
+        Assert.True(proofStart >= 0);
+        var prepare = source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummaryUnit(", proofStart, StringComparison.Ordinal);
+        Assert.True(prepare > proofStart);
+        var proof = source[proofStart..prepare];
+        Assert.Contains("_summaryMode != \"kp\"", proof);
+        Assert.Contains("row.MemberIds.Length != 1 || row.MemberIds[0] != row.PositionId", proof);
+        Assert.Contains("_estimate is not { Locked: false }", proof);
+        Assert.Contains("SqlSchema32NoteCommand.CommandKind", proof);
+        Assert.Contains("identity.CatalogId.Value is null", proof);
+        Assert.Contains("!identity.ComponentNumeric", proof);
+        Assert.Contains("identity.Unit.Value as string ?? \"\", row.Unit", proof);
+        Assert.Contains("ReferenceEquals(edit.UnitIdentity, ScopedSummaryUnitIdentity(row))", source);
+        Assert.Contains("original.WithProjectedIdentityText(\"unit\")", source);
+        Assert.Contains("PrepareScopedSummaryUnit(originalEdit!, text)", source);
+        Assert.Contains("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text);", source);
+    }
+
+    [Fact]
     public void SummaryHeadersHaveAtMostTwoExplicitLinesAndNumericDisplayHasNoTooltip()
     {
         var panel = Panel();

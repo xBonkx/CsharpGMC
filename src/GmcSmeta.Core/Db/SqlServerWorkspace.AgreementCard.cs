@@ -90,10 +90,9 @@ public static partial class SqlServerWorkspace
         // Legal identity is explicit, never inferred from number/date or
         // the first agreement on the construction object. A new legal
         // card has no annexes yet. Legacy object-wide behavior remains.
-        var legalDocumentIds = enabled && selected is not null
-            ? ReadAgreementDocumentIds(conn, objectId, selected.Id, tx, token) : new HashSet<long>();
-        var documents = metadata.Where(d => d.Kind is "main" or "dop")
-            .Where(d => !enabled || legalDocumentIds.Contains(d.Id))
+        if (enabled && metadata.Any(d => d.LegalIdentity is null))
+            throw new SqlWriteDependencyException("Состав юридической карточки не подтверждён.");
+        var documents = metadata.Where(d => IsAgreementCardDocument(d, objectId, enabled, selected?.Id))
             .Select(d => new AgreementCardDocument(d, CompanyName(d.CompanyId))).ToArray();
         var tags = ObjectTags(conn, properties.Form, tx);
         var pdfHistory = tx is not null && cursor is not null && selected is not null
@@ -121,11 +120,18 @@ public static partial class SqlServerWorkspace
         return cards.Count == 1 ? cards[0] : null;
     }
 
+    private static bool IsAgreementCardDocumentKind(string kind) => kind is "main" or "dop";
+
+    internal static bool IsAgreementCardDocument(DocRow row, int objectId, bool legalEnabled, long? selectedLegalId) =>
+        row.ObjectId == objectId && IsAgreementCardDocumentKind(row.Kind) &&
+        (!legalEnabled || (selectedLegalId is long legal &&
+            row.LegalIdentity is { ActiveCard: true } identity && identity.AgreementId == legal));
+
     private static HashSet<long> ReadAgreementDocumentIds(SqlConnection conn, long objectId, long legalId,
         SqlTransaction? tx = null, CancellationToken token = default)
     {
         using var cmd = new SqlCommand(
-            "SELECT c.id FROM dbo.contracts c JOIN dbo.agreements a ON a.id=c.agreement_id " +
+            "SELECT c.id,c.kind FROM dbo.contracts c JOIN dbo.agreements a ON a.id=c.agreement_id " +
             "WHERE c.object_id=@object AND a.object_id=@object AND a.id=@legal AND a.archived=0 " +
             "AND c.kind IN (N'main',N'dop')", conn, tx);
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
@@ -136,7 +142,10 @@ public static partial class SqlServerWorkspace
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            ids.Add(SqlInteger.ReadInt64(reader, 0));
+            // The SQL collation can match case or padding variants; the
+            // displayed card uses the same ordinal kind check as this proof.
+            if (IsAgreementCardDocumentKind(reader.GetString(1)))
+                ids.Add(SqlInteger.ReadInt64(reader, 0));
         }
         return ids;
     }

@@ -1029,6 +1029,38 @@ public partial class EstimateView
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
+    private SqlNoteWriteBaseline? ScopedSummaryUnitIdentity(SummaryRow row)
+    {
+        if (_summaryMode != "kp" || row.Kind != "pos" || row.IsTransport || row.IsFact || row.HasKids ||
+            row.PositionId <= 0 || row.MemberIds.Length != 1 || row.MemberIds[0] != row.PositionId ||
+            _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
+            _scopedSummaryCursor is not { IsPartial: false } cursor ||
+            _summaryFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
+            _scopedSummaryNumbers is not { } originals ||
+            !originals.Numbers.TryGetValue((row.PositionId, "qty"), out var number) ||
+            number.Field != SqlPositionNumericField.Quantity)
+            return null;
+
+        // Unit is already in the native identity of this same displayed
+        // Snapshot. Do not infer it from normalized or regrouped display text.
+        var identity = number.Identity;
+        return identity.Schema32Fixture && !identity.ComponentNumeric && !identity.EstimateScalarOnly &&
+            identity.ParentId is null && identity.CatalogId.Value is null &&
+            identity.ProtocolEpoch == cursor.ProtocolEpoch && identity.ContractId == _contractId &&
+            identity.PositionId == row.PositionId && identity.SystemId == row.SystemId &&
+            string.Equals(identity.Name.Value as string ?? "", row.Name, StringComparison.Ordinal) &&
+            string.Equals(identity.Unit.Value as string ?? "", row.Unit, StringComparison.Ordinal)
+                ? identity : null;
+    }
+
+    private SqlWritePreparedCommand PrepareScopedSummaryUnit(ScopedSummaryInlineEdit edit, string input)
+    {
+        var original = edit.UnitIdentity ?? throw new SqlWriteDependencyException("Недоступна исходная единица измерения Сводной.");
+        var command = SqlSchema32NoteCommand.Create(edit.Nonce, original.WithProjectedIdentityText("unit"),
+            Guid.NewGuid(), _scopedSession, input);
+        return SqlWriteExecutor.Prepare(command.Intent, command);
+    }
+
     private bool SummaryCellAllowed(SummaryRow row, string column)
     {
         if (_estimate is not { } estimate ||
@@ -1038,7 +1070,8 @@ public partial class EstimateView
         if (!SummaryCommandPolicy.CanEdit(row.Kind, column, row.IsTransport, row.IsWork,
                 row.MemberIds.Length, row.PositionId, estimate.Locked)) return false;
         return _scopedReadNonce is null ? SummaryWriteReady : row.IsTransport
-            ? ScopedSummaryTransportReady(row, column, estimate) : ScopedSummaryNumericReady(row, column, estimate);
+            ? ScopedSummaryTransportReady(row, column, estimate) : column == "unit"
+                ? ScopedSummaryUnitIdentity(row) is not null : ScopedSummaryNumericReady(row, column, estimate);
     }
 
     // A row instance can be patched in place. Bind the editor to the displayed
@@ -1047,7 +1080,7 @@ public partial class EstimateView
     private sealed record ScopedSummaryInlineEdit(SummaryRow Row, DataGridColumn Column,
         string Identity, long[] MemberIds, string? OriginalText, string Mode,
         SqlWriteFeedCursor Cursor, SqlWriteFeedCursor Owner, SqlWriteFeedCursor Observed,
-        string Nonce, string Connection, int Contract, int Visit, int LoadVersion);
+        string Nonce, string Connection, int Contract, int Visit, int LoadVersion, SqlNoteWriteBaseline? UnitIdentity);
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
 
@@ -1061,7 +1094,10 @@ public partial class EstimateView
         edit.Visit == _summaryFeedVisit && edit.LoadVersion == _summaryLoadVersion &&
         ReferenceEquals(edit.Cursor, _scopedSummaryCursor) &&
         ReferenceEquals(edit.Owner, _scopedCursor) &&
-        ReferenceEquals(edit.Observed, _summaryFeedObserved);
+        ReferenceEquals(edit.Observed, _summaryFeedObserved) &&
+        (edit.UnitIdentity is not null
+            ? SummaryColumnKey(column) == "unit" && ReferenceEquals(edit.UnitIdentity, ScopedSummaryUnitIdentity(row))
+            : SummaryColumnKey(column) != "unit");
 
     private static string? SummaryInlineText(SummaryRow row, string column) => column switch
     {
@@ -1094,9 +1130,12 @@ public partial class EstimateView
             SetStatus("Сводная: не подтверждён исходный снимок S-01.", true);
             return;
         }
+        var column = SummaryColumnKey(e.Column);
+        var unitIdentity = column == "unit" ? ScopedSummaryUnitIdentity(row) : null;
+        if (column == "unit" && unitIdentity is null) { e.Cancel = true; return; }
         _scopedSummaryInlineEdit = new(row, e.Column, SummaryRowSequence.Identity(row),
-            row.MemberIds.ToArray(), SummaryInlineText(row, SummaryColumnKey(e.Column)), _summaryMode,
-            cursor, owner, observed, nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion);
+            row.MemberIds.ToArray(), SummaryInlineText(row, column), _summaryMode,
+            cursor, owner, observed, nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, unitIdentity);
     }
 
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
@@ -1221,9 +1260,10 @@ public partial class EstimateView
             try
             {
                 var prepared = row.IsTransport ? PrepareScopedSummaryTransport(row, column, text) :
+                    column == "unit" ? PrepareScopedSummaryUnit(originalEdit!, text) :
                     PrepareScopedSummaryNumeric(row, column, text);
                 var field = row.IsTransport ? SqlTotalsArticlePolicy.Column(ScopedSummaryTransportArticle(column)!.Value) :
-                    column == "markup" ? "markup" : ScopedSummaryNumericField(column)!;
+                    column is "markup" or "unit" ? column : ScopedSummaryNumericField(column)!;
                 _scopedSummaryInlineEdit = null;
                 _ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text);
             }

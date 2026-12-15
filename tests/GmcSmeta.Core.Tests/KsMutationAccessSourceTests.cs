@@ -74,6 +74,31 @@ public sealed class KsMutationAccessSourceTests
     }
 
     [Fact]
+    public void OwnedOrdinaryCreationIsVisibleInActsModeAndStillRequiresExactAdmission()
+    {
+        var host=Source("ContractActsWorkspace.xaml.cs");
+        Assert.Contains("CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;",host);
+        Assert.Contains("var acts = ActsPage.Visibility == Visibility.Visible;",host);
+        Assert.Contains("NewActButton.IsEnabled = ready && ActSourceCombo.SelectedItem",host);
+        Assert.Contains("EmbeddedEditor.CanOfferCreateActFor(source.Id) && _allActs?.CaptureCreationTarget(source.Id) is not null",host);
+
+        var editor=Source("ActsEditorView.CreateAct.cs");
+        Assert.Contains("documentId==_contractId && ScopedCreateCanSubmit",editor);
+        Assert.Contains("!ScopedCreateCanSubmit || !stillCurrent()",editor);
+        Assert.Contains("if(period is null || !CurrentTarget()) return;",editor);
+        Assert.Contains("ScopedCommandReady && _scopedCreationEnabled",Source("ActsEditorView.ScopedWrites.cs"));
+
+        var lifecycle=Source("Db/SqlActLifecycleCommand.cs","GmcSmeta.Core");
+        Assert.Contains("scope.Documents.Any(d=>d.Form!=\"\")",lifecycle);
+        Assert.Contains("scope.Opening is not null || scope.InitialCosts is not null",lifecycle);
+        Assert.Contains("scope.OptionalDeductionsActIds.Count!=0",lifecycle);
+        Assert.Contains("SqlActChargeOriginal.DocumentEligibility",lifecycle);
+        var owner=Source("Db/SqlActChargeCommand.cs","GmcSmeta.Core");
+        Assert.Contains("c.stage_of IS NULL AND c.stage_rest=0",owner);
+        Assert.Contains("DATALENGTH(c.form)=0",owner);
+    }
+
+    [Fact]
     public void CreateAndBatchWritesUseFrozenTarget()
     {
         var source = Source("ActsEditorView.xaml.cs");

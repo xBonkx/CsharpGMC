@@ -39,9 +39,13 @@ public static partial class SqlServerWorkspace
         }
 
         if (legal is null) return;
-        if (legal.Id != 0 && SqlServerAgreements.ReadEnabled(conn, objectId, tx)
-            .SingleOrDefault(a => a.Id == legal.Id) != original.SelectedLegal)
-            throw new DBConcurrencyException(changed);
+        if (legal.Id != 0)
+        {
+            if (SqlServerAgreements.ReadEnabled(conn, objectId, tx)
+                .SingleOrDefault(a => a.Id == legal.Id) != original.SelectedLegal)
+                throw new DBConcurrencyException(changed);
+            RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, legal.Id, tx));
+        }
 
         // Signatory defaults are populated from the displayed company list.
         // Compare only the old and newly selected company, not other companies.
@@ -53,5 +57,12 @@ public static partial class SqlServerWorkspace
             if (was is null || now is null || was != now)
                 throw new DBConcurrencyException("Изменились реквизиты выбранной организации. Откройте карточку заново.");
         }
+    }
+
+    internal static void RequireSameAgreementDocuments(IReadOnlyCollection<AgreementCardDocument> displayed,
+        IReadOnlySet<long> current)
+    {
+        if (current.Count != displayed.Count || !current.SetEquals(displayed.Select(d => (long)d.Document.Id)))
+            throw new DBConcurrencyException("Состав документов юридической карточки изменился. Откройте карточку заново.");
     }
 }

@@ -112,6 +112,8 @@ internal static class SqlWriteSchemaReview
         ("agreement_migration_links","agreement_id","bigint"),
         ("act_lines","position_id","bigint"), ("shipment_lines","position_id","bigint"),
         ("movements","position_id","bigint"), ("procurement","position_id","bigint"),
+        // Fix proves both stored quantities as native doubles without coercion.
+        ("shipment_lines","qty","float"), ("movements","qty","float"),
         ("procurement","id","bigint"), ("procurement","supplier_id","bigint"),
         ("procurement","cost_price","float"), ("procurement","note","nvarchar"),
         ("procurement","order_ref","nvarchar"), ("procurement","invoice_ref","nvarchar"),
@@ -364,6 +366,7 @@ internal static class SqlWriteSchemaReview
             ("act_lines","id",8,false), ("act_lines","act_id",8,false), ("act_lines","position_id",8,false),
             ("act_lines","qty",8,false), ("act_lines","price",8,false), ("act_lines","work_price",8,false),
             ("act_lines","qty_formula",-1,false),
+            ("shipment_lines","qty",8,false), ("movements","qty",8,false),
             ("objects","name",510,false), ("objects","customer",510,false),
             ("objects","address",510,false), ("objects","folder",1000,false),
             ("objects","note",-1,false), ("objects","form",64,false),
@@ -403,6 +406,8 @@ internal static class SqlWriteSchemaReview
             .Append((Table: "contracts", Field: "stage_sum"))
             .Append((Table: "contracts", Field: "discount_percent"))
             .Append((Table: "smr_costs", Field: "amount"))
+            .Append((Table: "shipment_lines", Field: "qty"))
+            .Append((Table: "movements", Field: "qty"))
             .Concat(new[] { "pnr_amount","transport_amount","smr_amount","discount_percent" }.Select(field => (Table:"acts",Field:field)))
             .Concat(new[] { "qty","price","work_price" }.Select(field => (Table:"act_lines",Field:field)));
         foreach (var key in numericFields)

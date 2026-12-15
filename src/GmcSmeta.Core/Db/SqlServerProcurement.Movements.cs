@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -74,7 +75,12 @@ public static partial class SqlServerProcurement
         // Capture generated IDs, numeric inputs and exact target ownership.
         // Common movement text/date parameters are verified once per batch.
         using (var create = new SqlCommand(
-            "CREATE TABLE #gmc_independent_movements(id bigint NOT NULL PRIMARY KEY, position_id bigint NOT NULL UNIQUE, qty float NOT NULL, system_id bigint NOT NULL, object_id bigint NOT NULL, name_bytes varbinary(max) NOT NULL)", conn, tx))
+            """
+            CREATE TABLE #gmc_independent_movements(
+                id bigint NOT NULL PRIMARY KEY, position_id bigint NOT NULL UNIQUE, qty float NOT NULL,
+                system_id bigint NOT NULL, object_id bigint NOT NULL, name_bytes varbinary(max) NOT NULL,
+                parent_id bigint NULL, stage_src bigint NULL, out_of_kp bigint NULL, position_qty_bytes binary(8) NULL);
+            """, conn, tx))
             create.ExecuteNonQuery();
         var user = ChangeLog.CurrentUser;
         // Preserve the per-row INSERT and audit statement order/trigger semantics,
@@ -91,9 +97,11 @@ public static partial class SqlServerProcurement
         {
             var target = names[row.PositionId];
             var name = target.Name;
+            var basis = target.ResidualBasis ?? throw new InvalidDataException("Missing independent movement position evidence.");
             var insert = new SqlBatchCommand(
                 "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user]) " +
-                "OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes INTO #gmc_independent_movements(id,position_id,qty,system_id,object_id,name_bytes) " +
+                "OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes,@parent,@stage_src,@out_of_kp,@position_qty_bytes " +
+                "INTO #gmc_independent_movements(id,position_id,qty,system_id,object_id,name_bytes,parent_id,stage_src,out_of_kp,position_qty_bytes) " +
                 "VALUES (@position,@kind,@qty,@date,@doc,@note,@user)");
             insert.Parameters.Add(new SqlParameter("@position", SqlDbType.BigInt) { Value = row.PositionId });
             insert.Parameters.Add(new SqlParameter("@kind", SqlDbType.NVarChar, 30) { Value = kind });
@@ -101,6 +109,10 @@ public static partial class SqlServerProcurement
             insert.Parameters.Add(new SqlParameter("@system", SqlDbType.BigInt) { Value = target.SystemId });
             insert.Parameters.Add(new SqlParameter("@object", SqlDbType.BigInt) { Value = target.ObjectId });
             insert.Parameters.Add(new SqlParameter("@name_bytes", SqlDbType.VarBinary, -1) { Value = target.NameBytes });
+            insert.Parameters.Add(new SqlParameter("@parent", SqlDbType.BigInt) { Value = (object?)basis.ParentId ?? DBNull.Value });
+            insert.Parameters.Add(new SqlParameter("@stage_src", SqlDbType.BigInt) { Value = (object?)basis.StageSource ?? DBNull.Value });
+            insert.Parameters.Add(new SqlParameter("@out_of_kp", SqlDbType.BigInt) { Value = (object?)basis.Outside ?? DBNull.Value });
+            insert.Parameters.Add(new SqlParameter("@position_qty_bytes", SqlDbType.Binary, 8) { Value = (object?)basis.QuantityBytes ?? DBNull.Value });
             insert.Parameters.Add(new SqlParameter("@date", SqlDbType.Date) { Value = (object?)when?.Date ?? DBNull.Value });
             insert.Parameters.Add(new SqlParameter("@doc", SqlDbType.NVarChar, -1) { Value = doc ?? "" });
             insert.Parameters.Add(new SqlParameter("@note", SqlDbType.NVarChar, -1) { Value = note ?? "" });
@@ -142,6 +154,10 @@ public static partial class SqlServerProcurement
                    OR ISNULL(o.archived,0)<>0 OR ISNULL(c.stage_rest,0)<>0
                    OR m.shipment_id IS NOT NULL
                    OR EXISTS(
+                    SELECT p.parent_id,p.stage_src,CONVERT(bigint,p.out_of_kp),CONVERT(binary(8),p.qty)
+                    EXCEPT
+                    SELECT e.parent_id,e.stage_src,e.out_of_kp,e.position_qty_bytes)
+                   OR EXISTS(
                     SELECT m.position_id,m.qty,m.[date],
                         CONVERT(varbinary(max),m.kind),DATALENGTH(m.kind),
                         CONVERT(varbinary(max),m.doc),DATALENGTH(m.doc),
@@ -172,7 +188,21 @@ public static partial class SqlServerProcurement
     // Same exact contract/lock/archive/work-name guards as the original single
     // target reads. The additional hierarchy predicate belongs only to issue.
     // Read every chunk before the first movement or shipping-ledger mutation.
-    private sealed record MovementTarget(string Name, long SystemId, long ObjectId, byte[] NameBytes);
+    private sealed record MovementTarget(string Name, long SystemId, long ObjectId, byte[] NameBytes,
+        IndependentMovementBasis? ResidualBasis);
+
+    // Keep native NULLs, and capture the physical position quantity without
+    // decimal conversion/rounding. This is the position basis, not a ledger sum.
+    internal sealed record IndependentMovementBasis(long? ParentId, long? StageSource, long? Outside, byte[]? QuantityBytes);
+
+    internal static IndependentMovementBasis ReadIndependentMovementBasis(DbDataReader reader, int ordinal)
+    {
+        long? ReadId(int offset) => reader.IsDBNull(ordinal + offset) ? null : SqlInteger.ReadInt64(reader, ordinal + offset);
+        var bytes = reader.IsDBNull(ordinal + 3) ? null : reader.GetFieldValue<byte[]>(ordinal + 3);
+        if (bytes is not null && bytes.Length != 8)
+            throw new InvalidDataException("Unexpected independent movement quantity evidence.");
+        return new(ReadId(0), ReadId(1), ReadId(2), bytes);
+    }
 
     private static Dictionary<long, MovementTarget>? ReadMovementTargets(
         SqlConnection conn, SqlTransaction tx, int contractId,
@@ -191,7 +221,8 @@ public static partial class SqlServerProcurement
             }
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             cmd.CommandText =
-                "SELECT p.id,p.name,p.system_id,c.object_id,CONVERT(varbinary(max),p.name) " +
+                "SELECT p.id,p.name,p.system_id,c.object_id,CONVERT(varbinary(max),p.name)" +
+                (requireIssueHierarchy ? " " : ",p.parent_id,p.stage_src,CONVERT(bigint,p.out_of_kp),CONVERT(binary(8),p.qty) ") +
                 "FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
                 "JOIN dbo.systems sy ON sy.id=p.system_id " +
                 "JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id " +
@@ -212,7 +243,8 @@ public static partial class SqlServerProcurement
                 if (reader.IsDBNull(1)) return null;
                 var name = reader.GetString(1);
                 if (EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, new MovementTarget(name,
-                        SqlInteger.ReadInt64(reader, 2), SqlInteger.ReadInt64(reader, 3), reader.GetFieldValue<byte[]>(4))))
+                        SqlInteger.ReadInt64(reader, 2), SqlInteger.ReadInt64(reader, 3), reader.GetFieldValue<byte[]>(4),
+                        requireIssueHierarchy ? null : ReadIndependentMovementBasis(reader, 5))))
                     return null;
             }
             if (chunk.Any(row => !names.ContainsKey(row.PositionId))) return null;

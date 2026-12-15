@@ -126,7 +126,8 @@ public sealed class ProcurementWriteIntegrityTests
             method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
         Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
             method.IndexOf("Independent movement batch readback mismatch", StringComparison.Ordinal));
-        Assert.Contains("OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes INTO #gmc_independent_movements", method);
+        Assert.Contains("OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes,@parent,@stage_src,@out_of_kp,@position_qty_bytes", method);
+        Assert.Contains("INTO #gmc_independent_movements(id,position_id,qty,system_id,object_id,name_bytes,parent_id,stage_src,out_of_kp,position_qty_bytes)", method);
         Assert.Contains("p.system_id<>e.system_id OR c.object_id<>e.object_id", method);
         Assert.Contains("DATALENGTH(p.name)<>DATALENGTH(e.name_bytes)", method);
         Assert.Contains("CONVERT(varbinary(max),p.name)<>e.name_bytes", method);

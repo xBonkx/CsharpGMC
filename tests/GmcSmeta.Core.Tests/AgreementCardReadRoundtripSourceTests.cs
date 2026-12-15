@@ -21,7 +21,8 @@ public sealed class AgreementCardReadRoundtripSourceTests
         Assert.Contains("legalCompanies.ToDictionary(c => c.Id, c => c.Name)", code);
         Assert.Contains(": Companies(conn, token).ToDictionary(c => c.Id, c => c.Name)", code);
         Assert.Contains("revision == SqlServerDatabase.Revision(conn)", code);
-        Assert.Contains("ReadAgreementDocumentIds(conn, objectId, selected.Id, tx, token)", code);
+        Assert.Contains("IsAgreementCardDocument(d, objectId, enabled, selected?.Id)", code);
+        Assert.DoesNotContain("ReadAgreementDocumentIds(conn, objectId, selected.Id, tx, token)", code);
         Assert.DoesNotContain("SqlServerAgreements.Read(conn, objectId)", code);
         Assert.Single(code.Split("SqlServerAgreements.Companies(conn, tx, token)").Skip(1));
     }
@@ -42,6 +43,20 @@ public sealed class AgreementCardReadRoundtripSourceTests
         Assert.Contains(".SingleOrDefault(a => a.Id == legal.Id) != original.SelectedLegal", scope);
         Assert.Contains("original.LegalCompanies.SingleOrDefault", scope);
         Assert.Contains("ObjectTags(conn, original.Properties.Form, tx)", scope);
+    }
+
+    [Fact]
+    public void DisplayedLegalDocumentSetIsRecheckedBeforeEditsWithoutChangingCardSelection()
+    {
+        var card = Source("SqlServerWorkspace.AgreementCard.cs");
+        Assert.Contains("ReadObjectDocumentMetadata(conn, objectId, tx, token)", card);
+        Assert.Contains("d.LegalIdentity is null", card);
+        Assert.Contains("IsAgreementCardDocument(d, objectId, enabled, selected?.Id)", card);
+        Assert.Contains("c.object_id=@object AND a.object_id=@object AND a.id=@legal AND a.archived=0", card);
+        Assert.Contains("IsAgreementCardDocumentKind(reader.GetString(1))", card);
+        var scope = Source("SqlServerWorkspace.AgreementCardScope.cs");
+        Assert.Contains("RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, legal.Id, tx)",scope);
+        Assert.Contains("!current.SetEquals(displayed.Select(d => (long)d.Document.Id))", scope);
     }
 
     [Fact]
