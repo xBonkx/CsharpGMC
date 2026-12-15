@@ -73,6 +73,8 @@ Scoped прямой ввод этапа ([PR #132](https://github.com/xBonkx/Csh
 
 ## Очередь, квитанция и собственная отмена — общий маршрут
 
+**Возврат и очистка этапов (R16.03/.04):** в `SqlServerStages.ScopedAllocation` одна проверка `ReadScopedAllocationProof` принимает строго один именованный int 0/1 и дочитывает batch до конца. Используется для удаления строк/разделов и физического readback; неожиданный SELECT/лишний результат не подтверждает транзакцию. Полный состав корней читается в строгом порядке без повторов до формирования clear intent. Auxiliary cascade остаётся запрещённым до точной структурной квитанции. [Код](https://github.com/xBonkx/CsharpGMC/commit/3858413cd307f9da84080954f99e7b8b84aa39f2); адресные тесты подготовлены, не запущены.
+
 **Когда:** новый штатный writer должен сохранять порядок действий и поддерживать Undo/Redo без восстановления чужого документа.
 
 **Переиспользовать:** в EstimateView — `SubmitScopedEstimateAsync`, общий scoped FIFO и `RecordScopedFinancialHistory` в [EstimateView.ScopedDiscount.cs](../src/GmcSmeta.App/EstimateView.ScopedDiscount.cs); в Core — `SqlWriteExecutor`, `SqlWriteReceipt`, `SqlWriteUndoStep`. Для структурного отображения — `ReadScopedStructureReceipt` в [EstimateView.ScopedStructure.cs](../src/GmcSmeta.App/EstimateView.ScopedStructure.cs). Другой штатный владелец должен использовать свой существующий общий маршрут, а не создавать дополнительного владельца ради операции.
