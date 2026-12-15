@@ -38,6 +38,25 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("string.IsNullOrWhiteSpace(before)", source);
         Assert.DoesNotContain("MessageBoxButton.YesNo, MessageBoxImage.Warning)", source);
         Assert.Contains("Запись не подтверждена.", source);
+        var nav = Source("GmcSmeta.App/MainWindow.Navigation.cs");
+        Assert.Contains("!_startupClosed && ScopedShellNonce is null && SqlWritesEnabled", nav);
+        Assert.Contains("connection == _sqlConnectionString", nav);
+        Assert.Contains(window == "CompanyWindow"
+            ? "new CompanyWindow(connection, () => LegacyReferenceCurrent(connection))"
+            : "new TagsWindow(connection, null, () => LegacyReferenceCurrent(connection))", nav);
+        Assert.Contains("_legacyAdmission = legacyAdmission;", source);
+        Assert.Contains("if (LegacyAdmissionCurrent && !string.IsNullOrWhiteSpace(_revision)) return true;", source);
+        Assert.Contains("if (!LegacyAdmissionCurrent || revision != _revision || _editingId != item.Id) return;", source);
+        Assert.Contains("if (!LegacyAdmissionCurrent) return;", source);
+        Assert.Contains("_legacyAdmission?.Invoke() ?? true", source);
+        var write = source.IndexOf("SqlServerWorkspaceReferenceWrites." + save, StringComparison.Ordinal);
+        Assert.True(write >= 0);
+        var saveGuard = source.LastIndexOf("if (!LegacyAdmissionCurrent) return;", write, StringComparison.Ordinal);
+        Assert.True(saveGuard >= 0 && saveGuard < write);
+        var deleteWrite = source.IndexOf("SqlServerWorkspaceReferenceWrites." + delete, StringComparison.Ordinal);
+        Assert.True(deleteWrite >= 0);
+        var deleteGuard = source.LastIndexOf("if (!LegacyAdmissionCurrent || revision != _revision || _editingId != item.Id) return;", deleteWrite, StringComparison.Ordinal);
+        Assert.True(deleteGuard >= 0 && deleteGuard < deleteWrite);
     }
 
     [Fact]
