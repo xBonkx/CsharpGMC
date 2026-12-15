@@ -85,7 +85,13 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("Select(p => p.Id).Order().SequenceEqual(ids)",scoped);
         Assert.Contains("SqlCostGroupOriginal.FromOwnedMaterials(rows, groupKeys)",scoped);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup",scoped);
-        Assert.Contains("cursor.ProtocolEpoch != owner.ProtocolEpoch",scoped);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(owner)",scoped);
+        Assert.Contains("original.ProtocolEpoch == cursor.ProtocolEpoch",scoped);
+        Assert.Contains("original.ContractId == _contractId",scoped);
+        Assert.Contains("original.SystemId == source.SystemId",scoped);
+        Assert.Contains("original.ParentId == source.ParentId",scoped);
+        Assert.Contains("string.Equals(original.OriginalNote.Value as string ?? \"\", source.CostNote, StringComparison.Ordinal)",scoped);
+        Assert.Contains("!ReferenceEquals(observed, _materialsFeedObserved)",code);
         var shared=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
         Assert.Contains("ReadScopedCellsForIds(",scoped);
         Assert.DoesNotContain("SqlPlainPositionRead.ReviewSchema32NoteTargets",scoped);
