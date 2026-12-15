@@ -81,7 +81,23 @@ internal static class SqlSchema32ObjectHeaderChecks
             Check(SqlWriteExecutor.Execute(cs,stale.Intent,stale).State==SqlWriteExecutionState.Rejected,
                 "Stale object original overwrote another confirmed writer.");
             var undo=active.CreateInverse(session,result,Guid.NewGuid());
-            var undoResult=SqlWriteExecutor.Execute(cs,undo.Intent,undo);
+            // A separate writer commits between receipt proof and card projection.
+            // Both reads must still describe the same Snapshot; a new Snapshot
+            // below must observe the superseded receipt instead.
+            var undoResult=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var readCursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,cursor);
+                Check(active.IsConfirmedCurrent(conn,tx,cursor,readCursor,session,result,ct),
+                    "The visible object receipt was not current at the read boundary.");
+                var undone=SqlWriteExecutor.Execute(cs,undo.Intent,undo);
+                _=SqlWriteReceipt.RequireConfirmed(session,undo.Intent,undone);
+                var card=GmcSmeta.Core.Domain.Workspace.ReadScopedObjectNavigation(conn,tx,
+                    checked((int)original.Id),null,readCursor,ct,GmcSmeta.Core.Domain.NavigationMode.Kp);
+                Check(card.Object.Name=="S1 owned object header" &&
+                    active.IsConfirmedCurrent(conn,tx,cursor,readCursor,session,result,ct),
+                    "A later committed writer changed the card inside the proven Snapshot.");
+                return undone;
+            },default).GetAwaiter().GetResult();
             _=SqlWriteReceipt.RequireConfirmed(session,undo.Intent,undoResult);
             Check(undo.IsConfirmedCurrentAsync(cs,cursor,session,undoResult).GetAwaiter().GetResult(),
                 "Confirmed undo could not be verified against exact restored fields.");
