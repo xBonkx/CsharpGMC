@@ -61,6 +61,12 @@ internal static class SqlPlainPositionRead
     internal static readonly string CostTextReceiptEligibility = CostTextPositionEligibility + " " +
         ActiveKpArchive + " " + NoAgreementMapping;
 
+    // Numeric components reuse the direct-child owner predicate but not a
+    // cost-text original. No linked/derived or procurement target is admitted.
+    internal static readonly string ComponentNumericReceiptEligibility = CostTextReceiptEligibility;
+    internal const string ComponentParentExtra =
+        "(SELECT cp.extra_json FROM dbo.positions cp WHERE cp.id=p.parent_id)";
+
     // Recheck the same absence predicates after area DML and audit triggers.
     // The final identity join already proves owner IDs, membership and lock state.
     internal const string ManualAreaReceiptEligibility = PlainPositionEligibility + " " +
@@ -201,6 +207,50 @@ internal static class SqlPlainPositionRead
             }, null, token, allowIneligible: true);
     }
 
+    internal sealed record ComponentValues(SqlNoteWriteBaseline Note, SqlNoteWriteBaseline Color,
+        IReadOnlyList<SqlPurchasePriceOriginal> Numbers);
+
+    // One bounded result for the material component text and numeric cells.
+    // The parent JSON is used only to preserve legacy RefreshAreaParent:
+    // quantity on an area-summary child still needs the dependent writer.
+    internal static IReadOnlyList<ComponentValues> ReadSchema32ComponentValues(
+        SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
+        CancellationToken token, SqlFeedProjectionBudget budget, bool includeQuantity)
+    {
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot ||
+            targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
+            targets.Select(t => t.PositionId).Distinct().Count() != targets.Count)
+            throw new ArgumentException("Exact bounded owned component Snapshot required.");
+        var sql = CostTextSql("cost_note", includeColor: true)
+            .Replace(",p.parent_id,p.cost_color", ",p.parent_id,p.cost_color,p.purchase_price,p.qty,p.formulas," +
+                ComponentParentExtra, StringComparison.Ordinal);
+        return ReadCore(conn, tx, targets, sql, (reader, contractId, positionId) =>
+        {
+            var note = ReadCostTextOriginal(reader, contractId, positionId, "cost_note", budget);
+            budget.Charge(reader, 12);
+            var color = note.WithProjectedText(reader, "cost_color", 12);
+            if (note.ParentId is null) return new ComponentValues(note, color, []);
+            budget.Charge(reader, 15);
+            var identity = new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
+                valueOrdinal: 6, parentOrdinal: 11, componentNumeric: true);
+            // The component identity must never retain or expose the cost note.
+            identity = identity.WithConfirmedValue(SqlWriteValue.From(null));
+            var map = SqlWriteValue.From(reader.IsDBNull(15) ? null : reader.GetString(15));
+            var numbers = new List<SqlPurchasePriceOriginal>(2)
+            {
+                new(identity, SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetDouble(13)),
+                    map, SqlPositionNumericField.PurchasePrice)
+            };
+            if (includeQuantity && !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 16, budget))
+                return new ComponentValues(note, color, [..numbers,
+                    new(identity, SqlWriteValue.From(reader.IsDBNull(14) ? null : reader.GetDouble(14)),
+                        map, SqlPositionNumericField.Quantity)]);
+            return new ComponentValues(note, color, numbers);
+        }, null, token, allowIneligible: true);
+    }
+
     private static SqlNoteWriteBaseline ReadCostTextOriginal(SqlDataReader reader, long contractId,
         long positionId, string field, SqlFeedProjectionBudget budget)
     {
@@ -268,8 +318,11 @@ internal static class SqlPlainPositionRead
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlPlainPositionField field,
         Func<SqlDataReader, long, long, T> project,
         SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false,
-        bool schema32Fixture = false, bool requireInEstimate = false)
+        bool schema32Fixture = false, bool requireInEstimate = false, bool includeComponents = false)
     {
+        if (includeComponents && (!schema32Fixture || field != SqlPlainPositionField.Numeric ||
+            numericField is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice)))
+            throw new ArgumentException("Only owned quantity/purchase component originals are supported.");
         if (numericField == SqlPositionNumericField.ManualArea && !schema32Fixture)
             throw new ArgumentException("Manual area requires the reviewed owned schema32 route.");
         if (schema32Fixture && field != SqlPlainPositionField.Numeric)
@@ -292,13 +345,16 @@ internal static class SqlPlainPositionRead
                 .Replace("{{extra}}", ",p.[" + SqlPositionNumericPolicy.Column(numericField) + "]," +
                     (SqlPositionNumericPolicy.HasFormula(numericField) ? "p.formulas" : "CAST(NULL AS nvarchar(max))") +
                     (includeMarkupCost ? ",p.work_cost" : "") +
-                    (numericField == SqlPositionNumericField.ManualArea ? ",p.extra_json" : ""))
+                    (numericField == SqlPositionNumericField.ManualArea ? ",p.extra_json" : "") +
+                    (includeComponents ? ",p.parent_id," + ComponentParentExtra : ""))
                 .Replace("{{lockPredicate}}", (SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0 " : "") +
-                    (SqlPositionNumericPolicy.HasFormula(numericField) && !requireInEstimate ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
+                    (SqlPositionNumericPolicy.HasFormula(numericField) && !requireInEstimate && !includeComponents ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
             _ => throw new ArgumentOutOfRangeException(nameof(field))
         };
         if (schema32Fixture)
             template = WithSchema32Eligibility(template);
+        if (includeComponents)
+            template = template.Replace(PlainPositionEligibility, CostTextPositionEligibility, StringComparison.Ordinal);
         return ReadCore(conn, tx, targets, template, project, null);
     }
 
@@ -584,6 +640,7 @@ internal static class SqlPlainPositionRead
 
     internal static bool SameIdentity(SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
         now.Schema32Fixture == before.Schema32Fixture && now.EstimateNoteOnly == before.EstimateNoteOnly &&
+        now.ComponentNumeric == before.ComponentNumeric &&
         now.ParentId == before.ParentId && now.StageSourceId == before.StageSourceId &&
         Equals(now.NoteOwner, before.NoteOwner) &&
         now.ProtocolEpoch == before.ProtocolEpoch && now.SystemId == before.SystemId && now.ObjectId == before.ObjectId &&
