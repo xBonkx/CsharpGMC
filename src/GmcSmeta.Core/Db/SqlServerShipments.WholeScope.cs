@@ -88,4 +88,147 @@ public static partial class SqlServerShipments
         ReadLedger(movements: true);
         if (reader.NextResult()) throw new DBConcurrencyException(mismatch);
     }
+
+    // The existing serializable removal routes operate on one shipment.
+    // Keep only the expected survivors, not a second UI projection or a
+    // second copy of the deleted rows. The final reader compares in ID order.
+    internal sealed record ShipmentRemovalWitness(SqlWriteValue[] Header,
+        IReadOnlyList<SqlWriteValue[]> Lines, IReadOnlyList<SqlWriteValue[]> Movements,
+        int RemovedMovements);
+
+    private const string ShipmentRemovalSql = """
+        SELECT sh.object_id,CONVERT(bit,sh.fixed),sh.fixed_at,sh.fixed_by,
+            sh.number,sh.[date],sh.recipient,sh.issued_by,sh.note,sh.created_at
+        FROM dbo.shipments sh JOIN dbo.objects o ON o.id=sh.object_id
+        WHERE sh.id=@id AND ISNULL(o.archived,0)=0;
+        SELECT sl.position_id,sl.id,sl.qty,sl.note,p.system_id,sy.contract_id,c.object_id,c.kind
+        FROM dbo.shipment_lines sl
+        LEFT JOIN dbo.positions p ON p.id=sl.position_id
+        LEFT JOIN dbo.systems sy ON sy.id=p.system_id
+        LEFT JOIN dbo.contracts c ON c.id=sy.contract_id
+        WHERE sl.shipment_id=@id ORDER BY sl.id;
+        SELECT m.position_id,m.id,m.kind,m.qty,m.[date],m.doc,m.note,m.[user],m.created_at
+        FROM dbo.movements m WHERE m.shipment_id=@id ORDER BY m.id;
+        """;
+
+    private const string RemovalMismatch = "Ведомость или её движения изменились при удалении. Операция отменена.";
+
+    private static ShipmentRemovalWitness ReadShipmentRemovalWitness(SqlConnection conn, SqlTransaction tx,
+        long shipmentId, long objectId, bool fixedList, IReadOnlySet<long>? removedPositions)
+    {
+        using var cmd = new SqlCommand(ShipmentRemovalSql, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
+        using var reader = cmd.ExecuteReader();
+        return CaptureShipmentRemovalWitness(reader, objectId, fixedList, removedPositions);
+    }
+
+    // Null means Unfix: keep all lines, remove every movement and clear the
+    // three fixation fields. A non-null set means remove precisely those rows.
+    internal static ShipmentRemovalWitness CaptureShipmentRemovalWitness(DbDataReader reader,
+        long objectId, bool fixedList, IReadOnlySet<long>? removedPositions)
+    {
+        if (removedPositions is null && !fixedList || removedPositions is { Count: 0 } ||
+            reader.FieldCount != 10 || !reader.Read() ||
+            SqlInteger.ReadInt64(reader, 0) != objectId || SqlFlag.Read(reader, 1) != fixedList)
+            throw new DBConcurrencyException(RemovalMismatch);
+
+        static SqlWriteValue[] ReadNativeRow(DbDataReader reader)
+        {
+            var row = new SqlWriteValue[reader.FieldCount];
+            for (var index = 0; index < row.Length; index++)
+                row[index] = SqlWriteValue.From(reader.IsDBNull(index) ? null : reader.GetValue(index));
+            return row;
+        }
+
+        var header = ReadNativeRow(reader);
+        if (reader.Read() || !reader.NextResult())
+            throw new DBConcurrencyException(RemovalMismatch);
+
+        var removedLines = new HashSet<long>();
+        var removedMoves = new HashSet<long>();
+        List<SqlWriteValue[]> ReadSurvivors(bool movements)
+        {
+            if (reader.FieldCount != (movements ? 9 : 8))
+                throw new DBConcurrencyException(RemovalMismatch);
+            var survivors = new List<SqlWriteValue[]>();
+            long previousId = 0;
+            while (reader.Read())
+            {
+                var positionId = SqlInteger.ReadInt64(reader, 0);
+                var rowId = SqlInteger.ReadInt64(reader, 1);
+                if (positionId <= 0 || rowId <= previousId)
+                    throw new DBConcurrencyException(RemovalMismatch);
+                previousId = rowId;
+                var removing = removedPositions is null ? movements : removedPositions.Contains(positionId);
+                if (!removing)
+                {
+                    survivors.Add(ReadNativeRow(reader));
+                    continue;
+                }
+
+                if (movements)
+                {
+                    if (!fixedList || reader.IsDBNull(2) || reader.GetString(2) != "out" ||
+                        !removedMoves.Add(positionId))
+                        throw new DBConcurrencyException(RemovalMismatch);
+                }
+                else if (!removedLines.Add(positionId))
+                    throw new DBConcurrencyException(RemovalMismatch);
+            }
+            return survivors;
+        }
+
+        var lines = ReadSurvivors(movements: false);
+        if (!reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
+        var moves = ReadSurvivors(movements: true);
+        if (reader.NextResult() || !fixedList && moves.Count != 0)
+            throw new DBConcurrencyException(RemovalMismatch);
+
+        if (removedPositions is null)
+        {
+            if (lines.Count == 0 || removedMoves.Count != lines.Count ||
+                !lines.All(line => removedMoves.Contains(Convert.ToInt64(line[0].Value, System.Globalization.CultureInfo.InvariantCulture))))
+                throw new DBConcurrencyException(RemovalMismatch);
+            header[1] = SqlWriteValue.From(false);
+            header[2] = SqlWriteValue.From(null);
+            header[3] = SqlWriteValue.From("");
+        }
+        else if (!removedLines.SetEquals(removedPositions) ||
+            (fixedList ? !removedMoves.SetEquals(removedPositions) : removedMoves.Count != 0))
+            throw new DBConcurrencyException(RemovalMismatch);
+
+        return new(header, lines, moves, removedMoves.Count);
+    }
+
+    private static void RequireShipmentRemovalTerminal(SqlConnection conn, SqlTransaction tx,
+        long shipmentId, ShipmentRemovalWitness expected)
+    {
+        using var cmd = new SqlCommand(ShipmentRemovalSql, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
+        using var reader = cmd.ExecuteReader();
+        RequireShipmentRemovalTerminal(reader, expected);
+    }
+
+    internal static void RequireShipmentRemovalTerminal(DbDataReader reader, ShipmentRemovalWitness expected)
+    {
+        void RequireRow(SqlWriteValue[] row)
+        {
+            if (reader.FieldCount != row.Length || !reader.Read())
+                throw new DBConcurrencyException(RemovalMismatch);
+            for (var index = 0; index < row.Length; index++)
+            {
+                // Use the shared exact native scalar equality one value at a
+                // time, with no second ledger and no scoped wire-size cap.
+                var actual = SqlWriteValue.From(reader.IsDBNull(index) ? null : reader.GetValue(index));
+                if (!row[index].Equals(actual)) throw new DBConcurrencyException(RemovalMismatch);
+            }
+        }
+
+        RequireRow(expected.Header);
+        if (reader.Read() || !reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
+        foreach (var line in expected.Lines) RequireRow(line);
+        if (reader.Read() || !reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
+        foreach (var movement in expected.Movements) RequireRow(movement);
+        if (reader.Read() || reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
+    }
 }
