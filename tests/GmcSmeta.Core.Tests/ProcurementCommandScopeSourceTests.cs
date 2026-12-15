@@ -183,7 +183,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("_scopedBuyUndo.Clear();", owner[barrier..record]);
         Assert.Contains("_scopedBuyRedo.Clear();", owner[barrier..record]);
         Assert.Contains("ClearScopedBuyHistory();", load);
-        Assert.Contains("ClearScopedBuyHistory();", Source("GmcSmeta.App/ProcurementPane.Incremental.cs"));
+        Assert.Contains("CompleteScopedBuyReadback(pending, continuation: false, matches: false);", Source("GmcSmeta.App/ProcurementPane.Incremental.cs"));
         Assert.Contains("SqlWriteReceipt.RequireConfirmed", owner);
         Assert.Contains("pending.Direction < 0 ? _scopedBuyUndo : _scopedBuyRedo", owner);
         Assert.Contains("if (_scopedBuyNonce is not null)", pane);
