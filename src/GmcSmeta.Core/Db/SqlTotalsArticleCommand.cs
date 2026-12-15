@@ -245,14 +245,14 @@ public sealed class SqlTotalsArticleOriginal
     // Legal articles are an explicit opt-in; callers sharing the original KP
     // projection keep the old eligibility and column shape.
     internal static SqlTotalsArticleOriginal ReadDirectOwned(SqlConnection conn, SqlTransaction tx, long contractId,
-        CancellationToken token = default, bool includeTransportNote = false)
+        string displayedKind, CancellationToken token = default, bool includeTransportNote = false)
     {
-        try { return Read(conn, tx, contractId, token, schema32Fixture: true, includeTransportNote: includeTransportNote); }
-        catch (SqlWriteDependencyException)
-        {
-            return Read(conn, tx, contractId, token, schema32Fixture: true,
-                includeTransportNote: includeTransportNote, legalDocument: true);
-        }
+        // The canonical projection already read Kind in this Snapshot. Avoid
+        // a second provider call on every legal document or excluded form.
+        if (displayedKind is not ("kp" or "main" or "dop"))
+            throw new SqlWriteDependencyException("Document kind is outside direct article scope.");
+        return Read(conn, tx, contractId, token, schema32Fixture: true,
+            includeTransportNote: includeTransportNote, legalDocument: displayedKind is "main" or "dop");
     }
 
     internal static string ReadSql(bool schema32Fixture, bool includeTransportNote, bool legalDocument = false)
