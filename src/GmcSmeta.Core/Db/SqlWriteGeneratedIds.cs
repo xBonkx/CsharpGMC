@@ -153,7 +153,7 @@ internal static class SqlWriteGeneratedIds
         if (!reader.IsDBNull(0))
         {
             // SQL already returns NULL for a mismatching length. Verify the
-            // native result independently before materializing any byte array.
+            // native result independently before obtaining the managed value.
             if (reader.GetBytes(0, 0, null, 0, 0) != payloadBytes ||
                 reader.GetValue(0) is not byte[] exact || exact.Length != payloadBytes)
                 throw new InvalidDataException("Invalid generated identity payload size.");

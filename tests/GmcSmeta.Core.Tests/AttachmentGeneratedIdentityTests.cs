@@ -35,6 +35,12 @@ public sealed class AttachmentGeneratedIdentityTests
         var payload = SqlWriteGeneratedIds.Encode(intent, Nonce, [7, 9]);
         Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Decode(payload[..^1], intent, Nonce, 2));
         Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Decode([..payload, 0], intent, Nonce, 2));
+        foreach (var invalid in new long[] { 0, long.MinValue, 7 })
+        {
+            var tampered = (byte[])payload.Clone();
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(tampered.AsSpan(tampered.Length - sizeof(long)), invalid);
+            Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Decode(tampered, intent, Nonce, 2));
+        }
         payload[0]++;
         Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Decode(payload, intent, Nonce, 2));
     }
@@ -46,6 +52,7 @@ public sealed class AttachmentGeneratedIdentityTests
         var changing = new GeneratedIdInput(2, pass => pass == 1 ? [53L, 11L] : [53L, 53L]);
         var payload = SqlWriteGeneratedIds.Encode(intent, Nonce, changing);
         Assert.Equal(1, changing.Enumerations);
+        Assert.Equal(1, changing.CountReads);
         Assert.Equal(SqlWriteGeneratedIds.Encode(intent, Nonce, [53, 11]), payload);
         Assert.Equal(new long[] { 53, 11 }, SqlWriteGeneratedIds.Decode(payload, intent, Nonce, 2));
 
@@ -95,14 +102,15 @@ public sealed class AttachmentGeneratedIdentityTests
         rows.Rows.Clear();
         rows.Columns[0].ColumnName = "wrong_name";
         Assert.Throws<InvalidDataException>(() => Read(payload.Length));
-        rows.Columns[0].ColumnName = "generated_identity";
-        rows.Columns[0].DataType = typeof(string);
+        rows.Columns.RemoveAt(0);
+        rows.Columns.Add("generated_identity", typeof(string));
         Assert.Throws<InvalidDataException>(() => Read(payload.Length));
     }
 
     private sealed class GeneratedIdInput(int count, Func<int, IEnumerable<long>> enumerate) : IReadOnlyList<long>
     {
-        public int Count => count;
+        public int Count { get { CountReads++; return count; } }
+        public int CountReads { get; private set; }
         public int Enumerations { get; private set; }
         public long this[int index] => throw new NotSupportedException();
         public IEnumerator<long> GetEnumerator() => enumerate(++Enumerations).GetEnumerator();
