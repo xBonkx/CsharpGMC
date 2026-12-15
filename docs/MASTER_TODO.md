@@ -1,3 +1,5 @@
+15.12.2026 — S-01 R60.02/.03/.05 PARTIAL: 2 пакета bounded preflight, проверены исходники; R-ID открыты. Остаток на момент сверки: 64 R-ID, 207 микро-ID и 20 R64.A. [Доказательства и актуальный остаток](S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026 — S-01, 20:30: [пакет 590fb26c](https://github.com/xBonkx/CsharpGMC/commit/590fb26c13c8755042abfb633b7ecd92be8b4508), открыты 48 R-ID, 149 микро-ID реализации и 20 пунктов R64. [Точный остаток](S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026 — R54.04: завершена статическая сверка 15 существующих structural/restore/file/tag/legal-create scope plans. Регистрация файла/PDF и создание соглашения используют Object Identity S; создание также exact Field(form) S против снятия тега. Metadata-only не получает новый identity fence; без глобальной блокировки, новых DML/DDL или SQL round trips. 124/124 статических сверок, 20/20 независимых JS сценариев; SDK/xUnit/live SQL/WPF/physical locks не выполнялись. [Доказательства](SQL_CONCURRENCY_PROTOCOL_20261213.md), [R-ID](S1_REMAINING_STEPS_20261214.md). R54 и ещё не перенесённые междоговорные writers R38/R42 открыты. Claim снят, рабочая БД/версия/релиз без изменений.
