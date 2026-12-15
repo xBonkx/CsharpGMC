@@ -1,6 +1,6 @@
 16.12.2026, 07:00-WAIT — S-01 PARTIAL: R16.04, R22.06, R25.02, R27.02, R36.06, R44.05. Семь независимых доработок зафиксированы, ждут сверки поверх новой версии main. [Проверки](docs/S1_REMAINING_STEPS_20261214.md#s01-check-1612-07-00-wait).
 
-16.12.2026 — IN PROGRESS / CLAIM: R08.12 — s01-r0812-parity-audit-1612-0815-b3e2 (main; static audit of saved KS-3 to linked KS-2 transitions and report/totals parity, checklist/CURRENT_TASK only; exclude other agents' owners, code changes, live SQL/WPF, release).
+16.12.2026 — R08.12 CODE DONE (статическая сверка, без сборки/тестов): переход сохранённой КС-3 → связанная КС-2 в owned Snapshot сверяет точный ActInfo, группу/дату и строки (печатную и редактируемую проекции); общий KsWorkspaceProjection/KsGroupReport отклоняет дубли и согласует дату/НДС. Живой стенд, Python parity и подписанные формы остаются в R65–R76; сборка/xUnit/SQL/WPF не выполнялись; рабочая БД/версия/релиз без изменений.
 
 16.12.2026 — IN PROGRESS / CLAIM: R11.05 — s01-r1105-markup-proof-1612-b4e8 (main; scoped bulk SMR markup core adapter and focused markup regression only; no Summary inline/UI owner, mode switch, stage/linked writers, schema or live SQL).
 
