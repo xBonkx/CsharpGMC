@@ -618,6 +618,8 @@ public partial class EstimateView
                 return MatchesScopedStructuralChange(loaded,change);
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||
                 change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != articles.ContractId) return false;
+            if (pending.Command.Adapter is SqlTotalsArticleCommand articleCommand &&
+                !articleCommand.MatchesReadbackOwner(articles)) return false;
             if (change.Target.Field == "smr_mode") return change.After.Equals(articles.SmrMode);
             if (change.Target == articles.TransportNoteTarget) return change.After.Equals(articles.TransportNote);
             return SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&
