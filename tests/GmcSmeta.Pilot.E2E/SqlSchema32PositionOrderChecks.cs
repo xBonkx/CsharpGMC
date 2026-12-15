@@ -84,6 +84,8 @@ internal static class SqlSchema32PositionOrderChecks
             Check(!SqlWriteReceipt.IsConfirmed(session,staleIndent.Intent,ExecuteIndent(staleIndent)),"Stale indent was reapplied.");
             // A new forward outdent, not merely the inverse of indent.
             var indented=Capture();
+            Check(indent.MatchesReadbackScope(indented) && !indent.MatchesReadbackScope(original),
+                "Indent readback did not prove the intended parent change.");
             Check(!scopeProbe.MatchesReadbackScope(indented),
                 "A later peer parent change was admitted as the old position order readback.");
             var outdent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,indented,
@@ -93,6 +95,8 @@ internal static class SqlSchema32PositionOrderChecks
             var outAck=ExecuteIndent(outdent);
             Check(SqlWriteReceipt.IsConfirmed(session,outdent.Intent,outAck),"Exact forward outdent failed.");
             var outdented=Capture();
+            Check(outdent.MatchesReadbackScope(outdented) && !indent.MatchesReadbackScope(outdented),
+                "A later parent change was accepted as the old indent readback.");
             Check(outdented.Entries.Single(e=>e.Id==roots[1].Id).ParentId is null &&
                 outdented.Entries.Where(e=>e.Id!=roots[1].Id).Select(e=>(e.Id,e.ParentId))
                     .SequenceEqual(indented.Entries.Where(e=>e.Id!=roots[1].Id).Select(e=>(e.Id,e.ParentId))),
@@ -224,6 +228,7 @@ internal static class SqlSchema32PositionOrderChecks
         }
         var maximum=Capture();
         Check(!command.MatchesReadbackScope(maximum),"Superseded position membership admitted old order readback.");
+        Check(!indent.MatchesReadbackScope(maximum),"Superseded position membership admitted old indent readback.");
         Check(maximum.Entries.Count==SqlPositionOrderOriginal.MaxPositions,"Missing maximum reorder tree.");
         var childrenByRoot=maximum.Entries.ToLookup(e=>e.ParentId);
         var largeOrder=childrenByRoot[null].OrderByDescending(e=>e.Order).ThenByDescending(e=>e.Id)
