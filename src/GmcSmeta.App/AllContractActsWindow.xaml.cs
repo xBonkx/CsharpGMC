@@ -97,7 +97,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     internal bool OwnedNavigationOnly { private get; set; }
     private bool CanUseTree => !_closed && !_loading && !IsMutating && _confirmedGroupReadback is null &&
         _scope is not null && (_scopedNonce is null ||
-            _scopedCursor is { IsPartial:false } && ReferenceEquals(_scope,_scopedBasis?.Scope)) &&
+            _scopedCursor is { IsPartial:false } && ReferenceEquals(_scope,_scopedBasis?.Scope) &&
+            CoversOwnedLaunch(_scopedCursor)) &&
         CanNavigate?.Invoke() == true;
 
     public AllContractActsWindow(string connectionString, int contractId, string title)
@@ -162,6 +163,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
         if (!_initialized || _closed || !IsLoaded || !CanRead) return;
         StartScopedOverviewPolling();
+        if(_scopedNonce is not null && !CoversOwnedLaunch(_scopedCursor)) force=true;
         if(_pendingScopedGroup is not null && !_mutating && !_loading)
         {
             if(force) _=RecoverScopedGroupAsync();
@@ -254,7 +256,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         var cachedScope = allowRevisionHit && !_mutating ? _scope : null;
         var displayedCursor = _scopedCursor;
         var observedCursor = _scopedOverviewFeedCursor;
-        var requiredCursor = observedCursor ?? displayedCursor;
+        var launchCursor = OwnedLaunchCursor?.Invoke();
         SqlWriteFeedCursor? acceptedCursor = null;
         bool? completed = null;
         try
@@ -263,6 +265,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             UpdateSelectedButtons();
             if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
             OverviewStatus.Text = "Загружаю акты из SQL Server…";
+            var requiredCursor = RequiredOverviewCursor(displayedCursor,observedCursor,launchCursor);
             var loaded = prefetched ?? await Task.Run(async () =>
             {
                 if(_scopedNonce is { } nonce)
@@ -283,13 +286,15 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
                 return new OverviewLoad(snapshot,grouped,rows,null,null,false,null);
             }, token);
-            if (token.IsCancellationRequested || _closed || version != _requestVersion) return;
+            if (token.IsCancellationRequested || _closed || version != _requestVersion ||
+                !ReferenceEquals(launchCursor,OwnedLaunchCursor?.Invoke())) return;
             var (scope,groups,views,basis,cursor,editable,kinds) = loaded;
             if (_scopedNonce is not null)
             {
                 if (cursor is not { IsPartial:false } next ||
                     displayedCursor is not null && !next.IsCompletedContinuationOf(displayedCursor) ||
                     observedCursor is not null && !next.IsCompletedContinuationOf(observedCursor) ||
+                    launchCursor is not null && !next.IsCompletedContinuationOf(launchCursor) ||
                     !ReferenceEquals(displayedCursor,_scopedCursor) ||
                     !ReferenceEquals(observedCursor,_scopedOverviewFeedCursor))
                     throw new SqlWriteDependencyException("Изменилось поколение журнала КС-3. Откройте рабочее пространство заново.");
