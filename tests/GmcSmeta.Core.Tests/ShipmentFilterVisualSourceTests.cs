@@ -66,6 +66,9 @@ public sealed class ShipmentFilterVisualSourceTests
         Assert.Contains("RowFilter.IsEnabled = hasShipment && editable;", filters);
         Assert.Contains("RowFilterList.IsChecked = filter == 2;", filters);
         Assert.Contains("RefreshRowFilter();", filters);
+        Assert.Contains("!IsEditable || HasShipmentGridEdit()", filters);
+        Assert.Contains("!_building && !_quantityBusy && !HasShipmentGridEdit()", code);
+        Assert.Contains("if (HasShipmentGridEdit() || !ReferenceEquals(LinesGrid.ItemsSource, view)) return;", code);
         Assert.Contains("_shipmentSearch.Matches(RowSearch?.Text, row.Name, row.SystemLabel)", filters);
     }
 }
