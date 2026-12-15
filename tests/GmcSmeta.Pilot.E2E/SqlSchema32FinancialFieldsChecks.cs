@@ -711,7 +711,9 @@ internal static class SqlSchema32FinancialFieldsChecks
             "Material projection lost the exact ordinary root/component supplier or source.");
         Refuse<SqlWriteDependencyException>(()=>P(materialChild.PositionId,SqlProcurementField.Supplier,materialFixture.Document));
         Refuse<SqlWriteDependencyException>(()=>SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
-            [materialChild],Guid.NewGuid(),session,choice,Guid.NewGuid(),[]));
+            [materialChild,materialRoots[0]],Guid.NewGuid(),session,choice,Guid.NewGuid(),[]));
+        Refuse<SqlWriteDependencyException>(()=>SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
+            [materialChild],Guid.NewGuid(),session,choice,Guid.NewGuid(),[("S1 clear material","шт")]));
         SqlProcurementFieldCommand ClearMaterials(SqlProcurementFieldOriginal[] originals,Guid owner,bool group) =>
             SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,originals,Guid.NewGuid(),owner,null,Guid.NewGuid(),
                 group ? new[]{("S1 clear material","шт")} : []);
@@ -728,6 +730,19 @@ internal static class SqlSchema32FinancialFieldsChecks
         var peerRoots=MaterialSuppliers(materialFixture.Document,materialFixture.Ids).Where(o=>o.NativeParentId is null).ToArray();
         Check(peerRoots.Length==materialRoots.Length && peerRoots.Zip(materialRoots).All(p=>p.First.SameEvidence(p.Second)),
             "Stale whole group cleared an unaffected root after a peer component edit.");
+        var childWithoutSupplier=MaterialSuppliers(materialFixture.Document,[materialChild.PositionId]).Single();
+        SqlProcurementFieldCommand AssignComponent(Guid owner) =>
+            SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,[childWithoutSupplier],
+                Guid.NewGuid(),owner,choice,Guid.NewGuid(),[]);
+        var componentAssign=AssignComponent(session);
+        var staleComponentAssign=AssignComponent(peer);
+        var componentAssignAck=SaveP(componentAssign);
+        Check(SameMaterials(materialBefore),"Component assignment changed its parent, source or another supplier.");
+        Check(Execute(staleComponentAssign.Intent,staleComponentAssign).State==SqlWriteExecutionState.Rejected,
+            "Component assignment overwrote a peer's newly assigned supplier from a stale NULL original.");
+        SaveP(componentAssign.CreateInverse(session,componentAssignAck,Guid.NewGuid()));
+        Check(MaterialSuppliers(materialFixture.Document,[materialChild.PositionId]).Single().SameEvidence(childWithoutSupplier),
+            "Component assignment inverse did not restore exact NULL supplier and source.");
         SaveP(peerMaterialClear.CreateInverse(peer,peerMaterialAck,Guid.NewGuid()));
         Check(SameMaterials(materialBefore),"Peer component inverse did not restore exact source and supplier.");
         var materialClear=ClearMaterials(materialBefore,session,true);
@@ -785,6 +800,8 @@ internal static class SqlSchema32FinancialFieldsChecks
         var legalMaterial=MaterialSuppliers(legal[0].Document,[component.PositionId]).Single();
         Check(legalMaterial.NativeParentId==legal[0].Position && legalMaterial.LegalOwner is not null,
             "Material supplier did not retain the legal component owner.");
+        Refuse<SqlWriteDependencyException>(()=>SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
+            [legalMaterial],Guid.NewGuid(),session,choice,Guid.NewGuid(),[]));
         var legalMaterialClear=ClearMaterials([legalMaterial],session,false);
         var legalMaterialAck=SaveP(legalMaterialClear);
         Check(MaterialSuppliers(legal[0].Document,[component.PositionId]).Single().Value.Value is null &&

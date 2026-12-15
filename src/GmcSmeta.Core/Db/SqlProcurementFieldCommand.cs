@@ -146,8 +146,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     // Materials' legacy SetSupplierBatch/ClearMaterialCells preserve source
     // on existing procurement rows. Do not apply the Buy pane's source rule.
-    // Existing admitted unsigned root rows and exact direct components;
-    // new component assignments are outside the supplier-clear route.
+    // Assign an existing supplier only to a standalone independent KP component.
+    // Keep the broader existing clear contract, including explicit mixed clears.
     internal static SqlProcurementFieldCommand AssignOwnedMaterialSupplier(string nonce,
         IEnumerable<SqlProcurementFieldOriginal> originals, Guid operation, Guid session,
         SqlSupplierChoice? desired, Guid atomicGroupId, IEnumerable<(string Name, string Unit)> groups,
@@ -160,9 +160,12 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         var rows = originals.Take(MaxOwnedPositions + 1).ToArray();
         if (rows.Length is < 1 or > MaxOwnedPositions || rows.Any(o => o is null ||
             o.Field != SqlProcurementField.Supplier || o.Identity.ParentId is not null ||
-            o.LegalOutOfKp == true || desired is not null && o.NativeParentId is not null))
-            throw new SqlWriteDependencyException("Exact existing material supplier originals required; components support clearing.");
+            o.LegalOutOfKp == true))
+            throw new SqlWriteDependencyException("Exact existing material supplier originals required.");
         var keys = groups.Take(rows.Length + 1).ToArray();
+        if (desired is not null && rows.Any(o => o.NativeParentId is not null) &&
+            (rows.Length != 1 || rows[0].LegalOwner is not null || keys.Length != 0 || supplierTransition is not null))
+            throw new SqlWriteDependencyException("Назначение поставщика доступно только отдельной комплектующей независимого КП.");
         if (summarySingleton && (rows.Length != 1 || rows[0].LegalOwner is not null ||
                 rows[0].NativeParentId is not null || keys.Length != 0 || supplierTransition is not null))
             throw new SqlWriteDependencyException("Сводная допускает только одну независимую строку КП.");

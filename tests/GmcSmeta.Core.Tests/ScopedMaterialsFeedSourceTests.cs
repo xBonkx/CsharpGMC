@@ -174,6 +174,23 @@ public sealed class ScopedMaterialsFeedSourceTests
             Source("EstimateView.ScopedStructure.cs"));
     }
 
+    [Fact]
+    public void StandaloneComponentSupplierAssignmentKeepsNativeOwnershipAndLocalUndo()
+    {
+        var route = Source("EstimateView.Materials.Supplier.cs");
+        Assert.Contains("original.NativeParentId == source.ParentId", route);
+        Assert.Contains("root.ParentId is null && root.SystemId == source.SystemId", route);
+        Assert.Contains("SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input", route);
+        var core = Source("../GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");
+        var factory = core[core.IndexOf("internal static SqlProcurementFieldCommand AssignOwnedMaterialSupplier",
+            StringComparison.Ordinal)..core.IndexOf("// The order dialog specifies stage", StringComparison.Ordinal)];
+        Assert.Contains("rows.Length != 1 || rows[0].LegalOwner is not null || keys.Length != 0 || supplierTransition is not null", factory);
+        Assert.Contains("explicitValues: row => (SqlWriteValue.From(desired?.Id), row.Companion!)", factory);
+        Assert.Contains("!before.SameOwnership(now)", core);
+        Assert.Contains("ReadRequestReceiptValues(connection, transaction, ContractId, default)", core);
+        Assert.Contains("return new(advanced, inverse, supplierChoices", core);
+    }
+
     private static string Source(string name)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

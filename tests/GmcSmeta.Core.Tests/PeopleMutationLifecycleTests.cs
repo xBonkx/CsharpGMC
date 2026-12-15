@@ -121,6 +121,32 @@ public sealed class PeopleMutationLifecycleTests
         Assert.Contains("Обнаружены дубли записи экспорта", register);
     }
 
+    [Theory]
+    [InlineData("public string SetActiveBatch(", "VerifyDirectoryMutation(conn, tx, person, selected, active: active)")]
+    [InlineData("public string Reorder(", "VerifyDirectoryMutation(conn, tx, person, ids, sortOrder: true)")]
+    [InlineData("public (string Revision, int Deleted, int Deactivated) DeleteOrDeactivateBatch(",
+        "VerifyDirectoryMutation(conn, tx, person, selected, removed: removed)")]
+    public void DirectoryMutationChecksItsFinalPhysicalRowsBeforeCommit(string method, string witness)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var path = Path.Combine("src", "GmcSmeta.Core", "Db", "SqlServerPeopleAccess.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, path));
+        var member = sql[sql.IndexOf(method, StringComparison.Ordinal)..];
+        var bump = member.IndexOf("var rev = Bump(conn, tx);", StringComparison.Ordinal);
+        var verify = member.IndexOf(witness, StringComparison.Ordinal);
+        var commit = member.IndexOf("tx.Commit();", StringComparison.Ordinal);
+        Assert.True(bump >= 0 && verify > bump && commit > verify, method);
+
+        var snapshot = File.ReadAllText(Path.Combine(root!.FullName, Path.ChangeExtension(path, ".Snapshot.cs")));
+        Assert.Contains("LEFT JOIN dbo.{table} actual ON actual.id=expected.id", snapshot);
+        Assert.Contains("actual.id IS NOT NULL", snapshot); // Removed IDs must still be absent.
+        Assert.Contains("actual.id IS NULL", snapshot); // Expected survivors must still exist.
+        Assert.Contains("actual.active IS NULL OR actual.active<>expected.active", snapshot);
+        Assert.Contains("actual.sort_order IS NULL OR actual.sort_order<>expected.sort_order", snapshot);
+    }
+
     [Fact]
     public void AccessExportRetainsValidationAndUnknownRegistrationGuard()
     {

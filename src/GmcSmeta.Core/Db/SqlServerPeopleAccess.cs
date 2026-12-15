@@ -235,6 +235,7 @@ public sealed partial class SqlServerPeopleAccess
             if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Запись больше не существует.");
         }
         var rev = Bump(conn, tx);
+        VerifyDirectoryMutation(conn, tx, person, selected, active: active);
         tx.Commit();
         return rev;
     }
@@ -256,6 +257,7 @@ public sealed partial class SqlServerPeopleAccess
                 throw new DBConcurrencyException("Порядок изменился в другом окне.");
         }
         var rev = Bump(conn, tx);
+        VerifyDirectoryMutation(conn, tx, person, ids, sortOrder: true);
         tx.Commit();
         return rev;
     }
@@ -272,16 +274,13 @@ public sealed partial class SqlServerPeopleAccess
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
         CheckRevision(conn, tx, expectedRevision);
-        var deleted = 0;
-        var deactivated = 0;
+        var removed = new HashSet<long>();
         foreach (var id in selected)
-        {
-            if (DeleteOrDeactivateCore(conn, tx, person, id)) deactivated++;
-            else deleted++;
-        }
+            if (!DeleteOrDeactivateCore(conn, tx, person, id)) removed.Add(id);
         var rev = Bump(conn, tx);
+        VerifyDirectoryMutation(conn, tx, person, selected, removed: removed);
         tx.Commit();
-        return (rev, deleted, deactivated);
+        return (rev, removed.Count, selected.Length - removed.Count);
     }
 
     private static bool DeleteOrDeactivateCore(SqlConnection conn, SqlTransaction tx, bool person, long id)

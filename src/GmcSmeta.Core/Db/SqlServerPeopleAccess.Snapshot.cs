@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -31,6 +32,36 @@ public sealed partial class SqlServerPeopleAccess
         using var reader = cmd.ExecuteReader();
         if (!reader.Read() || ReadCar(reader) != expected || reader.Read())
             throw new DBConcurrencyException("Сохранённые данные автомобиля не совпадают с отправленными.");
+    }
+
+    // Check the whole selected batch once after all DML, including triggers on meta.rev.
+    // The deletion/deactivation decision remains the one taken under the existing history locks.
+    private static void VerifyDirectoryMutation(SqlConnection conn, SqlTransaction tx, bool person,
+        IReadOnlyList<long> ids, bool? active = null, bool sortOrder = false, IReadOnlySet<long>? removed = null)
+    {
+        if (ids.Count == 0) return;
+        var expected = JsonSerializer.Serialize(ids.Select((id, i) => new
+        {
+            id,
+            absent = removed?.Contains(id) == true,
+            active = removed is null ? active : false,
+            sort_order = sortOrder ? i + 1 : (int?)null
+        }));
+        var table = person ? "people" : "cars";
+        using var cmd = Command(conn, tx, $"""
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM OPENJSON(@expected)
+                    WITH (id bigint 'strict $.id', absent bit 'strict $.absent', active bit, sort_order int) expected
+                LEFT JOIN dbo.{table} actual ON actual.id=expected.id
+                WHERE (expected.absent=1 AND actual.id IS NOT NULL)
+                   OR (expected.absent=0 AND (actual.id IS NULL
+                       OR (expected.active IS NOT NULL AND (actual.active IS NULL OR actual.active<>expected.active))
+                       OR (expected.sort_order IS NOT NULL AND (actual.sort_order IS NULL OR actual.sort_order<>expected.sort_order))))
+            ) THEN 1 ELSE 0 END
+            """);
+        cmd.Parameters.Add("@expected", SqlDbType.NVarChar, -1).Value = expected;
+        if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 0)
+            throw new DBConcurrencyException("Справочник изменился при сохранении; операция отменена.");
     }
 
     private static (IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars) ReadDirectory(
