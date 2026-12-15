@@ -105,6 +105,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(append.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActSignatureCommand signature)
                 return (SqlWriteJournalResult.Recorded(signature.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerWorkspace.SqlContractLockCommand estimateSignature)
+                return (SqlWriteJournalResult.Recorded(estimateSignature.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActAdjustmentCommand adjustment)
                 return (SqlWriteJournalResult.Recorded(adjustment.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlContractHeaderCommand header)
