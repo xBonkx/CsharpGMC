@@ -36,7 +36,10 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("ReadActSnapshot(connectionString, contractId,", editor);
         Assert.Contains("actId, null, \"\");", editor);
         var scoped = File.ReadAllText(Path.Combine(app, "ActsEditorView.ScopedWrites.cs"));
-        Assert.Contains("!sameDocument) ResetScopedActHistory()", editor);
+        Assert.Contains("if(!sameDocument)", editor);
+        Assert.Contains("ResetScopedActHistory();", editor);
+        Assert.Contains("_scopedActLaunchCursor = scopedLaunchCursor", editor);
+        Assert.Contains("!scopedLaunchCursor.IsCompletedContinuationOf(prior)", editor);
         Assert.Contains("_scopedHistoryActId!=loaded.ActId", loader);
         Assert.Contains("loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedHistoryCursor)!=true", loader);
         Assert.Contains("_scopedHistoryCursor = loaded.ScopedCursor;", loader);
@@ -45,7 +48,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("loaded.FeedHistoryLost", loader);
         Assert.Contains("loaded.ScopedCursor!.IsCompletedContinuationOf(_scopedActFeedCursor)", loader);
         Assert.Contains("var loaded = prefetched ??", loader);
-        var captureOwner = loader.IndexOf("var ownerCursor = _scopedActFeedCursor ?? ScopedReadCursor;", StringComparison.Ordinal);
+        var captureOwner = loader.IndexOf("var ownerCursor = _scopedActFeedCursor ?? ScopedReadCursor ?? _scopedActLaunchCursor;", StringComparison.Ordinal);
         var clearCursor = loader.IndexOf("ScopedReadCursor = null;", captureOwner, StringComparison.Ordinal);
         var read = loader.IndexOf("displayed:ownerCursor,linked:linked", clearCursor, StringComparison.Ordinal);
         var verifyOwner = loader.IndexOf("!next.IsCompletedContinuationOf(ownerCursor)", read, StringComparison.Ordinal);
@@ -65,7 +68,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if (!Current()) return;", feed);
         Assert.Contains("if (loaded.ReusePublished)", feed);
         Assert.Contains("prefetched: loaded", feed);
-        Assert.Contains("ownerCursor: observed ?? displayed", feed);
+        Assert.Contains("ownerCursor: observed ?? displayed ?? _scopedActLaunchCursor", feed);
         Assert.Contains("new ScopedPending(command,input,direction,ScopedReadCursor!)", scoped);
         Assert.Contains("previousHistory?.IsCompletedContinuationOf(pending.Cursor)!=true", scoped);
         var historyMethod=scoped[scoped.IndexOf("internal Task ApplyScopedHistoryAsync",StringComparison.Ordinal)..
