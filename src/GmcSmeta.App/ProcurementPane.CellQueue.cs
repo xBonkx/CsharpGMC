@@ -36,7 +36,7 @@ public partial class ProcurementPane
     private BuyCellSession? _buyCellSession;
     private FrameworkElement? _buyEditorElement;
     private bool BuyQueueContextCurrent(BuyCellSession session) =>
-        ReferenceEquals(_buyCellSession, session) && IsLoaded && !_needsReloadAfterAttach &&
+        LegacyBuyAdmissionCurrent && ReferenceEquals(_buyCellSession, session) && IsLoaded && !_needsReloadAfterAttach &&
         session.Attachment == _attachmentGeneration && session.Generation == _reloadGeneration &&
         session.Day == DateTime.Today && _snapshotDay == session.Day && _snapshotCanWrite &&
         ReferenceEquals(session.Rows, _allRows) && _revision == session.BaseRevision;
