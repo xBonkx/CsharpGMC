@@ -49,7 +49,18 @@ internal static class SqlWriteBinaryCodec
         ReadGuid(reader) == operation &&
         ReadGuid(reader) == session &&
         (!epoch.HasValue || ReadGuid(reader) == epoch.Value) &&
-        Convert.ToHexString(Bytes(reader, 32)) == fingerprint;
+        MatchesJournalFingerprint(reader, fingerprint);
+
+    private static bool MatchesJournalFingerprint(BinaryReader reader, string fingerprint)
+    {
+        // The v1 identity is exactly 32 bytes and an uppercase ordinal hex string.
+        // Keep truncated evidence an error, but allocate neither a byte array nor a string.
+        Span<byte> bytes = stackalloc byte[32];
+        reader.BaseStream.ReadExactly(bytes);
+        Span<char> hex = stackalloc char[64];
+        return Convert.TryToHexString(bytes, hex, out var written) &&
+            hex[..written].SequenceEqual(fingerprint.AsSpan());
+    }
 
     // Guid's default mixed-endian binary representation is the historical
     // v1/v2 layout. Use a fixed stack buffer, never a new 16-byte array.
