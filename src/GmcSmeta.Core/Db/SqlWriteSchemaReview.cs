@@ -126,7 +126,28 @@ internal static class SqlWriteSchemaReview
         ("acts","smr_by_system","bit"), ("acts","gross_adjustment_cents","bigint"), ("acts","rows_exact","bit"),
         ("contracts","number","nvarchar"), ("contracts","kind","nvarchar"), ("contracts","form","nvarchar"),
         ("act_lines","id","bigint"), ("act_lines","qty","float"), ("act_lines","price","float"),
-        ("act_lines","work_price","float"), ("act_lines","qty_formula","nvarchar")
+        ("act_lines","work_price","float"), ("act_lines","qty_formula","nvarchar"),
+        // Existing structural/service adapters depend on native identity,
+        // full text evidence and exact stored file metadata.
+        ("objects","name","nvarchar"), ("objects","customer","nvarchar"),
+        ("objects","address","nvarchar"), ("objects","folder","nvarchar"),
+        ("objects","note","nvarchar"), ("objects","form","nvarchar"),
+        ("tags","id","bigint"), ("tags","name","nvarchar"), ("tags","note","nvarchar"),
+        ("trash","id","bigint"), ("trash","kind","nvarchar"), ("trash","title","nvarchar"),
+        ("trash","object_name","nvarchar"), ("trash","rows","bigint"),
+        ("trash","deleted_at","datetime2"), ("trash","deleted_by","nvarchar"), ("trash","data","nvarchar"),
+        ("attachments","id","bigint"), ("attachments","contract_id","bigint"),
+        ("attachments","name","nvarchar"), ("attachments","path","nvarchar"), ("attachments","size","bigint"),
+        ("attachments","role","nvarchar"), ("attachments","is_primary","bit"), ("attachments","note","nvarchar"),
+        ("attachments","added_by","nvarchar"), ("attachments","added_at","datetime2"),
+        ("agreement_files","id","bigint"), ("agreement_files","role","nvarchar"),
+        ("agreement_files","original_name","nvarchar"), ("agreement_files","file_address","nvarchar"),
+        ("agreement_files","sha256","binary"), ("agreement_files","signed","bit"),
+        ("agreement_files","created_utc","datetime2"),
+        ("change_log","id","bigint"), ("change_log","ts","datetime2"), ("change_log","user","nvarchar"),
+        ("change_log","entity","nvarchar"), ("change_log","entity_id","bigint"),
+        ("change_log","action","nvarchar"), ("change_log","details","nvarchar"),
+        ("change_log","contract_id","bigint"), ("change_log","object_id","bigint")
     ];
 
     internal static Report CaptureOwned(string connectionString, string nonce, CancellationToken token = default)
@@ -337,7 +358,28 @@ internal static class SqlWriteSchemaReview
             ("contracts","number",128,false), ("contracts","kind",32,false), ("contracts","form",64,false),
             ("act_lines","id",8,false), ("act_lines","act_id",8,false), ("act_lines","position_id",8,false),
             ("act_lines","qty",8,false), ("act_lines","price",8,false), ("act_lines","work_price",8,false),
-            ("act_lines","qty_formula",-1,false)
+            ("act_lines","qty_formula",-1,false),
+            ("objects","name",510,false), ("objects","customer",510,false),
+            ("objects","address",510,false), ("objects","folder",1000,false),
+            ("objects","note",-1,false), ("objects","form",64,false),
+            ("tags","id",8,false), ("tags","key",64,false), ("tags","name",240,false),
+            ("tags","rules",-1,false), ("tags","note",-1,false),
+            ("trash","id",8,false), ("trash","kind",32,false), ("trash","title",-1,false),
+            ("trash","object_name",-1,false), ("trash","rows",8,false), ("trash","data",-1,false),
+            ("trash","deleted_by",128,false),
+            ("attachments","id",8,false), ("attachments","contract_id",8,false),
+            ("attachments","name",510,false), ("attachments","path",-1,false),
+            ("attachments","size",8,false), ("attachments","role",64,false),
+            ("attachments","is_primary",1,false), ("attachments","note",-1,false),
+            ("attachments","added_by",128,false),
+            ("agreement_files","id",8,false), ("agreement_files","agreement_id",8,false),
+            ("agreement_files","role",64,false), ("agreement_files","original_name",510,false),
+            ("agreement_files","file_address",4000,false), ("agreement_files","sha256",32,false),
+            ("agreement_files","signed",1,false),
+            ("change_log","id",8,false), ("change_log","user",128,false),
+            ("change_log","entity",64,false), ("change_log","action",64,false),
+            ("change_log","details",-1,false), ("change_log","entity_id",8,true),
+            ("change_log","contract_id",8,true), ("change_log","object_id",8,true)
         })
             if (byName.TryGetValue((required.Table,required.Column), out var column) &&
                 (column.Length != required.Length || column.Nullable != required.Nullable))
@@ -371,16 +413,21 @@ internal static class SqlWriteSchemaReview
             g.Any(f => f.Ordinal == 1 && f.Column == "agreement_id" && f.ReferencedColumn == "id") &&
             g.Any(f => f.Ordinal == 2 && f.Column == "object_id" && f.ReferencedColumn == "object_id")))
             blockers.Add("Missing trusted composite contract/agreement object FK.");
-        foreach (var table in new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers", "acts", "act_lines" })
+        foreach (var table in new[] { "objects", "contracts", "systems", "positions", "agreements", "procurement", "suppliers", "acts", "act_lines",
+            "tags", "trash", "attachments", "agreement_files", "change_log" })
             if (!indexes.Where(i => i.Table == table && i.Primary && !i.Disabled && !i.Included)
                 .Select(i => (i.Column,i.Ordinal)).SequenceEqual(new[] { ("id",1) }))
                 blockers.Add("Unreviewed primary identity: " + table);
         // A bounded existing-row reader requires exactly one procurement row
         // per position, not a filtered or composite uniqueness promise.
-        var procurementKeys = indexes.Where(i => i.Table == "procurement" && i.Unique && !i.Disabled &&
-            !i.Filtered && !i.Included && i.Ordinal > 0).GroupBy(i => i.Index);
-        if (!procurementKeys.Any(g => g.Select(i => (i.Column,i.Ordinal)).SequenceEqual(new[] { ("position_id",1) })))
+        bool HasUniqueIdentity(string table, string column) => indexes
+            .Where(i => i.Table == table && i.Unique && !i.Disabled && !i.Filtered && !i.Included && i.Ordinal > 0)
+            .GroupBy(i => i.Index)
+            .Any(g => g.Select(i => (i.Column,i.Ordinal)).SequenceEqual(new[] { (column,1) }));
+        if (!HasUniqueIdentity("procurement","position_id"))
             blockers.Add("Missing unfiltered unique procurement position identity.");
+        if (!HasUniqueIdentity("tags","key"))
+            blockers.Add("Missing unfiltered unique tag key identity.");
         foreach (var trigger in triggers.Where(t => !t.Disabled))
             blockers.Add("Enabled trigger requires individual review: " + trigger.Table + "." + trigger.Name);
         return blockers;
