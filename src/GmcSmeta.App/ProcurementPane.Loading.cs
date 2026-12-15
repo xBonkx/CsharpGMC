@@ -367,7 +367,7 @@ public partial class ProcurementPane
                 _buyWriteBaselineRevision = accepted.Revision;
                 _buySnapshotMayReuse = _scopedBuyNonce is null;
                 _needsReloadAfterAttach = false;
-                if (scoped is not null && !scopedContinuation)
+                if (scoped is not null && (!scopedContinuation || scoped.HistoryLost))
                 {
                     ClearScopedBuyHistory();
                 }
@@ -390,7 +390,7 @@ public partial class ProcurementPane
                     BuyGrid.ScrollIntoView(created);
                 }
                 if (!ScopedReloadVisitCurrent() || !ReferenceEquals(scoped, _scopedBuySnapshot)) return false;
-                CompleteScopedBuyReadback(pending, pendingContinuation, matches);
+                CompleteScopedBuyReadback(pending, pendingContinuation && !scoped!.HistoryLost, matches);
             }
             else if (!preserveStatus)
                 FooterText.Text = scoped is null ? "" : scoped.Originals.Count == 0
