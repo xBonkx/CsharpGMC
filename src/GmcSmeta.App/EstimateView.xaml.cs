@@ -117,6 +117,8 @@ public partial class EstimateView : UserControl
     private int? _focusSystemAfterReload;
     private int? _positionFromSearch;
     private bool _refreshing;
+    private bool _estimateProjectionPublishing;
+    private bool _estimateReadbackPublishing;
     private string? _saveError;
     private readonly Dictionary<DataGridColumn, DataGridLength> _defaultEstimateWidths;
     private readonly List<DataGridColumn> _defaultEstimateColumns;
@@ -243,7 +245,7 @@ public partial class EstimateView : UserControl
         _ = ReloadDocumentAsync();
     }
 
-    private void SetDocument(EstimateDocument est, DocRow metadata, DocRow? stageParent,
+    private bool SetDocument(EstimateDocument est, DocRow metadata, DocRow? stageParent,
         long request, long visit, CancellationToken token, List<EditableEstimateRow>? initialRows = null)
     {
         var focusCursor = _scopedCursor;
@@ -294,7 +296,8 @@ public partial class EstimateView : UserControl
             section.IsCollapsed = _collapsedSectionIds.Contains(section.Source.SystemId);
         foreach (var summary in _rows.Where(r => r.IsAreaSummary))
             summary.IsCollapsed = !_expandedAreaSummaries.Contains(summary.Id);
-        using (StartupTrace.Measure("estimate_ui_projection")) ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback);
+        using (StartupTrace.Measure("estimate_ui_projection"))
+            if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback)) return false;
         var focusId = _focusAfterReload ?? selectedId;
         var focusSystem = _focusSystemAfterReload;
         var editAfterReload = _editAfterReload;
@@ -378,6 +381,7 @@ public partial class EstimateView : UserControl
         if (_isContract && !_detached && ContractActsTab.IsChecked == true &&
             _activeContractWorkspace != "acts")
             SetContractWorkspace("acts");
+        return true;
     }
 
 
@@ -815,14 +819,36 @@ public partial class EstimateView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    private void ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false, bool moveReadback = false, bool bulkReadback = false)
+    private bool ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false, bool moveReadback = false, bool bulkReadback = false)
+    {
+        // Synchronous projection callbacks must not start another rebind or
+        // begin editing a row while the source and its selection are changing.
+        if (_estimateProjectionPublishing || HasActiveEstimateEdit()) return DeferEstimateProjection();
+        _estimateProjectionPublishing = true;
+        try
+        {
+            if (ApplyFilterCore(expandAllGroups, deleteReadback, moveReadback, bulkReadback)) return true;
+            return DeferEstimateProjection();
+        }
+        finally { _estimateProjectionPublishing = false; }
+    }
+
+    private bool DeferEstimateProjection()
+    {
+        _searchPending = true;
+        if (EstimateSearchIsActive()) _estimateSearchTimer?.Start();
+        return false;
+    }
+
+    private bool ApplyFilterCore(bool expandAllGroups, bool deleteReadback, bool moveReadback, bool bulkReadback)
     {
         _estimateSearchTimer?.Stop();
         _estimateSearchRequest.Cancel();
         _searchPending = false;
         var display = _deletePreview ?? _movePreview ?? _estimate;
-        if (display is null) return;
-        if (ApplyGroupedFilter(expandAllGroups, deleteReadback: deleteReadback, moveReadback: moveReadback)) return;
+        if (display is null) return true;
+        if (ApplyGroupedFilter(expandAllGroups, deleteReadback: deleteReadback, moveReadback: moveReadback) is bool groupedPublished)
+            return groupedPublished;
 
         // The temporary view is a read-only projection of authoritative
         // SQL-loaded rows. SortKey and position IDs remain unchanged.
@@ -893,14 +919,16 @@ public partial class EstimateView : UserControl
             var moving = moveReadback || _moveReadbackPending;
             var bulk = bulkReadback || _bulkInsertPreview is not null;
             if (deleteReadback || _deletePreview is not null || moving || bulk) _estimateMeasuredMinimums = null;
-            if (moving || bulk || (_inlineStagesOn && !deleteReadback && _deletePreview is null) ||
+            if ((moving || bulk || (_inlineStagesOn && !deleteReadback && _deletePreview is null) ||
                 (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, allowSortKeyChange: deleteReadback) &&
-                (_deletePreview is null || !EstimateGridRowUpdates.TryRemove(EstimateGrid, visible))))
-                EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: true,
-                    selectNeighbor: _deletePreview is not null, reuseSource: true, preserveAllSelection: moving || bulk);
+                (_deletePreview is null || !EstimateGridRowUpdates.TryRemove(EstimateGrid, visible)))) &&
+                !EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: true,
+                    selectNeighbor: _deletePreview is not null, reuseSource: true, preserveAllSelection: moving || bulk))
+                return false;
         }
 
         RefreshTemporaryViewControls();
+        return true;
     }
 
     private void SetStatus(string message, bool error)
@@ -1216,6 +1244,14 @@ public partial class EstimateView : UserControl
                     return;
                 }
 
+                // Keep the entire synchronous model/source handoff closed to
+                // BeginningEdit, including callbacks before SetDocument binds rows.
+                if (HasActiveEstimateEdit() || HasActiveCostGridEdit())
+                {
+                    if (_reloadGate.IsLatest(request)) _reloadTimer.Start();
+                    return;
+                }
+                _estimateReadbackPublishing = true;
                 var scopedContinuation = !loaded.FeedHistoryLost &&
                     loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedCursor) == true &&
                     (_scopedFeedCursor is null || loaded.ScopedCursor.IsCompletedContinuationOf(_scopedFeedCursor));
@@ -1283,10 +1319,19 @@ public partial class EstimateView : UserControl
                     return false;
                 }
                 StartupTrace.Mark("estimate_publish_begin");
+                bool rowsPublished;
                 using (StartupTrace.Measure("estimate_ui_publish"))
-                    SetDocument(loaded.Estimate, metadata, loaded.StageParent,
+                    rowsPublished = SetDocument(loaded.Estimate, metadata, loaded.StageParent,
                         request, visit, token, firstLoad ? initialRows : null);
+                _estimateReadbackPublishing = false;
                 StartupTrace.Mark("estimate_publish_end");
+                if (!rowsPublished)
+                {
+                    // The row projection did not publish. Do not clear any
+                    // pending receipt, resume the queue or advertise readiness.
+                    if (_reloadGate.IsLatest(request)) RequestRefresh();
+                    return;
+                }
                 if (!PublicationCurrent()) return;
                 // A confirmed readback replaces any optimistic, unconfirmed cells.
                 // It is now safe to unblock the queue; discarded edits are NOT replayed.
@@ -1381,6 +1426,7 @@ public partial class EstimateView : UserControl
             }
             finally
             {
+                _estimateReadbackPublishing = false;
                 _refreshing = false;
             }
         }
