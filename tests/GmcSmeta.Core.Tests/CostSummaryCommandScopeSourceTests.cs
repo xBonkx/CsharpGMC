@@ -133,6 +133,25 @@ public sealed class CostSummaryCommandScopeSourceTests
         var readback = Source("EstimateView.ScopedStructure.cs");
         Assert.Contains("pending.Adapter is SqlSystemSmrTransferCommand", readback);
         Assert.Contains("current.Identity.SmrMode", readback);
+        // Direct system amount uses the same admitted adapter and readback
+        // but owns a single system, not the aggregate transfer or its mode.
+        Assert.Contains("directSystemId: smr.DirectSystemId", readback);
+        Assert.Contains("smr.DirectSystemId is not null && !smr.MatchesReadbackScope(current)", readback);
+        Assert.Contains("if (smr.DirectSystemId is null)", readback);
+        var directStart = readback.IndexOf("private async Task EditScopedSystemAmountAsync", StringComparison.Ordinal);
+        var directEnd = readback.IndexOf("private async Task RenameScopedSectionAsync", directStart, StringComparison.Ordinal);
+        Assert.True(directStart >= 0 && directEnd > directStart);
+        var direct = readback[directStart..directEnd];
+        var capture = direct.IndexOf("SqlSystemSmrTransferOriginal.Read", StringComparison.Ordinal);
+        var prompt = direct.IndexOf("prompt.ShowDialog()", StringComparison.Ordinal);
+        var submit = direct.IndexOf("SqlSystemSmrTransferCommand.CreateOwnedDirect", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && prompt > capture && submit > prompt);
+        Assert.Contains("!captured.Cursor.IsCompletedContinuationOf(context.Cursor)", direct);
+        Assert.Contains("entry.DirectParent != context.Row.Source.ParentSystemId", direct);
+        Assert.Contains("!ScopedSystemAmountReady(context)", direct[prompt..submit]);
+        Assert.Contains("SubmitScopedEstimateAsync", direct);
+        Assert.Contains("finally { _scopedSystemAmountPromptBusy = false; }", direct);
+        Assert.Contains("writeGuard: ScopedSystemSmrReady", Source("EstimateView.TemporaryView.cs"));
         var history = Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("transfer.CreateInverse(_scopedSession, previous.Result, operation)", history);
     }
