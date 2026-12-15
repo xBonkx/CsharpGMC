@@ -553,6 +553,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var closed=original.ClosedTotals();
         var lines=original.Rows.Where(row=>row.Quantity.Value is not null).ToDictionary(row=>row.PositionId,
             row=>(QtyFormula:row.Formula,Qty:Amount(row.Quantity)));
+        var ordinaryQuantities=new Dictionary<long,decimal>();
 
         // Validate existing reference ownership as well as edited references.
         // The ordinary calculator validates syntax, cycles, bounds and order.
@@ -578,12 +579,17 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 if(newQty<0m || newQty>1_000_000_000_000m ||
                     ActQuantityPolicy.ExceedsKp(newQty,Amount(row.Limit),closed.GetValueOrDefault(pid),old))
                     throw new ArgumentOutOfRangeException(nameof(edits),"Formula quantity exceeds remaining KP balance.");
+                ordinaryQuantities[pid]=newQty;
                 if(newQty<=0.000001m) lines.Remove(pid);
                 else lines[pid]=(formula,Money.FromDouble((double)newQty));
             }
         }
-        SqlWriteValue DesiredQuantity(Row row)=>SqlWriteValue.From(
-            lines.TryGetValue(row.PositionId,out var planned) ? (object)(double)planned.Qty : null);
+        // The sequential calculator sees the legacy six-decimal conversion
+        // after each edit, but SQL persists the original calculated value.
+        // Never rewrite an untouched native quantity from its rounded input.
+        SqlWriteValue DesiredQuantity(Row row)=>ordinaryQuantities.TryGetValue(row.PositionId,out var planned)
+            ? SqlWriteValue.From(planned<=0.000001m ? null : (object)(double)planned)
+            : row.Quantity;
         var changes=original.Rows.SelectMany(row=>new SqlWriteChange[]
         {
             new(row.Target,row.Quantity,DesiredQuantity(row)),
