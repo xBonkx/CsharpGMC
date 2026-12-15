@@ -70,6 +70,13 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("ReferenceEquals(originals, _scopedSummaryNumbers)", markup);
         Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)", markup);
         Assert.Contains("visit != _summaryFeedVisit", markup);
+        Assert.Contains("var owner = _scopedCursor;", markup);
+        Assert.Contains("var session = _scopedSession;", markup);
+        Assert.Contains("!ReferenceEquals(estimate, _estimate)", markup);
+        Assert.Contains("contractId != _contractId || connection != _sqlConnectionString || session != _scopedSession", markup);
+        Assert.Contains("!ReferenceEquals(owner, _scopedCursor)", markup);
+        Assert.Contains("!SummaryWriteReady || contractId != _contractId || connection != _sqlConnectionString", markup);
+        Assert.Contains("!ReferenceEquals(data, _costSummaryData) || load != _summaryLoadVersion || mode != _summaryMode", markup);
         Assert.Contains("await SubmitScopedCellAsync(prepared, ids, caption, \"markup\", input)", markup);
         Assert.Contains("await ApplyScopedSummaryMarkupAsync(ids, allRows)", markup);
     }
