@@ -123,6 +123,14 @@ public sealed class KsPersistentTreeSourceTests
         var accept=refresh.IndexOf("acceptedCursor = next;",StringComparison.Ordinal);
         var publish=refresh.IndexOf("_scope = scope;",StringComparison.Ordinal);
         Assert.True(accept>=0 && accept<publish);
+        Assert.Contains("_scopedCursor is { IsPartial:false } && ReferenceEquals(_scope,_scopedBasis?.Scope)",overview);
+        var core=Source("../GmcSmeta.Core/Db/SqlKsGroupCommand.cs");
+        var capture=core[core.IndexOf("CaptureOverviewOwnedSchema32Async(",StringComparison.Ordinal)..
+            core.IndexOf("internal static SqlKsGroupCommand CreateOwnedSchema32",StringComparison.Ordinal)];
+        Assert.Contains("displayed:mayReuse ? null : requiredCursor",capture);
+        var floor=capture.IndexOf("!checkpoint.Cursor.IsCompletedContinuationOf(requiredCursor)",StringComparison.Ordinal);
+        var read=capture.IndexOf("var basis=checkpoint.Unchanged ? previous! : Read",StringComparison.Ordinal);
+        Assert.True(floor>=0 && floor<read);
     }
 
     [Fact]
