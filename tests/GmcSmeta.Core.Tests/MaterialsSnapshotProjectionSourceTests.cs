@@ -78,7 +78,11 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.True(start>=0 && end>start);
         var scoped=code[start..end];
         Assert.Contains("ScopedEstimateReady(estimate)",scoped);
-        Assert.Contains("row.IsSystemHeader || row.IsSub || row.IsWork",scoped);
+        Assert.Contains("row.IsSystemHeader || row.IsWork",scoped);
+        Assert.Contains("row.IsSub && field is not (\"cost_note\" or \"cost_color\")",scoped);
+        Assert.Contains("source.ParentId is null && originals.Numbers.ContainsKey",scoped);
+        Assert.Contains("root.SystemId != source.SystemId",scoped);
+        Assert.Contains("row.IsSub == (_materialsById[row.PositionId].ParentId is not null)",scoped);
         Assert.Contains("Equals(row.Source, _materialsById[row.PositionId])",scoped);
         Assert.Contains("_materialsMode != \"same\"",scoped);
         // Filters change visibility, not the full group represented by its aggregate.
@@ -154,6 +158,18 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("estimate.Locked && field is not (\"purchase_price\" or \"cost_note\" or \"cost_color\")",scoped);
         Assert.Contains("data.Locked ? SqlPositionFeedFields.PurchasePrice",scoped);
         Assert.Contains("token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch",scoped);
+        Assert.Contains("costTextIds: data.Positions.Where(p => p.ParentId is not null",scoped);
+        Assert.Contains("costTextIds: includeCostNote && !noteOnly",shared);
+        Assert.Contains("SqlPlainPositionRead.ReadSchema32CostTexts(conn, tx,",shared);
+        Assert.Contains("pair.Note.ProtocolEpoch != expectedEpoch || pair.Color.ProtocolEpoch != expectedEpoch",shared);
+        Assert.Contains("p.parent_id,p.cost_color",review);
+        Assert.Contains("CostTextPositionEligibility",review);
+        Assert.Contains("cp.system_id=p.system_id",review);
+        Assert.Contains("cp.parent_id IS NULL AND cp.stage_src IS NULL",review);
+        Assert.Contains("CostTextReceiptEligibility",Read("Db/SqlNoteWriteSql.cs"));
+        Assert.Contains("rows.Where(row => row.ParentId is null)",groupProof);
+        Assert.Contains("identity.EstimateNoteOnly || identity.ParentId is not null",Read("Db/SqlScopedNumericCell.cs"));
+        Assert.Contains("identity.EstimateNoteOnly || identity.ParentId is not null",Read("Db/SqlPurchasePriceOriginal.cs"));
         Assert.Contains("requireInEstimate: true",scoped);
         Assert.Contains("allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields",shared);
         Assert.Contains("document.Locked ? SqlPositionFeedFields.PurchasePrice",shared);
