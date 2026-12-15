@@ -635,7 +635,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 // Source + selected destination graph upper bound, plus all
                 // normal stage allocations (the group is bounded at 200).
                 // Typical 128-root input remains one read; unusually large
-                // graphs split before the existing 40000-node read budget.
+                // graphs retain the smaller 40000-node readback chunk budget
+                // (read-only verification, not a split write).
                 var size = (long)row[0].NativeSourceIds.Count * (stages.Length + 1) + 200;
                 if (roots.Count > 0 && budget + size > 40000)
                 {
