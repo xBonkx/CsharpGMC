@@ -130,9 +130,17 @@ public static partial class SqlServerProcurement
             return new(original.Identity.IdentityScopes(exclusiveContract: false)
                 .Append(new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, original.Identity.ContractId,
                     SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared))
+                .Append(new SqlWriteScopeRequest(new(SqlWriteEntity.System, original.SystemId,
+                    SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared))
+                .Concat(new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership }
+                    .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Position, PositionId, role), SqlWriteLockMode.Shared)))
+                .Append(new SqlWriteScopeRequest(new(SqlWriteEntity.Position, PositionId,
+                    SqlWriteScopeRole.Identity), intent.Changes.Any(c => c.Target.Field is "name" or "unit" &&
+                        !c.Expected.Equals(c.Desired)) ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared))
                 .Append(new SqlWriteScopeRequest(new(SqlWriteEntity.Position, PositionId,
                     SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive))
-                .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+                .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target,
+                    c.Expected.Equals(c.Desired) ? SqlWriteLockMode.Shared : SqlWriteLockMode.Exclusive))));
         }
 
         public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
