@@ -251,6 +251,8 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         var after = refreshParent
             ? SqlStageTargetCommand.ReadNative(conn, tx, original.Snapshot.FullId, restoredId, token)
             : null;
+        if (refreshParent)
+            SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, original.Snapshot.FullId, after!, token);
         return Intent.Changes.ToDictionary(c => c.Target, c => ReceiptValue(c.Target.Field, after));
     }
 
@@ -306,6 +308,8 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             if (saved != expected)
                 throw new InvalidDataException("Изменены посторонние денежные данные при восстановлении.");
         }
+        if (refreshParent)
+            SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, s.FullId, after, default);
         // ReadRestoredId already proved absence of this exact trash entry in
         // the same transaction. Use one receipt mapping for Apply and UI readback.
         return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
