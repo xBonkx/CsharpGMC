@@ -70,6 +70,32 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.DoesNotContain("_scopedUnresolved", refused);
     }
 
+    [Fact]
+    public void MaterialsCrossSectionDragUsesFrozenNativeOwnerAndExistingScopedTransferOnly()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var source = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.DragDrop.cs"));
+        var estimate = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedPositionTransfer.cs"));
+        var native = DbSource("SqlPositionTransferOriginal.cs");
+        Assert.Contains("SqlPositionTransferOriginal.SupportsOwner(identity)", estimate);
+        Assert.Contains("SqlPositionTransferOriginal.SupportsOwner(identity)", source);
+        Assert.Contains("displayed.IsCompletedContinuationOf(owner)", source);
+        Assert.Contains("ReferenceEquals(materialsObserved, _materialsFeedObserved)", source);
+        Assert.Contains("visit == _materialsFeedVisit", source);
+        Assert.Contains("GridSelectionScope.MatchesRows(MaterialsGrid!, selection)", source);
+        Assert.Contains("original.MatchesMaterialsProjection(data)", source);
+        Assert.Contains("Rows.Where(e => e.Outside != true)", native);
+        var route = source[source.IndexOf("private Task MoveMaterialsRowsAsync", StringComparison.Ordinal)..];
+        var owned = route.IndexOf("if (_scopedReadNonce is not null)", StringComparison.Ordinal);
+        var prepare = route.IndexOf("SqlWriteExecutor.Prepare(command.Intent, command)", StringComparison.Ordinal);
+        var fifo = route.IndexOf("return SubmitScopedEstimateAsync", StringComparison.Ordinal);
+        var legacy = route.IndexOf("return QueueMaterialsChange", StringComparison.Ordinal);
+        Assert.True(owned >= 0 && prepare > owned && fifo > prepare && legacy > fifo);
+        Assert.Contains("ownerBeforeAdmission: () => ReferenceEquals(source, _materialsDrag) && scoped.Current()", route[fifo..legacy]);
+        Assert.DoesNotContain("SqlServerDatabase.DragPositions", route[owned..legacy]);
+        Assert.Contains("source.Scoped is not null && source.SourceSystems.All(id => id == system)", source);
+    }
+
     private static string DbSource(string file) =>
         File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", file));
 

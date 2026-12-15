@@ -11,6 +11,23 @@ internal sealed class SqlPositionTransferOriginal
     internal IReadOnlyList<SqlSectionOrderOriginal.Entry> Sections { get; }
     internal IReadOnlyList<Row> Rows { get; }
 
+    // The existing structural SQL identity proves the legal agreement and base
+    // document. Section transfer stays inside that same owner; the physical
+    // transfer guard still rejects linked rows and documents with stages.
+    internal static bool SupportsOwner(SqlSectionIdentity identity) =>
+        identity.Schema32Fixture && !identity.Locked && identity.StageOf is null &&
+        (identity.Kind switch
+        {
+            "kp" => identity.BaseContractId is null && identity.AnnexNumber.Length == 0,
+            "main" => identity.AgreementId is > 0 && identity.AgreementVersion is not null &&
+                identity.BaseContractId is null && identity.AnnexNumber.Length == 0 &&
+                !string.IsNullOrEmpty(identity.Number),
+            "dop" => identity.AgreementId is > 0 && identity.AgreementVersion is not null &&
+                identity.BaseContractId is > 0 && identity.BaseContractId != identity.ContractId &&
+                !string.IsNullOrEmpty(identity.Number) && !string.IsNullOrEmpty(identity.BaseNumber),
+            _ => false
+        });
+
     private SqlPositionTransferOriginal(SqlSectionIdentity identity,
         IEnumerable<SqlSectionOrderOriginal.Entry> sections, IEnumerable<Row> rows)
     {
@@ -19,11 +36,10 @@ internal sealed class SqlPositionTransferOriginal
         // a graph to its admissible prefix. Bound before sorting/enumerating.
         Sections = SqlSectionOrderOriginal.CaptureBoundedTree(sections);
         Rows = Array.AsReadOnly(rows.Take(EstimateDragPlan.MaxPositions + 1).OrderBy(e => e.Id).ToArray());
-        if (!identity.Schema32Fixture || identity.Locked || identity.Kind != "kp" ||
-            identity.StageOf is not null || identity.AgreementId is not null ||
+        if (!SupportsOwner(identity) ||
             Sections.Any(e => e.StageSource is not null) || Rows.Any(e => e.StageSource is not null) ||
             Rows.Count is < 1 or > EstimateDragPlan.MaxPositions || Rows.Select(e => e.Id).Distinct().Count() != Rows.Count)
-            throw new SqlWriteDependencyException("Exact independent KP transfer snapshot required.");
+            throw new SqlWriteDependencyException("Exact supported document transfer snapshot required.");
         // The shared planner validates system membership and complete root/component topology.
         var root = Rows.First(e => e.ParentId is null);
         _ = Plan([root.Id], root.SystemId, null);
@@ -59,6 +75,25 @@ internal sealed class SqlPositionTransferOriginal
                 throw new SqlWriteDependencyException("Displayed position order differs from its native snapshot.");
         }
         return result;
+    }
+
+    // Materials omits physical extras outside the estimate. Its SQL reads
+    // systems and positions in native order, not the flattened KP tree order.
+    // Prove the entire visible membership/order against the frozen KP original
+    // before deriving any target from the cost-tab drag gesture.
+    internal bool MatchesMaterialsProjection(CostMaterialsData data)
+    {
+        if (data.Locked || data.Systems.Count != Sections.Count || data.Positions.Count > Rows.Count)
+            return false;
+        var ordered = Sections.OrderBy(e => e.Order).ThenBy(e => e.Id).ToArray();
+        if (!ordered.Select(e => (e.Id, e.ParentId))
+            .SequenceEqual(data.Systems.Select(e => (e.Id, e.ParentId))))
+            return false;
+        var rank = ordered.Select((e, i) => (e.Id, Index: i)).ToDictionary(e => e.Id, e => e.Index);
+        return Rows.Where(e => e.Outside != true)
+            .OrderBy(e => rank[e.SystemId]).ThenBy(e => e.Order).ThenBy(e => e.Id)
+            .Select(e => (e.Id, e.SystemId, e.ParentId))
+            .SequenceEqual(data.Positions.Select(e => (e.Id, e.SystemId, e.ParentId)));
     }
 
     internal static SqlPositionTransferOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,

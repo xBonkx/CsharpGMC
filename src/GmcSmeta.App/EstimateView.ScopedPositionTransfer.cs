@@ -9,7 +9,7 @@ public partial class EstimateView
         _scopedReadNonce is not null &&
         _scopedFeedKinds?.Contains(SqlPositionTransferCommand.FixtureKind) == true &&
         _estimate is { MoneyFromStages: false } snapshot && !_inlineStagesOn &&
-        _scopedStructureIdentity is { Schema32Fixture: true, Kind: "kp", StageOf: null, AgreementId: null } &&
+        _scopedStructureIdentity is { } identity && SqlPositionTransferOriginal.SupportsOwner(identity) &&
         ScopedStructureContextReady(snapshot) && ScopedOrderViewReady && CommandSelectionCurrent(selection) &&
         selection.Count > 0 && selection.All(row => !row.IsSystem && !row.IsAreaSummary && row.Id > 0);
 
