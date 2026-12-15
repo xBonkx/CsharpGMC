@@ -686,7 +686,23 @@ public sealed class AttachmentWindow : Window
         try
         {
             ContractCellSaveQueue.Receipt ack;
-            try { ack = await queue.EnqueueScoped(prepared, _writeOrder.Reserve()); }
+            OrderedWriteGate.Ticket? reservation = null;
+            try
+            {
+                reservation = _writeOrder.Reserve();
+                ack = await queue.EnqueueScoped(prepared, reservation);
+            }
+            catch
+            {
+                // A failed submission before transfer must not strand the
+                // local FIFO or turn an unsent file into an unknown COMMIT.
+                reservation?.DiscardIfUnused();
+                if (reservation is null || !reservation.HasQueueAdmission)
+                    _pendingWrite = null;
+                // Once transferred, retain the exact pending command and
+                // copies for journal reconciliation; never dispose its ticket.
+                throw;
+            }
             finally { await queue.SealScopedAndDrainAsync(); }
             var result = ack.ScopedResult;
             if (!ack.Saved && !ack.UnknownCommit && result is null)
