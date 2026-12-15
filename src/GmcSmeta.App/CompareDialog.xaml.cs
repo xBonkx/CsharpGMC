@@ -32,6 +32,8 @@ public partial class CompareDialog : Window
     private bool _publishingExport;
     private bool _initializing = true;
     private bool _closed;
+    private long _requestGeneration;
+    private long _renderGeneration;
 
     public CompareDialog(string connectionString, int contractId, IReadOnlyList<(int Id, string Title)> docs)
         : this(connectionString, contractId, docs, null, 0, null, null, null) { }
@@ -109,15 +111,27 @@ public partial class CompareDialog : Window
     private async Task RefreshAsync()
     {
         if (_closed || _publishingExport) return;
+        var generation = ++_requestGeneration;
+        bool CurrentRequest() => !_closed && generation == _requestGeneration;
         _loadCancellation?.Cancel();
         _exportCancellation?.Cancel();
+        if (!CurrentRequest()) return;
         _loadCancellation = null;
         _displayedPair = null;
         _result = null;
         _display = null;
         ExportButton.IsEnabled = false;
+        if (!CurrentRequest()) return;
         CompareGrid.ItemsSource = null;
-        TileMatValue.Text = TileSmrValue.Text = TileTotalValue.Text = TileCountValue.Text = "—";
+        if (!CurrentRequest()) return;
+        TileMatValue.Text = "—";
+        if (!CurrentRequest()) return;
+        TileSmrValue.Text = "—";
+        if (!CurrentRequest()) return;
+        TileTotalValue.Text = "—";
+        if (!CurrentRequest()) return;
+        TileCountValue.Text = "—";
+        if (!CurrentRequest()) return;
         if (ComboA.SelectedItem is not ComboItem a || ComboB.SelectedItem is not ComboItem b || a.Id == b.Id)
         {
             InfoText.Text = "Выберите два разных документа.";
@@ -141,6 +155,8 @@ public partial class CompareDialog : Window
             }
         }
         InfoText.Text = "Загрузка сравнения…";
+        if (!CurrentRequest() || ComboA.SelectedItem is not ComboItem currentA || currentA.Id != a.Id ||
+            ComboB.SelectedItem is not ComboItem currentB || currentB.Id != b.Id) return;
         using var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
         var token = cancellation.Token;
@@ -159,28 +175,37 @@ public partial class CompareDialog : Window
                 }
                 finally { _readGate.Release(); }
             }, token);
-            if (_closed || token.IsCancellationRequested || !ReferenceEquals(_loadCancellation, cancellation)) return;
-            if (_scopedSelectionCurrent?.Invoke(a.Id, b.Id) == false ||
-                _scopedNonce is not null && (snapshot.Cursor?.IsCompletedContinuationOf(displayed) != true ||
-                    !snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke())))
+            bool PublicationCurrent() => CurrentRequest() && !token.IsCancellationRequested &&
+                ReferenceEquals(_loadCancellation, cancellation) &&
+                PairCurrent(a.Id, b.Id) &&
+                (_scopedNonce is null || snapshot.Cursor?.IsCompletedContinuationOf(displayed) == true &&
+                    snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke()));
+            if (!CurrentRequest() || token.IsCancellationRequested || !ReferenceEquals(_loadCancellation, cancellation)) return;
+            if (!PublicationCurrent())
             {
-                InfoText.Text = "Контекст сравнения изменился. Откройте окно заново.";
+                if (CurrentRequest()) InvalidateDisplayedScope(generation);
                 return;
             }
-            _displayedCursor = snapshot.Cursor;
+            _displayedCursor = snapshot.Cursor; // observed floor also constrains a reentrant refresh
             _result = snapshot.Result;
             _display = snapshot.Display;
             _displayedPair = (a.Id, b.Id);
             ShowResult();
+            if (!CurrentRequest()) return;
+            if (!PublicationCurrent() || !ReferenceEquals(_result, snapshot.Result))
+            {
+                InvalidateDisplayedScope(generation);
+                return;
+            }
             ExportButton.IsEnabled = !_exportBusy && _result is not null;
+            if (CurrentRequest() && (!PublicationCurrent() || !ReferenceEquals(_result, snapshot.Result)))
+                InvalidateDisplayedScope(generation);
         }
         catch (Exception ex)
         {
-            if (_closed || token.IsCancellationRequested || !ReferenceEquals(_loadCancellation, cancellation)) return;
-            _result = null;
-            _display = null;
-            ExportButton.IsEnabled = false;
-            InfoText.Text = "Не удалось сравнить: " + ex.Message;
+            if (!CurrentRequest() || token.IsCancellationRequested || !ReferenceEquals(_loadCancellation, cancellation)) return;
+            InvalidateDisplayedScope(generation);
+            if (CurrentRequest()) InfoText.Text = "Не удалось сравнить: " + ex.Message;
         }
         finally
         {
@@ -188,32 +213,56 @@ public partial class CompareDialog : Window
         }
     }
 
+    private bool PairCurrent(int aId, int bId) => !_closed && IsLoaded &&
+        ComboA.SelectedItem is ComboItem a && a.Id == aId &&
+        ComboB.SelectedItem is ComboItem b && b.Id == bId &&
+        (_scopedNonce is null || _scopedSelectionCurrent?.Invoke(aId, bId) == true);
+
     private bool RequireCurrentDisplayedScope()
     {
-        if (_scopedNonce is null) return true;
-        if (_displayedPair is { } pair &&
-            ComboA.SelectedItem is ComboItem a && a.Id == pair.A &&
-            ComboB.SelectedItem is ComboItem b && b.Id == pair.B &&
-            _scopedSelectionCurrent?.Invoke(pair.A, pair.B) == true) return true;
+        if (_displayedPair is { } pair && PairCurrent(pair.A, pair.B)) return true;
+        InvalidateDisplayedScope(_requestGeneration);
+        return false;
+    }
+
+    private void InvalidateDisplayedScope(long generation)
+    {
+        bool Current() => !_closed && generation == _requestGeneration;
+        if (!Current()) return;
         _displayedPair = null;
         _result = null;
         _display = null;
-        CompareGrid.ItemsSource = null;
-        TileMatValue.Text = TileSmrValue.Text = TileTotalValue.Text = TileCountValue.Text = "—";
         ExportButton.IsEnabled = false;
-        InfoText.Text = "Контекст сравнения изменился. Откройте окно заново.";
-        return false;
+        if (!Current()) return;
+        CompareGrid.ItemsSource = null;
+        if (!Current()) return;
+        TileMatValue.Text = "—";
+        if (!Current()) return;
+        TileSmrValue.Text = "—";
+        if (!Current()) return;
+        TileTotalValue.Text = "—";
+        if (!Current()) return;
+        TileCountValue.Text = "—";
+        if (Current()) InfoText.Text = "Контекст сравнения изменился. Откройте окно заново.";
     }
 
     private void ShowResult()
     {
+        var request = _requestGeneration;
+        var render = ++_renderGeneration;
         if (!RequireCurrentDisplayedScope() || _display is not { } display) return;
+        bool Current() => request == _requestGeneration && render == _renderGeneration &&
+            ReferenceEquals(_display, display) && RequireCurrentDisplayedScope();
         TileMatValue.Text = display.Materials;
+        if (!Current()) return;
         TileSmrValue.Text = display.Smr;
+        if (!Current()) return;
         TileTotalValue.Text = display.Total;
+        if (!Current()) return;
         TileCountValue.Text = display.Count;
+        if (!Current()) return;
         CompareGrid.ItemsSource = ShowSameCheck.IsChecked == true ? display.AllRows : display.ChangedRows;
-        InfoText.Text = display.Info;
+        if (Current()) InfoText.Text = display.Info;
     }
 
     /// <summary>Export the captured comparison snapshot, not a later combo selection.</summary>
@@ -230,13 +279,15 @@ public partial class CompareDialog : Window
             !RequireCurrentDisplayedScope()) return;
         var path = picker.FileName;
         _exportBusy = true;
-        ExportButton.IsEnabled = false;
         using var cancellation = new CancellationTokenSource();
         _exportCancellation = cancellation;
         var token = cancellation.Token;
         ExportFilePublication.PreparedExport? prepared = null;
         try
         {
+            ExportButton.IsEnabled = false;
+            if (_closed || token.IsCancellationRequested || !ReferenceEquals(res, _result) ||
+                !RequireCurrentDisplayedScope()) return;
             prepared = await Task.Run(() => ExportFilePublication.Stage(path, stream =>
             {
                 using var workbook = new XLWorkbook();
@@ -254,11 +305,14 @@ public partial class CompareDialog : Window
             // and window alive until the potentially slow UNC rename completes.
             _publishingExport = true;
             ComboA.IsEnabled = ComboB.IsEnabled = SwapButton.IsEnabled = false;
+            if (_closed || token.IsCancellationRequested || !ReferenceEquals(res, _result) ||
+                !RequireCurrentDisplayedScope()) return;
             await Task.Run(() => prepared.Publish());
             try
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path)
-                { UseShellExecute = true });
+                if (!_closed && ReferenceEquals(res, _result) && RequireCurrentDisplayedScope())
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path)
+                    { UseShellExecute = true });
             }
             catch { /* Excel viewer is optional. */ }
         }
@@ -281,7 +335,7 @@ public partial class CompareDialog : Window
                 if (!_closed)
                 {
                     ComboA.IsEnabled = ComboB.IsEnabled = SwapButton.IsEnabled = true;
-                    ExportButton.IsEnabled = _result is not null && RequireCurrentDisplayedScope();
+                    if (!_closed) ExportButton.IsEnabled = _result is not null && RequireCurrentDisplayedScope();
                 }
             }
         }

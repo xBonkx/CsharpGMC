@@ -89,7 +89,7 @@ public sealed class HistoryReadLifecycleTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "HistoryWindow.xaml.cs"));
         Assert.Contains("Loaded += async", source);
-        Assert.Contains("Closed += (_, _) => { _loadCancellation?.Cancel(); _searchTimer.Stop(); }", source);
+        Assert.Contains("Closed += (_, _) => { _closed = true; _loadCancellation?.Cancel(); _searchTimer.Stop(); }", source);
         Assert.Contains("await Task.Run", source);
         Assert.Contains("SqlServerHistory.ReadSnapshot(connectionString, contractId, token: token)", source);
         Assert.Contains("SqlServerHistory.ReadOwnedSchema32OnWorker(connectionString, nonce, contractId, displayed, token: token)", source);
@@ -108,11 +108,20 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("var entries = data.Entries;", source);
         Assert.DoesNotContain("SqlServerHistory.ContractScope(", source);
         Assert.DoesNotContain("SqlServerHistory.List(", source);
-        Assert.Contains("if (token.IsCancellationRequested || !IsLoaded) return;", source);
+        Assert.Contains("ReferenceEquals(_loadCancellation, cancellation)", source);
+        Assert.Contains("if (!PublicationCurrent()) return;", source);
+        Assert.Contains("_contextRevoked = true;", source);
         Assert.Contains("_all = snapshot.Rows;", source);
         Assert.Contains("var words = HistoryPresentation.SearchWords(SearchBox.Text);", source);
         Assert.Contains("HistoryPresentation.MatchesSearchWords(words, row.SearchLine)", source);
-        Assert.Contains("words.Length == 0 ? _all", source);
+        Assert.Contains("words.Length == 0 ? rows", source);
         Assert.Contains("public string SearchLine { get; }", source);
+        var filter = source[source.IndexOf("private void ApplyFilter()", StringComparison.Ordinal)..
+            source.IndexOf("private void HistoryWindow_PreviewKeyDown", StringComparison.Ordinal)];
+        Assert.Contains("generation == _filterGeneration", filter);
+        Assert.Contains("ReferenceEquals(rows, _all) && CheckHistoryContext()", filter);
+        Assert.Contains("HistoryGrid.ItemsSource = shown;\n        if (!Current()) return;", filter.Replace("\r\n", "\n"));
+        Assert.Contains("initial?.Invoke() ?? true", filter);
+        Assert.Contains("if (Current()) EmptyText.Visibility", filter);
     }
 }

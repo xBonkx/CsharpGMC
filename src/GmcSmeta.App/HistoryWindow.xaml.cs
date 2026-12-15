@@ -24,6 +24,10 @@ public partial class HistoryWindow : Window
     private readonly GridSearchDebounce _searchTimer;
     private string _summaryText = "";
     private bool _historyLoaded;
+    private bool _closed;
+    private bool _contextRevoked;
+    private long _filterGeneration;
+    private Func<bool>? _initialPublicationCurrent;
     private CancellationTokenSource? _loadCancellation;
     private readonly Func<bool>? _scopedContextCurrent;
     private readonly Func<SqlWriteFeedCursor?>? _scopedCursor;
@@ -51,13 +55,13 @@ public partial class HistoryWindow : Window
         Loaded += async (_, _) => await LoadHistoryAsync(connectionString, contractId,
             nonce, displayed);
         Activated += (_, _) => { if (_historyLoaded) CheckHistoryContext(); };
-        Closed += (_, _) => { _loadCancellation?.Cancel(); _searchTimer.Stop(); };
+        Closed += (_, _) => { _closed = true; _loadCancellation?.Cancel(); _searchTimer.Stop(); };
     }
 
     private async Task LoadHistoryAsync(string connectionString, long? contractId,
         string? nonce, SqlWriteFeedCursor? displayed)
     {
-        if (_historyLoaded || _loadCancellation is not null || !CheckHistoryContext()) return;
+        if (_closed || !IsLoaded || _historyLoaded || _loadCancellation is not null || !CheckHistoryContext()) return;
         if (nonce is not null)
         {
             var live = _scopedCursor?.Invoke();
@@ -71,6 +75,8 @@ public partial class HistoryWindow : Window
         using var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
         var token = cancellation.Token;
+        bool RequestCurrent() => !_closed && IsLoaded && !token.IsCancellationRequested &&
+            ReferenceEquals(_loadCancellation, cancellation);
         try
         {
             var snapshot = await Task.Run(() =>
@@ -96,56 +102,79 @@ public partial class HistoryWindow : Window
                 }
                 return (Scope: scope, Rows: rows, Cursor: cursor);
             }, token);
-            if (token.IsCancellationRequested || !IsLoaded) return;
-            if (!CheckHistoryContext()) return;
-            if (nonce is not null && (snapshot.Cursor?.IsCompletedContinuationOf(displayed) != true ||
-                !snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke())))
+            bool PublicationCurrent()
             {
-                SubtitleText.Text = "Контекст документа изменился. Откройте историю повторно.";
-                return;
+                if (!RequestCurrent() || !CheckHistoryContext()) return false;
+                if (nonce is not null && (snapshot.Cursor?.IsCompletedContinuationOf(displayed) != true ||
+                    !snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke())))
+                    return RevokeHistoryContext();
+                return true;
             }
+            if (!PublicationCurrent()) return;
+            _initialPublicationCurrent = PublicationCurrent;
             var scope = snapshot.Scope;
             if (contractId.HasValue && scope is null)
             {
                 Title = "История документа";
+                if (!PublicationCurrent()) return;
                 TitleText.Text = Title;
+                if (!PublicationCurrent()) return;
                 SubtitleText.Text = "Документ не найден.";
+                if (!PublicationCurrent()) return;
                 EmptyText.Text = "Документ не найден или уже удалён.";
-                EmptyText.Visibility = Visibility.Visible;
+                if (PublicationCurrent()) EmptyText.Visibility = Visibility.Visible;
                 return;
             }
             if (scope is not null) Title = $"История: {scope.Title}";
+            if (!PublicationCurrent()) return;
             TitleText.Text = Title;
+            if (!PublicationCurrent()) return;
             _all = snapshot.Rows;
             _summaryText = scope is null
                 ? $"Все действия в базе — последние {SqlServerHistory.Limit}"
                 : $"{scope.ObjectName} · всё, что меняли в этом документе (и ведомости объекта), свежее сверху";
             _historyLoaded = true;
             ApplyFilter();
+            PublicationCurrent();
         }
         catch (Exception ex)
         {
             // SQL cancellation may surface as SqlException rather than OperationCanceledException.
-            if (token.IsCancellationRequested || !IsLoaded || !CheckHistoryContext()) return;
+            if (!RequestCurrent() || !CheckHistoryContext()) return;
+            _historyLoaded = false;
+            _all = Array.Empty<Row>();
+            HistoryGrid.ItemsSource = null;
+            if (!RequestCurrent() || !CheckHistoryContext()) return;
             SubtitleText.Text = "Не удалось загрузить историю.";
+            if (!RequestCurrent() || !CheckHistoryContext()) return;
             EmptyText.Text = ex.Message;
-            EmptyText.Visibility = Visibility.Visible;
+            if (RequestCurrent() && CheckHistoryContext()) EmptyText.Visibility = Visibility.Visible;
         }
         finally
         {
-            _loadCancellation = null;
+            _initialPublicationCurrent = null;
+            if (ReferenceEquals(_loadCancellation, cancellation)) _loadCancellation = null;
         }
     }
 
     private bool CheckHistoryContext()
     {
+        if (_closed || !IsLoaded || _contextRevoked) return false;
         if (_scopedContextCurrent?.Invoke() != false) return true;
+        return RevokeHistoryContext();
+    }
+
+    private bool RevokeHistoryContext()
+    {
+        if (_closed || _contextRevoked) return false;
+        _contextRevoked = true; // never resurrect a superseded modal snapshot
         _historyLoaded = false;
         _all = Array.Empty<Row>();
         _searchTimer.Stop();
         HistoryGrid.ItemsSource = null;
+        if (_closed) return false;
         EmptyText.Visibility = Visibility.Collapsed;
-        SubtitleText.Text = "Контекст документа изменился. Откройте историю повторно.";
+        if (!_closed) SubtitleText.Text = "Контекст документа изменился. Откройте историю повторно.";
         return false;
     }
 
@@ -165,17 +194,25 @@ public partial class HistoryWindow : Window
         // Если договор не найден, не затираем сообщение о причине пустой истории.
         if (!_historyLoaded || !CheckHistoryContext()) return;
 
+        var generation = ++_filterGeneration;
+        var rows = _all;
+        var initial = _initialPublicationCurrent;
+        bool Current() => generation == _filterGeneration && _historyLoaded &&
+            ReferenceEquals(rows, _all) && CheckHistoryContext() && (initial?.Invoke() ?? true);
         _searchTimer.Stop();
         var words = HistoryPresentation.SearchWords(SearchBox.Text);
-        IReadOnlyList<Row> shown = words.Length == 0 ? _all : _all
+        IReadOnlyList<Row> shown = words.Length == 0 ? rows : rows
             .Where(row => HistoryPresentation.MatchesSearchWords(words, row.SearchLine))
             .ToList();
+        if (!Current()) return;
         HistoryGrid.ItemsSource = shown;
-        SubtitleText.Text = $"{_summaryText}. Показано: {shown.Count} из {_all.Count}";
-        EmptyText.Text = _all.Count == 0
+        if (!Current()) return;
+        SubtitleText.Text = $"{_summaryText}. Показано: {shown.Count} из {rows.Count}";
+        if (!Current()) return;
+        EmptyText.Text = rows.Count == 0
             ? "Пока изменений нет. Всё, что поменяют в документе, появится здесь."
             : "По запросу ничего не найдено.";
-        EmptyText.Visibility = shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (Current()) EmptyText.Visibility = shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void HistoryWindow_PreviewKeyDown(object sender, KeyEventArgs e)
