@@ -22,7 +22,9 @@ public static partial class SqlServerStages
                     THEN 1 ELSE 0 END,
                 CASE WHEN d.id IS NULL THEN src.price ELSE d.price END,
                 CASE WHEN d.id IS NULL THEN src.purchase_price ELSE d.purchase_price END,
-                CASE WHEN d.id IS NULL THEN src.work_price ELSE d.work_price END
+                CASE WHEN d.id IS NULL THEN src.work_price ELSE d.work_price END,
+                CASE WHEN d.id IS NULL THEN src.work_sell ELSE d.work_sell END,
+                CASE WHEN d.id IS NULL THEN src.work_cost ELSE d.work_cost END
             FROM dbo.positions src
             JOIN dbo.positions root ON root.id=src.parent_id
             JOIN dbo.systems rootSys ON rootSys.id=root.system_id
@@ -30,20 +32,32 @@ public static partial class SqlServerStages
             LEFT JOIN rest_roots r ON r.stage_src=root.id
             LEFT JOIN dbo.positions d ON d.parent_id=r.id AND d.stage_src=src.id
             WHERE rootSys.contract_id=@full AND root.parent_id IS NULL AND root.out_of_kp=0 AND src.out_of_kp=0;
+            SELECT src.id,d.id,
+                CASE WHEN d.id IS NULL THEN src.formulas ELSE d.formulas END,
+                CASE WHEN d.id IS NULL THEN src.work_sell ELSE d.work_sell END,
+                CASE WHEN d.id IS NULL THEN src.work_cost ELSE d.work_cost END
+            FROM dbo.positions src JOIN dbo.systems sy ON sy.id=src.system_id
+            LEFT JOIN (
+                SELECT p.id,p.stage_src,p.formulas,p.work_sell,p.work_cost
+                FROM dbo.positions p JOIN dbo.systems rs ON rs.id=p.system_id
+                WHERE rs.contract_id=@stage AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0
+            ) d ON d.stage_src=src.id
+            WHERE sy.contract_id=@full AND src.parent_id IS NULL AND src.out_of_kp=0;
             """, conn, tx);
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = restId;
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         using var reader = cmd.ExecuteReader();
         var roots = StageExistingRowReader.ReadStageRows(reader);
-        var retained = rows.Where(row => StageAllocationCommandPolicy.ComputedRest(row.Rest) >
-            (roots.ContainsKey(row.SrcId) ? (decimal)Eps : 0m)).Select(row => row.SrcId).ToHashSet();
+        var retained = rows.Select(row => (row.SrcId, Wanted: StageAllocationCommandPolicy.ComputedRest(row.Rest)))
+            .Where(row => row.Wanted > (roots.ContainsKey(row.SrcId) ? (decimal)Eps : 0m))
+            .ToDictionary(row => row.SrcId, row => row.Wanted);
         if (!reader.NextResult())
             throw new InvalidDataException("Нет исходных комплектующих остатка.");
         var components = new Dictionary<long, RestComponentRefresh>();
         while (reader.Read())
         {
             var root = SqlInteger.ReadInt64(reader, 0);
-            if (!retained.Contains(root)) continue;
+            if (!retained.ContainsKey(root)) continue;
             var source = SqlInteger.ReadInt64(reader, 1);
             long? destination = reader.IsDBNull(4) ? null : SqlInteger.ReadInt64(reader, 4);
             var formulaColumn = destination is null ? 3 : 5;
@@ -53,14 +67,40 @@ public static partial class SqlServerStages
                     ReadRestComponentRates(reader, 7))))
                 throw new SqlWriteDependencyException("Неоднозначный исходный состав комплектующих остатка.");
         }
-        if (reader.NextResult())
-            throw new InvalidDataException("Лишний результат исходных комплектующих остатка.");
-        plan = new RestComponentRefreshPlan(components);
+        // A root without components still has its own non-quantity formula
+        // and internal work rates. Capture them before the first root DML,
+        // once per root, not once per component in a fan-out join.
+        if (!reader.NextResult())
+            throw new InvalidDataException("Нет исходных финансовых полей корней остатка.");
+        var rootInputs = new Dictionary<long, RestRootOriginal>(retained.Count);
+        while (reader.Read())
+        {
+            var source = SqlInteger.ReadInt64(reader, 0);
+            if (!retained.TryGetValue(source, out var wanted)) continue;
+            roots.TryGetValue(source, out var existing);
+            long? destination = reader.IsDBNull(1) ? null : SqlInteger.ReadInt64(reader, 1);
+            if (destination != existing?.Id)
+                throw new SqlWriteDependencyException("Изменился исходный ID корня остатка.");
+            var formula = reader.IsDBNull(2) ? null : reader.GetString(2);
+            var original = new RestRootOriginal(formula,
+                reader.IsDBNull(3) ? null : reader.GetDouble(3),
+                reader.IsDBNull(4) ? null : reader.GetDouble(4));
+            if (existing is null || !MatchesNativeStageChildQuantity(existing.NativeQuantity, (double)wanted))
+                original = original.WithQuantityWrite();
+            if (!rootInputs.TryAdd(source, original))
+                throw new SqlWriteDependencyException("Неоднозначный исходный корень остатка.");
+        }
+        if (reader.NextResult() || rootInputs.Count != retained.Count)
+            throw new InvalidDataException("Не подтверждён исходный состав корней остатка.");
+        plan = new RestComponentRefreshPlan(components, rootInputs);
         return roots;
     }
 
-    private sealed class RestComponentRefreshPlan(Dictionary<long, RestComponentRefresh> items)
+    private sealed class RestComponentRefreshPlan(Dictionary<long, RestComponentRefresh> items,
+        Dictionary<long, RestRootOriginal> rootInputs)
     {
+        internal bool MatchesRoot(long source, RestRootOriginal observed) =>
+            rootInputs.TryGetValue(source, out var expected) && expected.MatchesNative(observed);
         private readonly ILookup<long, long> sources = items.ToLookup(p => p.Value.RootSource, p => p.Key);
         internal int Count => items.Count;
         internal void Prepare(long root)
@@ -129,7 +169,9 @@ public static partial class SqlServerStages
                         THEN 1 ELSE 0 END,p.qty,p.price,p.work_price,p.formulas,s.formulas,
                     CASE WHEN d.id IS NULL THEN s.price ELSE d.price END,
                     CASE WHEN d.id IS NULL THEN s.purchase_price ELSE d.purchase_price END,
-                    CASE WHEN d.id IS NULL THEN s.work_price ELSE d.work_price END,p.purchase_price
+                    CASE WHEN d.id IS NULL THEN s.work_price ELSE d.work_price END,
+                    CASE WHEN d.id IS NULL THEN s.work_sell ELSE d.work_sell END,
+                    CASE WHEN d.id IS NULL THEN s.work_cost ELSE d.work_cost END,p.purchase_price,p.work_sell,p.work_cost
                 FROM dbo.positions p JOIN dbo.systems ps ON ps.id=p.system_id
                 LEFT JOIN dbo.positions s ON s.parent_id=p.stage_src AND s.out_of_kp=0
                 LEFT JOIN dbo.systems ss ON ss.id=s.system_id
@@ -177,7 +219,11 @@ public static partial class SqlServerStages
                         reader.IsDBNull(10) ? null : reader.GetDouble(10),
                         reader.IsDBNull(11) ? null : reader.GetDouble(11),
                         reader.IsDBNull(12) ? null : reader.GetString(12),
-                        reader.IsDBNull(17) ? null : reader.GetDouble(17));
+                        reader.IsDBNull(19) ? null : reader.GetDouble(19));
+                    if (!componentPlan.MatchesRoot(source, new RestRootOriginal(inputs.Formula,
+                        reader.IsDBNull(20) ? null : reader.GetDouble(20),
+                        reader.IsDBNull(21) ? null : reader.GetDouble(21))))
+                        throw new InvalidDataException("Изменились исходные формулы или внутренние цены работ корня остатка.");
                     if (!MatchesNativeStageChildQuantity(inputs.Quantity,
                         (double)StageAllocationCommandPolicy.ComputedRest(row.Rest)) ||
                         !RestComponentFormulaIsDerived(inputs.Formula))
@@ -222,14 +268,25 @@ public static partial class SqlServerStages
     private static RestComponentRates ReadRestComponentRates(SqlDataReader reader, int ordinal)
     {
         double? Native(int col) => reader.IsDBNull(col) ? null : reader.GetDouble(col);
-        return new(Native(ordinal), Native(ordinal + 1), Native(ordinal + 2));
+        return new(Native(ordinal), Native(ordinal + 1), Native(ordinal + 2),
+            Native(ordinal + 3), Native(ordinal + 4));
     }
 
-    internal readonly record struct RestComponentRates(double? Price, double? PurchasePrice, double? WorkPrice)
+    internal readonly record struct RestComponentRates(double? Price, double? PurchasePrice, double? WorkPrice,
+        double? WorkSell = null, double? WorkCost = null)
     {
         internal bool MatchesNative(RestComponentRates other) =>
             SameNullableRestInput(Price, other.Price) && SameNullableRestInput(PurchasePrice, other.PurchasePrice) &&
-            SameNullableRestInput(WorkPrice, other.WorkPrice);
+            SameNullableRestInput(WorkPrice, other.WorkPrice) && SameNullableRestInput(WorkSell, other.WorkSell) &&
+            SameNullableRestInput(WorkCost, other.WorkCost);
+    }
+
+    internal readonly record struct RestRootOriginal(string? Formula, double? WorkSell, double? WorkCost)
+    {
+        internal RestRootOriginal WithQuantityWrite() => this with { Formula = StageQtyFormulas(Formula, null) };
+        internal bool MatchesNative(RestRootOriginal other) =>
+            string.Equals(Formula, other.Formula, StringComparison.Ordinal) &&
+            SameNullableRestInput(WorkSell, other.WorkSell) && SameNullableRestInput(WorkCost, other.WorkCost);
     }
 
     internal readonly record struct RestComponentRefresh(long RootSource, double? SourceQuantity,
