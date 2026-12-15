@@ -1913,14 +1913,16 @@ public partial class ActsEditorView : UserControl
     private async void Props_Click(object sender, RoutedEventArgs e)
     {
         if (_openingActProperties) return;
-        if (_actId == 0 || _signed || _contractLocked)
-        {
-            if (_signed) SetStatus("Акт подписан — сначала снимите отметку «Подписан»", true);
-            return;
-        }
+        // The owned binding intentionally disables legacy writes via
+        // _contractLocked. Its own exact properties capability is the gate.
         if(_scopedReadNonce is not null)
         {
             await OpenScopedPropertiesAsync();
+            return;
+        }
+        if (_actId == 0 || _signed || _contractLocked)
+        {
+            if (_signed) SetStatus("Акт подписан — сначала снимите отметку «Подписан»", true);
             return;
         }
         var target = CaptureActCommand();
