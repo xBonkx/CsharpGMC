@@ -158,6 +158,26 @@ internal static class InventoryChecks
         Check(graph.SequenceEqual(Inventory.FindTransitiveCandidates(
             graphSources.Reverse().SelectMany(s => s.Methods), graphSources.Reverse().SelectMany(s => s.CallOwners))),
             "Candidate ordering is deterministic");
+        // Dynamic DML and procedure execution were already direct review evidence, but
+        // their SQL-free callers were previously omitted from the transitive review list.
+        var indirect = Inventory.Analyze("src/Indirect.cs", """
+            class Indirect {
+                static void Dynamic() { var sql = $"UPDATE {table} SET x=1"; }
+                static void Procedure() { var sql = "EXEC dbo.DoWork @id"; }
+                static void DynamicWrapper() => Dynamic();
+                static void ProcedureWrapper() => Procedure();
+                static void Outer() { DynamicWrapper(); ProcedureWrapper(); }
+                static void Read() => cmd.ExecuteReader();
+                static void ReadWrapper() => Read();
+            }
+            """);
+        Check(indirect.Diagnostics.Length == 0, "Indirect execution fixture parses");
+        var indirectGraph = Inventory.FindTransitiveCandidates(indirect.Methods, indirect.CallOwners);
+        Check(indirectGraph.Select(x => x.Owner).ToHashSet().SetEquals(
+            ["Indirect/DynamicWrapper()", "Indirect/ProcedureWrapper()", "Indirect/Outer()"]),
+            "Dynamic DML and procedure evidence reach SQL-free callers; read-only wrappers remain excluded");
+        Check(indirect.Methods.All(m => !m.Owner.Contains("Wrapper") && !m.Owner.Contains("/Outer(")),
+            "Transitive review does not promote wrappers into the direct writer inventory");
         Console.WriteLine($"PASS: {count} syntax inventory checks; no database connections.");
     }
 }
