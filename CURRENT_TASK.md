@@ -1,3 +1,5 @@
+15.12.2026 — IN PROGRESS / CLAIM: R03.03 — s01-r0303-focus-1215 (main; private extra quantity/formula ordinary route, SqlActQuantityCommand.cs, SqlActExtraCommand.cs, SqlActExtraCommand.FormulaDeletion.cs, SqlSchema32ActChargeChecks.cs, existing extra Act source tests and docs; no shared extra R03.04, no special/stage forms R06/R07, no UI redesign).
+
 15.12.2026 — S-01 R52.04 PARTIAL: read-only schema preflight отклоняет гипотетические identity indexes и IGNORE_DUP_KEY на проверяемых таблицах. [58dd79c5](https://github.com/xBonkx/CsharpGMC/commit/58dd79c594b039395dd73859629edea646546144), [78ae9fc7](https://github.com/xBonkx/CsharpGMC/commit/78ae9fc7916e2c97d5a8abf2670b9f999599d8c5); 9 source/16 JS checks, 2/2 main blobs; SDK/xUnit/restored SQL/WPF не выполнялись. Claim снят. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026 — IN PROGRESS / CLAIM: R62.06 — s01-chat-admission-transport-2203 (main; SqlWriteClientAdmission.cs, SqlWriteClientAdmissionTests.cs; transport admission and reconnect, no shell or writer adapter changes).
