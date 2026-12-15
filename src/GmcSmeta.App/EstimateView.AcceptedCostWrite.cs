@@ -8,7 +8,7 @@ public partial class EstimateView
     // Admission still requires the active page. Only already accepted immutable queue entries
     // may outlive navigation; their SQL writers retain the original CAS/permission checks.
     private bool AcceptedCostWriteCurrent(int contract, string connection, UndoManager? undo) =>
-        _contractId == contract && _sqlConnectionString == connection && EstimateWriteStateCurrent() &&
+        _scopedReadNonce is null && _contractId == contract && _sqlConnectionString == connection && EstimateWriteStateCurrent() &&
         ReferenceEquals(undo, MainWindow.Undo) && _saveClosingHost is MainWindow host &&
         host.OwnsAcceptedCostWrite(this, contract, _objectId);
 
