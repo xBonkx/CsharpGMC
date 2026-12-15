@@ -164,6 +164,22 @@ public sealed class CostSummaryAmountsTests
         Assert.Equal(6m, snapshot.Amounts.OtherCost);
         Assert.Equal(7m, snapshot.Amounts.OtherSell);
         Assert.Equal(first.Amounts, CostSummaryAmounts.PrepareSnapshot(first).Amounts);
+        Assert.Equal(snapshot.Data.Rows.Count(r => r.NoCost), snapshot.NoCost);
+
+        // A missing-price flag can change without changing any contribution.
+        var flags = snapshot.Data with { Rows = CostRowPreview.MapSelected(snapshot.Data.Rows,
+            new HashSet<long> { 4999 }, r => r.Id, r => r with { NoCost = !r.NoCost }) };
+        var flagDelta = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot, flags));
+        Assert.Same(snapshot.Amounts, flagDelta.Amounts);
+        Assert.True(flagDelta.Exact);
+        Assert.Equal(flags.Rows.Count(r => r.NoCost), flagDelta.NoCost);
+        Assert.NotEqual(snapshot.NoCost, flagDelta.NoCost);
+        var copiedFlags = flags with { Rows = flags.Rows.ToArray() };
+        var unprovenFlags = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot, copiedFlags));
+        Assert.False(unprovenFlags.Exact);
+        Assert.Same(snapshot.Amounts, unprovenFlags.Amounts);
+        Assert.Equal(flagDelta.NoCost, unprovenFlags.NoCost);
+        Assert.Equal(flagDelta.NoCost, CostSummaryAmounts.PrepareSnapshot(flags).NoCost);
         var verified = snapshot.Data with { };
         var rebased = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot, verified));
         Assert.Same(snapshot.Amounts, rebased.Amounts);
@@ -237,12 +253,19 @@ public sealed class CostSummaryAmountsTests
             [("Материалы", 2m, 3m, "mat"), ("Работы", 4m, 5m, "works"),
              ("Транспорт", 6m, 7m, "trans"), ("Прочие", 10m, 0m, "other")], [], 123m);
         var snapshot = CostSummaryAmounts.PrepareSnapshot(original);
+        Assert.Equal(5000, rows.Visits);
+        Assert.Equal(0, snapshot.NoCost);
+        rows.Visits = 0;
+        Assert.Equal(snapshot.Amounts, CostSummaryAmounts.CalculateForTotals(original, default, out var missing));
+        Assert.Equal(snapshot.NoCost, missing);
+        Assert.Equal(5000, rows.Visits);
         rows.Visits = 0;
         var next = original with { Extra = [("Работы", 8m, 9m, "works"), ("Транспорт", 0m, 7m, "trans"),
             ("Непредвиденные", 15m, 0m, "reserve"), ("Материалы", 3m, 4m, "mat")], SmrContract = 456m };
         var updated = Assert.IsType<CostSummaryAmounts.Snapshot>(CostSummaryAmounts.TryUpdateSnapshot(snapshot, next));
         Assert.Equal(0, rows.Visits);
         Assert.True(updated.Exact);
+        Assert.Equal(snapshot.NoCost, updated.NoCost);
         Assert.Equal(456m, updated.Amounts.DocumentWorkSell);
         Assert.Equal(next.Amounts, updated.Amounts);
         Assert.Equal(original.Amounts, snapshot.Amounts);
