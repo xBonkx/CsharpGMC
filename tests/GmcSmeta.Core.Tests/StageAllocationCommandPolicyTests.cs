@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -15,6 +16,14 @@ public sealed class StageAllocationCommandPolicyTests
         Assert.NotNull(StageAllocationCommandPolicy.PrepareQuantity(1, 0, 1m, null).Error);
         Assert.NotNull(StageAllocationCommandPolicy.PrepareQuantity(1, 2, -0.000001m, null).Error);
         Assert.NotNull(StageAllocationCommandPolicy.PrepareQuantity(1, 2, NumberText.MaxNumber + 1m, null).Error);
+
+        // A single display unit or a hidden native FLOAT difference must
+        // still run the scoped commitment check; legacy epsilon stays intact.
+        Assert.False(SqlServerStages.ScopedRootQuantityChanges(SqlWriteValue.From(3d), 3m));
+        Assert.True(SqlServerStages.ScopedRootQuantityChanges(SqlWriteValue.From(3d), 3.000001m));
+        Assert.True(SqlServerStages.ScopedRootQuantityChanges(SqlWriteValue.From(3.0000001d), 3m));
+        Assert.True(SqlServerStages.ScopedRootQuantityChanges(SqlWriteValue.From(null), 3m));
+        Assert.False(StageMutationPolicy.ChangesQuantity(3m, 3.000001m));
     }
 
     [Fact]
