@@ -6,7 +6,7 @@
 
 16.12.2026 — R06.04 CODE DONE (статическая сверка, без сборки/тестов): точная сырая запись ks3_optional_deductions:v1 (удержания) входит в снимок и дайджест КС-3 и сверяется ordinal до/после DML и бизнес-аудита наряду с opening marker; лишнего SQL-запроса нет, парсер общий. a6a4ef9a. Этапные формы остаются в R07.03/R07.05, живая приёмка R65–R76; сборка/xUnit/SQL/WPF не выполнялись; рабочая БД/версия/релиз без изменений.
 
-16.12.2026 — IN PROGRESS / CLAIM: R56.04 — s01-r5604-generated-proof-1612-c71e (main; SqlWriteGeneratedIds.cs one mandatory SqlExcelAppendCommand.cs caller signature update, and existing generated identity regression only; exact bounded generated ID artifact and result shape; no DDL, activation, schema review, attachment/service owner changes or live SQL).
+16.12.2026 — IN PROGRESS / CLAIM: R56.04 — s01-r5604-generated-proof-1612-c71e (main; SqlWriteGeneratedIds.cs one mandatory SqlExcelAppendCommand.cs caller signature update, SqlRootPositionInsertCommand.cs and its existing Core/Pilot regression (protected generated root/component receipt only), and existing generated identity regression; exact bounded generated ID artifact and result shape; no DDL, activation, schema review, attachment/service owner changes or live SQL).
 
 16.12.2026 — R63.07 PARTIAL / RELEASED (s01-r6307-reference-publish-1612-0710-c4a9): [PR #190](https://github.com/xBonkx/CsharpGMC/pull/190) merged `ed0e5c9f`; legacy Company/Tags revision consumed before dispatch and cleared on denied read/require, no SQL/scoped changes. 10/10 source checks, SDK/xUnit/CI/live SQL/WPF unavailable. [Критерии и остаток](docs/S1_REMAINING_STEPS_20261214.md).
 
