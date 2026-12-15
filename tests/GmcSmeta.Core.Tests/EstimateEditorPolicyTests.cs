@@ -80,7 +80,7 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("requireInEstimate: true", owner);
         Assert.Contains("if (_serverConflict) RunRequestedRefreshNow();", owner);
         Assert.Contains("originals.AdditionalText[(row.Id, field)]", owner);
-        Assert.Contains("SqlSchema32NoteCommand.CreateGroup", owner);
+        Assert.Contains("SqlSchema32NoteCommand.CreateEstimateColor", owner);
         Assert.Contains("await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds, CanApply)", Source("EstimateView.TemporaryView.cs"));
         Assert.Contains("originals.Numbers.ContainsKey((row.Id, field))", owner);
         Assert.Contains("SqlSchema32NoteCommand.Create", owner);
@@ -157,6 +157,8 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("noteOnly ? SqlPositionFeedFields.Note", owner);
         Assert.Contains("(!_inlineStagesOn || field == \"note\" && ScopedInlineNoteReady)", owner);
         Assert.Contains("ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null)", owner);
+        Assert.Contains("ScopedInlineNoteReady && _scopedCells is { } originals", owner);
+        Assert.Contains("prepared.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true }) &&", financial);
         Assert.Contains("_stageEditSession is null", owner);
         Assert.Contains("_scopedCellBurst is { Running: false, StageSnapshot: not null }", owner);
         var stageMode = Source("EstimateView.InlineStages.cs");

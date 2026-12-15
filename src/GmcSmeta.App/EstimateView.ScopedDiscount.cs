@@ -288,6 +288,8 @@ public partial class EstimateView
             _scopedCursor is not { IsPartial: false } cursor) return false;
         var steps = undo ? _scopedUndo : _scopedRedo;
         if (steps.Count == 0) return false;
+        if (steps[^1].Command.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true } &&
+            !ScopedInlineNoteReady) return false;
         if (estimate.Locked && (steps[^1].Command.Adapter switch
         {
             SqlPurchasePriceKeyCommand number => SqlPositionNumericPolicy.RequiresUnsigned(number.Field),
@@ -318,16 +320,20 @@ public partial class EstimateView
                 var nonce = _scopedReadNonce;
                 var connection = _sqlConnectionString;
                 var mode = _visibleEstimateMode;
+                var inlineStages = _inlineStagesOn;
+                var stageSnapshot = inlineStages ? _inlineStagesData : null;
                 var session = _scopedSession;
                 var paletteOperation = Guid.NewGuid();
                 bool Current() => ScopedHistoryReady(undo) && ReferenceEquals(snapshot, _estimate) &&
                     ReferenceEquals(cursor, _scopedCursor) && nonce == _scopedReadNonce &&
                     connection == _sqlConnectionString && mode == _visibleEstimateMode &&
+                    inlineStages == _inlineStagesOn &&
+                    ReferenceEquals(stageSnapshot, _inlineStagesOn ? _inlineStagesData : null) &&
                     ReferenceEquals(previous.Command, (undo ? _scopedUndo : _scopedRedo)[^1].Command);
                 await RunScopedPalettePreparationAsync(
                     () => PrepareInverse(palette.CreateInverse(session, previous.Result, paletteOperation)), Current,
                     command => SubmitScopedEstimateAsync(command, undo ? "Отмена цвета" : "Повтор цвета",
-                        "cost_color", command.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1,
+                        "cost_color", "Точная операция истории цвета (не повторять как одну заливку).", undo ? -1 : 1,
                         recoveryPositions: command.Intent.Changes.Select(change => change.Target.Id).ToArray()));
                 return;
             }
@@ -517,7 +523,8 @@ public partial class EstimateView
         _scopedWritePending = true;
         var pending = Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // structural financial edit: full reload
-        if (_inlineStagesOn && (IsScopedStageCommand(prepared.Adapter) || prepared.Adapter is SqlPositionOrderCommand) &&
+        if (_inlineStagesOn && (IsScopedStageCommand(prepared.Adapter) || prepared.Adapter is SqlPositionOrderCommand ||
+                prepared.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true }) &&
             (prepared.Adapter is not SqlStageRestoreCommand stage || stage.AffectsLiveContract(_contractId)))
         {
             _stageReadbackRequired = true;

@@ -24,6 +24,8 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.Contains("var nonce = _scopedReadNonce;", guard);
         Assert.Contains("nonce == _scopedReadNonce", guard);
         Assert.Contains("ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells)", guard);
+        Assert.Contains("inlineStages == _inlineStagesOn", guard);
+        Assert.Contains("ReferenceEquals(stageSnapshot, _inlineStagesOn ? _inlineStagesData : null)", guard);
         Assert.Contains("if (nonce is not null)", guard);
         Assert.DoesNotContain("if (_scopedReadNonce is not null)", guard);
         Assert.Contains("EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid)", guard);

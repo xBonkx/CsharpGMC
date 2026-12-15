@@ -503,7 +503,7 @@ public partial class EstimateView
 
     private bool ScopedColorReady(EstimateDocument snapshot, IReadOnlyList<long> ids) =>
         !snapshot.Locked && ScopedEstimateReady(snapshot) && _visibleEstimateMode == "estimate" &&
-        !_inlineStagesOn && _scopedCells is { } originals &&
+        ScopedInlineNoteReady && _scopedCells is { } originals &&
         ids.Count is >= 1 and <= SqlNoteWriteBatchAdapter.MaxEstimateColorPositions &&
         ids.All(id => originals.AdditionalText.ContainsKey((id, "cost_color")));
 
@@ -531,7 +531,10 @@ public partial class EstimateView
             // Preparation failure is not an unknown SQL COMMIT. Preserve
             // the exact selected input, without dispatch or a journal fence.
             if (ids.Count != 0)
+            {
                 _cellRecovery.RecordFailure(_cellRecovery.Begin(ids, "cost_color", color, "Цвет строк"), false, ex.Message);
+                if (!_detached) AttachSaveCloseGuard();
+            }
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();
         }

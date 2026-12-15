@@ -464,6 +464,8 @@ public partial class EstimateView
         var nonce = _scopedReadNonce;
         var cursor = _scopedCursor;
         var originals = _scopedCells;
+        var inlineStages = _inlineStagesOn;
+        var stageSnapshot = inlineStages ? _inlineStagesData : null;
         var groupKeys = selection.Where(row => row.IsGroup).Select(row => row.GroupKey)
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var systemIds = selection.Where(row => row.IsSystem && !row.IsTypeHeader)
@@ -473,6 +475,8 @@ public partial class EstimateView
         bool Current() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
             contract == _contractId && connection == _sqlConnectionString && revision == _serverRevision &&
             nonce == _scopedReadNonce &&
+            inlineStages == _inlineStagesOn &&
+            ReferenceEquals(stageSnapshot, _inlineStagesOn ? _inlineStagesData : null) &&
             (nonce is null || ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells)) &&
             selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids);
         bool CanApply() => ids.Length > 0 && Current() &&
