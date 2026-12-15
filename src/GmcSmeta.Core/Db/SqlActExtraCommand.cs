@@ -730,7 +730,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Не подтверждена строка доппозиции.");
         var lines=original.Lines.ToDictionary(line=>line.PositionId,
             line=>(QtyFormula:line.Formula,Qty:Money.FromDouble(line.Qty)));
-        return ActCommandPolicy.PlanFormulaUpdates(lines,sources,positionId,qty,formula);
+        try { return ActCommandPolicy.PlanFormulaUpdates(lines,sources,positionId,qty,formula); }
+        catch(Exception ex) when(ex is InvalidOperationException or FormatException or OverflowException or ArgumentException)
+        { throw new SqlWriteDependencyException("Недопустимый граф формулы доппозиции."); }
     }
 
     internal static SqlActExtraCommand SetQuantity(string nonce,Original original,long positionId,decimal qty,Guid operation,Guid session,
