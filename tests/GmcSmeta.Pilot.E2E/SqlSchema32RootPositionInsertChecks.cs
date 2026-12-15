@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 internal static class SqlSchema32RootPositionInsertChecks
@@ -112,6 +113,52 @@ internal static class SqlSchema32RootPositionInsertChecks
         Check(Execute(retired).State==SqlWriteExecutionState.Rejected &&
               Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>redo.ReadCreatedId(conn,tx,ct),default))==newId,
               "Old inverse affected the regenerated own root.");
+        // Use the same native displayed Snapshot as EstimateView, not an
+        // empty-section capture or a freshly substituted writer baseline.
+        SqlRootPositionInsertCommand.Original CaptureDisplayed() =>
+            Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var document=EstimateReader.LoadSqlAsync(conn,checked((int)target.Contract),ct,tx,
+                    includeDiscount:true,captureNativeSectionOrders:true).GetAwaiter().GetResult();
+                return SqlRootPositionInsertCommand.ReadDisplayedSections(conn,tx,document,ct)[target.Section];
+            },default));
+        var existing=CaptureDisplayed();
+        var sibling=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,existing,Guid.NewGuid(),owner,afterId:newId);
+        var siblingResult=Execute(sibling);
+        Check(SqlWriteReceipt.IsConfirmed(owner,sibling.Intent,siblingResult),"Insertion into populated section failed.");
+        var siblingId=Await(sibling.ResolveConfirmedNativeIdAsync(cs,owner,siblingResult,displayed));
+        Check(siblingId>0 && siblingId!=newId,"Sibling physical ID was not unique.");
+        var beforeComponent=CaptureDisplayed();
+        var staleComponent=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,beforeComponent,Guid.NewGuid(),peer,
+            afterId:newId,parentPositionId:newId);
+        var component=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,beforeComponent,Guid.NewGuid(),owner,
+            afterId:newId,parentPositionId:newId);
+        var componentResult=Execute(component);
+        Check(SqlWriteReceipt.IsConfirmed(owner,component.Intent,componentResult),"Component insertion failed.");
+        var childId=Await(component.ResolveConfirmedNativeIdAsync(cs,owner,componentResult,displayed));
+        var afterComponent=CaptureDisplayed().Members!;
+        Check(childId>0 && childId!=newId && childId!=siblingId &&
+            afterComponent.Single(e=>e.Id==childId).ParentId==newId &&
+            afterComponent.Single(e=>e.Id==childId).Order==1 &&
+            afterComponent.Single(e=>e.Id==siblingId).Order==2 &&
+            afterComponent.Single(e=>e.Id==newId).Order==0,
+            "Component parent or shifted native order differed from the displayed insertion plan.");
+        Check(Execute(staleComponent).State==SqlWriteExecutionState.Rejected,
+            "Stale component insertion was not rejected.");
+        var componentUndo=component.CreateUndo(owner,componentResult,Guid.NewGuid(),childId);
+        var componentRemoved=Execute(componentUndo);
+        Check(SqlWriteReceipt.IsConfirmed(owner,componentUndo.Intent,componentRemoved) &&
+            CaptureDisplayed().Members!.SequenceEqual(beforeComponent.Members!),
+            "Own component removal did not restore exact surrounding native order.");
+        var componentRedo=componentUndo.CreateRedo(owner,componentRemoved,Guid.NewGuid());
+        var componentRedone=Execute(componentRedo);
+        Check(SqlWriteReceipt.IsConfirmed(owner,componentRedo.Intent,componentRedone),
+            "Own component redo failed.");
+        var newChildId=Await(componentRedo.ResolveConfirmedNativeIdAsync(cs,owner,componentRedone,displayed));
+        Check(newChildId>0 && newChildId!=childId &&
+            CaptureDisplayed().Members!.Single(e=>e.Id==newChildId).ParentId==newId,
+            "Component redo reused an old physical ID or changed its parent.");
+
         var poisonId=ids[Poison];
         var poisonBaseline=Await(SqlRootPositionInsertCommand.CaptureOwnedSchema32Async(cs,nonce,poisonId.Contract,poisonId.Section));
         var poisoned=Command(Poison,owner);
@@ -137,7 +184,7 @@ internal static class SqlSchema32RootPositionInsertChecks
             trigger.ExecuteNonQuery();
             var refused=false;
             try { _=poisoned.Apply(conn,fault,poisoned.Intent); }
-            catch(SqlWriteDependencyException ex) when(ex.Message=="The root owner changed after insertion.")
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Inserted position or surrounding native hierarchy changed.")
             { refused=true; }
             finally { fault.Rollback(); }
             Check(refused,"Post-audit collateral write escaped native verification.");
@@ -167,11 +214,39 @@ internal static class SqlSchema32RootPositionInsertChecks
             trigger.ExecuteNonQuery();
             var refused=false;
             try { _=duplicate.Apply(conn,fault,duplicate.Intent); }
-            catch(InvalidDataException ex) when(ex.Message=="Ambiguous root insertion ID.") { refused=true; }
+            catch(InvalidDataException ex) when(ex.Message=="Ambiguous position insertion ID.") { refused=true; }
             finally { fault.Rollback(); }
             Check(refused,"Duplicate audit marker was hidden by the join to a native root.");
         }
 
+        // A post-audit dependent row is not part of a blank creation receipt.
+        var linked=Command(Poison,owner);
+        var linkedPrepared=SqlWriteExecutor.Prepare(linked.Intent,linked);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var journal=SqlWritePreparation.Read(conn,fault,linkedPrepared.ExecutionScope,linkedPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(journal.State==SqlWriteJournalState.NotRecorded,"Dependent-row test required a new exact insertion.");
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.[{Trigger}] ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    INSERT dbo.procurement(position_id,cost_price)
+                    SELECT i.entity_id,123
+                    FROM inserted i JOIN dbo.contracts c ON c.id=i.contract_id AND c.object_id=i.object_id
+                    WHERE c.name=N'S1 R36 collateral audit' AND i.entity=N'position' AND i.action=N'create';
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=linked.Apply(conn,fault,linked.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Missing exact created position ID.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Unexpected procurement dependency was accepted as a blank position receipt.");
+        }
         var after=Await(SqlRootPositionInsertCommand.CaptureOwnedSchema32Async(cs,nonce,poisonId.Contract,poisonId.Section));
         Check(after==poisonBaseline,"Poisoned header amount survived rollback.");
         var audit=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
