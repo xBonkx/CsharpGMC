@@ -114,6 +114,18 @@ public sealed class SqlWriteFeedCheckpointTests
         Assert.False(previous.IsCompletedContinuationOf(partial));
         Assert.False(previous.IsCompletedContinuationOf(null));
 
+        // A full reload does not make expired or incomplete local history
+        // reusable, even when the adapter-kind probe was skipped.
+        var current = new SqlWriteFeedCursor(epoch, 21, 2, 123);
+        Assert.False(SqlFeedSnapshot.CannotRetainHistory(current, null, 11));
+        Assert.False(SqlFeedSnapshot.CannotRetainHistory(current, previous, 10));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, previous, 11));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, partial, 2));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, new(epoch, 22, 2, 123), 2));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, new(epoch, 10, 3, 123), 3));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, new(epoch, 10, 2, 124), 2));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(current, new(Guid.NewGuid(), 10, 2, 123), 2));
+
         var next = new SqlWriteFeedCursor(epoch, 11, 2, 123);
         SqlWriteNotification Event(SqlWriteTarget target, long version = 11) =>
             new(Guid.NewGuid(), Guid.NewGuid(), epoch, new string('A', 64), version, [target]);
