@@ -261,7 +261,10 @@ public partial class ProcurementPane
                     ? await SqlServerProcurement.ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token, displayed, fullCursor)
                     : pending is { Command.Adapter: SqlServerProcurement.OwnedExtraDelete deletion, Result: { } deleted }
                         ? await SqlServerProcurement.ReadOwnedExtraDeletionAsync(_connectionString, nonce, _contractId, deletion, deleted, token, displayed, fullCursor)
-                        : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed, historyBasis: fullCursor)
+                        : pending is { Command.Adapter: SqlServerProcurement.OwnedLinkedNoteCreate linked, Result: { } linkedResult }
+                            ? await SqlServerProcurement.ReadOwnedLinkedNoteCreationAsync(_connectionString, nonce, _contractId, linked,
+                                linkedResult, token, displayed, fullCursor)
+                            : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed, historyBasis: fullCursor)
                 : null);
             if (!CanPublishScopedReload()) return false;
             if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
@@ -398,9 +401,10 @@ public partial class ProcurementPane
                 CompleteScopedBuyReadback(pending, pendingContinuation && !scoped!.HistoryLost, matches);
             }
             else if (!preserveStatus)
-                FooterText.Text = scoped is null ? "" : scoped.Originals.Count == 0
-                    ? "S-01: просмотр; запись для этого состава ещё не допущена."
-                    : "S-01: доступны проверенные поля существующих строк.";
+                FooterText.Text = scoped is null ? "" :
+                    scoped.LinkedNoteOriginals.Count > 0 ? "S-01: доступно первое примечание для допущенных позиций без закупки." :
+                    scoped.Originals.Count == 0 ? "S-01: просмотр; запись для этого состава ещё не допущена." :
+                    "S-01: доступны проверенные поля существующих строк.";
             UpdateScopedBuyGrid();
             if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();
             return true;

@@ -196,8 +196,7 @@ internal static class SqlFeedSnapshot
     {
         RequireSnapshot(conn, tx);
         using var command = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
-        var manifest = SqlWriteProtocolAdmission.BindAdapterManifest(command,
-            SqlWriteProtocolAdmission.Fixture32Kinds.ToArray(), requireDisabled: false);
+        var manifest = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command);
         command.CommandText = "SELECT CASE WHEN (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate +
             ") AND (@needNote=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@note AND protocol_version=2 AND enabled=1))" +
             " AND (@needNumeric=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@numeric AND protocol_version=2 AND enabled=1))" +

@@ -36,4 +36,54 @@ public sealed class SqlFixtureAdapterManifestTests
             SqlWriteProtocolAdmission.BindAdapterManifest(rejected, ["KIND_A"], requireDisabled));
         Assert.Empty(rejected.Parameters);
     }
+
+    [Fact]
+    public void RuntimeBindsPreviousKeysPlusExactlyOneVersionedBinaryExtension()
+    {
+        using var command = new SqlCommand();
+        var sql = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command);
+        var extension = SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind;
+        var prior = SqlWriteProtocolAdmission.Fixture32Kinds.Where(k => k != extension).ToArray();
+        Assert.Equal(43, command.Parameters["@manifestKindCount"].Value);
+        Assert.Equal(prior, Enumerable.Range(0, 43)
+            .Select(i => (string)command.Parameters["@manifestKind" + i].Value!));
+        // A same-count rename/replacement must not silently redefine the installed 43-key contract.
+        var sortedPrior = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", prior.Order(StringComparer.Ordinal)));
+        Assert.Equal("c4342f9785a6ffaaa49f20b0a1531b17c720273adf9572f7c06f70f6db37255d",
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sortedPrior)));
+        Assert.Equal(45, command.Parameters.Count); // 43 keys, one count, one extension
+        var extensionParameter = command.Parameters["@manifestLinkedNoteKind"];
+        Assert.Equal(System.Data.SqlDbType.NVarChar, extensionParameter.SqlDbType);
+        Assert.Equal(64, extensionParameter.Size);
+        Assert.Equal(extension, extensionParameter.Value);
+        Assert.StartsWith("(SELECT COUNT(*) FROM sys.columns", sql);
+        Assert.Contains("=(@manifestKindCount + CASE WHEN EXISTS", sql);
+        Assert.Contains("WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestLinkedNoteKind)", sql);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestLinkedNoteKind)", sql);
+        Assert.Contains("THEN 1 ELSE 0 END)", sql);
+        Assert.Contains("expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind)", sql);
+        Assert.DoesNotContain("enabled=0", sql);
+    }
+
+    [Fact]
+    public void NewInstallStillRequiresAll44DisabledAndNewWritesRequireExplicitEnabledKind()
+    {
+        using var installer = new SqlCommand();
+        var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
+        var installSql = SqlWriteProtocolAdmission.BindAdapterManifest(installer, kinds, requireDisabled: true);
+        Assert.Equal(44, installer.Parameters["@manifestKindCount"].Value);
+        Assert.EndsWith("WHERE protocol_version=2 AND enabled=0)", installSql);
+        Assert.DoesNotContain("@manifestLinkedNoteKind", installSql);
+        using var writer = new SqlCommand();
+        var extension = SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind;
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), extension,
+            [new(new(SqlWriteEntity.Position, 1, "procurement_note_create"), SqlWriteValue.From(null), SqlWriteValue.From("x"))],
+            protocolEpoch: Guid.NewGuid());
+        SqlWriteProtocolAdmission.AppendEnter(writer, intent, schema32FixtureNonce: Guid.NewGuid().ToString("N"));
+        Assert.Contains("@manifestLinkedNoteKind", writer.CommandText);
+        Assert.Contains("WHERE kind=@kind AND protocol_version=2 AND enabled=1", writer.CommandText);
+        Assert.Contains("DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)",
+            writer.CommandText);
+        Assert.Equal(extension, writer.Parameters["@kind"].Value);
+    }
 }

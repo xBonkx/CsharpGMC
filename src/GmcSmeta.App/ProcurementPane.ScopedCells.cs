@@ -52,12 +52,33 @@ public partial class ProcurementPane
         return column is { } f && basis.Originals.TryGetValue((row.PositionId, f), out original);
     }
 
+    private bool CanStartLinkedNoteCell => CanStartScopedBuyAction &&
+        _scopedBuySnapshot is { LinkedNoteOriginals.Count: > 0 };
+
+    private bool TryGetLinkedNoteOriginal(ProcurementPreviewRow row, string field,
+        out SqlServerProcurement.LinkedNoteOriginal? original)
+    {
+        original = null;
+        return field == "note" && CanStartLinkedNoteCell && CurrentBuyingRow(row) &&
+            _scopedBuySnapshot is { } basis &&
+            basis.LinkedNoteOriginals.TryGetValue(row.PositionId, out original) &&
+            original.Nonce == _scopedBuyNonce && ReferenceEquals(original.Row, row.SnapshotRow);
+    }
+
+    private bool TrySubmitLinkedNote(SqlServerProcurement.LinkedNoteOriginal original, string input)
+    {
+        if (!CanStartLinkedNoteCell || _scopedBuySnapshot is not { } basis) return false;
+        var command = SqlServerProcurement.OwnedLinkedNoteCreate.Prepare(_scopedBuyNonce!, basis,
+            original, Guid.NewGuid(), _scopedBuySession, input);
+        return command is null || SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis);
+    }
+
     private void UpdateScopedBuyGrid()
     {
         if (_scopedBuyNonce is not null)
         {
             BuyGrid.IsReadOnly = _batchBusy || _pendingScopedBuy is not null ||
-                _scopedBuySnapshot is not { Originals.Count: > 0 };
+                _scopedBuySnapshot is not ({ Originals.Count: > 0 } or { LinkedNoteOriginals.Count: > 0 });
             UpdateScopedSupplierButton();
             UpdateScopedBuyDetailControls();
         }
@@ -93,8 +114,9 @@ public partial class ProcurementPane
         int direction = 0, ScopedBuyHistory? historySource = null)
     {
         var structural = command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit;
-        if (!(structural ? CanStartScopedExtraDeletion : CanStartScopedBuyCell) || !ReferenceEquals(basis, _scopedBuySnapshot) ||
-            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit) ||
+        var linkedNote = command.Adapter is SqlServerProcurement.OwnedLinkedNoteCreate;
+        if (!(structural ? CanStartScopedExtraDeletion : linkedNote ? CanStartLinkedNoteCell : CanStartScopedBuyCell) || !ReferenceEquals(basis, _scopedBuySnapshot) ||
+            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit or SqlServerProcurement.OwnedLinkedNoteCreate) ||
             command.Intent.ClientSessionId != _scopedBuySession || command.Intent.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
             basis.Cursor.IsPartial || _scopedBuyHistoryCursor is not { IsPartial: false } observed ||
             !observed.IsCompletedContinuationOf(basis.Cursor) ||
@@ -494,6 +516,8 @@ public partial class ProcurementPane
             return deletion.MatchesReadback(current, _scopedBuySession, result);
         if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraCreate creation)
             return creation.MatchesReadback(current, _scopedBuySession, result);
+        if (pending.Command.Adapter is SqlServerProcurement.OwnedLinkedNoteCreate linked)
+            return linked.MatchesReadback(current, _scopedBuySession, result);
         return ScopedBuyFieldsMatch(pending.Command, result, current, requireAll: true);
     }
 

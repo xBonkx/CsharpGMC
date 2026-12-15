@@ -268,6 +268,7 @@ public static partial class SqlServerProcurement
     {
         public bool CanWrite { get; init; }
         public CellWriteBaseline? WriteBaseline { get; init; }
+        internal string? LinkedNoteNonce { get; init; }
     }
 
     /// <summary>
@@ -351,6 +352,9 @@ public static partial class SqlServerProcurement
         internal (Guid OperationId, long? PositionId)? ConfirmedExtraCreation { get; init; }
         internal (Guid OperationId, bool NativeAbsent)? ConfirmedExtraDeletion { get; init; }
         internal bool HistoryLost { get; init; }
+        internal ImmutableDictionary<long, LinkedNoteOriginal> LinkedNoteOriginals { get; init; } =
+            ImmutableDictionary<long, LinkedNoteOriginal>.Empty;
+        internal Guid? ConfirmedLinkedNoteCreation { get; init; }
     }
 
     // All screen data and SQL-native editable originals originate in this
@@ -398,13 +402,16 @@ public static partial class SqlServerProcurement
                 }
             }
         }
+        var linkedNotes = projectionAdmitted && snapshot.LinkedNoteNonce is { } nonce
+            ? ReadLinkedNoteOriginals(conn, tx, contractId, cursor, snapshot.Rows, nonce, ct)
+            : ImmutableDictionary<long, LinkedNoteOriginal>.Empty;
         var suppliers = originals.Count == 0 ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, ct);
         ct.ThrowIfCancellationRequested();
         if (day != DateTime.Today)
             throw new SqlWriteDependencyException("Дата изменилась во время загрузки закупок.");
-        return new ScopedBuySnapshot(snapshot with { CanWrite = originals.Count != 0, Rows = snapshot.Rows.ToImmutableList() },
+        return new ScopedBuySnapshot(snapshot with { CanWrite = originals.Count != 0 || linkedNotes.Count != 0, Rows = snapshot.Rows.ToImmutableList() },
             cursor, originals.ToImmutable(), suppliers, contractId, snapshot.CanWrite, projectionAdmitted)
-            { HistoryLost = historyLost };
+            { HistoryLost = historyLost, LinkedNoteOriginals = linkedNotes };
     }
 
     internal sealed record ScopedBuyDelta(IReadOnlyList<BuyRow> Rows,
@@ -533,12 +540,15 @@ public static partial class SqlServerProcurement
                 !TryPlanOwnedBuyFeed(basis, page, out var ids, ct))
                 return Full(page.RequiresResync && page.Reason != "CompleteWindowBudgetExceeded");
             // The database's updateability can change without a journal row.
-            using (var scope = new SqlCommand(BuyWriteScope, conn, tx))
+            using (var scope = new SqlCommand(OwnedBuyWriteScope, conn, tx))
             {
                 scope.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
                 using var registration = SqlReadCancellation.Register(scope, ct);
-                var rawScope = SqlReadCancellation.Scalar(scope, ct);
-                if (rawScope is not int scopeValue || (scopeValue == 1) != basis.WriteScope) return Full();
+                bool scopeChanged;
+                using (var reader = SqlReadCancellation.ExecuteReader(scope, ct))
+                    scopeChanged = !reader.Read() || SqlFlag.Read(reader, 0) != basis.WriteScope ||
+                        ReadLinkedNoteNonce(reader) != basis.Snapshot.LinkedNoteNonce || reader.Read() || reader.NextResult();
+                if (scopeChanged) return Full();
             }
             var admitted = basis.WriteScope && basis.Snapshot.Rows.Count <= SqlFeedSnapshot.MaxLargeRows &&
                 SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct);
@@ -662,7 +672,9 @@ public static partial class SqlServerProcurement
         IReadOnlyList<BuyRow> rows;
         IReadOnlyList<SystemChoice> systems;
         bool editable;
-        using (var cmd = new SqlCommand(BuyRowsQuery(0, includeProcurementIdentity) + ";\n" + SystemChoicesQuery + ";\n" + BuyWriteScope, conn, tx))
+        string? linkedNoteNonce;
+        using (var cmd = new SqlCommand(BuyRowsQuery(0, includeProcurementIdentity) + ";\n" + SystemChoicesQuery + ";\n" +
+            (includeProcurementIdentity ? OwnedBuyWriteScope : BuyWriteScope), conn, tx))
         {
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var registration = SqlReadCancellation.Register(cmd, token);
@@ -676,17 +688,28 @@ public static partial class SqlServerProcurement
             if (!reader.NextResult() || !reader.Read())
                 throw new InvalidOperationException("Документ закупок не найден.");
             editable = SqlFlag.Read(reader, 0);
+            linkedNoteNonce = includeProcurementIdentity ? ReadLinkedNoteNonce(reader) : null;
             if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначный снимок закупок.");
         }
         token.ThrowIfCancellationRequested();
-        return new BuySnapshot(rows, systems, "", day) { CanWrite = editable };
+        return new BuySnapshot(rows, systems, "", day) { CanWrite = editable, LinkedNoteNonce = linkedNoteNonce };
     }
 
-    private const string BuyWriteScope = "SELECT CASE WHEN c.locked=0 AND ISNULL(c.stage_rest,0)=0 " +
+    private static string? ReadLinkedNoteNonce(IDataRecord reader)
+    {
+        if (reader.IsDBNull(1)) return null;
+        var nonce = reader.GetString(1);
+        return SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) ? nonce :
+            throw new InvalidDataException("Invalid linked procurement fixture owner.");
+    }
+
+    private const string BuyWriteScopeValue = "SELECT CASE WHEN c.locked=0 AND ISNULL(c.stage_rest,0)=0 " +
         "AND ISNULL(o.archived,0)=0 AND " +
         "CONVERT(nvarchar(60),DATABASEPROPERTYEX(DB_NAME(),'Updateability'))=N'READ_WRITE' " +
-        "THEN 1 ELSE 0 END " +
-        "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id";
+        "THEN 1 ELSE 0 END ";
+    private const string BuyWriteScopeFrom = " FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id";
+    private const string BuyWriteScope = BuyWriteScopeValue + BuyWriteScopeFrom;
+    private const string OwnedBuyWriteScope = BuyWriteScopeValue + LinkedNoteAdmissionColumn + BuyWriteScopeFrom;
 
     // Common text budget for the bounded owned BuyRows projection and
     // supplier-request proof. Include every string read by MapBuyRow.

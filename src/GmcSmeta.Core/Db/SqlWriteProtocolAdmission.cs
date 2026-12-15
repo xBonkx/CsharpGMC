@@ -50,7 +50,7 @@ internal static class SqlWriteProtocolAdmission
             // The executor already checked actual fixture provenance before
             // journal lookup. Check the reviewed schema and manifest here, too.
             AppendRequireFixture32Schema(command);
-            command.CommandText += "IF NOT (" + BindAdapterManifest(command, Fixture32Kinds.ToArray(), requireDisabled: false) +
+            command.CommandText += "IF NOT (" + BindSchema32RuntimeManifest(command) +
                 ") THROW 51006,'Schema32 adapter manifest is not admitted',1; ";
         }
         // A compound adapter cannot silently re-enable a disabled constituent.
@@ -70,10 +70,12 @@ internal static class SqlWriteProtocolAdmission
                     parameter + " AND protocol_version=2 AND enabled=1) THROW 51006,'Constituent write adapter is not admitted',1; ";
             }
         }
-        command.CommandText += """
-            IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)
-              THROW 51006,'Write adapter is not admitted',1;
-            """ +
+        var exactLinkedNoteKind = intent.Kind == SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind
+            ? " AND DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)"
+            : "";
+        command.CommandText +=
+            "IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1" +
+            exactLinkedNoteKind + ") THROW 51006,'Write adapter is not admitted',1; " +
             "IF NOT " + SqlWriteProtocolSchema.ActiveTrackingPredicate + " THROW 51006,'Journal tracking admission changed',1; " +
             "IF NOT (" + CompleteGuardCoveragePredicate + ") THROW 51006,'Write guard coverage or metadata visibility changed',1; " +
             """
@@ -97,6 +99,7 @@ internal static class SqlWriteProtocolAdmission
         { SqlPurchasePriceKeyCommand.FixtureKind, adapter => (adapter as SqlPurchasePriceKeyCommand)?.FixtureNonce },
         { SqlProcurementFieldCommand.FixtureKind, adapter => (adapter as SqlProcurementFieldCommand)?.FixtureNonce },
         { SqlServerProcurement.OwnedExtraDelete.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedExtraDelete)?.FixtureNonce },
+        { SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedLinkedNoteCreate)?.FixtureNonce },
         { SqlServerProcurement.OwnedExtraCreate.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedExtraCreate)?.FixtureNonce },
         { SqlServerProcurement.OwnedExtraEdit.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedExtraEdit)?.FixtureNonce },
         { SqlServerProcurement.OwnedSheetInvoiceWrite.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedSheetInvoiceWrite)?.FixtureNonce },
@@ -153,7 +156,24 @@ internal static class SqlWriteProtocolAdmission
     // Reuse the installer's exact binary set proof at runtime. Disabled
     // registered kinds remain valid read-only capabilities, but a missing,
     // extra, aliased or wrong-version row is not a complete manifest.
-    internal static string BindAdapterManifest(SqlCommand command, IReadOnlyList<string> kinds, bool requireDisabled)
+    internal static string BindAdapterManifest(SqlCommand command, IReadOnlyList<string> kinds, bool requireDisabled) =>
+        BindAdapterManifest(command, kinds, requireDisabled, allowLinkedNoteExtension: false);
+
+    private static readonly string[] Schema32PreviousKinds = Fixture32.Keys
+        .Where(kind => kind != SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind).ToArray();
+
+    // Exactly the previous 43 keys or those same keys plus the one reviewed
+    // extension. Do not silently widen this compatibility rule on later additions.
+    internal static string BindSchema32RuntimeManifest(SqlCommand command)
+    {
+        if (Schema32PreviousKinds.Length != 43 || Fixture32.Count != 44 ||
+            !Fixture32.ContainsKey(SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind))
+            throw new InvalidOperationException("Re-review the exact schema32 runtime manifest versions.");
+        return BindAdapterManifest(command, Schema32PreviousKinds, requireDisabled: false, allowLinkedNoteExtension: true);
+    }
+
+    private static string BindAdapterManifest(SqlCommand command, IReadOnlyList<string> kinds,
+        bool requireDisabled, bool allowLinkedNoteExtension)
     {
         if (kinds.Count is < 1 or > 512) throw new ArgumentOutOfRangeException(nameof(kinds));
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -168,7 +188,19 @@ internal static class SqlWriteProtocolAdmission
             command.Parameters.Add(parameter, SqlDbType.NVarChar, 64).Value = kinds[index];
             values[index] = "(" + parameter + ")";
         }
-        return NativeAdapterRegistryPredicate + " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=@manifestKindCount AND " +
+        var exactCount = "@manifestKindCount";
+        if (allowLinkedNoteExtension)
+        {
+            // Complete binary coverage of the prior set plus total cardinality
+            // excludes extra/duplicate rows, even if they do not have version 2.
+            // Only a binary-exact version-2 extension may increase the count.
+            command.Parameters.Add("@manifestLinkedNoteKind", SqlDbType.NVarChar, 64).Value =
+                SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind;
+            exactCount = "(@manifestKindCount + CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters " +
+                "WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestLinkedNoteKind) " +
+                "AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestLinkedNoteKind)) THEN 1 ELSE 0 END)";
+        }
+        return NativeAdapterRegistryPredicate + " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=" + exactCount + " AND " +
             "NOT EXISTS(SELECT DATALENGTH(expected.kind),CONVERT(varbinary(128),expected.kind) FROM (VALUES " +
             string.Join(",", values) + ") expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind) " +
             "FROM dbo.gmc_write_adapters WHERE protocol_version=2" + (requireDisabled ? " AND enabled=0" : "") + ")";

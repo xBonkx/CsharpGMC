@@ -882,7 +882,7 @@ public partial class ProcurementPane : UserControl
 
     private sealed record BuyEditSnapshot(ProcurementPreviewRow Row, DataGridColumn Column, string Field,
         string Revision, int Attachment, int Generation, string Text, decimal? Cost, DateTime? Due, string Stage,
-        SqlProcurementFieldOriginal? ScopedOriginal = null);
+        SqlProcurementFieldOriginal? ScopedOriginal = null, SqlServerProcurement.LinkedNoteOriginal? LinkedNote = null);
     private BuyEditSnapshot? _buyEditSnapshot;
 
     private void BuyGrid_PreparingCellForEdit(object sender, DataGridPreparingCellForEditEventArgs e)
@@ -900,13 +900,15 @@ public partial class ProcurementPane : UserControl
     private void BuyGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         _buyEditSnapshot = null;
-        if (!(CanStartOperation || CanEditQueuedBuyCells || CanStartScopedBuyCell) ||
+        if (!(CanStartOperation || CanEditQueuedBuyCells || CanStartScopedBuyCell || CanStartLinkedNoteCell) ||
             e.Row.Item is not ProcurementPreviewRow row || !CurrentBuyingRow(row) || row.SnapshotRow is null)
         { e.Cancel = true; return; }
         var field = Field(e.Column);
         if (field is null) { e.Cancel = true; return; }
         SqlProcurementFieldOriginal? scopedOriginal = null;
-        if (_scopedBuyNonce is not null && !TryGetScopedBuyOriginal(row, field, out scopedOriginal))
+        SqlServerProcurement.LinkedNoteOriginal? linkedNote = null;
+        if (_scopedBuyNonce is not null && !TryGetScopedBuyOriginal(row, field, out scopedOriginal) &&
+            !TryGetLinkedNoteOriginal(row, field, out linkedNote))
         {
             e.Cancel = true;
             SetStatus("S-01: эта строка или поле пока доступны только для чтения.");
@@ -925,7 +927,7 @@ public partial class ProcurementPane : UserControl
         };
         _buyEditSnapshot = new BuyEditSnapshot(row, e.Column, field, _revision,
             _attachmentGeneration, _reloadGeneration, scopedOriginal is null ? original.Trim() : original,
-            row.CostValue, row.DueOn?.Date, row.Stage, scopedOriginal);
+            row.CostValue, row.DueOn?.Date, row.Stage, scopedOriginal, linkedNote);
     }
 
     private static T? FindVisualChild<T>(DependencyObject root) where T : DependencyObject
@@ -950,7 +952,7 @@ public partial class ProcurementPane : UserControl
         if (e.Row.Item is not ProcurementPreviewRow row) return;
         var field = Field(e.Column);
         if (field is null) return;
-        if (!(CanStartOperation || CanEditQueuedBuyCells || CanStartScopedBuyCell) || _buyEditSnapshot is not { } original ||
+        if (!(CanStartOperation || CanEditQueuedBuyCells || CanStartScopedBuyCell || CanStartLinkedNoteCell) || _buyEditSnapshot is not { } original ||
             !ReferenceEquals(original.Row, row) || !ReferenceEquals(original.Column, e.Column) ||
             original.Field != field || original.Revision != _revision ||
             original.Attachment != _attachmentGeneration || original.Generation != _reloadGeneration ||
@@ -979,6 +981,24 @@ public partial class ProcurementPane : UserControl
         // every explicit change is compared to the captured native value.
         if (_scopedBuyNonce is not null)
         {
+            if (original.LinkedNote is { } linked)
+            {
+                if (!TryGetLinkedNoteOriginal(row, field, out var currentLink) || !ReferenceEquals(linked, currentLink))
+                { e.Cancel = true; return; }
+                try
+                {
+                    if (!TrySubmitLinkedNote(linked, rawInput)) { e.Cancel = true; return; }
+                }
+                catch (Exception ex)
+                {
+                    e.Cancel = true;
+                    SetStatus("Неверная правка: " + ex.Message);
+                    return;
+                }
+                _buyEditSnapshot = null;
+                _buyEditorElement = null;
+                return;
+            }
             if (original.ScopedOriginal is not { } exact ||
                 !TryGetScopedBuyOriginal(row, field, out var current) || !ReferenceEquals(exact, current))
             { e.Cancel = true; return; }
