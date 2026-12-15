@@ -219,6 +219,18 @@ public sealed class SqlActExtraDeleteQuantityTests
         var after = new SqlActExtraCommand.FormulaDeletionEvidence(
             [shared with { Qty = 13.375d }], [signedPeer, plainPeer], [41], null);
         plan.RequireAfter(after);
+        Assert.True(SqlActExtraCommand.SameFormulaEvidence(after,after with {}));
+        Assert.False(SqlActExtraCommand.SameFormulaEvidence(after,null));
+        foreach(var changed in new[]
+        {
+            signedPeer with {Line=signedPeer.Line with {Price=Math.BitIncrement(15d)}},
+            signedPeer with {Line=signedPeer.Line with {WorkPrice=BitConverter.Int64BitsToDouble(long.MinValue)}}
+        })
+        {
+            var stale=after with {Peers=[changed,plainPeer]};
+            Assert.False(SqlActExtraCommand.SameFormulaEvidence(after,stale));
+            Assert.Throws<InvalidDataException>(()=>plan.RequireAfter(stale));
+        }
         Assert.Throws<InvalidDataException>(() => plan.RequireAfter(after with
         {
             Peers = [signedPeer with { Signed = false }, plainPeer]
