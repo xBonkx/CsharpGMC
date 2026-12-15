@@ -81,6 +81,7 @@ internal static class SqlSchema32FinancialSnapshotChecks
         var startup = Await(Workspace.ReadOwnedStartupNavigationAsync(cs, nonce, snapshot.Cursor.ProtocolEpoch, default));
         var refreshed = Await(Workspace.ReadOwnedNavigationAsync(cs, nonce, displayed: startup.Cursor));
         Check(startup.Cursor.IsCompletedContinuationOf(snapshot.Cursor) &&
+            refreshed.Cursor.IsCompletedContinuationOf(startup.Cursor) &&
             startup.Objects.SequenceEqual(refreshed.Objects) && startup.Documents.SequenceEqual(refreshed.Documents) &&
             startup.Documents.Any(d => d.Id == contract) &&
             startup.Documents.Any(d => d.Id == linkedContract) &&
