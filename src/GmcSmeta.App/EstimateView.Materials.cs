@@ -1200,15 +1200,23 @@ public partial class EstimateView
             FlushMaterialsCellFilter();
         }));
         var scoped = _scopedMaterialsEditor;
-        _scopedMaterialsEditor = null;
-        if (e.EditAction != DataGridEditAction.Commit) return;
+        if (e.EditAction != DataGridEditAction.Commit)
+        {
+            _scopedMaterialsEditor = null;
+            return;
+        }
         if (scoped is not null || _scopedReadNonce is not null)
         {
             e.Cancel = scoped is null || e.Row.Item is not MaterialsRow scopedRow ||
                 MaterialsEditorTextBox(e.EditingElement) is not { } scopedEditor ||
                 !TrySubmitScopedMaterialsCell(scoped, scopedRow, e.Column, scopedEditor.Text);
+            // WPF keeps the same editor alive after a canceled commit. Keep
+            // its original intent context too, so correction of invalid input
+            // needs no new baseline. A stale context still fails every guard.
+            if (!e.Cancel) _scopedMaterialsEditor = null;
             return;
         }
+        _scopedMaterialsEditor = null;
         if (!MaterialsCellReady) { e.Cancel = true; return; }
         if (e.Row.Item is not MaterialsRow row) return;
         if (row.IsSystemHeader) { e.Cancel = true; return; }
