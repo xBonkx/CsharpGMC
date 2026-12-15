@@ -86,6 +86,32 @@ class CoverageChecks(unittest.TestCase):
     def test_deferred_has_explicit_exclusion(self):
         self.assertEqual(coverage.rule_for(method("Db/Store", file="src/GmcSmeta.Core/Db/SqlServerPto.cs"))[3], "X-DEFERRED")
 
+    def test_false_positive_exceptions_are_exact_and_fail_closed(self):
+        for (file, owner), tables in coverage.FALSE_POSITIVE_EVIDENCE.items():
+            with self.subTest(owner=owner):
+                item = method(owner, "SqlWriteLiteralCandidate", file=file)
+                item["Evidence"][0]["Name"] = "DML"
+                item["DirectTables"] = list(tables)
+                # Source line shifts are not changes to the reviewed evidence.
+                item["Evidence"][0]["Line"] = 999
+                code, result = self.generate([item])
+                self.assertEqual(code, 0)
+                self.assertEqual(next(csv.DictReader(io.StringIO(result)))["Assignment"], "X-FALSEPOSITIVE")
+
+                # A real execution API must never be swallowed by this exception.
+                item["Evidence"].append({"Line": 1000, "Kind": "ExecuteNonQuery", "Name": "ExecuteNonQuery"})
+                self.assertEqual(self.generate([item], existing="previous report"), (1, "previous report"))
+                item["Evidence"].pop()
+                item["DirectTables"] = ["positions"]
+                self.assertEqual(self.generate([item], existing="previous report"), (1, "previous report"))
+                item["DirectTables"] = list(tables)
+                item["Owner"] = owner.split("(")[0] + "(int changed)"
+                self.assertEqual(self.generate([item]), (1, None))
+
+        # In particular, a new writer in the updater file is not automatically excluded.
+        self.assertEqual(self.generate([method("UpdateRestartCoordinator/FutureWriter()",
+            "ExecuteNonQuery", file="src/GmcSmeta.App/UpdateRestartCoordinator.cs")]), (1, None))
+
     def test_empty_legal_agreement_owners_are_bounded(self):
         for name, members in (
             ("SqlEmptyObjectAgreementCreate", ("Apply", "VerifyCreated")),
