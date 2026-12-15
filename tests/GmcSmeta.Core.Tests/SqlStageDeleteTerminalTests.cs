@@ -21,6 +21,48 @@ public sealed class SqlStageDeleteTerminalTests
     }
 
     [Theory]
+    [InlineData("SqlStageDeleteCommand.cs", "current.ExpectedParts", "expectedTrashId: trash")]
+    [InlineData("SqlStageRestoreCommand.cs", "current.ExpectedParts.Select", "ReceiptValue(c.Target.Field, after)")]
+    public void LifecycleApplyRequiresEachProjectedPartButLaterReadbackDoesNot(
+        string file, string expected, string terminal)
+    {
+        var source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Source())!, file));
+        var apply = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var parent = source.IndexOf("RequireCanonicalParentMoney(", apply, StringComparison.Ordinal);
+        var proofEnd = source.IndexOf(");", parent, StringComparison.Ordinal);
+        var terminalCheck = source.IndexOf(terminal, parent, StringComparison.Ordinal);
+        Assert.True(parent > apply && proofEnd > parent && terminalCheck > proofEnd);
+        Assert.Contains(expected, source[parent..proofEnd]);
+        Assert.DoesNotContain("current.ExpectedParts", source[..apply]);
+    }
+
+    [Theory]
+    [InlineData("exact")]
+    [InlineData("opposing-smr")]
+    [InlineData("opposing-transport")]
+    [InlineData("wrong-id")]
+    [InlineData("missing-zero-part")]
+    [InlineData("extra-zero-part")]
+    public void ParentProofRejectsDifferentTypedPartsWithIdenticalTotals(string fault)
+    {
+        SqlServerStages.ParentMoneyPart[] projected = [new(10, 100.12m, 17.50m), new(20, 200.01m, 23m), new(30, 0m, 0m)];
+        SqlServerStages.ParentMoneyPart[] actual = fault switch
+        {
+            "opposing-smr" => [projected[0] with { Smr = 100.13m }, projected[1] with { Smr = 200m }, projected[2]],
+            "opposing-transport" => [projected[0] with { Transport = 17.49m }, projected[1] with { Transport = 23.01m }, projected[2]],
+            "wrong-id" => [projected[0], projected[1] with { Id = 21 }, projected[2]],
+            "missing-zero-part" => projected[..2],
+            "extra-zero-part" => [.. projected, new(40, 0m, 0m)],
+            _ => projected.ToArray()
+        };
+        Assert.Equal(SqlServerStages.TotalParentMoney(projected), SqlServerStages.TotalParentMoney(actual));
+        if (fault == "exact")
+            SqlStageTargetCommand.RequireProjectedParentParts(actual, projected);
+        else
+            Assert.Throws<SqlWriteDependencyException>(() => SqlStageTargetCommand.RequireProjectedParentParts(actual, projected));
+    }
+
+    [Theory]
     [InlineData("exact")]
     [InlineData("wrong-returned-id")]
     [InlineData("wrong-joined-id")]

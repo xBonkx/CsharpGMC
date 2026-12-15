@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Demo;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -56,6 +58,59 @@ internal static class SqlWorkspaceStartupAdmission
     {
         if (expected == Guid.Empty || expected != actual)
             throw new InvalidOperationException("The selected S-01 protocol epoch is no longer admitted.");
+    }
+
+    // A detached, same-fixture startup snapshot, not an open transport.
+    // Keep creation private: a caller cannot supply a cursor or replace the
+    // target after admission. The probe must not become a shell launch token.
+    internal sealed class OwnedStartupLease
+    {
+        private OwnedStartupLease(string connectionString, string nonce, SqlWriteFeedCursor cursor,
+            IReadOnlyList<ObjectRow> objects, IReadOnlyList<DocRow> documents, string installDirectory)
+        {
+            ConnectionString = connectionString;
+            Nonce = nonce;
+            Cursor = cursor;
+            Objects = objects;
+            Documents = documents;
+            InstallDirectory = installDirectory;
+        }
+
+        internal string ConnectionString { get; }
+        internal string Nonce { get; }
+        internal SqlWriteFeedCursor Cursor { get; }
+        internal IReadOnlyList<ObjectRow> Objects { get; }
+        internal IReadOnlyList<DocRow> Documents { get; }
+        internal string InstallDirectory { get; }
+
+        internal static async Task ReadForProbeAsync(string connectionString, string nonce, Guid expectedEpoch,
+            CancellationToken token) =>
+            _ = await ReadNavigationAsync(connectionString, nonce, expectedEpoch, token).ConfigureAwait(false);
+
+        internal static async Task<OwnedStartupLease> ReadForShellAsync(string connectionString, string nonce,
+            Guid expectedEpoch, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var installDirectory = DemoMode.RequireOwnedShellInstallation(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.ProcessPath, AppContext.BaseDirectory);
+            var navigation = await ReadNavigationAsync(connectionString, nonce, expectedEpoch, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return new OwnedStartupLease(connectionString, nonce, navigation.Cursor,
+                navigation.Objects.AsReadOnly(), navigation.Documents.AsReadOnly(), installDirectory);
+        }
+
+        private static async Task<(List<ObjectRow> Objects, List<DocRow> Documents, SqlWriteFeedCursor Cursor)>
+            ReadNavigationAsync(string connectionString, string nonce, Guid expectedEpoch, CancellationToken token)
+        {
+            var navigation = await Workspace.ReadOwnedStartupNavigationAsync(connectionString, nonce, expectedEpoch, token)
+                .ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            RequireEpoch(expectedEpoch, navigation.Cursor.ProtocolEpoch);
+            if (navigation.Cursor.IsPartial)
+                throw new InvalidDataException("A complete owned startup cursor is required.");
+            return navigation;
+        }
     }
 
     // Projection and its proof must be obtained in the same owned Snapshot.

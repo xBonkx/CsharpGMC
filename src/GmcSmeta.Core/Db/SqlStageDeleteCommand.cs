@@ -16,7 +16,8 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
 
     internal sealed record Context(SqlStageTargetCommand.Original Financial,
         SqlStageCreationCommand.Original Group, string? RestDigest,
-        decimal ParentSmrAfter, decimal ParentTransportAfter);
+        decimal ParentSmrAfter, decimal ParentTransportAfter,
+        IReadOnlyList<SqlServerStages.ParentMoneyPart> ExpectedParts);
     internal sealed record Original(Context Context, SqlServerTrash.StageDeletionProof Proof);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
@@ -86,10 +87,11 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
                 finance.Parts.Single(p => p.Id == rest.Id), stageId, null, token);
             parts = parts.Select(p => p.Id == rest.Id ? projected : p);
         }
-        var expected = SqlServerStages.TotalParentMoney(parts);
+        var expectedParts = Array.AsReadOnly(parts.ToArray());
+        var expected = SqlServerStages.TotalParentMoney(expectedParts);
         var restDigest = rest is null ? null :
             SqlStageCreationCommand.ReadRestDigest(conn, tx, fullId, token, includeExistingRest: true);
-        return new(finance, group, restDigest, expected.Smr, expected.Transport);
+        return new(finance, group, restDigest, expected.Smr, expected.Transport, expectedParts);
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, long stageId,
@@ -221,7 +223,7 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
                 throw new InvalidDataException("Изменены посторонние денежные данные этапа.");
         }
         if (refreshParent)
-            SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, h.FullId, after, default);
+            SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, h.FullId, after, default, current.ExpectedParts);
         var digest = ReadDeletionProof(conn, tx, default, expectedTrashId: trash);
         return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
             c.Target.Field switch

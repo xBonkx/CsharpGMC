@@ -1,6 +1,6 @@
 using System.IO;
 using GmcSmeta.Core.Db;
-using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Demo;
 
 namespace GmcSmeta.App;
 
@@ -27,8 +27,19 @@ internal static class OwnedWorkspaceStartupProbe
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             // Exercise the real navigation projection rather than an admission-only
             // callback. The result is detached and no window or legacy connection opens.
-            _ = Workspace.ReadOwnedStartupNavigationAsync(connectionString, nonce!, epoch, timeout.Token)
-                .GetAwaiter().GetResult();
+            var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (DemoMode.IsOwnedShellInstallation(localData, Environment.ProcessPath, AppContext.BaseDirectory))
+            {
+                // Exercise shell composition in a real isolated install without
+                // starting WPF. A mixed installation cannot fall back to probing.
+                _ = SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForShellAsync(connectionString, nonce!, epoch, timeout.Token)
+                    .GetAwaiter().GetResult();
+            }
+            else
+            {
+                SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForProbeAsync(connectionString, nonce!, epoch, timeout.Token)
+                    .GetAwaiter().GetResult();
+            }
             Console.WriteLine("PASS owned_schema32_startup_admission");
             return 0;
         }

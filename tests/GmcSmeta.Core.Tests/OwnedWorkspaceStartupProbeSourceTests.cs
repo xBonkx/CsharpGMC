@@ -1,3 +1,4 @@
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Demo;
 
 namespace GmcSmeta.Core.Tests;
@@ -14,7 +15,7 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         Assert.True(startup.IndexOf("return RunApplication();", StringComparison.Ordinal) > gate);
         var probe = Source("OwnedWorkspaceStartupProbe.cs");
         var parse = probe.IndexOf("SqlWorkspaceStartupAdmission.TryParseOwnedProbe", StringComparison.Ordinal);
-        var admission = probe.IndexOf("Workspace.ReadOwnedStartupNavigationAsync(connectionString, nonce!, epoch, timeout.Token)", StringComparison.Ordinal);
+        var admission = probe.IndexOf("SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForProbeAsync(connectionString, nonce!, epoch, timeout.Token)", StringComparison.Ordinal);
         Assert.True(parse >= 0 && admission > parse);
         Assert.DoesNotContain("new MainWindow", probe);
         Assert.DoesNotContain("SqlServerDatabase.Open(", probe);
@@ -98,7 +99,8 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
     public void ProbeWaitsForOwnedSnapshotTransportCleanupBeforeReportingSuccess()
     {
         var probe = Source("OwnedWorkspaceStartupProbe.cs");
-        AssertOrdered(probe, "ReadOwnedStartupNavigationAsync(", ".GetAwaiter().GetResult();",
+        AssertOrdered(probe, "DemoMode.IsOwnedShellInstallation(", "ReadForShellAsync(",
+            ".GetAwaiter().GetResult();", "else", "ReadForProbeAsync(", ".GetAwaiter().GetResult();",
             "PASS owned_schema32_startup_admission");
         var snapshot = Source("SqlPositionFeedBootstrap.cs", "GmcSmeta.Core", "Db");
         var worker = snapshot.IndexOf("internal static T RunOwnedSchema32OnWorker<T>", StringComparison.Ordinal);
@@ -111,6 +113,61 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
             "SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);",
             "var result = read(conn, tx, token);", "token.ThrowIfCancellationRequested();",
             "tx.Commit();", "token.ThrowIfCancellationRequested();", "return result;");
+    }
+
+    [Fact]
+    public void ShellAdmissionCannotReadBeforeIsolatedInstallationOrLoseInitialCursor()
+    {
+        var admission = Source("SqlWorkspaceStartupAdmission.cs", "GmcSmeta.Core", "Db");
+        AssertOrdered(admission, "ReadForShellAsync(", "RequireOwnedShellInstallation(",
+            "await ReadNavigationAsync(connectionString, nonce, expectedEpoch, token)",
+            "token.ThrowIfCancellationRequested();", "return new OwnedStartupLease(connectionString, nonce, navigation.Cursor");
+        AssertOrdered(admission, "ReadNavigationAsync(string connectionString, string nonce, Guid expectedEpoch",
+            "Workspace.ReadOwnedStartupNavigationAsync(connectionString, nonce, expectedEpoch, token)",
+            "token.ThrowIfCancellationRequested();", "RequireEpoch(expectedEpoch, navigation.Cursor.ProtocolEpoch);",
+            "navigation.Cursor.IsPartial", "return navigation;");
+        Assert.DoesNotContain("AppConfig", admission);
+        Assert.DoesNotContain("Environment.GetEnvironmentVariable", admission);
+    }
+
+    [Fact]
+    public void IsolatedInstallRejectsMissingMixedAndCrossVersionExecutable()
+    {
+        var local = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "s01-rejected"));
+        var owned = Path.Combine(local, "GMC-Smeta-Demo", "CSharp", "owned-s01", "apps");
+        var office = Path.Combine(local, "office", "app.exe");
+        var install = Path.Combine(owned, "candidate");
+        var missing = Path.Combine(install, "app.exe");
+        Assert.Throws<InvalidOperationException>(() =>
+            DemoMode.RequireOwnedShellInstallation(local, office, install));
+        Assert.Throws<InvalidOperationException>(() =>
+            DemoMode.RequireOwnedShellInstallation(local, missing, Path.Combine(local, "office")));
+        Assert.Throws<InvalidOperationException>(() =>
+            DemoMode.RequireOwnedShellInstallation(local, missing, Path.Combine(owned, "other")));
+        Assert.Throws<InvalidOperationException>(() =>
+            DemoMode.RequireOwnedShellInstallation(local, missing, install));
+    }
+
+    [Fact]
+    public void IsolatedInstallAdmitsItsOwnExecutable()
+    {
+        var local = Directory.CreateTempSubdirectory("gmc-s01-");
+        try
+        {
+            var install = local.CreateSubdirectory(Path.Combine("GMC-Smeta-Demo", "CSharp", "owned-s01", "apps", "candidate"));
+            var exe = Path.Combine(install.FullName, "app.exe");
+            File.WriteAllBytes(exe, []);
+            Assert.Equal(install.FullName, DemoMode.RequireOwnedShellInstallation(local.FullName, exe, install.FullName));
+        }
+        finally { local.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task CancelledShellStartupRejectsBeforeProfileAndTransport()
+    {
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForShellAsync(
+                "not a connection string", "", Guid.Empty, new CancellationToken(canceled: true)));
     }
 
     private static void AssertOrdered(string source, params string[] tokens)

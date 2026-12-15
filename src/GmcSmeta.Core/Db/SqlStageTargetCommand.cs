@@ -560,9 +560,12 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     }
 
     // Shared for target and lifecycle receipts, on the caller's transaction.
-    // Check current contributions, not stale peer values; sum-only needs no SQL.
+    // Later readback checks current contributions, not stale peer values. Lifecycle
+    // Apply can also prove its projected parts so compensating drift cannot
+    // pass just because the aggregate stayed the same. Sum-only needs no SQL.
     internal static void RequireCanonicalParentMoney(SqlConnection conn, SqlTransaction tx,
-        long fullId, NativeMoney current, CancellationToken token)
+        long fullId, NativeMoney current, CancellationToken token,
+        IEnumerable<SqlServerStages.ParentMoneyPart>? projected = null)
     {
         if (!current.Mode.Equals(SqlWriteValue.From("sum")) ||
             !current.Stages.Any(s => !s.Rest && s.Target.Value is not null))
@@ -577,9 +580,17 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                     Amount(s.Smr), Amount(s.Transport)));
         token.ThrowIfCancellationRequested();
         var parent = SqlServerStages.TotalParentMoney(parts);
+        if (projected is not null) RequireProjectedParentParts(parts, projected);
         if (!current.Smr.Equals(SqlWriteValue.From((double)parent.Smr)) ||
             !current.Transport.Equals(SqlWriteValue.From((double)parent.Transport)))
             throw new SqlWriteDependencyException("Денежные итоги полного КП не совпадают с расчётом этапов.");
+    }
+
+    internal static void RequireProjectedParentParts(IEnumerable<SqlServerStages.ParentMoneyPart> actual,
+        IEnumerable<SqlServerStages.ParentMoneyPart> projected)
+    {
+        if (!actual.SequenceEqual(projected))
+            throw new SqlWriteDependencyException("Изменились вклады этапов в денежные итоги полного КП.");
     }
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(

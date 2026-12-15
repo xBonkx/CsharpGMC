@@ -22,7 +22,8 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         string Name, string Mode, decimal Smr, decimal Transport, string Digest, long? AgreementId);
     internal sealed record Original(Snapshot Snapshot, SqlStageCreationCommand.Original Group,
         SqlStageTargetCommand.NativeMoney Money, IReadOnlyList<SqlServerStages.ParentMoneyPart> Parts,
-        string DistributionDigest, decimal ParentSmrAfter, decimal ParentTransportAfter);
+        string DistributionDigest, decimal ParentSmrAfter, decimal ParentTransportAfter,
+        IReadOnlyList<SqlServerStages.ParentMoneyPart> ExpectedParts);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
     private readonly bool refreshParent;
@@ -124,9 +125,10 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
             var restoredSmr = ReadSnapshotSmr(conn, tx, root, stage, snapshot, token);
             expectedParts = expectedParts.Append(new(snapshot.OldId, restoredSmr, snapshot.Transport));
         }
-        var expected = SqlServerStages.TotalParentMoney(expectedParts);
+        var projectedParts = Array.AsReadOnly(expectedParts.ToArray());
+        var expected = SqlServerStages.TotalParentMoney(projectedParts);
         var distribution = SqlStageCreationCommand.ReadRestDigest(conn, tx, snapshot.FullId, token, includeExistingRest: true);
-        return new(snapshot, group, money, parts, distribution, expected.Smr, expected.Transport);
+        return new(snapshot, group, money, parts, distribution, expected.Smr, expected.Transport, projectedParts);
 
         decimal Amount(string field) => stage.GetProperty(field).ValueKind == JsonValueKind.Null
             ? 0m : Money.FromDouble(stage.GetProperty(field).GetDouble());
@@ -310,7 +312,8 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
                 throw new InvalidDataException("Изменены посторонние денежные данные при восстановлении.");
         }
         if (refreshParent)
-            SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, s.FullId, after, default);
+            SqlStageTargetCommand.RequireCanonicalParentMoney(conn, tx, s.FullId, after, default,
+                current.ExpectedParts.Select(p => p.Id == s.OldId ? p with { Id = restored.Id } : p).OrderBy(p => p.Id));
         // ReadRestoredId already proved absence of this exact trash entry in
         // the same transaction. Use one receipt mapping for Apply and UI readback.
         return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,

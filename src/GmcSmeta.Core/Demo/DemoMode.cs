@@ -90,6 +90,22 @@ public static class DemoMode
             throw new InvalidOperationException("В тестовой установке S-01 обычный запуск запрещён.");
     }
 
+    internal static string RequireOwnedShellInstallation(string localData, string? executable, string? baseDirectory)
+    {
+        if (!Path.IsPathFullyQualified(localData) || executable is null || baseDirectory is null)
+            throw new InvalidOperationException("An isolated owned S-01 installation is required.");
+        // Unlike the denial gate, positive admission requires BOTH paths
+        // and must reject symlinks, junctions and alternate path spellings.
+        var root = OwnedShellRoot(localData);
+        if (!IsUnredirectedProfilePath(root, executable) || !IsUnredirectedProfilePath(root, baseDirectory))
+            throw new InvalidOperationException("An isolated owned S-01 installation is required.");
+        var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDirectory));
+        if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(executable)), directory, StringComparison.Ordinal) ||
+            !File.Exists(executable) || !Directory.Exists(directory))
+            throw new InvalidOperationException("The owned executable and assembly must share one installation.");
+        return directory;
+    }
+
     public static bool IsWithin(string root, string? candidate)
     {
         if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root) ||
