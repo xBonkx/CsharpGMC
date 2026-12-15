@@ -104,18 +104,9 @@ public sealed class EstimateTotalsProjectionTests
             [new(20, 2m, 1.005m, 0.125m, false, false)], 1);
         var observed = Totals.CalculateOne(rules, contract, systems,
             [new(20, 7m, 2.015m, 0.55m, false, false)], 1);
-        var lines = new[] {
-            new CostTotalsLine("mat", "Материалы", 80m, original.Materials, false, false),
-            new CostTotalsLine("smr", "СМР", 90m, original.Smr, false, mode == "sum"),
-            new CostTotalsLine("pnr", "ПНР", 2m, 7m, true, true),
-            new CostTotalsLine("trans", "Транспорт", 3m, 5m, true, true),
-            new CostTotalsLine("consumables", "Расходные", 4m, null, true, false),
-            new CostTotalsLine("other", "Прочие", null, null, true, false),
-            new CostTotalsLine("reserve", "Резерв", 6m, null, true, false)
-        };
-        var before = new CostTotalsData(lines, 1, vatTop, original.VatRate,
-            SqlServerCostTotals.DisplayVat(original, vatTop), original.Total, false, mode == "sum")
-            { DiscountPercent = original.DiscountPercent };
+        var before = SqlServerCostTotals.ProjectTotals(
+            new CostSummaryAmounts(80m, 0m, 90m, 0m, 15m, 12m, original.Materials, original.Smr),
+            original, 1, vatTop, false, mode == "sum", 2m, 7m, 3m, 5m, 4m, 0m, 6m);
         var amounts = new CostSummaryAmounts(123.456m, 17m, 234.567m, 40m, 15m, 12m,
             observed.Materials, observed.Smr);
         Assert.True(SqlFinancialArticleSnapshot.SameClientContext(original, observed));
@@ -189,7 +180,7 @@ public sealed class EstimateTotalsProjectionTests
         // rules with fractional articles and explicit NULL/zero display policy.
         var full = SqlServerCostTotals.ProjectTotals(mixedAmounts, mixedDocument, 0,
             vatTop, false, mode == "sum", 2m, 7m, 3m, 5m, 4m, 0m, 6m);
-        Assert.Equal(full.Lines, projected.Lines);
+        Assert.Equal(full.Lines.ToArray(), projected.Lines.ToArray());
         Assert.Equal(full.Total, projected.Total);
         Assert.Equal(full.Vat, projected.Vat);
         Assert.Equal(full.DiscountPercent, projected.DiscountPercent);
