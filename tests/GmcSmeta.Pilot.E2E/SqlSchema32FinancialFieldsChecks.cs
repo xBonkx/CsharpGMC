@@ -96,6 +96,27 @@ internal static class SqlSchema32FinancialFieldsChecks
             cs,nonce,linkedContract,historyRow,screen.Cursor)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult());
         Pass("s1_schema32_procurement_history_batch_parity_and_stale_refusal");
+
+        var multiBasis=SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,percentContract)
+            .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var multiIds=multiBasis.Originals.Values.Where(o=>o.Field==SqlProcurementField.Note)
+            .Select(o=>o.PositionId).Order().ToArray();
+        Check(multiIds.Length==257,"Missing exact two-chunk procurement fixture.");
+        var multiDelta=SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(cs,nonce,percentContract,multiIds,
+            multiBasis.Cursor,multiBasis.Snapshot.Day).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(multiDelta is not null && multiDelta.Rows.Count==257 &&
+            multiDelta.Originals.Count==257*SqlProcurementFeedProjection.FieldGroups.Count &&
+            multiDelta.Originals.All(o=>multiBasis.Originals[(o.PositionId,o.Field)].SameEvidence(o)),
+            "Two-chunk procurement readback lost exact originals.");
+        var multiMerged=SqlServerProcurement.TryMergeOwnedBuyDelta(multiBasis,multiDelta!) ??
+            throw new InvalidOperationException("Complete two-chunk procurement readback refused.");
+        Check(ReferenceEquals(multiMerged.Cursor,multiBasis.Cursor),
+            "Partial readback advanced full-list cursor.");
+        var missingLate=multiIds[..^1].Append(long.MaxValue).ToArray();
+        Check(SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(cs,nonce,percentContract,missingLate,
+            multiBasis.Cursor,multiBasis.Snapshot.Day).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult() is null,
+            "Missing last chunk published a partial procurement readback.");
+        Pass("s1_schema32_procurement_sparse_multichunk_exact_or_no_result");
         // Force two bounded document batches in the same owned Snapshot.
         // Missing high IDs are deliberately synthetic: no fixture writes.
         var rulesParity=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -485,6 +506,13 @@ internal static class SqlSchema32FinancialFieldsChecks
             ReferenceEquals(unaffected,deltaMerged.Originals[(id+1,SqlProcurementField.Note)]) &&
             deltaMerged.Originals[(id,SqlProcurementField.FactCost)].SameEvidence(P(id,SqlProcurementField.FactCost)),
             "Sparse ACK falsely advanced cursor or replaced unrelated evidence.");
+        Check(SqlServerProcurement.TryMergeOwnedBuyDelta(deltaBasis,delta with
+            { Rows=[delta.Rows[0] with { ProcurementId=long.MaxValue }] }) is null &&
+            SqlServerProcurement.TryMergeOwnedBuyDelta(deltaBasis,delta with
+            { Originals=delta.Originals.Skip(1).ToArray() }) is null &&
+            SqlServerProcurement.TryMergeOwnedBuyDelta(deltaBasis,delta with
+            { Originals=delta.Originals.Skip(1).Append(delta.Originals[^1]).ToArray() }) is null,
+            "Sparse ACK published recreated, missing or duplicate native evidence.");
         // A simulated cursor from another journal must return explicit
         // discontinuity, never a publishable sparse delta or a replay.
         var wrongGeneration=new SqlWriteFeedCursor(Guid.NewGuid(),deltaBasis.Cursor.Version,
