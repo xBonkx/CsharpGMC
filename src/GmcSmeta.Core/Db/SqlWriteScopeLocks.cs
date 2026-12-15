@@ -26,10 +26,13 @@ public sealed class SqlWriteScopeLockException : InvalidOperationException
 public static class SqlWriteScopeLocks
 {
     internal const int MaxRequests = 1000;
-    // Explicit, fixture-only palette budget; about 14 exact scopes per
-    // target plus shared owner/system dependencies. No other adapter
-    // may use it and no scope is replaced by a contract-wide exclusive lock.
-    internal const int MaxEstimateColorRequests = 40000;
+    // Explicit fixture-only limit derived from the existing displayed row
+    // bound: <=8 field + 3 position + 2 system + 2 parent scopes per
+    // target, plus shared document/owner and executor prefix. Leave one
+    // spare scope per target; the actual exact canonical count is checked.
+    // Ordinary writers remain at 1000, with no coarse-lock fallback.
+    // This is a correctness bound, NOT a measured server capacity.
+    internal const int MaxEstimateColorRequests = 16 * SqlNoteWriteBatchAdapter.MaxEstimateColorPositions + 64;
     internal const int CompactTransportThreshold = 128;
     internal const int ReservedExecutorRequests = 2; // operation + protocol
     internal const int MaxDomainRequests = MaxRequests - ReservedExecutorRequests;

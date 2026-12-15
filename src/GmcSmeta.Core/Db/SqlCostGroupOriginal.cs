@@ -403,9 +403,15 @@ public sealed class SqlCostGroupOriginal
             throw new InvalidOperationException("Active group evidence transaction required.");
         // The UI's invariant .NET comparison is intentional. SQL collations
         // cannot be assumed equivalent (case, trailing spaces, Unicode).
-        // Read only identity columns, not financial values or document snapshots.
+        // A system-only palette does not depend on names or units of any
+        // row to determine membership. Restrict a single-system selector in
+        // SQL and avoid transferring text for any system-only selector.
+        var colorSystemsOnly = IsOwnedEstimateColor && estimateColorKeys!.Count == 0;
+        var scanSystem = colorSystemsOnly && estimateColorSystems!.Count == 1
+            ? estimateColorSystems.Single() : SystemId;
         using var cmd = new SqlCommand("""
-            SELECT p.id,p.system_id,p.name,p.unit,sup.name,pm.epoch
+            SELECT p.id,p.system_id,
+                CASE WHEN @readNames=1 THEN p.name END,CASE WHEN @readNames=1 THEN p.unit END,sup.name,pm.epoch
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.procurement pr ON @supplierDependent=1 AND pr.position_id=p.id
             LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id
@@ -416,7 +422,8 @@ public sealed class SqlCostGroupOriginal
             ORDER BY p.id;
             """, connection, transaction);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = ContractId;
-        cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = (object?)SystemId ?? DBNull.Value;
+        cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = (object?)scanSystem ?? DBNull.Value;
+        cmd.Parameters.Add("@readNames", SqlDbType.Bit).Value = !colorSystemsOnly;
         cmd.Parameters.Add("@unsigned", SqlDbType.Bit).Value = RequiresUnsigned;
         cmd.Parameters.Add("@supplierDependent", SqlDbType.Bit).Value =
             Mode is SqlCostGroupMode.Supplier or SqlCostGroupMode.SupplierSame;
@@ -443,7 +450,9 @@ public sealed class SqlCostGroupOriginal
                     throw new SqlWriteDependencyException("Group identity text budget exceeded.");
                 return reader.GetString(ordinal);
             }
-            if (!Matches(SqlInteger.ReadInt64(reader, 1), Text(2), Text(3), Text(4))) continue;
+            var system = SqlInteger.ReadInt64(reader, 1);
+            if (!(colorSystemsOnly ? estimateColorSystems!.Contains(system) :
+                Matches(system, Text(2), Text(3), Text(4)))) continue;
             if (index >= expectedIds.Count || expectedIds[index++] != id)
                 throw new SqlWriteDependencyException("Displayed cost group membership changed.");
         }

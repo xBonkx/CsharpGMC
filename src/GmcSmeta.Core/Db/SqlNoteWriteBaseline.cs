@@ -204,9 +204,17 @@ public sealed class SqlNoteWriteBaseline
     };
 
     internal IEnumerable<SqlWriteExpectation> Dependencies(bool requireUnsigned = true, bool requireInEstimate = false,
-        bool requireUnsignedColor = false)
+        bool requireUnsignedColor = false) => PositionDependencies(requireInEstimate).Append(SystemDependency())
+            .Concat(OwnerDependencies(requireUnsigned, requireUnsignedColor));
+
+    private static SqlWriteExpectation Expected(SqlWriteEntity entity, long id, string field, object? value) =>
+        new(new(entity, id, field), SqlWriteValue.From(value));
+
+    // Separate repeated owner/system evidence from per-position originals.
+    // The ordinary path emits the identical sequence; large palettes can
+    // retain shared evidence once without changing canonical fingerprints.
+    internal IEnumerable<SqlWriteExpectation> PositionDependencies(bool requireInEstimate)
     {
-        SqlWriteExpectation Expected(SqlWriteEntity entity, long id, string field, object? value) => new(new(entity, id, field), SqlWriteValue.From(value));
         yield return Expected(SqlWriteEntity.Position, PositionId, "system_id", SystemId);
         yield return new(new(SqlWriteEntity.Position, PositionId, "name"), Name);
         yield return new(new(SqlWriteEntity.Position, PositionId, "unit"), Unit);
@@ -214,7 +222,13 @@ public sealed class SqlNoteWriteBaseline
         yield return Expected(SqlWriteEntity.Position, PositionId, "parent_id", ParentId);
         yield return Expected(SqlWriteEntity.Position, PositionId, "stage_src", StageSourceId);
         if (requireInEstimate || Field is ("cost_note" or "cost_color")) yield return Expected(SqlWriteEntity.Position, PositionId, "out_of_kp", false);
-        yield return Expected(SqlWriteEntity.System, SystemId, "contract_id", ContractId);
+    }
+
+    internal SqlWriteExpectation SystemDependency() =>
+        Expected(SqlWriteEntity.System, SystemId, "contract_id", ContractId);
+
+    internal IEnumerable<SqlWriteExpectation> OwnerDependencies(bool requireUnsigned = true, bool requireUnsignedColor = false)
+    {
         if (NoteOwner is { } owner)
         {
             foreach (var dependency in owner.Dependencies()) yield return dependency;

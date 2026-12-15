@@ -111,7 +111,8 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.Throws<ArgumentException>(() => SqlSchema32NoteCommand.CreateGroup(
             Nonce, TooMany(), operation, session, inputs, Guid.NewGuid()));
         Assert.Equal(SqlNoteWriteBatchAdapter.MaxPositions + 1, count);
-        Assert.Equal(2500, SqlNoteWriteBatchAdapter.MaxEstimateColorPositions);
+        Assert.Equal(GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions,
+            SqlNoteWriteBatchAdapter.MaxEstimateColorPositions);
         Assert.Equal(128, SqlNoteWriteSql.InlineEstimateColorLimit);
         Assert.Throws<ArgumentException>(() => SqlSchema32NoteCommand.CreateEstimateColor(
             Nonce, new SqlNoteWriteBaseline[SqlNoteWriteBatchAdapter.MaxEstimateColorPositions + 1],

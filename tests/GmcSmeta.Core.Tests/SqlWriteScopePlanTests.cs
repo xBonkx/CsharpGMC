@@ -242,9 +242,15 @@ public sealed class SqlWriteScopePlanTests
             Assert.Equal(domain.Requests[index].Key.Resource, (string?)rows[index].Attribute("r"));
             Assert.Equal(1, (int?)rows[index].Attribute("m"));
         }
-        Assert.Throws<SqlWriteDependencyException>(() => new SqlWriteScopePlan(
-            Enumerable.Range(1, SqlWriteScopeLocks.MaxEstimateColorRequests + 1).Select(i => Field(i)),
-            estimateColorSelection: true));
+        // Check the existing full estimate target range without allocating
+        // a synthetic 160k-lock worst-case plan in every offline test run.
+        var fullEstimate = new SqlWriteScopePlan(
+            Enumerable.Range(1, SqlNoteWriteBatchAdapter.MaxEstimateColorPositions)
+                .Select(i => Field(i, "cost_color")), estimateColorSelection: true);
+        SqlWriteScopeLocks.RequireDomainBudget(fullEstimate, estimateColorSelection: true);
+        Assert.Equal(16 * GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions + 64, fullEstimate.RequestLimit);
+        Assert.True(fullEstimate.ConflictsWith(new SqlWriteScopePlan(
+            [Field(SqlNoteWriteBatchAdapter.MaxEstimateColorPositions, "cost_color")])));
     }
 
     [Fact]

@@ -1174,8 +1174,7 @@ internal static class SqlSchema32NoteWriterChecks
                 var ids=new List<long>();
                 using (var reader=command.ExecuteReader())
                     while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
-                Check(ids.Count==SqlNoteWriteBatchAdapter.MaxEstimateColorPositions,
-                    "Missing exact 2500-row palette fixture.");
+                Check(ids.Count==2500,"Missing exact 2500-row palette fixture.");
                 var budget = new SqlFeedProjectionBudget();
                 return ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)
                     .SelectMany(batch => SqlPlainPositionRead.ReadSchema32EstimateColors(connection,transaction,
@@ -1197,13 +1196,22 @@ internal static class SqlSchema32NoteWriterChecks
                 .Single().OriginalNote.Equals(signedMaterialColor.OriginalNote),
             "Signed material color original authorized the estimate palette.");
         var largeColorOriginals=LargeColors();
-        Check(largeColorOriginals.Length==SqlNoteWriteBatchAdapter.MaxEstimateColorPositions &&
+        Check(largeColorOriginals.Length==2500 &&
             largeColorOriginals.Select(o=>o.SystemId).Distinct().Count()==1,"Incomplete full-system palette fixture.");
         var largeColorIds=largeColorOriginals.Select(o=>o.PositionId).ToArray();
         SqlSchema32NoteCommand LargePalette(SqlNoteWriteBaseline[] selected,string color) =>
             SqlSchema32NoteCommand.CreateEstimateColor(nonce,selected,Guid.NewGuid(),session,color,Guid.NewGuid(),[],
                 [largeColorOriginals[0].SystemId]);
         var largePaint=LargePalette(largeColorOriginals,"#E8F0FE");
+        // Factored evidence must match the former complete per-row
+        // canonical evidence exactly, including owner and system originals.
+        var unfactored = largeColorOriginals.SelectMany(o=>o.Dependencies(requireInEstimate:true,
+            requireUnsignedColor:true)).ToHashSet();
+        var factored = largePaint.Intent.Expectations.ToHashSet();
+        Check(unfactored.IsSubsetOf(factored) &&
+            factored.Where(e=>!largePaint.Intent.Changes.Any(c=>c.Target==e.Target) &&
+                e.Target.Field!="display_group").ToHashSet().SetEquals(unfactored),
+            "Factored palette changed canonical dependency evidence.");
         var largePrepared=SqlWriteExecutor.Prepare(largePaint.Intent,largePaint);
         Check(largePrepared.DomainScope.Requests.Count>SqlWriteScopeLocks.MaxDomainRequests &&
             largePrepared.DomainScope.IsEstimateColorSelection,"Large palette did not use exact expanded scopes.");

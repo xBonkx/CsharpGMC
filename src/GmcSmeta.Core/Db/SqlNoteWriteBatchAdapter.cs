@@ -7,10 +7,10 @@ namespace GmcSmeta.Core.Db;
 public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
 {
     public const int MaxPositions = 32;
-    // Owned-palette candidate for a realistic 2500-row estimate. The exact
-    // compact lock plan, payload budget, bounded validation reads and bulk
-    // staging remain separate limits; no split transaction or broad lock.
-    internal const int MaxEstimateColorPositions = 2500;
+    // Use the existing maximum published estimate projection, rather than
+    // imposing an unrelated 2500-row UI limit. The unchanged intent item/
+    // byte budgets and exact scope preflight still apply to every operation.
+    internal const int MaxEstimateColorPositions = GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions;
     internal bool IsEstimateColorSelection { get; }
     public const string CommandKind = "position_notes";
     private readonly SqlNoteWriteBaseline[] originals;
@@ -78,9 +78,25 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         IReadOnlyDictionary<long, SqlWriteValue> desired, Guid? atomicGroupId) =>
         new(operationId, clientSessionId, Kind,
             originals.Select(o => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired[o.PositionId])),
-            originals.SelectMany(o => o.Dependencies(requireInEstimate: o.Schema32Fixture,
-                requireUnsignedColor: IsEstimateColorSelection)).Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
+            Dependencies().Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
             atomicGroupId, originals[0].ProtocolEpoch);
+
+    private IEnumerable<SqlWriteExpectation> Dependencies()
+    {
+        if (!IsEstimateColorSelection)
+            return originals.SelectMany(o => o.Dependencies(requireInEstimate: o.Schema32Fixture));
+
+        // Each position keeps every native dependency. Only identical
+        // repeated owner and system witnesses are emitted once. DistinctBy
+        // uses the COMPLETE inputs to those witness functions: contradictory
+        // owner/system originals survive and SqlWriteIntent rejects them.
+        // This avoids exhausting the existing supplied-evidence budget just
+        // because a full document repeats its owner on every row.
+        return originals.SelectMany(o => o.PositionDependencies(requireInEstimate: true))
+            .Concat(originals.DistinctBy(o => (o.SystemId, o.ContractId)).Select(o => o.SystemDependency()))
+            .Concat(originals.DistinctBy(o => (o.ContractId, o.ObjectId, o.Form, o.Schema32Fixture, o.NoteOwner))
+                .SelectMany(o => o.OwnerDependencies(requireUnsignedColor: true)));
+    }
 
     public IReadOnlyList<SqlNoteWriteBaseline> AdvanceConfirmed(SqlWriteIntent intent, SqlWriteExecutionResult result)
     {
