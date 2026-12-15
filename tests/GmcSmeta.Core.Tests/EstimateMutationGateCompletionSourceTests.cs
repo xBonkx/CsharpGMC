@@ -225,7 +225,9 @@ public sealed class EstimateMutationGateCompletionSourceTests
                 var route = code[start..end];
                 Assert.True(route.Contains("var baseline = MoveWriteBaseline(revision);",StringComparison.Ordinal) ||
                     route.Contains("var baseline = scoped ? null : MoveWriteBaseline(revision);",StringComparison.Ordinal));
-                Assert.Contains("baseline is null || baseline.ContractId != _contractId", route);
+                Assert.Contains(name == "EstimateView.Import.cs"
+                    ? "baseline is null || baseline.ContractId != contract"
+                    : "baseline is null || baseline.ContractId != _contractId", route);
                 Assert.Contains("revision, baseline));", route);
                 Assert.Contains("writeReceiptReceived = true;", route);
                 Assert.Contains("writeDispatched && !writeReceiptReceived", route);
