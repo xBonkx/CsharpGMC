@@ -323,6 +323,7 @@ public partial class LettersWindow : Window
     {
         var browse = new OpenFolderDialog { Title = "Файловый архив писем" };
         if (browse.ShowDialog(this) != true) return;
+        RequireLegacyAdmission();
         var target = Path.GetFullPath(browse.FolderName).TrimEnd(Path.DirectorySeparatorChar);
         if (!string.Equals(target, archive.Root.TrimEnd(Path.DirectorySeparatorChar),
                 StringComparison.OrdinalIgnoreCase) &&
@@ -333,6 +334,7 @@ public partial class LettersWindow : Window
                 "или выполните согласованную миграцию всех файлов.");
         RequireLegacyAdmission();
         var replacement = await Task.Run(() => new LettersArchive(_connectionString, target));
+        RequireLegacyAdmission();
         _archive = replacement;
         await Task.Run(() => PersistRoot(replacement.Root));
     });
@@ -346,6 +348,7 @@ public partial class LettersWindow : Window
         };
         if (dialog.ShowDialog(this) != true) return;
         var path = dialog.FileName;
+        RequireLegacyAdmission();
         await Task.Run(() => archive.Backup(path));
         MessageBox.Show(this, "Резервная копия сохранена.", "Письма");
     });
