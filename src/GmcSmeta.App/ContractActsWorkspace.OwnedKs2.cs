@@ -222,10 +222,12 @@ public partial class ContractActsWorkspace
         overview.OpenOwnedReadOnlyAct = target => OpenOwnedLinkedKs2(overview, target);
         overview.ReportRequested += (_, report) =>
         {
+            var launch = _ownedKs2LaunchCursor;
             bool CurrentHost() => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible &&
-                ActsPage.IsVisible && _ownedKs2Nonce == nonce;
+                ActsPage.IsVisible && _ownedKs2Nonce == nonce && ReferenceEquals(launch,_ownedKs2LaunchCursor);
             var cursor = overview.ScopedOverviewCursor;
             if (!CurrentHost() || !report.IsScopedReadOnly || cursor is null ||
+                launch is null || !cursor.IsCompletedContinuationOf(launch) ||
                 !EmbeddedEditor.TryCommitWorkspaceNavigation() || !CurrentHost() ||
                 !ReferenceEquals(cursor, overview.ScopedOverviewCursor))
             {
