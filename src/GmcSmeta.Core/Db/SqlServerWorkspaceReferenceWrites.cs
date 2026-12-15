@@ -19,9 +19,11 @@ public static class SqlServerWorkspaceReferenceWrites
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         SqlServerWorkspace.CheckRevision(conn, tx, expectedRevision);
-        var id = ApplyCompanySave(conn, tx, company);
-        Log(conn, tx, "company", id, company.Id == 0 ? "create" : "update", company.Name);
-        SqlServerWorkspace.BumpRevision(conn, tx);
+        var id = ApplyCompanySave(conn, tx, company, savedId =>
+        {
+            Log(conn, tx, "company", savedId, company.Id == 0 ? "create" : "update", company.Name);
+            SqlServerWorkspace.BumpRevision(conn, tx);
+        });
         tx.Commit();
         return id;
     }
@@ -29,7 +31,7 @@ public static class SqlServerWorkspaceReferenceWrites
     // The caller owns authorization, transaction and journal. Legacy and scoped
     // writers must use the same typed parameters and post-trigger confirmation.
     internal static long ApplyCompanySave(SqlConnection conn, SqlTransaction tx,
-        SqlServerWorkspaceNavigation.CompanyEntry company)
+        SqlServerWorkspaceNavigation.CompanyEntry company, Action<long>? afterWrite = null)
     {
         WorkspaceReferencePolicy.ValidateCompany(company);
         if (company.Id < 0) throw new ArgumentOutOfRangeException(nameof(company));
@@ -67,10 +69,25 @@ public static class SqlServerWorkspaceReferenceWrites
         cmd.Parameters.Add("@order", SqlDbType.Int).Value = company.Order;
         cmd.Parameters.Add("@logo", SqlDbType.VarBinary, -1).Value = (object?)company.Logo ?? DBNull.Value;
         if (company.Id != 0) cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = company.Id;
+        var id = ReadConfirmedCompanyId(cmd, company.Id);
+        if (afterWrite is not null)
+        {
+            // Keep the exact same typed values for the final post-audit proof.
+            afterWrite(id);
+            if (company.Id == 0) cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            cmd.CommandText = "SELECT c.id FROM dbo.companies c WHERE c.id=@id AND " +
+                exact + " AND c.vat_rate=@vat AND c.[order]=@order;";
+            ReadConfirmedCompanyId(cmd, id);
+        }
+        return id;
+    }
+
+    private static long ReadConfirmedCompanyId(SqlCommand cmd, long expectedId)
+    {
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) throw new DBConcurrencyException("SQL не подтвердил точные реквизиты организации.");
         var id = SqlInteger.ReadInt64(reader, 0);
-        if (id <= 0 || (company.Id != 0 && id != company.Id) || reader.Read() || reader.NextResult())
+        if (id <= 0 || (expectedId != 0 && id != expectedId) || reader.Read() || reader.NextResult())
             throw new DBConcurrencyException("SQL не подтвердил единственный ID организации.");
         return id;
     }
@@ -89,14 +106,16 @@ public static class SqlServerWorkspaceReferenceWrites
             name = cmd.ExecuteScalar() as string ??
                 throw new DBConcurrencyException("Организация не найдена.");
         }
-        ApplyCompanyDelete(conn,tx,id);
-        Log(conn, tx, "company", id, "delete", name);
-        SqlServerWorkspace.BumpRevision(conn, tx);
+        ApplyCompanyDelete(conn,tx,id, () =>
+        {
+            Log(conn, tx, "company", id, "delete", name);
+            SqlServerWorkspace.BumpRevision(conn, tx);
+        });
         tx.Commit();
     }
 
     // Reference checks and deletion remain in the caller's single transaction.
-    internal static void ApplyCompanyDelete(SqlConnection conn,SqlTransaction tx,long id)
+    internal static void ApplyCompanyDelete(SqlConnection conn,SqlTransaction tx,long id, Action? afterWrite = null)
     {
         if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id));
         using (var check = new SqlCommand(
@@ -125,14 +144,20 @@ public static class SqlServerWorkspaceReferenceWrites
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         // OUTPUT precedes AFTER triggers. Confirm the deleted physical ID and
         // absence of both kinds of references in the same drained DML batch.
-        var postcondition = """
-            IF (SELECT COUNT_BIG(*) FROM @removed WHERE id=@id)<>1
-                OR EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id)
-                OR EXISTS(SELECT 1 FROM dbo.contracts WHERE company_id=@id)
-            """ + (agreementsEnabled ? " OR EXISTS(SELECT 1 FROM dbo.agreements WHERE company_id=@id)" : "") +
-            " THROW 51005,'Company deletion or reference postcondition failed',1;";
+        var absenceFailure =
+            "EXISTS(SELECT 1 FROM dbo.companies WHERE id=@id)" +
+            " OR EXISTS(SELECT 1 FROM dbo.contracts WHERE company_id=@id)" +
+            (agreementsEnabled ? " OR EXISTS(SELECT 1 FROM dbo.agreements WHERE company_id=@id)" : "");
+        var postcondition = " IF (SELECT COUNT_BIG(*) FROM @removed WHERE id=@id)<>1 OR " +
+            absenceFailure + " THROW 51005,'Company deletion or reference postcondition failed',1;";
         if (SqlDmlCount.Execute(cmd, postcondition) != 1)
             throw new DBConcurrencyException("SQL не подтвердил удаление организации.");
+        if (afterWrite is not null)
+        {
+            afterWrite();
+            cmd.CommandText = "SELECT @id WHERE NOT (" + absenceFailure + ");";
+            ReadConfirmedCompanyId(cmd, id);
+        }
     }
 
     public static long SaveTag(string connectionString,
