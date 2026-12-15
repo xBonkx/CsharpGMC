@@ -130,7 +130,8 @@ public partial class AllContractActsWindow
             // Revoke admission without forgetting the last accepted journal.
             _scopedOverviewFeedKinds=null;
             OverviewStatus.Text="Не удалось проверить изменения КС-3: "+ex.Message;
-            UpdateSelectedButtons();
+            CloseGroupReport(); // the retained report is no longer authorized by a current scope
+            if (!_closed) UpdateSelectedButtons();
         }
         finally
         {
