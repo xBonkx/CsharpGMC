@@ -1947,9 +1947,14 @@ internal static class SqlSchema32ActChargeChecks
         Check(SharedPlannedIndex(firstPrivateMoveId,sharedId)!=sharedOrder &&
             SharedPlannedIndex(secondPrivateMoveId,firstPrivateMoveId)==sharedOrder,
             "Fixture must isolate changed versus untouched shared order.");
+        // Legacy forbids moving a shared position in every menu direction,
+        // including an otherwise valid explicit anchor in this same section.
+        Refuse(()=>SqlActExtraCommand.Move(nonce,sharedMoveBasis,sharedId,-1,null,false,Guid.NewGuid(),session));
+        Refuse(()=>SqlActExtraCommand.Move(nonce,sharedMoveBasis,sharedId,1,null,false,Guid.NewGuid(),session));
+        Refuse(()=>SqlActExtraCommand.Move(nonce,sharedMoveBasis,sharedId,0,firstPrivateMoveId,false,Guid.NewGuid(),session));
         Refuse(()=>SqlActExtraCommand.Move(nonce,sharedMoveBasis,firstPrivateMoveId,0,sharedId,true,Guid.NewGuid(),session));
         Check(SharedOrders().SequenceEqual(sharedOrders) && ExtraBasis().Digest==sharedMoveBasis.Digest,
-            "Refused private move changed the global order or act evidence.");
+            "Refused shared/private move changed the global order or act evidence.");
         var safePrivateMove=SqlActExtraCommand.Move(nonce,sharedMoveBasis,secondPrivateMoveId,0,firstPrivateMoveId,true,Guid.NewGuid(),session);
         var safePrivateMoveAck=ExtraApplied(safePrivateMove);
         var privateMoveAfter=ExtraBasis();
