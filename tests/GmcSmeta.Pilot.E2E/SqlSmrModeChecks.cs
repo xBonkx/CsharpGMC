@@ -153,6 +153,7 @@ internal static class SqlSmrModeChecks
             {
                 try
                 {
+                    SqlWriteClientAdmission.RequireOwnedFixture(faultConn, faultTx, session.ToString("N"));
                     var prior = SqlWritePreparation.Read(faultConn, faultTx, prepared.ExecutionScope, attempt.Intent, admitMissing: true);
                     if (prior.State != SqlWriteJournalState.NotRecorded)
                         throw new InvalidOperationException("Mode collateral fault requires absent evidence.");
