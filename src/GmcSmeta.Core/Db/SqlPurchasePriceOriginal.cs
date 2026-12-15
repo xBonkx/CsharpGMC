@@ -72,8 +72,9 @@ public sealed class SqlPurchasePriceOriginal
                 !IsPlainManualArea(reader, 13, budget!))
                 throw new SqlWriteDependencyException("Ручная площадь сводной строки недоступна.");
             var component = includeComponents && !reader.IsDBNull(13);
-            if (component && field == SqlPositionNumericField.Quantity && !IsPlainManualArea(reader, 14, budget!))
-                throw new SqlWriteDependencyException("Количество дочерней строки площади требует связанного пересчёта.");
+            if (component && (!IsPlainManualArea(reader, 15, budget!) ||
+                field == SqlPositionNumericField.Quantity && !IsPlainManualArea(reader, 14, budget!)))
+                throw new SqlWriteDependencyException("Дочерняя строка площади требует связанного пересчёта.");
             return new(new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture,
                     parentOrdinal: component ? 13 : null, componentNumeric: component),
                 SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
