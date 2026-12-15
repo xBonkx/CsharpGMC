@@ -367,10 +367,28 @@ public sealed class ProcurementWriteIntegrityTests
             0, 0, false, false, [], SystemId: 3, PositionOrder: 0);
         SqlServerProcurement.ScopedBuySnapshot Snapshot(SqlWriteFeedCursor next,
             params SqlServerProcurement.BuyRow[] rows) =>
-            new(new(rows, [], "", DateTime.Today), next,
+            new(new(rows, [new(3, null, "System", 0), new(4, null, "System 4", 1),
+                    new(5, null, "System 5", 2), new(6, null, "System 6", 3)], "", DateTime.Today), next,
                 System.Collections.Immutable.ImmutableDictionary<(long, SqlProcurementField), SqlProcurementFieldOriginal>.Empty,
                 null, 7, true, true) { ConfirmedExtraDeletion = (command.Intent.OperationId, true) };
         var next = new SqlWriteFeedCursor(epoch, 6, 2, 1);
+        var originalExtra = row with { PositionId = 10, PositionOrder = 0 };
+        var originalKeep = row with { PositionOrder = 1 };
+        var displayed = Snapshot(next, originalExtra, originalKeep).Snapshot;
+        SqlServerProcurement.ExtraOrder[] displayedOrders = [new(3, 10, 0), new(3, 11, 1)];
+        Assert.True(SqlServerProcurement.MatchesExtraOrders(displayed, [3L], displayedOrders));
+        // A peer changed another row after the displayed snapshot; the
+        // deletion preview must not silently adopt the new native order/set.
+        Assert.False(SqlServerProcurement.MatchesExtraOrders(displayed, [3L],
+            [new(3, 10, 0), new(3, 11, 2)]));
+        Assert.False(SqlServerProcurement.MatchesExtraOrders(displayed, [3L],
+            [new(3, 10, 0), new(3, 11, 1), new(3, 12, 2)]));
+        Assert.False(SqlServerProcurement.MatchesExtraOrders(displayed, [3L],
+            [new(3, 10, 0)]));
+        var deletionSource = Source("SqlServerProcurement.OwnedExtraDelete.cs");
+        var compare = deletionSource.IndexOf("MatchesExtraOrders(displayed.Snapshot, systems, orders)", StringComparison.Ordinal);
+        Assert.True(compare > deletionSource.IndexOf("var orders = ReadExtraOrders(", StringComparison.Ordinal) &&
+            compare < deletionSource.IndexOf("new OwnedExtraDelete(nonce, cursor, identity, plan, proof, orders", StringComparison.Ordinal));
         Assert.True(command.MatchesReadback(Snapshot(next, row), session, ack));
         Assert.False(command.MatchesReadback(Snapshot(next, row) with { ConfirmedExtraDeletion = null }, session, ack));
         Assert.False(command.MatchesReadback(Snapshot(next, row) with
@@ -403,6 +421,14 @@ public sealed class ProcurementWriteIntegrityTests
         var bulkReadback = Snapshot(next, first, second, unrelated) with
             { ConfirmedExtraDeletion = (bulkCommand.Intent.OperationId, true) };
         Assert.True(bulkCommand.MatchesReadback(bulkReadback, session, bulkAck));
+        // The third affected system is empty, not absent. Both a missing
+        // system and a duplicate system identity invalidate the readback.
+        Assert.False(bulkCommand.MatchesReadback(bulkReadback with
+            { Snapshot = bulkReadback.Snapshot with
+                { Systems = bulkReadback.Snapshot.Systems.Where(s => s.Id != 5).ToArray() } }, session, bulkAck));
+        Assert.False(bulkCommand.MatchesReadback(bulkReadback with
+            { Snapshot = bulkReadback.Snapshot with
+                { Systems = bulkReadback.Snapshot.Systems.Append(new(5, null, "Duplicate", 2)).ToArray() } }, session, bulkAck));
         Assert.False(bulkCommand.MatchesReadback(Snapshot(next, first, second with { PositionOrder = 1 }, unrelated) with
             { ConfirmedExtraDeletion = (bulkCommand.Intent.OperationId, true) }, session, bulkAck));
         Assert.False(bulkCommand.MatchesReadback(Snapshot(next, first, second, row with

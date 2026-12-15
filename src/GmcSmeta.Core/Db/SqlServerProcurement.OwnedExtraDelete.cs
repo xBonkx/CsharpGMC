@@ -60,7 +60,10 @@ public static partial class SqlServerProcurement
                 return new OwnedExtraDeletePreview(decisions, null);
             RequireExtraDeleteNoCascades(conn, tx);
             var proof = ReadExtraDeleteProof(conn, tx, contract, plan, ct);
-            var orders = ReadExtraOrders(conn, tx, contract, plan.Select(p => p.SystemId).Distinct().ToArray(), ct);
+            var systems = plan.Select(p => p.SystemId).Distinct().ToArray();
+            var orders = ReadExtraOrders(conn, tx, contract, systems, ct);
+            if (!MatchesExtraOrders(displayed.Snapshot, systems, orders))
+                throw new SqlWriteDependencyException("Состав или порядок системы изменился. Обновите закупки перед удалением.");
             return new OwnedExtraDeletePreview(decisions,
                 new OwnedExtraDelete(nonce, cursor, identity, plan, proof, orders, operation, session));
         }, token);
@@ -234,6 +237,26 @@ public static partial class SqlServerProcurement
         return rows.ToArray();
     }
 
+    // The full BuySnapshot already carries every native position order and
+    // every system, including empty ones. Use it at both ends of deletion:
+    // never adopt a peer's newly read order during preview, or mistake a
+    // disappeared empty system for a confirmed surviving system after ACK.
+    internal static bool MatchesExtraOrders(BuySnapshot snapshot, IReadOnlyList<long> systems,
+        IReadOnlyList<ExtraOrder> orders)
+    {
+        var affected = systems.ToHashSet();
+        var present = new HashSet<long>();
+        foreach (var system in snapshot.Systems)
+            if (affected.Contains(system.Id) && !present.Add(system.Id))
+                return false;
+        if (!present.SetEquals(affected)) return false;
+
+        return snapshot.Rows.Where(r => affected.Contains(r.SystemId))
+            .Select(r => new ExtraOrder(r.SystemId, r.PositionId, r.PositionOrder))
+            .OrderBy(r => r.SystemId).ThenBy(r => r.Order).ThenBy(r => r.PositionId)
+            .SequenceEqual(orders);
+    }
+
     private static string ExtraOrderProof(IEnumerable<ExtraOrder> orders) =>
         SqlWriteFingerprint.ComputeEvidence(writer =>
         {
@@ -360,12 +383,8 @@ public static partial class SqlServerProcurement
                 evidence.OperationId != Intent.OperationId)
                 return false;
             var deleted = ids.ToHashSet();
-            var affected = systems.ToHashSet();
             if (current.Snapshot.Rows.Any(r => deleted.Contains(r.PositionId))) return false;
-            var orders = current.Snapshot.Rows.Where(r => affected.Contains(r.SystemId))
-                .Select(r => new ExtraOrder(r.SystemId, r.PositionId, r.PositionOrder))
-                .OrderBy(r => r.SystemId).ThenBy(r => r.Order).ThenBy(r => r.PositionId);
-            return orders.SequenceEqual(expectedOrders);
+            return MatchesExtraOrders(current.Snapshot, systems, expectedOrders);
         }
     }
 }
