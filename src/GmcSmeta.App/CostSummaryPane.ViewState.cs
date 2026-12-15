@@ -29,6 +29,7 @@ public partial class CostSummaryPane
     private void ReplaceCostRows(DataGrid grid, IEnumerable source)
     {
         if (ReferenceEquals(grid.ItemsSource, source)) return;
+        var generation = _loadGeneration;
         var hadSource = grid.ItemsSource is not null;
         var selected = grid.SelectionUnit != DataGridSelectionUnit.Cell
             ? grid.SelectedItems.Cast<object>().Select(CostViewKey).OfType<string>().ToHashSet(StringComparer.Ordinal)
@@ -62,7 +63,14 @@ public partial class CostSummaryPane
         if (top is { } topRow) wanted.Add(topRow.Key);
         if (active is { } activeRow) wanted.Add(activeRow.Key);
         grid.ItemsSource = source;
-        if (!hadSource) return;
+        if (!hadSource || !IsCurrent()) return;
+
+        bool IsCurrent()
+        {
+            if (!_attached || generation != _loadGeneration || !ReferenceEquals(grid.ItemsSource, source)) return false;
+            return !GridEditInteraction.HasPendingEdit(grid) && !GridEditInteraction.HasActiveCellEditor(grid);
+        }
+        bool CanScroll() => grid.IsVisible && IsCurrent();
         // The same unique identities serve selection, current cell and pixel anchors.
         // In particular, expensive group keys need only one pass after rebind.
         var candidates = GridRestoreIdentity.FindUnique(grid.Items.Cast<object>(), wanted, item => CostViewKey(item)!);
@@ -72,13 +80,18 @@ public partial class CostSummaryPane
         if (selected.Count > 0 || selectedCells.Length > 0 || currentKey is not null)
         {
             foreach (var (key, item) in candidates)
+            {
+                if (!IsCurrent()) return;
                 if (selected.Contains(key) && !grid.SelectedItems.Contains(item)) grid.SelectedItems.Add(item);
+            }
             foreach (var (key, selectedColumn) in selectedCells)
             {
+                if (!IsCurrent()) return;
                 if (key is null || !candidates.TryGetValue(key, out var item) ||
                     selectedColumn.Visibility != Visibility.Visible || !grid.Columns.Contains(selectedColumn)) continue;
                 GridSelectionScope.RestoreCell(grid, item, selectedColumn);
             }
+            if (!IsCurrent()) return;
             if (currentKey is not null && candidates.TryGetValue(currentKey, out var restored) &&
                 current.Column is { Visibility: Visibility.Visible } column && grid.Columns.Contains(column))
             {
@@ -89,32 +102,30 @@ public partial class CostSummaryPane
         }
 
         // Guard delayed restoration against another reload, filter, or detach.
-        var generation = _loadGeneration;
-        if (grid.IsVisible)
+        if (CanScroll())
             grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
             {
-                if (!_attached || generation != _loadGeneration ||
-                    !grid.IsVisible || GridEditInteraction.HasPendingEdit(grid) || GridEditInteraction.HasActiveCellEditor(grid) ||
-                    !ReferenceEquals(grid.ItemsSource, source) ||
-                    GridViewportOffsets.FindScrollViewer(grid) is not { } target) return;
+                if (!CanScroll() || GridViewportOffsets.FindScrollViewer(grid) is not { } target) return;
                 target.ScrollToHorizontalOffset(horizontal);
+                if (!CanScroll() || !ReferenceEquals(GridViewportOffsets.FindScrollViewer(grid), target)) return;
                 target.ScrollToVerticalOffset(vertical);
+                if (!CanScroll() || !ReferenceEquals(GridViewportOffsets.FindScrollViewer(grid), target)) return;
                 if (anchorToRestore is not { } anchor ||
                     !candidates.TryGetValue(anchor.Key, out var item)) return;
                 // ScrollIntoView realizes just the anchor, then correct its pixel
                 // position. Recheck the source/generation after the layout pass.
                 grid.ScrollIntoView(item);
+                if (!CanScroll()) return;
                 grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
                 {
-                    if (!_attached || generation != _loadGeneration || !grid.IsVisible ||
-                        GridEditInteraction.HasPendingEdit(grid) || GridEditInteraction.HasActiveCellEditor(grid) ||
-                        !ReferenceEquals(grid.ItemsSource, source) || GridViewportOffsets.FindScrollViewer(grid) is not { } updated ||
+                    if (!CanScroll() || GridViewportOffsets.FindScrollViewer(grid) is not { } updated ||
                         GridViewportOffsets.FindViewport(updated) is not { } updatedViewport ||
                         grid.ItemContainerGenerator.ContainerFromItem(item) is not DataGridRow row ||
                         !ReferenceEquals(row.Item, item) || GridViewportOffsets.RowY(row, updatedViewport, requireIntersection: true) is not { } actualY)
                         return;
                     updated.ScrollToVerticalOffset(SummaryViewportAnchor.Offset(
                         updated.VerticalOffset, actualY, anchor.Y, updated.ScrollableHeight));
+                    if (!CanScroll() || !ReferenceEquals(GridViewportOffsets.FindScrollViewer(grid), updated)) return;
                     updated.ScrollToHorizontalOffset(horizontal);
                 }));
             }));
