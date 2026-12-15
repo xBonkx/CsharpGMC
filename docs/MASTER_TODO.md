@@ -1,3 +1,5 @@
+15.12.2026 — R09.06: общие комплексные прямые статьи/калькулятор транспорта КП/main/dop подключены; no-op сохраняет native evidence. [код 0ae67469](https://github.com/xBonkx/CsharpGMC/commit/0ae674699d4614ab759e5222b3b410d4bb521d79), [остаток и ограничения](S1_REMAINING_STEPS_20261214.md). R09.04/.05 остаются, R09 открыт. Сборка/SQL/WPF не выполнялись.
+
 15.12.2026 — R09.04 PARTIAL: прямые статьи обычных main/dop через общий writer/FIFO/receipt/Undo, legal owner и совместимые локальные scopes. Клиентские суммы только без КС/этапов; [код 3e724fdd](https://github.com/xBonkx/CsharpGMC/commit/3e724fdd7d851d9a5171a70a03464d0eda3be4a1), [остаток и ограничения](S1_REMAINING_STEPS_20261214.md). Сборка/SQL/WPF не выполнялись; R09 открыт.
 
 15.12.2026 — R09.06 PARTIAL: атомарный калькулятор транспорта Материалов обычного независимого КП через существующий writer/FIFO, exact supplier proof/receipt/Undo. [код 942b579a](https://github.com/xBonkx/CsharpGMC/commit/942b579a919a75be63900f24ecd3e23b38ef39a1), [остаток и ограничения](S1_REMAINING_STEPS_20261214.md). Сборка/SQL/WPF не выполнялись; R09 открыт.
