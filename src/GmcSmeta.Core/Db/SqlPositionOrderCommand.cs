@@ -22,8 +22,7 @@ internal sealed class SqlPositionOrderOriginal
         IEnumerable<SqlSectionOrderOriginal.Entry> entries)
     {
         Identity=identity; SystemId=systemId; SystemParent=systemParent; SystemStageSource=systemStageSource;
-        Entries=Array.AsReadOnly(entries.OrderBy(e=>e.Id).ToArray());
-        SqlSectionOrderOriginal.RequireTree(Entries,MaxPositions);
+        Entries=SqlSectionOrderOriginal.CaptureBoundedTree(entries,MaxPositions);
     }
 
     // The full native tree is taken from the same authoritative Snapshot as
@@ -40,11 +39,11 @@ internal sealed class SqlPositionOrderOriginal
             throw new SqlWriteDependencyException("Exact displayed position tree is unavailable.");
         var section = document.Rows.SingleOrDefault(r => r.IsSystem && r.SystemId == systemId)
             ?? throw new SqlWriteDependencyException("Displayed section is unavailable.");
-        var displayed = document.Rows.Where(r => !r.IsSystem && r.SystemId == systemId).ToArray();
-        var entries = native.Where(p => p.Value.SystemId == systemId).Take(MaxPositions + 1)
+        var displayed = document.Rows.Where(r => !r.IsSystem && r.SystemId == systemId);
+        var entries = native.Where(p => p.Value.SystemId == systemId)
             .Select(p => p.Value.Order is int order
                 ? new SqlSectionOrderOriginal.Entry(p.Key, p.Value.ParentId, order, p.Value.StageSource, p.Value.Outside)
-                : throw new SqlWriteDependencyException("Exact native position order is unavailable.")).ToArray();
+                : throw new SqlWriteDependencyException("Exact native position order is unavailable."));
         var original = new SqlPositionOrderOriginal(identity, systemId, section.ParentSystemId, source, entries);
         if (!SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries,
             displayed.Select(r => ((long)r.Id, (long?)r.ParentPositionId)), MaxPositions))
