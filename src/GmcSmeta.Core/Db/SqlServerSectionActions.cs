@@ -223,16 +223,24 @@ public static partial class SqlServerDatabase
                 AND r.system_id=p.system_id WHERE p.parent_id IS NULL AND r.parent_id IS NULL;
             SET @deleted_rows=@deleted_rows+ROWCOUNT_BIG();
             IF @deleted_rows<>@expected_rows THROW 51007,'Section position closure changed',1;
+            IF EXISTS (SELECT 1 FROM dbo.positions p JOIN #doomed_sections s ON s.id=p.system_id)
+                OR EXISTS (SELECT 1 FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.stage_sys_src)
+                OR EXISTS (SELECT 1 FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.parent_id
+                    WHERE NOT EXISTS (SELECT 1 FROM #doomed_sections d WHERE d.id=sy.id))
+                THROW 51007,'Section deletion dependencies changed after positions',1;
             DELETE sy FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.id
-                WHERE sy.parent_id IS NOT NULL AND sy.contract_id=@contract;
+                WHERE sy.parent_id IS NOT NULL AND sy.contract_id=@contract
+                  AND ((sy.id=@section AND sy.parent_id=@parent) OR (sy.id<>@section AND sy.parent_id=@section));
             DECLARE @deleted_sections bigint=ROWCOUNT_BIG();
             DELETE sy FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.id
-                WHERE sy.parent_id IS NULL AND sy.contract_id=@contract;
+                WHERE sy.parent_id IS NULL AND sy.contract_id=@contract AND sy.id=@section AND @parent IS NULL;
             SET @deleted_sections=@deleted_sections+ROWCOUNT_BIG();
             IF @deleted_sections<>@expected_sections THROW 51007,'Section closure changed',1;
             """, conn, tx))
         {
             delete.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            delete.Parameters.Add("@section", SqlDbType.BigInt).Value = sectionId;
+            delete.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)chosen.ParentId ?? DBNull.Value;
             delete.ExecuteNonQuery();
         }
         var removedIds = removed.Select(s => s.Id).ToHashSet();
@@ -259,12 +267,16 @@ public static partial class SqlServerDatabase
                 SELECT 1 FROM dbo.contracts c WITH (HOLDLOCK)
                 JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id
                 WHERE c.id=@contract AND c.object_id=@object AND c.locked=0
-                  AND ISNULL(o.archived,0)=0 AND NOT
+                  AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0 AND NOT
             """ + " " + SqlServerWorkspace.KpArchiveExistsForContractSql + " " + """
             )
                 THROW 51007,'Section deletion owner changed',1;
-            IF EXISTS (SELECT 1 FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.id OR s.id=sy.parent_id OR s.id=sy.stage_sys_src)
-                OR EXISTS (SELECT 1 FROM dbo.positions p JOIN #doomed_rows r ON r.id=p.id OR r.id=p.parent_id OR r.id=p.stage_src)
+            IF EXISTS (SELECT 1 FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.id)
+                OR EXISTS (SELECT 1 FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.parent_id)
+                OR EXISTS (SELECT 1 FROM dbo.systems sy JOIN #doomed_sections s ON s.id=sy.stage_sys_src)
+                OR EXISTS (SELECT 1 FROM dbo.positions p JOIN #doomed_rows r ON r.id=p.id)
+                OR EXISTS (SELECT 1 FROM dbo.positions p JOIN #doomed_rows r ON r.id=p.parent_id)
+                OR EXISTS (SELECT 1 FROM dbo.positions p JOIN #doomed_rows r ON r.id=p.stage_src)
                 OR EXISTS (SELECT 1 FROM dbo.positions p JOIN #doomed_sections s ON s.id=p.system_id)
                 OR EXISTS (SELECT 1 FROM dbo.act_lines t JOIN #doomed_rows r ON r.id=t.position_id)
                 OR EXISTS (SELECT 1 FROM dbo.procurement t JOIN #doomed_rows r ON r.id=t.position_id)
