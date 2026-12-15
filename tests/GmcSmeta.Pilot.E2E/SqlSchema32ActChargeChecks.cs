@@ -1846,6 +1846,36 @@ internal static class SqlSchema32ActChargeChecks
         var mixedLineId=zeroBefore.FixedExtras.Single(l=>l.PositionId==mixedExtraId).LineId;
         var zeroSourceEdit=Formula(zeroBefore,session,new SqlServerActs.ActQuantityEdit(annexMissing,0m,"",false),
             new SqlServerActs.ActQuantityEdit(mixedExtraId,0m,"",false));
+        var mixedPrepared=SqlWriteExecutor.Prepare(zeroSourceEdit.Intent,zeroSourceEdit);
+        var mixedChargeBefore=ReadAct(extraActId,checked((int)linked[1]));
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,mixedPrepared.ExecutionScope,mixedPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Mixed clear fault requires exact admission.");
+            var actIdLiteral=extraActId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_mixed_formula_collateral ON dbo.act_lines AFTER DELETE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.acts SET pnr_amount=pnr_amount+1
+                    WHERE id={actIdLiteral} AND EXISTS(SELECT 1 FROM deleted WHERE act_id={actIdLiteral});
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=zeroSourceEdit.Apply(conn,fault,mixedPrepared.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Quantity graph changed an unjournaled financial amount.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Mixed quantity graph accepted unjournaled financial collateral.");
+        }
+        Check(ExtraGraphDigest(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,
+                annexRoots,fullFormulaScope:true,extraTargets:[mixedExtraId])))==ExtraGraphDigest(zeroBefore) &&
+            ReadAct(extraActId,checked((int)linked[1]))==mixedChargeBefore,
+            "Rollback of mixed clear did not restore complete graph and financial values.");
         var zeroSourceAck=LinkedApply(zeroSourceEdit);
         Check(zeroSourceEdit.IsStructural && ExtraGraph().FixedExtras.All(l=>l.PositionId!=zeroGraphId) &&
             zeroSourceAck.Receipt!.Changes.Any(c=>c.Target.Id==zeroLineId && c.Target.Field=="line_exists" &&
