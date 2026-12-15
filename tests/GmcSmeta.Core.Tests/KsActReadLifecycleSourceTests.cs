@@ -64,7 +64,8 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("expectedContractId.HasValue && r.Read()", details);
         Assert.Contains("if(checkpoint.Unchanged)", loader);
         Assert.Contains("loaded.FeedHistoryLost", loader);
-        Assert.Contains("var recoveryBasis = ownerCursor ?? displayed ?? probeCursor ?? requiredDisplayed ?? launchCursor;", loader);
+        Assert.Contains("var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(displayed, ownerCursor ?? probeCursor);", loader);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed ?? launchCursor, recoveryBasis)", loader);
         Assert.Contains("displayed: mayReuse ? null : recoveryBasis", loader);
         Assert.Contains("ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null", loader);
         Assert.Contains("loaded.ScopedCursor!.IsCompletedContinuationOf(_scopedActFeedCursor)", loader);
