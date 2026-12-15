@@ -76,9 +76,9 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         // and cell writes do not acquire a second financial dependency.
         var legal=includeAudit && !act.Signed && header.Identity.ExplicitGroup is not null
             ? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true) : null;
-        var deletionLines=includeAudit && captureDeletion && !act.Signed
-            ? SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,actId,act.Lines,token) : null;
-        return new(header,digest,audit,act.Lines,legal,hasExtras,deletionLines);
+        var original=new Original(header,digest,audit,act.Lines,legal,hasExtras);
+        return includeAudit && captureDeletion && !act.Signed
+            ? SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,original,token) : original;
     }
 
     // The existing group reader returns all native charges in one SELECT,
