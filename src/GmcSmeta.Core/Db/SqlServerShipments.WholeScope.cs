@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -92,11 +93,14 @@ public static partial class SqlServerShipments
     }
 
     // The existing serializable removal routes operate on one shipment.
-    // Keep only the expected survivors, not a second UI projection or a
-    // second copy of the deleted rows. The final reader compares in ID order.
+    // Keep the expected survivors and only physical IDs of removed rows,
+    // not a second UI projection. The final reader compares in ID order.
     internal sealed record ShipmentRemovalWitness(SqlWriteValue[] Header,
         IReadOnlyList<SqlWriteValue[]> Lines, IReadOnlyList<SqlWriteValue[]> Movements,
-        int RemovedMovements);
+        IReadOnlyList<long> RemovedLineIds, IReadOnlyList<long> RemovedMovementIds)
+    {
+        public int RemovedMovements => RemovedMovementIds.Count;
+    }
 
     private const string ShipmentRemovalSql = """
         SELECT sh.object_id,CONVERT(bit,sh.fixed),sh.fixed_at,sh.fixed_by,
@@ -112,6 +116,25 @@ public static partial class SqlServerShipments
         SELECT m.position_id,m.id,m.kind,m.qty,m.[date],m.doc,m.note,m.[user],m.created_at
         FROM dbo.movements m WHERE m.shipment_id=@id ORDER BY m.id;
         """;
+
+    // A row moved to a different shipment by a trigger must not count as
+    // deleted. Check primary keys globally in the same terminal SQL batch.
+    private const string ShipmentRemovalAbsenceSql = """
+        SELECT CASE WHEN EXISTS (
+            SELECT 1 FROM @removed.nodes('/rows/l') AS k(n)
+            JOIN dbo.shipment_lines sl ON sl.id=k.n.value('(@id)[1]','bigint')
+        ) THEN 1 ELSE 0 END,
+        CASE WHEN EXISTS (
+            SELECT 1 FROM @removed.nodes('/rows/m') AS k(n)
+            JOIN dbo.movements m ON m.id=k.n.value('(@id)[1]','bigint')
+        ) THEN 1 ELSE 0 END;
+        """;
+
+    internal static string ShipmentRemovalIdsXml(ShipmentRemovalWitness expected) =>
+        new XElement("rows",
+            expected.RemovedLineIds.Select(id => new XElement("l", new XAttribute("id", id))),
+            expected.RemovedMovementIds.Select(id => new XElement("m", new XAttribute("id", id))))
+        .ToString(SaveOptions.DisableFormatting);
 
     private const string RemovalMismatch = "Ведомость или её движения изменились при удалении. Операция отменена.";
 
@@ -148,6 +171,8 @@ public static partial class SqlServerShipments
 
         var removedLines = new HashSet<long>();
         var removedMoves = new HashSet<long>();
+        var removedLineIds = new List<long>();
+        var removedMovementIds = new List<long>();
         List<SqlWriteValue[]> ReadSurvivors(bool movements)
         {
             if (reader.FieldCount != (movements ? 9 : 8))
@@ -173,9 +198,13 @@ public static partial class SqlServerShipments
                     if (!fixedList || reader.IsDBNull(2) || reader.GetString(2) != "out" ||
                         !removedMoves.Add(positionId))
                         throw new DBConcurrencyException(RemovalMismatch);
+                    removedMovementIds.Add(rowId);
                 }
-                else if (!removedLines.Add(positionId))
-                    throw new DBConcurrencyException(RemovalMismatch);
+                else
+                {
+                    if (!removedLines.Add(positionId)) throw new DBConcurrencyException(RemovalMismatch);
+                    removedLineIds.Add(rowId);
+                }
             }
             return survivors;
         }
@@ -199,14 +228,15 @@ public static partial class SqlServerShipments
             (fixedList ? !removedMoves.SetEquals(removedPositions) : removedMoves.Count != 0))
             throw new DBConcurrencyException(RemovalMismatch);
 
-        return new(header, lines, moves, removedMoves.Count);
+        return new(header, lines, moves, removedLineIds, removedMovementIds);
     }
 
     private static void RequireShipmentRemovalTerminal(SqlConnection conn, SqlTransaction tx,
         long shipmentId, ShipmentRemovalWitness expected)
     {
-        using var cmd = new SqlCommand(ShipmentRemovalSql, conn, tx);
+        using var cmd = new SqlCommand(ShipmentRemovalSql + "\n" + ShipmentRemovalAbsenceSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
+        cmd.Parameters.Add("@removed", SqlDbType.Xml).Value = ShipmentRemovalIdsXml(expected);
         using var reader = cmd.ExecuteReader();
         RequireShipmentRemovalTerminal(reader, expected);
     }
@@ -231,6 +261,9 @@ public static partial class SqlServerShipments
         foreach (var line in expected.Lines) RequireRow(line);
         if (reader.Read() || !reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
         foreach (var movement in expected.Movements) RequireRow(movement);
-        if (reader.Read() || reader.NextResult()) throw new DBConcurrencyException(RemovalMismatch);
+        if (reader.Read() || !reader.NextResult() || reader.FieldCount != 2 || !reader.Read() ||
+            SqlInteger.ReadInt64(reader, 0) != 0 || SqlInteger.ReadInt64(reader, 1) != 0 ||
+            reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException(RemovalMismatch);
     }
 }

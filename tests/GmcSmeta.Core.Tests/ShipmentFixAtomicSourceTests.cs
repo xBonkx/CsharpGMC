@@ -137,6 +137,12 @@ public sealed class ShipmentFixAtomicSourceTests
     [InlineData(false, "draft-exact")]
     [InlineData(false, "draft-extra-movement")]
     [InlineData(false, "draft-header")]
+    [InlineData(false, "removed-line-still-exists")]
+    [InlineData(false, "removed-movement-still-exists")]
+    [InlineData(true, "removed-movement-still-exists")]
+    [InlineData(false, "missing-absence")]
+    [InlineData(true, "duplicate-absence")]
+    [InlineData(true, "wrong-absence-shape")]
     public void RemovalRequiresExactSurvivorsAndExpectedHeader(bool unfix, string change)
     {
         var stamp = new DateTime(2026, 12, 15, 12, 0, 0);
@@ -174,14 +180,32 @@ public sealed class ShipmentFixAtomicSourceTests
             if (!draft && (!terminal || !unfix))
                 moves.Rows.Add(9L, terminal && change == "movement-id" ? 901L : 900L, "out", qty, stamp,
                     "doc", terminal && change == "movement-note" ? "note" : "note ", "user", stamp);
-            return terminal && change == "extra-result"
-                ? new[] { header, lines, moves, header } : new[] { header, lines, moves };
+            if (!terminal || change == "missing-absence") return new[] { header, lines, moves };
+            var absence = new DataTable();
+            absence.Columns.Add("line_exists", typeof(int));
+            if (change == "wrong-absence-shape")
+            {
+                absence.Rows.Add(0);
+                return new[] { header, lines, moves, absence };
+            }
+            absence.Columns.Add("movement_exists", typeof(int));
+            absence.Rows.Add(change == "removed-line-still-exists" ? 1 : 0,
+                change == "removed-movement-still-exists" ? 1 : 0);
+            if (change == "duplicate-absence") absence.Rows.Add(0, 0);
+            return change == "extra-result"
+                ? new[] { header, lines, moves, absence, header } : new[] { header, lines, moves, absence };
         }
 
         using var before = new DataTableReader(Tables(terminal: false));
         var expected = SqlServerShipments.CaptureShipmentRemovalWitness(before, 10, !draft,
             unfix ? null : new HashSet<long> { 7 });
         Assert.Equal(draft ? 0 : unfix ? 2 : 1, expected.RemovedMovements);
+        Assert.Equal(unfix ? Array.Empty<long>() : new[] { 70L }, expected.RemovedLineIds);
+        Assert.Equal(draft ? Array.Empty<long>() : unfix ? new[] { 700L, 900L } : new[] { 700L },
+            expected.RemovedMovementIds);
+        var ids = System.Xml.Linq.XElement.Parse(SqlServerShipments.ShipmentRemovalIdsXml(expected));
+        Assert.Equal(expected.RemovedLineIds, ids.Elements("l").Select(e => (long)e.Attribute("id")!));
+        Assert.Equal(expected.RemovedMovementIds, ids.Elements("m").Select(e => (long)e.Attribute("id")!));
         using var after = new DataTableReader(Tables(terminal: true));
         if (change is ("exact" or "draft-exact"))
             SqlServerShipments.RequireShipmentRemovalTerminal(after, expected);
