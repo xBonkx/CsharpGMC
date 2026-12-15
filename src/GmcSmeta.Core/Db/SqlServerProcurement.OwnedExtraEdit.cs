@@ -85,9 +85,16 @@ public static partial class SqlServerProcurement
             string name, string unit, decimal quantity, decimal displayedQuantity, Guid operation, Guid session)
         {
             if (ValidateExtra(name, unit, quantity) is { } problem) throw new ArgumentException(problem);
-            // The input dialog can show a rounded quantity. Preserve the native
-            // original if that displayed input was not changed by the user.
-            var values = new ExtraEditValues(name.Trim(), unit.Trim(),
+            // The dialog returns trimmed text and can show a rounded quantity.
+            // Keep the native original when that editor value has not changed.
+            static string KeepNativeDefault(string input, string native)
+            {
+                var trimmed = input.Trim();
+                return string.Equals(trimmed, native.Trim(), StringComparison.Ordinal) ? native : trimmed;
+            }
+
+            var values = new ExtraEditValues(KeepNativeDefault(name, original.Values.Name),
+                KeepNativeDefault(unit, original.Values.Unit),
                 quantity == displayedQuantity ? original.Values.Quantity : SqlWriteValue.From((double)quantity));
             return new(nonce, original, values, operation, session);
         }

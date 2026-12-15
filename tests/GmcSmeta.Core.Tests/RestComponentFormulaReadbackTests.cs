@@ -70,7 +70,7 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.Contains("StageExistingRowReader.ReadStageRows(reader)", proof);
         Assert.Contains("onCreated: componentPlan.RecordCreated", proof);
         Assert.Contains("items[source] = component with { DestinationId = destination };", proof);
-        Assert.Contains("componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula, confirm)", proof);
+        Assert.Contains("componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula,", proof);
         Assert.Contains("seenChildren.Count == componentPlan.Count", proof);
         Assert.Contains("var inputs = new RestMoneyInputs(SqlInteger.ReadInt64(reader, 2), reader.GetDouble(9)", proof);
         Assert.Contains("reader.IsDBNull(12) ? null : reader.GetString(12));", proof);
@@ -78,6 +78,33 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.Contains("string.Equals(Formula, other.Formula, StringComparison.Ordinal)", proof);
 
         Assert.Contains("onCreated?.Invoke(child.Id, created);", stages);
+    }
+
+    [Fact]
+    public void ResidualComponentRetainsOwnPricesAndNewCopyUsesExactSourceRates()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerStages.RestReadback.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        foreach (var column in new[] { "price", "purchase_price", "work_price" })
+        {
+            Assert.Contains($"CASE WHEN d.id IS NULL THEN src.{column} ELSE d.{column} END", source);
+            Assert.Contains($"CASE WHEN d.id IS NULL THEN s.{column} ELSE d.{column} END", source);
+        }
+        var capture=source.IndexOf("ReadRestComponentRates(reader, 7)",StringComparison.Ordinal);
+        var confirm=source.IndexOf("Scan(confirm: true);",StringComparison.Ordinal);
+        var rates=source.IndexOf("expected.Rates.MatchesNative(rates)",StringComparison.Ordinal);
+        Assert.True(capture>=0 && rates>capture && confirm>rates);
+        Assert.Contains("ReadRestComponentRates(reader, 14), confirm)",source);
+
+        var captured=new SqlServerStages.RestComponentRates(120d,null,10d);
+        Assert.True(captured.MatchesNative(captured));
+        Assert.False(captured.MatchesNative(captured with { Price=Math.BitIncrement(120d) }));
+        Assert.False(captured.MatchesNative(captured with { PurchasePrice=0d }));
+        Assert.False(captured.MatchesNative(captured with { WorkPrice=Math.BitIncrement(10d) }));
+        Assert.False((captured with { PurchasePrice=-0d }).MatchesNative(captured with { PurchasePrice=0d }));
     }
 
     [Fact]
@@ -106,7 +133,7 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(Math.BitIncrement(7d), 7d));
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(null, 0d));
 
-        var component = new SqlServerStages.RestComponentRefresh(10, 7d, 25, "{\"price\":\"=2*3\"}");
+        var component = new SqlServerStages.RestComponentRefresh(10, 7d, 25, "{\"price\":\"=2*3\"}", default);
         Assert.True(component.Matches(10, 7d, 25, component.Formula));
         Assert.False(component.Matches(11, 7d, 25, component.Formula));
         Assert.False(component.Matches(10, Math.BitIncrement(7d), 25, component.Formula));

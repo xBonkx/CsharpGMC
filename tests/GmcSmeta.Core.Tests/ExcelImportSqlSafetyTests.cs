@@ -111,6 +111,14 @@ public sealed class ExcelImportSqlSafetyTests
         var proof = adapter.IndexOf("ReadMarker(conn, tx, default)", writeMarker, StringComparison.Ordinal);
         var receipt = adapter.IndexOf("return new(intent,", proof, StringComparison.Ordinal);
         Assert.True(apply >= 0 && writeMarker > apply && proof > writeMarker && receipt > proof);
+        var owner = adapter.IndexOf("ReadIndependentIdentity(conn, tx, id, default) != original.Identity", writeMarker, StringComparison.Ordinal);
+        Assert.True(owner > writeMarker && owner < receipt, "Marker-side owner or admission drift must abort the receipt.");
+        Assert.Contains("ReadIndependentIdentity(conn, tx, contractId, token)", adapter[..apply]);
+        var ownerReader = adapter[adapter.IndexOf("private static SqlSectionIdentity ReadIndependentIdentity", StringComparison.Ordinal)..
+            adapter.IndexOf("private static string ExistingDigest", StringComparison.Ordinal)];
+        Assert.Contains("SqlSectionOrderOriginal.OwnedIdentitySql", ownerReader);
+        Assert.Contains("SqlSectionIdentity.ReadOwned(reader", ownerReader);
+        Assert.Contains("reader.NextResult()", ownerReader);
         var marker = adapter[adapter.IndexOf("private (string Sections, string Digest) ReadMarker(", StringComparison.Ordinal)..];
         Assert.Contains("SELECT details,entity_id,object_id,entity,action FROM dbo.change_log", marker);
         Assert.Contains("!reader.NextResult()", marker);

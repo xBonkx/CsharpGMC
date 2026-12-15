@@ -93,16 +93,17 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
     internal static Original ReadOriginal(SqlConnection conn, SqlTransaction tx, long contractId,
         CancellationToken token = default)
     {
-        var identity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, contractId, token);
-        if (!Eligible(identity))
-            throw new SqlWriteDependencyException("Добавление Excel пока доступно только для независимого черновика КП.");
-        RequireIndependent(conn, tx, contractId);
+        var identity = ReadIndependentIdentity(conn, tx, contractId, token);
         return new(identity, ExistingDigest(conn, tx, contractId, excludeAdded: false, token));
     }
 
-    private static void RequireIndependent(SqlConnection conn, SqlTransaction tx, long id)
+    private static SqlSectionIdentity ReadIndependentIdentity(SqlConnection conn, SqlTransaction tx, long id,
+        CancellationToken token)
     {
-        using var cmd = new SqlCommand("""
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, id, token);
+        // Keep the shared typed admission first, then drain the existing
+        // append-specific dependency guard in the same command.
+        using var cmd = new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql + "\n" + """
             IF EXISTS(SELECT 1 FROM dbo.contracts WHERE stage_of=@id OR base_contract_id=@id)
               OR EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@id)
               OR EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
@@ -118,7 +119,16 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
               THROW 51007,'Excel append requires an independent unlinked draft',1;
             """, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        try { cmd.ExecuteNonQuery(); }
+        try
+        {
+            using var cancel = SqlReadCancellation.Register(cmd, token);
+            using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+            var identity = SqlSectionIdentity.ReadOwned(reader, id, token);
+            if (reader.NextResult() || !Eligible(identity))
+                throw new SqlWriteDependencyException("Добавление Excel пока доступно только для независимого черновика КП.");
+            token.ThrowIfCancellationRequested();
+            return identity;
+        }
         catch (SqlException ex) when (ex.Number == 51007)
         { throw new SqlWriteDependencyException("КП имеет связанные документы или позиции; этот маршрут S-01 пока не допущен."); }
     }
@@ -202,8 +212,8 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         var digest = ImportedDigest(conn, tx, id, sectionIds, default);
         WriteMarker(conn, tx, sectionIds, digest);
         SqlServerExcelPositionBatch.Verify(conn, tx, default);
-        RequireIndependent(conn, tx, id);
-        if (ExistingDigest(conn, tx, id, excludeAdded: true, default) != original.Digest ||
+        if (ReadIndependentIdentity(conn, tx, id, default) != original.Identity ||
+            ExistingDigest(conn, tx, id, excludeAdded: true, default) != original.Digest ||
             ReadMarker(conn, tx, default) != (sectionIds, digest) ||
             ImportedDigest(conn, tx, id, sectionIds, default) != digest)
             throw new DBConcurrencyException("Добавление Excel изменило исходный документ или квитанцию.");

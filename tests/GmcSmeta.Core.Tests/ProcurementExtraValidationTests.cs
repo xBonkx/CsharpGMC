@@ -159,6 +159,36 @@ public sealed class ProcurementExtraValidationTests
     }
 
     [Fact]
+    public void OwnedQuantityOnlyEditPreservesPaddedNativeNameAndUnitFromTrimmedDialogDefaults()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var cursor = new SqlWriteFeedCursor(epoch, 5, 2, 1);
+        var identity = new SqlSectionIdentity(7, 1, epoch, "", "kp", null, null, null,
+            "", null, null, null, false, true);
+        var original = new SqlServerProcurement.ExtraEditOriginal(cursor, identity, 11, 3,
+            new(" Extra  ", "шт\u00a0", SqlWriteValue.From(2d)));
+        var session = Guid.NewGuid();
+        var quantityEdit = SqlServerProcurement.OwnedExtraEdit.Create(nonce, original,
+            "Extra", "шт", 3m, 2m, Guid.NewGuid(), session);
+        var scope = quantityEdit.PrepareScope(quantityEdit.Intent);
+        Assert.Contains(scope.Requests, r => r.Key == new SqlWriteScopeKey(
+            SqlWriteEntity.Position, 11, SqlWriteScopeRole.Identity) && r.Mode == SqlWriteLockMode.Shared);
+        var quantityChange = Assert.Single(quantityEdit.Intent.Changes.Where(c => !c.Expected.Equals(c.Desired)));
+        Assert.Equal("qty", quantityChange.Target.Field);
+        var ack = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(
+            quantityEdit.Intent, quantityEdit.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        var undo = quantityEdit.CreateInverse(session, ack, Guid.NewGuid());
+        Assert.Equal("qty", Assert.Single(undo.Intent.Changes.Where(c => !c.Expected.Equals(c.Desired))).Target.Field);
+        Assert.Equal(SqlWriteValue.From(" Extra  "), undo.Intent.Changes.Single(c => c.Target.Field == "name").Desired);
+        Assert.Equal(SqlWriteValue.From("шт\u00a0"), undo.Intent.Changes.Single(c => c.Target.Field == "unit").Desired);
+        var realTextEdit = SqlServerProcurement.OwnedExtraEdit.Create(nonce, original,
+            " extra ", " кг ", 2m, 2m, Guid.NewGuid(), session);
+        Assert.Equal(SqlWriteValue.From("extra"), realTextEdit.Intent.Changes.Single(c => c.Target.Field == "name").Desired);
+        Assert.Equal(SqlWriteValue.From("кг"), realTextEdit.Intent.Changes.Single(c => c.Target.Field == "unit").Desired);
+    }
+
+    [Fact]
     public void InvalidExtraCannotCauseProductionSqlConnection()
     {
         var save = SqlServerProcurement.AddExtra("Server=invalid;Database=Production",

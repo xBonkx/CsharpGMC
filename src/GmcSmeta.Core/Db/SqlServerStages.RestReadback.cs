@@ -19,7 +19,10 @@ public static partial class SqlServerStages
             SELECT src.parent_id,src.id,src.qty,src.formulas,d.id,d.formulas,
                 CASE WHEN childSys.contract_id=@full AND
                     NOT EXISTS(SELECT 1 FROM dbo.positions nested WHERE nested.parent_id=src.id)
-                    THEN 1 ELSE 0 END
+                    THEN 1 ELSE 0 END,
+                CASE WHEN d.id IS NULL THEN src.price ELSE d.price END,
+                CASE WHEN d.id IS NULL THEN src.purchase_price ELSE d.purchase_price END,
+                CASE WHEN d.id IS NULL THEN src.work_price ELSE d.work_price END
             FROM dbo.positions src
             JOIN dbo.positions root ON root.id=src.parent_id
             JOIN dbo.systems rootSys ON rootSys.id=root.system_id
@@ -46,7 +49,8 @@ public static partial class SqlServerStages
             var formulaColumn = destination is null ? 3 : 5;
             if (reader.GetInt32(6) != 1 || !components.TryAdd(source,
                 new(root, reader.IsDBNull(2) ? null : reader.GetDouble(2), destination,
-                    reader.IsDBNull(formulaColumn) ? null : reader.GetString(formulaColumn))))
+                    reader.IsDBNull(formulaColumn) ? null : reader.GetString(formulaColumn),
+                    ReadRestComponentRates(reader, 7))))
                 throw new SqlWriteDependencyException("Неоднозначный исходный состав комплектующих остатка.");
         }
         if (reader.NextResult())
@@ -74,8 +78,8 @@ public static partial class SqlServerStages
             items[source] = component with { DestinationId = destination };
         }
         internal bool Matches(long source, long root, double? qty, long? destination,
-            string? formula, string? sourceFormula, bool confirm) =>
-            items.TryGetValue(source, out var expected) &&
+            string? formula, string? sourceFormula, RestComponentRates rates, bool confirm) =>
+            items.TryGetValue(source, out var expected) && expected.Rates.MatchesNative(rates) &&
             (confirm ? expected.Matches(root, qty, destination, formula) :
                 expected.MatchesBeforeRepair(root, qty, destination, formula, sourceFormula));
     }
@@ -119,7 +123,10 @@ public static partial class SqlServerStages
                 SELECT p.stage_src,p.id,p.system_id,s.id,s.qty,d.id,d.qty,d.formulas,
                     CASE WHEN ss.contract_id=@full AND
                         NOT EXISTS(SELECT 1 FROM dbo.positions nested WHERE nested.parent_id=s.id)
-                        THEN 1 ELSE 0 END,p.qty,p.price,p.work_price,p.formulas,s.formulas
+                        THEN 1 ELSE 0 END,p.qty,p.price,p.work_price,p.formulas,s.formulas,
+                    CASE WHEN d.id IS NULL THEN s.price ELSE d.price END,
+                    CASE WHEN d.id IS NULL THEN s.purchase_price ELSE d.purchase_price END,
+                    CASE WHEN d.id IS NULL THEN s.work_price ELSE d.work_price END
                 FROM dbo.positions p JOIN dbo.systems ps ON ps.id=p.system_id
                 LEFT JOIN dbo.positions s ON s.parent_id=p.stage_src AND s.out_of_kp=0
                 LEFT JOIN dbo.systems ss ON ss.id=s.system_id
@@ -185,8 +192,9 @@ public static partial class SqlServerStages
                 long? destinationId = reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5);
                 var formula = reader.IsDBNull(7) ? null : reader.GetString(7);
                 var sourceFormula = reader.IsDBNull(13) ? null : reader.GetString(13);
-                if (!componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula, confirm))
-                    throw new InvalidDataException("Изменился исходный состав или формула комплектующего остатка.");
+                if (!componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula,
+                    ReadRestComponentRates(reader, 14), confirm))
+                    throw new InvalidDataException("Изменился исходный состав, формула или цена комплектующего остатка.");
                 // Same native FLOAT as both component DML paths; a decimal
                 // round-trip would hide drift below the displayed precision.
                 if (reader.IsDBNull(5) || reader.IsDBNull(6) ||
@@ -205,8 +213,23 @@ public static partial class SqlServerStages
         }
     }
 
+    // Retained components keep their own rates; only a newly copied row
+    // inherits the native source rates. Do not normalize SQL NULL to zero.
+    private static RestComponentRates ReadRestComponentRates(SqlDataReader reader, int ordinal)
+    {
+        double? Native(int col) => reader.IsDBNull(col) ? null : reader.GetDouble(col);
+        return new(Native(ordinal), Native(ordinal + 1), Native(ordinal + 2));
+    }
+
+    internal readonly record struct RestComponentRates(double? Price, double? PurchasePrice, double? WorkPrice)
+    {
+        internal bool MatchesNative(RestComponentRates other) =>
+            SameNullableRestInput(Price, other.Price) && SameNullableRestInput(PurchasePrice, other.PurchasePrice) &&
+            SameNullableRestInput(WorkPrice, other.WorkPrice);
+    }
+
     internal readonly record struct RestComponentRefresh(long RootSource, double? SourceQuantity,
-        long? DestinationId, string? Formula)
+        long? DestinationId, string? Formula, RestComponentRates Rates)
     {
         internal bool Matches(long rootSource, double? sourceQuantity, long? destinationId, string? formula) =>
             RootSource == rootSource && DestinationId is not null && DestinationId == destinationId &&
@@ -225,12 +248,13 @@ public static partial class SqlServerStages
     {
         internal bool MatchesNative(RestMoneyInputs other) =>
             SystemId == other.SystemId && MatchesNativeStageChildQuantity(Quantity, other.Quantity) &&
-            SameNullable(Price, other.Price) && SameNullable(WorkPrice, other.WorkPrice) &&
+            SameNullableRestInput(Price, other.Price) && SameNullableRestInput(WorkPrice, other.WorkPrice) &&
             string.Equals(Formula, other.Formula, StringComparison.Ordinal);
 
-        private static bool SameNullable(double? left, double? right) =>
-            right is double value ? MatchesNativeStageChildQuantity(left, value) : left is null;
     }
+
+    private static bool SameNullableRestInput(double? left, double? right) =>
+        right is double value ? MatchesNativeStageChildQuantity(left, value) : left is null;
 
     internal static void RequireFinalRestVerification(int repairs, bool rootsUnchanged)
     {
