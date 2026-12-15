@@ -97,14 +97,15 @@ public static partial class SqlServerProcurement
     }
 
     internal static Task<ScopedBuySnapshot> ReadOwnedExtraCreationAsync(string cs, string nonce,
-        int contract, OwnedExtraCreate command, SqlWriteExecutionResult result, CancellationToken token = default)
+        int contract, OwnedExtraCreate command, SqlWriteExecutionResult result, CancellationToken token = default,
+        SqlWriteFeedCursor? displayed = null)
     {
         SqlWriteReceipt.RequireConfirmed(command.Intent.ClientSessionId, command.Intent, result);
         if (command.Intent.Changes.Single().Target.Id != contract || command.FixtureNonce != nonce)
             throw new SqlWriteDependencyException("Квитанция относится к другому договору.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            var snapshot = CaptureOwnedBuySnapshot(conn, tx, contract, ct);
+            var snapshot = CaptureOwnedBuySnapshot(conn, tx, contract, ct, displayed);
             return snapshot with { ConfirmedExtraCreation =
                 (command.Intent.OperationId, command.CaptureConfirmedId(conn, tx, snapshot.Cursor, result, ct)) };
         }, token);
