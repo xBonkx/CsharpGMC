@@ -1385,7 +1385,7 @@ internal static class SqlSchema32StructuralChecks
                 SELECT (SELECT c.id,c.smr_amount,c.transport_amount,c.pnr_amount
                     FROM dbo.contracts c WHERE c.id IN(@full,@stage,@rest)
                     ORDER BY c.id FOR JSON PATH, INCLUDE_NULL_VALUES) AS amounts,
-                    (SELECT p.id,p.qty,p.formulas,p.parent_id,p.stage_src
+                    (SELECT p.id,p.qty,p.formulas,p.parent_id,p.stage_src,p.work_sell,p.work_cost
                     FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                     WHERE sy.contract_id IN(@full,@stage,@rest)
                     ORDER BY p.id FOR JSON PATH, INCLUDE_NULL_VALUES) AS positions,
@@ -1400,6 +1400,54 @@ internal static class SqlSchema32StructuralChecks
             return read.GetString(0)+"\n"+read.GetString(1)+"\n"+read.GetInt64(2).ToString(
                 System.Globalization.CultureInfo.InvariantCulture);
         },default));
+        // Use the existing lifecycle callback to simulate late financial
+        // drift after rest and parent money DML, in a rollback-only owned
+        // transaction. A valid JSON formula is not enough: it must be exact.
+        foreach (var (field, child) in new[] { ("formulas", false), ("work_sell", false), ("work_cost", true) })
+        {
+            var beforeFault = AllocationRollbackEvidence();
+            var reached = false;
+            var refused = false;
+            using (var faultConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using (var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                try
+                {
+                    AdmitFixtureDrift(faultConn,faultTx,SqlStageAllocationCommand.FixtureKind,creationParent);
+                    try
+                    {
+                        SqlServerStages.RefreshStageGroup(faultConn,faultTx,creationParent,verifyMoney:true,
+                            afterRefresh: () =>
+                            {
+                                var set = field == "formulas" ? "formulas=@formula" : field + "=ISNULL(p." + field + ",0)+1";
+                                using var patch = new SqlCommand("UPDATE p SET " + set +
+                                    " FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id" +
+                                    " WHERE sy.contract_id=@rest AND p.name=@name" +
+                                    (child ? " AND p.parent_id IS NOT NULL" : " AND p.parent_id IS NULL"),faultConn,faultTx);
+                                patch.Parameters.Add("@rest",SqlDbType.BigInt).Value=restId;
+                                patch.Parameters.Add("@name",SqlDbType.NVarChar,255).Value=child
+                                    ? "S1 creation component" : "S1 creation source";
+                                if (field == "formulas")
+                                    patch.Parameters.Add("@formula",SqlDbType.NVarChar,-1).Value="{\"price\":\"=987+1\"}";
+                                Check(SqlDmlCount.Execute(patch)==1,"Missing owned rest financial fault target.");
+                                reached=true;
+                            });
+                    }
+                    catch (InvalidDataException ex) when (ex.Message ==
+                        (child ? "Изменился исходный состав, формула или цена комплектующего остатка." :
+                            "Изменились исходные формулы или внутренние цены работ корня остатка."))
+                    { refused=true; }
+                    Check(reached && refused,"Rest final financial witness accepted late drift.");
+                }
+                finally
+                {
+                    if(faultTx.Connection is not null) faultTx.Rollback();
+                    SqlWriteProtocolAdmission.Clear(faultConn);
+                }
+            }
+            Check(beforeFault==AllocationRollbackEvidence(),"Rest financial fault rollback changed owned stage group.");
+        }
+        Pass("s1_schema32_stage_rest_final_formula_and_internal_rate_fault_rollback");
         var preservedRestFormula=ReplaceRestFormula("{");
         try
         {
