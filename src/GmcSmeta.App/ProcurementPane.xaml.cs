@@ -597,6 +597,8 @@ public partial class ProcurementPane : UserControl
     }
 
     private bool _buySelectionQueued;
+    private bool _buySelectionNeedsResume;
+    private long _buySelectionRequest;
     private long _scopedBuySelectionVersion;
     private ProcurementPreviewRow? _detailTarget;
     private (string Replacement, string Responsible, bool Direct)? _publishedBuyDetailInput;
@@ -608,43 +610,84 @@ public partial class ProcurementPane : UserControl
     {
         if (_scopedBuyNonce is not null) ++_scopedBuySelectionVersion;
         if (_restoringBuySelection || _buySelectionQueued) return;
+        QueueBuySelection();
+    }
+
+    private void QueueBuySelection()
+    {
+        if (!IsLoaded || !IsVisible)
+        {
+            _buySelectionNeedsResume = true;
+            return;
+        }
+        if (_buySelectionQueued) return;
         _buySelectionQueued = true;
-        // The details still belong to the previous selection until the deferred publication.
+        var request = ++_buySelectionRequest;
+        var attachment = _attachmentGeneration;
+        var visit = _controlExportVisibilityGeneration;
+        // Reserve ownership before a synchronous button callback can reenter.
         if (SaveDetailButton is not null) SaveDetailButton.IsEnabled = false;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
         {
-            if (_buySelectionQueued && IsLoaded) PublishBuySelection();
-            else _buySelectionQueued = false;
+            if (_buySelectionQueued && request == _buySelectionRequest &&
+                IsLoaded && IsVisible &&
+                attachment == _attachmentGeneration && visit == _controlExportVisibilityGeneration)
+                PublishBuySelection();
         }));
     }
 
-    private void PublishBuySelection()
+    private void PublishBuySelection() => PublishBuySelectionCore(loadHistory: true);
+
+    private void PublishBuySelectionCore(bool loadHistory)
     {
-        _buySelectionQueued = false;
         if (_restoringBuySelection || ProcurementSelectionText is null || BuyGrid is null) return;
+        _buySelectionQueued = false;
+        _buySelectionNeedsResume = true;
+        if (!IsLoaded || !IsVisible || !BuyReadAdmissionCurrent) return;
+        var request = ++_buySelectionRequest;
+        var attachment = _attachmentGeneration;
+        var visit = _controlExportVisibilityGeneration;
+        var reload = _reloadGeneration;
+        var source = BuyGrid.ItemsSource;
+        bool SelectionVisitCurrent() => request == _buySelectionRequest &&
+            IsLoaded && IsVisible && BuyReadAdmissionCurrent &&
+            attachment == _attachmentGeneration && visit == _controlExportVisibilityGeneration &&
+            reload == _reloadGeneration && ReferenceEquals(source, BuyGrid.ItemsSource);
+
         var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         var count = selected.Length;
         ProcurementSelectionText.Text = count > 0 ? $"Выделено: {count} →" : "Выделите строки →";
+        if (!SelectionVisitCurrent()) return;
         ProcurementSelectionText.Tag = count > 0 ? "selected" : null;
+        if (!SelectionVisitCurrent()) return;
         var canChangeSelection = _snapshotCanWrite && _buyCellSession is null && CurrentBuyingSelection(selected);
         if (ProcurementSupplierButton is not null) ProcurementSupplierButton.IsEnabled = canChangeSelection;
+        if (!SelectionVisitCurrent()) return;
         if (ProcurementStatusButton is not null) ProcurementStatusButton.IsEnabled = canChangeSelection;
+        if (!SelectionVisitCurrent()) return;
         UpdateScopedSupplierButton();
+        if (!SelectionVisitCurrent()) return;
         // Loading is lazy: merely selecting cells does not query the network
         // while the Python-style history panel is collapsed.
         CancelMovementHistory();
+        if (!SelectionVisitCurrent()) return;
         if (MovementEditButton is not null) MovementEditButton.IsEnabled = false;
+        if (!SelectionVisitCurrent()) return;
         if (MovementDeleteButton is not null) MovementDeleteButton.IsEnabled = false;
+        if (!SelectionVisitCurrent()) return;
         if (MovementHistoryGrid is not null) MovementHistoryGrid.ItemsSource = null;
+        if (!SelectionVisitCurrent()) return;
         var row = count == 1 ? selected[0] : null;
         if (MovementHistoryExpander is not null)
             MovementHistoryExpander.Header = row is null
                 ? "Движение и замена — выберите одну позицию"
                 : $"Движение и замена: {row.BuyName}";
+        if (!SelectionVisitCurrent()) return;
         if (MovementDetailsText is not null)
             MovementDetailsText.Text = row is null
                 ? "Выберите одну строку закупки для просмотра истории."
                 : $"По КП: {row.Qty} {row.Unit} · пришло {row.Received} · выдано {row.Issued}";
+        if (!SelectionVisitCurrent()) return;
         // A regroup/filter or selection coalescing can republish the same
         // live row. It does not authorize replacing an unsaved detail draft.
         var retainDetailInput = _scopedBuyNonce is not null && row is not null &&
@@ -656,19 +699,31 @@ public partial class ProcurementPane : UserControl
             if (ReplacementDetail is not null)
             {
                 ReplacementDetail.Text = row?.Replacement ?? "";
+                if (!SelectionVisitCurrent()) return;
                 ResponsibleDetail.Text = row?.Responsible ?? "";
+                if (!SelectionVisitCurrent()) return;
                 DirectDetail.IsChecked = row?.DirectToSite ?? false;
+                if (!SelectionVisitCurrent()) return;
                 _detailTarget = row;
                 _publishedBuyDetailInput = row is null ? null : ReadBuyDetailInput();
             }
         }
         if (ReplacementDetail is not null)
         {
-            ReplacementDetail.IsEnabled = ResponsibleDetail.IsEnabled = DirectDetail.IsEnabled = SaveDetailButton.IsEnabled =
-                _snapshotCanWrite && _buyCellSession is null && row is not null && CurrentBuyingRow(row);
+            var canEditDetails = _scopedBuyNonce is null
+                ? _snapshotCanWrite && _buyCellSession is null && row is not null && CurrentBuyingRow(row)
+                : TryGetScopedBuyDetails(out _);
+            ReplacementDetail.IsEnabled = canEditDetails;
+            if (!SelectionVisitCurrent()) return;
+            ResponsibleDetail.IsEnabled = canEditDetails;
+            if (!SelectionVisitCurrent()) return;
+            DirectDetail.IsEnabled = canEditDetails;
+            if (!SelectionVisitCurrent()) return;
+            SaveDetailButton.IsEnabled = canEditDetails;
+            if (!SelectionVisitCurrent()) return;
         }
-        UpdateScopedBuyDetailControls();
-        if (MovementHistoryExpander?.IsExpanded == true && !_applyingBuySnapshot)
+        _buySelectionNeedsResume = false;
+        if (loadHistory && MovementHistoryExpander?.IsExpanded == true && !_applyingBuySnapshot)
             _ = LoadSelectedMovementHistoryAsync();
     }
 

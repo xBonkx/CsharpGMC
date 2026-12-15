@@ -16,6 +16,41 @@ public sealed class SqlServerNumericPasteTests
         Assert.Null(SqlServerDatabase.ValidateNumericPaste(1, field, edits));
     }
 
+    [Theory]
+    [InlineData(0, 0, true)]
+    [InlineData(-1, -1, true)]
+    [InlineData(0, -1, false)]
+    [InlineData(1, -1, false)]
+    [InlineData(-1, 0, false)]
+    [InlineData(-1, 5000, false)]
+    public void NumericPreflight_EnforcesDeclaredAndEnumeratedBounds(
+        int countOffset, int actualOffset, bool accepted)
+    {
+        const int cap = SqlServerDatabase.MaxAtomicNumericPasteRows;
+        var edits = new NumericList(cap + countOffset, cap + actualOffset);
+        var error = SqlServerDatabase.ValidateNumericPaste(1, "qty", edits);
+        Assert.Equal(accepted, error is null);
+        Assert.Equal(countOffset > 0 ? 0 : Math.Min(edits.Count + 1, cap + actualOffset), edits.Yielded);
+    }
+
+    private sealed class NumericList(int count, int actual) : IReadOnlyList<NumericPasteEdit>
+    {
+        public int Count => count;
+        public int Yielded { get; private set; }
+        public NumericPasteEdit this[int index] => new(index + 1L, index / 10000m);
+
+        public IEnumerator<NumericPasteEdit> GetEnumerator()
+        {
+            for (var index = 0; index < actual; index++)
+            {
+                Yielded++;
+                yield return this[index];
+            }
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     [Fact]
     public void NumericBatch_RejectsBadIdsDuplicatesAndInvalidValues()
     {

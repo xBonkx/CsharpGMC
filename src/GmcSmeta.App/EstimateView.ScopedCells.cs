@@ -300,10 +300,15 @@ public partial class EstimateView
         {
             if (noteOnly) return null;
             // Do not require the separate note adapter for ordinary numeric cells.
-            // Use the same bounded Snapshot reader without any optional text or component projection.
+            // The displayed document was decoded in this same Snapshot.
+            // Reuse its area-summary classification without fetching extra_json again.
+            var manualAreaIds = document.Locked ? null : document.Rows
+                .Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0 && !r.IsAreaSummary)
+                .Select(r => (long)r.Id).Take(EstimateDragPlan.MaxPositions + 1).ToHashSet();
             return ReadScopedCellsForIds(conn, tx, nonce, contractId, ordinaryIds,
                 document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.FormulaNumeric,
-                token, expectedEpoch: expectedEpoch, maxRows: EstimateDragPlan.MaxPositions);
+                token, expectedEpoch: expectedEpoch, maxRows: EstimateDragPlan.MaxPositions,
+                manualAreaIds: manualAreaIds);
         }
         // The displayed parent role is a cheap prefilter; the native reader
         // still checks both exact roles in the same SQL Snapshot.
@@ -340,7 +345,7 @@ public partial class EstimateView
         int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null,
         IEnumerable<long>? costTextIds = null, IEnumerable<long>? componentNumericIds = null,
         IEnumerable<long>? estimateColorIds = null, IEnumerable<long>? componentAreaIds = null,
-        bool includeEstimateBasis = false)
+        bool includeEstimateBasis = false, IReadOnlySet<long>? manualAreaIds = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -388,12 +393,15 @@ public partial class EstimateView
             {
                 var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
                     batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true,
-                    includeEstimateFields: includeEstimateFields, includeCostNote: includeCostNote);
+                    includeEstimateFields: includeEstimateFields, includeCostNote: includeCostNote,
+                    manualAreaIds: manualAreaIds);
                 var requiredNumbers = batch.Count * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
                 var requiredNotes = (fields & SqlPositionFeedFields.Note) != 0 ? batch.Count : 0;
-                if (projection.Notes.Count != requiredNotes || projection.Numbers.Count < requiredNumbers ||
+                if (projection.Notes.Count != requiredNotes ||
+                    ((includeEstimateFields || manualAreaIds is not null)
+                        ? projection.Numbers.Count(n => n.Field != SqlPositionNumericField.ManualArea) != requiredNumbers
+                        : projection.Numbers.Count != requiredNumbers) ||
                     (includeEstimateFields && projection.AdditionalText.Count(t => t.Field is "name" or "unit") != batch.Count * 2) ||
-                    (!includeEstimateFields && projection.Numbers.Count != requiredNumbers) ||
                     ((includeEstimateFields || includeCostNote) &&
                         projection.AdditionalText.Count(t => t.Field == "cost_color") != batch.Count) ||
                     (includeCostNote && projection.AdditionalText.Count(t => t.Field == "cost_note") != batch.Count) ||

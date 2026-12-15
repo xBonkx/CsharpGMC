@@ -25,21 +25,36 @@ public static partial class SqlServerDatabase
 
     /// <summary>Pure preflight. SQL validation additionally checks contract, revision and locks.</summary>
     public static string? ValidateNumericPaste(
-        long contractId, string field, IReadOnlyList<NumericPasteEdit>? edits)
+        long contractId, string field, IReadOnlyList<NumericPasteEdit>? edits) =>
+        PrepareNumericPaste(contractId, field, edits, captureValues: false, out _, out _);
+
+    private static string? PrepareNumericPaste(long contractId, string field,
+        IReadOnlyList<NumericPasteEdit>? edits, bool captureValues,
+        out int requested, out Dictionary<long, decimal>? snapshot)
     {
+        requested = edits?.Count ?? 0;
+        snapshot = null;
         if (contractId <= 0) return "Не выбран документ для вставки.";
         if (field is not ("qty" or "price" or "purchase_price" or "work_price"))
             return "Допустимы только количество, цена, закупка и цена работы.";
-        if (edits is null || edits.Count == 0 || edits.Count > MaxAtomicNumericPasteRows)
+        if (edits is null || requested < 1 || requested > MaxAtomicNumericPasteRows)
             return $"За раз можно вставить от 1 до {MaxAtomicNumericPasteRows} чисел.";
-        var ids = new HashSet<long>();
-        foreach (var edit in edits)
+
+        var values = captureValues ? new Dictionary<long, decimal>(requested) : null;
+        var ids = captureValues ? null : new HashSet<long>(requested);
+        const string changed = "Список вставки изменился при проверке. Вставка отменена.";
+        using var rows = edits.GetEnumerator();
+        for (var i = 0; i < requested; i++)
         {
-            if (edit.PositionId <= 0 || !ids.Add(edit.PositionId))
+            if (!rows.MoveNext()) return changed;
+            var edit = rows.Current;
+            if (edit.PositionId <= 0 || !(values?.TryAdd(edit.PositionId, edit.Value) ?? ids!.Add(edit.PositionId)))
                 return "Список вставки содержит неверные или повторяющиеся позиции.";
             if (edit.Value < 0 || edit.Value > NumberText.MaxNumber)
                 return "Вставляемые числа должны быть от нуля до одного триллиона.";
         }
+        if (rows.MoveNext()) return changed;
+        snapshot = values;
         return null;
     }
 
@@ -53,27 +68,29 @@ public static partial class SqlServerDatabase
         CellWriteBaseline? documentBaseline = null)
     {
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
-        if (ValidateNumericPaste(contractId, field, edits) is { } invalid)
-            return NumericPasteResult.Fail(edits?.Count ?? 0, expectedRevision, invalid);
+        if (PrepareNumericPaste(contractId, field, edits, captureValues: true,
+                out var requested, out var snapshot) is { } invalid)
+            return NumericPasteResult.Fail(requested, expectedRevision, invalid);
 
-        var values = edits.ToDictionary(e => e.PositionId, e => e.Value);
+        // Only the validated snapshot supplies IDs and values after preflight.
+        var values = snapshot!;
         using var conn = Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         var revision = LockRevision(conn, tx);
         if (revision is null)
-            return NumericPasteResult.Fail(edits.Count, expectedRevision, "Отсутствует meta.rev.");
+            return NumericPasteResult.Fail(requested, expectedRevision, "Отсутствует meta.rev.");
         CellWriteBaseline? before;
         try
         {
             if (documentBaseline is not null && documentBaseline.ContractId != contractId)
-                return NumericPasteResult.Fail(edits.Count, revision, "Исходный снимок относится к другому документу.");
+                return NumericPasteResult.Fail(requested, revision, "Исходный снимок относится к другому документу.");
             before = RequireDocumentBaseline(conn, tx, documentBaseline?.ContractId ?? 0,
                 expectedRevision, revision, documentBaseline);
             EstimateMutationScope.RequireDocument(conn, tx, contractId, allowLocked: field == "purchase_price");
         }
         catch (DBConcurrencyException ex)
         {
-            return NumericPasteResult.Fail(edits.Count, revision, ex.Message);
+            return NumericPasteResult.Fail(requested, revision, ex.Message);
         }
 
         bool locked;
@@ -86,16 +103,16 @@ public static partial class SqlServerDatabase
             doc.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var reader = doc.ExecuteReader();
             if (!reader.Read())
-                return NumericPasteResult.Fail(edits.Count, revision, "Документ удалён.");
+                return NumericPasteResult.Fail(requested, revision, "Документ удалён.");
             locked = !reader.IsDBNull(0) && Convert.ToBoolean(reader.GetValue(0), CultureInfo.InvariantCulture);
             smrMode = reader.IsDBNull(1) ? "" : reader.GetString(1);
             objectId = Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture);
             title = reader.IsDBNull(3) ? "" : reader.GetString(3);
         }
         if (locked && field != "purchase_price")
-            return NumericPasteResult.Fail(edits.Count, revision, "Подписанный документ нельзя менять.");
+            return NumericPasteResult.Fail(requested, revision, "Подписанный документ нельзя менять.");
         if (field == "work_price" && smrMode != "pos")
-            return NumericPasteResult.Fail(edits.Count, revision,
+            return NumericPasteResult.Fail(requested, revision,
                 "Цена работ разрешена только в режиме СМР «по позициям».");
 
         // A temporary table avoids SQL Server's 2100-parameter limit.
@@ -104,7 +121,7 @@ public static partial class SqlServerDatabase
             create.ExecuteNonQuery();
         var idTable = new DataTable();
         idTable.Columns.Add("id", typeof(long));
-        foreach (var edit in edits) idTable.Rows.Add(edit.PositionId);
+        foreach (var id in values.Keys) idTable.Rows.Add(id);
         using (var bulk = new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx)
             { DestinationTableName = "#paste_ids", BatchSize = 1000, BulkCopyTimeout = 120 })
         {
@@ -136,7 +153,7 @@ public static partial class SqlServerDatabase
                 var id = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
                 var isComponent = !reader.IsDBNull(1);
                 if (field != "qty" && isComponent)
-                    return NumericPasteResult.Fail(edits.Count, revision,
+                    return NumericPasteResult.Fail(requested, revision,
                         $"Позиция {id}: цены комплектующих отдельно не редактируются.");
 
                 var oldJson = reader.IsDBNull(2) ? "" : reader.GetString(2);
@@ -155,7 +172,7 @@ public static partial class SqlServerDatabase
                 }
                 catch (Exception ex) when (ex is JsonException or FormatException)
                 {
-                    return NumericPasteResult.Fail(edits.Count, revision,
+                    return NumericPasteResult.Fail(requested, revision,
                         $"Позиция {id}: нельзя безопасно обновить формулы: {ex.Message}");
                 }
                 // Excel contains numbers rather than formulas: remove only this field's formula.
@@ -171,12 +188,12 @@ public static partial class SqlServerDatabase
                 if (field == "qty" && isComponent) touchedAreaChildren.Add(id);
             }
         }
-        if (checkedCount != edits.Count)
-            return NumericPasteResult.Fail(edits.Count, revision,
+        if (checkedCount != requested)
+            return NumericPasteResult.Fail(requested, revision,
                 "Часть позиций удалена или не принадлежит этому договору. Вставка отменена.");
         if (changes.Rows.Count == 0)
         {
-            var unchanged = new NumericPasteResult(true, edits.Count, 0, revision, null)
+            var unchanged = new NumericPasteResult(true, requested, 0, revision, null)
             {
                 WriteReceipt = before is null ? null : new SaveResult(true, null, revision)
                 {
@@ -202,7 +219,7 @@ public static partial class SqlServerDatabase
             bulk.WriteToServer(changes);
         }
 
-        // Field name comes only from the four-element whitelist in ValidateNumericPaste.
+        // Field name comes only from the four-element whitelist in PrepareNumericPaste.
         using (var update = new SqlCommand(
             $"UPDATE p SET [{field}]=s.val, formulas=s.formulas " +
             "FROM dbo.positions AS p JOIN #paste_changes AS s ON s.id=p.id", conn, tx)
@@ -270,7 +287,7 @@ public static partial class SqlServerDatabase
         var nextRevision = BumpPositionRevision(conn, tx);
         var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
             expectedRevision, revision, nextRevision, before);
-        var result = new NumericPasteResult(true, edits.Count, changes.Rows.Count, nextRevision, null)
+        var result = new NumericPasteResult(true, requested, changes.Rows.Count, nextRevision, null)
         { WriteReceipt = receipt };
         tx.Commit();
         return result;

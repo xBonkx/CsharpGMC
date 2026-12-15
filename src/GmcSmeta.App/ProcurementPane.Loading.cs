@@ -158,6 +158,9 @@ public partial class ProcurementPane
     private void SuspendBuyReads()
     {
         InvalidateBuyReportVisit();
+        _buySelectionNeedsResume |= _buySelectionQueued;
+        _buySelectionQueued = false;
+        ++_buySelectionRequest;
         // A modal command or old context menu must not survive a hidden visit.
         if (_scopedBuyNonce is not null) ++_scopedBuySelectionVersion;
         _scopedBuyPollTimer?.Stop();
@@ -175,7 +178,16 @@ public partial class ProcurementPane
     private void ResumeVisibleBuyReads()
     {
         StartScopedBuyPolling();
-        if (!IsLoaded || !IsVisible || _batchBusy || _ordinaryReloadCancellation is not null ||
+        if (!IsLoaded || !IsVisible) return;
+        // Rebind the live selection before resuming the existing reads.
+        // This repaint cannot cancel a history read started by the return.
+        if (_buySelectionNeedsResume)
+        {
+            var visit = _controlExportVisibilityGeneration;
+            PublishBuySelectionCore(loadHistory: false);
+            if (visit != _controlExportVisibilityGeneration || !IsLoaded || !IsVisible) return;
+        }
+        if (_batchBusy || _ordinaryReloadCancellation is not null ||
             GridEditInteraction.HasPendingEdit(BuyGrid)) return;
         if (ResumeScopedBuyPending()) return;
         if (_needsReloadAfterAttach)

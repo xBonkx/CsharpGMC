@@ -30,6 +30,8 @@ public partial class EstimateView
             session == _scopedSession && nonce == _scopedReadNonce &&
             connection == _sqlConnectionString && identity == _scopedStructureIdentity &&
             ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(observed, _scopedFeedCursor) &&
+            _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+            EstimateWriteStateCurrent() && ScopedOrderViewReady &&
             ReferenceEquals(snapshot, _estimate) && CommandSelectionCurrent(selection);
     }
 
@@ -50,7 +52,7 @@ public partial class EstimateView
                 throw new SqlWriteDependencyException("Перенос не отправлен: смета или выделение изменились.");
             await SubmitScopedEstimateAsync(prepared,
                 "Перенос позиций", "system_id", string.Join(", ", selection.Select(row => row.Name)),
-                recoveryPositions: roots);
+                recoveryPositions: roots, ownerBeforeAdmission: ownerCurrent);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }
@@ -77,25 +79,31 @@ public partial class EstimateView
             if (!IsVisible) hidden = true;
         }
         void TrackUnload(object sender, RoutedEventArgs args) => hidden = true;
-        bool? accepted;
+        Task submission;
         IsVisibleChanged += TrackVisibility;
         Unloaded += TrackUnload;
-        try { accepted = picker.ShowDialog(); }
+        try
+        {
+            if (picker.ShowDialog() != true || picker.SelectedSectionId is not long target ||
+                !targets.Any(item => item.Item1 == target)) return;
+            if (hidden || !ownerCurrent() || !CanStartScopedPositionTransfer(selection))
+            {
+                if (IsLoaded && IsVisible && !_detached)
+                    SetStatus("Перенос не отправлен: смета или выделение изменились.", true);
+                return;
+            }
+            var last = snapshot.Rows.LastOrDefault(row => !row.IsSystem && row.ParentPositionId is null &&
+                row.SystemId == target && !moving.Contains(row.Id));
+            // The async call crosses the FIFO admission boundary synchronously.
+            // Keep the modal visit guard through that boundary, not the receipt.
+            submission = MoveScopedPositionBlockAsync(roots, target, last?.Id, selection,
+                () => !hidden && ownerCurrent());
+        }
         finally
         {
             Unloaded -= TrackUnload;
             IsVisibleChanged -= TrackVisibility;
         }
-        if (accepted != true || picker.SelectedSectionId is not long target ||
-            !targets.Any(item => item.Item1 == target)) return;
-        if (hidden || !ownerCurrent() || !CanStartScopedPositionTransfer(selection))
-        {
-            if (IsLoaded && IsVisible && !_detached)
-                SetStatus("Перенос не отправлен: смета или выделение изменились.", true);
-            return;
-        }
-        var last = snapshot.Rows.LastOrDefault(row => !row.IsSystem && row.ParentPositionId is null &&
-            row.SystemId == target && !moving.Contains(row.Id));
-        await MoveScopedPositionBlockAsync(roots, target, last?.Id, selection, ownerCurrent);
+        await submission;
     }
 }

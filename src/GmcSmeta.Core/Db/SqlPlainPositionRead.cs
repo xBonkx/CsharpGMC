@@ -669,10 +669,13 @@ internal static class SqlPlainPositionRead
 
     // The projected rows are selected once, even when several fields of the same row
     // have changed. The raw JSON column is fetched at most once per requested row.
+    // Reader-local mask bit, not a notification/admission field.
+    internal const int ManualAreaProjectionMask = 1 << 30;
+
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
         Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
-        bool includeEstimateFields = false, bool includeCostNote = false)
+        bool includeEstimateFields = false, bool includeCostNote = false, IReadOnlySet<long>? manualAreaIds = null)
     {
         token.ThrowIfCancellationRequested();
         if (includeCostNote && !schema32Fixture)
@@ -680,6 +683,10 @@ internal static class SqlPlainPositionRead
         if (includeEstimateFields && (!schema32Fixture ||
             targets.Any(t => (t.Fields & SqlPositionFeedFields.Note) == 0)))
             throw new ArgumentException("Additional estimate fields require an unsigned owned estimate projection.");
+        var includeManualArea = manualAreaIds is { Count: > 0 };
+        if (includeManualArea && (!schema32Fixture || includeEstimateFields || includeCostNote ||
+            targets.Any(t => t.Fields != SqlPositionFeedFields.FormulaNumeric)))
+            throw new ArgumentException("Manual area requires the ordinary owned numeric estimate projection.");
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
             targets.Any(t => t.Fields == 0 || (t.Fields & ~SqlPositionFeedFields.All) != 0))
             throw new ArgumentOutOfRangeException(nameof(targets));
@@ -695,16 +702,19 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 30)<>0 THEN p.formulas END,requested.mask
                 ,CASE WHEN (requested.mask & 32)<>0 THEN p.work_cost END
                 ,CASE WHEN (requested.mask & 64)<>0 THEN p.work_sell END
-                """ + (includeEstimateFields ? ",p.area_manual,p.extra_json,p.cost_color,p.basis,(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)" : "") +
+                """ + (includeEstimateFields ? ",p.area_manual,p.extra_json,p.cost_color,p.basis,(SELECT t.rules FROM dbo.tags t WHERE t.[key]=c.form)" :
+                    includeManualArea ? ",CASE WHEN (requested.mask & " +
+                        ManualAreaProjectionMask.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")<>0 THEN p.area_manual END" : "") +
                 (includeCostNote ? (includeEstimateFields ? ",p.cost_note" : ",p.cost_note,p.cost_color") : ""))
             .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
                 "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)" +
-                (includeEstimateFields ? " AND c.locked=0" : "") +
-                (includeEstimateFields || includeCostNote ? " AND ISNULL(p.out_of_kp,0)=0" :
+                (includeEstimateFields || includeManualArea ? " AND c.locked=0" : "") +
+                (includeEstimateFields || includeManualArea || includeCostNote ? " AND ISNULL(p.out_of_kp,0)=0" :
                     schema32Fixture ? " AND ((requested.mask & 1)=0 OR ISNULL(p.out_of_kp,0)=0)" : ""));
         if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
-            template, project, targets.Select(t => (int)t.Fields).ToArray(), token);
+            template, project, targets.Select(t => (int)t.Fields |
+                (manualAreaIds?.Contains(t.PositionId) == true ? ManualAreaProjectionMask : 0)).ToArray(), token);
     }
 
     private static IReadOnlyList<T> ReadCore<T>(SqlConnection conn, SqlTransaction tx,

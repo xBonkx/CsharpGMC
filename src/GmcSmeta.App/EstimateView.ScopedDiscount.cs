@@ -618,7 +618,7 @@ public partial class EstimateView
 
     private async Task SubmitScopedEstimateAsync(SqlWritePreparedCommand prepared, string caption,
         string field, string input, int historyDirection = 0, long? recoveryPosition = null,
-        IReadOnlyList<long>? recoveryPositions = null)
+        IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
@@ -635,6 +635,8 @@ public partial class EstimateView
             : recoveryPosition is long position
                 ? _cellRecovery.Begin([position], field, input, caption)
                 : _cellRecovery.BeginContract(_contractId, field, input, caption);
+        var admissionWindow = ownerBeforeAdmission is null ? null : Window.GetWindow(this);
+        var reloadScheduled = _reloadTimer.IsEnabled;
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         _scopedWritePending = true;
@@ -653,18 +655,33 @@ public partial class EstimateView
         SqlWriteExecutionResult? confirmed = null;
         var unknown = false;
         var directConflict = false;
+        var ownerRefused = false;
         try
         {
-            var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch);
+            var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission);
             confirmed = outcome.Confirmed;
             unknown = outcome.Unknown;
             failure = outcome.Failure;
             directConflict = outcome.DirectConflict;
+            ownerRefused = outcome.OwnerRefused;
         }
         finally
         {
             _scopedWritePending = false;
-            if (Interlocked.Decrement(ref _pendingWrites) == 0)
+            var remaining = Interlocked.Decrement(ref _pendingWrites);
+            if (ownerRefused)
+            {
+                // No FIFO ticket was reserved. Keep the original input, but
+                // do not impose a SQL conflict/readback barrier on a new owner.
+                _cellRecovery.RecordFailure(recovery, false, failure);
+                if (reloadScheduled) _reloadTimer.Start();
+                if (remaining == 0 && !_detached && IsLoaded && IsVisible &&
+                    ReferenceEquals(admissionWindow, Window.GetWindow(this)) &&
+                    ReferenceEquals(estimate, _estimate) &&
+                    ScopedQueueIntentCurrent(prepared, connectionString, nonce, cursor.ProtocolEpoch))
+                    SetStatus(failure!, true);
+            }
+            else if (remaining == 0)
             {
                 if (confirmed is not null)
                 {
@@ -715,10 +732,11 @@ public partial class EstimateView
             _scopedSession, epoch,
             submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connectionString, submitted))));
 
-    private sealed record ScopedDispatchOutcome(SqlWriteExecutionResult? Confirmed, bool Unknown, string? Failure, bool DirectConflict = false);
+    private sealed record ScopedDispatchOutcome(SqlWriteExecutionResult? Confirmed, bool Unknown, string? Failure,
+        bool DirectConflict = false, bool OwnerRefused = false);
 
     private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(SqlWritePreparedCommand prepared,
-        string connectionString, string nonce, Guid epoch)
+        string connectionString, string nonce, Guid epoch, Func<bool>? ownerBeforeAdmission = null)
     {
         string? failure = null;
         SqlWriteExecutionResult? confirmed = null;
@@ -726,6 +744,11 @@ public partial class EstimateView
         var directConflict = false;
         try
         {
+            // UI status and edit-availability changes in the handoff can run
+            // synchronous callbacks. Refuse stale owners before taking a FIFO
+            // ticket; after admission only the receipt/journal decides the outcome.
+            if (ownerBeforeAdmission?.Invoke() == false)
+                return new(null, false, "Перенос не отправлен: смета или выделение изменились.", OwnerRefused: true);
             if (!ScopedQueueIntentCurrent(prepared, connectionString, nonce, epoch))
                 return new(null, false, "Правка не отправлена: контекст очереди S-01 изменился.");
             // Keep the local reference: tab unload may drop the field while

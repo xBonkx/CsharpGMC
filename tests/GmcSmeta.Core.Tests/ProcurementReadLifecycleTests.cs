@@ -71,6 +71,35 @@ public sealed class ProcurementReadLifecycleTests
     }
 
     [Fact]
+    public void DeferredSelectionBelongsToOneVisibleVisitAndDoesNotMutateAfterReentry()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var pane = File.ReadAllText(Path.Combine(app, "ProcurementPane.xaml.cs"));
+        var loader = File.ReadAllText(Path.Combine(app, "ProcurementPane.Loading.cs"));
+        Assert.Contains("request == _buySelectionRequest", pane);
+        Assert.Contains("attachment == _attachmentGeneration && visit == _controlExportVisibilityGeneration", pane);
+        Assert.Contains("_buySelectionNeedsResume |= _buySelectionQueued;", loader);
+        var resume = loader.IndexOf("private void ResumeVisibleBuyReads()", StringComparison.Ordinal);
+        var repaint = loader.IndexOf("PublishBuySelectionCore(loadHistory: false);", resume, StringComparison.Ordinal);
+        var resumedRead = loader.IndexOf("ResumeScopedBuyPending()", resume, StringComparison.Ordinal);
+        Assert.True(resume >= 0 && repaint > resume && resumedRead > repaint);
+        var publish = pane[pane.IndexOf("private void PublishBuySelectionCore", StringComparison.Ordinal)..];
+        foreach (var call in new[] { "MovementHistoryGrid.ItemsSource = null;",
+            "ReplacementDetail.Text = row?.Replacement ?? \"\";",
+            "ResponsibleDetail.Text = row?.Responsible ?? \"\";",
+            "DirectDetail.IsChecked = row?.DirectToSite ?? false;" })
+        {
+            var boundary = publish.IndexOf(call, StringComparison.Ordinal);
+            Assert.True(boundary >= 0);
+            Assert.StartsWith("if (!SelectionVisitCurrent()) return;", publish[(boundary + call.Length)..].TrimStart());
+        }
+    }
+
+    [Fact]
     public void OnlyOrdinaryReloadsAreCancellableAndHistoryUsesOneConnection()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

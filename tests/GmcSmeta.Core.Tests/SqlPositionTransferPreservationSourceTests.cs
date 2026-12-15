@@ -13,13 +13,17 @@ public sealed class SqlPositionTransferPreservationSourceTests
         var capture = route.IndexOf("CaptureScopedPositionTransferOwner(selection)", StringComparison.Ordinal);
         var modal = route.IndexOf("picker.ShowDialog()", StringComparison.Ordinal);
         var check = route.IndexOf("!ownerCurrent()", StringComparison.Ordinal);
-        var relay = route.IndexOf("MoveScopedPositionBlockAsync(roots, target, last?.Id, selection, ownerCurrent)", StringComparison.Ordinal);
+        var relay = route.IndexOf("MoveScopedPositionBlockAsync(roots, target, last?.Id, selection,", StringComparison.Ordinal);
         Assert.True(capture >= 0 && modal > capture && check > modal && relay > check);
         Assert.Contains("IsVisibleChanged += TrackVisibility", route[..modal]);
         Assert.Contains("Unloaded += TrackUnload", route[..modal]);
-        Assert.Contains("Unloaded -= TrackUnload", route[modal..check]);
-        Assert.Contains("IsVisibleChanged -= TrackVisibility", route[modal..check]);
+        Assert.Contains("Unloaded -= TrackUnload", route[relay..]);
+        Assert.Contains("IsVisibleChanged -= TrackVisibility", route[relay..]);
         Assert.Contains("if (!IsVisible) hidden = true;", route);
+        var unsubscribe = route.IndexOf("Unloaded -= TrackUnload", StringComparison.Ordinal);
+        var wait = route.IndexOf("await submission;", StringComparison.Ordinal);
+        Assert.True(unsubscribe > relay && wait > unsubscribe);
+        Assert.Contains("() => !hidden && ownerCurrent()", route[relay..unsubscribe]);
         Assert.Contains("if (hidden || !ownerCurrent()", route);
         Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", source);
         Assert.Contains("ReferenceEquals(observed, _scopedFeedCursor)", source);
@@ -34,6 +38,36 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.True(prepared >= 0 && finalGuard > prepared && fifo > finalGuard);
         Assert.Contains("recoveryPositions: roots", source[fifo..]);
         Assert.DoesNotContain("ExecutePrepared", source);
+    }
+
+    [Fact]
+    public void TransferRechecksExactOwnerAfterHandoffCallbacksAndBeforeReservingSharedFifo()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root.FullName, "src", "GmcSmeta.App");
+        var transfer = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedPositionTransfer.cs"));
+        var shared = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));
+        Assert.Contains("ownerBeforeAdmission: ownerCurrent", transfer);
+        var submit = shared[shared.IndexOf("private async Task SubmitScopedEstimateAsync(", StringComparison.Ordinal)..];
+        var callbacks = submit.IndexOf("SetStatus($\"Сохранение… ({pending})\", false);", StringComparison.Ordinal);
+        var dispatch = submit.IndexOf("DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission)", StringComparison.Ordinal);
+        Assert.True(callbacks >= 0 && dispatch > callbacks);
+        var boundary = submit[submit.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(", StringComparison.Ordinal)..];
+        var guard = boundary.IndexOf("ownerBeforeAdmission?.Invoke() == false", StringComparison.Ordinal);
+        var reserve = boundary.IndexOf("_scopedOrder.Reserve()", StringComparison.Ordinal);
+        var enqueue = boundary.IndexOf("queue.EnqueueScoped(prepared, reservation)", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && reserve > guard && enqueue > reserve);
+        Assert.Contains("return new(null, false,", boundary[guard..reserve]);
+        Assert.Contains("OwnerRefused: true", boundary[guard..reserve]);
+        Assert.DoesNotContain("ownerBeforeAdmission", boundary[enqueue..]);
+        var refused = submit[submit.IndexOf("if (ownerRefused)", StringComparison.Ordinal)..
+            submit.IndexOf("else if (remaining == 0)", StringComparison.Ordinal)];
+        Assert.Contains("_cellRecovery.RecordFailure(recovery, false, failure)", refused);
+        Assert.DoesNotContain("_serverConflict", refused);
+        Assert.DoesNotContain("_saveAwaitingReadback", refused);
+        Assert.DoesNotContain("_scopedUnresolved", refused);
     }
 
     [Fact]
