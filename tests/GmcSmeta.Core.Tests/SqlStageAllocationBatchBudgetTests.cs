@@ -52,6 +52,23 @@ public sealed class SqlStageAllocationBatchBudgetTests
         Assert.NotEqual(baseline, Fingerprint(20, 22, "before", "before"));
         Assert.Equal(baseline, Fingerprint(20, 21, "after", "after"));
 
+        // A structural transfer must also preserve physical sections; a
+        // new mapping is allowed, and only inline removal may prune it.
+        (long?, long?, long?, long?) existing = (sourceSection, 20, targetSection, 21);
+        (long?, long?, long?, long?) absent = (sourceSection, 20, null, null);
+        (long?, long?, long?, long?) replaced = (sourceSection, 20, 22, 21);
+        (long?, long?, long?, long?) movedSource = (sourceSection, 22, targetSection, 21);
+        (long?, long?, long?, long?) movedTarget = (sourceSection, 20, targetSection, 22);
+        Assert.True(SqlStageAllocationCommand.PreservesSectionEdges(existing, existing, false, false));
+        Assert.True(SqlStageAllocationCommand.PreservesSectionEdges(absent, existing, false, false));
+        Assert.False(SqlStageAllocationCommand.PreservesSectionEdges(absent, absent, false, false));
+        Assert.True(SqlStageAllocationCommand.PreservesSectionEdges(existing, existing, true, false));
+        Assert.False(SqlStageAllocationCommand.PreservesSectionEdges(existing, absent, true, false));
+        Assert.True(SqlStageAllocationCommand.PreservesSectionEdges(existing, absent, true, true));
+        Assert.False(SqlStageAllocationCommand.PreservesSectionEdges(existing, replaced, true, true));
+        Assert.False(SqlStageAllocationCommand.PreservesSectionEdges(existing, movedSource, true, true));
+        Assert.False(SqlStageAllocationCommand.PreservesSectionEdges(existing, movedTarget, false, false));
+
         // Selected roots form one exact intent, including the native children
         // of a newly allocated root and the existing destination of another.
         var second = parent with { Id = 7, Quantity = SqlWriteValue.From(6d) };
