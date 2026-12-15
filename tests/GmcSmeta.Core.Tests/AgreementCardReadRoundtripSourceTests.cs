@@ -2,13 +2,31 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class AgreementCardReadRoundtripSourceTests
 {
-    private static string Source(string name)
+    private static string Source(string name, string folder = "GmcSmeta.Core/Db")
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", name)))
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", folder, name)))
             root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", name));
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", folder, name));
+    }
+
+    [Fact]
+    public void ClosedModalCancelsOnlyOrdinaryScopedCardReads()
+    {
+        var card = Source("AgreementCardView.xaml.cs", "GmcSmeta.App");
+        var closed = card.IndexOf("host.Closed += (_, _) =>", StringComparison.Ordinal);
+        var cancel = card.IndexOf("page._ordinaryScopedCardRead?.Cancel();", StringComparison.Ordinal);
+        Assert.True(closed >= 0 && cancel > closed);
+        Assert.Contains("page._ownedModalClosed = true;", card[closed..cancel]);
+        Assert.Contains("if (ordinaryScopedRead && _ownedModalClosed) return false;", card);
+        var load = card[card.IndexOf("private async Task<bool> LoadCard", StringComparison.Ordinal)..];
+        Assert.True(load.IndexOf("try", StringComparison.Ordinal) < load.IndexOf("Fields.IsEnabled = SaveButton.IsEnabled = false;", StringComparison.Ordinal));
+        Assert.Contains("_scopedNonce is not null && validateReadback is null && readScopedCard is null", card);
+        Assert.Contains("token: readToken, displayed: _scopedLaunchCursor", card);
+        Assert.Contains("if (readToken.IsCancellationRequested || !IsLoaded", card);
+        Assert.Contains("catch (OperationCanceledException) when (readToken.IsCancellationRequested)", card);
+        Assert.Contains("_ordinaryScopedCardRead = null;", card);
     }
 
     [Fact]

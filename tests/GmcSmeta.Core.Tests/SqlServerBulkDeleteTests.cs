@@ -64,10 +64,13 @@ public sealed class SqlServerBulkDeleteTests
         Assert.Contains("IF @@ROWCOUNT<>@expectedRoots",source[dml..audit]);
         foreach(var count in new[]{"Procurement","Movements","ShipmentLines","Children","Roots"})
             Assert.Contains($"IF @@ROWCOUNT<>@expected{count} BEGIN SELECT CAST(0 AS int); RETURN; END;",source[dml..audit]);
-        Assert.Contains("using var result = delete.ExecuteReader();",source[dml..audit]);
+        Assert.Contains("using (var result = delete.ExecuteReader())",source[dml..audit]);
         Assert.Contains("ReadBulkDeleteProof(result)",source[dml..audit]);
+        Assert.Contains("return RollbackBulkDelete(tx, revision,", source[dml..audit]);
         Assert.Contains("using (var result = terminal.ExecuteReader())",source[terminal..commit]);
         Assert.Contains("ReadBulkDeleteProof(result)",source[terminal..commit]);
+        Assert.Contains("return RollbackBulkDelete(tx, revision,", source[terminal..commit]);
+        Assert.Contains("tx.Rollback();\n        return SaveResult.Fail(error, revision);", source);
         var proof=source[source.IndexOf("private const string BulkDeleteNativeAbsentSql",StringComparison.Ordinal)..];
         foreach(var table in new[]{"positions","procurement","movements","shipment_lines","act_lines"})
             Assert.Contains($"FROM dbo.{table}",proof);

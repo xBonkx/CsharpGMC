@@ -179,9 +179,11 @@ public static partial class SqlServerDatabase
             """, conn, tx))
         {
             delete.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            using var result = delete.ExecuteReader();
-            if (!ReadBulkDeleteProof(result))
-                throw new DBConcurrencyException("Состав строк изменился при удалении.");
+            bool deleted;
+            using (var result = delete.ExecuteReader())
+                deleted = ReadBulkDeleteProof(result);
+            if (!deleted)
+                return RollbackBulkDelete(tx, revision, "Состав строк изменился при удалении.");
         }
 
         LogPositionChanges(conn, tx, contractId, contract.Value.ObjectId, "delete",
@@ -192,12 +194,22 @@ public static partial class SqlServerDatabase
             expectedRevision, revision, updatedRevision, before);
         // Row counts do not prove the final cascade after renumber, audit or
         // revision triggers. Check only native rows/links to the owned IDs.
+        bool absent;
         using (var terminal = new SqlCommand(BulkDeleteNativeAbsentSql, conn, tx))
         using (var result = terminal.ExecuteReader())
-            if (!ReadBulkDeleteProof(result))
-                throw new DBConcurrencyException("После удаления остались выбранные позиции или их связи.");
+            absent = ReadBulkDeleteProof(result);
+        if (!absent)
+            return RollbackBulkDelete(tx, revision, "После удаления остались выбранные позиции или их связи.");
         tx.Commit();
         return receipt;
+    }
+
+    private static SaveResult RollbackBulkDelete(SqlTransaction tx, string revision, string error)
+    {
+        // Only a completed rollback is a definite refusal. Provider failures
+        // still propagate; the queue must not turn them into a retry.
+        tx.Rollback();
+        return SaveResult.Fail(error, revision);
     }
 
     internal static bool ReadBulkDeleteProof(DbDataReader reader)

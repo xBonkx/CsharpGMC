@@ -18,6 +18,8 @@ public partial class AgreementCardView : UserControl
     private SqlServerWorkspace.AgreementCardSnapshot? _snapshot;
     private bool _saving;
     private bool _loadingCard;
+    private CancellationTokenSource? _ordinaryScopedCardRead;
+    private bool _ownedModalClosed;
     private bool HasPendingOwnedCardOutcome =>
         _saving || _pendingPdf is not null || _ownedLegalCreatePending is not null;
     public event Action? BackRequested;
@@ -62,6 +64,11 @@ public partial class AgreementCardView : UserControl
             }
         };
         ReferenceWindowOperation.ProtectOwnerCloseWhile(host, () => page.HasPendingOwnedCardOutcome);
+        host.Closed += (_, _) =>
+        {
+            page._ownedModalClosed = true;
+            page._ordinaryScopedCardRead?.Cancel();
+        };
         page.BackRequested += host.Close;
         host.ShowDialog();
     }
@@ -78,18 +85,25 @@ public partial class AgreementCardView : UserControl
     {
         if ((_scopedNonce is null && !LegacyCardCurrent()) || _loadingCard || (_pendingPdf is not null &&
             (_pendingPdfResult is null || validateReadback is null))) return false;
+        // A modal close can abandon ordinary reads, not mandatory post-write verification.
+        var ordinaryScopedRead = _scopedNonce is not null && validateReadback is null && readScopedCard is null;
+        if (ordinaryScopedRead && _ownedModalClosed) return false;
+        using var ordinaryRead = ordinaryScopedRead ? new CancellationTokenSource() : null;
         _loadingCard = true;
-        _snapshot = null; // never retain writable stale identity after failed load
-        Fields.IsEnabled = SaveButton.IsEnabled = false;
-        StatusText.Text = "Загрузка реквизитов…";
+        _ordinaryScopedCardRead = ordinaryRead;
+        var readToken = ordinaryRead?.Token ?? CancellationToken.None;
         try
         {
+            _snapshot = null; // never retain writable stale identity after failed load
+            Fields.IsEnabled = SaveButton.IsEnabled = false;
+            StatusText.Text = "Загрузка реквизитов…";
+            readToken.ThrowIfCancellationRequested();
             var snapshot = _scopedNonce is { } nonce
                 ? (readScopedCard is null
-                    ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId, displayed: _scopedLaunchCursor)
+                    ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId, token: readToken, displayed: _scopedLaunchCursor)
                     : await readScopedCard())
                 : await Task.Run(() => SqlServerWorkspace.ReadAgreementCard(_connection, _objectId, legalId));
-            if (!IsLoaded || (_scopedNonce is null && !LegacyCardCurrent())) return false;
+            if (readToken.IsCancellationRequested || !IsLoaded || (_scopedNonce is null && !LegacyCardCurrent())) return false;
             validateReadback?.Invoke(snapshot);
             _ownedLegalCreateBasis = snapshot.OwnedLegalCreateBasis;
             _ownedLegalCreateDraft = false;
@@ -139,14 +153,20 @@ public partial class AgreementCardView : UserControl
                 : "Изменения вступят в силу после сохранения. Переход на другую карточку отменяет несохранённые правки.";
             return true;
         }
+        catch (OperationCanceledException) when (readToken.IsCancellationRequested) { return false; }
         catch (Exception ex)
         {
+            if (readToken.IsCancellationRequested) return false;
             _snapshot = null;
             Fields.IsEnabled = SaveButton.IsEnabled = false;
             if (IsLoaded) StatusText.Text = "Не удалось загрузить: " + ex.Message;
             return false;
         }
-        finally { _loadingCard = false; }
+        finally
+        {
+            _ordinaryScopedCardRead = null;
+            _loadingCard = false;
+        }
     }
 
     private void SetSelectionOnly(bool selectionOnly)

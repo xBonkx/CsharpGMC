@@ -63,12 +63,43 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         Assert.True(epoch >= 0 && read > epoch);
     }
 
-    private static string Source(string name)
+    [Fact]
+    public void ProbeWaitsForOwnedSnapshotTransportCleanupBeforeReportingSuccess()
+    {
+        var probe = Source("OwnedWorkspaceStartupProbe.cs");
+        AssertOrdered(probe, "ReadOwnedStartupNavigationAsync(", ".GetAwaiter().GetResult();",
+            "PASS owned_schema32_startup_admission");
+        var snapshot = Source("SqlPositionFeedBootstrap.cs", "GmcSmeta.Core", "Db");
+        var worker = snapshot.IndexOf("internal static T RunOwnedSchema32OnWorker<T>", StringComparison.Ordinal);
+        var end = snapshot.IndexOf("internal sealed record OwnedProjectionCheckpoint", worker, StringComparison.Ordinal);
+        Assert.True(worker >= 0 && end > worker);
+        AssertOrdered(snapshot[worker..end], "token.ThrowIfCancellationRequested();",
+            "using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce);",
+            "token.ThrowIfCancellationRequested();",
+            "using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);",
+            "SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);",
+            "var result = read(conn, tx, token);", "token.ThrowIfCancellationRequested();",
+            "tx.Commit();", "token.ThrowIfCancellationRequested();", "return result;");
+    }
+
+    private static void AssertOrdered(string source, params string[] tokens)
+    {
+        var offset = 0;
+        foreach (var token in tokens)
+        {
+            var next = source.IndexOf(token, offset, StringComparison.Ordinal);
+            Assert.True(next >= 0, $"Expected after offset {offset}: {token}");
+            offset = next + token.Length;
+        }
+    }
+
+    private static string Source(string name, params string[] projectPath)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", name)))
+        string RelativePath(string directory) => Path.Combine([directory, "src", .. (projectPath.Length == 0 ? ["GmcSmeta.App"] : projectPath), name]);
+        while (root is not null && !File.Exists(RelativePath(root.FullName)))
             root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+        return File.ReadAllText(RelativePath(root!.FullName));
     }
 }

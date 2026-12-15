@@ -922,6 +922,39 @@ internal static partial class PilotCases
         PilotRunner.Check(PilotRunner.Long(conn,
             "SELECT COUNT_BIG(*) FROM dbo.positions WHERE id=@source", ("@source", source)) == 1,
             "Linked stage anchor survives bulk delete");
+
+        // Force a terminal refusal after ordinary DML, audit and revision
+        // updates. The SQL result must be a definitive refusal, not an
+        // unknown COMMIT. The injected link is part of the same rollback.
+        var victim = SqlServerDatabase.AddPosition(cs, full, system, null, null, p.Revision());
+        PilotRunner.Check(victim.Saved && victim.PositionId is > 0, "Create terminal bulk delete fixture");
+        var victimId = victim.PositionId!.Value;
+        var terminalRevision = p.Revision();
+        PilotRunner.Execute(conn, $"""
+            CREATE TRIGGER dbo.pilot_bulk_delete_restores_link ON dbo.change_log AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                IF EXISTS (SELECT 1 FROM inserted WHERE contract_id={full} AND entity=N'position' AND entity_id={victimId} AND action=N'delete')
+                    UPDATE dbo.positions SET stage_src={victimId} WHERE id={source};
+            END
+            """);
+        try
+        {
+            var refusal = SqlServerDatabase.DeletePositions(cs, full, [victimId], terminalRevision);
+            PilotRunner.Check(!refusal.Saved && refusal.Revision == terminalRevision && p.Revision() == terminalRevision,
+                "Terminal bulk-delete mismatch must return a negative receipt at the original revision");
+            PilotRunner.Check(Count() == 2242 && PilotRunner.Long(conn,
+                "SELECT COUNT_BIG(*) FROM dbo.positions WHERE id=@victim OR (id=@source AND stage_src IS NULL)",
+                ("@victim", victimId), ("@source", source)) == 2,
+                "Terminal refusal rolls back the victim deletion and the injected link");
+            PilotRunner.Check(PilotRunner.Long(conn,
+                "SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id=@full AND entity=N'position' AND entity_id=@victim AND action=N'delete'",
+                ("@full", full), ("@victim", victimId)) == 0, "Terminal refusal rolls back the audit");
+        }
+        finally
+        {
+            PilotRunner.Execute(conn, "DROP TRIGGER dbo.pilot_bulk_delete_restores_link");
+        }
     }
 
     private static void WorkPrices(PilotRunner p) => PilotBatchWriteEvidence.Run(p);
