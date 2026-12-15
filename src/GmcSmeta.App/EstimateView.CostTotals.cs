@@ -243,12 +243,23 @@ public partial class EstimateView
         _scopedTotalsGridOriginal = financial.Original;
         _costTotalsData = financial.Totals;
         _totalsSourceSummary = null;
-        TotalsShow(preserveRows: true);
-        _totalsFeedOwner = owner;
-        _totalsFeedObserved = financial.Cursor;
-        _totalsFeedKinds = financial.EnabledKinds;
-        _totalsRevision = revision; // local publication generation, not a SQL CAS
-        SyncTotalsEditAvailability();
+        try
+        {
+            TotalsShow(preserveRows: true);
+            _totalsFeedOwner = owner;
+            _totalsFeedObserved = financial.Cursor;
+            _totalsFeedKinds = financial.EnabledKinds;
+            _totalsRevision = revision; // local publication generation, not a SQL CAS
+            SyncTotalsEditAvailability();
+        }
+        catch (Exception ex)
+        {
+            _totalsRevision = "";
+            _scopedTotalsGridOriginal = null;
+            SyncTotalsEditAvailability();
+            SetStatus("Итоги: ошибка публикации данных — " + ex.Message, true);
+            throw;
+        }
     }
 
     private bool CanPollScopedTotals() =>
