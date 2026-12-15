@@ -13,6 +13,13 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("!HasGridEdit(MaterialsGrid)", route);
         Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor)", route);
         Assert.Contains("!checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)", route);
+        Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)", route);
+        Assert.Contains("!result.Checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)", route);
+        Assert.Contains("_materialsFeedObserved = scoped.Cursor;", route);
+        Assert.Contains("_materialsFeedBasis = scoped.Cursor;", route);
+        var revoke=route.IndexOf("_scopedMaterialsCursor = null;",StringComparison.Ordinal);
+        Assert.True(revoke>=0);
+        Assert.DoesNotContain("_materialsFeedObserved = null",route);
         Assert.Equal(1, route.Split("RunOwnedSchema32Async", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("LoadMaterialsAsync", route);
         Assert.Contains("if (!Current() || _materialsMode != options.Mode || _materialsSort != options.Sort || options.OrderVersion != _materialsOrderVersion) return;", route);
