@@ -254,11 +254,21 @@ public partial class ProcurementPane
             SetStatus("Выбор или данные изменились. Повторите ввод счёта.");
     }
 
+    // Only adapters with the existing explicit inverse route may enter local
+    // history. A newly admitted writer defaults to a barrier, not a fake Undo.
+    private static bool HasScopedBuyInverse(ISqlWriteAdapter adapter) =>
+        adapter is SqlProcurementFieldCommand or SqlMixedCellWriteCommand or
+            SqlServerProcurement.OwnedSheetInvoiceWrite;
+
     private bool CanScopedBuyHistory(bool undo)
     {
         var stack = undo ? _scopedBuyUndo : _scopedBuyRedo;
-        return CanStartScopedBuyCell && !GridEditInteraction.HasPendingEdit(BuyGrid) && stack.Count > 0 &&
-            stack[^1].Command.Intent.ProtocolEpoch == _scopedBuySnapshot?.Cursor.ProtocolEpoch;
+        if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) || stack.Count == 0)
+            return false;
+        var step = stack[^1];
+        return HasScopedBuyInverse(step.Command.Adapter) &&
+            step.Command.Intent.ProtocolEpoch == _scopedBuySnapshot?.Cursor.ProtocolEpoch &&
+            SqlWriteReceipt.IsConfirmed(_scopedBuySession, step.Command.Intent, step.Result);
     }
 
     private void RunScopedBuyHistory(bool undo)
@@ -325,7 +335,7 @@ public partial class ProcurementPane
         SqlWriteReceipt.RequireConfirmed(_scopedBuySession, pending.Command.Intent,
             pending.Result ?? throw new InvalidOperationException("Нет квитанции закупок."));
         var historyRetained = continuation && matches;
-        var irreversible = pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate;
+        var irreversible = !HasScopedBuyInverse(pending.Command.Adapter);
         if (historyRetained && !irreversible)
         {
             try { RecordScopedBuyHistory(pending); }

@@ -1,0 +1,83 @@
+# S-01 — матрица обратимости и локальной истории R51.03
+
+15.12.2026 · исходный срез [1431d732](https://github.com/xBonkx/CsharpGMC/commit/1431d732e550b5622009e173fe3a98ac1b866c5e). Это конечная классификация существующих маршрутов и требований к ещё не подключённым маршрутам, **не** утверждение, что все операции уже перенесены. Основа: [R50.01/.02](S1_ESTIMATE_KS_STAGE_COVERAGE_20261215.md), [R50.03/.04](S1_PROCUREMENT_STRUCTURE_COVERAGE_20261213.md), [R50.05](S1_IMPORT_SERVICE_COVERAGE_20261215.md). R50.06/.07, R51.02/.04/.05 и реализация R57 остаются самостоятельными.
+
+## Общий контракт
+
+- **I** — существует локальный exact inverse в соответствующем owner. Обратная команда берёт собственную подтверждённую квитанцию (session, operation, fingerprint, protocol epoch, точные native after/before, неизменённые зависимости), новый operation ID и обычные locks/CAS. Не снимок до чужой записи. `SqlWriteUndoStep.FromConfirmed` / `CreateInverse`; неизменённый результат не создаёт ступень, исключение — неизменённый guard внутри изменившейся атомарной группы. Redo — обратная команда собственной подтверждённой Undo, не replay исходной.
+- **C** — условно обратимо: нужен exact adapter inverse, дополнительные native postimages, идентичность/состав или собственный созданный ID. Если не подтверждены, барьер; нельзя подставить новый SQL baseline для изготовления inverse.
+- **B** — явный барьер текущей локальной истории при подтверждённом изменении затронутого owner. Причина указывается отдельно. Барьер переходного этапа не означает, что пользователь отказался от обратимости навсегда; если прежняя функция обратима, остаток остаётся у R57.
+- **S** — отдельный owner без универсального Ctrl+Z; восстановление только отдельной разрешённой операцией либо journal-only reconciliation исходной команды. Это не inverse и не обещание отмены; не сбрасывать чужие/незатронутые history stacks.
+- **L** — штатная операция пока legacy либо не допускается в owned; будущая обратимость назначена, не объявлена реализованной.
+
+На всех маршрутах требуются одинаковая область/owner и актуальный полный cursor; конфликт точного after или read dependency запрещает inverse целиком, не перезаписывает peers. Потеря history/смена epoch, superseded readback и неполное подтверждение не создают новую ступень. Неизвестный COMMIT сохраняет pending intent и блокирует повторную запись, но не создаёт ступень; сначала исходная сверка журнала. Полная реализация этих требований — R56/R57.07/R58, не результат одной матрицы.
+
+## Все зарегистрированные schema32 adapters
+
+Перечень взят из закрытого `Fixture32` в `SqlWriteProtocolAdmission.cs`, включая note CommandKind. Типы перечислены один раз. Фактический допуск всё ещё только owned fixture.
+
+| Adapter | Owner, обратимость | Основание/остаток |
+|---|---|---|
+| SqlSchema32NoteCommand | EstimateView I | Точный note/color/групповой native inverse, NULL не нормализовать. R21/R22/R57.01 |
+| SqlPurchasePriceKeyCommand | EstimateView I | Числа, формулы, price-like, group; исходный graph/dependencies, отказ при изменении точного baseline. R21–28/R57.01 |
+| SqlProcurementFieldCommand | EstimateView / ProcurementPane I | Существующие допустимые поля, supplier ID/links и групповой inverse; не повторять создание новой записи. R25/R30/R32/R57.01/.04 |
+| SqlServerProcurement.OwnedExtraDelete | ProcurementPane B | Удаление физических ID и зависимостей/порядка; точная квитанция не является воспроизводимым inverse. R31/R57.04/.06 |
+| SqlServerProcurement.OwnedExtraCreate | ProcurementPane B | Новые ID вне КП; штатная обратная операция не подключена, не удалять запись по старому snapshot. R31/R57.04/.06 |
+| SqlServerProcurement.OwnedSheetInvoiceWrite | ProcurementPane I | Только допущенные существующие invoice поля с точным original и native after. R46/R57.04 |
+| SqlTotalsArticleCommand | EstimateView I | Финансовая статья и companion values, соответствующий режим СМР и подпись; точный inverse. R09/R57.01 |
+| SqlSmrModeCommand | EstimateView I | Лишь допущенные metadata/financial transitions с exact inverse; неподдержанные режимы R10. |
+| SqlSystemSmrTransferCommand | EstimateView I | Связанные суммы, exact dependencies; применять тот же финансовый расчёт. R10/R11/R57.01 |
+| SqlSectionRenameCommand | EstimateView I | Native имя и owner/parent, точный inverse. R39/R57.05 |
+| SqlMixedCellWriteCommand | ProcurementPane I | Общая атомарная группа, собственные sub-receipts, unchanged guards; не дробить Undo. Другие hosts не считать подключёнными по одному типу. R32/R57.04 |
+| SqlSectionOrderCommand | EstimateView I | Полный порядок/допущенный reparent; exact siblings/parents. R39/R40/R57.05 |
+| SqlPositionOrderCommand | EstimateView I | Exact order/identity, состав и связанные строки. R37/R57.05 |
+| SqlPositionTransferCommand | EstimateView I | Допущенный перенос внутри КП, полный состав и native owner. R38/R57.05 |
+| SqlPositionIndentCommand | EstimateView I | Точный parent/order и тот же structural planner. R37/R57.05 |
+| SqlRootPositionInsertCommand | EstimateView C | Undo только своей подтверждённой созданной строки/комплектующей с проверенным native ID и отсутствием новых связей; Redo создаёт новый ID, не resurrect старый. R36/R57.05 |
+| SqlExcelAppendCommand | EstimateView B | Структурный импорт с множеством новых ID и зависимостей. Нет подключённого exact inverse; R44/R57.05/.06. |
+| SqlActChargeCommand | ActsEditorView I | Исторические финансовые величины, scope акта/связей. R06/R07/R57.02 |
+| SqlActQuantityCommand | ActsEditorView I | Допущенные quantity/formula/full-rest graphs; inverse из собственного receipt, старые цены и peer dependencies. R03–07/R57.02 |
+| SqlActExtraCommand | ActsEditorView C/B | Неструктурные edit/move/quantity только при `CreateInverse` с собственным native postimage; add/delete/clone или потеря структуры — барьер. Quantity=0, удалившее строку, не превращать в обычное изменение ячейки. R03–05/R57.02 |
+| SqlActSignatureCommand | ActsEditorView B | Подпись/снятие подписи — явный lifecycle с новым доказательством и подтверждением. Не Ctrl+Z. R08 |
+| SqlActLifecycleCommand | ActsEditorView B | Create/delete акта меняет ID и ledger; отдельное подтверждение/перечитывание списка. R08 |
+| SqlKsGroupCommand | AllContractActsWindow S | Merge/dissolve/reassign/order/deductions/initial costs через самостоятельный group owner; не прикладывать чужой полный snapshot. Точные обратимые действия требуют отдельного подключения R08/R57.02/.06. |
+| SqlActPropertiesCommand | ActsEditorView C/B | Реквизиты ДС без структуры обратимы; даты/состав/перенос группы structural barrier. R08/R57.02 |
+| SqlActAdjustmentCommand | ActsEditorView B | Корректировка итога/разделов меняет зависимые суммы; exact inverse UI отсутствует, переходный барьер R06/R57.02. |
+| SqlContractDiscountCommand | EstimateView B | Общая скидка и связанные КС, существующий adapter без inverse; не подменять полным снимком. R11/R57.01 |
+| SqlStageRenameCommand | EstimateView I | Native name + stage owner, собственный inverse. R17/R57.03 |
+| SqlStageTargetCommand | EstimateView C/B | `CreateInverse` только с confirmedReadback, безопасная финансовая форма; signed target — lifecycle, нельзя отменить как обычную ячейку. R18/R57.03 |
+| SqlStageCreationCommand | EstimateView B | Создание этапа/остатка, новый ID и структура. Удаление отдельным штатным действием. R17/R57.03 |
+| SqlStageAllocationCommand | EstimateView C | `CreateInverse` сверяет exact receipt changes, native before/after граф, восстановление только допустимых копий, own prune plan и неизменённые зависимости. Несовпавший граф/нет postimage — B. R15/R16/R57.03 |
+| SqlStageDeleteCommand | EstimateView B | Удаление этапа меняет структуру и остатки; восстановление через корзину, не Ctrl+Z. R20/R48 |
+| SqlStageRestoreCommand | EstimateView / shell S/B | Восстановление snapshot из корзины; barrier только affected live contract, отдельная навигация, pending/close guard. R48/R57.05 |
+| SqlTrashForgetCommand | EstimateView / shell S | Необратимое удаление отдельной архивной копии; live estimate history сохраняется, нет inverse. R48 |
+| SqlStandaloneTrashRestoreCommand | EstimateView / shell S/B | Новые/восстановленные IDs и exact owner; барьер только затронутого живого договора. R48/R57.05 |
+| SqlAttachmentRegisterCommand | AttachmentWindow S | Файл + SQL, точная регистрация/recovery; отдельное удаление metadata, не общий Undo файлов. R47 |
+| SqlAttachmentMetadataCommand | AttachmentWindow S | Role/signed/delete metadata, primary и связи; нет общего inverse, не удалять физический файл при Undo. R47/R57.05 |
+| SqlAgreementPdfRegisterCommand | AgreementCardView S | Файловая публикация и юридическая история/primary; отдельный recovery. R47/R57.05 |
+| SqlTagUpdateCommand | Tags window S | Create/edit/delete с точной связностью; отдельные действия и recovery, общего inverse нет. R43/R57.05 |
+| SqlServerWorkspace.SqlObjectHeaderCommand | MainWindow S | Rename/properties, exact owner/receipt; отдельная операция, не откат карточки целиком. R41/R57.05 |
+| SqlOwnedEmptyAgreementCreate | AgreementCardView S | Первый юридический договор с новым ID, подтверждение ID и карточки; нет общей отмены. R42/R57.05 |
+
+## Остальные штатные семейства — назначение обратимости, а не новые допуски
+
+| Семейство по R50 | Требование к оставшемуся маршруту |
+|---|---|
+| КП: текст/формулы/цвет/очистка, группы, связанные цены, Материалы/Сводная/Итоги | L→I при точном native after, включая NULL, поля цен, исторические формулы, связанные строки; группа атомарна. R21–28/R57.01. |
+| Закупки: создание/изменение связи, массовые реквизиты/импорт; движение и выдача | L→I для обратимых полей и точных независимых движений; создание/удаление с identity и links — C/B до доказанного inverse. Fix/Unfix только штатные подтверждённые операции с точным реестром, не rollback чужих выдач. R31–34/R46/R57.04. |
+| КС: полный граф доппозиций, особые формы, КС на этапах, реквизиты | L→I/C для quantities/formulas/charge/обычных реквизитов; B для подписи/смены состава/удаления без exact inverse. R03–08/R57.02. |
+| Этапы: оставшиеся распределения/СМР/связанные расчёты | L→C: весь граф исходного распределения и финансовая dependency closure, не прошлый полный документ. Lifecycle B/S. R15–20/R57.03. |
+| Структура КП: paste/replace/catalog, delete/insert/copy, drag/indent, m², преобразование в разделы | L→C при сохранении точного графа и собственных ID; физическое удаление или смена типа/связей без доказанного inverse — B, отдельный restore только из допустимого snapshot. R36–40/R57.05. |
+| Карточки/договоры/соглашения/справочники | L→I/C для редактируемых scalar fields и связей при exact CAS, S/B для подписи, архива, создания/переноса/удаления документов и юридических ID; не разрешать старый глобальный Undo в owned. R41–43/R57.05. |
+| Новый Excel и повторная спецификация, редактируемый round-trip, другие импорты | L→C для существующего reversible apply только с точным native before/after и неизменённым supplier/price/owner; structural create/delete/import без exact inverse B. R44–46/R57.05. |
+| Письма/допуски/приказы, backup/restore, workspace metadata | L→I для доказанно обратимых scalar settings, S/B для выдачи файла/регистрации, отправки/истории, backup restore и side effects. Не изобретать rollback внешнего файла/выданного документа. R49/R57.05. |
+| Отложенные ПТО/паспорта/металл | X-DEFERRED, не открывать ради матрицы Undo. Внешние вызовы R50.06/.07. |
+
+## Проверенные owners и оставшиеся барьеры
+
+- `EstimateView.ScopedDiscount.cs:ScopedUndoRedoAsync/RecordScopedFinancialHistory`, `EstimateView.ScopedRootInsert.cs:TryRunScopedRootHistoryAsync`, `EstimateView.ScopedStages.cs:CanReverseScopedStage`: явный reversible list, stage conditional inverse; unknown adapter — barrier; unrelated trash forget/restore не уничтожает историю. `RecordScopedFinancialHistory` сохраняет подтверждённую запись перед fallible readback; итоговая проверка continuation и peer supersession отдельно.
+- `ActsEditorView.ScopedWrites.cs:ApplyScopedHistoryAsync/RunScopedActWriteAsync`: подтверждённая own receipt, act/cursor match; подпись, lifecycle, structural properties/extras и adjustment очищают обе стопки. Неструктурная extra без воспроизводимого inverse также очищает историю, не объявляет подтверждённый save отказом. Активный draft #93 меняет этот граф; не дублировать и не считать принятым.
+- `ProcurementPane.ScopedCells.cs:CanScopedBuyHistory/RunScopedBuyHistory/CompleteScopedBuyReadback`: три явных reversible types, complete continuation + matches, точная own receipt; extra create/delete barrier. Дополнительная правка: общий `HasScopedBuyInverse` используется в availability и settlement, будущий неизвестный adapter не получает ложный Undo, а eligibility подтверждает own receipt. Нет нового SQL/снимка.
+- `MainWindow.Trash.cs`, `AllContractActsWindow.ScopedWrites.cs`, `AttachmentWindow.cs`, `AgreementCardView.Legal.cs`/`OwnedLegalCreate.cs`, `WorkspaceReferenceWindows.cs`, `MainWindow.OwnedObjectHeader.cs`: самостоятельные recovery owners без общего Ctrl+Z. Факт существования отдельной операции не доказывает полноценный inverse. Cross-owner barriers, все legacy guards и runtime acceptance остаются R57.06/R63/R70/R74.
+
+Итог: R51.03 — матрица существующих 40 зарегистрированных adapter types и оставшихся штатных семейств заполнена; причины условной/необратимой формы и владельцы остатка указаны. Не закрывать R57.06 как реализованный барьер для всех будущих writers; полный аудит внешних входов R50.06/.07 и последующие adapters должны актуализировать матрицу. Context7 /dotnet/wpf v10.0.105: routed events имеют собственный lifecycle; обработчики/программные команды и их eligibility проверяются в source, не только разметка. Без SDK/SQL/WPF/runtime измерений; рабочая БД/версия/релиз без изменений.
