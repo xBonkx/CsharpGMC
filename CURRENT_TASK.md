@@ -1,3 +1,5 @@
+16.12.2026 — IN PROGRESS / CLAIM: R60.05 — s01-r6005-bounded-stage-1612-0715-f8d2 (main; existing Excel import staging buffers and focused regression only; no generated-ID, schema, service writer, DDL, activation or live SQL changes).
+
 ﻿16.12.2026 — IN PROGRESS / CLAIM: R06.04 — s01-r0604-deductions-1612-0800-c7a1 (main; exact raw optional-deductions meta witness for KS-3 group write in SqlServerKsContractScope.cs/SqlKsGroupCommand.cs/SqlServerKsExplicitGroups.cs and their focused Core tests only; no other agents' owners, adjustment command, stage forms R07, release).
 
 16.12.2026 — IN PROGRESS / CLAIM: R56.04 — s01-r5604-generated-proof-1612-c71e (main; SqlWriteGeneratedIds.cs and existing generated identity regression only; exact bounded generated ID artifact and result shape; no DDL, activation, schema review, attachment/service owner changes or live SQL).
