@@ -267,19 +267,21 @@ public sealed class SqlTotalsArticleOriginal
     // Legal articles are an explicit opt-in; callers sharing the original KP
     // projection keep the old eligibility and column shape.
     internal static SqlTotalsArticleOriginal ReadDirectOwned(SqlConnection conn, SqlTransaction tx, long contractId,
-        string displayedKind, CancellationToken token = default, bool includeTransportNote = false)
+        string displayedKind, CancellationToken token = default, bool includeTransportNote = false,
+        bool stageGroupHint = false)
     {
-        // The canonical projection already read Kind in this Snapshot. Avoid
-        // a second provider call on every legal document or excluded form.
+        // Canonical owner metadata can identify a stage group without first
+        // issuing a known-ineligible independent-document query.
         if (displayedKind is not ("kp" or "main" or "dop"))
             throw new SqlWriteDependencyException("Document kind is outside direct article scope.");
         SqlTotalsArticleOriginal original;
         try
         {
             original = Read(conn, tx, contractId, token, schema32Fixture: true,
-                includeTransportNote: includeTransportNote, legalDocument: displayedKind is "main" or "dop");
+                includeTransportNote: includeTransportNote, legalDocument: !stageGroupHint && displayedKind is ("main" or "dop"),
+                stageGroup: stageGroupHint);
         }
-        catch (SqlWriteDependencyException)
+        catch (SqlWriteDependencyException) when (!stageGroupHint)
         {
             // Only a verified stage group can acquire this separate capability.
             original = Read(conn, tx, contractId, token, schema32Fixture: true,
