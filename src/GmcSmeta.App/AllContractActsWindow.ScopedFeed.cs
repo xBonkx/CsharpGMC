@@ -65,16 +65,17 @@ public partial class AllContractActsWindow
     private bool CanPollScopedOverview() =>
         _scopedNonce is not null && !_closed && IsLoaded && CanRead && IsEnabled &&
         Window.GetWindow(this) is { IsActive: true } && !_loading && !IsMutating &&
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
         !_updatingSelection && CanNavigate?.Invoke() != false &&
         _scopedOverviewMenu is null && !_treeDragInProgress &&
         Mouse.LeftButton == MouseButtonState.Released;
 
     private async Task<OverviewLoad> ReadScopedOverviewAsync(string nonce,CancellationToken token,
         SqlKsGroupCommand.Original? previous=null,SqlWriteFeedCursor? observed=null,
-        IReadOnlySet<string>? kinds=null)
+        IReadOnlySet<string>? kinds=null,SqlWriteFeedCursor? requiredCursor=null)
     {
         var owned=await SqlKsGroupCommand.CaptureOverviewOwnedSchema32Async(
-            _connectionString,nonce,_contractId,token,previous,observed,kinds).ConfigureAwait(false);
+            _connectionString,nonce,_contractId,token,previous,observed,kinds,requiredCursor).ConfigureAwait(false);
         var scope=owned.Basis.Scope;
         if (owned.ReusePublished)
             return new(scope,null,null,owned.Basis,owned.Cursor,owned.Editable,owned.EnabledKinds);
@@ -105,7 +106,7 @@ public partial class AllContractActsWindow
         try
         {
             var loaded=await ReadScopedOverviewAsync(_scopedNonce!,token,basis,
-                observed??displayed,_scopedOverviewFeedKinds);
+                observed??displayed,_scopedOverviewFeedKinds,requiredCursor:observed??displayed);
             if (!Current()) return;
             if (loaded.Groups is null)
             {
@@ -113,7 +114,7 @@ public partial class AllContractActsWindow
                 // for a proven empty/irrelevant window.
                 if (loaded.Cursor is not { IsPartial: false } cursor ||
                     !cursor.IsCompletedContinuationOf(observed ?? displayed) ||
-                    !ReferenceEquals(loaded.Basis, basis) || loaded.Editable != _scopedGroupEnabled)
+                    !ReferenceEquals(loaded.Basis, basis) || (loaded.Editable && !OwnedNavigationOnly) != _scopedGroupEnabled)
                     throw new InvalidDataException("Неподтверждённое продолжение журнала КС-3.");
                 _scopedOverviewFeedCursor=cursor;
                 return;
@@ -126,7 +127,7 @@ public partial class AllContractActsWindow
             _scopedBasis=null;
             _scopedCursor=null;
             _scopedGroupEnabled=false;
-            _scopedOverviewFeedCursor=null;
+            // Revoke admission without forgetting the last accepted journal.
             _scopedOverviewFeedKinds=null;
             OverviewStatus.Text="Не удалось проверить изменения КС-3: "+ex.Message;
             UpdateSelectedButtons();
