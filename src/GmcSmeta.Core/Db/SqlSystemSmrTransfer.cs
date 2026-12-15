@@ -14,7 +14,7 @@ internal static class SqlSystemSmrTransfer
     internal sealed record SystemMetadata(long? Order, string? Heading, string? SourceNumber);
     internal sealed record Entry(long Id, decimal Amount, SqlWriteValue Original,
         SqlWriteValue? DirectName = null, long? DirectParent = null, SqlWriteValue? DirectDiscount = null,
-        SystemMetadata? DirectSystemMetadata = null);
+        SystemMetadata? DirectSystemMetadata = null, string? LegalFinancialCollateral = null);
     internal sealed record Change(long Id, SqlWriteValue Before, SqlWriteValue After);
 
     private const string ReadSql = """
@@ -44,56 +44,81 @@ internal static class SqlSystemSmrTransfer
                WHERE parent.id=sy.parent_id AND parent.contract_id=sy.contract_id));
         """;
 
+    // A legal scalar changes only the selected system in its own document.
+    // Preserve the base's native money and every other operand of the two
+    // system aggregates. These are write-transaction witnesses, not UI CAS.
+    private const int MaxLegalOtherSystems = 10000;
+    private const string LegalFinancialSql = """
+        SELECT b.id,b.locked,b.smr_mode,b.smr_amount,b.smr_percent,b.transport_amount,b.pnr_amount,b.discount_percent,
+               b.pnr_cost,b.transport_cost,b.consumables_cost,b.other_cost,b.reserve_cost
+        FROM dbo.contracts c JOIN dbo.contracts b WITH (HOLDLOCK) ON b.id=c.base_contract_id WHERE c.id=@id;
+        SELECT TOP (10001) sy.contract_id,sy.id,sy.smr_amount
+        FROM dbo.contracts c JOIN dbo.systems sy WITH (HOLDLOCK)
+          ON sy.contract_id=c.id OR sy.contract_id=c.base_contract_id
+        WHERE c.id=@id AND NOT (sy.contract_id=@id AND sy.id=@system)
+        ORDER BY sy.contract_id,sy.id;
+        """;
+
     internal static IReadOnlyList<Entry> Read(SqlConnection conn, SqlTransaction tx, long contractId,
         CancellationToken token = default) =>
         ReadCore(conn, tx, contractId, token, scoped: false).Entries;
 
     internal static (SqlTotalsArticleOriginal Identity, IReadOnlyList<Entry> Entries) ReadScoped(
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token,
-        bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null)
+        bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null,
+        bool legalDirect = false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
         if (directSystemId is not null && (!schema32Fixture || directSystemId <= 0))
             throw new ArgumentException("Exact owned system amount target required.");
+        if (legalDirect && directSystemId is null)
+            throw new ArgumentException("Legal ownership is only for an exact direct system.");
         var result = ReadCore(conn, tx, contractId, token, scoped: true, schema32Fixture: schema32Fixture,
-            includeTransportNote: includeTransportNote, directSystemId: directSystemId);
+            includeTransportNote: includeTransportNote, directSystemId: directSystemId, legalDirect: legalDirect);
         return (result.Identity ?? throw new InvalidDataException("Missing transfer identity."), result.Entries);
     }
 
     private static (SqlTotalsArticleOriginal? Identity, IReadOnlyList<Entry> Entries) ReadCore(
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool scoped,
-        bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null)
+        bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null,
+        bool legalDirect = false)
     {
         SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
         if (contractId <= 0 || !ReferenceEquals(tx.Connection, conn))
             throw new ArgumentException("Active transfer transaction and exact contract required.");
         token.ThrowIfCancellationRequested();
-        const string dependencies = """
+        var dependencies = """
             SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=@id
               AND (a.signed=1 OR EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.act_id=a.id)))
               OR EXISTS(SELECT 1 FROM dbo.systems sy WHERE sy.contract_id=@id AND sy.stage_sys_src IS NOT NULL)
-              THEN 1 ELSE 0 END;
-            """;
+            """ + (legalDirect ? """
+              OR EXISTS(SELECT 1 FROM dbo.contracts c LEFT JOIN dbo.contracts d
+                    ON d.stage_of=c.id OR d.stage_of=c.base_contract_id
+                  WHERE c.id=@id AND (d.id IS NOT NULL OR c.stage_sum IS NOT NULL))
+            """ : "") + " THEN 1 ELSE 0 END;";
         // Preserve the unrelated transport calculator note across the direct
         // write and its audit. It is transaction-local evidence, not an edit
         // expectation: a peer may change it before this transaction begins.
         if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
             includeTransportNote = true;
-        var identitySql = SqlTotalsArticleOriginal.ReadSql(schema32Fixture, includeTransportNote);
+        var identitySql = SqlTotalsArticleOriginal.ReadSql(schema32Fixture, includeTransportNote,
+            legalDocument: legalDirect);
         // Keep the transaction's native article preimage stable for the
         // post-audit check without an exclusive contract applock. Other
         // direct system writers can share this exact contract-row lock.
         // Snapshot previews/readback keep their ordinary nonlocking semantics.
         if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
-            identitySql = identitySql.Replace("FROM dbo.contracts c JOIN",
-                "FROM dbo.contracts c WITH (HOLDLOCK) JOIN", StringComparison.Ordinal);
+            identitySql = identitySql.Replace("FROM dbo.contracts c",
+                "FROM dbo.contracts c WITH (HOLDLOCK)", StringComparison.Ordinal);
         var amountsSql = directSystemId is null ? ReadSql : DirectSql;
         // The write owns exactly this system row. Stabilize its native metadata
         // only for the short write transaction; snapshot preview stays nonlocking.
         if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
             amountsSql = amountsSql.Replace("FROM dbo.systems sy JOIN",
                 "FROM dbo.systems sy WITH (UPDLOCK,HOLDLOCK) JOIN", StringComparison.Ordinal);
-        using var cmd = new SqlCommand((scoped ? identitySql + dependencies : "") + amountsSql, conn, tx);
+        var captureLegalCollateral = legalDirect && tx.IsolationLevel == IsolationLevel.ReadCommitted;
+        using var cmd = new SqlCommand((scoped ? identitySql + dependencies : "") + amountsSql +
+            (captureLegalCollateral ? LegalFinancialSql : ""), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         if (directSystemId is long systemId)
             cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
@@ -102,7 +127,11 @@ internal static class SqlSystemSmrTransfer
         SqlTotalsArticleOriginal? identity = null;
         if (scoped)
         {
-            identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token, schema32Fixture, includeTransportNote);
+            identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token, schema32Fixture,
+                includeTransportNote, legalDocument: legalDirect);
+            if (legalDirect && (identity.LegalOwner is not { } legal ||
+                !SqlSystemSmrTransferOriginal.SupportsDirectOwner(legal) || identity.LegalHasActs))
+                throw new SqlWriteDependencyException("Сумма системы недоступна для связанного документа с КС или этапами.");
             if (!identity.Locked.Equals(SqlWriteValue.From(false)) ||
                 identity.SmrMode.Value is not string mode || mode is not ("sum" or "pos" or "percent" or "systems"))
                 throw new SqlWriteDependencyException("SMR transfer requires an unsigned ordinary KP with known mode.");
@@ -139,12 +168,55 @@ internal static class SqlSystemSmrTransfer
                 entries.Add(new Entry(id, amount, ReadValue(reader, 3)));
             }
         }
-        if (reader.NextResult())
-            throw new InvalidDataException("Unexpected system SMR transfer result.");
         if (directSystemId is not null && entries.Count != 1)
             throw new SqlWriteDependencyException("Система отсутствует или изменила принадлежность.");
+        if (captureLegalCollateral)
+        {
+            if (!reader.NextResult()) throw new InvalidDataException("Missing linked SMR financial evidence.");
+            var collateral = ReadLegalFinancialCollateral(reader, contractId, identity!.LegalOwner!.BaseContractId);
+            entries[0] = entries[0] with { LegalFinancialCollateral = collateral };
+        }
+        else if (reader.NextResult())
+            throw new InvalidDataException("Unexpected system SMR transfer result.");
         return (identity, entries.ToArray());
     }
+
+    internal static string ReadLegalFinancialCollateral(System.Data.Common.DbDataReader reader, long contractId,
+        long? baseId) => SqlWriteFingerprint.ComputeEvidence(writer =>
+    {
+        if (reader.FieldCount != 13 || reader.Read() != baseId.HasValue)
+            throw new InvalidDataException("Missing or unexpected base financial evidence.");
+        if (baseId is long expectedBase)
+        {
+            if (SqlInteger.ReadInt64(reader, 0) != expectedBase)
+                throw new InvalidDataException("Linked base changed during system amount edit.");
+            writer.Write(expectedBase);
+            for (var index = 1; index < reader.FieldCount; index++)
+                Scalar(index);
+            if (reader.Read()) throw new InvalidDataException("Ambiguous base financial evidence.");
+        }
+        if (!reader.NextResult() || reader.FieldCount != 3)
+            throw new InvalidDataException("Missing unchanged systems' amounts.");
+        var count = 0;
+        long previousContract = 0, previousSystem = 0;
+        while (reader.Read())
+        {
+            var owner = SqlInteger.ReadInt64(reader, 0);
+            var system = SqlInteger.ReadInt64(reader, 1);
+            if (++count > MaxLegalOtherSystems || (owner != contractId && owner != baseId) ||
+                owner < previousContract || system <= 0 || (owner == previousContract && system <= previousSystem))
+                throw new SqlWriteDependencyException("Не подтверждён полный состав сумм систем связанного документа.");
+            previousContract = owner;
+            previousSystem = system;
+            writer.Write(owner);
+            writer.Write(system);
+            Scalar(2);
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected linked SMR financial evidence.");
+
+        void Scalar(int ordinal) => SqlWriteBinaryCodec.Scalar(writer,
+            SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal)));
+    });
 
     private static SqlWriteValue ReadValue(SqlDataReader reader, int ordinal) =>
         SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : Convert.ToDouble(reader.GetValue(ordinal), CultureInfo.InvariantCulture));

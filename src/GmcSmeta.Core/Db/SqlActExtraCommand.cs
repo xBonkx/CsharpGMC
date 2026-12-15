@@ -246,6 +246,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
 
     internal bool IsCreation => action==Action.Add || clone;
     internal bool IsDeletion => action==Action.Delete;
+    internal bool RequiresTerminalClone => clone;
     internal bool RequiresTerminalEditMove => action==Action.Move || action==Action.Edit && !clone;
     internal bool IsStructural => action is Action.Add or Action.Delete || clone;
     internal long SelectionId => action==Action.Delete ? 0 : positionId;
@@ -852,6 +853,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
 
     internal long CreatedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
     {
+        if(clone) return ReadExactCloneId(conn,tx,token);
         var h=original.Header;
         using var cmd=new SqlCommand("""
             SELECT TOP(2) p.id FROM dbo.change_log l JOIN dbo.positions p ON p.id=l.entity_id
@@ -872,15 +874,74 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return id;
     }
 
+    private long ReadExactCloneId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default,
+        byte[]? emitted=null)
+    {
+        var h=original.Header;
+        var sourceLine=original.Lines.Single(l=>l.PositionId==positionId);
+        // Count raw markers before joining: a second marker cannot disappear
+        // just because its referenced row is missing or belongs elsewhere.
+        using var cmd=new SqlCommand("""
+            WITH raw_marker AS (
+                SELECT TOP(2) l.id,l.entity_id,l.details FROM dbo.change_log l
+                WHERE l.entity=N'position' AND l.action=N'create' AND l.contract_id=@cid
+                  AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
+                ORDER BY l.id
+            ), exact_marker AS (
+                SELECT entity_id,details,COUNT_BIG(*) OVER() AS witnesses FROM raw_marker
+            )
+            SELECT TOP(2) p.id,l.witnesses FROM exact_marker l
+            JOIN dbo.positions p ON p.id=l.entity_id AND p.system_id=@system
+            JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@cid
+            JOIN dbo.acts a ON a.id=@act AND a.contract_id=@cid
+            JOIN dbo.act_lines al ON al.position_id=p.id AND al.act_id=a.id AND al.id=@line
+            WHERE p.out_of_kp=1 AND p.parent_id IS NULL AND p.id<>@source
+              AND DATALENGTH(l.details)=DATALENGTH(@details)
+              AND l.details COLLATE Latin1_General_100_BIN2=@details;
+            """+"\n"+SqlWriteGeneratedIds.FixtureColumnProbeSql+"\n"+SqlWriteGeneratedIds.ReadPayloadSql,conn,tx);
+        var marker=SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
+        cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=h.Identity.ContractId;
+        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=h.ActId;
+        cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=original.SystemId;
+        cmd.Parameters.Add("@line",SqlDbType.BigInt).Value=sourceLine.Id;
+        cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=positionId;
+        cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=marker;
+        cmd.Parameters.Add("@details",SqlDbType.NVarChar,128).Value="Копия доппозиции "+positionId+marker;
+        var size=SqlWriteGeneratedIds.PayloadBytes(1);
+        SqlWriteGeneratedIds.BindPayloadRead(cmd,Intent,size);
+        using var registration=SqlReadCancellation.Register(cmd,token);
+        using var r=SqlReadCancellation.ExecuteReader(cmd,token);
+        if(!r.Read()) throw new SqlWriteDependencyException("Нет точной связи строк КС с созданной копией.");
+        var id=SqlInteger.ReadInt64(r,0);
+        if(r.GetInt64(1)!=1 || r.Read() || !r.NextResult() || !r.Read())
+            throw new InvalidDataException("Неоднозначный ID копии доппозиции.");
+        var protectedIdentity=SqlWriteGeneratedIds.DecodeFixtureColumnState(r.GetValue(0));
+        if(r.Read() || !r.NextResult()) throw new InvalidDataException("Нет журнала ID копии доппозиции.");
+        var payload=SqlWriteGeneratedIds.DecodePayloadRow(r,size);
+        if(r.NextResult() || original.Positions.Any(p=>p.Id==id))
+            throw new InvalidDataException("ID копии совпал с исходной позицией.");
+        RequireCloneJournalIdentity(Intent,FixtureNonce,id,protectedIdentity,payload,emitted);
+        return id;
+    }
+
+    internal static void RequireCloneJournalIdentity(SqlWriteIntent intent,string nonce,long id,bool protectedIdentity,
+        byte[]? persisted,byte[]? emitted)
+    {
+        if(id<=0 || (!protectedIdentity && (persisted is not null || emitted is not null)) ||
+            protectedIdentity && (persisted is null || emitted is not null && !emitted.AsSpan().SequenceEqual(persisted) ||
+                SqlWriteGeneratedIds.Decode(persisted,intent,nonce,1)[0]!=id))
+            throw new InvalidDataException("ID копии не совпадает с защищённым журналом операции.");
+    }
+
     internal Task<long> ReadConfirmedCreatedIdAsync(string cs,Guid owner,SqlWriteExecutionResult result)
     {
         if(!IsCreation) throw new InvalidOperationException("Это не создание доппозиции.");
-        _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+        var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
         {
             if(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола.");
-            return CreatedId(conn,tx,ct);
+            return clone ? ReadExactCloneId(conn,tx,ct,receipt.GeneratedIdentity) : CreatedId(conn,tx,ct);
         },default);
     }
 
@@ -893,9 +954,16 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
-        if(RequiresTerminalEditMove)
-            throw new InvalidOperationException("Reversible extra edit/move requires terminal journal proof.");
+        if(RequiresTerminalEditMove || RequiresTerminalClone)
+            throw new InvalidOperationException("Extra edit/move/clone requires terminal journal proof.");
         return ApplyCore(conn,tx,intent,recordReceipt:false);
+    }
+
+    internal SqlWriteReceipt ApplyAndRecordClone(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        if(!RequiresTerminalClone)
+            throw new InvalidOperationException("Terminal clone proof requires an extra clone command.");
+        return ApplyCore(conn,tx,intent,recordReceipt:true);
     }
 
     internal SqlWriteReceipt ApplyAndRecordEditMove(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
@@ -925,6 +993,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             current.HasLinkedExtras!=original.HasLinkedExtras ||
             current.RemainingFormulaValuesExact!=original.RemainingFormulaValuesExact)
             throw new SqlWriteDependencyException("КС или выбранный раздел изменились после подтверждения.");
+        // The extra identity slot is optional on older owned fixtures.
+        // Probe before DML so a malformed installed slot cannot downgrade.
+        var protectedClone=clone && SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,default);
         long id=positionId;
         if(action==Action.Add)
         {
@@ -940,7 +1011,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 id=SqlServerActs.UpdateExtraLineCore(conn,tx,h.ActId,id,name,unit,requestedPrice,h.Identity.ContractId,
                     clone?intent.OperationId:null,clone?order!.Count:null,inverseLinePrice,
                     nativeInverseEdit?price:null);
-                if(clone ? id==positionId || CreatedId(conn,tx)!=id : id!=positionId)
+                if(clone ? id<=0 || current.Positions.Any(p=>p.Id==id) : id!=positionId)
                     throw new InvalidDataException("Не подтверждена идентичность доппозиции.");
             }
             else if(action==Action.Move)
@@ -969,9 +1040,13 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         // The journal is provisional in this transaction. Verify the native
         // result after both business/audit DML and the journal INSERT. A
         // mismatch rolls back them all; only the checked postimage seeds Undo.
+        var cloneIdentity=protectedClone ? SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[id]) : null;
         if(recordReceipt)
             SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt(intent,
-                intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+                intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+                { GeneratedIdentity=cloneIdentity });
+        if(clone && ReadExactCloneId(conn,tx,emitted:cloneIdentity)!=id)
+            throw new InvalidDataException("Не подтверждён ID созданной копии после журнала.");
         var after=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId,deletionProof:deletionProof,
             linkedDeletionTarget:original.LinkedDeletionTarget,protectedEditTarget:original.ProtectedEditTarget);
         var formulaAfter=formulaDeletion?.VerifyAfter(conn,tx,h);
@@ -1051,7 +1126,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 "price"=>SqlWriteValue.From(c.Target.Entity==SqlWriteEntity.ActLine?line!.Price:saved!.Price),
                 "smr_amount"=>SqlWriteValue.From(after.Smr),
                 _=>throw new InvalidDataException("Unexpected extra receipt target.")
-            })));
+            }))) { GeneratedIdentity=cloneIdentity };
         confirmedReadback=after;
         return receipt;
     }
