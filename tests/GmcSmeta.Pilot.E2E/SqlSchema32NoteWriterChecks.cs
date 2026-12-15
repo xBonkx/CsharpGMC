@@ -1661,9 +1661,9 @@ internal static class SqlSchema32NoteWriterChecks
         using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
-            var prior = SqlWritePreparation.Read(conn, tx, preparedNote.ExecutionScope, preparedNote.Intent,
+            var priorMaterialFault = SqlWritePreparation.Read(conn, tx, preparedNote.ExecutionScope, preparedNote.Intent,
                 admitMissing: true, schema32FixtureNonce: nonce);
-            Check(prior.State == SqlWriteJournalState.NotRecorded, "Fresh fault note had terminal evidence.");
+            Check(priorMaterialFault.State == SqlWriteJournalState.NotRecorded, "Fresh fault note had terminal evidence.");
             faultNote.Validate(conn, tx, faultNote.Intent);
             using var fault = new SqlCommand($"""
                 CREATE TRIGGER dbo.s1_fixture_material_note_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
@@ -1714,6 +1714,50 @@ internal static class SqlSchema32NoteWriterChecks
             default).GetAwaiter().GetResult();
         Check(unrelated.Count == 0, "Procurement note unlocked the component/color/numeric projection.");
         Pass("s1_schema32_procurement_material_note_scalar_only_exact_history");
+
+        // Reuse the isolated supplier-clear fixture without changing its suppliers,
+        // group membership or any lasting note values. The component shares the
+        // display key but is not a root member of the aggregate.
+        {
+            var materialGroupIds = new List<(long ContractId, long PositionId)>();
+            using (var groupRead = new SqlCommand("""
+                SELECT c.id,p.id FROM dbo.positions p
+                JOIN dbo.systems sy ON sy.id=p.system_id
+                JOIN dbo.contracts c ON c.id=sy.contract_id
+                WHERE c.name=N'S1 material clear KP' AND p.name=N'S1 clear material'
+                ORDER BY p.id;
+                """, conn))
+            using (var groupReader = groupRead.ExecuteReader())
+                while (groupReader.Read())
+                    materialGroupIds.Add((groupReader.GetInt64(0), groupReader.GetInt64(1)));
+            Check(materialGroupIds.Count == 3, "Missing procurement note group fixture.");
+            var materialGroupBefore = SqlSchema32NoteCommand.CaptureOwned(cs, nonce, materialGroupIds, field: "cost_note");
+            var materialGroupRoots = materialGroupBefore.Where(o => o.ParentId is null).ToArray();
+            var materialGroupChild = materialGroupBefore.Single(o => o.ParentId is not null);
+            Check(materialGroupRoots.Length == 2, "Incorrect material note root membership.");
+            var materialGroupSelector = SqlCostGroupOriginal.FromOwnedMaterialNotes(materialGroupRoots, "S1 clear material", "шт");
+            var materialGroupEdit = SqlSchema32NoteCommand.CreateGroup(nonce, materialGroupRoots, Guid.NewGuid(), session,
+                materialGroupRoots.ToDictionary(o => o.PositionId, _ => "Групповая пометка закупки"),
+                Guid.NewGuid(), materialGroupSelector);
+            var materialGroupAck = Execute(materialGroupEdit);
+            Check(SqlWriteReceipt.IsConfirmed(session, materialGroupEdit.Intent, materialGroupAck),
+                "Procurement note group was not confirmed.");
+            var materialGroupAfter = SqlSchema32NoteCommand.CaptureOwned(cs, nonce, materialGroupIds, field: "cost_note");
+            Check(materialGroupAfter.Where(o => o.ParentId is null).All(o => Equals(o.OriginalNote.Value, "Групповая пометка закупки")) &&
+                materialGroupAfter.Single(o => o.PositionId == materialGroupChild.PositionId).OriginalNote.Equals(materialGroupChild.OriginalNote),
+                "Procurement note group escaped its exact root membership.");
+            var staleMaterialGroup = SqlSchema32NoteCommand.CreateGroup(nonce, materialGroupRoots, Guid.NewGuid(), peer,
+                materialGroupRoots.ToDictionary(o => o.PositionId, _ => "stale group"), Guid.NewGuid(), materialGroupSelector);
+            Check(Execute(staleMaterialGroup).State == SqlWriteExecutionState.Rejected,
+                "Stale procurement note group was accepted.");
+            var materialGroupUndo = materialGroupEdit.CreateInverse(session, materialGroupAck, Guid.NewGuid());
+            Check(SqlWriteReceipt.IsConfirmed(session, materialGroupUndo.Intent, Execute(materialGroupUndo)) &&
+                SqlSchema32NoteCommand.CaptureOwned(cs, nonce, materialGroupIds, field: "cost_note")
+                    .Zip(materialGroupBefore).All(pair => pair.First.PositionId == pair.Second.PositionId &&
+                        pair.First.OriginalNote.Equals(pair.Second.OriginalNote)) &&
+                SqlServerDatabase.Revision(conn) == rev, "Procurement note group inverse changed native originals.");
+        }
+        Pass("s1_schema32_procurement_material_note_group_roots_and_exact_inverse");
 
         // A 32-row atomic group and exact local history through the same
         // existing FIFO. Separate rows used by the earlier checks remain intact.
