@@ -137,6 +137,8 @@ public sealed class SqlObjectHeaderCommandTests
             { EmptyModeOriginalKnown=true,EmptyModeOriginal=previous };
         var cmd=Header.CreateEmptyMode(nonce,cursor,row,NavigationMode.Contracts,Guid.NewGuid(),owner);
         Assert.Equal(Header.EmptyModeFixtureKind,cmd.Kind);
+        Assert.Equal(nonce,SqlWriteProtocolAdmission.RequireFixtureNonce(cmd.Kind,cmd));
+        Assert.Throws<ArgumentException>(()=>SqlWriteProtocolAdmission.RequireFixtureNonce(Header.FixtureKind,cmd));
         var change=Assert.Single(cmd.Intent.Changes);
         Assert.Equal(previous,change.Expected.Value);
         Assert.Equal("contracts",change.Desired.Value);
@@ -152,6 +154,24 @@ public sealed class SqlObjectHeaderCommandTests
             row with {EmptyModeOriginalKnown=false},NavigationMode.Contracts,Guid.NewGuid(),owner));
         Assert.Throws<SqlWriteDependencyException>(()=>Header.CreateEmptyMode(nonce,cursor,
             row with {Archived=true},NavigationMode.Contracts,Guid.NewGuid(),owner));
+    }
+
+
+    [Fact]
+    public void EmptyFolderDeletionChecksMetadataAbsenceAfterAllDml()
+    {
+        const string relativePath="src/GmcSmeta.Core/Db/SqlServerWorkspace.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relativePath))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relativePath));
+        var clear=source.IndexOf("ClearEmptyObjectMode(conn, tx, objectId);",StringComparison.Ordinal);
+        Assert.True(clear>=0);
+        var delete=source.IndexOf("RequireSingleDeletion(conn, tx, \"objects\", objectId);",clear,StringComparison.Ordinal);
+        var revision=source.IndexOf("BumpRevision(conn, tx);",clear,StringComparison.Ordinal);
+        var proof=source.IndexOf("RequireEmptyObjectModeCleared(conn, tx, objectId);",clear,StringComparison.Ordinal);
+        var commit=source.IndexOf("CommitDeletion(tx);",clear,StringComparison.Ordinal);
+        Assert.True(delete>clear && revision>delete && proof>revision && commit>proof);
     }
 
 }

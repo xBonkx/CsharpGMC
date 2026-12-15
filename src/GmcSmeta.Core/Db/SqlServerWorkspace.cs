@@ -1158,6 +1158,7 @@ public static partial class SqlServerWorkspace
         ClearEmptyObjectMode(conn, tx, objectId);
         RequireSingleDeletion(conn, tx, "objects", objectId);
         BumpRevision(conn, tx);
+        RequireEmptyObjectModeCleared(conn, tx, objectId);
         CommitDeletion(tx);
     }
 

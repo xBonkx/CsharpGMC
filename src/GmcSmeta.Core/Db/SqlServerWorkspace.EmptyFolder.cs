@@ -17,6 +17,15 @@ public static partial class SqlServerWorkspace
         cmd.ExecuteNonQuery();
     }
 
+    private static void RequireEmptyObjectModeCleared(SqlConnection conn,SqlTransaction tx,long objectId)
+    {
+        using var cmd=new SqlCommand("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.meta WITH(UPDLOCK,HOLDLOCK) "+
+            "WHERE [key]=@key) THEN 1 ELSE 0 END",conn,tx);
+        cmd.Parameters.Add("@key",SqlDbType.NVarChar,64).Value=EmptyObjectModeKey(objectId);
+        if(Convert.ToInt32(cmd.ExecuteScalar(),CultureInfo.InvariantCulture)!=0)
+            throw new DBConcurrencyException("После удаления объекта остался ключ режима папки.");
+    }
+
     // The displayed native value distinguishes missing keys, empty strings,
     // case and trailing spaces. A collation alias is never a writable key.
     private static string? ReadEmptyMode(SqlConnection conn,SqlTransaction tx,long id,bool write,
