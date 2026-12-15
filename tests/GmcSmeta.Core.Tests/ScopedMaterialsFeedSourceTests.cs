@@ -207,6 +207,20 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("return new(advanced, inverse, supplierChoices", core);
     }
 
+    [Fact]
+    public void PurchasePlanEditorRequiresOriginalVisitAndSnapshot()
+    {
+        var route = Source("EstimateView.Materials.cs");
+        var begin = route[route.IndexOf("_scopedMaterialsEditor = new(", StringComparison.Ordinal)..];
+        Assert.Contains("field == \"purchase_price\" ? new ScopedMaterialsPurchaseOwner(_materialsFeedVisit, _materialsData!) : null", begin);
+        var submit = route[route.IndexOf("private bool TrySubmitScopedMaterialsCell(", StringComparison.Ordinal)..
+            route.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialsEdit(", StringComparison.Ordinal)];
+        var guard = submit.IndexOf("editor.Field == \"purchase_price\" && (editor.PurchaseOwner is not { } purchaseOwner ||", StringComparison.Ordinal);
+        Assert.True(guard >= 0);
+        Assert.Contains("purchaseOwner.Visit != _materialsFeedVisit || !ReferenceEquals(purchaseOwner.Snapshot, _materialsData)", submit);
+        Assert.True(guard < submit.IndexOf("PrepareScopedMaterialsEdit(originals", StringComparison.Ordinal));
+    }
+
     private static string Source(string name)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

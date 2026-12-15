@@ -105,7 +105,7 @@ public sealed class SqlActAdjustmentAggregateProofTests
     }
 
     [Fact]
-    public void AdjustmentVerifiesContractBudgetAfterBusinessAuditBeforeReceipt()
+    public void AdjustmentVerifiesContractBudgetAfterJournalBeforeReceiptReturns()
     {
         const string relative="src/GmcSmeta.Core/Db/SqlActAdjustmentCommand.cs";
         DirectoryInfo? root=new(AppContext.BaseDirectory);
@@ -121,9 +121,9 @@ public sealed class SqlActAdjustmentAggregateProofTests
         var section=route.IndexOf("SqlServerActs.ApplySections",StringComparison.Ordinal);
         var bySystem=route.IndexOf("SqlServerActs.ApplySmrBySystem",StringComparison.Ordinal);
         var proof=route.IndexOf("RequirePersistedBudget(initialBudget,persistedBudget);",StringComparison.Ordinal);
-        var receipt=route.IndexOf("return new(intent,Changes",StringComparison.Ordinal);
-        Assert.True(discount>=0 && section>discount && bySystem>section && proof>bySystem && receipt>proof);
-        Assert.Contains("Changes(act,n,actual,discount is not null,bySystem is not null)",route);
+        var journal=route.IndexOf("if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);",StringComparison.Ordinal);
+        var receipt=route.IndexOf("return receipt;",StringComparison.Ordinal);
+        Assert.True(discount>=0 && section>discount && bySystem>section && journal>bySystem && proof>journal && receipt>proof);
         Assert.Contains("Read(conn,tx,h.ContractId,act,out var initialBudget)",route);
         Assert.Contains("ReadProtectedHeader(conn,tx,persisted.Identity,act,out _,out var persistedBudget)",route);
         Assert.Contains("column<headerColumns",source);

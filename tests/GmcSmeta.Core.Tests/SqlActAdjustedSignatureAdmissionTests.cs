@@ -12,6 +12,31 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
     }
 
     [Fact]
+    public void ExecutorRecordsAdjustmentBeforeSingleExactNativeProof()
+    {
+        var executor = Source("SqlWriteExecutor");
+        var dispatch = executor.IndexOf("adapter is SqlActAdjustmentCommand adjustment", StringComparison.Ordinal);
+        var fallback = executor.IndexOf("var receipt = adapter.Apply(", StringComparison.Ordinal);
+        Assert.True(dispatch >= 0 && fallback > dispatch);
+        Assert.Contains("adjustment.ApplyAndRecord(conn, tx, intent)", executor[dispatch..fallback]);
+
+        var source = Source("SqlActAdjustmentCommand");
+        var dml = source.IndexOf("SqlServerActs.ApplySmrBySystem(", StringComparison.Ordinal);
+        var journal = source.IndexOf("if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt)", StringComparison.Ordinal);
+        var native = source.IndexOf("var persisted=ReadBasis(", StringComparison.Ordinal);
+        var published = source.IndexOf("return receipt;", StringComparison.Ordinal);
+        Assert.True(dml >= 0 && journal > dml && native > journal && published > native);
+        var proof = source[native..published];
+        Assert.Contains("RequirePersistedAdjustment(desired,actual)", proof);
+        Assert.Contains("RequirePersistedIdentity", proof);
+        Assert.Contains("RequirePersistedLines", proof);
+        Assert.Contains("RequirePersistedHeader", proof);
+        Assert.Contains("RequirePersistedBudget", proof);
+        Assert.DoesNotContain("ReadBasis(", source[dml..journal]);
+        Assert.Contains("Changes(act,n,desired,", source[dml..journal]);
+    }
+
+    [Fact]
     public void ExecutorRecordsSignatureBeforeExactGraphProof()
     {
         var executor = Source("SqlWriteExecutor");

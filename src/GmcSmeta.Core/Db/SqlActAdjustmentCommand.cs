@@ -263,7 +263,13 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent){RequireIntent(intent);return scope;}
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
+        ApplyCore(conn,tx,intent,record:false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
+        ApplyCore(conn,tx,intent,record:true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
     {
         RequireIntent(intent);
         var h=original.Identity; var act=original.ActId;
@@ -291,9 +297,12 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             if(!SqlServerActs.ApplySmrBySystem(conn,tx,act,h.ContractId,desired.BySystem))
                 throw new SqlWriteDependencyException("Признак СМР по системам не подтверждён.");
         }
-        // DML/audit triggers can change an untargeted legal field or amount.
-        // Confirm the same legal basis, allowing only the intended native
-        // changes, before producing the transactional receipt.
+        // The journal payload is provisional until the exact native proof
+        // succeeds after DML, business audit and journal INSERT triggers.
+        // A failure rolls back both the adjustment and its journal record.
+        var receipt=new SqlWriteReceipt(intent,Changes(act,n,desired,discount is not null,bySystem is not null)
+            .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         var persisted=ReadBasis(conn,tx,h.ContractId,act,original.GrossAdjustmentCents);
         var actual=persisted.Values;
         RequirePersistedAdjustment(desired,actual);
@@ -303,8 +312,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         RequirePersistedHeader(original.ProtectedHeaderDigest,
             ReadProtectedHeader(conn,tx,persisted.Identity,act,out _,out var persistedBudget));
         RequirePersistedBudget(initialBudget,persistedBudget);
-        return new(intent,Changes(act,n,actual,discount is not null,bySystem is not null)
-            .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        return receipt;
     }
 
     internal static void RequirePersistedIdentity(SqlActChargeOriginal.Scope original,Native desired,
