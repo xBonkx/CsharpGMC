@@ -331,6 +331,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("await AddScopedExtraAsync(selected)", navigation);
         Assert.Contains("creation.MatchesReadback(current, _scopedBuySession, result)", owner);
         Assert.Contains("ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token, displayed)", load);
+        Assert.Contains("ReadOwnedExtraDeletionAsync(_connectionString, nonce, _contractId, deletion, deleted, token, displayed)", load);
         Assert.Contains("scoped?.ConfirmedExtraCreation is { PositionId: long id }", load);
         Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contract, ct, displayed)", creation);
         Assert.Contains("ReadExtraDestination(conn, tx, contract, selectedSystem, default) != destination", creation);

@@ -124,6 +124,7 @@ public static partial class SqlServerProcurement
         private readonly string name, unit;
         private readonly decimal quantity;
         private readonly decimal? cost;
+        private long? confirmedPositionId, confirmedSystemId;
 
         internal OwnedExtraCreate(string nonce, SqlWriteFeedCursor cursor, SqlSectionIdentity identity,
             long? selectedSystem, ExtraDestination destination, string name, string unit, decimal quantity,
@@ -192,7 +193,10 @@ public static partial class SqlServerProcurement
                 ReadExtraDeleteOwner(conn, tx, contract, default) != identity)
                 throw new InvalidDataException("Созданная строка не соответствует точным исходным реквизитам.");
             var change = intent.Changes.Single();
-            return new(intent, [new(change.Target, change.Expected, change.Desired)]);
+            var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)]);
+            confirmedPositionId = result.Id;
+            confirmedSystemId = result.CreatedSystemId;
+            return receipt;
         }
 
         // Resolve the unique operation marker before joining the live row.
@@ -270,7 +274,12 @@ public static partial class SqlServerProcurement
             SqlWriteExecutionResult result, CancellationToken token)
         {
             SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
-            return next.IsCompletedContinuationOf(cursor) ? ReadCreatedId(conn, tx, token) : null;
+            if (!next.IsCompletedContinuationOf(cursor) || !ExtraReadbackOwnerMatches(conn, tx, identity, token))
+                return null;
+            // Normal ACK has exact post-DML identities; journal-only recovery
+            // can use the unique marker but cannot invent an original system ID.
+            var id = ReadCreatedId(conn, tx, token, confirmedSystemId);
+            return confirmedPositionId is long expected && id != expected ? null : id;
         }
 
         internal bool MatchesReadback(ScopedBuySnapshot current, Guid owner, SqlWriteExecutionResult result)
