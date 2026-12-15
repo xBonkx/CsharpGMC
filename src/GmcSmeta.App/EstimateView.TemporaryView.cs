@@ -461,18 +461,25 @@ public partial class EstimateView
         var ids = EstimateColorIds(snapshot, selection);
         var connection = _sqlConnectionString;
         var contract = _contractId;
+        var nonce = _scopedReadNonce;
+        var cursor = _scopedCursor;
+        var originals = _scopedCells;
+        // A palette belongs to the displayed protocol and its exact originals.
+        // Do not turn a stale scoped menu into a legacy mutation (or vice versa).
         bool Current() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
             contract == _contractId && connection == _sqlConnectionString && revision == _serverRevision &&
+            nonce == _scopedReadNonce &&
+            (nonce is null || ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells)) &&
             selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids);
         bool CanApply() => ids.Length > 0 && Current() &&
-            (_scopedReadNonce is not null
+            (nonce is not null
                 ? EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid) &&
                     ScopedColorReady(snapshot, ids)
                 : CanAppendImport(revision) && !HasUnsettledCacheWrites);
         FillRowColorItems(items, async color =>
         {
             if (!CanApply()) return;
-            if (_scopedReadNonce is not null)
+            if (nonce is not null)
             {
                 await SaveScopedColorAsync(snapshot, ids, color);
                 return;

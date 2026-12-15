@@ -21,6 +21,11 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.True(guardStart >= 0);
         var guard = menu[guardStart..menu.IndexOf("private void EstimateColor_Click(", guardStart, StringComparison.Ordinal)];
         Assert.Contains("selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids)", guard);
+        Assert.Contains("var nonce = _scopedReadNonce;", guard);
+        Assert.Contains("nonce == _scopedReadNonce", guard);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells)", guard);
+        Assert.Contains("if (nonce is not null)", guard);
+        Assert.DoesNotContain("if (_scopedReadNonce is not null)", guard);
         Assert.Contains("EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid)", guard);
         Assert.Contains("ScopedColorReady(snapshot, ids)", guard);
         Assert.Contains(": CanAppendImport(revision) && !HasUnsettledCacheWrites", guard);

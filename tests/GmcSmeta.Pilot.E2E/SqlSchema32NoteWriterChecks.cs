@@ -1011,7 +1011,15 @@ internal static class SqlSchema32NoteWriterChecks
             Colors().All(o=>Equals(o.OriginalNote.Value,"")),"Color clear failed.");
         var undoClear = clear.CreateInverse(session,clearAck,Guid.NewGuid());
         var undoClearAck = Execute(undoClear);
-        Check(SqlWriteReceipt.IsConfirmed(session,undoClear.Intent,undoClearAck),"Color Undo failed.");
+        Check(SqlWriteReceipt.IsConfirmed(session,undoClear.Intent,undoClearAck) &&
+            Colors().All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),"Color Undo failed.");
+        var redoClear = undoClear.CreateInverse(session,undoClearAck,Guid.NewGuid());
+        var redoClearAck = Execute(redoClear);
+        Check(SqlWriteReceipt.IsConfirmed(session,redoClear.Intent,redoClearAck) &&
+            Colors().All(o=>Equals(o.OriginalNote.Value,"")),"Color Redo failed.");
+        var undoRedoClear = redoClear.CreateInverse(session,redoClearAck,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,undoRedoClear.Intent,Execute(undoRedoClear)) &&
+            Colors().All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),"Color inverse after Redo failed.");
         var staleColor = ColorGroup(Colors(),"#FFFF00");
         var foreignColor = SqlSchema32NoteCommand.Create(nonce,Colors()[1],Guid.NewGuid(),peer,"#ABCDEF");
         var foreignAck = Execute(foreignColor);
