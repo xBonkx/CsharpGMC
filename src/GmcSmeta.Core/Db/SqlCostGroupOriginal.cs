@@ -247,8 +247,8 @@ public sealed class SqlCostGroupOriginal
         internal static SupplierTransition Create(IReadOnlyList<SqlProcurementFieldOriginal> rows,
             IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired)
         {
-            if (rows.Count is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
-                changed.Count < 2 || rows.Select(r => r.PositionId).Distinct().Count() != rows.Count)
+            if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+                changed.Count == 0 || rows.Select(r => r.PositionId).Distinct().Count() != rows.Count)
                 throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
             var first = rows[0];
             var members = rows.Select(r =>
@@ -267,8 +267,8 @@ public sealed class SqlCostGroupOriginal
         internal static SupplierTransition Create(long contract, long owner, Guid epoch, Member[] rows,
             IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired)
         {
-            if (rows.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
-                changed.Count < 2 || contract <= 0 || owner <= 0 || epoch == Guid.Empty ||
+            if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+                changed.Count == 0 || contract <= 0 || owner <= 0 || epoch == Guid.Empty ||
                 desired is not null && desired.ProtocolEpoch != epoch ||
                 rows.Select(r => r.Id).Distinct().Count() != rows.Length)
                 throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
@@ -279,7 +279,7 @@ public sealed class SqlCostGroupOriginal
                     r.Name.Length > MaxKeyChars || r.Unit.Length > MaxKeyChars || r.Supplier.Length > MaxKeyChars ||
                     (r.Supplier.Length == 0 ? r.SupplierId.HasValue : r.SupplierId is not > 0) ||
                     MaterialsMerge.IdentityKey(r.Name, r.Unit) != key || !suppliers.Contains(r.Supplier) ||
-                    changed.Contains(r.Id) != string.Equals(r.Supplier, source, StringComparison.Ordinal)) ||
+                    (changed.Contains(r.Id) ? r.Supplier != source : changed.Count > 1 && r.Supplier == source)) ||
                 rows.Count(r => changed.Contains(r.Id)) != changed.Count ||
                 rows.GroupBy(r => r.Supplier).Any(g => g.Select(r => r.SupplierId).Distinct().Count() != 1) ||
                 rows.Any(r => r.Supplier == target && r.SupplierId != desired?.Id))

@@ -107,22 +107,26 @@ public partial class EstimateView
         if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input, out var choice))
             throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
         SqlCostGroupOriginal.SupplierTransition? transition = null;
-        if (_materialsMode == "sup_same" && groups.Count != 0)
+        var explicitRoot = _materialsMode == "sup_same" && groups.Count == 0 && ids.Length == 1 &&
+            basis.Originals[ids[0]] is { NativeParentId: null, LegalOwner: null }
+                ? _materialsById[ids[0]] : null;
+        if (_materialsMode == "sup_same" && (groups.Count != 0 || explicitRoot is not null))
         {
             if (_materialsSupplierPublication is not null)
                 throw new SqlWriteDependencyException("Дождитесь сверки предыдущей смены группы.");
-            // Start with a single complete displayed merged row; mixed
-            // group/explicit selection needs its own transition evidence.
-            if (groups.Count != 1 || ScopedMaterialsSupplierTargets(groups[0], basis.Cursor) is not { } selected ||
-                !selected.SequenceEqual(ids))
+            // A merged selection still requires the entire group. A single
+            // explicit root may move without moving its old or new peers.
+            if (explicitRoot is null && (groups.Count != 1 ||
+                ScopedMaterialsSupplierTargets(groups[0], basis.Cursor) is not { } selected ||
+                !selected.SequenceEqual(ids)))
                 throw new SqlWriteDependencyException("Требуется одна полная группа поставщика.");
-            var group = groups[0];
-            var source = group.Supplier;
+            var source = explicitRoot?.Supplier ?? groups[0].Supplier;
             if (source.Length != 0 && (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, source, out var from) ||
                 from is null || !string.Equals(from.Name, source, StringComparison.Ordinal) ||
                 ids.Any(id => !Equals(basis.Originals[id].Value.Value, from.Id))))
                 throw new SqlWriteDependencyException("Не подтверждён исходный поставщик группы.");
-            var key = MaterialsMerge.IdentityKey(group.Name, group.Unit);
+            var key = explicitRoot is null ? MaterialsMerge.IdentityKey(groups[0].Name, groups[0].Unit) :
+                MaterialsMerge.IdentityKey(explicitRoot.Name, explicitRoot.Unit);
             var target = choice?.Name ?? "";
             var peers = _materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key &&
                 (string.Equals(p.Supplier, source, StringComparison.Ordinal) ||

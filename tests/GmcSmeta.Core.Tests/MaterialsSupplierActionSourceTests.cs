@@ -94,6 +94,8 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("supplierTransition?.Reverse()", writer);
         Assert.Contains("_materialsTop.Where", owned);
         Assert.Contains("SqlCostGroupOriginal.SupplierTransition.Create(", owned);
+        Assert.Contains("explicitRoot is not null", owned);
+        Assert.Contains("NativeParentId: null, LegalOwner: null", owned);
     }
     [Fact]
     public void SupplierSameTransitionUsesThePublishedMaterialsSnapshotNotAnEstimateSideRead()
@@ -136,6 +138,9 @@ public sealed class MaterialsSupplierActionSourceTests
 
     [Theory]
     [InlineData("ordinary")]
+    [InlineData("explicit-root")]
+    [InlineData("explicit-alone")]
+    [InlineData("explicit-peer-moved")]
     [InlineData("foreign-switch")]
     [InlineData("replaced-pk")]
     [InlineData("missing-row")]
@@ -149,9 +154,13 @@ public sealed class MaterialsSupplierActionSourceTests
             new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(2, 20, 22, "Material", "ea", 31, "A"),
             new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(3, 10, 23, "Material", "ea", 32, "B")
         };
+        if (shape == "explicit-alone") members = members.Take(1).ToArray();
+        var targets = shape.StartsWith("explicit-", StringComparison.Ordinal)
+            ? new HashSet<long> { 1 } : new HashSet<long> { 1, 2 };
         var transition = GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Create(5, 6, epoch, members,
-            new HashSet<long> { 1, 2 }, "A", new GmcSmeta.Core.Db.SqlSupplierChoice(32, "B", epoch));
-        var after = members.Select(m => m.Id < 3 ? m with { Supplier = "B", SupplierId = 32 } : m).ToList();
+            targets, "A", new GmcSmeta.Core.Db.SqlSupplierChoice(32, "B", epoch));
+        var after = members.Select(m => targets.Contains(m.Id) ? m with { Supplier = "B", SupplierId = 32 } : m).ToList();
+        if (shape == "explicit-peer-moved") after[1] = after[1] with { Supplier = "B", SupplierId = 32 };
         if (shape == "foreign-switch") after[2] = after[2] with { Supplier = "A", SupplierId = 31 };
         if (shape == "replaced-pk") after[2] = after[2] with { Procurement = 24 };
         if (shape == "missing-row") after.RemoveAt(2);
@@ -171,7 +180,7 @@ public sealed class MaterialsSupplierActionSourceTests
         transition.RequireMembers(oldReader, after: false);
         using var current = Table(after);
         using var currentReader = current.CreateDataReader();
-        if (shape != "ordinary")
+        if (shape is not ("ordinary" or "explicit-root" or "explicit-alone"))
         {
             Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() => transition.RequireMembers(currentReader, after: true));
             return;
