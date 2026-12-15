@@ -72,8 +72,8 @@ internal sealed partial class SqlActExtraCommand
         {
             var expectedPositions=Evidence.Positions.Select(ExpectedPosition).OfType<Position>();
             var expectedLineIds=Evidence.ExistingLineIds.Where(id=>!byLine.TryGetValue(id,out var edit) || edit.AfterLine is not null);
-            if(!after.Positions.SequenceEqual(expectedPositions) ||
-                !after.Peers.SequenceEqual(Evidence.Peers) ||
+            if(!SameNativeSequence(after.Positions,expectedPositions,SameNative) ||
+                !SameNativeSequence(after.Peers,Evidence.Peers,SameNative) ||
                 !after.ExistingLineIds.SequenceEqual(expectedLineIds) || after.ProtectedLinks!=Evidence.ProtectedLinks)
                 throw new InvalidDataException("Пересчёт формул изменил непредусмотренные строки или связи.");
         }

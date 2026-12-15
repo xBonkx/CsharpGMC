@@ -2568,6 +2568,34 @@ internal static class SqlSchema32ActChargeChecks
         ExtraApplied(fractionalShared.CreateInverse(session,fractionalSharedAck,Guid.NewGuid()));
         Check(ExtraBasis().Digest==fractionalSharedBefore.Digest,"Fractional shared inverse lost native evidence.");
         var linkedSharedBefore=ExtraEditGraph(sharedId);
+        // Synthetic native evidence only: SQL Server/driver storage of a
+        // signed zero is not assumed. The actual post-DML graph guard must
+        // still reject a different native position or signed peer value.
+        var sharedNativeEvidence=linkedSharedBefore.LinkedExtraEvidence!;
+        var zeroNativeEvidence=sharedNativeEvidence with
+        {
+            Positions=sharedNativeEvidence.Positions.Select(p=>p with {Price=0d}).ToArray(),
+            Peers=sharedNativeEvidence.Peers.Select(p=>p with {Line=p.Line with {Price=0d,WorkPrice=0d}}).ToArray()
+        };
+        Check(zeroNativeEvidence.Peers.Count>0 && zeroNativeEvidence.Positions.Count>0,
+            "Shared native graph witness requires a peer and position.");
+        var unchangedWitness=new SqlActExtraCommand.FormulaDeletionPlan(
+            Array.Empty<SqlActExtraCommand.FormulaDeletionEdit>(),zeroNativeEvidence);
+        unchangedWitness.RequireAfter(zeroNativeEvidence);
+        void RejectNativeWitness(SqlActExtraCommand.FormulaDeletionEvidence changed)
+        {
+            var rejected=false;
+            try { unchangedWitness.RequireAfter(changed); }
+            catch(InvalidDataException) { rejected=true; }
+            Check(rejected,"Graph readback accepted different native collateral.");
+        }
+        RejectNativeWitness(zeroNativeEvidence with {Positions=zeroNativeEvidence.Positions.Select((p,i)=>
+            i==0?p with {Price=negativeZero}:p).ToArray()});
+        RejectNativeWitness(zeroNativeEvidence with {Peers=zeroNativeEvidence.Peers.Select((p,i)=>
+            i==0?p with {Line=p.Line with {Price=negativeZero}}:p).ToArray()});
+        RejectNativeWitness(zeroNativeEvidence with {Peers=zeroNativeEvidence.Peers.Select((p,i)=>
+            i==0?p with {Line=p.Line with {WorkPrice=negativeZero}}:p).ToArray()});
+        RejectNativeWitness(zeroNativeEvidence with {Peers=zeroNativeEvidence.Peers.Skip(1).ToArray()});
         var linkedSharedFormula="@"+annexMissing+"+4.125";
         var linkedShared=EditGraphExtra(linkedSharedBefore,sharedId,linkedSharedFormula,session);
         var linkedSharedAck=LinkedApply(linkedShared);
