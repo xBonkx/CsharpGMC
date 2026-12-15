@@ -58,6 +58,41 @@ public sealed class SqlActAdjustmentAggregateProofTests
     }
 
     [Fact]
+    public void AdjustmentAdmissionReusesExactSpecialFormAndDiscountPolicy()
+    {
+        var date=new DateTime(2026,12,15);
+        var ordinary=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"version","DS-1","",
+            "A-1",date,date,date,"sum","dop",4,"1","MAIN",false);
+        var tag=SqlActChargeOriginal.RequireSpecialForm("custom",11,"custom","{\"round_rows\":true}",20d,true);
+        var custom=ordinary with { Form="custom",SpecialForm=tag };
+        Assert.True(SqlActAdjustmentCommand.SupportsForm(ordinary,"Обычный объект"));
+        Assert.True(SqlActAdjustmentCommand.SupportsForm(custom,"Обычный объект"));
+        Assert.False(SqlActAdjustmentCommand.SupportsForm(custom with { SpecialForm=null },"Обычный объект"));
+        Assert.False(SqlActAdjustmentCommand.SupportsForm(custom with { Form="CUSTOM" },"Обычный объект"));
+        Assert.False(SqlActAdjustmentCommand.SupportsForm(custom,"Днепровский"));
+        Assert.False(SqlActAdjustmentCommand.SupportsForm(custom with
+            { SpecialForm=tag with { Rules="{\"vat_top\":true}" } },"Обычный объект"));
+        Assert.False(SqlActAdjustmentCommand.SupportsForm(custom with
+            { SpecialForm=tag with { Rules="{\"ks_dns\":true}" } },"Обычный объект"));
+        Assert.False(SqlActAdjustmentCommand.SupportsForm(custom with
+            { Form="dns",SpecialForm=tag with { Key="dns",Rules="{}" } },"Обычный объект"));
+        var r4=custom with { Form="r4",SpecialForm=tag with { Key="r4",Rules="{\"num_manual\":true}" } };
+        Assert.True(SqlActAdjustmentCommand.SupportsForm(r4,"Обычный объект"));
+        Assert.False(SqlActAdjustmentCommand.SupportsForm(r4,"Р4"));
+
+        var native=new SqlActAdjustmentCommand.Native(false,-1,0d,0d,10d,20d,false,"",30d);
+        SqlActAdjustmentCommand.RequirePersistedIdentity(custom,native,custom);
+        foreach(var changed in new[] {
+            custom with { SpecialForm=tag with { Id=12 } },
+            custom with { SpecialForm=tag with { Rules="{\"round_rows\":false}" } },
+            custom with { SpecialForm=tag with { VatRateBits=BitConverter.DoubleToInt64Bits(21d) } },
+            custom with { SpecialForm=tag with { RowsExact=false } } })
+            Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedIdentity(custom,native,changed));
+        SqlActAdjustmentCommand.RequirePersistedHeader("native-header","native-header");
+        Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedHeader("native-header","different"));
+    }
+
+    [Fact]
     public void InheritedDiscountCannotChangeProtectedMoneyOrRates()
     {
         var money=new SqlContractDiscountCommand.DependentMoney(123d,19d,null);
