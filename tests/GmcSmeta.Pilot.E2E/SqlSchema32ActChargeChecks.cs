@@ -1372,6 +1372,13 @@ internal static class SqlSchema32ActChargeChecks
             linked[3].ToString(System.Globalization.CultureInfo.InvariantCulture)+
             " AND EXISTS(SELECT 1 FROM inserted i WHERE i.entity=N'act' AND i.action=N'delete')",
             "Удаление КС-2 изменило соседние акты или юридические связи.");
+        // A peer note is native header data, absent from the legal overview
+        // and unaffected by a line-only witness.
+        RefuseLifecycleAuditCollateral(delete,delete.Intent,
+            "UPDATE a SET note=N's1-peer-audit-note' FROM dbo.acts a WHERE a.id="+
+            linked[3].ToString(System.Globalization.CultureInfo.InvariantCulture)+
+            " AND EXISTS(SELECT 1 FROM inserted i WHERE i.entity=N'act' AND i.action=N'delete')",
+            "Удаление КС-2 изменило точные строки или реквизиты соседних актов.");
         Check(SqlServerKsContractScope.MatchesGroupWrite(beforeDeleteFault,Creation(linked[0]).Scope),
             "Rejected deletion changed surviving legal acts.");
         var deleted=Lifecycle(delete);
