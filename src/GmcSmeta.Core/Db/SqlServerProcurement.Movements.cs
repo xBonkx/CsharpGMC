@@ -131,7 +131,7 @@ public static partial class SqlServerProcurement
                 LEFT JOIN dbo.contracts c ON c.id=sy.contract_id
                 LEFT JOIN dbo.objects o ON o.id=c.object_id
                 WHERE m.id IS NULL OR c.id IS NULL OR o.id IS NULL
-                   OR c.id<>@contract OR c.locked<>0
+                   OR c.id<>@contract OR c.locked IS NULL OR c.locked<>0
                    OR ISNULL(o.archived,0)<>0 OR ISNULL(c.stage_rest,0)<>0
                    OR m.shipment_id IS NOT NULL
                    OR EXISTS(
