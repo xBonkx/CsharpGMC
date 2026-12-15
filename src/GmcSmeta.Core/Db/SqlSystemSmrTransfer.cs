@@ -11,8 +11,10 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlSystemSmrTransfer
 {
     internal const int BatchSize = 256;
+    internal sealed record SystemMetadata(long? Order, string? Heading, string? SourceNumber);
     internal sealed record Entry(long Id, decimal Amount, SqlWriteValue Original,
-        SqlWriteValue? DirectName = null, long? DirectParent = null, SqlWriteValue? DirectDiscount = null);
+        SqlWriteValue? DirectName = null, long? DirectParent = null, SqlWriteValue? DirectDiscount = null,
+        SystemMetadata? DirectSystemMetadata = null);
     internal sealed record Change(long Id, SqlWriteValue Before, SqlWriteValue After);
 
     private const string ReadSql = """
@@ -26,7 +28,7 @@ internal static class SqlSystemSmrTransfer
     // A manually entered system amount owns only one native scalar; no
     // work_sell aggregation or priced-position eligibility is needed.
     private const string DirectSql = """
-        SELECT sy.id,sy.smr_amount,sy.name,sy.parent_id,c.discount_percent
+        SELECT sy.id,sy.smr_amount,sy.name,sy.parent_id,c.discount_percent,sy.[order],sy.heading,sy.source_num
         FROM dbo.systems sy JOIN dbo.contracts c ON c.id=sy.contract_id
         WHERE sy.contract_id=@id AND sy.id=@system AND sy.stage_sys_src IS NULL
           AND (sy.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.systems parent
@@ -76,8 +78,13 @@ internal static class SqlSystemSmrTransfer
         if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
             identitySql = identitySql.Replace("FROM dbo.contracts c JOIN",
                 "FROM dbo.contracts c WITH (HOLDLOCK) JOIN", StringComparison.Ordinal);
-        using var cmd = new SqlCommand((scoped ? identitySql + dependencies : "") +
-            (directSystemId is null ? ReadSql : DirectSql), conn, tx);
+        var amountsSql = directSystemId is null ? ReadSql : DirectSql;
+        // The write owns exactly this system row. Stabilize its native metadata
+        // only for the short write transaction; snapshot preview stays nonlocking.
+        if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
+            amountsSql = amountsSql.Replace("FROM dbo.systems sy JOIN",
+                "FROM dbo.systems sy WITH (UPDLOCK,HOLDLOCK) JOIN", StringComparison.Ordinal);
+        using var cmd = new SqlCommand((scoped ? identitySql + dependencies : "") + amountsSql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         if (directSystemId is long systemId)
             cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
@@ -111,7 +118,10 @@ internal static class SqlSystemSmrTransfer
                     throw new InvalidDataException("Unexpected direct system amount result.");
                 entries.Add(new Entry(id, 0m, ReadValue(reader, 1),
                     SqlWriteValue.From(reader.IsDBNull(2) ? null : reader.GetString(2)),
-                    reader.IsDBNull(3) ? null : SqlInteger.ReadInt64(reader, 3), ReadValue(reader, 4)));
+                    reader.IsDBNull(3) ? null : SqlInteger.ReadInt64(reader, 3), ReadValue(reader, 4),
+                    new SystemMetadata(reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5),
+                        reader.IsDBNull(6) ? null : reader.GetString(6),
+                        reader.IsDBNull(7) ? null : reader.GetString(7))));
             }
             else
             {

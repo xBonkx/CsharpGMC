@@ -261,6 +261,10 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             // discount. A prior independent discount edit must remain valid.
             entry.DirectDiscount is not { } discountBefore ||
             !discountBefore.Equals(final.Entries.Single().DirectDiscount) ||
+            // Metadata is collateral transaction evidence, not the displayed CAS.
+            // A prior independent change to order/heading/source number is valid.
+            entry.DirectSystemMetadata is not { } metadataBefore ||
+            !metadataBefore.Equals(final.Entries.Single().DirectSystemMetadata) ||
             SqlTotalsArticlePolicy.Articles.Any(article =>
                 !current.Identity.Value(article).Equals(final.Identity.Value(article))))
             throw new SqlWriteDependencyException("Direct system amount verification changed identity, amount or unrelated articles.");

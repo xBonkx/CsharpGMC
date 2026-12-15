@@ -196,6 +196,16 @@ public sealed class CostSummaryCommandScopeSourceTests
         var sourceProof = writer[writer.IndexOf("internal bool SameSource", StringComparison.Ordinal)..
             writer.IndexOf("public sealed class SqlSystemSmrTransferCommand", StringComparison.Ordinal)];
         Assert.DoesNotContain("DirectDiscount", sourceProof);
+        Assert.Contains("sy.[order],sy.heading,sy.source_num", nativeRead);
+        Assert.Contains("new SystemMetadata(reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5)", nativeRead);
+        Assert.Contains("reader.IsDBNull(6) ? null : reader.GetString(6)", nativeRead);
+        Assert.Contains("reader.IsDBNull(7) ? null : reader.GetString(7)", nativeRead);
+        Assert.Contains("FROM dbo.systems sy WITH (UPDLOCK,HOLDLOCK) JOIN", nativeRead);
+        Assert.Contains("if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)\n            amountsSql = amountsSql.Replace", nativeRead.Replace("\r\n", "\n"));
+        Assert.Contains("entry.DirectSystemMetadata is not { } metadataBefore", directWrite);
+        var metadataProof = directWrite.IndexOf("!metadataBefore.Equals(final.Entries.Single().DirectSystemMetadata)", StringComparison.Ordinal);
+        Assert.True(metadataProof > finalRead && receipt > metadataProof);
+        Assert.DoesNotContain("DirectSystemMetadata", sourceProof);
     }
 
     [Fact]
