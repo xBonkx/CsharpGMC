@@ -101,9 +101,14 @@ public partial class EstimateView
             CanPasteScopedNumber(selected!, Field(targetCell.Column));
         bool PasteReady() => _scopedReadNonce is null
             ? CanWrite() && ordinaryAnchor && targetCell.IsValid : ScopedPasteReady();
-        bool ScopedOrderReady() => document is not null && ScopedStructureReady(document, selection, reorder: true);
-        bool ScopedRenameReady() => document is not null && singleReal && selected!.IsSystem &&
-            ScopedStructureReady(document, selection, reorder: false);
+        var sectionContext = document is not null && singleReal && selected is { IsSystem: true }
+            ? CaptureScopedSectionContext(document, selected) : null;
+        bool ScopedOrderReady() => document is not null &&
+            (selected is { IsSystem: true }
+                ? sectionContext is not null && ScopedSectionContextCurrent(sectionContext, reorder: true)
+                : ScopedStructureReady(document, selection, reorder: true));
+        bool ScopedRenameReady() => sectionContext is not null &&
+            ScopedSectionContextCurrent(sectionContext, reorder: false);
         var emptyDocument = hit is null && _rows.Count == 0 && selection.Length == 0;
         var menu = new ContextMenu();
         if (HasCellRecovery)

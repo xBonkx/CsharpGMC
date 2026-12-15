@@ -94,6 +94,7 @@ internal static class SqlSchema32SectionOrderChecks
         var bootstrap=Await(SqlPositionFeedBootstrap.CaptureOwnedSchema32NotesAsync(cs,nonce,contract,[row]));
         var gate=new SqlNoteFeedPublicationGate(bootstrap.View,bootstrap.Cursor);
         var ack=Applied(command);
+        Check(command.MatchesReadbackScope(Capture()),"Own order readback lost exact structural scope.");
         Check(ack.Receipt?.Changes.Count==4 && Execute(command).AlreadyRecorded &&
             Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(reordered),
             "Reorder did not retain one exact complete receipt.");
@@ -106,8 +107,13 @@ internal static class SqlSchema32SectionOrderChecks
         var renameBasis=Await(SqlSectionRenameOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,roots[0].Id));
         var rename=SqlSectionRenameCommand.CreateOwnedSchema32(nonce,renameBasis,Guid.NewGuid(),peer,"peer retained name");
         Check(SqlWriteReceipt.IsConfirmed(peer,rename.Intent,SqlWriteExecutor.Execute(cs,rename.Intent,rename)),"Peer rename failed.");
+        Check(rename.MatchesReadbackScope(Await(SqlSectionRenameOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,roots[0].Id))),
+            "Own rename readback lost exact structural scope.");
+        Check(command.MatchesReadbackScope(Capture()),"Unrelated peer name invalidated order scope.");
         var inverse=command.CreateInverse(session,ack,Guid.NewGuid());
         var undone=Applied(inverse);
+        Check(!rename.MatchesReadbackScope(Await(SqlSectionRenameOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,roots[0].Id))),
+            "Peer order superseded the rename's native baseline but publication admitted it.");
         Check(Capture().Entries.SequenceEqual(original.Entries) &&
             Await(SqlSectionRenameOriginal.CaptureOwnedSchema32Async(cs,nonce,contract,roots[0].Id)).Name=="peer retained name" &&
             Equals(SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,row)])[0].OriginalNote.Value,"peer note in reordered document"),
@@ -331,6 +337,7 @@ internal static class SqlSchema32SectionOrderChecks
             tx.Commit();
         }
         var maximum=Capture();
+        Check(!command.MatchesReadbackScope(maximum),"Superseded section membership admitted readback.");
         Check(maximum.Entries.Count==SqlSectionOrderOriginal.MaxSections,"Missing maximum section tree.");
         var childrenByRoot=maximum.Entries.ToLookup(e=>e.ParentId);
         var largeOrder=childrenByRoot[null].OrderByDescending(e=>e.Order).ThenByDescending(e=>e.Id)

@@ -324,6 +324,24 @@ internal sealed partial class SqlSectionOrderCommand : ISqlWriteAdapter
             SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
     }
 
+    // The common receipt comparison checks actual order values. Also prove
+    // unchanged membership, owner and stage-source/parent dependencies in the
+    // same readback, without issuing another SQL query or rebuilding a tree.
+    internal bool MatchesReadbackScope(SqlSectionOrderOriginal current)
+    {
+        if(current.Identity!=original.Identity || current.Entries.Count!=original.Entries.Count) return false;
+        var parentChange=Intent.Changes.SingleOrDefault(c=>c.Target.Field=="parent_id");
+        for(var i=0;i<original.Entries.Count;i++)
+        {
+            var before=original.Entries[i];
+            var after=current.Entries[i];
+            var parent=parentChange is not null && parentChange.Target.Id==before.Id
+                ? (long?)parentChange.Desired.Value : before.ParentId;
+            if(after.Id!=before.Id || after.ParentId!=parent || after.StageSource!=before.StageSource) return false;
+        }
+        return true;
+    }
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact section order intent required.");
