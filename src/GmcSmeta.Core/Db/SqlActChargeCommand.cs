@@ -166,7 +166,7 @@ internal sealed class SqlActChargeOriginal
     internal const string DocumentEligibility = DocumentOwnerEligibility + " AND DATALENGTH(c.form)=0 " +
         FinancialMetadataEligibility;
 
-    private const string DirectChargeEligibility = DocumentOwnerEligibility +
+    internal const string DirectChargeEligibility = DocumentOwnerEligibility +
         " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) " + FinancialMetadataEligibility;
 
     private const string FinancialMetadataEligibility = """
