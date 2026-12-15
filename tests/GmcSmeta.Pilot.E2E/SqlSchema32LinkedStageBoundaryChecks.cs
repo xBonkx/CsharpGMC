@@ -194,21 +194,23 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                 Reject(annex,ids[2]);
 
                 // A stage parent must itself be a full document, not another stage or its remainder.
-                void ParentLink(string assignment) => _=Fixture(
-                    "UPDATE dbo.contracts SET " + assignment + " WHERE id=@annex; SELECT @annex;",
-                    cmd=>
+                void ParentLink(long? parentId,bool rest) => _=Fixture("""
+                    UPDATE dbo.contracts SET stage_of=@parent,stage_rest=@rest WHERE id=@annex;
+                    SELECT @annex;
+                    """,cmd=>
                     {
                         cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
-                        cmd.Parameters.Add("@base",SqlDbType.BigInt).Value=baseId;
+                        cmd.Parameters.Add("@parent",SqlDbType.BigInt).Value=(object?)parentId??DBNull.Value;
+                        cmd.Parameters.Add("@rest",SqlDbType.Bit).Value=rest;
                     },1);
                 try
                 {
-                    ParentLink("stage_of=@base");
+                    ParentLink(baseId,false);
                     Reject(stage,ids[2]);
-                    ParentLink("stage_of=NULL,stage_rest=1");
+                    ParentLink(null,true);
                     Reject(stage,ids[2]);
                 }
-                finally { ParentLink("stage_of=NULL,stage_rest=0"); }
+                finally { ParentLink(null,false); }
 
                 // An unlinked/manual position is valid, but cannot hide a foreign system source.
                 _=Fixture("""
