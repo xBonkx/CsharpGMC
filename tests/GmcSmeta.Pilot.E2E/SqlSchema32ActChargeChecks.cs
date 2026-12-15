@@ -1984,6 +1984,14 @@ internal static class SqlSchema32ActChargeChecks
         LinkedApply(zeroSource);
         var mixedExtra=AddExtra("R05 mixed selection",session);
         var mixedExtraId=Await(mixedExtra.ReadConfirmedCreatedIdAsync(cs,session,ExtraApplied(mixedExtra)));
+        var extraOnlyBasis=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,
+            annexRoots,fullFormulaScope:true,extraTargets:[zeroGraphId,mixedExtraId])) with {Rows=[],OtherLines=[]};
+        var extraOnlyClear=Formula(extraOnlyBasis,session,new SqlServerActs.ActQuantityEdit(zeroGraphId,0m,"",false),
+            new SqlServerActs.ActQuantityEdit(mixedExtraId,0m,"",false));
+        Check(extraOnlyClear.IsStructural &&
+            extraOnlyClear.Intent.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.ActLine && c.Target.Field=="line_exists")==2 &&
+            extraOnlyClear.Intent.Changes.All(c=>c.Target.Entity!=SqlWriteEntity.Act),
+            "Extra-only selection required an artificial ordinary root or split its intent.");
         var zeroFormula=EditGraphExtra(ExtraEditGraph(zeroGraphId),zeroGraphId,"@"+annexMissing,session);
         LinkedApply(zeroFormula);
         var zeroBefore=Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,
@@ -2065,6 +2073,41 @@ internal static class SqlSchema32ActChargeChecks
         LinkedApply(positionalExtraFormula.CreateInverse(session,positionalExtraFormulaAck,Guid.NewGuid()));
         Check(Equals(PosGraph().PositionalSmr?.Value,12.5d) &&
             PosGraph().Rows.SequenceEqual(positionalExtraGraph.Rows),"Positional extra graph inverse failed.");
+        // The same positional graph must also recalculate a mutable linked
+        // extra and retain historical work prices of both native lines.
+        SeedPositionalWork(6.25d);
+        SqlActQuantityCommand.Original PosExtraGraph()=>Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,signedContract,positionalAct,posIds,fullFormulaScope:true,extraTargets:[positionalExtraId]));
+        var linkedPosBefore=PosExtraGraph();
+        Check(Equals(linkedPosBefore.PositionalSmr?.Value,17.5d),"Historical linked positional baseline incomplete.");
+        var linkedPosFormula=EditGraphExtra(linkedPosBefore,positionalExtraId,"@"+posRow.PositionId+"+1",session);
+        var linkedPosAck=LinkedApply(linkedPosFormula);
+        var linkedPosAfter=PosExtraGraph();
+        Check(Equals(linkedPosAfter.PositionalSmr?.Value,20d) &&
+            linkedPosAfter.FixedExtras.Single().Quantity.Equals(SqlWriteValue.From(3d)) &&
+            linkedPosAfter.FixedExtras.Single().WorkPrice.Equals(SqlWriteValue.From(2.5d)) &&
+            linkedPosAck.Receipt!.Changes.Any(c=>c.Target==linkedPosBefore.SmrTarget &&
+                c.Before.Equals(linkedPosBefore.PositionalSmr) && c.After.Equals(linkedPosAfter.PositionalSmr)),
+            "Linked extra formula omitted its native work or exact SMR receipt.");
+        var linkedPosSource=Formula(linkedPosAfter,session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,3m,"",false));
+        var linkedPosSourceAck=LinkedApply(linkedPosSource);
+        var linkedPosRecalc=PosExtraGraph();
+        Check(Equals(linkedPosRecalc.PositionalSmr?.Value,28.75d) &&
+            linkedPosRecalc.Rows.Single(r=>r.PositionId==posRow.PositionId).HistoricalWorkPrice==6.25d &&
+            linkedPosRecalc.FixedExtras.Single().Quantity.Equals(SqlWriteValue.From(4d)) &&
+            linkedPosRecalc.OtherLines.SequenceEqual(linkedPosBefore.OtherLines),
+            "Linked positional source edit lost native work price or foreign evidence.");
+        var linkedPosSourceUndo=linkedPosSource.CreateInverse(session,linkedPosSourceAck,Guid.NewGuid());
+        var linkedPosSourceUndoAck=LinkedApply(linkedPosSourceUndo);
+        Check(ExtraGraphDigest(PosExtraGraph())==ExtraGraphDigest(linkedPosAfter),"Linked positional source inverse lost native SMR.");
+        var linkedPosSourceRedo=linkedPosSourceUndo.CreateInverse(session,linkedPosSourceUndoAck,Guid.NewGuid());
+        var linkedPosSourceRedoAck=LinkedApply(linkedPosSourceRedo);
+        Check(ExtraGraphDigest(PosExtraGraph())==ExtraGraphDigest(linkedPosRecalc),"Linked positional source redo lost exact SMR.");
+        LinkedApply(linkedPosSourceRedo.CreateInverse(session,linkedPosSourceRedoAck,Guid.NewGuid()));
+        LinkedApply(linkedPosFormula.CreateInverse(session,linkedPosAck,Guid.NewGuid()));
+        Check(ExtraGraphDigest(PosExtraGraph())==ExtraGraphDigest(linkedPosBefore),"Linked positional formula inverse lost baseline.");
+        SeedPositionalWork((double)posRow.WorkPrice.Value!);
+        Check(ExtraGraphDigest(PosGraph())==ExtraGraphDigest(positionalExtraGraph),"Linked positional fixture restoration failed.");
         // Numeric zero also removes a dependent extra recalculated to
         // zero and restores positional SMR using historical work prices.
         var positionalDependent=SqlActExtraCommand.Add(nonce,PosExtraBasis(),"R04 positional dependent","шт",1m,10m,Guid.NewGuid(),session);
