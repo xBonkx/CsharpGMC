@@ -2,7 +2,7 @@
 
 15.12.2026 — S-01 R52.04 PARTIAL: read-only schema preflight отклоняет гипотетические identity indexes и IGNORE_DUP_KEY на проверяемых таблицах. [58dd79c5](https://github.com/xBonkx/CsharpGMC/commit/58dd79c594b039395dd73859629edea646546144), [78ae9fc7](https://github.com/xBonkx/CsharpGMC/commit/78ae9fc7916e2c97d5a8abf2670b9f999599d8c5); 9 source/16 JS checks, 2/2 main blobs; SDK/xUnit/restored SQL/WPF не выполнялись. Claim снят. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
 
-15.12.2026 — IN PROGRESS / CLAIM: R62.06 — s01-chat-admission-transport-2203 (main; SqlWriteClientAdmission.cs, SqlWriteClientAdmissionTests.cs; transport admission and reconnect, no shell or writer adapter changes).
+15.12.2026 — R62.06 PARTIAL / RELEASED (s01-chat-admission-transport-2203): [71abddab](https://github.com/xBonkx/CsharpGMC/commit/71abddab8d41972e88c71970080139a00ab0e8b0), [42402884](https://github.com/xBonkx/CsharpGMC/commit/42402884949b522aabcaa764e8cbfcdeea804d9d) — отключён прозрачный idle reconnect только в owned schema32 transport, прежние provenance/timeout/no pooling сохраняются. 11/11 source checks, 2/2 main blobs. Context7 quota exhausted, Microsoft Learn SqlClient 6.1 сверены; SDK/xUnit/live SQL/WPF не выполнялись. Полный startup/reconnect и стенд открыты. Claim снят, рабочая БД/версия/релиз без изменений. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
 
 15.12.2026 — IN PROGRESS / CLAIM: R59.08 — s01-chat-buy-publish-1215-1303 (main; ProcurementPane.Loading.cs + ProcurementPane.Incremental.cs scoped publication only, existing procurement source tests; no shipment/export/Materials/queue/executor).
 
