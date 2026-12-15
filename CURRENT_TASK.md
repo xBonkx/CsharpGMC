@@ -1,3 +1,5 @@
+15.12.2026 — IN PROGRESS / CLAIM: R62.06 — s01-chat-admission-transport-2203 (main; SqlWriteClientAdmission.cs, SqlWriteClientAdmissionTests.cs; transport admission and reconnect, no shell or writer adapter changes).
+
 15.12.2026 — IN PROGRESS / CLAIM: R59.08 — s01-chat-buy-publish-1215-1303 (main; ProcurementPane.Loading.cs publication only, existing procurement source tests; no shipment/export/Materials/queue/executor).
 
 15.12.2026 — R56.05 PARTIAL / RELEASED (s01-chat-reconcile-core-2200): [323d979a](https://github.com/xBonkx/CsharpGMC/commit/323d979aa2b26fa97ab26f723358469228569be3), [a7ae00cf](https://github.com/xBonkx/CsharpGMC/commit/a7ae00cf7c889935cb15dffb98b72b5b30689114) — malformed empty session не доказывает чужую terminal operation, исход остаётся неизвестным; existing regression расширена. 10/10 source checks, 2/2 main blobs, 16 JS decision cases (не xUnit). Полный owner recovery/стенд открыт, Context7 quota exhausted, SDK/xUnit/live SQL/WPF отсутствуют. Claim снят, рабочая БД/версия/релиз без изменений. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
