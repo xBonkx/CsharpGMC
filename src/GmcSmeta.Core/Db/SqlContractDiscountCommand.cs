@@ -99,7 +99,7 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     }
 
     internal static (double Rate,ActRate[] Acts,DependentMoney Money) ReadRatesResult(
-        System.Data.Common.DbDataReader reader,CancellationToken token)
+        System.Data.Common.DbDataReader reader,CancellationToken token,bool expectAdditionalResult=false)
     {
         if(!reader.Read() || reader.IsDBNull(0))
             throw new SqlWriteDependencyException("Нет точной ставки договора.");
@@ -120,7 +120,7 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Некорректная ставка КС.");
             result.Add(row);
         }
-        if(reader.NextResult()) throw new InvalidDataException("Unexpected contract discount result.");
+        if(reader.NextResult()!=expectAdditionalResult) throw new InvalidDataException("Unexpected contract discount result.");
         return (rate,result.ToArray(),money);
     }
 
