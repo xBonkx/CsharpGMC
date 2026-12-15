@@ -594,15 +594,21 @@ public static partial class SqlServerProcurement
     {
         if (delta.HistoryDiscontinuity || !delta.ObservedCursor.IsCompletedContinuationOf(basis.Cursor) ||
             basis.Snapshot.Day != DateTime.Today) return null;
+        if (delta.Rows.Count > SqlProcurementFieldCommand.MaxOwnedPositions ||
+            delta.Originals.Count != delta.Rows.Count * SqlProcurementFeedProjection.FieldGroups.Count) return null;
+        if (delta.Rows.Count == 0) return basis;
         var changed = new Dictionary<long, BuyRow>(delta.Rows.Count);
         foreach (var row in delta.Rows)
-            if (!changed.TryAdd(row.PositionId, row)) return null;
+            if (row.PositionId <= 0 || !changed.TryAdd(row.PositionId, row)) return null;
         // The fresh snapshot proves its own membership; the old snapshot must
         // independently prove that every changed original is still the same
         // owned row. A recreated procurement ID or changed owner needs a full
         // publication, not a patch of the old dictionary.
+        var seen = new HashSet<(long, SqlProcurementField)>();
         foreach (var original in delta.Originals)
-            if (!changed.ContainsKey(original.PositionId) ||
+            if (!changed.TryGetValue(original.PositionId, out var updatedRow) ||
+                updatedRow.ProcurementId != original.ProcurementId ||
+                !seen.Add((original.PositionId, original.Field)) ||
                 !basis.Originals.TryGetValue((original.PositionId, original.Field), out var old) ||
                 !old.SameOwnership(original)) return null;
         var rows = (ImmutableList<BuyRow>)basis.Snapshot.Rows;
