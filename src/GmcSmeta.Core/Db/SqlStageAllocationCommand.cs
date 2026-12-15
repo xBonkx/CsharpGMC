@@ -148,6 +148,20 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         return (source?.Id, source?.ParentId, target?.Id, target?.ParentId);
     }
 
+    // Existing section identities must survive a bulk transfer or clear.
+    // Inline removal alone may prune its now-empty canonical target. A new
+    // target may be created; Read proves its parent and physical identity.
+    internal static bool PreservesSectionEdges(
+        (long? SourceSection, long? SourceParent, long? TargetSection, long? TargetParent) before,
+        (long? SourceSection, long? SourceParent, long? TargetSection, long? TargetParent) after,
+        bool removes, bool inline) =>
+        before.SourceSection is not null && before.SourceSection == after.SourceSection &&
+        before.SourceParent == after.SourceParent &&
+        (before.TargetSection is null
+            ? removes || after.TargetSection is not null
+            : removes && inline && after.TargetSection is null ||
+              before.TargetSection == after.TargetSection && before.TargetParent == after.TargetParent);
+
     private static string Evidence(Original snapshot, Row row, IEnumerable<Input> requested)
     {
         var inputs = requested.ToArray();
@@ -322,8 +336,18 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@full
                 )
                 SELECT sy.contract_id,CASE WHEN sy.contract_id=@full THEN sy.id ELSE sy.stage_sys_src END,
-                    sy.id,sy.parent_id,sy.name,sy.[order],sy.heading,sy.source_num,sy.smr_amount
+                    sy.id,sy.parent_id,sy.name,sy.[order],sy.heading,sy.source_num,sy.smr_amount,
+                    CASE WHEN src.contract_id=@full AND
+                        (src.parent_id IS NULL AND sy.parent_id IS NULL OR
+                         src.parent_id IS NOT NULL AND sp.contract_id=@full AND
+                         dp.contract_id=sy.contract_id AND
+                         (sy.contract_id=@full AND dp.id=sp.id OR
+                          sy.contract_id<>@full AND dp.stage_sys_src=sp.id))
+                        THEN 1 ELSE 0 END
                 FROM dbo.systems sy
+                JOIN dbo.systems src ON src.id=CASE WHEN sy.contract_id=@full THEN sy.id ELSE sy.stage_sys_src END
+                LEFT JOIN dbo.systems sp ON sp.id=src.parent_id
+                LEFT JOIN dbo.systems dp ON dp.id=sy.parent_id
                 WHERE (sy.contract_id=@full AND sy.id IN(SELECT system_id FROM selectedSystems))
                     OR (sy.contract_id IN(SELECT id FROM @targets)
                         AND sy.stage_sys_src IN(SELECT system_id FROM selectedSystems))
@@ -369,8 +393,12 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             {
                 token.ThrowIfCancellationRequested();
                 var key = (SqlInteger.ReadInt64(r, 0), SqlInteger.ReadInt64(r, 1));
-                var fields = new object?[r.FieldCount - 4];
-                for (var i = 4; i < r.FieldCount; i++) fields[i - 4] = r.IsDBNull(i) ? null : r.GetValue(i);
+                // Keep the existing native digest; the extra column proves
+                // the source/destination parent mapping, not editable metadata.
+                if (r.GetInt32(r.FieldCount - 1) != 1)
+                    throw new SqlWriteDependencyException("Раздел этапа привязан к неверному родителю.");
+                var fields = new object?[r.FieldCount - 5];
+                for (var i = 4; i < r.FieldCount - 1; i++) fields[i - 4] = r.IsDBNull(i) ? null : r.GetValue(i);
                 var section = new Section(SqlInteger.ReadInt64(r, 2), Id(3), SqlActSignatureCommand.Digest(fields));
                 if (!seenSections.Add(key) || sections.TryGetValue(key, out var previous) && previous != section)
                     throw new SqlWriteDependencyException("Неоднозначная связь раздела этапа.");
@@ -387,13 +415,19 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     a.Skip(1).Any(n => n.ParentId != id) ||
                     quantities.Select(q => q.Stage).Distinct().Count() != quantities.Count)
                     throw new SqlWriteDependencyException("Неоднозначная исходная позиция или распределение.");
+                if (!sections.TryGetValue((fullId, a[0].SystemId), out var sourceSection) ||
+                    sourceSection.Id != a[0].SystemId)
+                    throw new SqlWriteDependencyException("Не подтверждён исходный раздел распределения.");
                 var children = a.Skip(1).Select(n => n.Id).ToHashSet();
+                var byStage = quantities.ToDictionary(q => q.Stage);
                 foreach (var stage in targets)
                 {
                     graphs.TryGetValue(stage, out var d);
-                    var target = quantities.SingleOrDefault(q => q.Stage == stage);
+                    var target = byStage.GetValueOrDefault(stage);
                     if ((d is null) != (target is null) ||
                         d is not null && (target!.Id != d[0].Id || !target.Quantity.Equals(d[0].Quantity) ||
+                            !sections.TryGetValue((stage, a[0].SystemId), out var destinationSection) ||
+                            destinationSection.Id != d[0].SystemId ||
                             d[0].ParentId is not null || d[0].SourceId != id ||
                             d.Any(n => n.SourceId is null || n.SystemId != d[0].SystemId ||
                                 n.SourceSystem != a[0].SystemId) ||
@@ -471,6 +505,9 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 if (!Removes(input) && before.Destination(input.StageId).Count != 0 &&
                     InPlaceSectionEvidence(current, before, input) != InPlaceSectionEvidence(after, saved, input))
                     throw new InvalidDataException("Положение раздела изменилось при записи количества этапа.");
+                if (!PreservesSectionEdges(InPlaceSectionEvidence(current, before, input),
+                    InPlaceSectionEvidence(after, saved, input), Removes(input), input.Inline))
+                    throw new InvalidDataException("Не подтверждён исходный или целевой раздел распределения.");
                 if (Removes(input) ? destination.Count != 0 : destination.Count != before.Source.Count)
                     throw new InvalidDataException("Не подтверждён состав распределения.");
                 var old = before.Destination(input.StageId).ToDictionary(n => n.SourceId!.Value);
