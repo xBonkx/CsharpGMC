@@ -350,6 +350,7 @@ public static partial class SqlServerProcurement
     {
         internal (Guid OperationId, long? PositionId)? ConfirmedExtraCreation { get; init; }
         internal (Guid OperationId, bool NativeAbsent)? ConfirmedExtraDeletion { get; init; }
+        internal bool HistoryLost { get; init; }
     }
 
     // All screen data and SQL-native editable originals originate in this
@@ -363,9 +364,12 @@ public static partial class SqlServerProcurement
     }
 
     private static ScopedBuySnapshot CaptureOwnedBuySnapshot(SqlConnection conn, SqlTransaction tx,
-        int contractId, CancellationToken ct, SqlWriteFeedCursor? displayed = null)
+        int contractId, CancellationToken ct, SqlWriteFeedCursor? displayed = null,
+        SqlWriteFeedCursor? historyBasis = null)
     {
-        var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+        var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed, out var minimum);
+        var historyLost = SqlFeedSnapshot.CannotRetainHistory(cursor, displayed, minimum) ||
+            SqlFeedSnapshot.CannotRetainHistory(cursor, historyBasis, minimum);
         var day = DateTime.Today;
         var snapshot = ReadBuyProjection(conn, tx, contractId, day, ct, includeProcurementIdentity: true);
         var originals = ImmutableDictionary.CreateBuilder<(long PositionId, SqlProcurementField Field), SqlProcurementFieldOriginal>();
@@ -397,7 +401,8 @@ public static partial class SqlServerProcurement
         if (day != DateTime.Today)
             throw new SqlWriteDependencyException("Дата изменилась во время загрузки закупок.");
         return new ScopedBuySnapshot(snapshot with { CanWrite = originals.Count != 0, Rows = snapshot.Rows.ToImmutableList() },
-            cursor, originals.ToImmutable(), suppliers, contractId, snapshot.CanWrite, projectionAdmitted);
+            cursor, originals.ToImmutable(), suppliers, contractId, snapshot.CanWrite, projectionAdmitted)
+            { HistoryLost = historyLost };
     }
 
     internal sealed record ScopedBuyDelta(IReadOnlyList<BuyRow> Rows,
@@ -419,11 +424,14 @@ public static partial class SqlServerProcurement
             throw new ArgumentException("Некорректная сверка строк закупок.");
         return SqlFeedSnapshot.RunOwnedSchema32Async<ScopedBuyDelta?>(cs, nonce, (conn, tx, ct) =>
         {
-            var current = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            var current = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, null, out var minimum);
             // Distinguish an observed journal break from an ordinary sparse
             // projection miss. A subsequent full read must not revive the old history.
             if (!current.IsCompletedContinuationOf(displayed))
                 return new ScopedBuyDelta([], [], current, HistoryDiscontinuity: true);
+            // Same generation but expired history: require the normal full read
+            // to settle the confirmed receipt without retaining an old Undo chain.
+            if (SqlFeedSnapshot.CannotRetainHistory(current, displayed, minimum)) return null;
             if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct))
                 return null;
             return ReadOwnedBuyDelta(conn, tx, contractId, ids, current, day, ct);
@@ -510,13 +518,17 @@ public static partial class SqlServerProcurement
         {
             // A full projection can recover a retention gap, but cannot
             // silently replace the last observed journal with another one.
-            ScopedBuyRefresh Full() => new(CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed), null);
+            ScopedBuyRefresh Full(bool historyLost = false)
+            {
+                var snapshot = CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed, basis.Cursor);
+                return new(historyLost ? snapshot with { HistoryLost = true } : snapshot, null);
+            }
             if (basis.Snapshot.Day != DateTime.Today)
                 return Full();
             var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, basis.Cursor, token: ct);
             if (!page.Cursor.IsCompletedContinuationOf(observed) ||
                 !TryPlanOwnedBuyFeed(basis, page, out var ids, ct))
-                return Full();
+                return Full(page.RequiresResync && page.Reason != "CompleteWindowBudgetExceeded");
             // The database's updateability can change without a journal row.
             using (var scope = new SqlCommand(BuyWriteScope, conn, tx))
             {
@@ -537,8 +549,8 @@ public static partial class SqlServerProcurement
             // valid; advancing here is NOT the sparse own-write ACK path.
             var next = ids.Length == 0 ? basis : TryMergeOwnedBuyDelta(basis, delta);
             if (next is null) return Full();
-            return new ScopedBuyRefresh(ReferenceEquals(next.Cursor, page.Cursor) ? next :
-                next with { Cursor = page.Cursor }, delta);
+            return new ScopedBuyRefresh(ReferenceEquals(next.Cursor, page.Cursor) && !next.HistoryLost ? next :
+                next with { Cursor = page.Cursor, HistoryLost = false }, delta);
         }, token);
     }
 
