@@ -325,6 +325,38 @@ internal static class SqlSchema32StructuralChecks
             Direct(unpricedSystem).Entries.Single().Original.Value is null &&
             Transfer().Identity.SmrMode.Equals(SqlWriteValue.From("systems")),
             "Direct clear/zero inverses changed another system or mode.");
+        // A discount committed after the displayed snapshot is independent
+        // of a direct system amount. Neither the write nor its inverse owns it.
+        var beforePeerDiscount=Direct(pricedSystem);
+        var originalDiscount=beforePeerDiscount.Entries.Single().DirectDiscount ??
+            throw new InvalidDataException("Missing direct discount witness.");
+        var peerDiscount=SqlWriteValue.From(originalDiscount.Value is double rate && rate==17d ? 18d : 17d);
+        void SetFixtureDiscount(SqlWriteValue value)
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            AdmitFixtureDrift(conn,tx,SqlSystemSmrTransferCommand.FixtureKind,contract);
+            using var cmd=new SqlCommand("UPDATE dbo.contracts SET discount_percent=@discount WHERE id=@doc;",conn,tx);
+            cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+            cmd.Parameters.Add("@discount",SqlDbType.Float).Value=value.Value??DBNull.Value;
+            Check(cmd.ExecuteNonQuery()==1,"Direct discount fixture drift failed.");
+            tx.Commit();
+        }
+        var independentDirect=DirectEdit(beforePeerDiscount,43m,session);
+        SetFixtureDiscount(peerDiscount);
+        try
+        {
+            var independentAck=Applied(independentDirect.Intent,independentDirect);
+            var independentAfter=Direct(pricedSystem).Entries.Single();
+            Check(independentAfter.Original.Equals(SqlWriteValue.From(43d)) &&
+                peerDiscount.Equals(independentAfter.DirectDiscount),"Direct write replaced independent discount.");
+            var independentUndo=independentDirect.CreateInverse(session,independentAck,Guid.NewGuid());
+            Applied(independentUndo.Intent,independentUndo);
+            var independentRestored=Direct(pricedSystem).Entries.Single();
+            Check(independentRestored.Original.Equals(beforePeerDiscount.Entries.Single().Original) &&
+                peerDiscount.Equals(independentRestored.DirectDiscount),"Direct inverse replaced independent discount.");
+        }
+        finally { SetFixtureDiscount(originalDiscount); }
         // Audit fault must not manufacture a correct receipt before triggers.
         var discountBeforeFault=Direct(pricedSystem).Entries.Single().DirectDiscount;
         foreach(var corruptDiscount in new[]{false,true})
@@ -363,8 +395,9 @@ internal static class SqlSchema32StructuralChecks
                 Check(refused,corruptDiscount ? "Direct system accepted post-audit changed discount." :
                     "Direct system accepted post-audit changed amount.");
             }
-            Check(Direct(pricedSystem).Entries.Single().Original.Equals(pricedOriginal.Entries.Single().Original) &&
-                Equals(Direct(pricedSystem).Entries.Single().DirectDiscount,discountBeforeFault),
+            var afterFault=Direct(pricedSystem).Entries.Single();
+            Check(afterFault.Original.Equals(pricedOriginal.Entries.Single().Original) &&
+                discountBeforeFault is not null && discountBeforeFault.Equals(afterFault.DirectDiscount),
                 "Faulted direct edit modified the original or discount.");
         }
         using(var cleanup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
