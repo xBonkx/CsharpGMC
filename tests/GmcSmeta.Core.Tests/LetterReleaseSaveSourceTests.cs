@@ -3,6 +3,32 @@ namespace GmcSmeta.Core.Tests;
 public sealed class LetterReleaseSaveSourceTests
 {
     [Fact]
+    public void FreshAgreementBindingProvesTheSameLiveOwnerInTheFinalSaveBatch()
+    {
+        const string relativePath = "src/GmcSmeta.Core/Db/SqlServerLetters.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, relativePath));
+        var context = File.ReadAllText(Path.Combine(root.FullName,
+            "src/GmcSmeta.Core/Db/SqlServerLetters.AgreementContext.cs"));
+        var owner = source.IndexOf("agreementOwner = ApplyAgreementContext(conn, tx", StringComparison.Ordinal);
+        var history = source.IndexOf("INSERT INTO dbo.gmc_letter_history", owner + 1, StringComparison.Ordinal);
+        var proof = source.IndexOf("historyId, json, release, copyBefore, agreementOwner);", StringComparison.Ordinal);
+        var commit = source.IndexOf("CommitPreservingArchive(tx);", StringComparison.Ordinal);
+        Assert.True(owner >= 0 && history > owner && proof > history && commit > proof);
+        Assert.Contains("return new(objectId, contractId, agreementId);", context);
+        Assert.Contains("a.id=c.agreement_id AND a.object_id=c.object_id", context);
+        Assert.Contains("c.id=@contract AND c.object_id=@object_id", context);
+        Assert.Contains("c.kind IN(N'main',N'dop') AND a.archived=0", context);
+        Assert.Contains("agreementOwner is null ? \"\" : verifyAgreementOwner", source);
+        Assert.Contains("AND a.id=@agreement_id", source);
+        Assert.Contains("Value = owner.ObjectId", source);
+        Assert.Contains("Value = owner.ContractId", source);
+        Assert.Contains("Value = owner.AgreementId", source);
+    }
+
+    [Fact]
     public void CopyProvesItsLockedSourceStillMatchesAfterDestinationAndHistoryWrites()
     {
         const string relativePath = "src/GmcSmeta.Core/Db/SqlServerLetters.cs";
@@ -15,7 +41,7 @@ public sealed class LetterReleaseSaveSourceTests
         var admission = save.IndexOf("RequireLegacyWriteAdmission(conn, tx)", StringComparison.Ordinal);
         var lockedRead = save.IndexOf("Read(conn, tx, copySource.Id, true, out var sourceJson)", StringComparison.Ordinal);
         var audit = save.IndexOf("INSERT INTO dbo.gmc_letter_history", StringComparison.Ordinal);
-        var proof = save.IndexOf("json, copyBefore: copyBefore);", StringComparison.Ordinal);
+        var proof = save.IndexOf("json, release, copyBefore, agreementOwner);", StringComparison.Ordinal);
         var commit = save.IndexOf("CommitPreservingArchive(tx);", StringComparison.Ordinal);
         Assert.True(admission >= 0 && lockedRead > admission && audit > lockedRead && proof > audit && commit > proof);
         Assert.Contains("copyBefore = new(current.Id, current.Revision, sourceJson);", save);
@@ -46,7 +72,7 @@ public sealed class LetterReleaseSaveSourceTests
         Assert.True(start >= 0 && binding > start && terminal > binding && result > terminal);
         var save = source[start..binding];
         var sent = save.IndexOf("VerifySendingAfterImage(conn, tx", StringComparison.Ordinal);
-        var release = save.IndexOf("VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release);",
+        var release = save.IndexOf("VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release, copyBefore, agreementOwner);",
             StringComparison.Ordinal);
         var commit = save.IndexOf("CommitPreservingArchive(tx);", StringComparison.Ordinal);
         Assert.True(sent >= 0 && release > sent && commit > release);

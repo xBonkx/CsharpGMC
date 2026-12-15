@@ -26,4 +26,24 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         Assert.DoesNotContain("Execute", apply);
         Assert.DoesNotContain("Commit(", apply);
     }
+
+    [Fact]
+    public void NativeSheetProofIncludesExactOptionalSupplierNameInBothModes()
+    {
+        const string relativePath = "src/GmcSmeta.Core/Db/SqlServerProcurement.SheetImport.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relativePath));
+        var first = source.IndexOf("private static string ReadOwnedSheetNativeProof(", StringComparison.Ordinal);
+        var last = source.IndexOf("public static SheetPreview PreviewSheet(", StringComparison.Ordinal);
+        Assert.True(first >= 0 && last > first);
+        var proof = source[first..last];
+        var supplier = proof.IndexOf("sup.name AS supplier_name", StringComparison.Ordinal);
+        var nullableJoin = proof.IndexOf("LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id", StringComparison.Ordinal);
+        var json = proof.IndexOf("FOR JSON PATH, INCLUDE_NULL_VALUES", StringComparison.Ordinal);
+        Assert.True(supplier >= 0 && nullableJoin > supplier && json > nullableJoin);
+        Assert.DoesNotContain("ISNULL(sup.name", proof);
+        Assert.DoesNotContain("COALESCE(sup.name", proof);
+    }
 }

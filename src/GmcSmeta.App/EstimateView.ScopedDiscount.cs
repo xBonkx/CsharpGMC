@@ -577,6 +577,8 @@ public partial class EstimateView
             Window.GetWindow(this) is MainWindow shell && !shell.CanStartScopedTrashLifecycle(prepared.Adapter, this))
             throw new InvalidOperationException("Сначала завершите операции затронутых документов и сверку корзины.");
         var connectionString = _sqlConnectionString;
+        var history = historyDirection < 0 ? _scopedUndo : _scopedRedo;
+        var historySource = historyDirection != 0 && history.Count != 0 ? history[^1].Command : null;
         var recovery = recoveryPositions is not null
             ? _cellRecovery.Begin(recoveryPositions, field, input, caption)
             : recoveryPosition is long position
@@ -599,12 +601,14 @@ public partial class EstimateView
         string? failure = null;
         SqlWriteExecutionResult? confirmed = null;
         var unknown = false;
+        var directConflict = false;
         try
         {
             var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch);
             confirmed = outcome.Confirmed;
             unknown = outcome.Unknown;
             failure = outcome.Failure;
+            directConflict = outcome.DirectConflict;
         }
         finally
         {
@@ -621,6 +625,15 @@ public partial class EstimateView
                 else
                 {
                     _saveError = failure ?? caption + ": запись не применена";
+                    // Only a proved direct CAS refusal of this exact inverse
+                    // retires its local history. A fence or unknown COMMIT is not a conflict.
+                    if (!unknown && directConflict && historySource is not null &&
+                        ScopedQueueIntentCurrent(prepared, connectionString, nonce, cursor.ProtocolEpoch) &&
+                        history.Count != 0 && ReferenceEquals(history[^1].Command, historySource))
+                    {
+                        ClearScopedEstimateHistory();
+                        _saveError = "Данные изменил другой сотрудник. Отмена или повтор не выполнены, история сброшена.";
+                    }
                     if (unknown) _scopedUnresolved = new(prepared, recovery, historyDirection);
                     else _cellRecovery.RecordFailure(recovery, unknown, _saveError);
                     _serverConflict = true;
@@ -651,7 +664,7 @@ public partial class EstimateView
             _scopedSession, epoch,
             submitted => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connectionString, submitted))));
 
-    private sealed record ScopedDispatchOutcome(SqlWriteExecutionResult? Confirmed, bool Unknown, string? Failure);
+    private sealed record ScopedDispatchOutcome(SqlWriteExecutionResult? Confirmed, bool Unknown, string? Failure, bool DirectConflict = false);
 
     private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(SqlWritePreparedCommand prepared,
         string connectionString, string nonce, Guid epoch)
@@ -659,6 +672,7 @@ public partial class EstimateView
         string? failure = null;
         SqlWriteExecutionResult? confirmed = null;
         var unknown = false;
+        var directConflict = false;
         try
         {
             if (!ScopedQueueIntentCurrent(prepared, connectionString, nonce, epoch))
@@ -684,6 +698,8 @@ public partial class EstimateView
             var receipt = await completion;
             var execution = receipt.ScopedResult;
             unknown = receipt.RequiresScopedReconciliation(_scopedSession, prepared.Intent);
+            directConflict = !unknown && execution is { State: SqlWriteExecutionState.Rejected, Conflict: not null } &&
+                SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, prepared.Intent, execution, journalOnly: false);
             // An explicit FIFO refusal has no SQL dispatch and no possible
             // COMMIT. Preserve the entered input without inserting a fence.
             // Retire a failed queue even if journal reconciliation later fails.
@@ -708,7 +724,7 @@ public partial class EstimateView
                 failure = receipt.Error ?? "SQL Server не подтвердил запись.";
         }
         catch (Exception ex) { failure = ex.Message; }
-        return new(confirmed, unknown, failure);
+        return new(confirmed, unknown, failure, directConflict);
     }
 
     private bool VerifyScopedFinancialReadback(EstimateLoad loaded, bool scopedContinuation)

@@ -396,8 +396,8 @@ public static partial class SqlServerProcurement
             ReadOwnedSheetNativeProof(conn, tx, contractId, ids, token));
     }
 
-    // Owned preview and pre-DML revalidation only. Hash exact values,
-    // not the normalized comparison/preview presentation.
+    // Shared owned preview and invoice preservation proof. Hash exact
+    // values, including the nullable name behind the existing supplier FK.
     private static string ReadOwnedSheetNativeProof(SqlConnection conn, SqlTransaction tx,
         int contractId, IReadOnlySet<long> ids, CancellationToken token, bool preserveOthersOnly = false)
     {
@@ -416,7 +416,7 @@ public static partial class SqlServerProcurement
                 SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,sy.name AS system_name,
                     p.name,p.unit,CONVERT(binary(8),p.qty) AS qty,
                     CONVERT(binary(8),p.purchase_price) AS purchase_price,
-                    pr.id AS procurement_id,pr.position_id,pr.supplier_id,pr.stage,pr.order_ref,
+                    pr.id AS procurement_id,pr.position_id,pr.supplier_id,sup.name AS supplier_name,pr.stage,pr.order_ref,
             """ + invoice + "," + """
 
                     CONVERT(binary(8),pr.cost_price) AS cost_price,pr.due_date,
@@ -425,7 +425,8 @@ public static partial class SqlServerProcurement
 
                 FROM dbo.positions p
             """ + " JOIN dbo.systems sy ON sy.id=p.system_id LEFT JOIN dbo.procurement pr" +
-            " ON pr.position_id=p.id WHERE sy.contract_id=@id AND p.id IN (" + idList + ")" + """
+            " ON pr.position_id=p.id LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id" +
+            " WHERE sy.contract_id=@id AND p.id IN (" + idList + ")" + """
                 ORDER BY p.id FOR JSON PATH, INCLUDE_NULL_VALUES
             )))
             FROM dbo.positions p

@@ -355,7 +355,7 @@ internal static class PilotSpecificationSupplierAcceptance
             var copyPlan = ExcelExistingUpdatePlan.Build(copy, copySnapshot.Revision,
                 SqlServerExcelExistingUpdate.FileFingerprint(file), copySnapshot.Rows,
                 new[] { copyIncoming }, copySnapshot.UniqueSystems, copySnapshot.Protected, "collapsed-copy",
-                additionBlocker: copySnapshot.AdditionBlocker);
+                additionBlocker: copySnapshot.AdditionBlocker, composition: copySnapshot.Composition);
             var copyEdit = copyPlan.Differences.Single(d => d.Existing?.Id == copiedDetail.Id);
             PilotRunner.Check(copyEdit.SafeToApply, "Copied detail can be reconciled");
             copyEdit.Apply = true;
@@ -427,7 +427,7 @@ internal static class PilotSpecificationSupplierAcceptance
                 return ExcelExistingUpdatePlan.Build(contract, current.Revision,
                     SqlServerExcelExistingUpdate.FileFingerprint(file), current.Rows,
                     new[] { source }, current.UniqueSystems, current.Protected,
-                    "identity-test", additionBlocker: current.AdditionBlocker);
+                    "identity-test", additionBlocker: current.AdditionBlocker, composition: current.Composition);
             }
             var plan = Plan(incoming).WithExplicitMapping(1, initial.Id);
             var diff = plan.Differences.Single(d => d.Source is not null);

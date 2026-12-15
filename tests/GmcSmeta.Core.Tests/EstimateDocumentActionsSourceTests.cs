@@ -12,6 +12,27 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void ScopedSectionRenamePreservesAcceptedInputWhenOwnerChangesBeforeFifo()
+    {
+        var structure = Source("EstimateView.ScopedStructure.cs");
+        var rename = structure[structure.IndexOf("private async Task RenameScopedSectionAsync()", StringComparison.Ordinal)..
+            structure.IndexOf("// Keep this kind-specific gate", StringComparison.Ordinal)];
+        var accepted = rename.IndexOf("prompt.ShowDialog() != true", StringComparison.Ordinal);
+        var revalidate = rename.IndexOf("if (!ScopedSectionContextCurrent(context, reorder: false))", accepted, StringComparison.Ordinal);
+        var prepare = rename.IndexOf("SqlSectionRenameCommand.CreateOwnedSchema32", StringComparison.Ordinal);
+        Assert.True(accepted < revalidate && revalidate < prepare);
+        var rejected = rename[revalidate..prepare];
+        Assert.Contains("_cellRecovery.BeginContract(context.Snapshot.ContractId", rejected);
+        Assert.Contains("prompt.RawValue, caption", rejected);
+        Assert.Contains("unknownCommit: false", rejected);
+        Assert.Contains("AttachSaveCloseGuard();", rejected);
+        Assert.Contains("ScheduleCellRecoveryReport();", rejected);
+        Assert.Contains("return;", rejected);
+        Assert.DoesNotContain("SubmitScopedEstimateAsync", rejected);
+        Assert.Equal(1, rename.Split("await SubmitScopedEstimateAsync").Length - 1);
+    }
+
+    [Fact]
     public void NativeMenuCapturesSnapshotAndChecksEveryCommandAgain()
     {
         var menu = Source("EstimateView.DocumentActions.cs");
@@ -89,11 +110,28 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("SaveContractDiscount(targetConnection,targetContract,result.Percent,baselineRevision)", cells);
         Assert.Contains("CanChangeHeader(estimate, baselineRevision, false)", cells);
         var spec = Source("EstimateView.SpecificationUpdate.cs");
-        Assert.Contains("baseline.MatchesDocument(plan.DocumentBaseline)", spec);
-        Assert.Contains("!sameDocument", spec);
-        Assert.Contains("expected == revision", spec);
-        Assert.Contains("invalidateLocalHistory: true", spec);
-        Assert.Contains("SqlServerExcelExistingUpdate.Apply(_sqlConnectionString, path, plan", spec);
+        var picker = spec.IndexOf("dialog.ShowDialog(owner)", StringComparison.Ordinal);
+        var preview = spec.IndexOf("preview.ShowDialog() != true || preview.Plan is not { } plan", StringComparison.Ordinal);
+        var write = spec.IndexOf("await RunEstimateMutationAsync", StringComparison.Ordinal);
+        Assert.True(picker >= 0 && picker < preview && preview < write);
+        var captured = spec[..picker];
+        Assert.Contains("var document = _doc;", captured);
+        Assert.Contains("var connection = _sqlConnectionString;", captured);
+        Assert.Contains("var revision = _serverRevision;", captured);
+        Assert.Contains("var baseline = MoveWriteBaseline(revision);", captured);
+        Assert.Contains("connection == _sqlConnectionString && contract == _contractId && objectId == _objectId", captured);
+        Assert.Contains("ReferenceEquals(document, _doc) && CommandWriteCurrent(snapshot, revision)", captured);
+        Assert.Contains("PreviewCurrent() => TargetCurrent() && CanTransferDocument && CanAppendImport(revision)", captured);
+        var beforePreview = spec[picker..preview];
+        Assert.Equal(2, beforePreview.Split("if (!PreviewCurrent())").Length - 1);
+        Assert.Contains("objectId, connection, path, fingerprint", beforePreview);
+        var afterPreview = spec[preview..write];
+        Assert.Contains("baseline.MatchesDocument(plan.DocumentBaseline)", afterPreview);
+        Assert.Contains("if (!PreviewCurrent() || plan.ContractId != _contractId || !sameDocument)", afterPreview);
+        var mutation = spec[write..];
+        Assert.Matches(@"expected => expected == revision\s*\? SqlServerExcelExistingUpdate\.Apply\(connection, path, plan, CancellationToken\.None\)", mutation);
+        Assert.Contains("TargetCurrent,", mutation);
+        Assert.Contains("invalidateLocalHistory: true", mutation);
     }
 
     [Fact]

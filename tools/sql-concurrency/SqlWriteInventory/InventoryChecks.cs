@@ -134,6 +134,9 @@ internal static class InventoryChecks
                     void Outer() => this.Save();
                     void Read() => Other.Persist(1);
                     void Text() { var x = "Writer.Persist(1)"; }
+                    void Qualified() => Core./* trivia */Writer.FromPartial();
+                    void GlobalQualified() => global::Core.Writer.Persist(1);
+                    void WrongNamespace() => Other.Writer.FromPartial();
                 }
                 class Unrelated { void Outer() => Save(); }
                 """),
@@ -145,12 +148,16 @@ internal static class InventoryChecks
         Check(graphSources.All(s => s.Diagnostics.Length == 0), "Transitive graph fixtures parse");
         var graph = Inventory.FindTransitiveCandidates(
             graphSources.SelectMany(s => s.Methods), graphSources.SelectMany(s => s.CallOwners));
-        Check(graph.Length == 6, "Only reachable method candidates across partial and qualified types");
+        Check(graph.Length == 8, "Only reachable method candidates across partial and qualified types");
         Check(graph.Single(x => x.Owner == "Writer/Bridge()").Ambiguous, "Overload is review-only ambiguous");
         Check(graph.Single(x => x.Owner == "Shell/Save()").TargetFile == "src/Writer.Other.cs",
             "Qualified cross-file call retains its candidate target");
         Check(graph.Single(x => x.Owner == "Shell/Outer()").TargetOwner == "Shell/Save()",
             "SQL-free UI wrappers retained transitively");
+        Check(graph.Single(x => x.Owner == "Shell/Qualified()").TargetOwner == "Writer/FromPartial()" &&
+            graph.Single(x => x.Owner == "Shell/GlobalQualified()").Ambiguous &&
+            graph.All(x => x.Owner != "Shell/WrongNamespace()"),
+            "Qualified receivers match declared namespace without stripping to a short type name");
         Check(graph.Count(x => x.Owner.StartsWith("Writer/Cycle", StringComparison.Ordinal)) == 2,
             "Cycles terminate without losing upstream wrappers");
         Check(graphSources.Single(s => s.CallOwners.Any(o => o.Owner == "Shell/Outer()")).Methods.Length == 0,

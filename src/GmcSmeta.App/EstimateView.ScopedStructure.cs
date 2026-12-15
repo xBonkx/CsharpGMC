@@ -164,12 +164,22 @@ public partial class EstimateView
             var prompt = new PromptDialog("Переименовать раздел", "Наименование раздела", original.Name)
                 { Owner = Window.GetWindow(this) };
             if (prompt.ShowDialog() != true || prompt.RawValue == original.Name || prompt.Value == original.Name) return;
+            const string caption = "Переименование раздела";
             if (!ScopedSectionContextCurrent(context, reorder: false))
-                throw new SqlWriteDependencyException("Выделение или смета изменились.");
+            {
+                const string message = "Переименование не отправлено: выделение или смета изменились.";
+                var recovery = _cellRecovery.BeginContract(context.Snapshot.ContractId,
+                    "name", prompt.RawValue, caption + $" #{source.SystemId}");
+                _cellRecovery.RecordFailure(recovery, unknownCommit: false, message);
+                AttachSaveCloseGuard();
+                SetStatus(message, true);
+                ScheduleCellRecoveryReport();
+                return;
+            }
             var command = SqlSectionRenameCommand.CreateOwnedSchema32(context.Nonce, original,
                 Guid.NewGuid(), context.Owner, prompt.Value);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                "Переименование раздела", "name", prompt.Value);
+                caption, "name", prompt.Value);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }

@@ -45,7 +45,7 @@ public sealed class AuxiliaryWriteReceiptGuardTests
         var legacy = save.IndexOf("SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx)", StringComparison.Ordinal);
         var witness = save.IndexOf("OUTPUT INSERTED.id INTO @written", StringComparison.Ordinal);
         var sending = save.IndexOf("VerifySendingAfterImage(conn, tx", StringComparison.Ordinal);
-        var verification = save.IndexOf("VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json);", StringComparison.Ordinal);
+        var verification = save.IndexOf("VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release, copyBefore, agreementOwner);", StringComparison.Ordinal);
         var commit = save.IndexOf("CommitPreservingArchive(tx);", StringComparison.Ordinal);
         var accept = save.IndexOf("original.AcceptSaved(document);", commit, StringComparison.Ordinal);
         Assert.True(legacy >= 0 && witness > legacy && sending > witness && verification > sending &&

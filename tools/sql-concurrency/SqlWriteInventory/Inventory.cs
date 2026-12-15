@@ -76,8 +76,8 @@ public static class Inventory
                     SimpleNameSyntax simple => new(Line(call.GetLocation()), null, simple.Identifier.ValueText),
                     MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } member =>
                         new(Line(call.GetLocation()), null, member.Name.Identifier.ValueText),
-                    MemberAccessExpressionSyntax { Expression: SimpleNameSyntax receiver } member =>
-                        new(Line(call.GetLocation()), receiver.Identifier.ValueText, member.Name.Identifier.ValueText),
+                    MemberAccessExpressionSyntax member when CandidateReceiver(member.Expression) is { } receiver =>
+                        new(Line(call.GetLocation()), receiver, member.Name.Identifier.ValueText),
                     _ => null
                 };
                 if (site is not null)
@@ -184,6 +184,8 @@ public static class Inventory
         var sameType = owners.Select((o, i) => (o, i)).ToLookup(x => (x.o.TypeKey, x.o.Name), x => x.i);
         var staticType = owners.Select((o, i) => (o, i)).Where(x => x.o.IsStatic)
             .ToLookup(x => (x.o.TypeName, x.o.Name), x => x.i);
+        var qualifiedStaticType = owners.Select((o, i) => (o, i)).Where(x => x.o.IsStatic)
+            .ToLookup(x => (x.o.TypeKey.Replace('/', '.').TrimStart('.'), x.o.Name), x => x.i);
         var reverse = new Dictionary<int, List<(int Caller, CallSite Site, bool Ambiguous)>>();
         for (var i = 0; i < owners.Length; i++)
         {
@@ -194,7 +196,11 @@ public static class Inventory
                 if (call.Name is "Execute" or "Add" or "Register") continue;
                 var targets = (call.Receiver is null
                     ? sameType[(caller.TypeKey, call.Name)]
-                    : staticType[(call.Receiver, call.Name)]).ToArray();
+                    : call.Receiver.StartsWith("global::", StringComparison.Ordinal)
+                        ? qualifiedStaticType[(call.Receiver["global::".Length..], call.Name)]
+                        : call.Receiver.Contains('.')
+                            ? qualifiedStaticType[(call.Receiver, call.Name)]
+                            : staticType[(call.Receiver, call.Name)]).ToArray();
                 foreach (var target in targets)
                 {
                     if (!reverse.TryGetValue(target, out var edges)) reverse[target] = edges = [];
@@ -226,6 +232,18 @@ public static class Inventory
         }
         return candidates.OrderBy(c => c.File, StringComparer.Ordinal).ThenBy(c => c.Line).ToArray();
     }
+
+    // Keep dotted receivers only as exact declared type-path candidates. Never fall
+    // back to the last identifier (e.g. another namespace or an instance property).
+    private static string? CandidateReceiver(ExpressionSyntax receiver) => receiver switch
+    {
+        SimpleNameSyntax name => name.Identifier.ValueText,
+        AliasQualifiedNameSyntax alias when alias.Alias.Identifier.Text == "global" =>
+            "global::" + alias.Name.Identifier.ValueText,
+        MemberAccessExpressionSyntax member when member.IsKind(SyntaxKind.SimpleMemberAccessExpression) &&
+            CandidateReceiver(member.Expression) is { } prefix => prefix + "." + member.Name.Identifier.ValueText,
+        _ => null
+    };
 
     internal static bool IsScriptCandidate(string line) =>
         SqlWrite.IsMatch(line) || SqlInto.IsMatch(line) || SqlDdl.IsMatch(line) || SqlExecution.IsMatch(line) ||
