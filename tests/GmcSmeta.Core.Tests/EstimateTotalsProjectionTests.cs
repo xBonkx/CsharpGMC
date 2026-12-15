@@ -184,6 +184,18 @@ public sealed class EstimateTotalsProjectionTests
         Assert.Equal(5.246m, mixedAmounts.WorkCost);
         Assert.Equal(49.402m, mixedAmounts.TotalCost);
         var projected = SqlServerCostTotals.ApplyFinancialAmounts(before, mixedAmounts, mixedDocument, 0);
+        // Compare with the real full-reader projection, not a second hand-built
+        // seven-line model. Also cover main/dop and the form-specific rounding
+        // rules with fractional articles and explicit NULL/zero display policy.
+        var full = SqlServerCostTotals.ProjectTotals(mixedAmounts, mixedDocument, 0,
+            vatTop, false, mode == "sum", 2m, 7m, 3m, 5m, 4m, 0m, 6m);
+        Assert.Equal(full.Lines, projected.Lines);
+        Assert.Equal(full.Total, projected.Total);
+        Assert.Equal(full.Vat, projected.Vat);
+        Assert.Equal(full.DiscountPercent, projected.DiscountPercent);
+        Assert.Null(full.Lines.Single(l => l.Key == "other").Cost);
+        Assert.Equal(mixedAmounts.TotalCost, full.Lines.Sum(line => line.Cost ?? 0m));
+        Assert.Equal(mixedDocument.Net, full.Lines.Sum(line => line.Sell ?? 0m));
         Assert.Equal(mixedAmounts.TotalCost, projected.Lines.Sum(line => line.Cost ?? 0m));
         Assert.Equal(mixedAmounts.DocumentSell, projected.Lines.Sum(line => line.Sell ?? 0m));
         Assert.Equal(mixedDocument.Total, projected.Total);
@@ -194,6 +206,24 @@ public sealed class EstimateTotalsProjectionTests
         Assert.Equal(mixedAmounts.PositionSell, total.TotalSell);
         Assert.DoesNotContain(CostSummaryPresentation.Filter(grid, 20, null, false), row => row.IsTotal);
         Assert.Equal(mixedAmounts.TotalCost, total.TotalCost);
+
+        foreach (var kind in new[] { "main", "dop" })
+        {
+            var legalDocument = Totals.CalculateOne(rules, contract with { Kind = kind }, systems,
+                mixedRows.Select(r => new TotalsPosition(20, r.Qty, r.UPrice, r.UWsell ?? 0m, false, false)).ToArray(), 3);
+            var legal = mixed with { DocumentTotals = legalDocument, SmrContract = legalDocument.Smr };
+            var legalAmounts = legal.Amounts;
+            var legalFull = SqlServerCostTotals.ProjectTotals(legalAmounts, legalDocument, 0,
+                vatTop, true, false, 2m, 7m, 3m, 5m, 4m, 0m, 6m);
+            Assert.Equal(legalAmounts.TotalCost, legalFull.Lines.Sum(line => line.Cost ?? 0m));
+            Assert.Equal(legalAmounts.DocumentSell, legalFull.Lines.Sum(line => line.Sell ?? 0m));
+            Assert.Equal(legalDocument.Net, legalAmounts.DocumentSell);
+            Assert.Equal(legalDocument.Total, legalFull.Total);
+            Assert.Equal(legalAmounts.Margin,
+                legalFull.Lines.Sum(line => line.Sell ?? 0m) - legalFull.Lines.Sum(line => line.Cost ?? 0m));
+            Assert.All(legalFull.Lines, line => Assert.False(line.SellEditable));
+            Assert.True(legalFull.Lines.Single(line => line.Key == "trans").CostEditable);
+        }
     }
 
 }
