@@ -1751,7 +1751,17 @@ internal static class SqlSchema32ActChargeChecks
             {graph.Rows,graph.OtherLines,graph.FixedExtras,graph.LinkedExtraEvidence,graph.PositionalSmr});
         SqlActQuantityCommand EditGraphExtra(SqlActQuantityCommand.Original graph,long id,string formula,Guid owner)=>
             Formula(graph,owner,new SqlServerActs.ActQuantityEdit(id,0m,formula,false));
-        var linkedPrivateBefore=ExtraEditGraph(extraId);
+        var displayedNativeGraph=ExtraGraph();
+        var displayedNativeSheet=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlServerActs.ActSheet(conn,extraActId,linked[1],ct,transaction:tx),default));
+        var linkedPrivateBefore=Await(SqlActQuantityCommand.CaptureForExtraSheetAsync(cs,nonce,linked[1],
+            extraActId,displayedNativeSheet,displayedNativeGraph,displayedNativeGraph.Header.Identity.Epoch,[extraId]));
+        Check(ExtraGraphDigest(linkedPrivateBefore)==ExtraGraphDigest(ExtraEditGraph(extraId)),
+            "Displayed native graph did not extend the explicit extra witness.");
+        var hiddenStaleGraph=displayedNativeGraph with {Rows=displayedNativeGraph.Rows.Select((row,i)=>
+            i==0?row with {HistoricalWorkPrice=123.456d}:row).ToArray()};
+        Refuse(()=>Await(SqlActQuantityCommand.CaptureForExtraSheetAsync(cs,nonce,linked[1],
+            extraActId,displayedNativeSheet,hiddenStaleGraph,displayedNativeGraph.Header.Identity.Epoch,[extraId])));
         var linkedPrivateFormula="@"+annexMissing+"+3";
         var linkedPrivateStale=EditGraphExtra(linkedPrivateBefore,extraId,linkedPrivateFormula,peer);
         var linkedSourceChange=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
