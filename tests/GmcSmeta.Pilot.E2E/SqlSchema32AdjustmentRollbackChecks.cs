@@ -30,10 +30,13 @@ internal static class SqlSchema32AdjustmentRollbackChecks
         var audits=Audits();
         var direct=SqlActAdjustmentCommand.Discount(nonce,before,"percent",10.25m,Guid.NewGuid(),session);
         VerifyRejected(direct.Intent,direct,"Сохранённые суммы или разбивка КС не совпали с подтверждённым расчётом.");
+        if(before.LineCount<=0) throw new InvalidOperationException("Historical line fault requires a populated draft.");
+        var lineFault=SqlActAdjustmentCommand.Discount(nonce,before,"percent",10.25m,Guid.NewGuid(),session);
+        VerifyRejected(lineFault.Intent,lineFault,"При сохранении корректировки изменились строки или исторические цены КС-2.",historicalLineFault:true);
         var inherited=SqlContractDiscountCommand.CreateOwnedSchema32(nonce,group,11.25m,Guid.NewGuid(),session);
         VerifyRejected(inherited.Intent,inherited,"Ставки или зависимые суммы КС не подтверждены.");
 
-        void VerifyRejected(SqlWriteIntent intent,ISqlWriteAdapter adapter,string expectedMessage)
+        void VerifyRejected(SqlWriteIntent intent,ISqlWriteAdapter adapter,string expectedMessage,bool historicalLineFault=false)
         {
             // Normal owned admission inspects the protected schema; injecting the
             // trigger first would test refusal at admission, not native readback.
@@ -46,18 +49,25 @@ internal static class SqlSchema32AdjustmentRollbackChecks
                     admitMissing:true,schema32FixtureNonce:nonce);
                 if(journal.State!=SqlWriteJournalState.NotRecorded)
                     throw new InvalidOperationException("Adjustment fault required a new exact admitted operation.");
-                using var trigger=new SqlCommand($"""
-                    CREATE TRIGGER dbo.[{name}] ON dbo.acts AFTER UPDATE AS
-                    BEGIN
-                        SET NOCOUNT ON;
-                        IF TRIGGER_NESTLEVEL()>1 RETURN;
-                        IF NOT UPDATE(discount_percent) RETURN;
+                var mutation=historicalLineFault ? $"""
+                        UPDATE l SET price=COALESCE(l.price,0)+0.01
+                        FROM dbo.act_lines l JOIN inserted i ON i.id=l.act_id
+                        WHERE i.id={target} AND i.discount_override=1 AND i.discount_percent=10.25;
+                    """ : $"""
                         UPDATE a SET discount_percent=10.5
                         FROM dbo.acts a JOIN inserted i ON i.id=a.id
                         WHERE i.id={target} AND i.discount_override=1 AND i.discount_percent=10.25;
                         UPDATE a SET smr_amount=a.smr_amount+1
                         FROM dbo.acts a JOIN inserted i ON i.id=a.id
                         WHERE i.id={target} AND i.discount_override=0 AND i.discount_percent=11.25;
+                    """;
+                using var trigger=new SqlCommand($"""
+                    CREATE TRIGGER dbo.[{name}] ON dbo.acts AFTER UPDATE AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF TRIGGER_NESTLEVEL()>1 RETURN;
+                        IF NOT UPDATE(discount_percent) RETURN;
+                        {mutation}
                     END
                     """,conn,fault);
                 trigger.ExecuteNonQuery();
