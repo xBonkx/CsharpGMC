@@ -1,4 +1,4 @@
-15.12.2026 — R11.05 **IN PROGRESS / ЗАНЯТО: s01-r11-05-markup-1709** — EstimateView.CostSummary.Markup.cs, exact bulk markup dispatch only; no KS or generic writer changes.
+15.12.2026 — R11.05 **IN PROGRESS / ЗАНЯТО: s01-r11-05-markup-1709** — EstimateView.CostSummary.cs (markup dialog only), EstimateView.CostSummary.Markup.cs, CostSummaryCommandScopeSourceTests.cs (markup assertions only); no KS, transfer or generic writer changes.
 
 15.12.2026 — R08.14 **IN PROGRESS / ЗАНЯТО: s01-r08-14-owner-1709** — ContractActsWorkspace.OwnedKs2.cs and ActsEditorView owned lifecycle only; no group financial projection, queue internals or PR93 formula files.
 
