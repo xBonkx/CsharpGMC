@@ -42,7 +42,7 @@ public partial class PeopleView : UserControl
     private Window OwnerWindow => Window.GetWindow(this) ?? throw new InvalidOperationException("Справочник не открыт.");
     internal event Action? CloseRequested;
     private readonly Func<bool>? _legacyAdmission;
-    private bool LegacyAdmissionCurrent => _legacyAdmission?.Invoke() == true;
+    internal bool LegacyAdmissionCurrent => !_closed && _legacyAdmission?.Invoke() == true;
     internal bool HasPendingMutation => _operationBusy || _inlinePending;
     internal bool CanRestart => !_operationBusy && !_inlinePending && !_loading &&
         !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
@@ -103,7 +103,7 @@ public partial class PeopleView : UserControl
     private async Task InitializeAsync(string connectionString, UIElement content)
     {
         if (_closed || !_loading || _initialCancellation is not null) return;
-        if (!LegacyAdmissionCurrent) { HintText.Text = "Допуск изменился. Откройте справочник заново."; return; }
+        if (!LegacyAdmissionCurrent) { _loading = false; HintText.Text = "Допуск изменился. Откройте справочник заново."; return; }
         using var cancellation = new CancellationTokenSource();
         _initialCancellation = cancellation;
         var token = cancellation.Token;
@@ -121,7 +121,7 @@ public partial class PeopleView : UserControl
                     History: data.History, Directory: data.Directory);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
-            if (!LegacyAdmissionCurrent) { HintText.Text = "Допуск изменился. Откройте справочник заново."; return; }
+            if (!LegacyAdmissionCurrent) { _loading = false; HintText.Text = "Допуск изменился. Откройте справочник заново."; return; }
             HintText.Text = "Двойной щелчок или F2 — редактировать ячейку; Enter — сохранить, Esc — отменить.";
             _db = snapshot.Db;
             _site = snapshot.Site;
@@ -238,7 +238,7 @@ public partial class PeopleView : UserControl
     private async Task ReloadReadOnlyAsync(AccessHistory? history = null)
     {
         if (_closed || _loading || _operationBusy || _reloadCancellation is not null || _inlinePending) return;
-        if (!CommitChecks() || _inlinePending) return;
+        if (!LegacyAdmissionCurrent || _db is null || !CommitChecks() || _inlinePending) return;
         RememberChecks();
         var selectedP = (PeopleGrid.SelectedItem as PeoplePerson)?.Id;
         var selectedC = (CarsGrid.SelectedItem as PeopleCar)?.Id;
@@ -255,6 +255,7 @@ public partial class PeopleView : UserControl
         {
             var data = await Task.Run(() => _db.Load(showInactive, token), token);
             if (_closed || token.IsCancellationRequested) return;
+            if (!LegacyAdmissionCurrent) return;
             HintText.Text = _registrationUncertain
                 ? "Файл создан, но запись в журнал не подтверждена. Повторный экспорт не выполняйте."
                 : "Двойной щелчок или F2 — редактировать ячейку; Enter — сохранить, Esc — отменить.";
@@ -340,7 +341,7 @@ public partial class PeopleView : UserControl
     private void Search_Changed(object sender, TextChangedEventArgs e)
     {
         if (!_loading && !_operationBusy && !_inlinePending && PeopleGrid is not null &&
-            CommitChecks() && !_inlinePending) ApplyFilter();
+            LegacyAdmissionCurrent && CommitChecks() && !_inlinePending) ApplyFilter();
     }
     private async void Filter_Changed(object sender, RoutedEventArgs e)
     {
