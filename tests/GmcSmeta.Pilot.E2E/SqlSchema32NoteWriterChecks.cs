@@ -957,6 +957,41 @@ internal static class SqlSchema32NoteWriterChecks
         Check(SqlServerDatabase.Revision(conn) == rev,"Fault probe touched global revision.");
         Pass("s1_schema32_note_post_trigger_changed_and_noop_identity_rollback");
 
+        // A same-length substitution in the final text chunk must fail,
+        // not just an oversized value or a changed first character.
+        var textOriginals = new[] { Capture(row), Capture(row+1) };
+        var longNote = new string('Ж', 4096) + "Y";
+        var textFault = SqlSchema32NoteCommand.CreateGroup(nonce,textOriginals,Guid.NewGuid(),session,
+            new Dictionary<long,string> { [row]=longNote, [row+1]=(string?)textOriginals[1].OriginalNote.Value ?? "" },
+            Guid.NewGuid());
+        var textPrepared = SqlWriteExecutor.Prepare(textFault.Intent,textFault);
+        using (var faultConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using (var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(faultConn,faultTx,nonce);
+            var priorText=SqlWritePreparation.Read(faultConn,faultTx,textPrepared.ExecutionScope,textFault.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(priorText.State==SqlWriteJournalState.NotRecorded,"Text fault must be fresh.");
+            textFault.Validate(faultConn,faultTx,textFault.Intent);
+            using (var inject=new SqlCommand(
+                "CREATE TRIGGER dbo.s01_note_text_fault ON dbo.change_log AFTER INSERT AS " +
+                "BEGIN SET NOCOUNT ON; UPDATE p SET note=REPLICATE(CONVERT(nvarchar(max),N'Ж'),4096)+N'X' " +
+                "FROM dbo.positions p WHERE p.id="+row.ToString(System.Globalization.CultureInfo.InvariantCulture)+
+                " AND EXISTS(SELECT 1 FROM inserted i WHERE i.entity=N'position' AND i.entity_id=p.id); END;",
+                faultConn,faultTx))
+                inject.ExecuteNonQuery();
+            var refused=false;
+            try { _=textFault.Apply(faultConn,faultTx,textFault.Intent); }
+            catch (InvalidOperationException ex) when (ex.Message=="Actual receipt does not match the exact submitted command.")
+            { refused=true; }
+            finally { faultTx.Rollback(); }
+            Check(refused,"Note receipt accepted same-length final chunk substitution.");
+        }
+        foreach(var originalText in textOriginals)
+            Check(originalText.OriginalNote.Equals(Capture(originalText.PositionId).OriginalNote),
+                "Long-text rollback changed a group member.");
+        Pass("s1_schema32_note_final_chunk_exact_after_audit_rollback");
+
         // Explicit displayed colour selection shares note CAS and history,
         // but never owns or changes the actual note field.
         var colorIds = new[] { row, row+1 };
