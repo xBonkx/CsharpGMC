@@ -58,9 +58,9 @@ public partial class ShipmentsPane
         _scopedShipmentPoll = cancellation;
         var token = cancellation.Token;
         bool SameVisit() => !token.IsCancellationRequested && generation == _loadGeneration &&
-            attachment == _attachmentGeneration && IsLoaded && IsVisible && ReadAdmissionCurrent;
+            attachment == _attachmentGeneration && IsLoaded && IsVisible && ReadAdmissionCurrent &&
+            ReferenceEquals(basis, _objectSnapshot) && ReferenceEquals(displayed, _scopedShipmentCursor);
         bool CurrentPoll() => SameVisit() &&
-            ReferenceEquals(basis, _objectSnapshot) && ReferenceEquals(displayed, _scopedShipmentCursor) &&
             selected == (Current?.Id ?? 0) &&
             CanPublishShipmentPoll();
         var publishing = false;
@@ -73,6 +73,7 @@ public partial class ShipmentsPane
             // Capture selection only for a changed projection, at publication.
             var state = !snapshot.ReusePublished && snapshot.ShipmentId == _shipmentId &&
                 HasPublishedShipment ? CaptureGridState() : null;
+            if (!CurrentPoll()) return;
             publishing = true;
             _building = true;
             try { PublishShipmentSnapshot(snapshot, state, target, SameVisit); }
@@ -440,12 +441,13 @@ public partial class ShipmentsPane
         // WPF selection and binding can synchronously retire this visit.
         // Never admit the old projection or advance its journal in that case.
         if (!CurrentVisit()) return false;
+        NewShipmentButton.IsEnabled = _snapshotCanWrite;
+        if (!CurrentVisit()) return false;
         _objectSnapshot = snapshot.Object;
         if (snapshot.Object.Cursor is { } cursor) _scopedShipmentCursor = cursor;
         _revision = snapshot.Object.Revision;
         _shipmentSnapshotMayReuse = true;
         _needsReloadAfterAttach = false;
-        NewShipmentButton.IsEnabled = _snapshotCanWrite;
         _resumeShipmentId = null;
         return true;
     }

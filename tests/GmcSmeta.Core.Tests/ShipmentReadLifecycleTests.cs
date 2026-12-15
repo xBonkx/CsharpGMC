@@ -113,6 +113,14 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("attachment == _attachmentGeneration", poll);
         Assert.Contains("if (publishing ? !SameVisit() : !CurrentPoll()) return;", poll);
         Assert.Contains("publishing = true;", poll);
+        var visitFence = poll[poll.IndexOf("bool SameVisit()", StringComparison.Ordinal)..
+            poll.IndexOf("bool CurrentPoll()", StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(basis, _objectSnapshot)", visitFence);
+        Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor)", visitFence);
+        var capture = poll.IndexOf("CaptureGridState()", StringComparison.Ordinal);
+        var recheck = poll.IndexOf("if (!CurrentPoll()) return;", capture, StringComparison.Ordinal);
+        Assert.True(capture >= 0 && recheck > capture &&
+            recheck < poll.IndexOf("publishing = true;", StringComparison.Ordinal));
         Assert.Contains("if (nonce is not null && !ReferenceEquals(displayed, _scopedShipmentCursor)) return;", loader);
         Assert.Contains("attachment != _attachmentGeneration || !IsLoaded", loader);
         Assert.Contains("(HasHeaderDraft() || GridEditInteraction.HasPendingEdit(LinesGrid))) return;", loader);
@@ -124,6 +132,9 @@ public sealed class ShipmentReadLifecycleTests
         var ownerFence = publication.IndexOf("if (!CurrentVisit()) return false;", bind, StringComparison.Ordinal);
         var publish = publication.IndexOf("_objectSnapshot = snapshot.Object;", StringComparison.Ordinal);
         Assert.True(selected > revoke && bind > selected && ownerFence > bind && publish > ownerFence && admit > publish);
+        var enable = publication.IndexOf("NewShipmentButton.IsEnabled = _snapshotCanWrite;", ownerFence, StringComparison.Ordinal);
+        var finalFence = publication.IndexOf("if (!CurrentVisit()) return false;", enable, StringComparison.Ordinal);
+        Assert.True(enable > ownerFence && finalFence > enable && publish > finalFence);
         Assert.Contains("if (!CurrentVisit()) return false;", publication[selected..bind]);
         Assert.Contains("if (generation == _loadGeneration && attachment == _attachmentGeneration)", poll);
         Assert.Contains("nonce is null ? null : ScopedVisitCurrent", loader);
