@@ -187,7 +187,7 @@ public partial class ProcurementPane
         List<ProcurementPreviewRow>? preparedRows = null,
         List<(int Index, ProcurementPreviewRow Row)>? preparedReplacements = null)
     {
-        if (!IsLoaded || _pendingScopedBuy is { Result: null }) return false;
+        if (!BuyReadAdmissionCurrent || !IsLoaded || _pendingScopedBuy is { Result: null }) return false;
         if (prefetched is null) _scopedBuyPollCancellation?.Cancel();
         var pending = _pendingScopedBuy;
         if (!requiredReadback && !IsVisible)
@@ -271,7 +271,7 @@ public partial class ProcurementPane
                 ? await Task.Run(() => SqlServerProcurement.ReadBuySnapshotIfChanged(_connectionString, _contractId,
                     cachedRevision, cachedDay, token, publishedCanWrite: cachedCanWrite, captureWriteBaseline: true), token)
                 : scoped!.Snapshot;
-            if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
+            if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
             if (GridEditInteraction.HasPendingEdit(BuyGrid))
                 throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
             if (snapshot is null)
@@ -283,7 +283,7 @@ public partial class ProcurementPane
                 {
                     snapshot = await Task.Run(() => SqlServerProcurement.ReadBuySnapshotIfChanged(
                         _connectionString, _contractId, "", null, token, captureWriteBaseline: true), token);
-                    if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
+                    if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
                     if (snapshot is null) throw new InvalidOperationException("Не получен снимок закупок.");
                     if (GridEditInteraction.HasPendingEdit(BuyGrid))
                         throw new InvalidOperationException("Завершите редактирование строки и обновите закупки.");
@@ -303,7 +303,7 @@ public partial class ProcurementPane
             using var projectionTiming = StartupTrace.MeasureElapsed("procurement_snapshot_prepare");
             var items = preparedRows ?? await Task.Run(() => PrepareBuyRows(accepted, token), token);
             projectionTiming?.Dispose();
-            if (token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
+            if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _reloadGeneration || !IsLoaded) return false;
             if (accepted.Day != DateTime.Today)
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите закупки.");
             if (GridEditInteraction.HasPendingEdit(BuyGrid))
@@ -424,7 +424,7 @@ public partial class ProcurementPane
 
     private async Task LoadSelectedMovementHistoryAsync()
     {
-        if (_buyCellSession is not null || _pendingScopedBuy is not null || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true ||
+        if (!BuyReadAdmissionCurrent || _buyCellSession is not null || _pendingScopedBuy is not null || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true ||
             MovementHistoryGrid is null || MovementDetailsText is null) return;
         CancelMovementHistory();
         _historyNeedsResume = false;
@@ -446,7 +446,7 @@ public partial class ProcurementPane
             // Keyboard/group selection may emit a burst of events. No SQL opens until
             // the target has remained selected for 150 ms. Cancellation also reaches SQL.
             await Task.Delay(150, token);
-            if (token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible ||
+            if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible ||
                 MovementHistoryExpander?.IsExpanded != true || _revision != revision ||
                 !ReferenceEquals(scoped, _scopedBuySnapshot) ||
                 SelectedHistoryRow()?.PositionId != row.PositionId) return;
@@ -473,7 +473,7 @@ public partial class ProcurementPane
                 // only because the original document was verified unchanged.
                 return SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult() == head ? history : null;
             }, token);
-            if (token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true || _revision != revision ||
+            if (!BuyReadAdmissionCurrent || token.IsCancellationRequested || generation != _historyLoadToken || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true || _revision != revision ||
                 !ReferenceEquals(scoped, _scopedBuySnapshot) ||
                 SelectedHistoryRow()?.PositionId != row.PositionId) return;
             if (rows is null)
