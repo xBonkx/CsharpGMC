@@ -204,6 +204,30 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("_scopedCellBurst is { Running: true } || (_scopedCellBurst is not null && !_refreshing)", stageMode);
     }
 
+    [Fact]
+    public void OptionalPaletteFallbackPublishesOnlyCompleteSameEpochCapture()
+    {
+        var owner = Source("EstimateView.ScopedCells.cs");
+        var start = owner.IndexOf("if (colorAdmitted && !pairedPalette)", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = owner.IndexOf("// Manual m²", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var fallback = owner[start..end];
+        var fork = fallback.IndexOf("var colorBudget = budget.Fork();", StringComparison.Ordinal);
+        var read = fallback.IndexOf("token, colorBudget,", StringComparison.Ordinal);
+        var epoch = fallback.IndexOf("color.ProtocolEpoch != expectedEpoch", StringComparison.Ordinal);
+        var stage = fallback.IndexOf("missingColors.Add(color);", StringComparison.Ordinal);
+        var publish = fallback.IndexOf("foreach (var color in missingColors)", StringComparison.Ordinal);
+        var charge = fallback.IndexOf("budget = colorBudget;", StringComparison.Ordinal);
+        var reject = fallback.IndexOf("catch (SqlWriteDependencyException)", StringComparison.Ordinal);
+        Assert.True(fork >= 0 && read > fork && epoch > read && stage > epoch &&
+            publish > stage && charge > publish && reject > charge);
+        Assert.DoesNotContain("additionalText.Add", fallback[..publish]);
+        Assert.Contains("requireUnsignedColor: true", fallback);
+        Assert.Contains("token.ThrowIfCancellationRequested()", fallback);
+        Assert.Contains("original.EstimateScalarOnly == first.EstimateScalarOnly", owner);
+    }
+
     private static string Source(string name)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
