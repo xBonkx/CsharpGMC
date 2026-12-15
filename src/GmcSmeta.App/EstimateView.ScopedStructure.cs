@@ -1,4 +1,5 @@
 using System.Windows;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -66,13 +67,67 @@ public partial class EstimateView
         _scopedReadNonce is { } nonce
             ? new(snapshot, row, identity, cursor, nonce, _scopedSession, _sqlConnectionString) : null;
 
-    private bool ScopedSectionContextCurrent(ScopedSectionContext context, bool reorder) =>
+    private bool ScopedSectionOwnerCurrent(ScopedSectionContext context) =>
         context.Nonce == _scopedReadNonce && context.Owner == _scopedSession &&
         context.Connection == _sqlConnectionString && context.Identity == _scopedStructureIdentity &&
         _scopedCursor?.IsCompletedContinuationOf(context.Cursor) == true &&
         ReferenceEquals(context.Snapshot, _estimate) && ReferenceEquals(context.Row, EstimateGrid.SelectedItem) &&
-        ReferenceEquals(context.Row, EstimateGrid.CurrentItem) &&
+        ReferenceEquals(context.Row, EstimateGrid.CurrentItem);
+
+    private bool ScopedSectionContextCurrent(ScopedSectionContext context, bool reorder) =>
+        ScopedSectionOwnerCurrent(context) &&
         ScopedStructureReady(context.Snapshot, [context.Row], reorder);
+
+    private bool ScopedSystemAmountReady(ScopedSectionContext context) =>
+        ScopedSectionOwnerCurrent(context) && ScopedStructureContextReady(context.Snapshot) &&
+        CommandSelectionCurrent([context.Row]) && !context.Snapshot.MoneyFromStages &&
+        context.Snapshot.SmrMode == "systems" && _scopedCursor is { IsPartial: false } &&
+        context.Identity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null } &&
+        _scopedFeedKinds?.Contains(SqlSystemSmrTransferCommand.FixtureKind) == true;
+
+    private async Task EditScopedSystemAmountAsync(ScopedSectionContext context)
+    {
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !ScopedSystemAmountReady(context)) return;
+        try
+        {
+            // Capture the exact native value before the input dialog opens.
+            // The prompt displays this original; no position aggregate or
+            // late recapture after accepting input can replace it.
+            var system = context.Row.Source.SystemId;
+            var captured = await SqlFeedSnapshot.RunOwnedSchema32Async(context.Connection, context.Nonce,
+                (conn, tx, token) =>
+                {
+                    var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token);
+                    var original = SqlSystemSmrTransferOriginal.Read(conn, tx, context.Snapshot.ContractId, token,
+                        schema32Fixture: true, directSystemId: system);
+                    return (Cursor: cursor, Original: original);
+                }, default);
+            if (!ScopedSystemAmountReady(context) ||
+                !captured.Cursor.IsCompletedContinuationOf(context.Cursor) ||
+                captured.Original.ProtocolEpoch != captured.Cursor.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Выделение или смета изменились.");
+            var entry = captured.Original.Entries.Single();
+            if (entry.Id != system || entry.DirectParent != context.Row.Source.ParentSystemId ||
+                !string.Equals(entry.DirectName?.Value as string ?? "", context.Row.Source.Name, StringComparison.Ordinal))
+                throw new SqlWriteDependencyException("Система изменилась. Обновите смету.");
+            var shown = entry.Original.Value is double value
+                ? value.ToString("R", System.Globalization.CultureInfo.InvariantCulture) : "";
+            var prompt = new PromptDialog("СМР системы", "Сумма только этой системы, ₽", shown)
+                { Owner = Window.GetWindow(this) };
+            if (prompt.ShowDialog() != true || prompt.Value == shown) return;
+            if (!ScopedSystemAmountReady(context))
+                throw new SqlWriteDependencyException("Выделение или смета изменились.");
+            var input = prompt.Value.Trim();
+            var amount = input.Length == 0 ? (decimal?)null : NumberText.Parse(input);
+            if (input.Length != 0 && amount is null)
+                throw new ArgumentException("Введите допустимую сумму СМР.");
+            var command = SqlSystemSmrTransferCommand.CreateOwnedDirect(context.Nonce, captured.Original,
+                Guid.NewGuid(), context.Owner, amount);
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                "СМР системы", "smr_amount", input);
+        }
+        catch (Exception ex) { SetStatus(ex.Message, true); }
+    }
 
     private async Task RenameScopedSectionAsync()
     {
@@ -241,12 +296,15 @@ public partial class EstimateView
             if (lifecycle is not null) return lifecycle;
             if (IsScopedStageCommand(pending.Adapter))
                 return ReadScopedStageReceipt(conn, tx, contractId, pending, ct);
-            if (pending.Adapter is SqlSystemSmrTransferCommand)
+            if (pending.Adapter is SqlSystemSmrTransferCommand smr)
             {
-                var current = SqlSystemSmrTransferOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true);
+                var current = SqlSystemSmrTransferOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true,
+                    directSystemId: smr.DirectSystemId);
+                if (smr.DirectSystemId is not null && !smr.MatchesReadbackScope(current)) return null;
                 var actual = current.Entries.ToDictionary(entry =>
                     new SqlWriteTarget(SqlWriteEntity.System, entry.Id, "smr_amount"), entry => entry.Original);
-                actual.Add(new(SqlWriteEntity.Contract, contractId, "smr_mode"), current.Identity.SmrMode);
+                if (smr.DirectSystemId is null)
+                    actual.Add(new(SqlWriteEntity.Contract, contractId, "smr_mode"), current.Identity.SmrMode);
                 return actual;
             }
             if (pending.Adapter is SqlSectionRenameCommand rename)
