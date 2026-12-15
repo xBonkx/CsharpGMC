@@ -83,6 +83,7 @@ internal static class SqlProcurementFieldSql
             while (reader.Read())
             {
                 var id = SqlInteger.ReadInt64(reader, 0);
+                while (index < originals.Count && originals[index].ProcurementId < id) index++;
                 if (index >= originals.Count || originals[index].ProcurementId != id)
                     throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
                 var (change, stageChange) = SqlProcurementFieldCommand.Changes(intent, originals[index], index);
