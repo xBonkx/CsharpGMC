@@ -1,3 +1,5 @@
+using System.Data;
+using System.Data.Common;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -145,6 +147,36 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         return new(nonce,original,operation,session,desired);
     }
 
+    // The ordinary header reader does not return these two native settings.
+    // Read just the selected row on either side of the rare signature DML;
+    // normal editor loads and refreshes do not pay for this proof.
+    private static (long? VatRateBits,bool? RowsExact) ReadNativeFinancialSettings(
+        SqlConnection conn,SqlTransaction tx,long contractId,long actId)
+    {
+        using var command=new SqlCommand("""
+            SELECT c.vat_rate,a.rows_exact
+            FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+            WHERE a.id=@act AND c.id=@contract;
+            """,conn,tx);
+        command.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        command.Parameters.Add("@contract",SqlDbType.BigInt).Value=contractId;
+        using var reader=command.ExecuteReader();
+        return DecodeNativeFinancialSettings(reader);
+    }
+
+    internal static (long? VatRateBits,bool? RowsExact) DecodeNativeFinancialSettings(DbDataReader reader)
+    {
+        if(reader.FieldCount!=2 || reader.GetName(0)!="vat_rate" || reader.GetName(1)!="rows_exact" ||
+            reader.GetFieldType(0)!=typeof(double) || reader.GetFieldType(1)!=typeof(bool) || !reader.Read())
+            throw new InvalidDataException("Missing native signature financial settings.");
+        (long? VatRateBits,bool? RowsExact) result=(
+            reader.IsDBNull(0)?null:BitConverter.DoubleToInt64Bits(reader.GetDouble(0)),
+            reader.IsDBNull(1)?null:reader.GetBoolean(1));
+        if(reader.Read() || reader.NextResult())
+            throw new InvalidDataException("Ambiguous native signature financial settings.");
+        return result;
+    }
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact signature intent required.");
@@ -164,6 +196,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             original.NativeLinesDigest!=SqlActLifecycleCommand.ReadNativeDeletionLines(
                 conn,tx,h.ActId,original.LineCount))
             throw new SqlWriteDependencyException("КС-2 изменилась после проверки. Обновите акт и подтвердите подпись заново.");
+        var financialSettings=ReadNativeFinancialSettings(conn,tx,h.Identity.ContractId,h.ActId);
         if(SqlServerActs.ApplySignature(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
             h.Identity.Signed,desired,schema31:true) is { } error)
             throw new SqlWriteDependencyException(error);
@@ -183,6 +216,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             snapshotForm:after.Identity.Form,transaction:tx);
         if(ReviewedContentDigest(afterDetails,afterSheet)!=original.ReviewedContentDigest)
             throw new InvalidDataException("Signature changed reviewed content outside the intended fields.");
+        if(ReadNativeFinancialSettings(conn,tx,h.Identity.ContractId,h.ActId)!=financialSettings)
+            throw new InvalidDataException("Signature changed the native VAT rate or act rounding.");
         return new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
             change.Target==Target(h.ActId)?SqlWriteValue.From(after.Identity.Signed):SqlWriteValue.From(after.Identity.Discount))));
     }

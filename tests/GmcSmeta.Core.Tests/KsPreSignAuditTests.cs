@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
@@ -101,6 +102,45 @@ public sealed class KsPreSignAuditTests
             row with { LineQty=3m },row with { LinePrice=126m },row with { LineFormula="=1+1" },
             row with { Issued=1m },row with { ClosedByOthers=2m }})
             Assert.NotEqual(reviewed,Reviewed(details,sheet with { Positions=new[]{changed} }));
+    }
+
+    [Fact]
+    public void SignatureFinanceWitnessPreservesNativeFloatBitsAndNullFlags()
+    {
+        static (long? VatRateBits, bool? RowsExact) Decode(double? vat, bool? exact)
+        {
+            using var table = new DataTable();
+            table.Columns.Add("vat_rate", typeof(double));
+            table.Columns.Add("rows_exact", typeof(bool));
+            table.Rows.Add(vat is double rate ? rate : DBNull.Value, exact is bool flag ? flag : DBNull.Value);
+            using var reader = table.CreateDataReader();
+            return SqlActSignatureCommand.DecodeNativeFinancialSettings(reader);
+        }
+        var original=Decode(20d,false);
+        Assert.Equal(original,Decode(20d,false));
+        Assert.NotEqual(original,Decode(Math.BitIncrement(20d),false));
+        Assert.NotEqual(original,Decode(20d,true));
+        Assert.NotEqual(original,Decode(20d,null));
+        Assert.NotEqual(Decode(null,false),Decode(0d,false));
+        Assert.Equal((long?)BitConverter.DoubleToInt64Bits(20d),original.VatRateBits);
+    }
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("duplicate")]
+    [InlineData("trailing")]
+    [InlineData("wrong-type")]
+    [InlineData("wrong-label")]
+    public void SignatureFinanceWitnessRejectsAmbiguousResult(string fault)
+    {
+        using var table = new DataTable();
+        table.Columns.Add(fault=="wrong-label"?"wrong":"vat_rate",fault=="wrong-type"?typeof(int):typeof(double));
+        table.Columns.Add("rows_exact",typeof(bool));
+        if(fault!="empty") table.Rows.Add(20,false);
+        if(fault=="duplicate") table.Rows.Add(22,true);
+        using var trailing=table.Clone();
+        using var reader=fault=="trailing"?new DataTableReader(new[]{table,trailing}):table.CreateDataReader();
+        Assert.Throws<InvalidDataException>(()=>SqlActSignatureCommand.DecodeNativeFinancialSettings(reader));
     }
 
     [Fact]

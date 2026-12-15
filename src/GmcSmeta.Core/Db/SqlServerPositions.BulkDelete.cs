@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using Microsoft.Data.SqlClient;
 
@@ -49,16 +50,6 @@ public static partial class SqlServerDatabase
 
         // Temporary ID table is filled in chunks to stay below SQL Server's 2100-parameter limit.
         CreateIdTable(conn, tx, "#selected_delete_positions", selectedIds);
-        using (var verify = new SqlCommand(
-            "SELECT COUNT_BIG(*) FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
-            "JOIN dbo.systems s WITH (UPDLOCK,HOLDLOCK) ON s.id=p.system_id " +
-            "JOIN #selected_delete_positions d ON d.id=p.id WHERE s.contract_id=@contract", conn, tx))
-        {
-            verify.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (SqlInteger.RequireInt64(verify.ExecuteScalar()) != selectedIds.Length)
-                return SaveResult.Fail("Некоторые выделенные позиции отсутствуют в этом договоре. Обнови смету.", revision);
-        }
-
         // Include components of selected roots. If a component itself is selected, remove
         // only that component; its unselected parent remains untouched.
         // A parameterized SqlCommand executes in sp_executesql scope. A local
@@ -81,6 +72,22 @@ public static partial class SqlServerDatabase
             build.ExecuteNonQuery();
         }
 
+        // The staging read already locked the contract-bound rows. Reuse its
+        // ordered IDs for ownership and audit instead of a separate count query.
+        var requested = new List<(long Id, string Name)>(selectedIds.Length);
+        using (var cmd = new SqlCommand(
+            "SELECT p.id,p.name FROM #delete_positions p " +
+            "JOIN #selected_delete_positions d ON d.id=p.id ORDER BY p.id", conn, tx))
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read())
+                requested.Add((SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(1) ? "" : reader.GetString(1)));
+            if (reader.NextResult())
+                throw new DBConcurrencyException("Неожиданный результат проверки выделенных позиций.");
+        }
+        if (!requested.Select(row => row.Id).SequenceEqual(selectedIds))
+            return SaveResult.Fail("Некоторые выделенные позиции отсутствуют в этом договоре. Обнови смету.", revision);
+
         // A structural deletion cannot silently detach a linked stage or
         // remove an incomplete cross-document/deeper component tree.
         using (var links = new SqlCommand("""
@@ -91,18 +98,6 @@ public static partial class SqlServerDatabase
             """, conn, tx))
             if (links.ExecuteScalar() is not null)
                 return SaveResult.Fail("Удаление всей группы отменено: есть связанные этапы или вложенные позиции.", revision);
-
-        var requested = new List<(long Id, string Name)>();
-        using (var cmd = new SqlCommand(
-            "SELECT p.id,p.name FROM #delete_positions p " +
-            "JOIN #selected_delete_positions d ON d.id=p.id ORDER BY p.id", conn, tx))
-        using (var reader = cmd.ExecuteReader())
-            while (reader.Read())
-                requested.Add((
-                    Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
-                    reader.IsDBNull(1) ? "" : reader.GetString(1)));
-        if (requested.Count != selectedIds.Length)
-            throw new DBConcurrencyException("Состав выделенных позиций изменился.");
 
         // TreeOrder was used only as a validity check here. Its root/child
         // sorting, names and materialized lists were never used. Check the
@@ -147,31 +142,45 @@ public static partial class SqlServerDatabase
             if (check.ExecuteScalar() is not null)
                 return SaveResult.Fail("Удаление всей группы отменено: есть закреплённая ведомость выдачи.", revision);
 
-        // All dependency checks above have succeeded. Keep the same delete
-        // order and affected-row proof, in one command instead of seven.
+        // Count each owned cascade before any delete. A short write stops
+        // this batch before its next target group; the caller rolls it all back.
         using (var delete = new SqlCommand("""
             SET NOCOUNT ON;
-            DECLARE @expected bigint=(SELECT COUNT_BIG(*) FROM #delete_positions);
+            DECLARE @expectedProcurement bigint=(SELECT COUNT_BIG(*) FROM dbo.procurement t JOIN #delete_positions d ON d.id=t.position_id);
+            DECLARE @expectedMovements bigint=(SELECT COUNT_BIG(*) FROM dbo.movements t JOIN #delete_positions d ON d.id=t.position_id);
+            DECLARE @expectedShipmentLines bigint=(SELECT COUNT_BIG(*) FROM dbo.shipment_lines t JOIN #delete_positions d ON d.id=t.position_id);
+            DECLARE @expectedChildren bigint=(SELECT COUNT_BIG(*) FROM #delete_positions WHERE parent_id IS NOT NULL);
+            DECLARE @expectedRoots bigint=(SELECT COUNT_BIG(*) FROM #delete_positions WHERE parent_id IS NULL);
+
             DELETE t FROM dbo.procurement t JOIN #delete_positions d ON d.id=t.position_id;
-            DELETE t FROM dbo.movements t JOIN #delete_positions d ON d.id=t.position_id;
-            DELETE t FROM dbo.shipment_lines t JOIN #delete_positions d ON d.id=t.position_id;
-            DELETE p FROM dbo.positions p JOIN #delete_positions d ON d.id=p.id WHERE p.parent_id IS NOT NULL;
-            DECLARE @deleted bigint=@@ROWCOUNT;
-            DELETE p FROM dbo.positions p JOIN #delete_positions d ON d.id=p.id WHERE p.parent_id IS NULL;
-            SET @deleted=@deleted+@@ROWCOUNT;
-            IF @deleted<>@expected SELECT CAST(0 AS int);
-            ELSE BEGIN
-                WITH ord AS (SELECT p.id,ROW_NUMBER() OVER
-                    (PARTITION BY p.system_id ORDER BY p.[order],p.id)-1 AS n
-                    FROM dbo.positions p JOIN (SELECT DISTINCT system_id FROM #delete_positions) s
-                    ON s.system_id=p.system_id)
-                UPDATE p SET [order]=CONVERT(INT,ord.n)
-                    FROM dbo.positions p JOIN ord ON ord.id=p.id WHERE p.[order]<>ord.n;
-                SELECT CAST(1 AS int);
-            END;
+            IF @@ROWCOUNT<>@expectedProcurement BEGIN SELECT CAST(0 AS int); RETURN; END;
+            DELETE t FROM dbo.movements t JOIN #delete_positions d ON d.id=t.position_id WHERE t.shipment_id IS NULL;
+            IF @@ROWCOUNT<>@expectedMovements BEGIN SELECT CAST(0 AS int); RETURN; END;
+            DELETE t FROM dbo.shipment_lines t JOIN #delete_positions d ON d.id=t.position_id
+                WHERE NOT EXISTS (SELECT 1 FROM dbo.shipments sh WHERE sh.id=t.shipment_id AND sh.fixed=1);
+            IF @@ROWCOUNT<>@expectedShipmentLines BEGIN SELECT CAST(0 AS int); RETURN; END;
+
+            DELETE p FROM dbo.positions p JOIN #delete_positions d ON d.id=p.id
+                JOIN dbo.systems s ON s.id=p.system_id AND s.contract_id=@contract
+                WHERE p.system_id=d.system_id AND p.parent_id=d.parent_id AND d.parent_id IS NOT NULL;
+            IF @@ROWCOUNT<>@expectedChildren BEGIN SELECT CAST(0 AS int); RETURN; END;
+            DELETE p FROM dbo.positions p JOIN #delete_positions d ON d.id=p.id
+                JOIN dbo.systems s ON s.id=p.system_id AND s.contract_id=@contract
+                WHERE p.system_id=d.system_id AND p.parent_id IS NULL AND d.parent_id IS NULL;
+            IF @@ROWCOUNT<>@expectedRoots BEGIN SELECT CAST(0 AS int); RETURN; END;
+
+            WITH ord AS (SELECT p.id,ROW_NUMBER() OVER
+                (PARTITION BY p.system_id ORDER BY p.[order],p.id)-1 AS n
+                FROM dbo.positions p JOIN (SELECT DISTINCT system_id FROM #delete_positions) s
+                ON s.system_id=p.system_id)
+            UPDATE p SET [order]=CONVERT(INT,ord.n)
+                FROM dbo.positions p JOIN ord ON ord.id=p.id WHERE p.[order]<>ord.n;
+            SELECT CAST(1 AS int);
             """, conn, tx))
         {
-            if (SqlInteger.RequireInt32(delete.ExecuteScalar()) != 1)
+            delete.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            using var result = delete.ExecuteReader();
+            if (!ReadBulkDeleteProof(result))
                 throw new DBConcurrencyException("Состав строк изменился при удалении.");
         }
 
@@ -181,7 +190,37 @@ public static partial class SqlServerDatabase
         var updatedRevision = BumpPositionRevision(conn, tx);
         var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
             expectedRevision, revision, updatedRevision, before);
+        // Row counts do not prove the final cascade after renumber, audit or
+        // revision triggers. Check only native rows/links to the owned IDs.
+        using (var terminal = new SqlCommand(BulkDeleteNativeAbsentSql, conn, tx))
+        using (var result = terminal.ExecuteReader())
+            if (!ReadBulkDeleteProof(result))
+                throw new DBConcurrencyException("После удаления остались выбранные позиции или их связи.");
         tx.Commit();
         return receipt;
     }
+
+    internal static bool ReadBulkDeleteProof(DbDataReader reader)
+    {
+        if (reader.FieldCount != 1 || reader.GetFieldType(0) != typeof(int) ||
+            !reader.Read() || reader.IsDBNull(0))
+            throw new DBConcurrencyException("Не подтверждён результат пакетного удаления.");
+        var status = SqlInteger.RequireInt64(reader.GetValue(0));
+        if (reader.Read() || reader.NextResult() || status is not (0 or 1))
+            throw new DBConcurrencyException("Неоднозначный результат пакетного удаления.");
+        return status == 1;
+    }
+
+    private const string BulkDeleteNativeAbsentSql = """
+        SELECT CAST(CASE WHEN
+            EXISTS(SELECT 1 FROM dbo.positions p JOIN #delete_positions d ON d.id=p.id)
+            OR EXISTS(SELECT 1 FROM dbo.positions p JOIN #delete_positions d ON d.id=p.parent_id)
+            OR EXISTS(SELECT 1 FROM dbo.positions p JOIN #delete_positions d ON d.id=p.stage_src)
+            OR EXISTS(SELECT 1 FROM dbo.procurement t JOIN #delete_positions d ON d.id=t.position_id)
+            OR EXISTS(SELECT 1 FROM dbo.movements t JOIN #delete_positions d ON d.id=t.position_id)
+            OR EXISTS(SELECT 1 FROM dbo.shipment_lines t JOIN #delete_positions d ON d.id=t.position_id)
+            OR EXISTS(SELECT 1 FROM dbo.act_lines t JOIN #delete_positions d ON d.id=t.position_id)
+        THEN 0 ELSE 1 END AS int);
+        """;
+
 }

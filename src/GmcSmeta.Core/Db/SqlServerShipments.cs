@@ -829,15 +829,17 @@ public static partial class SqlServerShipments
                 return SqlServerDatabase.SaveResult.Fail("У черновика уже есть движения. Проведение остановлено.", rev);
         }
         var doc = TitleOf(number);
-        var lines = new List<(long PositionId, decimal Qty)>();
+        var lines = new List<(long PositionId, decimal Qty, double NativeQty)>();
         using (var read = new SqlCommand(
             "SELECT position_id, qty FROM dbo.shipment_lines WHERE shipment_id=@id", conn, tx))
         {
             read.Parameters.AddWithValue("@id", shipmentId);
             using var r = read.ExecuteReader();
             while (r.Read())
-                lines.Add((SqlInteger.ReadInt64(r, 0),
-                    Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture))));
+            {
+                var native = Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture);
+                lines.Add((SqlInteger.ReadInt64(r, 0), Money.FromDouble(native), native));
+            }
         }
         if (lines.Count == 0)
             return SqlServerDatabase.SaveResult.Fail("Нельзя провести пустую ведомость.", rev);
@@ -858,10 +860,14 @@ public static partial class SqlServerShipments
             lines.Select(line => line.PositionId).ToArray(), includeQuantities: false);
         if (evidence.Count != lines.Count)
             return SqlServerDatabase.SaveResult.Fail("В ведомости есть невыдаваемые позиции.", rev);
+        // Preserve the raw draft quantity separately from the legacy
+        // decimal-to-FLOAT parameter actually used for the movement.
+        var expected = lines.ToDictionary(row => row.PositionId, row =>
+            (BitConverter.DoubleToInt64Bits(row.NativeQty), BitConverter.DoubleToInt64Bits((double)row.Qty)));
         foreach (var chunk in lines.Chunk(64))
         {
             using var batch = new SqlBatch(conn, tx);
-            foreach (var (positionId, qty) in chunk)
+            foreach (var (positionId, qty, _) in chunk)
             {
                 // Fix historically uses TitleOf(number) and the captured date (including
                 // its NULL fallback), not the metadata of the direct-issue insert.
@@ -899,6 +905,7 @@ public static partial class SqlServerShipments
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        RequireFixedShipmentTerminal(conn, tx, shipmentId, objectId, expected);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };

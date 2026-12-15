@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
@@ -41,4 +42,70 @@ public sealed class SqlServerBulkDeleteTests
         Assert.False(result.Saved);
         Assert.Contains("10 000", result.Error);
     }
+
+    [Fact]
+    public void BulkDeleteProvesTheStagedCascadeAfterAuditAndRevisionBeforeCommit()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerPositions.BulkDelete.cs"));
+        var dml=source.IndexOf("DECLARE @expectedChildren",StringComparison.Ordinal);
+        var audit=source.IndexOf("LogPositionChanges(conn, tx",StringComparison.Ordinal);
+        var revision=source.IndexOf("BumpPositionRevision(conn, tx)",StringComparison.Ordinal);
+        var terminal=source.IndexOf("using (var terminal = new SqlCommand(BulkDeleteNativeAbsentSql",StringComparison.Ordinal);
+        var commit=source.IndexOf("tx.Commit()",StringComparison.Ordinal);
+        Assert.True(dml>=0 && audit>dml && revision>audit && terminal>revision && commit>terminal,
+            "The exact staged deletion must be proved after the last write but before COMMIT.");
+        Assert.Contains("requested.Select(row => row.Id).SequenceEqual(selectedIds)",source[..dml]);
+        Assert.Contains("p.system_id=d.system_id AND p.parent_id=d.parent_id",source[dml..audit]);
+        Assert.Contains("p.system_id=d.system_id AND p.parent_id IS NULL AND d.parent_id IS NULL",source[dml..audit]);
+        Assert.Contains("IF @@ROWCOUNT<>@expectedChildren",source[dml..audit]);
+        Assert.Contains("IF @@ROWCOUNT<>@expectedRoots",source[dml..audit]);
+        foreach(var count in new[]{"Procurement","Movements","ShipmentLines","Children","Roots"})
+            Assert.Contains($"IF @@ROWCOUNT<>@expected{count} BEGIN SELECT CAST(0 AS int); RETURN; END;",source[dml..audit]);
+        Assert.Contains("using var result = delete.ExecuteReader();",source[dml..audit]);
+        Assert.Contains("ReadBulkDeleteProof(result)",source[dml..audit]);
+        Assert.Contains("using (var result = terminal.ExecuteReader())",source[terminal..commit]);
+        Assert.Contains("ReadBulkDeleteProof(result)",source[terminal..commit]);
+        var proof=source[source.IndexOf("private const string BulkDeleteNativeAbsentSql",StringComparison.Ordinal)..];
+        foreach(var table in new[]{"positions","procurement","movements","shipment_lines","act_lines"})
+            Assert.Contains($"FROM dbo.{table}",proof);
+        Assert.Contains("d.id=p.parent_id",proof);
+        Assert.Contains("d.id=p.stage_src",proof);
+    }
+
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public void BulkDeleteProofRetainsTheOriginalIntStatus(int status, bool accepted)
+    {
+        using var table=new DataTable();
+        table.Columns.Add("status",typeof(int));
+        table.Rows.Add(status);
+        using var reader=table.CreateDataReader();
+        Assert.Equal(accepted,SqlServerDatabase.ReadBulkDeleteProof(reader));
+    }
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("null")]
+    [InlineData("wide")]
+    [InlineData("bad-status")]
+    [InlineData("second-row")]
+    [InlineData("second-result")]
+    [InlineData("extra-column")]
+    public void BulkDeleteRejectsAmbiguousProofBeforeItCanBeUsed(string fault)
+    {
+        using var table=new DataTable();
+        table.Columns.Add("status",fault=="wide"?typeof(long):typeof(int));
+        if(fault=="extra-column") table.Columns.Add("extra",typeof(int));
+        if(fault!="empty") table.Rows.Add(fault=="null"?DBNull.Value:fault=="bad-status"?2:1);
+        if(fault=="second-row") table.Rows.Add(1);
+        using var trailing=table.Clone();
+        using var reader=fault=="second-result"?new DataTableReader(new[]{table,trailing}):table.CreateDataReader();
+        Assert.Throws<DBConcurrencyException>(()=>SqlServerDatabase.ReadBulkDeleteProof(reader));
+    }
+
 }

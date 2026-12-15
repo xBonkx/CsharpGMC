@@ -16,7 +16,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     internal sealed record Native(bool Override,long Cents,double Percent,double ContractRate,
         double Smr,double Transport,bool BySystem,string Json,double Pnr);
     internal sealed record Original(SqlActChargeOriginal.Scope Identity,long ActId,Native Values,string Projection,
-        int LineCount,string NativeLinesDigest,string ProtectedHeaderDigest);
+        int LineCount,string NativeLinesDigest,string ProtectedHeaderDigest,long? ProtectedTagId);
     internal sealed record SectionOriginal(Original Basis,SqlServerActs.Schema31Sections Sections,string Digest);
     private readonly Original original;
     private readonly Native desired;
@@ -47,11 +47,16 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             }.Concat(sections is null?Array.Empty<SqlWriteExpectation>():new[]{new SqlWriteExpectation(
                 new(SqlWriteEntity.Act,original.ActId,"section_limits"),SqlWriteValue.From(sections.Digest))}),
             protocolEpoch:h.Epoch);
-        scope=new(SqlActChargeCommand.SharedScopeRequests(h,original.ActId)
+        var requests=SqlActChargeCommand.SharedScopeRequests(h,original.ActId)
             // Object rename can change the existing R4/Dneprovsky discount policy.
             .Append(new(new(SqlWriteEntity.Object,h.ObjectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared))
             .Append(new(new(SqlWriteEntity.Contract,h.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
-            .Append(new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)));
+            .Append(new(new(SqlWriteEntity.Act,original.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive));
+        // Even a historical empty-key tag used by the legacy projection
+        // is an exact dependency, not an unlocked financial setting.
+        if(original.ProtectedTagId is long tagId && h.SpecialForm is null)
+            requests=requests.Append(new(new(SqlWriteEntity.Tag,tagId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared));
+        scope=new(requests);
     }
 
     private static SqlWriteChange[] Changes(long act,Native before,Native after,bool rate)
@@ -103,11 +108,11 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     // The native witness distinguishes NULL, exact FLOAT and untrimmed text,
     // including the object name used by the existing discount policy.
     private static string ReadProtectedHeader(SqlConnection conn,SqlTransaction tx,
-        SqlActChargeOriginal.Scope identity,long act,CancellationToken token=default)
+        SqlActChargeOriginal.Scope identity,long act,out long? tagId,CancellationToken token=default)
     {
         using var cmd=new SqlCommand("""
             SELECT o.name,c.vat_rate,a.rows_exact,a.ds_no,a.ds_date,a.ds_extra,
-                a.note,a.created_at,a.gross_adjustment_cents,t.id,t.[key],t.rules
+                a.note,a.created_at,a.gross_adjustment_cents,t.id,t.[key],t.rules,c.form
             FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
             JOIN dbo.objects o ON o.id=c.object_id
             LEFT JOIN dbo.tags t ON t.[key]=c.form
@@ -118,7 +123,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-        if(!reader.Read() || reader.FieldCount!=12 || reader.IsDBNull(0) ||
+        if(!reader.Read() || reader.FieldCount!=13 || reader.IsDBNull(12) || reader.GetString(12)!=identity.Form || reader.IsDBNull(0) ||
             reader.IsDBNull(1) || reader.IsDBNull(2) || !SupportsForm(identity,reader.GetString(0)))
             throw new SqlWriteDependencyException("Нет точных допустимых реквизитов формы КС.");
         // Legacy ReadDetails/ReadSchema31Sections use the database collation.
@@ -126,6 +131,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         // with that projection's rules.
         if(!reader.IsDBNull(9) && (reader.IsDBNull(10) || reader.GetString(10)!=identity.Form))
             throw new SqlWriteDependencyException("Неоднозначный тег формы КС.");
+        tagId=reader.IsDBNull(9)?null:SqlInteger.ReadInt64(reader,9);
         var vat=reader.GetDouble(1);
         var rowsExact=reader.GetBoolean(2);
         if(!double.IsFinite(vat) || vat<0d || vat>100d ||
@@ -171,10 +177,11 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         var basis=ReadBasis(conn,tx,contract,act,token);
         if(basis.Identity.Form!=sheet.Form)
             throw new SqlWriteDependencyException("Форма отображённого акта изменилась.");
+        var protectedHeader=ReadProtectedHeader(conn,tx,basis.Identity,act,out var tagId,token);
         return new(basis.Identity,act,basis.Values,
             SqlActSignatureCommand.ProjectionDigest(info,details,sheet),info.Lines,
             SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,info.Lines,token),
-            ReadProtectedHeader(conn,tx,basis.Identity,act,token));
+            protectedHeader,tagId);
     }
 
     private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long act,CancellationToken token=default)
@@ -249,7 +256,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         RequirePersistedLines(original.NativeLinesDigest,
             SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,original.LineCount));
         RequirePersistedHeader(original.ProtectedHeaderDigest,
-            ReadProtectedHeader(conn,tx,persisted.Identity,act));
+            ReadProtectedHeader(conn,tx,persisted.Identity,act,out _));
         return new(intent,Changes(act,n,actual,discount is not null)
             .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
     }
