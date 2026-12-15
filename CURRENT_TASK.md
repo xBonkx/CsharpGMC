@@ -1,3 +1,5 @@
+15.12.2026 — S-01 R50.06 PARTIAL: review-only inventory сохраняет callers динамического DML и EXEC; прямой CSV и runtime не менялись. 8/8 source/JS checks, SDK/Roslyn/SQL/WPF не запускались; claim снят. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026 — **IN PROGRESS / ЗАНЯТО: R34.03 — s01-chat-fix-terminal-2155 (main)**; область: Fix в SqlServerShipments.cs, RequireFixedShipmentTerminal в WholeScope.cs, ShipmentFixAtomicSourceTests; не RemoveRows/Unfix и не движение вне ведомости.
 
 15.12.2026 — IN PROGRESS / CLAIM: R63.06 — s01-chat-service-entry-audit-2156; ветка main, область: штатные входы справочников, вложений, корзины, служебных записей (App/Core), статический аудит отсутствия обхода. Не резервировать чужие writer-маршруты.

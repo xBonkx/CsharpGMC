@@ -178,7 +178,8 @@ public static class Inventory
     {
         var owners = declarations.OrderBy(o => o.File, StringComparer.Ordinal).ThenBy(o => o.Line).ToArray();
         var seeds = direct.Where(m => m.Evidence.Any(e => e.Kind is "ExecuteNonQuery" or "BulkWrite" or
-            "SqlWriteLiteralCandidate" or "SchemaLiteralCandidate" or "ReviewedCliWriterCall"))
+            "SqlWriteLiteralCandidate" or "DynamicSqlWriteCandidate" or "SchemaLiteralCandidate" or
+            "SqlExecutionCandidate" or "ReviewedCliWriterCall"))
             .Select(m => (m.File, m.Owner, m.Line)).ToHashSet();
         var sameType = owners.Select((o, i) => (o, i)).ToLookup(x => (x.o.TypeKey, x.o.Name), x => x.i);
         var staticType = owners.Select((o, i) => (o, i)).Where(x => x.o.IsStatic)
