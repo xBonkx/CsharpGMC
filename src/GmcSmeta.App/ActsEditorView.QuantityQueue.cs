@@ -391,10 +391,27 @@ public partial class ActsEditorView
         static long Identity(KsRowVm row) => row.IsSection ? -row.SystemId : row.PositionId;
         var state = GridSelectionScope.CaptureState<KsRowVm>(ActGrid, Identity);
         var viewport = GridViewportOffsets.Capture(ActGrid);
+        var generation = _actLoadGeneration;
+        var sheet = _sheet;
+        var key = new ViewportKey(_connectionString, _contractId, _actId);
+        var search = SearchBox.Text;
+        var onlyAct = OnlyActToggle.IsChecked;
+        var onlyRest = OnlyRestToggle.IsChecked;
+        var visible = ActGrid.IsVisible;
         refresh();
-        GridSelectionScope.RestoreCellsAndCurrent(ActGrid, ActGrid.Items.OfType<KsRowVm>(),
-            state.Cells, Identity, state.CurrentId is 0 ? null : state.CurrentId, state.Column, currentFirst: true);
-        viewport?.Restore(ActGrid);
+        var source = _rows;
+        bool CurrentView() => IsLoaded && generation == _actLoadGeneration &&
+            _connectionString == key.Connection && _contractId == key.Document && _actId == key.Act &&
+            ReferenceEquals(_sheet, sheet) && source is not null && ReferenceEquals(_rows, source) &&
+            ReferenceEquals(ActGrid.ItemsSource, source) && ActGrid.IsVisible == visible &&
+            SearchBox.Text == search && OnlyActToggle.IsChecked == onlyAct && OnlyRestToggle.IsChecked == onlyRest &&
+            !GridEditInteraction.HasPendingEdit(ActGrid) && GridEditInteraction.EditingCellContent(ActGrid) is null;
+        if (!CurrentView()) return;
+        GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid, ActGrid.Items.OfType<KsRowVm>(),
+            state.Cells.Where(cell => cell.Id != 0).ToArray(), Identity,
+            state.CurrentId is { } id && id != 0 && state.Column is { } column ? (id, column) : null,
+            currentFirst: true, isCurrent: CurrentView);
+        if (CurrentView()) viewport?.Restore(ActGrid, CurrentView);
     }
 
     private void ShowQuantityRecovery(QuantitySession session, string failure, bool unknown)
