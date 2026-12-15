@@ -1,3 +1,7 @@
+15.12.2026 — IN PROGRESS / CLAIM: R58.03 — s01-r5803-redo1215 (main; ordinary undo/redo excludes unchanged/no-op local steps so redo cannot resurrect a no-op, SqlWriteUndoStep admission, undo/redo source/unit tests and docs; no other agents' writers, no live SQL/WPF/Pilot run).
+
+15.12.2026 — IN PROGRESS / CLAIM: R42.07 — s01-r4207-legal-delete-2248 (main; exact independent agreement deletion route inventory, agreement deletion admission and existing focused source checks; no DeleteContract/DeleteObject DML, copy/move or other agents' files).
+
 15.12.2026 — IN PROGRESS / CLAIM: R05.07 — s01-r0507-native-undo-2249 (main; ordinary exact native quantity/formula inverse and redo, existing SqlActQuantityCommand inverse and SqlActQuantityUndoRedoSourceTests/SqlActQuantityPeerEvidenceTests/SqlWriteUndoStepTests only; no shared UI receipts R56.02, no special/stage R06/R07 or structural R04 DML).
 
 15.12.2026 — R56.05 CLOSED (code/static only): единый exact ACK/terminal policy во всех 11 текущих scoped UI routes и protected Core owner; неизвестный COMMIT сверяется только по журналу, без replay, сохраняются pending и файлы. Код +112/-93, тесты +97/-28 (сумма commit diffs); 43/43 source checks, 25/25 JS decision vectors (не xUnit). SDK/checkout/live SQL/WPF/замеры недоступны; R56/SQL-CONCUR-01.15 PARTIAL, R71 открыт. [Доказательства и снятие claim](https://github.com/xBonkx/CsharpGMC/commit/9cdfb2ed704660a006a8c06e1de96bec0366f4ae). Рабочая БД/версия/релиз без изменений.
