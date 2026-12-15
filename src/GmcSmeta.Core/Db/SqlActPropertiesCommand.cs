@@ -73,9 +73,14 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
     }
 
     internal static Native ReadNative(SqlConnection conn,SqlTransaction tx,long contract,long act,
-        CancellationToken token=default)
+        CancellationToken token=default) =>
+        ReadNativeCore(conn,tx,contract,act,token,false,out _);
+
+    private static Native ReadNativeCore(SqlConnection conn,SqlTransaction tx,long contract,long act,
+        CancellationToken token,bool captureAmounts,out SqlActChargeOriginal header)
     {
-        var header=SqlActChargeOriginal.Read(conn,tx,contract,act,SqlActChargeField.Pnr,token,requireUnstaged:true);
+        header=SqlActChargeOriginal.ReadGroup(conn,tx,contract,act,[SqlActChargeField.Pnr],token,
+            requireUnstaged:true,captureUnselected:captureAmounts).Single();
         using var cmd=new SqlCommand("SELECT ds_no,ds_date,ds_extra FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0",conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contract;
@@ -155,7 +160,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var n=original.Native;
         var h=n.Identity;
-        var current=ReadNative(conn,tx,h.ContractId,n.ActId);
+        var current=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var beforeCharges);
         if(current!=n) throw new SqlWriteDependencyException("Реквизиты КС-2 изменились.");
         SqlServerKsContractScope.Scope? legal=null;
         SqlServerKsExplicitGroups.DraftTransferPlan? groupPlan=null;
@@ -179,11 +184,15 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Сохранение реквизитов не подтверждено.");
         if(groupPlan is not null)
             SqlServerKsExplicitGroups.PersistDraftTransfer(conn,tx,h.ContractId,n.ActId,edit.GroupTransfer!,groupPlan,32);
+        SqlServerActs.LogDraftEdit(conn,tx,n.ActId,h.ContractId,actualEdit);
         var after=SqlServerActs.ReadDetails(conn,n.ActId,transaction:tx,rehearsalSchema:32);
         if(after!= (before with { Number=edit.Number,Date=edit.Date,PeriodFrom=edit.PeriodFrom,PeriodTo=edit.PeriodTo,
             DsNo=edit.DsNo,DsDate=edit.DsDate,DsExtra=edit.DsExtra }))
             throw new InvalidDataException("Свойства или финансовые поля не совпали с подтверждённой операцией.");
-        var readback=ReadNative(conn,tx,h.ContractId,n.ActId);
+        var readback=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var afterCharges);
+        if(!afterCharges.Value.Equals(beforeCharges.Value) ||
+            !afterCharges.UnselectedAmounts.SequenceEqual(beforeCharges.UnselectedAmounts))
+            throw new SqlWriteDependencyException("Изменились точные финансовые суммы при сохранении реквизитов КС-2.");
         if(readback.DsNo!=edit.DsNo || readback.DsDate!=edit.DsDate || readback.DsExtra!=edit.DsExtra ||
             readback.Identity.ActNumber!=edit.Number || readback.Identity.Date!=edit.Date ||
             readback.Identity.From!=edit.PeriodFrom || readback.Identity.To!=edit.PeriodTo ||
@@ -194,7 +203,6 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         if(legal is not null && groupPlan is null)
             KsExplicitGroups.RequireSignedHistoryUnchanged(legal,
                 SqlServerKsContractScope.Read(conn,h.ContractId,32,transaction:tx,requireOverview:true));
-        SqlServerActs.LogDraftEdit(conn,tx,n.ActId,h.ContractId,actualEdit);
         var witnessed=actualEdit with { Number=readback.Identity.ActNumber,Date=readback.Identity.Date,
             PeriodFrom=readback.Identity.From,PeriodTo=readback.Identity.To,
             DsNo=readback.DsNo,DsDate=readback.DsDate,DsExtra=readback.DsExtra };
