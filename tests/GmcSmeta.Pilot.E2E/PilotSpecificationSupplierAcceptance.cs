@@ -61,10 +61,14 @@ internal static class PilotSpecificationSupplierAcceptance
             // The final journal trigger runs after the UPDATE. A supplier-only
             // plan is eligible, but its physical supplier and every untouched
             // native field must survive both the business DML and audit.
+            // work_cost starts NULL. Zero is a real manual override, not an
+            // equivalent value; both writers must roll it back with the receipt.
+            var zeroWorkCost = "UPDATE dbo.positions SET work_cost=0 WHERE id=" + id.ToString(CultureInfo.InvariantCulture);
             foreach (var mutation in new[] {
                 "UPDATE dbo.procurement SET supplier_id=NULL WHERE position_id=" + id.ToString(CultureInfo.InvariantCulture),
                 "UPDATE dbo.positions SET cost_note=CONCAT(cost_note,N' ') WHERE id=" + id.ToString(CultureInfo.InvariantCulture),
-                "UPDATE dbo.positions SET work_cost=123.25 WHERE id=" + id.ToString(CultureInfo.InvariantCulture)
+                "UPDATE dbo.positions SET work_cost=123.25 WHERE id=" + id.ToString(CultureInfo.InvariantCulture),
+                zeroWorkCost
             })
             {
                 RejectCollateralFault(p, contract, "excel_snapshot_v1", mutation,
@@ -93,12 +97,17 @@ internal static class PilotSpecificationSupplierAcceptance
             PilotRunner.Check(refusedUndo, "F61 Excel Undo refuses colleague change");
             using (var c = p.Conn())
                 PilotRunner.Execute(c, "UPDATE dbo.positions SET note=N'Ручное примечание' WHERE id=@id", ("@id", id));
-            RejectCollateralFault(p, contract, "excel_undo_v1",
+            foreach (var mutation in new[] {
                 "UPDATE dbo.procurement SET supplier_id=NULL WHERE position_id=" + id.ToString(CultureInfo.InvariantCulture),
-                () => SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), saved.Revision));
-            Verify(3, "plan");
-            PilotRunner.Check(!SqlServerExcelExistingUpdate.WasUndone(cs, contract, plan.OperationId()),
-                "Rejected collateral Undo must not leave an undo receipt");
+                zeroWorkCost
+            })
+            {
+                RejectCollateralFault(p, contract, "excel_undo_v1", mutation,
+                    () => SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), saved.Revision));
+                Verify(3, "plan");
+                PilotRunner.Check(!SqlServerExcelExistingUpdate.WasUndone(cs, contract, plan.OperationId()),
+                    "Rejected collateral Undo must not leave an undo receipt");
+            }
             // No replay of an already committed Undo is allowed.
             var undone = SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), saved.Revision);
             PilotRunner.Check(undone.Saved && undone.MergedConcurrentChanges, "Quantity undo with supplier and unrelated revision: " + undone.Error);

@@ -33,6 +33,46 @@ public sealed class ShipmentCommittedReadbackSourceTests
     }
 
     [Fact]
+    public void CommittedReadbackOwnsTheSelectionBeforeAndDuringPublication()
+    {
+        var loading = Source("ShipmentsPane.Loading.cs");
+        var reload = loading.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal);
+        var capture = loading.IndexOf("var readbackSelectionGeneration = _shipmentSelectionGeneration;", reload, StringComparison.Ordinal);
+        var disable = loading.IndexOf("IsEnabled = false;", loading.IndexOf("_building = true;", reload, StringComparison.Ordinal), StringComparison.Ordinal);
+        var read = loading.IndexOf("await Task.Run(() => ReadSnapshot", disable, StringComparison.Ordinal);
+        var fence = loading.IndexOf("readbackSelectionGeneration != _shipmentSelectionGeneration", read, StringComparison.Ordinal);
+        var publish = loading.IndexOf("PublishShipmentSnapshot(snapshot, gridState", read, StringComparison.Ordinal);
+        Assert.True(capture > reload && capture < disable && read > disable && fence > read && fence < publish);
+
+        var bind = loading[loading.IndexOf("bool CurrentBind()", publish, StringComparison.Ordinal)..];
+        Assert.Contains("CurrentVisit() && (scopedVisitCurrent is null ||", bind);
+        Assert.Contains("selectionGeneration == _shipmentSelectionGeneration && (Current?.Id ?? 0) == snapshot.ShipmentId", bind);
+    }
+
+    [Fact]
+    public void HiddenAndShownWithoutUnloadRetiresOnlyTheReceiptPublication()
+    {
+        var loading = Source("ShipmentsPane.Loading.cs");
+        var pane = Source("ShipmentsPane.xaml.cs");
+        var visibility = pane[pane.IndexOf("IsVisibleChanged +=", StringComparison.Ordinal)..
+            pane.IndexOf("Unloaded +=", StringComparison.Ordinal)];
+        Assert.Contains("++_receiptVisibilityGeneration;", visibility);
+        Assert.Contains("var receiptVisibility = _receiptVisibilityGeneration;", loading);
+        Assert.Contains("receiptVisibility == _receiptVisibilityGeneration", loading);
+        Assert.Contains("if (!ReceiptVisitCurrent()) return;", loading);
+        Assert.Contains("ReadAdmissionCurrent && ReceiptVisitCurrent() &&", loading);
+        Assert.Contains("!ReceiptVisitCurrent()) return;", loading);
+
+        var operation = pane[pane.IndexOf("private async Task RunOperationAsync", StringComparison.Ordinal)..];
+        var capture = operation.IndexOf("var receiptVisibility = _receiptVisibilityGeneration;", StringComparison.Ordinal);
+        var read = operation.IndexOf("await ReloadAsync(preserveStatus: true)", StringComparison.Ordinal);
+        var release = operation.IndexOf("_quantityBusy = false;", StringComparison.Ordinal);
+        var resume = operation.IndexOf("receiptVisibility != _receiptVisibilityGeneration", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && read > capture && release > read && resume > release);
+        Assert.Contains("ResumeShipmentReadIfNeeded();", operation[resume..]);
+    }
+
+    [Fact]
     public void UnknownWriteNeedsExplicitVerificationOnTheSameVisit()
     {
         var source = Source("ShipmentsPane.xaml.cs");

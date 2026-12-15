@@ -187,6 +187,7 @@ public partial class ShipmentsPane : UserControl
             }
             else
             {
+                ++_receiptVisibilityGeneration;
                 if (_scopedNonce is not null) ++_viewportGeneration;
                 StopScopedShipmentTimer();
                 CancelOrdinaryShipmentRead();
@@ -950,6 +951,7 @@ public partial class ShipmentsPane : UserControl
         }
         finally
         {
+            var receiptVisibility = _receiptVisibilityGeneration;
             try
             {
                 if (_shipmentReadback is not null)
@@ -973,6 +975,8 @@ public partial class ShipmentsPane : UserControl
                 // A reattach during the mandatory readback could not start a
                 // clean read while the operation owned the pane.
                 if (attachment != _attachmentGeneration) ResumeShipmentReadIfNeeded();
+                else if (_shipmentReadback is not null && receiptVisibility != _receiptVisibilityGeneration)
+                    ResumeShipmentReadIfNeeded();
             }
         }
     }

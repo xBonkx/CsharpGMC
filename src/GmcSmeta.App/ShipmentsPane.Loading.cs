@@ -17,6 +17,7 @@ public partial class ShipmentsPane
     // Keep write outcome and exact target on this pane, independently of the visible visit.
     private sealed record ShipmentReadback(long ShipmentId, string Message, bool Committed, bool MustMatchTarget = false);
     private ShipmentReadback? _shipmentReadback;
+    private long _receiptVisibilityGeneration;
 
     private static string ShipmentReadbackFailure(ShipmentReadback? readback, Exception ex) => readback is null
         ? "Не удалось загрузить выдачу: " + ex.Message + " · Нажмите «Обновить»."
@@ -316,6 +317,10 @@ public partial class ShipmentsPane
             return;
         }
         var readback = _shipmentReadback;
+        var readbackSelectionGeneration = _shipmentSelectionGeneration;
+        var receiptVisibility = _receiptVisibilityGeneration;
+        bool ReceiptVisitCurrent() => readback is null || (IsVisible &&
+            receiptVisibility == _receiptVisibilityGeneration && ReferenceEquals(readback, _shipmentReadback));
         var targetId = readback?.ShipmentId ?? requestedId ?? _resumeShipmentId ?? _shipmentId;
         if (!IsVisible && (!requiredReadback || readback is not null))
         {
@@ -362,6 +367,10 @@ public partial class ShipmentsPane
                 attachment != _attachmentGeneration || !IsLoaded ||
                 !IsVisible && (!requiredReadback || readback is not null)) return;
             if (nonce is not null && !ReferenceEquals(displayed, _scopedShipmentCursor)) return;
+            if (!ReceiptVisitCurrent()) return;
+            // Programmatic selection changes still raise events while controls are disabled.
+            // Retain the receipt; only a fresh read of its target may settle it.
+            if (readback is not null && readbackSelectionGeneration != _shipmentSelectionGeneration) return;
             if (!ReadAdmissionCurrent)
             {
                 _snapshotCanWrite = false;
@@ -391,7 +400,7 @@ public partial class ShipmentsPane
             if (!snapshot.ReusePublished && reusableRevision.Length > 0) ++_viewportGeneration;
             bool CurrentVisit() => !token.IsCancellationRequested &&
                 generation == _loadGeneration && attachment == _attachmentGeneration &&
-                IsLoaded && IsVisible && ReadAdmissionCurrent &&
+                IsLoaded && IsVisible && ReadAdmissionCurrent && ReceiptVisitCurrent() &&
                 ReferenceEquals(displayed, _scopedShipmentCursor);
             if (!PublishShipmentSnapshot(snapshot, gridState, targetId,
                     nonce is null && readback is null ? null : CurrentVisit)) return;
@@ -415,7 +424,7 @@ public partial class ShipmentsPane
         catch (Exception ex)
         {
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded ||
-                (readback is not null && !IsVisible)) return;
+                !ReceiptVisitCurrent()) return;
             _objectSnapshot = null;
             _snapshotCanWrite = false;
             _revision = "";
@@ -474,7 +483,7 @@ public partial class ShipmentsPane
             if (!CurrentVisit()) return false;
         }
         var selectionGeneration = _shipmentSelectionGeneration;
-        bool CurrentBind() => CurrentVisit() && (_scopedNonce is null ||
+        bool CurrentBind() => CurrentVisit() && (scopedVisitCurrent is null ||
             (selectionGeneration == _shipmentSelectionGeneration && (Current?.Id ?? 0) == snapshot.ShipmentId));
         if (!CurrentBind()) return false;
         if (!snapshot.ReusePublished)
