@@ -362,10 +362,11 @@ public partial class EstimateView
                 var displayed = _estimate;
                 var kind = _doc.Kind;
                 if (owner is null || displayed is null) return;
+                var stageGroupHint = _doc.IsStage || displayed.MoneyFromStages;
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
                     var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, owner);
-                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, cursor, ct);
+                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, cursor, ct, stageGroupHint);
                 }, token);
                 // Release the SQL Snapshot before CPU-heavy UI projection.
                 var prepared = await Task.Run(() =>
@@ -1846,7 +1847,8 @@ public partial class EstimateView
             {
                 var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
                 var fresh = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract,
-                    original.LegalOwner?.Kind ?? "kp", ct, includeTransportNote: true);
+                    original.LegalOwner?.Kind ?? "kp", ct, includeTransportNote: true,
+                    stageGroupHint: original.StageGroup);
                 if (!cursor.IsCompletedContinuationOf(displayed) || !original.SameTransportEvidence(fresh))
                     throw new SqlWriteDependencyException("Транспорт изменился. Обновите материалы.");
                 return SqlServerCostOperations.ReadSupplierCosts(conn, tx, contract, false, ct);
