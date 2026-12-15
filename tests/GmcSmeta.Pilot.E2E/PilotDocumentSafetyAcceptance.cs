@@ -116,6 +116,9 @@ internal static class PilotDocumentSafetyAcceptance
         // the intended marker (including a trailing space) or the KP owner header.
         ArchiveFault(true, $"UPDATE dbo.meta SET [value]=[value]+N' ' WHERE [key]=N'{key}';");
         ArchiveFault(true, $"UPDATE dbo.contracts SET name=N'Unexpected archive edit' WHERE id={kp};");
+        ArchiveFault(true, $"UPDATE dbo.meta SET [key]=[key]+N' ' WHERE [key]=N'{key}';");
+        ArchiveFault(true, $"UPDATE dbo.contracts SET note=N'Unexpected archive note' WHERE id={kp};");
+        ArchiveFault(true, $"UPDATE dbo.contracts SET smr_amount=ISNULL(smr_amount,0)+0.01 WHERE id={kp};");
         var originalRevision = p.Revision();
         PilotRunner.Check(SqlServerWorkspace.SetKpArchived(cs, kp, true, originalRevision), "Archive one KP");
         PilotRunner.Check(Data() == originalData, "Archive must not change any original rows");
@@ -138,6 +141,7 @@ internal static class PilotDocumentSafetyAcceptance
         PilotRunner.Check(!SqlServerWorkspace.SetKpArchived(cs, kp, true, p.Revision()) && State(p) == archivedState,
             "Repeated KP archive is no-op");
         ArchiveFault(false, $"INSERT dbo.meta ([key],[value]) VALUES (N'{key}',N'2000-01-01');");
+        ArchiveFault(false, $"UPDATE dbo.contracts SET transport_amount=ISNULL(transport_amount,0)+0.01 WHERE id={kp};");
         PilotRunner.Check(SqlServerWorkspace.SetKpArchived(cs, kp, false, p.Revision()), "Restore KP");
         PilotRunner.Check(Data() == originalData, "Restore must not change any original rows");
         using (var c = p.Conn())

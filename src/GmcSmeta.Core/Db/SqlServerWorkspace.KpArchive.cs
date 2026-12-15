@@ -72,7 +72,8 @@ public static partial class SqlServerWorkspace
         // Audit/metadata triggers can alter the marker after DML. Prove the
         // persisted owner, eligibility and exact value before acknowledging it.
         var after = ReadKpArchiveState(conn, tx, documentId, key, archived);
-        if (after != (before with { MarkerExists = archived, Marker = marker }))
+        if (after != (before with { MarkerExists = archived, Marker = marker, Header = after.Header }) ||
+            !before.Header.SequenceEqual(after.Header))
             throw new DBConcurrencyException("Состояние КП изменилось при архивировании.");
         tx.Commit();
         return true;
@@ -80,7 +81,7 @@ public static partial class SqlServerWorkspace
 
     private sealed record KpArchiveState(long ObjectId, string? Name, string Kind,
         long? StageOf, bool? StageRest, long? BaseContractId, bool? ObjectArchived,
-        bool? Locked, bool MarkerExists, string? Marker);
+        bool? Locked, bool MarkerExists, string? Marker, SqlWriteValue[] Header);
 
     private static KpArchiveState ReadKpArchiveState(SqlConnection conn, SqlTransaction tx,
         long documentId, string key, bool archive)
@@ -95,7 +96,10 @@ public static partial class SqlServerWorkspace
                 ? @",CASE WHEN EXISTS (SELECT 1 FROM dbo.contracts d WITH (UPDLOCK,HOLDLOCK)
                     WHERE d.stage_of=@id OR d.base_contract_id=@id) THEN 1 ELSE 0 END"
                 : ",0")
-            + @" FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
+            + @",c.number,c.[date],c.company_id,c.[order],c.stage_no,c.kp_phase,c.note,c.form,
+                 c.vat_rate,c.smr_mode,c.smr_percent,c.smr_amount,c.transport_amount,c.pnr_amount,
+                 c.transport_cost,c.transport_note,c.m2_mode,c.ks_site_part
+                 FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
                  JOIN dbo.objects o WITH (UPDLOCK,HOLDLOCK) ON o.id=c.object_id
                  LEFT JOIN dbo.meta km WITH (UPDLOCK,HOLDLOCK) ON km.[key]=@key
                  WHERE c.id=@id", conn, tx);
@@ -111,6 +115,15 @@ public static partial class SqlServerWorkspace
             throw new InvalidOperationException("КП связано с другим документом. Отдельное архивирование недоступно.");
         if (r.GetInt32(10) != 0)
             throw new InvalidOperationException("У КП есть связанные этапы или документы. Отдельное архивирование пока недоступно.");
+        // The indexed lookup uses database collation; its returned native key
+        // must still match exactly, including case and trailing spaces.
+        if (!r.IsDBNull(7) && !StringComparer.Ordinal.Equals(r.GetString(7), key))
+            throw new DBConcurrencyException("Не подтверждён точный ключ архива КП.");
+        // Capture existing header fields in the same query. Never compare a
+        // normalized display value or decimal-rounded financial projection.
+        var header = new SqlWriteValue[r.FieldCount - 11];
+        for (var i = 0; i < header.Length; i++)
+            header[i] = SqlWriteValue.From(r.IsDBNull(i + 11) ? null : r.GetValue(i + 11));
         var state = new KpArchiveState(SqlInteger.RequireInt64(r.GetValue(0)),
             r.IsDBNull(1) ? null : r.GetString(1), r.GetString(2),
             r.IsDBNull(3) ? null : SqlInteger.RequireInt64(r.GetValue(3)),
@@ -118,7 +131,7 @@ public static partial class SqlServerWorkspace
             r.IsDBNull(5) ? null : SqlInteger.RequireInt64(r.GetValue(5)),
             r.IsDBNull(6) ? null : Convert.ToBoolean(r.GetValue(6)),
             r.IsDBNull(9) ? null : Convert.ToBoolean(r.GetValue(9)),
-            !r.IsDBNull(7), r.IsDBNull(8) ? null : r.GetString(8));
+            !r.IsDBNull(7), r.IsDBNull(8) ? null : r.GetString(8), header);
         if (r.Read()) throw new DBConcurrencyException("Неоднозначное состояние архива КП.");
         return state;
     }
