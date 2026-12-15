@@ -21,7 +21,9 @@ public partial class AllContractActsWindow
 
     private bool HasGroupWriteSnapshot(SqlServerKsContractScope.Scope scope)=>
         _scopedNonce is null ? !string.IsNullOrWhiteSpace(scope.Revision) :
-        _scopedGroupEnabled && _scopedCursor is not null && ReferenceEquals(scope,_scopedBasis?.Scope) &&
+        _scopedGroupEnabled && _scopedBasis is { } basis && ReferenceEquals(scope,basis.Scope) &&
+        _scopedCursor is { IsPartial:false } displayed && displayed.ProtocolEpoch==basis.Epoch &&
+        (_scopedOverviewFeedCursor is null || _scopedOverviewFeedCursor.IsCompletedContinuationOf(displayed)) &&
         _pendingScopedGroup is null && _confirmedGroupReadback is null;
 
     // Existing tree mutation gate serializes dialogs and readback. Dispatch
@@ -39,27 +41,37 @@ public partial class AllContractActsWindow
             return;
         }
         if(_closed || !IsLoaded || !_mutating || !ReferenceEquals(scope,_scope) || !HasGroupWriteSnapshot(scope) ||
-            _scopedBasis is not { } basis || Window.GetWindow(this) is not { } owner)
+            _scopedBasis is not { } basis || _scopedCursor is not { } displayed ||
+            Window.GetWindow(this) is not { } owner)
             throw new InvalidOperationException("Снимок или окно КС-3 изменились.");
+        var observed=_scopedOverviewFeedCursor;
         _groupWriteOwner=owner;
         owner.Closing+=ProtectGroupWrite;
         try
         {
-            var command=await Task.Run(()=>build(basis));
+            var (command,prepared)=await Task.Run(()=>
+            {
+                var built=build(basis);
+                return (built,SqlWriteExecutor.Prepare(built.Intent,built));
+            });
             // Preparation can yield to navigation. Never dispatch against a detached
-            // tree or a different window whose closing is not guarded by this intent.
-            if(_closed || !IsLoaded || !_mutating || !ReferenceEquals(Window.GetWindow(this),owner) ||
-                !ReferenceEquals(scope,_scope) || !HasGroupWriteSnapshot(scope))
+            // tree or a different window, basis or journal generation.
+            if(_closed || !IsLoaded || !CanRead || !_mutating || !ReferenceEquals(Window.GetWindow(this),owner) ||
+                !ReferenceEquals(scope,_scope) || !ReferenceEquals(basis,_scopedBasis) ||
+                !ReferenceEquals(displayed,_scopedCursor) || !ReferenceEquals(observed,_scopedOverviewFeedCursor) ||
+                !HasGroupWriteSnapshot(scope) || prepared.Intent.ClientSessionId!=_groupSession ||
+                prepared.Intent.ProtocolEpoch!=displayed.ProtocolEpoch)
                 throw new InvalidOperationException("Снимок или окно КС-3 изменились.");
-            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
-            _pendingScopedGroup=prepared;
             var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(_groupSession,basis.Epoch,
                 c=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString,c))));
             SqlWriteExecutionResult? result=null;
             string? failure=null;
+            OrderedWriteGate.Ticket? reservation=null;
+            _pendingScopedGroup=prepared;
             try
             {
-                var ack=await queue.EnqueueScoped(prepared,_groupOrder.Reserve());
+                reservation=_groupOrder.Reserve();
+                var ack=await queue.EnqueueScoped(prepared,reservation);
                 result=ack.ScopedResult;
                 failure=ack.Error;
                 if(ack.UnknownCommit) result=null;
@@ -70,6 +82,18 @@ public partial class AllContractActsWindow
                     _pendingScopedGroup=null;
                     throw new InvalidOperationException(failure ?? "Операция КС-3 не отправлена.");
                 }
+            }
+            catch
+            {
+                // A failed reserve/pre-admission cannot be an unknown COMMIT.
+                // Release only an unused ticket; a transferred one belongs to
+                // the common queue until it drains.
+                if(reservation is null || !reservation.HasQueueAdmission)
+                {
+                    reservation?.DiscardIfUnused();
+                    _pendingScopedGroup=null;
+                }
+                throw;
             }
             finally { await queue.SealScopedAndDrainAsync(); }
             if(result is null || result.State==SqlWriteExecutionState.Unconfirmed)
