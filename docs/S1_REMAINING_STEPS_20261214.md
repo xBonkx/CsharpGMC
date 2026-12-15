@@ -570,7 +570,7 @@
   - [ ] R56.02 — Точная квитанция КС и этапов.
   - [ ] R56.03 — Точная квитанция закупок и выдачи.
   - [ ] R56.04 — Точная квитанция структурных и служебных операций.
-  - [ ] R56.05 — Восстановление неизвестного COMMIT и защита от автоматического повтора.
+  - [ ] R56.05 — Восстановление неизвестного COMMIT и защита от автоматического повтора. **В РАБОТЕ / CLAIM: main (s01-r56-05-terminal-recovery-1415; общий journal/executor unknown COMMIT recovery, existing targeted tests; не брать до освобождения).**
 
   - 15.12.2026 — R56.05 PARTIAL: [PR #124](https://github.com/xBonkx/CsharpGMC/pull/124), [main 1d8c410d](https://github.com/xBonkx/CsharpGMC/commit/1d8c410d7ecf073f21f187fd5305d4ef7823442c). Общая граница FIFO проверяет точный Target/Expected/Entered и изменившийся native Current для любого Conflict, а не только isolated continuation. Некорректный результат — Unconfirmed без чужого evidence, неизменяемый intent и неотправленный хвост сохранены, требуется сверка. Переиспользован существующий canonical binary target search, без SQL/новых буферов. 12 статических сверок, расширены 8 случаев существующих unit tests, не запускались: нет SDK. Прямой executor не менялся из-за активного PR #114; полный owner recovery и SQL/WPF остаются открыты. [Доказательства](SQL_CONCURRENCY_RECEIPTS_20261213.md). Галочки не изменены, рабочая БД/версия/релиз без изменений.
 
