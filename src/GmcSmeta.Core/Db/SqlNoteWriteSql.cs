@@ -117,6 +117,7 @@ internal static class SqlNoteWriteSql
                     if (!SqlPlainPositionRead.SameIdentity(original, actual))
                         throw new InvalidOperationException("Incomplete actual receipt.");
                     var ordinal = SqlPlainPositionRead.EstimateNoteBeforeOrdinal;
+                    budget.Charge(reader, ordinal);
                     var change = intent.Changes.Single();
                     if (!witness.Matches(reader, ordinal, change.Expected) || !change.Desired.Equals(actual.OriginalNote))
                         throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
@@ -130,6 +131,9 @@ internal static class SqlNoteWriteSql
                 while (reader.Read())
                 {
                     var id = reader.GetInt64(0);
+                    // Missing rows must remain incomplete receipts, not an
+                    // apparent conflict on the next otherwise valid row.
+                    while (index < intent.Changes.Count && intent.Changes[index].Target.Id < id) index++;
                     if (index >= intent.Changes.Count)
                         throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
                     var change = intent.Changes[index++];
