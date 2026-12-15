@@ -93,7 +93,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     internal Func<bool>? CanNavigate { get; set; }
     internal Func<bool>? CanMutate { get; set; }
     internal bool IsBusy => _loading || IsMutating;
-    internal bool IsMutating => _mutating || _pendingScopedGroup is not null;
+    internal bool IsMutating => _mutating || HasUnsettledScopedGroup;
     internal bool OwnedNavigationOnly { private get; set; }
     private bool CanUseTree => !_closed && !_loading && !IsMutating && _confirmedGroupReadback is null &&
         _scope is not null && CanNavigate?.Invoke() == true;
@@ -438,8 +438,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             : "Объединить КС-2…";
         MergePreviewButton.Visibility = selected.Length >= 2 ? Visibility.Visible : Visibility.Collapsed;
         TreePanel.IsEnabled = !_loading && !IsMutating && _confirmedGroupReadback is null;
-        RecoverGroupButton.Visibility=_pendingScopedGroup is not null ? Visibility.Visible : Visibility.Collapsed;
-        RecoverGroupButton.IsEnabled=_pendingScopedGroup is not null && !_loading && !_mutating;
+        RecoverGroupButton.Visibility=HasUnsettledScopedGroup ? Visibility.Visible : Visibility.Collapsed;
+        RecoverGroupButton.IsEnabled=HasUnsettledScopedGroup && !_loading && !_mutating;
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 

@@ -16,6 +16,7 @@ public partial class AllContractActsWindow
     private SqlWritePreparedCommand? _pendingScopedGroup;
     private (SqlKsGroupCommand Command, SqlWriteExecutionResult Result, SqlWriteFeedCursor? Cursor)? _confirmedGroupReadback;
     private Window? _groupWriteOwner;
+    private bool HasUnsettledScopedGroup => _pendingScopedGroup is not null || _confirmedGroupReadback is not null;
     internal SqlWriteFeedCursor? ScopedOverviewCursor=>_scopedCursor;
 
     private bool HasGroupWriteSnapshot(SqlServerKsContractScope.Scope scope)=>
@@ -93,6 +94,7 @@ public partial class AllContractActsWindow
         var matches=basis is not null && cursor?.IsCompletedContinuationOf(pending.Cursor)==true &&
             pending.Command.MatchesReadback(_groupSession,pending.Result,basis);
         _confirmedGroupReadback=null;
+        ReleaseGroupWriteOwner();
         if(matches) return "Запись КС-3 подтверждена; данные обновлены.";
         // Publish the current authoritative tree, but never navigate to the
         // assumed result of an older write if a peer or a restore superseded it.
@@ -104,12 +106,14 @@ public partial class AllContractActsWindow
     {
         if(!IsMutating) return;
         e.Cancel=true;
-        OverviewStatus.Text="Сначала подтвердите операцию КС-3.";
+        OverviewStatus.Text=_confirmedGroupReadback is not null
+            ? "SQL подтвердил КС-3. Сначала завершите сверку списка, не повторяйте операцию."
+            : "Сначала подтвердите операцию КС-3.";
     }
 
     private void ReleaseGroupWriteOwner()
     {
-        if(_pendingScopedGroup is not null) return;
+        if(HasUnsettledScopedGroup) return;
         if(_groupWriteOwner is not null) _groupWriteOwner.Closing-=ProtectGroupWrite;
         _groupWriteOwner=null;
     }
