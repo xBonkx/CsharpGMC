@@ -104,6 +104,24 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("SqlRootPositionInsertCommand or SqlExcelAppendCommand", load);
         Assert.Contains("_scopedExcelAppendOriginal = loaded.ExcelAppendOriginal", Read("EstimateView.xaml.cs"));
         Assert.Contains("excel.ReadReceiptValues(conn, tx, ct)", Read("EstimateView.ScopedStructure.cs"));
+        // Marker and ordinary duplicate-import audit keys must agree after DML/audit.
+        var adapter = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlExcelAppendCommand.cs"));
+        var apply = adapter.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var writeMarker = adapter.IndexOf("WriteMarker(conn, tx, sectionIds, digest);", apply, StringComparison.Ordinal);
+        var proof = adapter.IndexOf("ReadMarker(conn, tx, default)", writeMarker, StringComparison.Ordinal);
+        var receipt = adapter.IndexOf("return new(intent,", proof, StringComparison.Ordinal);
+        Assert.True(apply >= 0 && writeMarker > apply && proof > writeMarker && receipt > proof);
+        var marker = adapter[adapter.IndexOf("private (string Sections, string Digest) ReadMarker(", StringComparison.Ordinal)..];
+        Assert.Contains("SELECT details,entity_id,object_id,entity,action FROM dbo.change_log", marker);
+        Assert.Contains("!reader.NextResult()", marker);
+        Assert.Contains("keys.ToHashSet(StringComparer.OrdinalIgnoreCase)", marker);
+        Assert.Contains("!string.Equals(detail, key, StringComparison.Ordinal) || !seen.Add(key)", marker);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 1) != original.Identity.ContractId", marker);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 2) != original.Identity.ObjectId", marker);
+        Assert.Contains("seen.Count != expected.Count || reader.NextResult()", marker);
+        Assert.Contains("var marker = ReadMarker(conn, tx, token);", marker);
+        var limit = marker.IndexOf("reader.GetChars(0, 0, null, 0, 0) > MaxSections * 22 + 256", StringComparison.Ordinal);
+        Assert.True(limit >= 0 && limit < marker.IndexOf("var details = reader.GetString(0);", StringComparison.Ordinal));
         var route = Read("EstimateView.Import.Structured.cs");
         Assert.Contains("ReferenceEquals(original, _scopedExcelAppendOriginal)", route);
         var scoped = route.IndexOf("if (nonce is not null)", StringComparison.Ordinal);
