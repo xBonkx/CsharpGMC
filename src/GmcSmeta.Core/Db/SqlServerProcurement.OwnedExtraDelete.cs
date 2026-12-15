@@ -37,7 +37,7 @@ public static partial class SqlServerProcurement
                     throw new SqlWriteDependencyException("Удаление дополнительных закупок ещё не допущено.");
             }
             var contract = displayed.ContractId;
-            var owner = ReadExtraDeleteOwner(conn, tx, contract, ct, allowIndependentStage: true);
+            var owner = ReadIndependentExtraDeleteOwner(conn, tx, contract, ct);
             var identity = owner.Identity;
             if (identity.ProtocolEpoch != cursor.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола закупок.");
@@ -74,10 +74,23 @@ public static partial class SqlServerProcurement
         (before with { Flags = Array.Empty<string>() }) == (current with { Flags = Array.Empty<string>() }) &&
         before.Flags.SequenceEqual(current.Flags, StringComparer.Ordinal);
 
+    private static SqlSectionIdentity ReadExtraDeleteOwner(SqlConnection conn, SqlTransaction tx, int contract,
+        CancellationToken token, bool allowIndependentStage = false)
+    {
+        using var cmd = new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        var identity = SqlSectionIdentity.ReadOwned(reader, contract, token);
+        if (reader.NextResult() || (!allowIndependentStage && identity.StageOf is not null))
+            throw new SqlWriteDependencyException("Удаление связанных строк этапа требует отдельного атомарного маршрута.");
+        return identity;
+    }
+
     internal sealed record ExtraDeleteOwner(SqlSectionIdentity Identity, SqlWriteValue StageTarget);
 
-    private static ExtraDeleteOwner ReadExtraDeleteOwner(SqlConnection conn, SqlTransaction tx, int contract,
-        CancellationToken token, bool allowIndependentStage = false)
+    private static ExtraDeleteOwner ReadIndependentExtraDeleteOwner(SqlConnection conn, SqlTransaction tx, int contract,
+        CancellationToken token)
     {
         using var cmd = new SqlCommand(SqlSectionOrderOriginal.IndependentExtraDeleteIdentitySql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
@@ -87,8 +100,8 @@ public static partial class SqlServerProcurement
         if (reader.FieldCount != 16 || reader.GetName(15) != "stage_sum" || !reader.Read())
             throw new SqlWriteDependencyException("Не подтверждён владелец дополнительных закупок.");
         var identity = SqlSectionIdentity.ReadOwnedRow(reader, contract, 0);
-        var stageTarget = SqlWriteValue.From(reader.IsDBNull(15) ? null : reader.GetDouble(15));
-        if (reader.Read() || reader.NextResult() || (!allowIndependentStage && identity.StageOf is not null))
+        var stageTarget = SqlWriteValue.From(reader.IsDBNull(15) ? null : (object)reader.GetDouble(15));
+        if (reader.Read() || reader.NextResult())
             throw new SqlWriteDependencyException("Удаление связанных строк этапа требует отдельного атомарного маршрута.");
         token.ThrowIfCancellationRequested();
         return new(identity, stageTarget);
@@ -361,7 +374,7 @@ public static partial class SqlServerProcurement
             RequireIntent(intent);
             var contract = checked((int)identity.ContractId);
             RequireExtraDeleteNoCascades(conn, tx);
-            if (ReadExtraDeleteOwner(conn, tx, contract, default, allowIndependentStage: true) != owner ||
+            if (ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner ||
                 !InspectExtras(conn, tx, contract, plan.Select(p => p.Decision.PositionId).ToArray()).SequenceEqual(plan) ||
                 ReadExtraDeleteProof(conn, tx, contract, plan, default, procurementIds).Digest != proof ||
                 !ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(originalOrders))
@@ -376,7 +389,7 @@ public static partial class SqlServerProcurement
         internal void VerifyTerminalDeletion(SqlConnection conn, SqlTransaction tx)
         {
             var contract = checked((int)identity.ContractId);
-            if (ReadExtraDeleteOwner(conn, tx, contract, default, allowIndependentStage: true) != owner ||
+            if (ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner ||
                 !ReadExtraOrders(conn, tx, contract, systems, default).SequenceEqual(expectedOrders) ||
                 !ExtraDeletionAbsent(conn, tx, ids, default, procurementIds))
                 throw new InvalidDataException("После записи квитанции не подтверждены удаление, порядок или владелец.");
