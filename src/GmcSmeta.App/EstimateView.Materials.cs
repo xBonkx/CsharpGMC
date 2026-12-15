@@ -140,8 +140,14 @@ public partial class EstimateView
         _ => null
     };
 
-    private bool CanEditScopedMaterialsCell(MaterialsRow row, string column) =>
-        ScopedMaterialsField(column) is { } field && ScopedMaterialsTargets(row, field) is not null;
+    private sealed record ScopedMaterialsEditor(MaterialsRow Row, DataGridColumn Column, string Field,
+        ScopedCells Originals, SqlWriteFeedCursor Cursor, string Nonce, int Contract, long[] Ids, string Input);
+    private ScopedMaterialsEditor? _scopedMaterialsEditor;
+
+    private static string ScopedMaterialsInput(MaterialsRow row, string field) => field switch
+    {
+        "qty" => row.QtyRaw, "price" => row.PriceRaw, "cost_note" => row.NoteText, _ => row.CostRaw
+    };
 
     // One admission/target planner at both edit start and commit. A group
     // represents every matching top position, not just its visible children.
@@ -245,17 +251,23 @@ public partial class EstimateView
         return ids;
     }
 
-    private bool TrySubmitScopedMaterialsCell(MaterialsRow row, string column, string input)
+    private bool TrySubmitScopedMaterialsCell(ScopedMaterialsEditor editor, MaterialsRow row,
+        DataGridColumn column, string input)
     {
-        if (ScopedMaterialsField(column) is not { } field ||
-            ScopedMaterialsTargets(row, field) is not { } ids ||
-            _scopedReadNonce is not { } nonce || _scopedMaterialsCells is not { } originals)
+        if (!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column) ||
+            !ReferenceEquals(editor.Originals, _scopedMaterialsCells) ||
+            editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce ||
+            editor.Contract != _contractId || ScopedMaterialsField(column.Header?.ToString() ?? "") != editor.Field ||
+            !string.Equals(editor.Input, ScopedMaterialsInput(row, editor.Field), StringComparison.Ordinal) ||
+            ScopedMaterialsTargets(row, editor.Field) is not { } ids || !ids.SequenceEqual(editor.Ids))
             return false;
+        var field = editor.Field;
+        var nonce = editor.Nonce;
+        var originals = editor.Originals;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
-        if (input == (field switch { "qty" => row.QtyRaw, "price" => row.PriceRaw, "cost_note" => row.NoteText, _ => row.CostRaw }))
-            return true;
-        var validation = MaterialsEditPolicy.Validate(column, input);
+        if (input == editor.Input) return true;
+        var validation = MaterialsEditPolicy.Validate(column.Header?.ToString() ?? "", input);
         if (!validation.Handled || !validation.Allowed)
         {
             if (validation.Error is { } error) SetStatus(error, true);
@@ -1055,12 +1067,21 @@ public partial class EstimateView
     // ------------------------------------------------------------------ editing
     private void MaterialsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
-        if (_scopedReadNonce is not null)
+        _scopedMaterialsEditor = null;
+        if (_scopedReadNonce is { } nonce)
         {
-            e.Cancel = e.Row.Item is not MaterialsRow scopedRow ||
-                !CanEditScopedMaterialsCell(scopedRow, e.Column.Header?.ToString() ?? "");
-            if (!e.Cancel && e.Row.Item is MaterialsRow { IsGroup: true } group)
-                SetStatus($"Изменение группы: все {group.MemberIds.Length} позиций, включая скрытые фильтром.", false);
+            if (e.Row.Item is not MaterialsRow scopedRow ||
+                ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
+                ScopedMaterialsTargets(scopedRow, field) is not { } ids ||
+                _scopedMaterialsCells is not { } originals || _scopedMaterialsCursor is not { } cursor)
+            {
+                e.Cancel = true;
+                return;
+            }
+            _scopedMaterialsEditor = new(scopedRow, e.Column, field, originals, cursor, nonce, _contractId,
+                ids, ScopedMaterialsInput(scopedRow, field));
+            if (scopedRow.IsGroup)
+                SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
             return;
         }
         if (!MaterialsCellReady || e.Row.Item is not MaterialsRow row)
@@ -1139,12 +1160,14 @@ public partial class EstimateView
                 GridEditInteraction.FinishIdleRowEdit(grid);
             FlushMaterialsCellFilter();
         }));
+        var scoped = _scopedMaterialsEditor;
+        _scopedMaterialsEditor = null;
         if (e.EditAction != DataGridEditAction.Commit) return;
-        if (_scopedReadNonce is not null)
+        if (scoped is not null || _scopedReadNonce is not null)
         {
-            e.Cancel = e.Row.Item is not MaterialsRow scopedRow ||
+            e.Cancel = scoped is null || e.Row.Item is not MaterialsRow scopedRow ||
                 MaterialsEditorTextBox(e.EditingElement) is not { } scopedEditor ||
-                !TrySubmitScopedMaterialsCell(scopedRow, e.Column.Header?.ToString() ?? "", scopedEditor.Text);
+                !TrySubmitScopedMaterialsCell(scoped, scopedRow, e.Column, scopedEditor.Text);
             return;
         }
         if (!MaterialsCellReady) { e.Cancel = true; return; }
