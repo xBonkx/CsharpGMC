@@ -120,8 +120,9 @@ public sealed class EstimateKeyboardRouteSourceTests
             "VisualAncestor<Button>(hit)", "GridEditInteraction.HasActiveCellEditor(EstimateGrid)",
             "IsSystem: true, IsVirtual: false", "ReferenceEquals(EstimateGrid.CurrentItem, section)",
             "ReferenceEquals(EstimateGrid.SelectedItem, section)", "EstimateGrid.SelectedItems.Count != 1",
-            "!IsRealCommandRow(section)", "!CanAppendImport(_serverRevision)" })
+            "!IsRealCommandRow(section)" })
             Assert.Contains(guard, route);
+        Assert.Matches(@"!\(_scopedReadNonce is not null && _estimate is \{ \} scopedDocument\s*\? ScopedStructureReady\(scopedDocument, new\[\] \{ section \}, reorder: false\)\s*:\s*CanAppendImport\(_serverRevision\)\)", route);
         Assert.Contains("e.Handled = true;", route);
         Assert.Contains("RenameSection_Click(EstimateGrid, e);", route);
         var dispatch = source.IndexOf("if (TryRenameSectionOnDoubleClick(e)) return;", end, StringComparison.Ordinal);
