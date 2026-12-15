@@ -13,7 +13,8 @@ public partial class MainWindow
         if (!SqlWritesEnabled || _sqlConnectionString is not { } connection || _startupClosed) return;
         if (_peopleWorkspace is null)
         {
-            var view = new PeopleView(connection, legacyAdmission: () => SqlWritesEnabled);
+            var view = new PeopleView(connection, legacyAdmission: () =>
+                !_startupClosed && SqlWritesEnabled && connection == _sqlConnectionString);
             view.CloseRequested += ClosePeopleWorkspace;
             _peopleWorkspace = view;
             PeopleWorkspaceHost.Content = view;
