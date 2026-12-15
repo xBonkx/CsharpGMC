@@ -89,21 +89,44 @@ internal static class SqlNoteWriteSql
         // OUTPUT is pre-trigger evidence. Only the deleted value belongs in
         // the witness table; confirm the persisted target after UPDATE and
         // audit triggers in the same transaction, including no-op members.
-        var actualJoin = SqlPlainPositionWriteIdentity.FinalJoin(originals[0].Schema32Fixture,
-            field is not ("cost_note" or "cost_color"), originals[0].Schema32Fixture);
-        if (originals[0].EstimateNoteOnly)
-            actualJoin += " " + SqlPlainPositionRead.EstimateNoteFinalEligibility;
-        sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}] FROM @actual a {actualJoin} ORDER BY a.id;");
+        var estimateNoteOnly = originals[0].EstimateNoteOnly;
+        if (estimateNoteOnly)
+            sql.AppendLine(SqlPlainPositionRead.EstimateNoteReceiptSql());
+        else
+        {
+            var actualJoin = SqlPlainPositionWriteIdentity.FinalJoin(originals[0].Schema32Fixture,
+                field is not ("cost_note" or "cost_color"), originals[0].Schema32Fixture);
+            sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}] FROM @actual a {actualJoin} ORDER BY a.id;");
+        }
         command.CommandText = sql.ToString();
         using var reader = command.ExecuteReader();
         return new SqlWriteReceipt(intent, Actual());
 
         IEnumerable<SqlWriteAppliedChange> Actual()
         {
-            while (reader.Read())
-                yield return new(new(SqlWriteEntity.Position, reader.GetInt64(0), field),
-                    SqlWriteValue.From(reader.IsDBNull(1) ? null : reader.GetValue(1)),
-                    SqlWriteValue.From(reader.IsDBNull(2) ? null : reader.GetValue(2)));
+            if (estimateNoteOnly)
+            {
+                var original = originals.Single(); // only a single-cell note can use this route
+                if (reader.Read())
+                {
+                    if (reader.GetInt32(10) != 0) throw new InvalidDataException("Unexpected note receipt ordinal.");
+                    var budget = new SqlFeedProjectionBudget();
+                    var actual = SqlPlainPositionRead.ReadEstimateNoteOriginal(reader,
+                        original.ContractId, original.PositionId, budget);
+                    if (!SqlPlainPositionRead.SameIdentity(original, actual))
+                        throw new InvalidOperationException("Incomplete actual receipt.");
+                    var ordinal = SqlPlainPositionRead.EstimateNoteBeforeOrdinal;
+                    budget.Charge(reader, ordinal);
+                    yield return new(new(SqlWriteEntity.Position, original.PositionId, field),
+                        SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal)), actual.OriginalNote);
+                }
+                if (reader.Read()) throw new InvalidDataException("Ambiguous note receipt.");
+            }
+            else
+                while (reader.Read())
+                    yield return new(new(SqlWriteEntity.Position, reader.GetInt64(0), field),
+                        SqlWriteValue.From(reader.IsDBNull(1) ? null : reader.GetValue(1)),
+                        SqlWriteValue.From(reader.IsDBNull(2) ? null : reader.GetValue(2)));
             if (reader.NextResult()) throw new InvalidDataException("Unexpected guarded note mutation result.");
         }
     }
