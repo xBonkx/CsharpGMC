@@ -1037,7 +1037,7 @@ internal static class SqlSchema32ActChargeChecks
         // A rollback-only rehearsal of the same positional graph with a
         // real exact tag and historical work price. The ordinary fixture
         // is restored even if the terminal journal is deliberately faulty.
-        foreach(var fault in new[]{"","ds","transport","noop-ds"})
+        foreach(var fault in new[]{"","ds","transport","noop-ds","hidden-line"})
         {
             var setup=Formula(PosGraph(),session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,3m,"=1+2",false));
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -1068,6 +1068,25 @@ internal static class SqlSchema32ActChargeChecks
             SqlServerDatabase.SyncActWork(conn,tx,[positionalAct]);
             SqlActQuantityCommand.Original SpecialGraph()=>SqlActQuantityCommand.Read(conn,tx,signedContract,
                 positionalAct,posIds,fullFormulaScope:true,captureUnselectedCharges:true);
+            if(fault=="hidden-line")
+            {
+                // A foreign physical line with zero work does not change the
+                // rounded SMR. It must still be rejected by complete membership.
+                using var foreign=new SqlCommand("""
+                    INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
+                    VALUES(@act,@foreign,1,N'',0,0);
+                    """,conn,tx);
+                foreign.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+                foreign.Parameters.Add("@foreign",SqlDbType.BigInt).Value=positions.Single();
+                foreign.ExecuteNonQuery();
+                var refused=false;
+                try { _=SpecialGraph(); }
+                catch(SqlWriteDependencyException ex) when(ex.Message=="Incomplete native special-form work graph.")
+                { refused=true; }
+                Check(refused,"Zero-work foreign act line was hidden by the positional aggregate.");
+                tx.Rollback();
+                continue;
+            }
             var specialBefore=SpecialGraph();
             Check(specialBefore.Header.Identity.SpecialForm is {Rules:"{\"round_rows\":true}"} &&
                 specialBefore.SpecialWork?.DsNo.Equals(SqlWriteValue.From("QA "))==true &&
@@ -1079,16 +1098,28 @@ internal static class SqlSchema32ActChargeChecks
                 fault=="noop-ds"?SqlActQuantityCommand.NativeAmount(specialRow.Quantity):3m,
                 fault=="noop-ds"?specialRow.Formula:"=1+2",false));
             Enter(special);
-            Check(special.RequiresTerminalGraph,"Special positional command bypassed terminal graph.");
+            Check(special.RequiresTerminalGraph &&
+                special.PrepareScope(special.Intent).TryGetMode(new(SqlWriteEntity.Tag,
+                    specialBefore.Header.Identity.SpecialForm!.Id,SqlWriteScopeRole.Identity),out var formLock) &&
+                formLock==SqlWriteLockMode.Shared,"Special positional command bypassed terminal graph or tag fence.");
             if(fault=="noop-ds")
                 Check(special.Intent.Changes.All(change=>change.Expected.Equals(change.Desired)),
                     "Expected a true positional no-op for the journal fault.");
             if(fault.Length==0)
             {
+                // Transaction-local proof must preserve independent DS text
+                // written after the displayed graph, not reject it as stale.
+                using(var drift=new SqlCommand("UPDATE dbo.acts SET ds_no=N'QA peer ' WHERE id=@act;",conn,tx))
+                {
+                    drift.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+                    drift.ExecuteNonQuery();
+                }
+                var specialCurrent=SpecialGraph();
+                Check(specialCurrent.SpecialWork!=specialBefore.SpecialWork,"Missing independent DS fixture drift.");
                 var receipt=special.ApplyAndRecord(conn,tx,special.Intent);
                 var after=SpecialGraph();
                 Check(after.PositionalSmr?.Equals(SqlWriteValue.From(18.75d))==true &&
-                    after.SpecialWork==specialBefore.SpecialWork &&
+                    after.SpecialWork==specialCurrent.SpecialWork &&
                     after.Header.Value.Equals(specialBefore.Header.Value) &&
                     receipt.Changes.Any(change=>change.Target==specialBefore.SmrTarget &&
                         change.After.Equals(SqlWriteValue.From(18.75d))),
@@ -1102,8 +1133,8 @@ internal static class SqlSchema32ActChargeChecks
                 var restored=SpecialGraph();
                 Check(restored.Rows.SequenceEqual(specialBefore.Rows) &&
                     Equals(restored.PositionalSmr,specialBefore.PositionalSmr) &&
-                    restored.SpecialWork==specialBefore.SpecialWork &&
-                    restored.Header.UnselectedAmounts.SequenceEqual(specialBefore.Header.UnselectedAmounts),
+                    restored.SpecialWork==specialCurrent.SpecialWork &&
+                    restored.Header.UnselectedAmounts.SequenceEqual(specialCurrent.Header.UnselectedAmounts),
                     "Special positional inverse lost native work, peer charges or DS.");
             }
             else
@@ -1116,7 +1147,11 @@ internal static class SqlSchema32ActChargeChecks
                 trigger.ExecuteNonQuery();
                 var rejected=false;
                 try { _=special.ApplyAndRecord(conn,tx,special.Intent); }
-                catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException)
+                catch(SqlWriteDependencyException ex) when(fault!="transport" &&
+                    ex.Message=="Special-form work changed native DS requisites.")
+                { rejected=true; }
+                catch(InvalidDataException ex) when(fault=="transport" &&
+                    ex.Message=="Quantity graph changed an unjournaled financial amount.")
                 { rejected=true; }
                 Check(rejected,"Special positional journal fault was not rejected: "+fault);
             }
