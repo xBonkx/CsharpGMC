@@ -104,8 +104,11 @@ public partial class ActsEditorView
         finally { _openingScopedCreation=false; }
     }
 
+    private bool _openingScopedDeletion;
+
     private async Task DeleteScopedActAsync(object sender)
     {
+        if(_openingScopedDeletion) return;
         var target=CaptureReadCommand(sender);
         var basis=_scopedInputs?.Deletion;
         if(!ScopedDeleteCanSubmit || target is null || basis is null || Current is not { } act) return;
@@ -113,14 +116,18 @@ public partial class ActsEditorView
             ReferenceEquals(basis,_scopedInputs?.Deletion) && !ScopedChargeHasPendingInput() &&
             !GridEditInteraction.HasPendingEdit(ActGrid);
         if(!CurrentTarget()) return;
+        _openingScopedDeletion=true;
         try
         {
             var extras=basis.HasExtras
-                ? await SqlActLifecycleCommand.CaptureDeletionExtrasAsync(target.ConnectionString,target.ScopedNonce!,basis)
+                ? await SqlActLifecycleCommand.CaptureDeletionExtrasAsync(target.ConnectionString,target.ScopedNonce!,basis,
+                    displayedCursor:target.ScopedCursor)
                 : null;
             if(!CurrentTarget()) return;
             var group=basis.Header.Identity.ExplicitGroup;
-            var membership=group is null ? "" : $"\nАкт будет удалён из сохранённой КС-3 № {group}.";
+            var membership=group is null
+                ? basis.LegalScope is null ? "" : "\nАкт будет исключён из сохранённого порядка КС-3."
+                : $"\nАкт будет удалён из сохранённой КС-3 № {group}.";
             if(extras is not null)
                 membership+=$"\nДоппозиции: {extras.Ids.Count}. Общие позиции останутся в других актах.";
             if(!StyledMessageBox.ConfirmDelete(System.Windows.Window.GetWindow(this),"Удаление КС-2",
@@ -130,7 +137,8 @@ public partial class ActsEditorView
             var command=SqlActLifecycleCommand.DeleteOwnedSchema32(target.ScopedNonce!,basis,Guid.NewGuid(),_scopedSession,extras);
             await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),$"Удаление КС-2 № {act.Number}");
         }
-        catch(Exception ex) { SetStatus("Удаление КС-2: "+ex.Message,true); }
+        catch(Exception ex) { if(IsCurrentReadCommand(target)) SetStatus("Удаление КС-2: "+ex.Message,true); }
+        finally { _openingScopedDeletion=false; }
     }
 
     // Sole existing creation path: same SQL operation, access checks, commit
