@@ -83,7 +83,9 @@ public partial class LettersWindow : Window
         try
         {
             RequireLegacyAdmission();
-            _archive = await Task.Run(() => new LettersArchive(_connectionString, SavedRoot()));
+            var archive = await Task.Run(() => new LettersArchive(_connectionString, SavedRoot()));
+            RequireLegacyAdmission();
+            _archive = archive;
         }
         catch (Exception error)
         {
@@ -100,12 +102,12 @@ public partial class LettersWindow : Window
     private void SetControls()
     {
         ActionPanel.IsEnabled = LetterList.IsEnabled = _ready && !_busy && LegacyAdmissionCurrent;
-        SearchBox.IsEnabled = StatusFilter.IsEnabled = RefreshButton.IsEnabled = !_busy && _archive is not null;
+        SearchBox.IsEnabled = StatusFilter.IsEnabled = RefreshButton.IsEnabled = !_busy && _archive is not null && LegacyAdmissionCurrent;
     }
 
     private void RequestRefresh(bool immediate = false)
     {
-        if (_closed || _busy || _archive is null) return;
+        if (_closed || _busy || _archive is null || !LegacyAdmissionCurrent) return;
         ++_generation;
         _listReadCancellation?.Cancel();
         _ready = false;
@@ -132,11 +134,11 @@ public partial class LettersWindow : Window
     // immediately; a timer coalesces rapid changes before the next request.
     private async Task RefreshAsync()
     {
-        if (_closed || _busy || _reading || _archive is null) return;
+        if (_closed || _busy || _reading || _archive is null || !LegacyAdmissionCurrent) return;
         _reading = true;
         try
         {
-            while (_refreshRequested && !_closed && !_busy)
+            while (_refreshRequested && !_closed && !_busy && LegacyAdmissionCurrent)
             {
                 _refreshRequested = false;
                 var generation = _generation;
@@ -151,6 +153,7 @@ public partial class LettersWindow : Window
                 {
                     var letters = await Task.Run(() => archive.Sql.ListAsync(query, status, token, Belongs), token);
                     if (_closed || token.IsCancellationRequested || generation != _generation || !ReferenceEquals(archive, _archive)) continue;
+                    if (!LegacyAdmissionCurrent) continue;
                     LetterList.ItemsSource = letters;
                     LetterList.SelectedItem = letters.FirstOrDefault(x => x.Id == selectedId);
                     ArchivePath.Text = "Отдельный архив файлов: " + archive.Root +
