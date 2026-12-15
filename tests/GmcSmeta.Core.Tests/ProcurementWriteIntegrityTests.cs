@@ -255,7 +255,9 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("FROM dbo.movements WHERE position_id IN (", source);
         Assert.Contains("FROM dbo.shipment_lines WHERE position_id IN (", source);
         Assert.Contains("reader.GetName(0) != \"gmc_extra_absent\"", source);
-        Assert.Contains("reader.GetInt32(0) != 1 || reader.Read() || reader.NextResult()", source);
+        Assert.Contains("absent is not (0 or 1) || reader.Read() || reader.NextResult()", source);
+        Assert.Contains("if (absent == 0) return false;", source);
+        Assert.Contains("ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default)", source);
         Assert.Contains("p.system_id=@sys AND sy.contract_id=@contract", source);
         Assert.Contains("delete_referential_action<>0", source);
         Assert.Contains("WHERE ch.parent_id=p.id", source);
@@ -309,9 +311,14 @@ public sealed class ProcurementWriteIntegrityTests
             params SqlServerProcurement.BuyRow[] rows) =>
             new(new(rows, [], "", DateTime.Today), next,
                 System.Collections.Immutable.ImmutableDictionary<(long, SqlProcurementField), SqlProcurementFieldOriginal>.Empty,
-                null, 7, true, true);
+                null, 7, true, true) { ConfirmedExtraDeletion = (command.Intent.OperationId, true) };
         var next = new SqlWriteFeedCursor(epoch, 6, 2, 1);
         Assert.True(command.MatchesReadback(Snapshot(next, row), session, ack));
+        Assert.False(command.MatchesReadback(Snapshot(next, row) with { ConfirmedExtraDeletion = null }, session, ack));
+        Assert.False(command.MatchesReadback(Snapshot(next, row) with
+            { ConfirmedExtraDeletion = (Guid.NewGuid(), true) }, session, ack));
+        Assert.False(command.MatchesReadback(Snapshot(next, row) with
+            { ConfirmedExtraDeletion = (command.Intent.OperationId, false) }, session, ack));
         Assert.False(command.MatchesReadback(Snapshot(next, row with { PositionOrder = 1 }), session, ack));
         Assert.False(command.MatchesReadback(Snapshot(next, row, row with { PositionId = 10 }), session, ack));
         Assert.False(command.MatchesReadback(Snapshot(new(Guid.NewGuid(), 6, 2, 1), row), session, ack));
