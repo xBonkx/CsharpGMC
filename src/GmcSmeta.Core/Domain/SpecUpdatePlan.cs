@@ -228,7 +228,7 @@ public static class SpecUpdatePlan
                 var source = sourceRows?[0];
                 changes.Add(new SpecUpdateChange(source is not null ? "move_in" : "add", newer,
                     row.Name, row.Unit, null, row.Quantity, source?.Price ?? 0,
-                    source?.Id, sourceRows?.Select(p => p.Id).ToArray() ?? Array.Empty<long>(),
+                    null, sourceRows?.Select(p => p.Id).ToArray() ?? Array.Empty<long>(),
                     movedFrom is not null ? oldNames[movedFrom] : "", "", row.Order));
             }
             unchanged[newer] = same;
