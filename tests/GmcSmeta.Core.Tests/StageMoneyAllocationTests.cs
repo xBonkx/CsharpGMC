@@ -77,6 +77,16 @@ public sealed class StageMoneyAllocationTests
         SqlStageTargetCommand.StageMoney[] signedGroup = [parent, selected, signed, rest];
         SqlServerStages.RequireAllocationMoney(1, touched, signedGroup, signedGroup, []);
         Assert.Throws<InvalidDataException>(() => SqlServerStages.RequireAllocationMoney(1, touched, signedGroup, signedGroup, plans));
+        Assert.Throws<InvalidDataException>(() => SqlServerStages.RequireAllocationMoney(1, touched, signedGroup,
+            [parent, selected with { Smr = V(0d) }, signed, rest], []));
+
+        var systemsParent = parent with { Mode = V("systems") };
+        var systemsPlan = selectedPlan with { Smr = null,
+            Header = selectedPlan.Header with { FullMode = systemsParent.Mode } };
+        var systemsRestPlan = restPlan with { Smr = null,
+            Header = restPlan.Header with { FullMode = systemsParent.Mode } };
+        SqlServerStages.RequireAllocationMoney(1, touched, [systemsParent, selected, peer, rest],
+            [systemsParent, Saved(selected, systemsPlan), peer, Saved(rest, systemsRestPlan)], [systemsPlan, systemsRestPlan]);
     }
 
     [Fact]
@@ -151,6 +161,12 @@ public sealed class StageMoneyAllocationTests
         var rest = stages.IndexOf("SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify, deferredMoney: deferred);", refresh, StringComparison.Ordinal);
         var verify = stages.IndexOf("VerifyRefreshedStageMoney(conn, tx, fullId, chunk);", refresh, StringComparison.Ordinal);
         Assert.True(refresh >= 0 && rest > refresh && verify > rest);
+        var allocation = Source("SqlStageAllocationCommand.cs");
+        var before = allocation.IndexOf("allocationMoney: beforeMoney", StringComparison.Ordinal);
+        var apply = allocation.IndexOf("SqlServerStages.ApplyScopedAllocations(", before, StringComparison.Ordinal);
+        var after = allocation.IndexOf("allocationMoney: afterMoney", apply, StringComparison.Ordinal);
+        var groupProof = allocation.IndexOf("SqlServerStages.RequireAllocationMoney(", after, StringComparison.Ordinal);
+        Assert.True(before >= 0 && apply > before && after > apply && groupProof > after);
         Assert.Contains("ApplyStageMoneyRefresh(conn, tx, fullId, [plan], verify: true)", source);
         var money = Source("SqlServerStages.Money.cs");
         Assert.Contains("ReadStageSmrMany(conn, tx, [(stageId, mode)])", money);
