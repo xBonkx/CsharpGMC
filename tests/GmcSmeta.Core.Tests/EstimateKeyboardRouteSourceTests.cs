@@ -258,7 +258,8 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("\"summary\" => (SummarySearch, SummaryGrid)", source);
         Assert.Contains("GridSearchShortcut.TryFocus(target.Search, target.Grid,", source);
         var shared = Source("GridSearchShortcut.cs");
-        Assert.Contains("GridEditInteraction.IsEditorInput(focusedElement)", shared);
+        Assert.Contains("!ReferenceEquals(search, focusedElement) && GridEditInteraction.IsEditorInput(focusedElement)", shared);
+        Assert.Contains("search is not { IsVisible: true, IsEnabled: true, IsKeyboardFocused: true }", shared);
         Assert.Contains("search is not { IsVisible: true, IsEnabled: true }", shared);
         Assert.Contains("GridEditInteraction.HasActiveCellEditor(grid)", shared);
         Assert.Contains("search.SelectAll();", shared);

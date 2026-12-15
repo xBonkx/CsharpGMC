@@ -46,6 +46,11 @@ internal static class GridSearchShortcutChecks
                     target.Search.IsKeyboardFocused && target.Search.SelectionLength == target.Search.Text.Length,
                     target.Search.Text + ": visible search did not get focus and select all");
 
+                target.Search.Select(0, 0);
+                Require(GridSearchShortcut.TryFocus(target.Search, target.Grid, target.Search) &&
+                    target.Search.IsKeyboardFocused && target.Search.SelectionLength == target.Search.Text.Length,
+                    target.Search.Text + ": repeat Ctrl+F did not reselect the visible search");
+
                 Require(editor.Focus(), "could not focus existing editor");
                 Require(!GridSearchShortcut.TryFocus(target.Search, target.Grid, editor) && editor.IsKeyboardFocused,
                     "search stole focus from an editor");
