@@ -348,6 +348,8 @@ internal static class SqlSchema32FinancialFieldsChecks
         Refuse<SqlWriteDependencyException>(()=>Article(A(signedContract),SqlTotalsArticle.PnrAmount,20m));
         SaveA(Article(A(signedContract),SqlTotalsArticle.PnrCost,20m));
         AV(SqlTotalsArticle.PnrCost,20d,signedContract);
+        AV(SqlTotalsArticle.PnrAmount,100d);
+        AV(SqlTotalsArticle.TransportAmount,200d);
         AV(SqlTotalsArticle.SmrAmount,300d);
         AV(SqlTotalsArticle.TransportCost,120d);
         Pass("s1_schema32_nine_direct_articles_preserve_smr_mode_and_signature");
@@ -356,10 +358,16 @@ internal static class SqlSchema32FinancialFieldsChecks
         SetP(SqlProcurementField.Note,"peer after articles");
         var articleUndo=articles.CreateInverse(session,articleAck,Guid.NewGuid());
         var articleUndone=SaveA(articleUndo);
+        AV(SqlTotalsArticle.PnrAmount,aOriginal.Value(SqlTotalsArticle.PnrAmount).Value);
+        AV(SqlTotalsArticle.TransportAmount,aOriginal.Value(SqlTotalsArticle.TransportAmount).Value);
+        AV(SqlTotalsArticle.SmrAmount,aOriginal.Value(SqlTotalsArticle.SmrAmount).Value);
         AV(SqlTotalsArticle.TransportCost,aOriginal.Value(SqlTotalsArticle.TransportCost).Value);
         PV(SqlProcurementField.Note,"peer after articles");
         var articleRedo=articleUndo.CreateInverse(session,articleUndone,Guid.NewGuid());
         var articleRedone=SaveA(articleRedo);
+        AV(SqlTotalsArticle.PnrAmount,100d);
+        AV(SqlTotalsArticle.TransportAmount,200d);
+        AV(SqlTotalsArticle.SmrAmount,300d);
         AV(SqlTotalsArticle.TransportCost,120d);
         Pass("s1_schema32_article_undo_redo_preserves_foreign_procurement");
 
