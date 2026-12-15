@@ -137,10 +137,11 @@ public static class SqlServerAttachments
         return (context, entries.AsReadOnly());
     }
 
-    private static string EntrySelect(bool legacy = false) =>
+    private static string EntrySelect(bool legacy = false, bool includeOwner = false) =>
         "SELECT id,name,path,size,COALESCE(added_by,'')," +
         (legacy ? "COALESCE(added_at,GETDATE())" : "added_at") +
-        ",COALESCE(note,''),COALESCE(role,''),COALESCE(is_primary,0) FROM dbo.attachments";
+        ",COALESCE(note,''),COALESCE(role,''),COALESCE(is_primary,0)" +
+        (includeOwner ? ",contract_id" : "") + " FROM dbo.attachments";
 
     private static Entry ReadEntry(DbDataReader reader) =>
         new(SqlInteger.ReadInt64(reader, 0), reader.GetString(1), reader.GetString(2),
@@ -161,6 +162,8 @@ public static class SqlServerAttachments
             while (reader.Read())
             {
                 var row = ReadEntry(reader);
+                if (SqlInteger.ReadInt64(reader, 9) != contractId)
+                    throw new SqlWriteDependencyException("Вложение перемещено в другой документ.");
                 if (!entries.TryAdd(row.Id, row))
                     throw new InvalidDataException("Повторный ID вложения.");
             }
@@ -168,7 +171,7 @@ public static class SqlServerAttachments
         }
         if (includePrimary)
         {
-            using var primary = new SqlCommand(EntrySelect() +
+            using var primary = new SqlCommand(EntrySelect(includeOwner: true) +
                 " WITH (HOLDLOCK) WHERE contract_id=@c AND is_primary=1", conn, tx);
             Read(primary);
         }
@@ -177,7 +180,8 @@ public static class SqlServerAttachments
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
             for (var i = 0; i < batch.Length; i++)
                 cmd.Parameters.Add("@id" + i, SqlDbType.BigInt).Value = batch[i];
-            cmd.CommandText = EntrySelect() + " WITH (UPDLOCK) WHERE contract_id=@c AND id IN (" +
+            // The physical ID is global. A moved row is not a deleted row.
+            cmd.CommandText = EntrySelect(includeOwner: true) + " WITH (UPDLOCK) WHERE id IN (" +
                 string.Join(",", Enumerable.Range(0, batch.Length).Select(i => "@id" + i)) + ")";
             Read(cmd);
         }

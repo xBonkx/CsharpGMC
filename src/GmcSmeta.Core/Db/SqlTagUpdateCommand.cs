@@ -134,7 +134,7 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
         {
             var created=ApplyTagCreate(conn,tx,desired);
             LogTagLifecycle(conn,tx,created,"create",CreationDetails);
-            if(ReadCreatedTagId(conn,tx,CreationDetails)!=created.Id)
+            if(ReadCreatedTagId(conn,tx,CreationDetails)!=created.Id || ReadTagForWrite(conn,tx,created.Id)!=created)
                 throw new SqlWriteDependencyException("Журнал не подтвердил ID нового тега.");
             var change=intent.Changes.Single();
             return new(intent,[new(change.Target,SqlWriteValue.From(null),
@@ -144,17 +144,81 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
         {
             ApplyTagDelete(conn,tx,original,objects);
             LogTagLifecycle(conn,tx,original,"delete",original.Name);
-            // Common DML has proved the exact before/after values and absence of the tag.
+            // Recheck the physical IDs and all cleared references after audit triggers.
+            RequireDeletedTagPostimage(conn,tx);
+            // Common DML and the final postimage have proved the complete deletion.
             return new(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         }
         var actual=SqlServerWorkspaceReferenceWrites.ApplyTagUpdate(conn,tx,original,desired);
-        if(actual!=original) LogTagUpdate(conn,tx,actual);
+        if(actual!=original)
+        {
+            LogTagUpdate(conn,tx,actual);
+            actual=ReadTagForWrite(conn,tx,original.Id);
+            if(actual!=desired)
+                throw new SqlWriteDependencyException("После аудита изменились значения тега.");
+        }
         return new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
             SqlWriteValue.From(change.Target.Field switch
             {
                 "name"=>actual.Name, "rules"=>actual.Rules, "note"=>actual.Note,
                 _=>throw new InvalidOperationException("Unexpected tag field.")
             }))));
+    }
+
+    // The scoped schema requires compatibility >=130. Carry the exact bounded
+    // object IDs, not a count or a second lookup by the old tag key.
+    private void RequireDeletedTagPostimage(SqlConnection conn,SqlTransaction tx)
+    {
+        using var cmd=new SqlCommand("""
+            SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.tags WHERE id=@id OR [key]=@key)
+                OR EXISTS(SELECT 1 FROM dbo.contracts WHERE form=@key)
+                OR EXISTS(SELECT 1 FROM dbo.objects WHERE form=@key)
+                OR EXISTS(SELECT 1 FROM OPENJSON(@objects) WITH (id bigint '(string connection,SqlWriteExecutionResult result,
+        CancellationToken token=default)
+    {
+        SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connection,FixtureNonce,(conn,tx,ct)=>
+        {
+            // The original COMMIT is already proved by its receipt. Capture
+            // an independent current snapshot even if journal history changed.
+            var next=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            long? created=null;
+            if(operation==Operation.Create && next.IsCompletedContinuationOf(cursor))
+            {
+                try { created=ReadCreatedTagId(conn,tx,CreationDetails,ct); }
+                catch(SqlWriteDependencyException) { /* missing/ambiguous marker: do not select a guessed ID */ }
+            }
+            return new Snapshot(next,SqlServerWorkspaceNavigation.ReadTags(conn,tx,ct),created);
+        },token);
+    }
+
+    internal (bool Matches,long? SelectedId) AssessReadback(Snapshot snapshot,SqlWriteExecutionResult result)
+    {
+        SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result);
+        if(!snapshot.Cursor.IsCompletedContinuationOf(cursor)) return (false,null);
+        if(operation==Operation.Delete)
+            return (!snapshot.Rows.Any(r=>r.Id==original.Id),null);
+        long? id=operation==Operation.Create ? snapshot.CreatedId : original.Id;
+        if(id is null) return (false,null);
+        var row=snapshot.Rows.SingleOrDefault(r=>r.Id==id);
+        if(row is null || (operation==Operation.Create ?
+            (TagValues.FromDisplayed(row) with { Id=0,Key="" }) != desired :
+            TagValues.FromDisplayed(row)!=desired))
+            return (false,null);
+        return (true,id);
+    }
+}
+) x
+                    LEFT JOIN dbo.objects o ON o.id=x.id
+                    WHERE o.id IS NULL OR o.form IS NULL OR DATALENGTH(o.form)<>0)
+                THEN 0 ELSE 1 END;
+            """,conn,tx);
+        cmd.Parameters.Add("@id",System.Data.SqlDbType.BigInt).Value=original.Id;
+        cmd.Parameters.Add("@key",System.Data.SqlDbType.NVarChar,32).Value=original.Key;
+        cmd.Parameters.Add("@objects",System.Data.SqlDbType.NVarChar,-1).Value=
+            System.Text.Json.JsonSerializer.Serialize(objects.Select(o=>o.Id));
+        if(SqlInteger.RequireInt64(cmd.ExecuteScalar())!=1)
+            throw new SqlWriteDependencyException("После аудита не подтверждено полное снятие тега.");
     }
 
     internal Task<Snapshot> CaptureReadbackAsync(string connection,SqlWriteExecutionResult result,

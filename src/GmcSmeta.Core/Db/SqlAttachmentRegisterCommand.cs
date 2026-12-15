@@ -141,8 +141,22 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
             if (offsets.Count != 0 || reader.NextResult())
                 throw new InvalidDataException("Неполная регистрация вложений.");
         }
+        var finalContext = SqlServerAttachments.ReadContext(conn, tx, contractId);
+        if (finalContext.Archived || finalContext.ObjectId != objectId ||
+            !string.Equals(finalContext.Folder, objectFolder, StringComparison.Ordinal))
+            throw new SqlWriteDependencyException("Карточка, владелец или папка вложений изменились после записи.");
         if (!actual.SequenceEqual(expected))
             throw new InvalidDataException("SQL не подтвердил точные данные вложений.");
+        if (signed)
+        {
+            // Preserve the complete prior signed-primary set, not just the
+            // flags of the newly inserted files.
+            using var primary = new SqlCommand(SqlServerAttachments.SignedPrimaryIdsSql(" WITH (HOLDLOCK)"), conn, tx);
+            primary.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
+            using var reader = primary.ExecuteReader();
+            SqlServerAttachments.RequireSignedPrimaryIds(reader,
+                primaryIds.Length == 0 ? new[] { ids[0] } : primaryIds);
+        }
         var change = intent.Changes.Single();
         return new(intent, [new(change.Target, SqlWriteValue.From(null),
             SqlWriteValue.From(SqlActSignatureCommand.Digest(actual)))]);

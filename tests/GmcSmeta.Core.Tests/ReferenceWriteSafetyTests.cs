@@ -157,6 +157,20 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("CaptureDeleteOwnedSchema32Async",scoped);
         Assert.Contains("CaptureReadbackAsync",scoped);
         Assert.Contains("SqlActLifecycleCommand.CreationMarker",scoped);
+        var apply=scoped[scoped.IndexOf("public SqlWriteReceipt Apply",StringComparison.Ordinal)..
+            scoped.IndexOf("internal Task<Snapshot> CaptureReadbackAsync",StringComparison.Ordinal)];
+        Assert.True(apply.IndexOf("LogTagLifecycle(conn,tx,created",StringComparison.Ordinal) <
+            apply.IndexOf("ReadTagForWrite(conn,tx,created.Id)!=created",StringComparison.Ordinal));
+        Assert.True(apply.IndexOf("LogTagLifecycle(conn,tx,original",StringComparison.Ordinal) <
+            apply.IndexOf("RequireDeletedTagPostimage(conn,tx);",StringComparison.Ordinal));
+        Assert.True(apply.IndexOf("LogTagUpdate(conn,tx,actual)",StringComparison.Ordinal) <
+            apply.IndexOf("actual=ReadTagForWrite(conn,tx,original.Id)",StringComparison.Ordinal));
+        Assert.Contains("if(actual!=desired)",apply);
+        Assert.Contains("dbo.tags WHERE id=@id OR [key]=@key",apply);
+        Assert.Contains("dbo.contracts WHERE form=@key",apply);
+        Assert.Contains("dbo.objects WHERE form=@key",apply);
+        Assert.Contains("LEFT JOIN dbo.objects o ON o.id=x.id",apply);
+        Assert.Contains("o.id IS NULL OR o.form IS NULL OR DATALENGTH(o.form)<>0",apply);
         Assert.Contains("SqlWriteEntity.Object",scoped);
         Assert.Contains("current != original",scoped);
         Assert.True(ui.IndexOf("pending.Command.AssessReadback(fresh, result)",StringComparison.Ordinal) <

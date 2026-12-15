@@ -87,6 +87,27 @@ public sealed class SqlServerAttachmentIsolationTests
     }
 
     [Fact]
+    public void ScopedAttachmentReceiptChecksPhysicalOwnerAndFinalPrimarySet()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        string Source(string file)=>File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db",file));
+        var helper=Source("SqlServerAttachments.cs");
+        Assert.Contains("EntrySelect(includeOwner: true) + \" WITH (UPDLOCK) WHERE id IN (\"",helper);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 9) != contractId",helper);
+        var metadata=Source("SqlAttachmentMetadataCommand.cs");
+        Assert.True(metadata.IndexOf("var finalContext =",StringComparison.Ordinal) >
+            metadata.IndexOf("SqlServerAttachments.ApplyRole(conn",StringComparison.Ordinal));
+        Assert.Contains("finalContext.Archived || finalContext.ObjectId != objectId",metadata);
+        var register=Source("SqlAttachmentRegisterCommand.cs");
+        Assert.Contains("!string.Equals(finalContext.Folder, objectFolder, StringComparison.Ordinal)",register);
+        Assert.Contains("primaryIds.Length == 0 ? new[] { ids[0] } : primaryIds",register);
+        Assert.True(register.IndexOf("var finalContext =",StringComparison.Ordinal) >
+            register.IndexOf("SqlServerAttachments.ApplyRegistration(conn",StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ScopedRoleAndDeleteIntentsBindOnlyAffectedMetadataAndProtectPrimary()
     {
         const string nonce = "abcdef0123456789abcdef0123456789";

@@ -120,6 +120,9 @@ internal sealed class SqlAttachmentMetadataCommand : ISqlWriteAdapter
             SqlServerAttachments.ApplyDelete(conn, tx, contractId, selected);
         else
             SqlServerAttachments.ApplyRole(conn, tx, contractId, selected[0], signed, primary);
+        var finalContext = SqlServerAttachments.ReadContext(conn, tx, contractId);
+        if (finalContext.Archived || finalContext.ObjectId != objectId)
+            throw new SqlWriteDependencyException("Владелец вложений изменился после записи.");
         var actualAfter = SqlServerAttachments.ReadMutationEntries(conn, tx, contractId, affected, includePrimary);
         if (!actualAfter.SequenceEqual(after))
             throw new InvalidDataException("SQL не подтвердил точные изменения вложений.");
