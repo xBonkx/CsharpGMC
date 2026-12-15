@@ -1,0 +1,69 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ContractDeleteTerminalProofTests
+{
+    [Fact]
+    public void ContractDeletionProvesSavedTargetAndTerminalScopeAfterLastWrite()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerWorkspace.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var route = File.ReadAllText(Path.Combine(root!.FullName, relative))
+            .Split("public static void DeleteContract(", StringSplitOptions.None)[1]
+            .Split("private static void Execute(", StringSplitOptions.None)[0];
+        var owner = route.IndexOf("expectedOwner != info.ObjectId", StringComparison.Ordinal);
+        var trash = route.IndexOf("var trashId = SqlServerTrash.KeepContract", StringComparison.Ordinal);
+        var deleted = route.IndexOf("RequireSingleDeletion(conn, tx, \"contracts\", contractId)", StringComparison.Ordinal);
+        var bump = route.IndexOf("BumpRevision(conn, tx);", StringComparison.Ordinal);
+        var proof = route.IndexOf("VerifyContractDeletion(conn, tx, contractId, trashId, info)", StringComparison.Ordinal);
+        var commit = route.IndexOf("CommitDeletion(tx);", StringComparison.Ordinal);
+        Assert.True(owner >= 0 && owner < trash && trash < deleted && deleted < bump && bump < proof && proof < commit);
+        Assert.Contains("SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved", route);
+        var readback = File.ReadAllText(Path.Combine(root.FullName,
+            "src/GmcSmeta.Core/Db/SqlServerWorkspace.DeletePreview.cs"));
+        Assert.Contains("WHERE t.id=@trash", readback);
+        Assert.Contains("o.id=@object AND o.archived=0", readback);
+        Assert.Contains("WHERE c.id=@id", readback);
+        Assert.Contains("WHERE c.stage_of=@id", readback);
+        Assert.Contains("WHERE c.base_contract_id=@id", readback);
+        foreach (var table in new[] {"systems","acts","smr_costs","attachments","spec_revisions","price_history"})
+            Assert.Contains($"FROM dbo.{table} WHERE contract_id=@id",readback);
+    }
+
+    [Fact]
+    public void ExactTrashAndNoLinkedRootRowsPass()
+    {
+        using var row = Row();
+        SqlServerWorkspace.RequireContractDeletionProof(row, 19, "Contract", "Object");
+    }
+
+    [Theory]
+    [InlineData(0, 20L)]
+    [InlineData(1, "object")]
+    [InlineData(2, "contract")]
+    [InlineData(3, "Object ")]
+    [InlineData(4, null)]
+    [InlineData(4, 0L)]
+    [InlineData(5, false)]
+    public void DifferentTrashOrSurvivingCoveredScopeCannotConfirm(int column, object? mutation)
+    {
+        using var row = Row(column,mutation);
+        Assert.Throws<DBConcurrencyException>(() =>
+            SqlServerWorkspace.RequireContractDeletionProof(row, 19, "Contract", "Object"));
+    }
+
+    private static DataTableReader Row(int column=-1, object? mutation=null)
+    {
+        object?[] values=[19L,"contract","Contract","Object",100L,true];
+        if(column>=0) values[column]=mutation;
+        var table=new DataTable();
+        for(var i=0;i<values.Length;i++) table.Columns.Add(new DataColumn("c"+i,typeof(object)));
+        table.Rows.Add(values);
+        return table.CreateDataReader();
+    }
+}

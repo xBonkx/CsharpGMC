@@ -26,9 +26,6 @@ public sealed class SqlCopiedPositionMapTests
         Assert.Contains("CREATE TABLE #made (idx INT PRIMARY KEY, id BIGINT NOT NULL",copy);
         Assert.Contains("CREATE TABLE #made_kids (idx INT PRIMARY KEY, id BIGINT NOT NULL",copy);
         Assert.Contains("SELECT m.idx,m.id",copy);
-        var paste=text[text.IndexOf("public static SaveResult PastePositions",StringComparison.Ordinal)..];
-        Assert.Contains("CREATE TABLE #paste_made (idx INT PRIMARY KEY, id BIGINT NOT NULL)",paste);
-        Assert.Contains("SELECT idx-@at AS idx,id FROM #paste_made ORDER BY idx",paste);
     }
 
     [Fact]

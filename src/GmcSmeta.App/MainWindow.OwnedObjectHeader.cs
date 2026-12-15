@@ -263,9 +263,16 @@ public partial class MainWindow
         if(result is {HasConsistentEvidence:true} &&
             (result.State==SqlWriteExecutionState.ConfirmedFenced || !queriedJournal && result.State==SqlWriteExecutionState.Rejected))
         {
-            if (pending.Direction!=0 && result.State==SqlWriteExecutionState.Rejected &&
-                result.Conflict?.MatchesIntent(command.Intent)==true)
+            if (pending.Direction!=0 && pending.HistorySource is { } history &&
+                HeaderHistoryOwner(history,pending.Connection,pending.Nonce,pending.ObjectId) &&
+                pending.Cursor.IsCompletedContinuationOf(history.Cursor) &&
+                command.IsRejectedHistoryEvidence(result))
+            {
                 ClearOwnedObjectHeaderHistory(pending);
+                _objectHeaderPending=null;
+                StatusText.Text="Реквизиты или тип объекта изменились. Отмена или повтор не выполнены, история сброшена.";
+                return;
+            }
             _objectHeaderPending=null;
             var input=command.Intent.Changes.Count==1
                 ? " Введённое имя: "+command.Intent.Changes[0].Desired.Value : "";

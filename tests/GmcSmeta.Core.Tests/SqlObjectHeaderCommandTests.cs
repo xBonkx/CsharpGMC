@@ -1,6 +1,7 @@
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Xunit;
+using Header = GmcSmeta.Core.Db.SqlServerWorkspace.SqlObjectHeaderCommand;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -69,5 +70,35 @@ public sealed class SqlObjectHeaderCommandTests
         Assert.Equal("new",change.Desired.Value);
         Assert.Null(cmd.Intent.Changes.Single(c=>c.Target.Field=="address").Desired.Value);
         Assert.Equal(" customer ",cmd.Intent.Changes.Single(c=>c.Target.Field=="customer").Desired.Value);
+    }
+
+    [Fact]
+    public void FullHeaderInverseHistoryRejectsOnlyExactFieldOrNativeTagEvidence()
+    {
+        var tag=new Header.TagEvidence("custom","Name","Rules",21);
+        var epoch=Guid.NewGuid();
+        var owner=Guid.NewGuid();
+        var nonce=Guid.NewGuid().ToString("N");
+        var basis=new Header.Basis(epoch,42,["old",null,null,null,null,"custom"],tag,tag);
+        var command=Header.Create(nonce,basis,new ObjectProperties("new","","","","","custom"),
+            Guid.NewGuid(),owner,preserveUnchangedDisplay:true);
+        var recorded=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var inverse=command.CreateInverse(owner,recorded,Guid.NewGuid());
+        var name=inverse.Intent.Changes.Single(c=>c.Target.Field=="name");
+        var conflict=new SqlWriteConflict(name.Target,name.Expected,SqlWriteValue.From("peer"),name.Desired,false);
+        var tagError=nameof(Header.TagEvidenceChangedException);
+        Assert.True(inverse.IsRejectedHistoryEvidence(new(SqlWriteExecutionState.Rejected,conflict:conflict)));
+        Assert.True(inverse.IsRejectedHistoryEvidence(new(SqlWriteExecutionState.Rejected,errorType:tagError)));
+        Assert.False(inverse.IsRejectedHistoryEvidence(new(SqlWriteExecutionState.Rejected,
+            conflict:conflict with { Target=new(SqlWriteEntity.Object,43,"name") })));
+        Assert.False(inverse.IsRejectedHistoryEvidence(new(SqlWriteExecutionState.Rejected,errorType:tagError,sqlErrorNumber:1205)));
+        Assert.False(inverse.IsRejectedHistoryEvidence(new(SqlWriteExecutionState.Rejected,errorType:nameof(SqlWriteDependencyException))));
+        Assert.False(inverse.IsRejectedHistoryEvidence(new(SqlWriteExecutionState.ConfirmedFenced)));
+        Assert.False(inverse.IsRejectedHistoryEvidence(new(SqlWriteExecutionState.Unconfirmed,errorType:tagError)));
+
+        var cursor=new SqlWriteFeedCursor(epoch,10,2,123);
+        var rename=Header.CreateRename(nonce,new(cursor,42,"old"),"new",Guid.NewGuid(),owner);
+        Assert.False(rename.IsRejectedHistoryEvidence(new(SqlWriteExecutionState.Rejected,errorType:tagError)));
     }
 }
