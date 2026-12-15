@@ -9,11 +9,12 @@ public sealed class SqlWriteBurstPolicyTests
     {
         public string Kind => "probe";
         internal int Preparations;
+        internal bool BorrowPaletteBudget;
         public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
         {
             Preparations++;
             return new(intent.Changes.Select(c => new SqlWriteScopeRequest(
-                new(c.Target.Entity, c.Target.Id, SqlWriteScopeRole.Field, c.Target.Field), SqlWriteLockMode.Exclusive)));
+                new(c.Target.Entity, c.Target.Id, SqlWriteScopeRole.Field, c.Target.Field), SqlWriteLockMode.Exclusive)), BorrowPaletteBudget);
         }
         public void Validate(SqlConnection c, SqlTransaction t, SqlWriteIntent intent) => throw new InvalidOperationException();
         public SqlWriteReceipt Apply(SqlConnection c, SqlTransaction t, SqlWriteIntent intent) => throw new InvalidOperationException();
@@ -56,6 +57,9 @@ public sealed class SqlWriteBurstPolicyTests
         Assert.Throws<SqlWriteDependencyException>(() =>
             SqlWriteExecutor.Prepare(Intent(SqlWriteScopeLocks.MaxRequests + 1), adapter));
         Assert.Equal(3, adapter.Preparations);
+        adapter.BorrowPaletteBudget = true;
+        Assert.Throws<SqlWriteDependencyException>(() => SqlWriteExecutor.Prepare(Intent(1), adapter));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlWriteExecutor.Prepare(Intent(1500), adapter));
     }
 
     [Theory]

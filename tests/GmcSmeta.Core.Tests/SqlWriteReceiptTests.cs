@@ -328,9 +328,48 @@ public sealed class SqlWriteReceiptTests
         rows.Rows.Add(noOp.ClientSessionId, Convert.FromHexString(noOp.RequestFingerprint), 1, (byte)1,
             (long)noOpReceipt.Length, noOpReceipt, (long)noOpNotification.Length,
             System.Security.Cryptography.SHA256.HashData(noOpNotification));
-        using var validNoOp = rows.CreateDataReader();
-        Assert.Equal(SqlWriteJournalState.Recorded, SqlWriteReceiptStore.ReadLookup(validNoOp, noOp, Observe).State);
+        using (var validNoOp = rows.CreateDataReader())
+            Assert.Equal(SqlWriteJournalState.Recorded, SqlWriteReceiptStore.ReadLookup(validNoOp, noOp, Observe).State);
         Assert.False(noMatchProven);
+
+        // A 2500-row palette is larger than 8000 bytes. The admitted
+        // SQL Server 2016+ route keeps the same digest-only wire shape,
+        // never transfers the full notification and uses the shared codec.
+        var palette = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "fixture32_position_note",
+            Enumerable.Range(1, 2500).Select(i => new SqlWriteChange(
+                new(SqlWriteEntity.Position, i, "cost_color"), SqlWriteValue.From(""), SqlWriteValue.From("#E8F0FE"))),
+            atomicGroupId: Guid.NewGuid(), protocolEpoch: Guid.NewGuid());
+        var actualPalette = Actual(palette);
+        var paletteReceipt = SqlWriteReceiptCodec.Encode(actualPalette);
+        var paletteNotification = SqlWriteNotificationCodec.Encode(actualPalette, palette.ProtocolEpoch);
+        Assert.True(paletteNotification.Length > 8000);
+        var paletteDigest = System.Security.Cryptography.SHA256.HashData(paletteNotification);
+        Assert.Equal(paletteDigest, SqlWriteNotificationCodec.Digest(actualPalette, palette.ProtocolEpoch, out var paletteLength));
+        Assert.Equal(paletteNotification.Length, paletteLength);
+        void AddPalette(long length, byte[] digest)
+        {
+            rows.Clear();
+            rows.Rows.Add(palette.ClientSessionId, Convert.FromHexString(palette.RequestFingerprint), 1, (byte)1,
+                (long)paletteReceipt.Length, paletteReceipt, length, digest);
+        }
+        AddPalette(paletteLength, paletteDigest);
+        using (var large = rows.CreateDataReader())
+        {
+            var result = SqlWriteReceiptStore.ReadLookup(large, palette, Observe);
+            Assert.Equal(SqlWriteJournalState.Recorded, result.State);
+            Assert.Equal(2500, result.Receipt!.Changes.Count);
+        }
+        var corruptLarge = (byte[])paletteNotification.Clone();
+        corruptLarge[^1] ^= 1;
+        foreach (var invalid in new[] {
+            (Length: (long)paletteLength, Digest: System.Security.Cryptography.SHA256.HashData(corruptLarge)),
+            (Length: (long)paletteLength - 1, Digest: paletteDigest) })
+        {
+            AddPalette(invalid.Length, invalid.Digest);
+            using var invalidLarge = rows.CreateDataReader();
+            Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(invalidLarge, palette, Observe));
+            Assert.False(noMatchProven);
+        }
     }
 
     [Fact]

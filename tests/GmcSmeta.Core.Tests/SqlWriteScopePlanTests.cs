@@ -275,6 +275,54 @@ public sealed class SqlWriteScopePlanTests
     }
 
     [Fact]
+    public void ExpandedPaletteScopesRetainEveryExactKeyWithoutChangingOrdinaryBudget()
+    {
+        var requests = Enumerable.Range(1, 1500).Select(i => Field(i, "cost_color")).ToArray();
+        Assert.Throws<SqlWriteDependencyException>(() => new SqlWriteScopePlan(requests));
+        var domain = new SqlWriteScopePlan(requests, estimateColorSelection: true);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlWriteScopeLocks.RequireDomainBudget(domain));
+        SqlWriteScopeLocks.RequireDomainBudget(domain, estimateColorSelection: true);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlWriteScopeLocks.RequireDomainBudget(
+            new SqlWriteScopePlan([Field(1)]), estimateColorSelection: true));
+        Assert.False(domain.ConflictsWith(new SqlWriteScopePlan([Field(1501, "cost_color")])));
+        Assert.True(domain.ConflictsWith(new SqlWriteScopePlan([Field(1500, "cost_color")])));
+        var operation = Guid.NewGuid();
+        var execution = domain.WithExecutorPrefix(operation);
+        Assert.Equal(new SqlWriteScopeRequest(SqlWriteScopeKey.ForOperation(operation), SqlWriteLockMode.Exclusive),
+            execution.Requests[0]);
+        Assert.Equal(new SqlWriteScopeRequest(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared),
+            execution.Requests[1]);
+        Assert.Equal(domain.Requests, execution.Requests.Skip(2).ToArray());
+        Assert.Same(domain.Requests[0], execution.Requests[2]);
+        Assert.True(execution.IsEstimateColorSelection);
+        Assert.Throws<ArgumentException>(() => new SqlWriteScopePlan(
+            [new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Shared), Field(1)]).WithExecutorPrefix(operation));
+        Assert.Throws<ArgumentException>(() => new SqlWriteScopePlan(
+            [new(SqlWriteScopeKey.ForOperation(Guid.NewGuid()), SqlWriteLockMode.Exclusive), Field(1)]).WithExecutorPrefix(operation));
+        using var cmd = new Microsoft.Data.SqlClient.SqlCommand();
+        SqlWriteScopeLocks.BindAcquisition(cmd, domain, 0);
+        Assert.Equal(4, cmd.Parameters.Count);
+        var rows = System.Xml.Linq.XElement.Parse((string)cmd.Parameters["@resourceBatch"].Value)
+            .Elements("lock").ToArray();
+        Assert.Equal(requests.Length, rows.Length);
+        for (var index = 0; index < rows.Length; index++)
+        {
+            Assert.Equal(index, (int?)rows[index].Attribute("i"));
+            Assert.Equal(domain.Requests[index].Key.Resource, (string?)rows[index].Attribute("r"));
+            Assert.Equal(1, (int?)rows[index].Attribute("m"));
+        }
+        // Check the existing full estimate target range without allocating
+        // a synthetic 160k-lock worst-case plan in every offline test run.
+        var fullEstimate = new SqlWriteScopePlan(
+            Enumerable.Range(1, SqlNoteWriteBatchAdapter.MaxEstimateColorPositions)
+                .Select(i => Field(i, "cost_color")), estimateColorSelection: true);
+        SqlWriteScopeLocks.RequireDomainBudget(fullEstimate, estimateColorSelection: true);
+        Assert.Equal(16 * GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions + 64, fullEstimate.RequestLimit);
+        Assert.True(fullEstimate.ConflictsWith(new SqlWriteScopePlan(
+            [Field(SqlNoteWriteBatchAdapter.MaxEstimateColorPositions, "cost_color")])));
+    }
+
+    [Fact]
     public void BinaryScopeLookupMatchesCanonicalPlanAtBothBoundsAndMissingKeys()
     {
         var requests = Enumerable.Range(1, 999).Reverse().Select(i => Field(i))
