@@ -49,3 +49,31 @@
 - Scope key budget, actual physical locks, full dependency closure и runtime correctness остаются в R54/R60/R64/R67–74. Все формы и lifecycle ветки — профильные R09–49; source existence не равно runtime admission.
 - Фактический schema report не получен. Не удалять legacy и не менять wire codec/receipt format при отсутствии доказанной эквивалентности. R52.04/.05 и родитель R52 открыты; после появления новых kinds или изменения contract rerun сверки. Никаких изменений product code, DDL, рабочей БД, release и admission. Сборка, xUnit, SQL/WPF, замеры не выполнялись.
 
+
+## 4. R52.04 — структура и служебные операции, 15.12.2026
+
+Сверены оставшиеся 15 зарегистрированных классов (40/40 registry keys без повторов вместе с разделом 2). Проверены 7 исходных признаков для каждого: literal kind, exact manifest type/nonce, Kind, PrepareScope, Validate, Apply/receipt, RequestFingerprint. 105/105 признаков; это проверка исходников, не xUnit и не проверка SQL-транзакций. Область и свидетельства:
+
+| Adapter | Таблицы/граница и exact evidence |
+|---|---|
+| SqlSectionRenameCommand | systems, acts/act_lines, positions, change_log; native name after audit, inverse |
+| SqlSectionOrderCommand | systems, contracts, agreements, meta, acts/positions; полный sibling order и native readback |
+| SqlPositionOrderCommand | positions, systems; полный состав, точный порядок, own inverse |
+| SqlPositionTransferCommand | positions, systems, change_log; native membership/order readback до receipt |
+| SqlPositionIndentCommand | делегирует структурный DML в существующий core; inverse по own receipt |
+| SqlRootPositionInsertCommand | positions/systems, references act_lines/procurement/movements/shipment_lines; новый ID и closure, не общий scalar inverse |
+| SqlExcelAppendCommand | общий ExcelPositionBatch Verify, identity/membership, operation marker; bounded append, не любая форма импорта |
+| SqlTrashForgetCommand | trash, change_log; snapshot и отсутствие записи, audit marker |
+| SqlStandaloneTrashRestoreCommand | trash, objects/contracts, change_log; exact own restored ID readback; только reviewed restore shapes |
+| SqlAttachmentRegisterCommand | attachments + owner/folder, exact native name/path/size/role/primary/note, generated IDs |
+| SqlAttachmentMetadataCommand | общий attachments core; Proof(actualBefore/After), сохранение файлов отдельно |
+| SqlAgreementPdfRegisterCommand | agreement_files + owner; Proof(actual), hash и точная регистрация, файловая целостность отдельна |
+| SqlTagUpdateCommand | общий tags core; exact key/rules/reference evidence и проверенные outcomes |
+| SqlOwnedEmptyAgreementCreate | objects/contracts/agreements, VerifyCreated + own ID; не разрешает произвольное копирование |
+| SqlServerWorkspace.SqlObjectHeaderCommand | objects/tags, exact six field native values and tag proof; own inverse |
+
+**Выявленный и исправленный пробел:** SqlWriteSchemaReview.Required32 ранее не требовал основные поля trash, attachments, agreement_files, change_log и часть tags/objects, хотя writers уже присутствовали. Расширен существующий read-only metadata review (без нового механизма или SQL round trip): 43 недостающих типа, 42 точных длины/nullability (включая ранее проверяемые по типу tag key/rules и agreement_id), primary identities для пяти таблиц, unfiltered unique tag key через тот же predicate, что и procurement position; trusted single-column file ownership FKs для attachments/contracts и agreement_files/agreements. Проверены 43/43 типа, 42/42 длины/nullability на исходнике PilotSchema.Ddl, точные file columns также сопоставлены с proposal expand_v32.sql. [Код b956ae57](https://github.com/xBonkx/CsharpGMC/commit/b956ae5775a5896ee4d991b3c1104d7117565179), [FK 44840237](https://github.com/xBonkx/CsharpGMC/commit/4484023721252928d196089ad2b2246709e8a6c1). Расширен существующий unit schema shape test: malformed/truncated text, SHA-256, missing audit field/PK, filtered key, untrusted/missing FK; также исправлена исходная synthetic shape paid_date. [Unit eb5da995](https://github.com/xBonkx/CsharpGMC/commit/eb5da99596b87b7207f21dfe25fd32dba0e927a5), [FK test 77fd8bbd](https://github.com/xBonkx/CsharpGMC/commit/77fd8bbdb21770e1bf315d3f8c1ac09882bc7b60). Не добавлялись новые unit cases.
+
+Context7 /microsoftdocs/sql-docs: sys.columns.max_length — байты, -1 для nvarchar(max); sys.indexes/sys.index_columns описывают уникальность/фильтр/порядок, FK trust/disabled проверяются по существующим метаданным. Документация общая, не сертификат конкретного сервера. Формат журнала/квитанций не менялся; R52.05 передан параллельному агенту (отметка в CURRENT_TASK). Важное отличие DDL: synthetic agreement_files FK ON DELETE CASCADE, proposal — NO_ACTION; доказана только обязательная принадлежность, действие каскада необходимо сверить по реальной копии и lifecycle writers. Не считать synthetic DDL настоящей схемой.
+
+**Остаток R52.04:** реальный restored read-only schema32 report, actual FK actions/columns/permissions, сборка и адресные xUnit/SQL/WPF проверки не выполнены (нет SDK/SQL Server в среде); schema review остаётся диагностикой, а не разрешением записи. R52.04 и родитель R52 не закрываются до выполнения реального критерия. Ни DDL, ни рабочая БД, ни release, ни переключение не изменены.
