@@ -501,10 +501,14 @@ public static partial class SqlServerProcurement
     {
         if (contractId <= 0 || basis.ContractId != contractId)
             throw new ArgumentException("Снимок относится к другому договору.", nameof(contractId));
+        if (!observed.IsCompletedContinuationOf(basis.Cursor))
+            throw new SqlWriteDependencyException("Изменилось поколение исходного снимка закупок.");
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            ScopedBuyRefresh Full() => new(CaptureOwnedBuySnapshot(conn, tx, contractId, ct), null);
-            if (basis.Snapshot.Day != DateTime.Today || !observed.IsCompletedContinuationOf(basis.Cursor))
+            // A full projection can recover a retention gap, but cannot
+            // silently replace the last observed journal with another one.
+            ScopedBuyRefresh Full() => new(CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed), null);
+            if (basis.Snapshot.Day != DateTime.Today)
                 return Full();
             var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, basis.Cursor, token: ct);
             if (!page.Cursor.IsCompletedContinuationOf(observed) ||
