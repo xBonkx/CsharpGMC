@@ -61,6 +61,8 @@ internal static class SqlSchema32FinancialSnapshotChecks
                 candidate.Summary.Notes.SequenceEqual(full.Summary.Notes) &&
                 candidate.Summary.DocumentTotals==full.Summary.DocumentTotals &&
                 candidate.Amounts.Amounts==full.Summary.Amounts &&
+                candidate.Amounts.NoCost==full.Summary.Rows.Count(row=>row.NoCost) &&
+                candidate.Totals.NoCost==candidate.Amounts.NoCost &&
                 candidate.Totals.Lines.SequenceEqual(full.Totals.Lines) &&
                 (candidate.Totals with { Lines=full.Totals.Lines })==full.Totals,
                 "Incremental financial snapshot differs from canonical full schema32 read.");
