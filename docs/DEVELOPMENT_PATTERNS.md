@@ -34,6 +34,8 @@
 
 ## Завершение WPF row при обязательной сверке
 
+**Точное чтение после серии отдельных numeric ячеек (R21.04):** в существующей карте обязательного readback хранить последний подтверждённый logical receipt и adapter по первому каноническому target отдельной ячейки (numeric formula+scalar имеют фиксированный порядок). Повторный собственный ввод заменяет прежнюю запись, другие поля остаются независимыми. Для numeric применять тот же `SqlPurchasePriceKeyCommand.MatchesOwnedReadback`, что и для одиночного non-burst/Undo: exact identity, native scalar, formula, epoch и complete continuation; не подтверждать равенство чисел после смены принадлежности позиции. Note/basis сохраняют прежнюю проверку. Не держать копии raw formula map и не добавлять SQL-запросы или второй FIFO; при расхождении подтверждённую запись не повторять. [Код](https://github.com/xBonkx/CsharpGMC/commit/1d77fe9b3b40625a4bdc783e86fdb780b42ac77a), [R-ID](S1_REMAINING_STEPS_20261214.md); статическая проверка, SDK/SQL/WPF не выполнялись, linked forms не допущены.
+
 **Для обычных scoped ячеек EstimateView (R21.05):** после остановки FIFO настоящий редактор не закрывать при успешном burst; idle row завершать общим `GridEditInteraction.FinishIdleRowEdit` до входа в readback, а не многократно откладывать запрос. При неуспехе исходного owner сохранить точный неотправленный ввод в действующий recovery ledger до `CancelEdit(Cell)`, не маркировать его unknown COMMIT и не повторять запись. Контекст document/cursor/nonce/connection, активный editor и draft guards обязательны. Context7 WPF DataGrid commit pipeline; статическая сверка, реальный WPF не проверен. [R21.05](S1_REMAINING_STEPS_20261214.md).
 
 ## Исходные значения принадлежат показанному снимку
