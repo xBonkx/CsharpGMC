@@ -331,6 +331,26 @@ internal static class SqlSchema32MixedCellChecks
                 return values.Count==result.Receipt!.Changes.Count &&
                     result.Receipt.Changes.All(change=>values.TryGetValue(change.Target,out var value) && change.After.Equals(value));
             },default));
+        // Materials use the same supplier adapter but retain the native source,
+        // even when the Buy pane's supplier rule would change it.
+        var materialOriginals=orderRows.Select(id=>P(id,SqlProcurementField.Supplier)).ToArray();
+        var clearMaterial=SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,materialOriginals,
+            Guid.NewGuid(),session,null,Guid.NewGuid(),[]);
+        var materialAck=Applied(clearMaterial.Intent,clearMaterial);
+        Check(RequestReadback(clearMaterial,materialAck) && orderRows.All(id=>
+            P(id,SqlProcurementField.Supplier).Value.Value is null &&
+            Equals(P(id,SqlProcurementField.Supplier).Companion,materialOriginals.Single(o=>o.PositionId==id).Companion)),
+            "Material supplier clear changed source or lost native readback.");
+        var restoreMaterial=clearMaterial.CreateInverse(session,materialAck,Guid.NewGuid());
+        var restoreMaterialAck=Applied(restoreMaterial.Intent,restoreMaterial);
+        Check(RequestReadback(restoreMaterial,restoreMaterialAck) &&
+            materialOriginals.All(o=>o.SameEvidence(P(o.PositionId,SqlProcurementField.Supplier))),
+            "Material supplier inverse lost exact source or supplier.");
+        var sameMaterial=SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,materialOriginals,
+            Guid.NewGuid(),session,choice,Guid.NewGuid(),[]);
+        Check(sameMaterial.Intent.Changes.All(change=>change.Expected.Equals(change.Desired)),
+            "Selecting the same material supplier must not normalize source.");
+        Pass("s1_schema32_material_supplier_preserves_native_source_and_own_inverse");
         var requestAck=Applied(requestCommand.Intent,requestCommand);
         Check(RequestReadback(requestCommand,requestAck),"Materials request authoritative ACK differs from receipt.");
         Check(orderRows.All(p=>Equals(P(p,SqlProcurementField.OrderRef).Value.Value,"Заявка №fixture request") &&

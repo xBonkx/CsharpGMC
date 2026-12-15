@@ -189,6 +189,18 @@ public sealed class SqlCostGroupOriginal
         return result;
     }
 
+    internal static SqlCostGroupOriginal FromOwnedMaterialSuppliers(
+        IReadOnlyList<SqlProcurementFieldOriginal> rows, IEnumerable<(string Name, string Unit)> groups)
+    {
+        if (rows.Any(row => row.Field != SqlProcurementField.Supplier ||
+            row.LegalParentId is not null || row.LegalOutOfKp == true))
+            throw new SqlWriteDependencyException("Material supplier group requires root originals.");
+        var identities = rows.Select(row => row.Identity).ToArray();
+        var result = FromOwnedMaterialSelection(identities, groups, requiresUnsigned: true);
+        result.RequireOwnedMaterialIdentities(identities);
+        return result;
+    }
+
     private static SqlCostGroupOriginal FromOwnedMaterialSelection(IReadOnlyList<SqlNoteWriteBaseline> rows,
         IEnumerable<(string Name, string Unit)> groups, bool requiresUnsigned)
     {
