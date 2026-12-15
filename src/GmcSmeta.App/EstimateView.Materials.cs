@@ -158,7 +158,7 @@ public partial class EstimateView
             !cursor.IsCompletedContinuationOf(owner) ||
             _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
             row.IsSystemHeader || row.IsWork ||
-            row.IsSub && field is not ("cost_note" or "cost_color") ||
+            row.IsSub && field is not ("qty" or "purchase_price" or "cost_note" or "cost_color") ||
             MaterialsGrid?.Items.Contains(row) != true || _scopedMaterialsCells is not { } originals)
             return null;
 
@@ -166,15 +166,19 @@ public partial class EstimateView
         {
             if (id <= 0 || !_materialsById.TryGetValue(id, out var source) ||
                 source.Work || source.IsAreaSummary) return false;
+            if (source.ParentId is long parent &&
+                (!_materialsById.TryGetValue(parent, out var root) || root.ParentId is not null ||
+                 root.SystemId != source.SystemId || field == "qty" && root.IsAreaSummary)) return false;
             if (field is not ("cost_note" or "cost_color"))
             {
-                if (source.ParentId is not null || !originals.Numbers.TryGetValue((id, field), out var number))
+                if (!originals.Numbers.TryGetValue((id, field), out var number) ||
+                    number.Identity.ComponentNumeric != source.ParentId.HasValue)
                     return false;
-                if (field != "purchase_price") return true;
+                if (field is not ("qty" or "purchase_price")) return source.ParentId is null;
                 // The editor changes the plan, not the effective invoice cost.
                 // Compare the same display conversion as MaterialsDataCore,
                 // retaining native FLOAT/NULL and formula evidence for SQL CAS.
-                return number.Field == SqlPositionNumericField.PurchasePrice &&
+                return number.Field == (field == "qty" ? SqlPositionNumericField.Quantity : SqlPositionNumericField.PurchasePrice) &&
                     number.Identity.ProtocolEpoch == cursor.ProtocolEpoch &&
                     number.ContractId == _contractId && number.PositionId == id &&
                     number.Identity.SystemId == source.SystemId &&
@@ -183,20 +187,19 @@ public partial class EstimateView
                     string.Equals(number.Identity.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) &&
                     (number.Value.Value switch
                     {
-                        null => source.Plan is null,
-                        double native => source.Plan == Money.FromDouble(native),
+                        null => field == "qty" ? source.Qty == 0m : source.Plan is null,
+                        double native => field == "qty" ? source.Qty == Money.FromDouble(native) : source.Plan == Money.FromDouble(native),
                         _ => false
                     });
             }
-            if (source.ParentId is long parent &&
-                (!_materialsById.TryGetValue(parent, out var root) || root.ParentId is not null ||
-                 root.SystemId != source.SystemId)) return false;
             if (!originals.AdditionalText.TryGetValue((id, field), out var original)) return false;
             // Keep SQL NULL distinct in the original and the inverse; only
             // the displayed projection maps NULL to empty text.
             return original.ProtocolEpoch == cursor.ProtocolEpoch && original.ContractId == _contractId &&
                 original.PositionId == id && original.SystemId == source.SystemId &&
                 original.ParentId == source.ParentId &&
+                string.Equals(original.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) &&
+                string.Equals(original.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) &&
                 string.Equals(original.OriginalNote.Value as string ?? "",
                     field == "cost_note" ? source.CostNote : source.CostColor, StringComparison.Ordinal);
         }
@@ -205,6 +208,8 @@ public partial class EstimateView
             return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId]) &&
                 row.IsSub == (_materialsById[row.PositionId].ParentId is not null) &&
                 (field != "cost_note" || string.Equals(row.NoteText, _materialsById[row.PositionId].CostNote, StringComparison.Ordinal)) &&
+                (field != "qty" || string.Equals(row.QtyRaw,
+                    _materialsById[row.PositionId].Qty.ToString("0.############################", Ru), StringComparison.Ordinal)) &&
                 (field != "purchase_price" || row.Plan == _materialsById[row.PositionId].Plan &&
                     row.HasFact == (_materialsById[row.PositionId].Fact is not null) &&
                     row.UnitCost == _materialsById[row.PositionId].UnitCost &&
@@ -334,6 +339,8 @@ public partial class EstimateView
                 SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice,
             token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch,
             costTextIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
+                .Select(p => p.Id),
+            componentNumericIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
                 .Select(p => p.Id));
 
     private bool MaterialsWriteContextCurrent => ActiveEstimateWriter() &&
