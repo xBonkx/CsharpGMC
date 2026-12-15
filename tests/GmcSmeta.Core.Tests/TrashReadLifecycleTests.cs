@@ -28,7 +28,8 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("if (token.IsCancellationRequested || !IsLoaded) return;", source);
         Assert.Contains("if (!_commitUncertain && _canWrite && (_scopedNonce is not null || LegacyAdmissionCurrent))", source);
         Assert.Contains("if (_scopedNonce is null && !LegacyAdmissionCurrent) return;", source);
-        Assert.Contains("LegacyAdmissionCurrent => _scopedNonce is null && (_legacyAdmission?.Invoke() ?? true)", source);
+        Assert.Contains("LegacyAdmissionCurrent => _scopedNonce is null &&", source);
+        Assert.Contains("_legacyAdmission?.Invoke() ?? MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString)", source);
         Assert.Equal(4, source.Split("if (!LegacyAdmissionCurrent || !_canWrite || !IsLoaded", StringSplitOptions.None).Length - 1);
         Assert.Contains("if (!LegacyAdmissionCurrent) return;\n            Restored = await Task.Run", source);
         Assert.Contains("if (!LegacyAdmissionCurrent) return;\n            if (!await Task.Run", source);

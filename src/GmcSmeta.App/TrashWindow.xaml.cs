@@ -18,7 +18,8 @@ public partial class TrashWindow : Window
     private readonly string _connectionString;
     private readonly bool _canWrite;
     private readonly Func<bool>? _legacyAdmission;
-    private bool LegacyAdmissionCurrent => _scopedNonce is null && (_legacyAdmission?.Invoke() ?? true);
+    private bool LegacyAdmissionCurrent => _scopedNonce is null &&
+        (_legacyAdmission?.Invoke() ?? MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString));
     private readonly string? _scopedNonce;
     private readonly long _scopedFullId;
     private readonly Guid _scopedEpoch;

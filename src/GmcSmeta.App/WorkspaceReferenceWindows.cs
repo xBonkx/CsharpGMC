@@ -150,7 +150,8 @@ public sealed class CompanyWindow : Window
         finally { _readCancellation = null; }
     }
 
-    private bool LegacyAdmissionCurrent => !_closed && (_legacyAdmission?.Invoke() ?? true);
+    private bool LegacyAdmissionCurrent => !_closed &&
+        (_legacyAdmission?.Invoke() ?? MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString));
 
     private async Task LoadCoreAsync(long? selectId = null, CancellationToken token = default)
     {
@@ -534,7 +535,8 @@ public sealed class TagsWindow : Window
         finally { _readCancellation = null; }
     }
 
-    private bool LegacyAdmissionCurrent => !_closed && _scopedNonce is null && (_legacyAdmission?.Invoke() ?? true);
+    private bool LegacyAdmissionCurrent => !_closed && _scopedNonce is null &&
+        (_legacyAdmission?.Invoke() ?? MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString));
 
     private async Task LoadCoreAsync(long? selectId = null, CancellationToken token = default)
     {

@@ -65,7 +65,7 @@ public sealed class AttachmentWindow : Window
     private bool _archived = true;
     private readonly List<(Button Button, Func<bool> Available)> _commands = new();
     private bool LegacyAdmissionCurrent => _scopedNonce is null && !_closed && !_ownerRevoked &&
-        (_legacyAdmission?.Invoke() ?? true);
+        (_legacyAdmission?.Invoke() ?? MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString));
     private bool CanWriteLegacy => LegacyAdmissionCurrent && !_loading && !string.IsNullOrWhiteSpace(_revision) &&
         !_archived && SqlSchemaCompatibility.IsWritablePilot(new SqlConnectionStringBuilder(_connectionString).InitialCatalog,
             new SqlConnectionStringBuilder(_connectionString).DataSource);

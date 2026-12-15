@@ -342,15 +342,15 @@ public sealed class CatalogWindow : Window
         _prev.IsEnabled = _next.IsEnabled = false;
     }
 
-    public CatalogWindow(string connectionString) : this(connectionString,null,static()=>true) { }
+    public CatalogWindow(string connectionString) : this(connectionString,null,null) { }
 
-    internal CatalogWindow(string connectionString,string? ownedNonce,Func<bool> routeCurrent,
+    internal CatalogWindow(string connectionString,string? ownedNonce,Func<bool>? routeCurrent,
         SqlWriteFeedCursor? displayed = null)
     {
         _connectionString = connectionString;
         _catalogNonce=ownedNonce;
         _catalogCursor=displayed;
-        _catalogRouteCurrent=routeCurrent;
+        _catalogRouteCurrent=routeCurrent ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));
         if(ownedNonce is not null) SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString,ownedNonce);
         var builder = new SqlConnectionStringBuilder(connectionString);
         _writablePilot = ownedNonce is null &&

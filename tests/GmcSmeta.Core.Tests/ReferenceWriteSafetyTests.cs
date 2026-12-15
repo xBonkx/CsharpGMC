@@ -48,7 +48,7 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("if (LegacyAdmissionCurrent && !string.IsNullOrWhiteSpace(_revision)) return true;", source);
         Assert.Contains("if (!LegacyAdmissionCurrent || revision != _revision || _editingId != item.Id) return;", source);
         Assert.Contains("if (!LegacyAdmissionCurrent) return;", source);
-        Assert.Contains("_legacyAdmission?.Invoke() ?? true", source);
+        Assert.Contains("_legacyAdmission?.Invoke() ?? MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString)", source);
         var write = source.IndexOf("SqlServerWorkspaceReferenceWrites." + save, StringComparison.Ordinal);
         Assert.True(write >= 0);
         var saveGuard = source.LastIndexOf("if (!LegacyAdmissionCurrent) return;", write, StringComparison.Ordinal);
