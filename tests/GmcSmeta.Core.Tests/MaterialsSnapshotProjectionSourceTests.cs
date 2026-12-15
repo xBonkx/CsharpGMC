@@ -95,6 +95,9 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("_materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true",scoped);
         Assert.Contains("!cursor.IsCompletedContinuationOf(observed)",code);
         Assert.Contains("!ReferenceEquals(observed, _materialsFeedObserved)",code);
+        Assert.Contains("string.Equals(row.NoteText, _materialsById[row.PositionId].CostNote, StringComparison.Ordinal)",scoped);
+        Assert.Contains("var first = _materialsById[ids[0]].CostNote;",scoped);
+        Assert.Contains("!string.Equals(row.NoteText, shown, StringComparison.Ordinal)",scoped);
         var shared=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
         Assert.Contains("ReadScopedCellsForIds(",scoped);
         Assert.DoesNotContain("SqlPlainPositionRead.ReviewSchema32NoteTargets",scoped);
