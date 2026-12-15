@@ -52,6 +52,7 @@ public static partial class ProcurementRequestPlanner
         using var conn = token.CanBeCanceled
             ? SqlServerDatabase.OpenAsync(connectionString, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Open(connectionString);
+        SqlWriteClientAdmission.RequireLegacyWorkspace(conn, token);
         string Revision() => token.CanBeCanceled
             ? SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult()
             : SqlServerDatabase.Revision(conn);
