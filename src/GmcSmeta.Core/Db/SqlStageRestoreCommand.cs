@@ -57,6 +57,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         var requests = new List<SqlWriteScopeRequest>
         {
             new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.Trash, s.TrashId, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive)
         };

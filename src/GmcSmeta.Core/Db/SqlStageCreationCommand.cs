@@ -35,6 +35,9 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         var requests = new List<SqlWriteScopeRequest>
         {
             new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+            // The common group header digest includes the object name;
+            // object header edits take this identity key exclusively.
+            new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
             // Existing insertion takes the next order within the object.
             new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.Contract, original.FullId, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive),
