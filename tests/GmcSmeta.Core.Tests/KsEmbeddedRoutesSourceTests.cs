@@ -251,7 +251,10 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("overview.RequestInitialCosts(scope);", commands);
         Assert.Contains("ReferenceEquals(scope, CaptureInitialCostsScope())", tree);
         Assert.Contains("CurrentSettingsTarget(sender) is null", host);
-        Assert.Contains("new KsRequisitesWindow(target.Connection, target.Document)", host);
+        Assert.Contains("new KsRequisitesWindow(target.Connection, target.Document, LegacyTargetCurrent)", host);
+        Assert.Contains("bool LegacyTargetCurrent() => _ownedKs2Nonce is null && _bound && IsLoaded && IsVisible", host);
+        Assert.Contains("target.Connection == _connectionString && target.Document == _contractId", host);
+        Assert.Contains("ReferenceEquals(target.Overview, _allActs)", host);
     }
 
     [Fact]
