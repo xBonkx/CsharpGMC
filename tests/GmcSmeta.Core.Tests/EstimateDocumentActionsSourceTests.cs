@@ -116,8 +116,8 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("unknown = reservation.HasQueueAdmission;", dispatch);
         Assert.Contains("reservation.DiscardIfUnused();", dispatch);
         Assert.DoesNotContain("reservation.Dispose()", dispatch);
-        Assert.Contains("unknown = receipt.UnknownCommit || execution?.State == SqlWriteExecutionState.Unconfirmed", dispatch);
-        Assert.DoesNotContain("unknown = receipt.UnknownCommit || execution is null", dispatch);
+        Assert.Contains("unknown = receipt.RequiresScopedReconciliation(_scopedSession, prepared.Intent)", dispatch);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, prepared.Intent, execution, journalOnly: true)", dispatch);
         Assert.DoesNotContain("if (unknown || execution is null)", dispatch);
         var retire = dispatch.IndexOf("await queue.SealScopedAndDrainAsync()", StringComparison.Ordinal);
         var journal = dispatch.IndexOf("ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent)", StringComparison.Ordinal);
@@ -135,7 +135,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("article.CreateInverse(_scopedSession", scoped);
         Assert.Contains("mode.CreateInverse(_scopedSession", scoped);
         Assert.Contains("_cellRecovery.RecordFailure(recovery, unknown", scoped);
-        Assert.Contains("else if (result.State == SqlWriteExecutionState.ConfirmedFenced)", scoped);
+        Assert.Contains("else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Command.Intent, result, journalOnly: true))", scoped);
         Assert.Contains("await ReconcileScopedFinancialAsync(scopedNonce)", Source("EstimateView.xaml.cs"));
         var reload = Source("EstimateView.xaml.cs");
         Assert.Contains("loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedCursor)", reload);
