@@ -2,6 +2,7 @@ using System.IO;
 using ClosedXML.Excel;
 using ExcelDataReader;
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -10,18 +11,39 @@ internal static class ExcelWorkbookReader
 {
     public static ExcelImportResult Read(string path, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return ReadCore(path, stream, ct);
+    }
+
+    // One read-only handle for the digest and the parser, without a second
+    // workbook copy. On Windows the sharing mode denies concurrent writes
+    // and replacement until the detached import result has been produced.
+    public static (string Fingerprint, ExcelImportResult Result) ReadWithFingerprint(string path, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var fingerprint = SqlServerExcelExistingUpdate.FileFingerprint(stream, ct);
+        stream.Position = 0;
+        var result = ReadCore(path, stream, ct);
+        ct.ThrowIfCancellationRequested();
+        return (fingerprint, result);
+    }
+
+    private static ExcelImportResult ReadCore(string path, Stream stream, CancellationToken ct)
+    {
         var ext = Path.GetExtension(path).ToLowerInvariant();
         return ext switch
         {
-            ".xls" => ReadLegacy(path, ct),
-            ".xlsx" or ".xlsm" => ReadOpenXml(path, ct),
+            ".xls" => ReadLegacy(path, stream, ct),
+            ".xlsx" or ".xlsm" => ReadOpenXml(path, stream, ct),
             _ => throw new NotSupportedException("Ожидается Excel .xlsx, .xlsm или .xls.")
         };
     }
 
-    private static ExcelImportResult ReadOpenXml(string path, CancellationToken ct)
+    private static ExcelImportResult ReadOpenXml(string path, Stream stream, CancellationToken ct)
     {
-        using var workbook = new XLWorkbook(path);
+        using var workbook = new XLWorkbook(stream);
         var emptyFormulaCache = 0;
         var emptyFormulaRows = new Dictionary<string, HashSet<int>>();
         IEnumerable<(string Sheet, IReadOnlyList<IReadOnlyList<object?>> Rows)> Sheets()
@@ -77,10 +99,9 @@ internal static class ExcelWorkbookReader
         return result;
     }
 
-    private static ExcelImportResult ReadLegacy(string path, CancellationToken ct)
+    private static ExcelImportResult ReadLegacy(string path, Stream stream, CancellationToken ct)
     {
         System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
-        using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var reader = ExcelReaderFactory.CreateBinaryReader(stream);
         IEnumerable<(string Sheet, IReadOnlyList<IReadOnlyList<object?>> Rows)> Sheets()
         {

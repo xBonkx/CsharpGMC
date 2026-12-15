@@ -53,6 +53,14 @@ public static partial class SqlServerExcelExistingUpdate
     {
         token.ThrowIfCancellationRequested();
         using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return FileFingerprint(stream, token);
+    }
+
+    // Hash the caller's already-open source without closing it; the caller owns
+    // both the file sharing contract and the stream position.
+    public static string FileFingerprint(Stream stream, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         var hash = token.CanBeCanceled
             ? SHA256.HashDataAsync(stream, token).GetAwaiter().GetResult()
             : SHA256.HashData(stream);

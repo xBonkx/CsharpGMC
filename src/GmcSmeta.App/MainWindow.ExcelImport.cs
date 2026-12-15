@@ -34,16 +34,8 @@ public partial class MainWindow
         };
         if (fileDialog.ShowDialog(this) != true || !ContextCurrent()) return;
 
-        // Capture exactly the bytes the reader is going to parse.
+        // The digest belongs to the same locked file handle as the parsed rows.
         string parsedFingerprint;
-        try { parsedFingerprint = SqlServerExcelExistingUpdate.FileFingerprint(fileDialog.FileName); }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, ex.Message, "Не удалось прочитать Excel",
-                MessageBoxButton.OK, MessageBoxImage.Error);
-            return;
-        }
-
         ExcelImportResult result;
         using (var cancel = new CancellationTokenSource())
         {
@@ -51,7 +43,8 @@ public partial class MainWindow
             loading.Show();
             try
             {
-                result = await Task.Run(() => ExcelWorkbookReader.Read(fileDialog.FileName, cancel.Token), cancel.Token);
+                (parsedFingerprint, result) = await Task.Run(
+                    () => ExcelWorkbookReader.ReadWithFingerprint(fileDialog.FileName, cancel.Token), cancel.Token);
             }
             catch (OperationCanceledException)
             {

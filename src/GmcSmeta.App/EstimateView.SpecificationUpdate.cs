@@ -59,14 +59,8 @@ public partial class EstimateView
 
             var path = dialog.FileName;
             SetStatus("Чтение спецификации…", false);
-            var (fingerprint, imported) = await Task.Run(() =>
-            {
-                var hash = SqlServerExcelExistingUpdate.FileFingerprint(path);
-                var result = ExcelWorkbookReader.Read(path, CancellationToken.None);
-                if (hash != SqlServerExcelExistingUpdate.FileFingerprint(path))
-                    throw new InvalidOperationException("Файл изменился во время чтения.");
-                return (hash, result);
-            });
+            var (fingerprint, imported) = await Task.Run(
+                () => ExcelWorkbookReader.ReadWithFingerprint(path, CancellationToken.None));
             if (!PreviewCurrent())
                 throw new InvalidOperationException("КП изменилось. Обновите его и повторите актуализацию.");
             if (imported.Blocks.Count == 0)

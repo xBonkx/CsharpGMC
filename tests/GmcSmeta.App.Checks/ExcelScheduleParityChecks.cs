@@ -45,11 +45,34 @@ internal static class ExcelScheduleParityChecks
                 }
                 workbook.SaveAs(file);
             }
-            var parsed = ExcelWorkbookReader.Read(file, CancellationToken.None);
+            var (fingerprint, parsed) = ExcelWorkbookReader.ReadWithFingerprint(file, CancellationToken.None);
+            Check(fingerprint == GmcSmeta.Core.Db.SqlServerExcelExistingUpdate.FileFingerprint(file),
+                "Fingerprint differs from the workbook used by the parser");
+            using (var canceled = new CancellationTokenSource())
+            {
+                canceled.Cancel();
+                try
+                {
+                    ExcelWorkbookReader.ReadWithFingerprint(file, canceled.Token);
+                    throw new InvalidOperationException("Canceled workbook read returned a result");
+                }
+                catch (OperationCanceledException) { }
+            }
             Check(parsed.Blocks.Count == 1 && parsed.Blocks[0].VolumesOnly && parsed.Blocks[0].Ok,
                 "Headered XLSX did not open as quantities-only schedule");
             Check(parsed.Blocks[0].PositionCount == 238 && parsed.Blocks[0].Sections.Count == 39,
                 "XLSX reader lost schedule rows or systems");
+            // A successful parse must release the source handle, and a later
+            // file version must not share the fingerprint of the displayed rows.
+            using (var workbook = new XLWorkbook(file))
+            {
+                workbook.Worksheet(1).Cell(4, 7).Value = 3.5;
+                workbook.Save();
+            }
+            var (changedFingerprint, changed) = ExcelWorkbookReader.ReadWithFingerprint(file, CancellationToken.None);
+            Check(changedFingerprint != fingerprint &&
+                changed.Blocks.Single().Sections.SelectMany(s => s.Positions).First().Quantity == 3.5m,
+                "Changed workbook did not produce its own fingerprint and rows");
             var reference = Environment.GetEnvironmentVariable("GMC_EXCEL_REFERENCE_ORACLE");
             if (!string.IsNullOrEmpty(reference))
             {
