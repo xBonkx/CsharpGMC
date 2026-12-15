@@ -339,6 +339,57 @@ internal static class ConcurrentCellChecks
                 sectionDeleted.CellAfter is not null && Scalar($"SELECT COUNT(*) FROM dbo.systems WHERE id={structuralSystem}") == 0,
                 "F61 scoped section deletion receipt");
 
+            // Section deletion is a closure, not just an affected-row count.
+            // Audit triggers run after the DELETEs and final renumber.
+            var deletionRoot = SqlServerDatabase.AddSection(cs, structuralDoc, "Delete root", false, null, Rev()).SystemId!.Value;
+            var deletionChild = SqlServerDatabase.AddSection(cs, structuralDoc, "Delete child", true, deletionRoot, Rev()).SystemId!.Value;
+            var retainedSection = SqlServerDatabase.AddSection(cs, structuralDoc, "Retained", false, null, Rev()).SystemId!.Value;
+            var deletionPosition = SqlServerDatabase.AddPosition(cs, structuralDoc, deletionRoot, null, null, Rev()).PositionId!.Value;
+            var childPosition = SqlServerDatabase.AddPosition(cs, structuralDoc, deletionChild, null, null, Rev()).PositionId!.Value;
+            var retainedPosition = SqlServerDatabase.AddPosition(cs, structuralDoc, retainedSection, null, null, Rev()).PositionId!.Value;
+            Execute($"INSERT dbo.procurement(position_id,source) VALUES({childPosition},N'buy')");
+            var closureRevision = Rev();
+            var closureBaseline = Baseline(structuralDoc);
+            var closureAuditCount = Scalar($"SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id={structuralDoc}");
+            Execute($"""
+                CREATE TRIGGER dbo.qa_f61_section_delete_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    IF EXISTS(SELECT 1 FROM inserted WHERE contract_id={structuralDoc} AND entity=N'system' AND action=N'delete')
+                        UPDATE dbo.systems SET name=name+N' ' WHERE id={retainedSection};
+                END
+                """);
+            try
+            {
+                var closureRejected = false;
+                try { SqlServerDatabase.DeleteSection(cs, structuralDoc, deletionRoot, closureRevision, closureBaseline); }
+                catch (DBConcurrencyException ex) when (ex.Message.Contains("точный результат удаления раздела", StringComparison.Ordinal))
+                { closureRejected = true; }
+                Require(closureRejected && Rev() == closureRevision &&
+                    Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE id IN({deletionRoot},{deletionChild},{retainedSection})") == 3 &&
+                    Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions WHERE id IN({deletionPosition},{childPosition},{retainedPosition})") == 3 &&
+                    Scalar($"SELECT COUNT_BIG(*) FROM dbo.procurement WHERE position_id={childPosition}") == 1 &&
+                    Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE id={retainedSection} AND DATALENGTH(name)=DATALENGTH(N'Retained')") == 1 &&
+                    Scalar($"SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id={structuralDoc}") == closureAuditCount,
+                    "S1 section deletion audit drift rolls back closure and revision");
+            }
+            finally { Execute("DROP TRIGGER dbo.qa_f61_section_delete_audit"); }
+            // Subsection deletion must preserve the parent and unrelated root.
+            Saved(SqlServerDatabase.DeleteSection(cs, structuralDoc, deletionChild, Rev(), Baseline(structuralDoc)));
+            Require(Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE id={deletionChild}") == 0 &&
+                Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions WHERE id={childPosition}") == 0 &&
+                Scalar($"SELECT COUNT_BIG(*) FROM dbo.procurement WHERE position_id={childPosition}") == 0 &&
+                Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE id IN({deletionRoot},{retainedSection})") == 2,
+                "S1 subsection exact closure and retained parent");
+            // Root deletion must include all remaining direct subsections.
+            var anotherChild = SqlServerDatabase.AddSection(cs, structuralDoc, "Second child", true, deletionRoot, Rev()).SystemId!.Value;
+            var anotherChildPosition = SqlServerDatabase.AddPosition(cs, structuralDoc, anotherChild, null, null, Rev()).PositionId!.Value;
+            Saved(SqlServerDatabase.DeleteSection(cs, structuralDoc, deletionRoot, Rev(), Baseline(structuralDoc)));
+            Require(Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE id IN({deletionRoot},{anotherChild})") == 0 &&
+                Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions WHERE id IN({deletionPosition},{anotherChildPosition})") == 0 &&
+                Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE id={retainedSection} AND [order]=0") == 1 &&
+                Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions WHERE id={retainedPosition} AND system_id={retainedSection}") == 1,
+                "S1 system exact closure and retained root");
+
             // A local draft insertion and each buffered cell advance only the
             // acknowledged chain. The next insert may merge an unrelated rev,
             // but not a colleague's unaccepted change in the same document.
