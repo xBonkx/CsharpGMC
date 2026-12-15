@@ -85,7 +85,11 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("scoped!.Cursor.IsCompletedContinuationOf(pending.Cursor)", load);
         Assert.Contains("CompleteScopedBuyReadback(pending, pendingContinuation && !scoped!.HistoryLost, matches);", load);
         Assert.Contains("if (scoped is not null && (!scopedContinuation || scoped.HistoryLost))", load);
-        Assert.Contains("_scopedBuyHistoryCursor = scoped?.Cursor;", load);
+        Assert.Contains("_scopedBuyFullCursor = _scopedBuyHistoryCursor = scoped?.Cursor;", load);
+        Assert.Contains("var fullCursor = _scopedBuyFullCursor;", load);
+        Assert.Contains("historyBasis: fullCursor", load);
+        Assert.Contains("ReferenceEquals(fullCursor, _scopedBuyFullCursor)", load);
+        Assert.DoesNotContain("_scopedBuyFullCursor = null", load);
         Assert.Contains("pendingContinuation && RequireScopedBuyReadback(pending, scoped!", load);
         Assert.Contains("_pendingScopedBuy is { Result: null }", load);
         Assert.Contains("_scopedBuySnapshot = scoped;", load);
@@ -440,10 +444,10 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("createSelection == _scopedBuySelectionVersion", navigation);
         Assert.Contains("await AddScopedExtraAsync(selected)", navigation);
         Assert.Contains("creation.MatchesReadback(current, _scopedBuySession, result)", owner);
-        Assert.Contains("ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token, displayed)", load);
-        Assert.Contains("ReadOwnedExtraDeletionAsync(_connectionString, nonce, _contractId, deletion, deleted, token, displayed)", load);
+        Assert.Contains("ReadOwnedExtraCreationAsync(_connectionString, nonce, _contractId, creation, confirmed, token, displayed, fullCursor)", load);
+        Assert.Contains("ReadOwnedExtraDeletionAsync(_connectionString, nonce, _contractId, deletion, deleted, token, displayed, fullCursor)", load);
         Assert.Contains("scoped?.ConfirmedExtraCreation is { PositionId: long id }", load);
-        Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contract, ct, displayed)", creation);
+        Assert.Contains("CaptureOwnedBuySnapshot(conn, tx, contract, ct, displayed, historyBasis)", creation);
         Assert.Contains("ReadExtraDestination(conn, tx, contract, selectedSystem, default) != destination", creation);
         Assert.Contains("ReadCreatedId(conn, tx, default, result.CreatedSystemId) != result.Id", creation);
         Assert.Contains("result.CreatedSystemId is not > 0", creation);
