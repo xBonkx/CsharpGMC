@@ -70,10 +70,19 @@ public partial class MainWindow
             catalog.IsEnabled=SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(catalog);
             top.SubmenuOpened+=(_,_)=>catalog.IsEnabled=SqlWritesEnabled || ScopedShellNonce is not null;
+            bool LegacyReferenceCurrent(string connection) =>
+                !_startupClosed && ScopedShellNonce is null && SqlWritesEnabled &&
+                connection == _sqlConnectionString;
             top.Items.Add(Item("Наши организации…", () =>
-                new CompanyWindow(_sqlConnectionString!) { Owner = this }.ShowDialog(), "File", writes: true));
+            {
+                if (_sqlConnectionString is not { } connection || !LegacyReferenceCurrent(connection)) return;
+                new CompanyWindow(connection, () => LegacyReferenceCurrent(connection)) { Owner = this }.ShowDialog();
+            }, "File", writes: true));
             top.Items.Add(Item("Теги заказчиков (правила)…", () =>
-                new TagsWindow(_sqlConnectionString!) { Owner = this }.ShowDialog(), "Layers", writes: true));
+            {
+                if (_sqlConnectionString is not { } connection || !LegacyReferenceCurrent(connection)) return;
+                new TagsWindow(connection, null, () => LegacyReferenceCurrent(connection)) { Owner = this }.ShowDialog();
+            }, "Layers", writes: true));
             top.Items.Add(Item("Люди и автомобили (для допуска)…", OpenPeopleWorkspace, "Users", writes: true));
             top.Items.Add(Item("Журнал изменений…", () => OpenHistory(null), "History"));
             var trash = Item("Корзина (удалённые карточки и документы)…", OpenTrash, "Trash");
