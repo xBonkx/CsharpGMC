@@ -84,7 +84,7 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
         Assert.NotNull(root);
         var workspace = File.ReadAllText(Path.Combine(root!.FullName, relative));
-        var projection = workspace.IndexOf("private static (List<ObjectRow> Objects, List<DocRow> Documents) ReadOwnedNavigationProjection", StringComparison.Ordinal);
+        var projection = workspace.IndexOf("internal static (List<ObjectRow> Objects, List<DocRow> Documents) ReadOwnedNavigationProjection", StringComparison.Ordinal);
         Assert.True(projection >= 0);
         var refresh = workspace.IndexOf("ReadOwnedNavigationAsync(", projection, StringComparison.Ordinal);
         var startup = workspace.IndexOf("ReadOwnedStartupNavigationAsync(", refresh, StringComparison.Ordinal);
@@ -178,6 +178,84 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
     {
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForShellAsync(
+                "not a connection string", "", Guid.Empty, new CancellationToken(canceled: true)));
+    }
+
+    [Fact]
+    public void ExplicitLaunchRetainsSameAdmittedTransportAndNeverUsesProbeAsLease()
+    {
+        var admission = Source("SqlWorkspaceStartupAdmission.cs", "GmcSmeta.Core", "Db");
+        AssertOrdered(admission, "ReadForLaunchAsync(", "RequireOwnedShellInstallation(",
+            "RequireTarget(connectionString, SqlWorkspaceStartupProtocol.OwnedSchema32",
+            "OpenOwnedFixtureTransport(connectionString, nonce)", "BeginTransaction(IsolationLevel.Snapshot)",
+            "RequireOwnedFixture(conn, tx, nonce, token)", "CaptureSchema32ReadCursor(conn, tx, token)",
+            "RequireEpoch(expectedEpoch, cursor.ProtocolEpoch);", "if (cursor.IsPartial)",
+            "Workspace.ReadOwnedNavigationProjection(conn, tx, token)", "token.ThrowIfCancellationRequested();",
+            "tx.Commit();", "token.ThrowIfCancellationRequested();",
+            "return new OwnedStartupLease(connectionString, nonce, cursor",
+            "installDirectory, conn);", "catch { conn.Dispose(); throw; }");
+        Assert.Contains("Interlocked.Exchange(ref _connection, null)", admission);
+        Assert.Contains("public void Dispose() => Interlocked.Exchange(ref _connection, null)?.Dispose();", admission);
+        var entry = Source("StartupEntryPoint.cs");
+        AssertOrdered(entry, "TryParseOwnedLaunch(args", "return RunOwnedApplication(nonce!, epoch);",
+            "return OwnedWorkspaceStartupProbe.Run(args);");
+        AssertOrdered(entry, "private static int RunOwnedApplication(", "using var lease",
+            ".ReadForLaunchAsync(", "DemoMode.ConfigureOwnedProcess(lease);", "return RunApplication(lease);");
+    }
+
+    [Fact]
+    public void OwnedShellPublishesPinnedNonceAndCursorBeforeNavigationWithoutLegacyRetry()
+    {
+        var app = Source("App.xaml.cs");
+        Assert.Contains("if (!DemoMode.OwnedShellActive || !lease.HasRetainedTransport", app);
+        Assert.Contains("nonce != lease.Nonce || epoch != lease.Cursor.ProtocolEpoch || lease.Cursor.IsPartial", app);
+        Assert.Contains("if (owned) window = new MainWindow(_ownedStartupLease!);", app);
+        Assert.Contains("if (!demo && !owned && !UpdateRestartCoordinator.WaitForPreviousProcess", app);
+        Assert.Contains("if (!demo && !owned) OfficeTaskbarLaunch.Attach(window);", app);
+        Assert.Contains("if (!demo && !owned) UpdateRestartCoordinator.Attach(window);", app);
+        Assert.Contains("InitializeWorkspaceAsync(offerRetry: !owned)", app);
+        var shell = Source("MainWindow.xaml.cs");
+        AssertOrdered(shell, "internal MainWindow(SqlWorkspaceStartupAdmission.OwnedStartupLease lease)",
+            "_sqlConnectionString = lease.ConnectionString;", "_ownedShellNonce = lease.Nonce;",
+            "_ownedShellCursor = lease.Cursor;", "_ownedStartupLease = lease;", "InitializeStartupShell();");
+        AssertOrdered(shell, "if (_ownedShellNonce is not null || DemoMode.OwnedShellActive)",
+            "throw new InvalidOperationException", "SqlServerDatabase.OpenAsync(cs, token)");
+        AssertOrdered(shell, "_serverConn = loaded.Connection;", "if (_ownedShellNonce is not null)",
+            "Undo = null!;", "else", "Undo = new UndoManager(");
+        Assert.Contains("if (!offerRetry || _ownedShellNonce is not null) return false;", shell);
+        var read = Source("MainWindow.StartupRead.cs");
+        AssertOrdered(read, "ReadInitialWorkspaceAsync(", "if (_ownedShellNonce is not null)",
+            "var lease = _ownedStartupLease", "lease.TakeConnection();", "_ownedStartupLease = null;",
+            "return new StartupData(connection, objects, documents);", "ReadStartupData(token)");
+        AssertContainsRetirement(read);
+    }
+
+    private static void AssertContainsRetirement(string source) =>
+        AssertOrdered(source, "private void RetireEarlyStartupRead()", "_ownedStartupLease?.Dispose();",
+            "_ownedStartupLease = null;");
+
+    [Fact]
+    public void OwnedProcessReusesIsolatedProfileAndRefusesLegacySqlOpener()
+    {
+        var demo = Source("DemoMode.cs", "GmcSmeta.Core", "Demo");
+        AssertOrdered(demo, "ConfigureOwnedProcess(", "!lease.HasRetainedTransport",
+            "RequireOwnedShellInstallation(", "RequireTarget(lease.ConnectionString",
+            "owned-s01-profiles", "_ = ProtectedExportRoots;",
+            "_ownedProfileRoot = RequireUnredirectedProfilePath(", "ConfigureIsolatedProfile(lease.ConnectionString);");
+        Assert.Contains("ProfileRoot => _ownedProfileRoot ?? DemoProfileRoot.Value;", demo);
+        Assert.Contains("Active => OwnedShellActive || IsRequested", demo);
+        Assert.Contains("builder.ConnectionString, _ownedConnectionString, StringComparison.Ordinal", demo);
+        var database = Source("SqlServerDatabase.cs", "GmcSmeta.Core", "Db");
+        AssertOrdered(database, "private static SqlConnectionStringBuilder BuildGuardedConnectionString(",
+            "if (GmcSmeta.Core.Demo.DemoMode.OwnedShellActive)",
+            "throw new InvalidOperationException", "var builder = new SqlConnectionStringBuilder");
+    }
+
+    [Fact]
+    public void CancelledExplicitLaunchRejectsBeforeOpeningTransport()
+    {
+        Assert.Throws<OperationCanceledException>(() =>
+            SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForLaunchAsync(
                 "not a connection string", "", Guid.Empty, new CancellationToken(canceled: true)));
     }
 
