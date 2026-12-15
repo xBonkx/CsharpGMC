@@ -329,6 +329,10 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Contains("DATALENGTH(token)=DATALENGTH(@nonce)", proof);
         Assert.Contains("CONVERT(varbinary(80),token)=CONVERT(varbinary(80),@nonce)", proof);
         Assert.Contains("database_name=DB_NAME() AND server_name=@@SERVERNAME", proof);
+        Assert.Contains("DATALENGTH(database_name)=DATALENGTH(DB_NAME())", proof);
+        Assert.Contains("CONVERT(varbinary(256),database_name)=CONVERT(varbinary(256),DB_NAME())", proof);
+        Assert.Contains("DATALENGTH(server_name)=DATALENGTH(@@SERVERNAME)", proof);
+        Assert.Contains("CONVERT(varbinary(512),server_name)=CONVERT(varbinary(512),@@SERVERNAME)", proof);
     }
 
     [Fact]
