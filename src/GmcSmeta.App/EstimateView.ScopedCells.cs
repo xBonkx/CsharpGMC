@@ -291,7 +291,8 @@ public partial class EstimateView
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false,
         Guid? expectedEpoch = null, bool noteOnly = false, IReadOnlyCollection<long>? componentNumericIds = null,
-        bool includeEstimateColor = false, bool noteAdapterEnabled = true)
+        bool includeEstimateColor = false, bool noteAdapterEnabled = true,
+        IReadOnlyCollection<long>? materialNoteReadbackIds = null)
     {
         if (document is null || noteOnly && document.Locked) return null;
         var ordinaryIds = document.Rows
@@ -336,7 +337,8 @@ public partial class EstimateView
                     r.ParentPositionId is int parent && ordinaryAreaParents.Contains(parent)).Select(r => (long)r.Id),
             estimateColorIds: !includeEstimateColor || document.Locked ? null : document.Rows
                 .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
-            includeEstimateBasis: document.BasisAllowed && !document.Locked);
+            includeEstimateBasis: document.BasisAllowed && !document.Locked,
+            materialNoteIds: !noteOnly && includeCostNote ? materialNoteReadbackIds : null);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
@@ -345,12 +347,13 @@ public partial class EstimateView
         int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null,
         IEnumerable<long>? costTextIds = null, IEnumerable<long>? componentNumericIds = null,
         IEnumerable<long>? estimateColorIds = null, IEnumerable<long>? componentAreaIds = null,
-        bool includeEstimateBasis = false, IReadOnlySet<long>? manualAreaIds = null)
+        bool includeEstimateBasis = false, IReadOnlySet<long>? manualAreaIds = null,
+        IEnumerable<long>? materialNoteIds = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
             throw new ArgumentException("Expanded customer notes require the displayed unsigned estimate Snapshot.");
-        if (costTextIds is not null && (!includeCostNote || expectedEpoch is null) ||
+        if ((costTextIds is not null || materialNoteIds is not null) && (!includeCostNote || expectedEpoch is null) ||
             componentNumericIds is not null && expectedEpoch is null)
             throw new ArgumentException("Component originals require the displayed owned Snapshot.");
         if ((estimateColorIds is not null || componentAreaIds is not null) && (!includeEstimateFields || expectedEpoch is null))
@@ -361,6 +364,7 @@ public partial class EstimateView
         var componentIds = componentNumericIds?.Distinct().Take(maxRows + 1).ToHashSet() ?? new HashSet<long>();
         var areaIds = componentAreaIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         var costIds = (costTextIds ?? []).Concat(componentIds).Distinct().Take(maxRows + 1).ToArray();
+        var materialIds = materialNoteIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         // Internal material notes use the same owned note adapter, without
         // fetching the unrelated customer note in the materials projection.
         var admission = includeCostNote ? fields | SqlPositionFeedFields.Note : fields;
@@ -376,7 +380,10 @@ public partial class EstimateView
         var colorAdmitted = colorIds.Length > 0 && colorIds.Length <= maxRows &&
             (noteAdmitted || costAdmitted || primaryAdmitted && (fields & SqlPositionFeedFields.Note) != 0 ||
              SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token));
-        if (!primaryAdmitted && !noteAdmitted && !costAdmitted && !colorAdmitted) return null;
+        var materialNoteAdmitted = materialIds.Length > 0 && materialIds.Length <= maxRows &&
+            (primaryAdmitted || noteAdmitted || costAdmitted || colorAdmitted ||
+             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token));
+        if (!primaryAdmitted && !noteAdmitted && !costAdmitted && !colorAdmitted && !materialNoteAdmitted) return null;
         var notes = new Dictionary<long, SqlNoteWriteBaseline>();
         var numbers = new Dictionary<(long, string), SqlScopedNumericCell>();
         var additionalText = new Dictionary<(long, string), SqlNoteWriteBaseline>();
@@ -417,7 +424,7 @@ public partial class EstimateView
             }
             // Only rows missing the strict combined projection need a
             // note-only read, with the same snapshot and text budget.
-            if (!primaryAdmitted && (noteAdmitted || costAdmitted || colorAdmitted))
+            if (!primaryAdmitted && (noteAdmitted || costAdmitted || colorAdmitted || materialNoteAdmitted))
                 SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
             var pairedPalette = false;
             HashSet<long>? pairedPaletteIds = null;
@@ -556,6 +563,34 @@ public partial class EstimateView
                         numbers.Add((area.PositionId, "area_manual"), SqlScopedNumericCell.From(area));
                 }
                 catch (SqlWriteDependencyException) { /* component area remains read-only */ }
+            }
+            // Procurement-linked material notes are scalar-only. Reuse the
+            // displayed Snapshot and exact missing IDs; never grant a numeric
+            // or color original from this fallback. Preserve existing
+            // capabilities if the optional evidence exceeds its budget.
+            if (materialNoteAdmitted)
+            {
+                var materialBudget = budget.Fork();
+                var materialNotes = new List<SqlNoteWriteBaseline>();
+                try
+                {
+                    foreach (var chunk in materialIds.Where(id => !additionalText.ContainsKey((id, "cost_note")))
+                        .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        foreach (var note in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
+                            chunk.Select(id => ((long)contractId, id)).ToArray(), token, materialBudget,
+                            field: "cost_note", allowIneligible: true))
+                        {
+                            if (note.ProtocolEpoch != expectedEpoch)
+                                throw new SqlWriteDependencyException("Изменилось поколение исходных пометок Материалов.");
+                            materialNotes.Add(note);
+                        }
+                    }
+                    foreach (var note in materialNotes)
+                        additionalText.Add((note.PositionId, note.Field), note);
+                }
+                catch (SqlWriteDependencyException) { /* optional material notes remain read-only */ }
             }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication

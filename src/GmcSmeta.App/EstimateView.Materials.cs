@@ -427,6 +427,8 @@ public partial class EstimateView
             costTextIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
                 .Select(p => p.Id).Concat(materialParentIds),
             componentNumericIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
+                .Select(p => p.Id),
+            materialNoteIds: data.Positions.Where(p => p.NativeProcurementId is > 0 && !p.Work && !p.IsAreaSummary)
                 .Select(p => p.Id));
     }
 

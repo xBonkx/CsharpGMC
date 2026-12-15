@@ -1634,6 +1634,48 @@ internal static class SqlSchema32NoteWriterChecks
             "Material note inverse changed native original, customer note or legacy revision.");
         Pass("s1_schema32_material_note_display_clear_conflict_and_exact_own_history");
 
+        // The procurement row already exists in this isolated fixture. A
+        // scalar internal note must not grant any financial or color original.
+        var procurementNoteRow = row + 400;
+        SqlNoteWriteBaseline ProcurementNote() => SqlSchema32NoteCommand.CaptureOwned(cs, nonce,
+            [(contract, procurementNoteRow)], field: "cost_note")[0];
+        string ProcurementWitness()
+        {
+            using var cmd = new SqlCommand("""
+                SELECT id,position_id,supplier_id,cost_price,source,stage
+                FROM dbo.procurement WHERE position_id=@id FOR JSON PATH,INCLUDE_NULL_VALUES;
+                """, conn);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = procurementNoteRow;
+            return (string)cmd.ExecuteScalar()!;
+        }
+        var procurementBefore = ProcurementWitness();
+        Check(procurementBefore != "[]" && procurementBefore.Length > 2, "Missing procurement note fixture.");
+        var procurementOriginal = ProcurementNote();
+        var onlyNote = Make(procurementOriginal, session, "Пометка закупки");
+        var noteAck = Execute(onlyNote);
+        Check(SqlWriteReceipt.IsConfirmed(session, onlyNote.Intent, noteAck) &&
+            Equals(ProcurementNote().OriginalNote.Value, "Пометка закупки"), "Procurement material note failed.");
+        Check(Execute(Make(procurementOriginal, peer, "Устаревшая пометка")).State == SqlWriteExecutionState.Rejected,
+            "Stale procurement note overwrote confirmed value.");
+        var clearProcurementNote = Make(ProcurementNote(), session, "");
+        var clearProcurementAck = Execute(clearProcurementNote);
+        Check(SqlWriteReceipt.IsConfirmed(session, clearProcurementNote.Intent, clearProcurementAck) &&
+            Equals(ProcurementNote().OriginalNote.Value, ""), "Procurement note clear failed.");
+        var restoreProcurementNote = clearProcurementNote.CreateInverse(session, clearProcurementAck, Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session, restoreProcurementNote.Intent, Execute(restoreProcurementNote)),
+            "Procurement note clear inverse failed.");
+        var undoProcurementNote = onlyNote.CreateInverse(session, noteAck, Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session, undoProcurementNote.Intent, Execute(undoProcurementNote)) &&
+            ProcurementNote().OriginalNote.Equals(procurementOriginal.OriginalNote) &&
+            ProcurementWitness() == procurementBefore && SqlServerDatabase.Revision(conn) == rev,
+            "Procurement note history changed procurement or legacy revision.");
+        var unrelated = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (connection, transaction, token) =>
+            SqlPlainPositionRead.ReadSchema32ComponentValues(connection, transaction,
+                [(contract, procurementNoteRow)], token, new SqlFeedProjectionBudget(), includeQuantity: true),
+            default).GetAwaiter().GetResult();
+        Check(unrelated.Count == 0, "Procurement note unlocked the component/color/numeric projection.");
+        Pass("s1_schema32_procurement_material_note_scalar_only_exact_history");
+
         // A 32-row atomic group and exact local history through the same
         // existing FIFO. Separate rows used by the earlier checks remain intact.
         var groupTargets = Enumerable.Range(20,32).Select(i => ((long)contract,row+i)).ToArray();

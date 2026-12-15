@@ -61,21 +61,24 @@ internal static class SqlPlainPositionRead
     internal static readonly string CostTextReceiptEligibility = CostTextPositionEligibility + " " +
         ActiveKpArchive + " " + NoAgreementMapping;
 
-    // A material note is independent of valid direct components. Keep
-    // stage links, procurement and other target dependencies out of this
-    // predicate, and do not grant component/numeric or palette capability.
-    private static readonly string MaterialNotePositionEligibility = CostTextPositionEligibility
+    // A material note is independent of valid direct components. The
+    // combined component projection still excludes procurement targets:
+    // it must not grant unrelated numeric or palette capabilities.
+    private static readonly string MaterialNoteComponentEligibility = CostTextPositionEligibility
         .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)",
             """
             AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id OR
               (ch.parent_id=p.id AND (p.parent_id IS NOT NULL OR ch.system_id<>p.system_id OR ch.stage_src IS NOT NULL)))
             """, StringComparison.Ordinal);
+    // Procurement does not own the independent position cost_note field.
+    // Keep every other owner, parent, stage and dependent-row restriction.
+    private static readonly string MaterialNotePositionEligibility = MaterialNoteComponentEligibility
+        .Replace(NoProcurement, "", StringComparison.Ordinal);
     internal static readonly string MaterialNoteReceiptEligibility = MaterialNotePositionEligibility + " " +
         ActiveKpArchive + " " + NoAgreementMapping;
 
     // The independent unsigned KP palette also admits existing procurement rows.
-    private static readonly string EstimateColorPositionEligibility = MaterialNotePositionEligibility
-        .Replace("AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)", "", StringComparison.Ordinal);
+    private static readonly string EstimateColorPositionEligibility = MaterialNotePositionEligibility;
     internal static readonly string EstimateColorReceiptEligibility = EstimateColorPositionEligibility + " " +
         ActiveKpArchive + " " + NoAgreementMapping;
 
@@ -247,6 +250,7 @@ internal static class SqlPlainPositionRead
     private static string CostTextSql(string field, bool includeColor = false, bool requireUnsignedColor = false) => WithSchema32Eligibility(CandidateSql)
         .Replace(PlainPositionEligibility,
             requireUnsignedColor ? EstimateColorPositionEligibility :
+                includeColor ? MaterialNoteComponentEligibility :
                 field == "cost_note" ? MaterialNotePositionEligibility : CostTextPositionEligibility, StringComparison.Ordinal)
         .Replace("{{value}}", "p.[" + field + "]", StringComparison.Ordinal)
         .Replace("{{extra}}", includeColor ? ",p.parent_id,p.cost_color" : ",p.parent_id", StringComparison.Ordinal)

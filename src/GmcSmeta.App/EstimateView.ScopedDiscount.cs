@@ -171,7 +171,10 @@ public partial class EstimateView
                     expectedEpoch: cursor.ProtocolEpoch, noteOnly: metadata.Kind != "kp" || metadata.IsStage,
                     componentNumericIds: (pending?.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds,
                     includeEstimateColor: !metadata.IsStage && !cursor.IsPartial,
-                    noteAdapterEnabled: enabled.Contains(SqlSchema32NoteCommand.CommandKind)) : null;
+                    noteAdapterEnabled: enabled.Contains(SqlSchema32NoteCommand.CommandKind),
+                    materialNoteReadbackIds: pending?.Adapter is SqlSchema32NoteCommand
+                        ? pending.Intent.Changes.Where(c => c.Target.Field == "cost_note").Select(c => c.Target.Id).ToArray()
+                        : null) : null;
             IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
             if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&

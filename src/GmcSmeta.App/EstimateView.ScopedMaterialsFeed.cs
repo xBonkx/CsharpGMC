@@ -30,7 +30,8 @@ public partial class EstimateView
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
         var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token,
-            captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind));
+            captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind) ||
+                enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind));
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
             includeTransportNote: true, stageGroupHint: stageGroupHint); }
