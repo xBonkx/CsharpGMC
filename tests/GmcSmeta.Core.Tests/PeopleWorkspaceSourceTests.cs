@@ -35,7 +35,7 @@ public sealed class PeopleWorkspaceSourceTests
         Assert.Contains("if (_peopleWorkspace is null)", host);
         Assert.Contains("!view.TryLeave()", host);
         Assert.Contains("if (!SqlWritesEnabled || _sqlConnectionString is not { } connection || _startupClosed) return;", host);
-        var reentry = host.IndexOf("if (showPeople && !SqlWritesEnabled)", StringComparison.Ordinal);
+        var reentry = host.IndexOf("if (showPeople && (!SqlWritesEnabled || _peopleWorkspace?.LegacyAdmissionCurrent != true))", StringComparison.Ordinal);
         Assert.True(reentry >= 0);
         var publish = host.IndexOf("PeopleWorkspaceHost.Visibility = showPeople ?", StringComparison.Ordinal);
         Assert.True(publish > reentry);
