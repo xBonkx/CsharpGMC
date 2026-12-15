@@ -154,6 +154,9 @@ public sealed class SqlWriteClientAdmissionTests
             DataSource = "localhost", InitialCatalog = "GmcSmetaPilot_Synthetic", IntegratedSecurity = true
         };
         SqlWriteClientAdmission.RequireScopedPilot(b.ConnectionString);
+        foreach (var option in new[] { "Failover Partner=other;", "fAiLoVeR pArTnEr=other;" })
+            Assert.Throws<InvalidOperationException>(() =>
+                SqlWriteClientAdmission.RequireScopedPilot(b.ConnectionString + ";" + option));
         using var closed = new SqlConnection(b.ConnectionString);
         Assert.Throws<InvalidOperationException>(() => SqlWriteClientAdmission.RequireScopedPilot(closed));
         b.AttachDBFilename = @"C:\not-an-authorized-fixture.mdf";
