@@ -77,3 +77,20 @@
 Context7 /microsoftdocs/sql-docs: sys.columns.max_length — байты, -1 для nvarchar(max); sys.indexes/sys.index_columns описывают уникальность/фильтр/порядок, FK trust/disabled проверяются по существующим метаданным. Документация общая, не сертификат конкретного сервера. Формат журнала/квитанций не менялся; R52.05 передан параллельному агенту (отметка в CURRENT_TASK). Важное отличие DDL: synthetic agreement_files FK ON DELETE CASCADE, proposal — NO_ACTION; доказана только обязательная принадлежность, действие каскада необходимо сверить по реальной копии и lifecycle writers. Не считать synthetic DDL настоящей схемой.
 
 **Остаток R52.04:** реальный restored read-only schema32 report, actual FK actions/columns/permissions, сборка и адресные xUnit/SQL/WPF проверки не выполнены (нет SDK/SQL Server в среде); schema review остаётся диагностикой, а не разрешением записи. R52.04 и родитель R52 не закрываются до выполнения реального критерия. Ни DDL, ни рабочая БД, ни release, ни переключение не изменены.
+
+
+## 5. R52.05 — сверка форматов и общее JSON evidence, 15.12.2026
+
+Срез 51f66d68, расширение собственной брони 159bdfce до правки hash helpers. Сопоставлены исходники 6dcb88d2, на которых ранее зарегистрирован 18/18 xUnit receipt/notification PASS, с main: SqlWriteBinaryCodec, Receipt, Notification, FeedCheckpointCodec, Intent, Value, Fingerprint и соответствующие четыре набора codec tests совпадали до настоящего изменения. Не считать прежний результат новым запуском.
+
+| Формат | Решение |
+|---|---|
+| Request fingerprint v1/v2 | Byte version, optional epoch/group, ordered exact native target/expected/desired/dependencies; общий SqlWriteBinaryCodec. Не превращать в receipt header. |
+| Receipt v1 | Int32 version, operation/session/hash, count, actual before/after; общий WriteJournalIdentity/MatchesJournalIdentity, native scalar and target codec. |
+| Notification v1 | Тот же identity layout с обязательным epoch, только изменённые адреса; один Write для stored bytes и recovery hash. Не смешивать с фактическим receipt. |
+| Feed checkpoint v1 | 73-byte cursor body + 32-byte checksum; содержит tracking start/table/window/continuation, не operation/request receipt. Сохранить отдельным. |
+| Native domain evidence | SMR root proof, act-extra-retained-links-v1, extra-deletion-v1 и ExtraOrderProof используют существующий bounded ComputeEvidence и native scalar codec; различаются набором и порядком полей. Не объединять domain tags/graphs. |
+| JSON domain evidence | Общая default UTF-8 сериализация и SHA-256 у SqlActSignatureCommand.Digest и SupplierCostsFingerprint; прежний потоковый helper вынесен в SqlWriteFingerprint.ComputeJsonEvidence, обе точки делегируют ему. |
+| Остальные SHA-256 | Excel plan/file integrity, trash confirmation token, PDF/file hashes, release integrity и legacy/deferred payloads имеют разные preimage/owners; не заменять binary/JSON протоколом по одному имени hash. |
+
+[4bf50670](https://github.com/xBonkx/CsharpGMC/commit/4bf5067079f95be76ec4f032d95e2ca8f1d3c7b6): прежнее тело JSON Digest перенесено без изменения SHA256/Create, CryptoStream(Stream.Null), default JsonSerializer.Serialize и FlushFinalBlock. SupplierCostsFingerprint сохраняет generic IReadOnlyList<SupplierCost>, порядок, default options и uppercase hex; вместо полной UTF8 byte[] теперь streaming. Binary fingerprint до/после совпадает побайтно при удалении добавленного независимого JSON helper/import; versions, budgets, scalar tags, receipt and notification не изменялись. 12/12 статических сверок, четыре blob SHA сверены после публикации. В существующем SqlWriteFingerprintTests добавлена проверка с прежним SerializeToUtf8Bytes: пустая коллекция, Unicode/quotes/CRLF, decimal scale, 2500 suppliers, null/empty, order sensitivity и обе точки вызова. Новый тест не запускался (SDK отсутствует), поэтому R52.05 не повышается до полного DONE до выполнения regression. Context7 /dotnet/docs — UTF-16 code units, default typed JSON serialization; реальные SQL/schema/WPF проверки остаются R52.04/R65–76. DML, working DB, release, admission не менялись.
