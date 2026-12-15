@@ -99,8 +99,9 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("queue.EnqueueScoped(prepared, reservation)", shellTrash);
         Assert.Contains("reservation?.DiscardIfUnused();", shellTrash);
         Assert.Contains("if (reservation is null || !reservation.HasQueueAdmission) _shellTrashPending = null;", shellTrash);
-        Assert.Contains("HasConsistentEvidence: true", shellTrash);
-        Assert.Contains("HasConsistentEvidence: true, State: SqlWriteExecutionState.ConfirmedFenced", shellTrash);
+        Assert.Contains("ack.RequiresScopedReconciliation(_shellTrashSession, prepared.Intent)", shellTrash);
+        Assert.Contains("if (!unknown && !ack.Saved)", shellTrash);
+        Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_shellTrashSession, pending.Command.Intent, confirmed, journalOnly: true)", shellTrash);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, pending.Command.Intent)", shellTrash);
         Assert.Contains("var submitted = new ShellTrashPending(connection, nonce, cursor, prepared);", shellTrash);
         Assert.Contains("unresolved.Connection != connection || unresolved.Nonce != nonce", shellTrash);
