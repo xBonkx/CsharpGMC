@@ -17,12 +17,15 @@ public partial class AgreementCardView
 
     private void BeginOwnedLegalCreate()
     {
-        if (_scopedNonce is null || _saving || _loadingCard || _pendingPdf is not null ||
-            _ownedLegalCreatePending is not null || _ownedLegalCreateBasis is null || _snapshot is null) return;
+        var visit = _cardVisit;
+        if (!CardVisitCurrent(visit) || _scopedNonce is null || _saving || _loadingCard || _pendingPdf is not null ||
+            _ownedLegalCreatePending is not null || _ownedLegalCreateBasis is null || _snapshot is not { } snapshot) return;
         _ownedLegalCreateDraft=true;
         NewLegalButton.IsEnabled=false;
         AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=false;
+        if (!CardSnapshotCurrent(visit, snapshot)) { _ownedLegalCreateDraft=false; return; }
         SaveButton.IsEnabled=true;
+        if (!CardSnapshotCurrent(visit, snapshot)) { _ownedLegalCreateDraft=false; SaveButton.IsEnabled=false; return; }
         StatusText.Text="Введите номер, дату и предмет первого договора.";
     }
 
@@ -33,18 +36,20 @@ public partial class AgreementCardView
 
     private async Task RunOwnedLegalCreateAsync()
     {
-        if(_scopedNonce is not { } nonce || _saving || _loadingCard || !IsLoaded || _pendingPdf is not null) return;
+        var visit = _cardVisit;
+        if(!CardVisitCurrent(visit) || _scopedNonce is not { } nonce || _saving || _loadingCard || _pendingPdf is not null) return;
         var snapshot=_snapshot;
         _saving=true;
-        NewLegalButton.IsEnabled=false;
         try
         {
+            NewLegalButton.IsEnabled=false;
+            if(!CardVisitCurrent(visit)) return;
             if(_ownedLegalCreatePending is { } pending)
             {
-                await ResolveOwnedLegalCreationAsync(nonce,pending);
+                await ResolveOwnedLegalCreationAsync(nonce,pending,visit);
                 return; // a recovery click is never a new DML attempt
             }
-            if(!_ownedLegalCreateDraft || snapshot is null || _ownedLegalCreateBasis is not { } basis ||
+            if(!_ownedLegalCreateDraft || snapshot is null || !CardSnapshotCurrent(visit,snapshot) || _ownedLegalCreateBasis is not { } basis ||
                 !ReferenceEquals(snapshot.OwnedLegalCreateBasis,basis) || basis.ObjectId!=_objectId ||
                 snapshot.LegalCards.Count!=0 || snapshot.Documents.Count!=0) return;
             if(string.IsNullOrWhiteSpace(AgreementNumberBox.Text))
@@ -58,7 +63,7 @@ public partial class AgreementCardView
             void RestoreUnsubmittedDraft()
             {
                 _ownedLegalCreatePending=null;
-                if(!IsLoaded || !ReferenceEquals(snapshot,_snapshot) ||
+                if(!CardSnapshotCurrent(visit,snapshot) ||
                     !ReferenceEquals(basis,_ownedLegalCreateBasis)) return;
                 _ownedLegalCreateDraft=true;
                 SaveButton.IsEnabled=true;
@@ -67,6 +72,7 @@ public partial class AgreementCardView
             _ownedLegalCreateDraft=false;
             SaveButton.IsEnabled=false;
             AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=true;
+            if(!CardSnapshotCurrent(visit,snapshot) || !ReferenceEquals(basis,_ownedLegalCreateBasis)) return;
             pending=new PendingLegalCreation(command);
             _ownedLegalCreatePending=pending; // immutable intent retained before the worker can write
             ContractCellSaveQueue.Receipt ack;
@@ -89,11 +95,11 @@ public partial class AgreementCardView
                 RestoreUnsubmittedDraft();
                 throw new InvalidOperationException(ack.Error??"Создание не отправлено.");
             }
-            await ResolveOwnedLegalCreationAsync(nonce,pending,unknown ? null : ack.ScopedResult);
+            await ResolveOwnedLegalCreationAsync(nonce,pending,visit,unknown ? null : ack.ScopedResult);
         }
         catch(Exception ex)
         {
-            StatusText.Text=OwnedLegalCreateUnresolved?
+            if(CardVisitCurrent(visit)) StatusText.Text=OwnedLegalCreateUnresolved?
                 "Исход записи неизвестен. Нажмите «Сверить создание…»; повторной записи не будет.":
                 _ownedLegalCreateResult is not null?
                     "Создание подтверждено, но карточка не перечитана: "+ex.Message : ex.Message;
@@ -101,13 +107,18 @@ public partial class AgreementCardView
         finally
         {
             _saving=false;
-            NewLegalButton.IsEnabled=_ownedLegalCreatePending is null && !_ownedLegalCreateDraft && _ownedLegalCreateBasis is not null;
-            RecoverLegalCreateButton.Visibility=_ownedLegalCreatePending is null?Visibility.Collapsed:Visibility.Visible;
-            RecoverLegalCreateButton.IsEnabled=_ownedLegalCreatePending is not null;
+            if(CardVisitCurrent(visit))
+                NewLegalButton.IsEnabled=_ownedLegalCreatePending is null && !_ownedLegalCreateDraft && _ownedLegalCreateBasis is not null;
+            // Recovery controls reflect retained state, not the superseded visit.
+            if(CardVisitCurrent(_cardVisit))
+            {
+                RecoverLegalCreateButton.Visibility=_ownedLegalCreatePending is null?Visibility.Collapsed:Visibility.Visible;
+                RecoverLegalCreateButton.IsEnabled=_ownedLegalCreatePending is not null;
+            }
         }
     }
 
-    private async Task ResolveOwnedLegalCreationAsync(string nonce,PendingLegalCreation pending,
+    private async Task ResolveOwnedLegalCreationAsync(string nonce,PendingLegalCreation pending,long visit,
         SqlWriteExecutionResult? result=null)
     {
         var command=pending.Command;
@@ -123,26 +134,30 @@ public partial class AgreementCardView
         {
             _ownedLegalCreatePending=null;
             _ownedLegalCreateBasis=null;
+            _ownedLegalCreateResult=null;
+            if(!CardVisitCurrent(visit)) return;
             await LoadCard(null);
-            StatusText.Text="Создание не записано. Проверьте карточку перед новой попыткой.";
+            if(CardVisitCurrent(visit)) StatusText.Text="Создание не записано. Проверьте карточку перед новой попыткой.";
             return;
         }
         if(result is null) throw new InvalidOperationException("Нужна точная квитанция создания.");
         _=SqlWriteReceipt.RequireConfirmed(_legalCreateSession,command.Intent,result);
-        _ownedLegalCreateResult=result;
+        _ownedLegalCreateResult=result; // retain confirmed result even if the visit has changed
+        if(!CardVisitCurrent(visit)) return;
         if(await LoadCard(null, fresh =>
         {
             if(!ReferenceEquals(_ownedLegalCreatePending,pending) ||
                 fresh.ScopedCursor is not { IsPartial:false } cursor || cursor.ProtocolEpoch!=command.Intent.ProtocolEpoch ||
                 fresh.SelectedLegal is not { } legal || legal.ObjectId!=_objectId)
                 throw new SqlWriteDependencyException("Созданный юридический договор не принадлежит карточке.");
-        }, readScopedCard:()=>command.ReadConfirmedCardAsync(_connection,_legalCreateSession,result,_scopedLaunchCursor)))
+        }, readScopedCard:()=>command.ReadConfirmedCardAsync(_connection,_legalCreateSession,result,_scopedLaunchCursor)) &&
+            CardVisitCurrent(visit) && ReferenceEquals(_ownedLegalCreatePending,pending))
         {
             _ownedLegalCreatePending=null;
             _ownedLegalCreateResult=null;
             StatusText.Text="Юридический договор создан и перечитан.";
         }
-        else if(IsLoaded)
+        else if(CardVisitCurrent(visit))
             StatusText.Text="Создание подтверждено, но карточка не перечитана. Повторите сверку.";
     }
 

@@ -67,6 +67,23 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
             markup.IndexOf("</ScrollViewer>",StringComparison.Ordinal));
     }
     [Fact]
+    public void CreationRetainsConfirmedReceiptWhenOriginatingVisitChanges()
+    {
+        var modal=Source("AgreementCardView.OwnedLegalCreate.cs");
+        var dispatch=modal.IndexOf("if(!CardSnapshotCurrent(visit,snapshot) || !ReferenceEquals(basis,_ownedLegalCreateBasis)) return;",StringComparison.Ordinal);
+        var pending=modal.IndexOf("_ownedLegalCreatePending=pending;",StringComparison.Ordinal);
+        Assert.True(dispatch>=0 && pending>dispatch);
+        var recover=modal[modal.IndexOf("private async Task ResolveOwnedLegalCreationAsync",StringComparison.Ordinal)..];
+        var retain=recover.IndexOf("_ownedLegalCreateResult=result;",StringComparison.Ordinal);
+        var guard=recover.IndexOf("if(!CardVisitCurrent(visit)) return;",retain,StringComparison.Ordinal);
+        var load=recover.IndexOf("if(await LoadCard(null, fresh =>",StringComparison.Ordinal);
+        var publish=recover.IndexOf("CardVisitCurrent(visit) && ReferenceEquals(_ownedLegalCreatePending,pending)",StringComparison.Ordinal);
+        var settle=recover.IndexOf("_ownedLegalCreatePending=null;",publish,StringComparison.Ordinal);
+        Assert.True(retain>=0 && guard>retain && load>guard && publish>load && settle>publish);
+        Assert.DoesNotContain("EnqueueScoped",recover);
+    }
+
+    [Fact]
     public void ExactCreationProofAndPublishedLegalCardUseTheSameSnapshot()
     {
         var reader=Source("Db/SqlServerWorkspace.AgreementCard.cs","GmcSmeta.Core");
