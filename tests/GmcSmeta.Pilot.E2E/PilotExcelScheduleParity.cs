@@ -263,7 +263,7 @@ internal static class PilotExcelScheduleParity
                 return ExcelExistingUpdatePlan.Build(id, current.Revision,
                     SqlServerExcelExistingUpdate.FileFingerprint(file), current.Rows,
                     source, current.UniqueSystems, current.Protected, "rectangular-mode",
-                    additionBlocker: current.AdditionBlocker);
+                    additionBlocker: current.AdditionBlocker, composition: current.Composition);
             }
 
             var plan = Plan();
