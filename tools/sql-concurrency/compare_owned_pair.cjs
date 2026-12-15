@@ -4,6 +4,8 @@ const fs=require('node:fs');
 const SCHEMA='gmc-s01-owned-two-note-probe-v2';
 const desire=(client,sequence)=>'S-01 R66 pair '+client+':'+sequence;
 const positive=x=>Number.isSafeInteger(x)&&x>0;
+const exactHex=(value,length,pattern)=>typeof value==='string' && value.length===length && pattern.test(value);
+const emptyArray=value=>Array.isArray(value)&&value.length===0;
 const same=(a,b)=>a.ContractId===b.ContractId&&a.PositionId===b.PositionId;
 function need(ok,msg){if(!ok)throw Error(msg);}
 // Match BenchmarkStatistics: median of the middle two, nearest-rank p95.
@@ -17,7 +19,8 @@ function summarize(ticks,frequency,client){
 function arm(report,mode){
   const pair=report?.PairedNote;
   need(report?.Status==='PASS' && report.FailureType==='' &&
-    /^[a-f0-9]{40}$/.test(report.SourceSha) && /^[a-f0-9]{32}$/.test(report.Nonce) &&
+    exactHex(report.SourceSha,40,/^[a-f0-9]+$/) && report.SourceSha!=='0'.repeat(40) &&
+    exactHex(report.Nonce,32,/^[a-f0-9]+$/) && report.Nonce!=='0'.repeat(32) &&
     report.Database==='GmcSmetaPilot_SqlConcur_'+report.Nonce.slice(0,12) &&
     report.DatabaseCreated===true && report.DatabaseRetained===true &&
     report.DatabaseDeleted===false && report.HostsTouched===false &&
@@ -25,6 +28,12 @@ function arm(report,mode){
     report.AdditionalKsDocuments===0 && report.AdditionalKsRowsPerDocument===0 &&
     report.Schema32Writer===(mode==='scoped') && report.SchemaReview===false && report.ProtocolProbe===false,
     'not a complete owned '+mode+' report');
+  // The paired producer returns before the ordinary baseline and serial-note paths.
+  // Reject mixed evidence instead of letting unrelated metrics masquerade as paired phases.
+  need(emptyArray(report.ProtocolResults) && emptyArray(report.Metrics) && emptyArray(report.Samples) &&
+    report.NoteObservation===null && report.NoteTraceContract===null &&
+    report.NoteUnfinishedProviderPhases===null && report.NoteProviderEvidence===null &&
+    Array.isArray(report.ProviderSamples),'mixed or incomplete paired envelope');
   need(pair?.Schema===SCHEMA && pair.Mode===mode && pair.Clients===2 &&
     pair.LeftObservedWriteConnections===31 && pair.RightObservedWriteConnections===31 &&
     positive(pair.StopwatchFrequency) && Array.isArray(pair.Pairs) && pair.Pairs.length===30 &&
@@ -34,7 +43,7 @@ function arm(report,mode){
     const c=a.Client,s=a.Sequence;
     const coordinate=c+':'+s;
     need([0,1].includes(c) && Number.isInteger(s) && s>=0 && s<=30 &&
-      /^[A-F0-9]{64}$/.test(a.ConnectionIdHash) && !ids.has(a.ConnectionIdHash) &&
+      exactHex(a.ConnectionIdHash,64,/^[A-F0-9]+$/) && !ids.has(a.ConnectionIdHash) &&
       !coordinates.has(coordinate),'ambiguous write transport at '+coordinate);
     ids.add(a.ConnectionIdHash); coordinates.add(coordinate);
   }
@@ -61,12 +70,15 @@ function arm(report,mode){
     overlapPairs+=Number(overlap);
     priorEnd=Math.max(p.Left.RequestEnd,p.Right.RequestEnd);
   }
-  return {targets,overlapPairs,hostCommitCallbackMs:durations.map((ticks,client)=>summarize(ticks,pair.StopwatchFrequency,client))};
+  return {targets,ids,overlapPairs,hostCommitCallbackMs:durations.map((ticks,client)=>summarize(ticks,pair.StopwatchFrequency,client))};
 }
 function compare(legacy,scoped){
   const l=arm(legacy,'legacy'),s=arm(scoped,'scoped');
   need(legacy.SourceSha===scoped.SourceSha && legacy.Nonce!==scoped.Nonce && legacy.Database!==scoped.Database &&
     l.targets.every((t,i)=>same(t,s.targets[i])),'source, owned fixture uniqueness, or native targets differ');
+  // Each owned run disables pooling. An identical provider identity in another
+  // fixture is repeated evidence, even if its coordinate or nonce was changed.
+  need(![...l.ids].some(id=>s.ids.has(id)),'reused write transport across comparison arms');
   return {schema:'gmc-s01-owned-two-note-comparison-v1',sourceSha:legacy.SourceSha,measuredPairsPerArm:30,
     hostRequestOverlapPairs:{legacy:l.overlapPairs,scoped:s.overlapPairs},
     hostCommitCallbackMs:{legacy:l.hostCommitCallbackMs,scoped:s.hostCommitCallbackMs},
