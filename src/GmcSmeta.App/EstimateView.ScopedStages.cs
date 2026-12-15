@@ -59,7 +59,7 @@ public partial class EstimateView
                 StageAllocationPresentation.Summarize(stages.Count,
                     data.Rows.Select(r => (r.Price, r.Rest, (IReadOnlyList<decimal>)r.PerStage))),
                 data.FullMutationProblem, StageQuantityPreview.AllocationAmounts(stages.Count, data.Rows),
-                ScopedCursor: data.Cursor);
+                ScopedCursor: data.Cursor, FeedHistoryLost: data.HistoryLost);
         }, token);
         if (!Current())
             throw new SqlWriteDependencyException("Полное КП изменилось; обновите документ и распределение.");
