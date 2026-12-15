@@ -190,10 +190,14 @@ public partial class ProcurementPane : UserControl
         : this(connectionString, contractId, title, null) { }
 
     private readonly SqlWriteFeedCursor? _scopedBuyLaunchCursor;
+    private readonly Func<bool>? _legacyBuyAdmission;
+    private bool LegacyBuyAdmissionCurrent => _scopedBuyNonce is null && (_legacyBuyAdmission?.Invoke() ?? true);
+    private bool BuyReadAdmissionCurrent => _scopedBuyNonce is not null || LegacyBuyAdmissionCurrent;
 
     internal ProcurementPane(string connectionString, int contractId, string title, string? scopedNonce,
-        SqlWriteFeedCursor? displayed = null)
+        SqlWriteFeedCursor? displayed = null, Func<bool>? legacyAdmission = null)
     {
+        _legacyBuyAdmission = legacyAdmission;
         if (scopedNonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce);
         _scopedBuyNonce = scopedNonce;
@@ -227,7 +231,7 @@ public partial class ProcurementPane : UserControl
 
     // Only the revision of the successfully applied screen snapshot can authorize a write.
     private bool _snapshotCanWrite;
-    private bool CanStartReadOperation => _scopedBuyNonce is null && IsLoaded && IsVisible && IsEnabled && !_batchBusy && !_buyFilterPending &&
+    private bool CanStartReadOperation => LegacyBuyAdmissionCurrent && IsLoaded && IsVisible && IsEnabled && !_batchBusy && !_buyFilterPending &&
         !_needsReloadAfterAttach && _snapshotDay == DateTime.Today && !string.IsNullOrWhiteSpace(_revision);
     private bool CanStartOperation => CanStartReadOperation && _snapshotCanWrite;
     internal bool HasCacheActivity => _batchBusy || _pendingScopedBuy is not null ||
@@ -257,7 +261,7 @@ public partial class ProcurementPane : UserControl
             Revision = revision;
             WriteBaseline = owner.BuyBaselineAt(revision);
         }
-        public bool IsCurrent() => !_writeStarted && _owner.IsLoaded && _owner.IsVisible &&
+        public bool IsCurrent() => !_writeStarted && _owner.LegacyBuyAdmissionCurrent && _owner.IsLoaded && _owner.IsVisible &&
             _owner._batchBusy && !_owner._needsReloadAfterAttach &&
             _owner._snapshotDay == DateTime.Today &&
             _attachment == _owner._attachmentGeneration && _generation == _owner._reloadGeneration &&
