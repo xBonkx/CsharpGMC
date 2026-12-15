@@ -1129,6 +1129,62 @@ internal static class SqlSchema32StructuralChecks
         }
         finally { ReplaceRestFormula(preservedRestFormula); }
         Pass("s1_schema32_stage_bad_rest_formula_rolls_back_amounts_and_receipt");
+
+        // A signed component is also a commitment of its root. A native
+        // change by a single displayed unit used to bypass the epsilon guard.
+        var tinyBasis=Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(
+            cs,nonce,creationParent,createdId,[allocationSource]));
+        var tinyRoot=tinyBasis.Rows.Single().Destination(createdId)[0];
+        var tinyChild=tinyBasis.Rows.Single().Destination(createdId)[1];
+        var tinyEdit=Allocation(3.000001m,null,session);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var seed=new SqlCommand("""
+                INSERT dbo.acts(contract_id) VALUES(@stage);
+                DECLARE @act bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.act_lines(act_id,position_id,qty) VALUES(@act,@child,1);
+                UPDATE dbo.acts SET signed=1 WHERE id=@act;
+                """,conn,tx);
+            seed.Parameters.Add("@stage",SqlDbType.BigInt).Value=createdId;
+            seed.Parameters.Add("@child",SqlDbType.BigInt).Value=tinyChild.Id;
+            seed.ExecuteNonQuery();
+            var refused=false;
+            try
+            {
+                _=tinyEdit.Apply(conn,tx,tinyEdit.Intent);
+            }
+            catch(InvalidOperationException ex) when(ex.Message.Contains("подписанном КС-2",StringComparison.Ordinal))
+            {
+                refused=true;
+            }
+            finally { tx.Rollback(); }
+            Check(refused,"One-unit native allocation change bypassed the signed component guard.");
+        }
+
+        tinyEdit=Allocation(3.000001m,null,session);
+        var tinyAck=Applied(tinyEdit.Intent,tinyEdit);
+        var tinyAfter=Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(
+            cs,nonce,creationParent,createdId,[allocationSource])).Rows.Single().Destination(createdId);
+        Check(tinyAfter[0].Id==tinyRoot.Id && tinyAfter[0].DisplayQuantity==3.000001m &&
+            tinyAfter[1].Id==tinyChild.Id && tinyAfter[1].Quantity.Equals(tinyChild.Quantity),
+            "One-unit edit did not preserve the exact root/component identities and scaled component.");
+        var undoTiny=tinyEdit.CreateInverse(session,tinyAck,Guid.NewGuid());
+        Applied(undoTiny.Intent,undoTiny);
+        var formulaOnly=Allocation(3m,"=6/2",session);
+        var formulaOnlyAck=Applied(formulaOnly.Intent,formulaOnly);
+        var formulaOnlyAfter=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(formulaOnlyAfter.Rows.Single().PerStage.Single()==3m &&
+            formulaOnlyAfter.Rows.Single().StageFormulas.Single()=="=6/2" &&
+            formulaOnlyAck.Receipt!.Changes.Where(x=>x.Target.Field.EndsWith("_qty",StringComparison.Ordinal))
+                .All(x=>x.Before.Equals(x.After)), "Same-quantity formula change altered native quantities.");
+        var undoFormulaOnly=formulaOnly.CreateInverse(session,formulaOnlyAck,Guid.NewGuid());
+        Applied(undoFormulaOnly.Intent,undoFormulaOnly);
+        Check(Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
+            .Rows.Single().StageFormulas.Single()=="=1+2", "Exact formula-only inverse lost original text.");
+        Pass("s1_schema32_stage_single_native_unit_commitment_and_formula_only_inverse");
+
         var editAllocation=Allocation(5m,"=2+3",session);
         var editAck=Applied(editAllocation.Intent,editAllocation);
         var inverseAllocation=editAllocation.CreateInverse(session,editAck,Guid.NewGuid());
