@@ -199,20 +199,22 @@ public static partial class SqlServerProcurement
             return receipt;
         }
 
-        // Resolve the unique operation marker before joining the live row.
+        // Count marker candidates before checking the full audit payload and live row.
         // OUTPUT alone is pre-trigger evidence, never proof of current data.
         internal long? ReadCreatedId(SqlConnection conn, SqlTransaction tx, CancellationToken token,
             long? createdSystemId = null)
         {
             using var cmd = new SqlCommand("""
                 WITH marker AS (
-                    SELECT TOP(2) entity_id FROM dbo.change_log
+                    SELECT TOP(2) entity_id,details FROM dbo.change_log
                     WHERE contract_id=@contract AND object_id=@object AND entity=N'position' AND action=N'create'
                       AND RIGHT(details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker ORDER BY id
-                ), witness AS (SELECT entity_id,COUNT_BIG(*) OVER() AS witnesses FROM marker)
+                ), witness AS (SELECT entity_id,details,COUNT_BIG(*) OVER() AS witnesses FROM marker)
                 SELECT p.id,w.witnesses FROM witness w JOIN dbo.positions p ON p.id=w.entity_id
                 JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@contract
                 WHERE (@created_system IS NULL OR sy.id=@created_system)
+                  AND DATALENGTH(w.details)=DATALENGTH(@audit_details)
+                  AND CONVERT(varbinary(max),w.details)=CONVERT(varbinary(max),@audit_details)
                   AND ((@system IS NOT NULL AND sy.id=@system
                     AND (sy.parent_id=@system_parent OR sy.parent_id IS NULL AND @system_parent IS NULL)
                     AND sy.[order]=@existing_system_order
@@ -245,7 +247,9 @@ public static partial class SqlServerProcurement
                 """, conn, tx);
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = identity.ContractId;
             cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = identity.ObjectId;
-            cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 64).Value = SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
+            var marker = SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
+            cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 64).Value = marker;
+            cmd.Parameters.Add("@audit_details", SqlDbType.NVarChar, -1).Value = "вне КП: " + name + marker;
             cmd.Parameters.Add("@created_system", SqlDbType.BigInt).Value = (object?)createdSystemId ?? DBNull.Value;
             cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = (object?)destination.System?.Id ?? DBNull.Value;
             cmd.Parameters.Add("@system_parent", SqlDbType.BigInt).Value = (object?)destination.System?.ParentId ?? DBNull.Value;

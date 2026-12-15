@@ -18,6 +18,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     internal sealed record Original(SqlActChargeOriginal.Scope Identity,long ActId,Native Values,string Projection,
         int LineCount,string NativeLinesDigest,string ProtectedHeaderDigest,long? ProtectedTagId);
     internal sealed record SectionOriginal(Original Basis,SqlServerActs.Schema31Sections Sections,string Digest);
+    internal readonly record struct ContractBudget(long? SmrBits,long? TransportBits,long? SmrPercentBits);
     private readonly Original original;
     private readonly Native desired;
     private readonly SectionOriginal? sections;
@@ -113,11 +114,13 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     // The native witness distinguishes NULL, exact FLOAT and untrimmed text,
     // including the object name used by the existing discount policy.
     private static string ReadProtectedHeader(SqlConnection conn,SqlTransaction tx,
-        SqlActChargeOriginal.Scope identity,long act,out long? tagId,CancellationToken token=default)
+        SqlActChargeOriginal.Scope identity,long act,out long? tagId,out ContractBudget budget,
+        CancellationToken token=default)
     {
         using var cmd=new SqlCommand("""
             SELECT o.name,c.vat_rate,a.rows_exact,a.ds_no,a.ds_date,a.ds_extra,
-                a.note,a.created_at,a.gross_adjustment_cents,t.id,t.[key],t.rules,c.form
+                a.note,a.created_at,a.gross_adjustment_cents,t.id,t.[key],t.rules,c.form,
+                c.smr_amount,c.transport_amount,c.smr_percent
             FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
             JOIN dbo.objects o ON o.id=c.object_id
             LEFT JOIN dbo.tags t ON t.[key]=c.form
@@ -128,7 +131,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-        if(!reader.Read() || reader.FieldCount!=13 || reader.IsDBNull(12) || reader.GetString(12)!=identity.Form || reader.IsDBNull(0) ||
+        const int headerColumns=13;
+        if(!reader.Read() || reader.FieldCount!=headerColumns+3 || reader.IsDBNull(12) || reader.GetString(12)!=identity.Form || reader.IsDBNull(0) ||
             reader.IsDBNull(1) || reader.IsDBNull(2) || !SupportsForm(identity,reader.GetString(0)))
             throw new SqlWriteDependencyException("Нет точных допустимых реквизитов формы КС.");
         // Legacy ReadDetails/ReadSchema31Sections use the database collation.
@@ -151,13 +155,17 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
                     KsFinancialPolicy.HasRule(reader.IsDBNull(11)?null:reader.GetString(11),"ks_dns"),
                     identity.Form,reader.GetString(0)))
             throw new SqlWriteDependencyException("Финансовые правила формы КС изменились.");
+        // These contract inputs are not written by an act adjustment.
+        // Compare from immediately before DML, not the earlier UI snapshot.
+        long? NativeBits(int column)=>reader.IsDBNull(column)?null:BitConverter.DoubleToInt64Bits(reader.GetDouble(column));
+        budget=new(NativeBits(headerColumns),NativeBits(headerColumns+1),NativeBits(headerColumns+2));
         string digest;
         try
         {
             digest=SqlWriteFingerprint.ComputeEvidence(writer=>
             {
                 SqlWriteBinaryCodec.Text(writer,"act-adjustment-protected-header-v1");
-                for(var column=0;column<reader.FieldCount;column++)
+                for(var column=0;column<headerColumns;column++)
                     SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(
                         reader.IsDBNull(column)?null:reader.GetValue(column)));
             });
@@ -171,7 +179,12 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     }
 
     internal static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contract,long act,
-        SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,CancellationToken token=default)
+        SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,CancellationToken token=default)=>
+        FromProjection(conn,tx,contract,act,info,details,sheet,out _,token);
+
+    private static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contract,long act,
+        SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,
+        out ContractBudget budget,CancellationToken token)
     {
         if(info.Id!=act || info.ContractId!=contract || details.Id!=act || details.ContractId!=contract ||
             details.Signed || details.ContractLocked || !details.SupportsAdjustment)
@@ -182,20 +195,24 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         var basis=ReadBasis(conn,tx,contract,act,token);
         if(basis.Identity.Form!=sheet.Form)
             throw new SqlWriteDependencyException("Форма отображённого акта изменилась.");
-        var protectedHeader=ReadProtectedHeader(conn,tx,basis.Identity,act,out var tagId,token);
+        var protectedHeader=ReadProtectedHeader(conn,tx,basis.Identity,act,out var tagId,out budget,token);
         return new(basis.Identity,act,basis.Values,
             SqlActSignatureCommand.ProjectionDigest(info,details,sheet),info.Lines,
             SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,info.Lines,token),
             protectedHeader,tagId);
     }
 
-    private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long act,CancellationToken token=default)
+    private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long act,CancellationToken token=default)=>
+        Read(conn,tx,contract,act,out _,token);
+
+    private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long act,
+        out ContractBudget budget,CancellationToken token=default)
     {
         var details=SqlServerActs.ReadDetails(conn,act,token,tx,32);
         var info=SqlServerActs.ActsOfVersion(conn,contract,tx,32,token).SingleOrDefault(a=>a.Id==act)
             ?? throw new SqlWriteDependencyException("Акт не найден.");
         return FromProjection(conn,tx,contract,act,info,details,
-            SqlServerActs.ActSheet(conn,act,contract,token,transaction:tx),token);
+            SqlServerActs.ActSheet(conn,act,contract,token,transaction:tx),out budget,token);
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contract,long act)=>
@@ -246,7 +263,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var h=original.Identity; var act=original.ActId;
-        var current=Read(conn,tx,h.ContractId,act);
+        var current=Read(conn,tx,h.ContractId,act,out var initialBudget);
         if(current!=original || !current.Identity.SameNative(h) || !MatchesNative(original.Values,current.Values))
             throw new SqlWriteDependencyException("Суммы или реквизиты КС изменились после проверки.");
         var n=current.Values;
@@ -280,7 +297,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         RequirePersistedLines(original.NativeLinesDigest,
             SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,original.LineCount));
         RequirePersistedHeader(original.ProtectedHeaderDigest,
-            ReadProtectedHeader(conn,tx,persisted.Identity,act,out _));
+            ReadProtectedHeader(conn,tx,persisted.Identity,act,out _,out var persistedBudget));
+        RequirePersistedBudget(initialBudget,persistedBudget);
         return new(intent,Changes(act,n,actual,discount is not null,bySystem is not null)
             .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
     }
@@ -292,6 +310,12 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             Discount=desired.Percent,SmrBySystem=desired.BySystem,SectionJson=desired.Json };
         if(!actual.SameNative(expected))
             throw new InvalidDataException("При сохранении корректировки изменилась юридическая принадлежность или реквизиты КС.");
+    }
+
+    internal static void RequirePersistedBudget(ContractBudget expected,ContractBudget actual)
+    {
+        if(expected!=actual)
+            throw new InvalidDataException("При корректировке КС изменились исходные суммы или процент СМР договора.");
     }
 
     internal static void RequirePersistedHeader(string expected,string actual)

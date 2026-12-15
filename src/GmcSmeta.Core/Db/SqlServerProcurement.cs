@@ -1222,10 +1222,11 @@ public static partial class SqlServerProcurement
                 throw new DBConcurrencyException("Не удалось записать аудит удаления движения.");
         }
 
-        // Global ID absence and the unchanged original owner must both hold
-        // after deletion and audit, even if a trigger changed the position.
+        // Verify global ID absence and preserve the original owner and position
+        // basis after both the deletion and its audit.
         using (var verify = new SqlCommand("""
-            SELECT p.name,p.system_id,c.object_id
+            SELECT p.name,p.system_id,c.object_id,
+                   p.parent_id,p.stage_src,CONVERT(bigint,p.out_of_kp),CONVERT(binary(8),p.qty)
             FROM dbo.positions p WITH (HOLDLOCK)
             JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=p.system_id
             JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id
@@ -1239,11 +1240,17 @@ public static partial class SqlServerProcurement
             verify.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
             verify.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             using var reader = verify.ExecuteReader();
+            bool MatchesPositionBasis()
+            {
+                var basis = ReadIndependentMovementBasis(reader, 3);
+                return (basis.ParentId, basis.StageSource, basis.Outside,
+                    basis.QuantityBytes is { } bytes ? BitConverter.ToInt64(bytes) : (long?)null) == movement.PositionBasis;
+            }
             if (!reader.Read() ||
                 !string.Equals(reader.IsDBNull(0) ? null : reader.GetString(0),
                     movement.PositionName, StringComparison.Ordinal) ||
                 SqlInteger.ReadInt64(reader, 1) != movement.SystemId ||
-                SqlInteger.ReadInt64(reader, 2) != movement.ObjectId ||
+                SqlInteger.ReadInt64(reader, 2) != movement.ObjectId || !MatchesPositionBasis() ||
                 reader.Read() || reader.NextResult())
                 throw new DBConcurrencyException("SQL не подтвердил удаление движения.");
         }

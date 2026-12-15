@@ -329,17 +329,19 @@ public static partial class SqlServerWorkspace
             ? rate : src.VatRate;
 
         using (var insert = new SqlCommand(
-            @"INSERT dbo.contracts
+            @"DECLARE @created table(id bigint NOT NULL,[order] bigint NOT NULL);
+              INSERT dbo.contracts
               (object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,
                transport_amount,source_file,source_sheet,[order],created_at,
                company_id,base_contract_id,smr_mode,smr_percent,note,kp_phase,
                stage_rest,form,m2_mode,pnr_amount,transport_note,transport_cost,locked,locked_by)
-              OUTPUT INSERTED.id
+              OUTPUT INSERTED.id,INSERTED.[order] INTO @created
               VALUES (@obj,@kind,@name,@ksPart,@number,@date,@vat,@smrAmount,
                       @transportAmount,N'',N'',
                       (SELECT COALESCE(MAX([order]),0)+1 FROM dbo.contracts WHERE object_id=@obj),
                       SYSDATETIME(),@company,@base,@smrMode,@smrPercent,N'',@phase,
-                      0,@form,@m2Mode,@pnrAmount,@transportNote,@transportCost,0,N'')", conn, tx))
+                      0,@form,@m2Mode,@pnrAmount,@transportNote,@transportCost,0,N'');
+              SELECT id,[order] FROM @created;", conn, tx))
         {
             insert.Parameters.Add("@obj", SqlDbType.BigInt).Value = src.ObjectId;
             insert.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = v.Kind;
@@ -361,9 +363,18 @@ public static partial class SqlServerWorkspace
             insert.Parameters.Add("@transportNote", SqlDbType.NVarChar, -1).Value = src.TransportNote;
             insert.Parameters.Add("@transportCost", SqlDbType.Float).Value =
                 src.TransportCost is double cost ? cost : DBNull.Value;
-            var id = SqlInteger.RequireInt64(insert.ExecuteScalar());
+            long id, order;
+            using (var created = insert.ExecuteReader())
+            {
+                if (created.FieldCount != 2 || !created.Read())
+                    throw new DBConcurrencyException("Не получен ID скопированного договора.");
+                id = SqlInteger.ReadInt64(created, 0);
+                order = SqlInteger.ReadInt64(created, 1);
+                if (id <= 0 || id == sourceId || created.Read() || created.NextResult())
+                    throw new DBConcurrencyException("Неоднозначный ID скопированного договора.");
+            }
 
-            SqlServerAgreements.AttachNewDocument(conn, tx, id, v.AgreementId, sourceId, validateNewAnnex: true);
+            var agreementId = SqlServerAgreements.AttachNewDocument(conn, tx, id, v.AgreementId, sourceId, validateNewAnnex: true);
             SqlServerAgreements.SetAnnexNumber(conn, tx, id, v.AnnexNumber);
             Log(conn, tx, "contract", id, "create",
                 objName + ": " + Documents.ContractTitleText(v.Kind, v.Number, v.Date, v.Name), id, src.ObjectId);
@@ -384,8 +395,54 @@ public static partial class SqlServerWorkspace
             if (withPositions)
                 CopyStructure(conn, tx, sourceId, id);
             BumpRevision(conn, tx);
+            VerifyCopiedTarget(id, order, agreementId);
             tx.Commit();
             return id;
+        }
+
+        void VerifyCopiedTarget(long id, long order, long? agreementId)
+        {
+            var legalEnabled = SqlServerAgreements.Enabled(conn, tx);
+            var legalColumns = legalEnabled
+                ? ",d.agreement_id,d.annex_number"
+                : ",CONVERT(bigint,NULL),N''";
+            var legalFence = legalEnabled ? """
+                AND (d.agreement_id IS NULL OR EXISTS(
+                    SELECT 1 FROM dbo.agreements a WHERE a.id=d.agreement_id AND a.object_id=d.object_id AND a.archived=0))
+                AND (d.base_contract_id IS NULL OR EXISTS(
+                    SELECT 1 FROM dbo.contracts p WHERE p.id=d.base_contract_id
+                        AND (p.agreement_id=d.agreement_id OR (p.agreement_id IS NULL AND d.agreement_id IS NULL))))
+                """ : "";
+            using var proof = new SqlCommand("""
+                SELECT d.id,d.object_id,d.[order],d.kind,d.name,d.number,d.[date],d.company_id,d.base_contract_id,
+                    d.vat_rate,d.form,d.ks_site_part,d.smr_mode,d.smr_percent,d.smr_amount,d.transport_amount,
+                    d.m2_mode,d.pnr_amount,d.transport_note,d.transport_cost
+                """ + legalColumns + """
+                 FROM dbo.contracts d JOIN dbo.objects o ON o.id=d.object_id AND o.archived=0
+                 JOIN dbo.contracts s ON s.id=@source AND s.object_id=d.object_id
+                 WHERE d.id=@id AND d.stage_of IS NULL AND d.stage_rest=0 AND d.locked=0
+                    AND (d.base_contract_id IS NULL OR EXISTS(
+                        SELECT 1 FROM dbo.contracts p WHERE p.id=d.base_contract_id AND p.object_id=d.object_id
+                            AND p.kind IN (N'main',N'kp') AND p.stage_of IS NULL))
+                """ + "\n" + legalFence, conn, tx);
+            proof.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceId;
+            proof.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            using var actual = proof.ExecuteReader();
+            string? Text(int i) => actual.IsDBNull(i) ? null : actual.GetString(i);
+            long? OptionalId(int i) => actual.IsDBNull(i) ? null : SqlInteger.ReadInt64(actual, i);
+            double Number(int i) => Convert.ToDouble(actual.GetValue(i), CultureInfo.InvariantCulture);
+            double? OptionalNumber(int i) => actual.IsDBNull(i) ? null : Number(i);
+            if (actual.FieldCount != 22 || !actual.Read() ||
+                SqlInteger.ReadInt64(actual, 0) != id || SqlInteger.ReadInt64(actual, 1) != src.ObjectId ||
+                SqlInteger.ReadInt64(actual, 2) != order || Text(3) != v.Kind || Text(4) != v.Name ||
+                Text(5) != v.Number || Text(6) != v.Date || OptionalId(7) != company ||
+                OptionalId(8) != v.BaseContractId || Number(9) != vat || Text(10) != src.Form ||
+                Text(11) != src.KsSitePart || Text(12) != src.SmrMode || Number(13) != src.SmrPercent ||
+                Number(14) != src.SmrAmount || Number(15) != src.TransportAmount || Text(16) != src.M2Mode ||
+                Number(17) != src.PnrAmount || Text(18) != src.TransportNote || OptionalNumber(19) != src.TransportCost ||
+                OptionalId(20) != agreementId || (legalEnabled && v.Kind == "main" && Text(21) != v.AnnexNumber) ||
+                actual.Read() || actual.NextResult())
+                throw new DBConcurrencyException("Не подтверждены реквизиты или связи скопированного договора.");
         }
     }
 

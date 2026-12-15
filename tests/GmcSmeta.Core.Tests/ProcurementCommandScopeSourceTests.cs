@@ -631,4 +631,21 @@ public sealed class ProcurementCommandScopeSourceTests
         }
     }
 
+    [Fact]
+    public void OwnedExtraCreationRequiresExactAuditPayloadAfterCountingAllMarkerCandidates()
+    {
+        var creation = Source("GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraCreate.cs");
+        var insert = Source("GmcSmeta.Core/Db/SqlServerProcurement.Extras.cs");
+        var exactPrefixAt = insert.IndexOf("\"вне КП: \" + name.Trim()", StringComparison.Ordinal);
+        Assert.True(exactPrefixAt >= 0);
+        var witness = creation[creation.IndexOf("WITH marker AS (", StringComparison.Ordinal)..
+            creation.IndexOf("using var cancellation = SqlReadCancellation.Register(cmd, token);",
+                             creation.IndexOf("WITH marker AS (", StringComparison.Ordinal), StringComparison.Ordinal)];
+        var suffix = witness.IndexOf("RIGHT(details,LEN(@marker))", StringComparison.Ordinal);
+        var count = witness.IndexOf("COUNT_BIG(*) OVER() AS witnesses", StringComparison.Ordinal);
+        var exact = witness.IndexOf("CONVERT(varbinary(max),w.details)=CONVERT(varbinary(max),@audit_details)", StringComparison.Ordinal);
+        Assert.True(suffix >= 0 && count > suffix && exact > count);
+        Assert.Contains("DATALENGTH(w.details)=DATALENGTH(@audit_details)", witness);
+        Assert.Contains("Value = \"вне КП: \" + name + marker;", witness);
+    }
 }

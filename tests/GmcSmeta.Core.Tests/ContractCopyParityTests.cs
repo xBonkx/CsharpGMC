@@ -17,6 +17,26 @@ namespace GmcSmeta.Core.Tests;
 public class ContractCopyParityTests
 {
     [Fact]
+    public void OrdinaryCopyVerifiesTheNativeTargetAfterAllBusinessWrites()
+    {
+        var path = FindFile("src/GmcSmeta.Core/Db/SqlServerWorkspace.cs");
+        Assert.NotNull(path);
+        var writer = File.ReadAllText(path!)
+            .Split("public static long CopyContract(", StringSplitOptions.None)[1]
+            .Split("private sealed record SourceContract(", StringSplitOptions.None)[0];
+        Assert.Contains("OUTPUT INSERTED.id,INSERTED.[order] INTO @created", writer);
+        var bump = writer.IndexOf("BumpRevision(conn, tx);", StringComparison.Ordinal);
+        var proof = writer.IndexOf("VerifyCopiedTarget(", StringComparison.Ordinal);
+        var commit = writer.IndexOf("tx.Commit();", StringComparison.Ordinal);
+        Assert.True(bump >= 0 && bump < proof && proof < commit);
+        Assert.Contains("JOIN dbo.contracts s ON s.id=@source AND s.object_id=d.object_id", writer);
+        Assert.Contains("a.id=d.agreement_id AND a.object_id=d.object_id AND a.archived=0", writer);
+        Assert.Contains("p.agreement_id IS NULL AND d.agreement_id IS NULL", writer);
+        Assert.Contains("SqlInteger.ReadInt64(actual, 2) != order", writer);
+        Assert.Contains("actual.Read() || actual.NextResult()", writer);
+    }
+
+    [Fact]
     public void CopyContract_MatchesPythonRowByRow()
     {
         var basePath = FindFile("db/base.db");

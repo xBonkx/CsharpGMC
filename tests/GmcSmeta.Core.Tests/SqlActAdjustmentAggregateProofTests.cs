@@ -105,6 +105,41 @@ public sealed class SqlActAdjustmentAggregateProofTests
     }
 
     [Fact]
+    public void AdjustmentVerifiesContractBudgetAfterBusinessAuditBeforeReceipt()
+    {
+        const string relative="src/GmcSmeta.Core/Db/SqlActAdjustmentCommand.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        Assert.Contains("c.smr_amount,c.transport_amount,c.smr_percent",source);
+        Assert.Contains("reader.IsDBNull(column)?null:BitConverter.DoubleToInt64Bits(reader.GetDouble(column))",source);
+        var apply=source.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal);
+        Assert.True(apply>=0);
+        var route=source[apply..];
+        var discount=route.IndexOf("SqlServerActs.ApplyDiscount",StringComparison.Ordinal);
+        var section=route.IndexOf("SqlServerActs.ApplySections",StringComparison.Ordinal);
+        var bySystem=route.IndexOf("SqlServerActs.ApplySmrBySystem",StringComparison.Ordinal);
+        var proof=route.IndexOf("RequirePersistedBudget(initialBudget,persistedBudget);",StringComparison.Ordinal);
+        var receipt=route.IndexOf("return new(intent,Changes",StringComparison.Ordinal);
+        Assert.True(discount>=0 && section>discount && bySystem>section && proof>bySystem && receipt>proof);
+        Assert.Contains("Changes(act,n,actual,discount is not null,bySystem is not null)",route);
+        Assert.Contains("Read(conn,tx,h.ContractId,act,out var initialBudget)",route);
+        Assert.Contains("ReadProtectedHeader(conn,tx,persisted.Identity,act,out _,out var persistedBudget)",route);
+        Assert.Contains("column<headerColumns",source);
+
+        static long Bits(double amount)=>BitConverter.DoubleToInt64Bits(amount);
+        var original=new SqlActAdjustmentCommand.ContractBudget(Bits(25000d),null,Bits(5d));
+        SqlActAdjustmentCommand.RequirePersistedBudget(original,original);
+        Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedBudget(
+            original,original with { SmrBits=Bits(24999d) }));
+        Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedBudget(
+            original,original with { TransportBits=Bits(0d) }));
+        Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedBudget(
+            original,original with { SmrPercentBits=Bits(Math.BitIncrement(5d)) }));
+    }
+
+    [Fact]
     public void InheritedDiscountCannotChangeProtectedMoneyOrRates()
     {
         var money=new SqlContractDiscountCommand.DependentMoney(123d,19d,null);

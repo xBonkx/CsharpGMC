@@ -27,6 +27,7 @@ public sealed class SqlWriteSchemaReviewTests
                 ("procurement","supplier_id") => (8,true),
                 ("procurement","order_ref") or ("procurement","invoice_ref") => (256,false),
                 ("procurement","due_date") or ("procurement","paid_date") => (3,true),
+                ("objects","archived_on") => (3,true),
                 ("procurement","stage") => (32,false),
                 ("procurement","source") or ("contracts","smr_mode") => (16,false),
                 ("procurement","updated_by") => (128,false),
@@ -78,6 +79,31 @@ public sealed class SqlWriteSchemaReviewTests
             .Select(t => new IndexColumn(t,"pk","id",1,true,true,false,false,false))
             .Append(new IndexColumn("procurement","uq_position","position_id",1,false,true,false,false,false))
             .Append(new IndexColumn("tags","uq_key","key",1,false,true,false,false,false)).ToArray();
+
+    [Theory]
+    [InlineData("missing", "Missing or incompatible column")]
+    [InlineData("computed", "Missing or incompatible column")]
+    [InlineData("wrong-type", "Missing or incompatible column")]
+    [InlineData("wrong-width", "Unreviewed length/nullability")]
+    [InlineData("not-null", "Unreviewed length/nullability")]
+    public void ObjectHeaderReviewRequiresNativeNullableArchiveDate(string defect, string message)
+    {
+        var native = new Column("objects","archived_on","date",3,10,0,true,false,false,null,false);
+        var columns = Columns().Where(c => (c.Table,c.Name)!=("objects","archived_on")).ToList();
+        if (defect != "missing")
+            columns.Add(defect switch
+            {
+                "computed" => native with { Computed=true },
+                "wrong-type" => native with { Type="datetime2" },
+                "wrong-width" => native with { Length=8 },
+                "not-null" => native with { Nullable=false },
+                _ => throw new ArgumentOutOfRangeException(nameof(defect))
+            });
+
+        Assert.Contains(message + ": objects.archived_on", Assess(Healthy(),columns,Composite(),Keys(),[]));
+        Assert.Throws<InvalidOperationException>(() =>
+            RequireSyntheticInstallShape(new Report(Healthy(),columns,Composite(),Keys(),[],[])));
+    }
 
     [Fact]
     public void EvenCompatibleSyntheticMetadataCannotAuthorizeWriter()

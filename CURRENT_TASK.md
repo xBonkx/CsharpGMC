@@ -1,3 +1,5 @@
+15.12.2026, 22:51 — S-01 PARTIAL: R31.01, R27.02, R33.03, R42.03, R06.04, R52.04. Две последовательные группы: 328/328 выбранных xUnit; App.Checks cross-target 104 предупреждения, 0 ошибок. Не включались прежняя source-проверка ThirdClickGridSortResetIsDeferredUntilSortingEventHasReturned и Python parity, требующая стенда. Product +140/−42, tests +124/−6, документы отдельно. Context7 quota, официальные Microsoft Learn сверены. Не выполнялись живые SQL/WPF, нагрузка, cutover и выпуск. [Результаты и остаток](docs/S1_REMAINING_STEPS_20261214.md).
+
 15.12.2026 — IN PROGRESS / CLAIM: R58.03 — s01-r5803-redo1215 (main; ordinary undo/redo excludes unchanged/no-op local steps so redo cannot resurrect a no-op, SqlWriteUndoStep admission, undo/redo source/unit tests and docs; no other agents' writers, no live SQL/WPF/Pilot run).
 
 15.12.2026 — IN PROGRESS / CLAIM: R42.07 — s01-r4207-legal-delete-2248 (main; exact independent agreement deletion route inventory, agreement deletion admission and existing focused source checks; no DeleteContract/DeleteObject DML, copy/move or other agents' files).

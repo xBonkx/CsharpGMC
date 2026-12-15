@@ -70,12 +70,27 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
-    public void OwnedSummaryUnitUsesFrozenNativeIdentityOnlyForAnUncataloguedSingleton()
+    public void OwnedSummaryNameRequiresTheSameDirectNativeProofAndPinsItsOwnField()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");
-        var proofStart = source.IndexOf("private SqlNoteWriteBaseline? ScopedSummaryUnitIdentity(", StringComparison.Ordinal);
+        var panel = SummarySource("EstimateSummaryPanel.xaml");
+        Assert.Contains("SortMemberPath=\"name\"", panel);
+        Assert.Contains("case \"name\":", source);
+        Assert.Contains("if (text.Trim().Length == 0)", source);
+        Assert.Contains("column is \"name\" or \"unit\"", source);
+        Assert.Contains("edit.IdentityTextField == ScopedSummaryIdentityTextField(SummaryColumnKey(column))", source);
+        Assert.Contains("original.WithProjectedIdentityText(field)", source);
+        Assert.Contains("PrepareScopedSummaryIdentityText(originalEdit, text)", source);
+        Assert.Contains("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text);", source);
+    }
+
+    [Fact]
+    public void OwnedSummaryIdentityTextUsesFrozenNativeValuesOnlyForAnUncataloguedSingleton()
+    {
+        var source = SummarySource("EstimateView.CostSummary.cs");
+        var proofStart = source.IndexOf("private SqlNoteWriteBaseline? ScopedSummaryIdentityTextOriginal(", StringComparison.Ordinal);
         Assert.True(proofStart >= 0);
-        var prepare = source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummaryUnit(", proofStart, StringComparison.Ordinal);
+        var prepare = source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummaryIdentityText(", proofStart, StringComparison.Ordinal);
         Assert.True(prepare > proofStart);
         var proof = source[proofStart..prepare];
         Assert.Contains("_summaryMode != \"kp\"", proof);
@@ -85,9 +100,10 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("identity.CatalogId.Value is null", proof);
         Assert.Contains("!identity.ComponentNumeric", proof);
         Assert.Contains("identity.Unit.Value as string ?? \"\", row.Unit", proof);
-        Assert.Contains("ReferenceEquals(edit.UnitIdentity, ScopedSummaryUnitIdentity(row))", source);
-        Assert.Contains("original.WithProjectedIdentityText(\"unit\")", source);
-        Assert.Contains("PrepareScopedSummaryUnit(originalEdit!, text)", source);
+        Assert.Contains("identity.Name.Value as string ?? \"\", row.Name", proof);
+        Assert.Contains("ReferenceEquals(edit.IdentityTextOriginal, ScopedSummaryIdentityTextOriginal(row))", source);
+        Assert.Contains("identityTextField is not null && identityTextOriginal is null", source);
+        Assert.Contains("originalEdit?.IdentityTextField ?? (column == \"markup\"", source);
         Assert.Contains("_ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text);", source);
     }
 

@@ -182,6 +182,10 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("movement.PositionName, StringComparison.Ordinal", remove);
         Assert.Contains("SqlInteger.ReadInt64(reader, 1) != movement.SystemId", remove);
         Assert.Contains("SqlInteger.ReadInt64(reader, 2) != movement.ObjectId", remove);
+        Assert.Contains("p.parent_id,p.stage_src,CONVERT(bigint,p.out_of_kp),CONVERT(binary(8),p.qty)", remove);
+        Assert.Contains("ReadIndependentMovementBasis(reader, 3)", remove);
+        Assert.Contains("!MatchesPositionBasis()", remove);
+        Assert.Contains("== movement.PositionBasis", remove);
         Assert.Contains("reader.Read() || reader.NextResult()", remove);
     }
 

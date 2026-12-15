@@ -83,7 +83,7 @@ internal static class SqlWriteSchemaReview
     internal static readonly (string Table, string Column, string Type)[] Required32 =
     [
         ("meta","key","nvarchar"), ("meta","value","nvarchar"),
-        ("objects","id","bigint"), ("objects","archived","bit"),
+        ("objects","id","bigint"), ("objects","archived","bit"), ("objects","archived_on","date"),
         ("contracts","id","bigint"), ("contracts","object_id","bigint"),
         ("contracts","agreement_id","bigint"), ("contracts","annex_number","nvarchar"),
         ("contracts","discount_percent","float"), ("contracts","company_id","bigint"),
@@ -371,7 +371,7 @@ internal static class SqlWriteSchemaReview
             ("shipment_lines","qty",8,false), ("movements","qty",8,false),
             ("objects","name",510,false), ("objects","customer",510,false),
             ("objects","address",510,false), ("objects","folder",1000,false),
-            ("objects","note",-1,false), ("objects","form",64,false),
+            ("objects","note",-1,false), ("objects","form",64,false), ("objects","archived_on",3,true),
             ("tags","id",8,false), ("tags","key",64,false), ("tags","name",240,false),
             ("tags","rules",-1,false), ("tags","note",-1,false),
             ("trash","id",8,false), ("trash","kind",32,false), ("trash","title",-1,false),
