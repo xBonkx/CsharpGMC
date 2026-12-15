@@ -128,21 +128,37 @@ public static partial class SqlServerWorkspace
             return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
             {
                 var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
-                if (!cursor.IsCompletedContinuationOf(originalCursor)) return false;
-                if (original is null)
-                {
-                    var name=ReadName(conn,tx,ObjectId,ct);
-                    return name is not null && receipt.Changes.Single().After.Equals(SqlWriteValue.From(name));
-                }
-                var values=TryRead(conn,tx,ObjectId,false);
-                if(values is null) return false; // peer deleted/archived the confirmed object
-                if(!Fields.Select((f,i)=>receipt.Changes.Single(c=>c.Target==Target(ObjectId,f))
-                    .After.Equals(SqlWriteValue.From(values[i]))).All(x=>x)) return false;
-                // The same form key is not enough: a peer may replace its
-                // catalog entry or edit the rules without touching dbo.objects.
-                try { return ReadTag(conn,tx,original.NewTag.Key,false)==original.NewTag; }
-                catch(SqlWriteDependencyException) { return false; }
+                return IsConfirmedCurrent(conn,tx,originalCursor,cursor,receipt,ct);
             },token);
+        }
+
+        // The visible card may be read in this same Snapshot. Never attest
+        // one snapshot and then publish a second, potentially superseded card.
+        internal bool IsConfirmedCurrent(SqlConnection conn,SqlTransaction tx,SqlWriteFeedCursor originalCursor,
+            SqlWriteFeedCursor cursor,Guid session,SqlWriteExecutionResult result,CancellationToken token) =>
+            IsConfirmedCurrent(conn,tx,originalCursor,cursor,SqlWriteReceipt.RequireConfirmed(session,Intent,result),token);
+
+        private bool IsConfirmedCurrent(SqlConnection conn,SqlTransaction tx,SqlWriteFeedCursor originalCursor,
+            SqlWriteFeedCursor cursor,SqlWriteReceipt receipt,CancellationToken token)
+        {
+            if(tx.IsolationLevel!=IsolationLevel.Snapshot || !ReferenceEquals(tx.Connection,conn) ||
+                originalCursor.ProtocolEpoch!=Epoch || originalCursor.IsPartial)
+                throw new SqlWriteDependencyException("Изменился исходный снимок карточки.");
+            if (!cursor.IsCompletedContinuationOf(originalCursor)) return false;
+            if (original is null)
+            {
+                var name=ReadName(conn,tx,ObjectId,token);
+                return name is not null && receipt.Changes.Single().After.Equals(SqlWriteValue.From(name));
+            }
+            token.ThrowIfCancellationRequested();
+            var values=TryRead(conn,tx,ObjectId,false);
+            if(values is null) return false; // peer deleted/archived the confirmed object
+            if(!Fields.Select((f,i)=>receipt.Changes.Single(c=>c.Target==Target(ObjectId,f))
+                .After.Equals(SqlWriteValue.From(values[i]))).All(x=>x)) return false;
+            // The same form key is not enough: a peer may replace its
+            // catalog entry or edit the rules without touching dbo.objects.
+            try { return ReadTag(conn,tx,original.NewTag.Key,false)==original.NewTag; }
+            catch(SqlWriteDependencyException) { return false; }
         }
 
         internal static SqlObjectHeaderCommand Create(string nonce,Basis basis,ObjectProperties input,
