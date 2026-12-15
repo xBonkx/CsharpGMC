@@ -2,7 +2,7 @@
 
 15.12.2026 — **IN PROGRESS / ЗАНЯТО R22.05** — `main`, ChatGPT r22-05-manual-area-1328: инвентарь штатного ручного ввода/очистки площади КП, EstimateView area route и SqlPositionNumericPolicy/SqlScopedNumericCell только area-specific ветки; не брать до освобождения; R22.04/общий кодек и остальные маршруты не трогать.
 
-15.12.2026 — **IN PROGRESS / ЗАНЯТО R50.06** — `main`, ChatGPT r50-cli-qualified-inventory-1325: tools/sql-concurrency/SqlWriteInventory/Inventory.cs, InventoryChecks.cs, build_coverage.py, test_build_coverage.py, профильный TODO только R50.06; точная классификация внешних cross-type CLI writer routes и ограниченный scanner audit; не брать до освобождения.
+15.12.2026 — **ОСВОБОЖДЕНО R50.06 (PARTIAL)**: [77563706](https://github.com/xBonkx/CsharpGMC/commit/77563706fb60072e80df7d39b66b003793572ce5), исправлены scanner/generator для 13 проверенных CLI writer calls, RestoreOnly включается, WR не W; 13/13 source checks, 12/12 extracted Python checks PASS. SDK/полный inventory/внешний Python/SQL/WPF открыты. [Доказательства](docs/S1_COVERAGE_MATRIX_20261213.md). Остаток: 50 R-ID до завершения реализации и аудита, 66 всего, 276 микро-ID, 20 проходов R64. Claim ea13a77f снят.
 
 15.12.2026 — R52.05 PARTIAL, **ОСВОБОЖДЕНО** r52-05-format-dedup-1325: [код 93bd93dc](https://github.com/xBonkx/CsharpGMC/commit/93bd93dc61b901ee26a7a4307383df22550b401f), общий v1 identity codec квитанции/notification, единый G29, независимый Python binary layout 100/112 B, golden xUnit добавлен, не запущен. Пересекающийся claim другого агента R52.04/форматы сохранён; полный R52.05 открыт, SQL/WPF/рабочая БД без изменений.
 
