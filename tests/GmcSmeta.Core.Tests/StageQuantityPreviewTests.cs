@@ -68,11 +68,13 @@ public sealed class StageQuantityPreviewTests
         Assert.Null(StageQuantityPreview.TryApply(source, 0, 0, 1m, null));
         Assert.Null(StageQuantityPreview.TryApply(source with { Rest = 8m }, 0, 100, 1m, null));
 
+        var numericSource = source with { StageFormulas = ["", ""] };
         var singleUnit = Assert.IsType<StageQuantityPreview.Change>(
-            StageQuantityPreview.TryApply(source, 0, 100, 2.000001m, null));
+            StageQuantityPreview.TryApply(numericSource, 0, 100, 2.000001m, null));
         Assert.Equal(2.000001m, singleUnit.Row.PerStage[0]);
         Assert.Equal(4.999999m, singleUnit.Row.Rest);
         Assert.NotEqual(singleUnit.PreviousQuantity, singleUnit.Row.PerStage[0]);
+        Assert.Equal(numericSource.StageFormulas[0], singleUnit.Row.StageFormulas[0]);
         var formulaOnly = Assert.IsType<StageQuantityPreview.Change>(
             StageQuantityPreview.TryApply(source, 0, 100, 2m, "=4/2"));
         Assert.Equal(formulaOnly.PreviousQuantity, formulaOnly.Row.PerStage[0]);
