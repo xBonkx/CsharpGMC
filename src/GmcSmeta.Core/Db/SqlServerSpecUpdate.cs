@@ -178,12 +178,17 @@ public static class SqlServerSpecUpdate
         foreach (var change in chosen.Where(x => x.Kind == "sys_add"))
             EnsureSystem(change.System);
 
-        // Capture source prices before any row is deleted; Python carries a
-        // price across systems instead of silently zeroing it on a move.
-        var sourcePrices = snapshot.Positions.Where(p => p.FromSpecification)
-            .GroupBy(p => (SpecUpdatePlan.ItemKey(p.SourceName, p.Unit),
-                System: SpecUpdatePlan.Normalize(snapshot.Systems.Single(s => s.Id == p.SystemId).Name)))
-            .ToDictionary(g => g.Key, g => g.First());
+        // The shared plan has already resolved the unique source group.
+        // Carry prices from that exact physical root, not a second name
+        // lookup which might select an excluded component or a manual row.
+        var moveSourceIds = chosen.Where(c => c.Kind == "move_in")
+            .Select(c => c.PositionId ?? throw new DBConcurrencyException("Нет исходной позиции переноса."))
+            .ToHashSet();
+        var sourcePrices = snapshot.Positions
+            .Where(p => moveSourceIds.Contains(p.Id) && p.FromSpecification && p.ParentId is null && !p.OutOfKp)
+            .ToDictionary(p => p.Id);
+        if (sourcePrices.Count != moveSourceIds.Count)
+            throw new DBConcurrencyException("Исходные позиции переноса изменились.");
 
         // 2. Qty changes preserve manually entered name, price and procurement.
         foreach (var change in chosen.Where(x => x.Kind == "qty"))
@@ -256,10 +261,11 @@ public static class SqlServerSpecUpdate
             var price = 0m;
             decimal? purchase = null;
             var note = "";
-            if (change.Kind == "move_in" &&
-                sourcePrices.TryGetValue((SpecUpdatePlan.ItemKey(change.Name, change.Unit),
-                    SpecUpdatePlan.Normalize(change.OldSystem)), out var source))
+            if (change.Kind == "move_in")
             {
+                if (change.PositionId is not { } sourceId ||
+                    !sourcePrices.TryGetValue(sourceId, out var source))
+                    throw new DBConcurrencyException("Исходная позиция переноса изменилась.");
                 price = source.Price;
                 purchase = source.PurchasePrice;
                 note = source.Note;
