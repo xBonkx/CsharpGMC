@@ -503,7 +503,7 @@ public partial class EstimateView
             RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst, pending.CellBurst);
             _saveError = null;
         }
-        else if (result.State == SqlWriteExecutionState.ConfirmedFenced)
+        else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Command.Intent, result, journalOnly: true))
         {
             _cellRecovery.RecordFailure(pending.Recovery, false, "Операция не применена; повтор заблокирован.");
             _saveError = "Операция не применена.";
@@ -673,9 +673,7 @@ public partial class EstimateView
             unknown = true; // an admitted task may have reached SQL
             var receipt = await completion;
             var execution = receipt.ScopedResult;
-            unknown = receipt.UnknownCommit || execution?.State == SqlWriteExecutionState.Unconfirmed ||
-                receipt.Saved && (execution is null ||
-                    !SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution));
+            unknown = receipt.RequiresScopedReconciliation(_scopedSession, prepared.Intent);
             // An explicit FIFO refusal has no SQL dispatch and no possible
             // COMMIT. Preserve the entered input without inserting a fence.
             // Retire a failed queue even if journal reconciliation later fails.
@@ -690,7 +688,7 @@ public partial class EstimateView
                 // Journal lookup/fence only; a possible COMMIT is never replayed.
                 execution = await Task.Run(() =>
                     SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, prepared.Intent));
-                unknown = execution.State != SqlWriteExecutionState.ConfirmedFenced &&
+                unknown = !SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, prepared.Intent, execution, journalOnly: true) &&
                     !SqlWriteReceipt.IsConfirmed(_scopedSession, prepared.Intent, execution);
             }
             if (!unknown && execution is not null &&
