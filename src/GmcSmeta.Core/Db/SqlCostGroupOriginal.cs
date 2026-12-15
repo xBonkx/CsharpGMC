@@ -7,8 +7,9 @@ namespace GmcSmeta.Core.Db;
 
 public enum SqlCostGroupMode { System, Same, Supplier, SupplierSame, EstimateSame, EstimateCatalog, SummaryAll }
 
-/// <summary>Frozen full, unfiltered top-row group. Never infer a group from just the
-/// selected IDs; compare the exact displayed membership with a caller-owned Snapshot.
+/// <summary>Frozen top-row group membership. An owned filtered Summary selector
+/// keeps its displayed write subset separate from the complete group evidence.
+/// Never infer full membership from just the selected IDs; compare with the caller-owned Snapshot.
 /// Current v2 candidate still excludes linked/child/procurement targets.
 /// All future identity, membership and supplier writers MUST take the contract
 /// Membership scope exclusively before a change that can alter these groups.</summary>
@@ -92,19 +93,19 @@ public sealed class SqlCostGroupOriginal
             materialKeys = selectedMaterialKeys.ToHashSet();
             materialGroupIds = Array.AsReadOnly(selectedGroupIds!);
         }
-        var evidence = selectedMaterialKeys is null
-            ? JsonSerializer.Serialize(new { Mode, SystemId, Name, Unit, Supplier, Ids = ids })
-            : JsonSerializer.Serialize(new
-            {
-                Mode, Ids = ids, GroupIds = materialGroupIds,
-                Keys = selectedMaterialKeys.Select(key => new { key.Name, key.Unit })
-            });
-        if (summaryFullGroupIds is not null)
-            evidence = JsonSerializer.Serialize(new
+        var evidence = summaryFullGroupIds is not null
+            ? JsonSerializer.Serialize(new
             {
                 Mode, SystemId, Name, Unit, Supplier, Ids = ids, FullIds = summaryFullGroupIds,
                 Keys = selectedMaterialKeys?.Select(key => new { key.Name, key.Unit })
-            });
+            })
+            : selectedMaterialKeys is null
+                ? JsonSerializer.Serialize(new { Mode, SystemId, Name, Unit, Supplier, Ids = ids })
+                : JsonSerializer.Serialize(new
+                {
+                    Mode, Ids = ids, GroupIds = materialGroupIds,
+                    Keys = selectedMaterialKeys.Select(key => new { key.Name, key.Unit })
+                });
         Evidence = new(new(SqlWriteEntity.Contract, contractId, "display_group"), SqlWriteValue.From(evidence));
     }
 

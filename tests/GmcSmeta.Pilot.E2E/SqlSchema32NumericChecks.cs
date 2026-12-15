@@ -328,6 +328,11 @@ internal static class SqlSchema32NumericChecks
         var summarySelector = SqlCostGroupOriginal.FromOwnedSummary(summaryPlanning,SqlCostGroupMode.Same,
             name:tag+" Ё",unit:"шт");
         Check(!summarySelector.RequiresUnsigned,"Work cost group lost signed permission.");
+        Check(summarySelector.Evidence.Equals(SqlCostGroupOriginal.FromOwnedSummary(summaryPlanning,
+            SqlCostGroupMode.Same,name:tag+" Ё",unit:"шт",fullGroupIds:logicalGroupRows.Reverse()).Evidence),
+            "Complete Summary group changed its existing evidence encoding.");
+        Refuse<SqlWriteDependencyException>(()=>SqlCostGroupOriginal.FromOwnedSummary(summaryPlanning,
+            SqlCostGroupMode.Same,name:tag+" Ё",unit:"шт",fullGroupIds:logicalGroupRows.Append(logicalGroupRows[0])));
         Refuse<SqlWriteDependencyException>(()=>SqlCostGroupOriginal.FromOwnedSummary(summaryPlanning,
             SqlCostGroupMode.Same,name:tag+" Е",unit:"шт"));
         Refuse<SqlWriteDependencyException>(()=>SqlCostGroupOriginal.FromOwnedSummary(summaryPlanning,
@@ -357,9 +362,11 @@ internal static class SqlSchema32NumericChecks
         var filteredProof=SqlCostGroupOriginal.FromOwnedSummary([filteredOriginal],SqlCostGroupMode.Same,
             name:tag+" Ё",unit:"шт",fullGroupIds:fullIds);
         Check(filteredProof.PositionIds.SequenceEqual([filteredOriginal.PositionId]),"Filtered Summary widened write targets.");
+        var filteredAmount=filteredOriginal.Value.Equals(SqlWriteValue.From(-62.75d)) ? -63.75d : -62.75d;
         SqlPurchasePriceKeyCommand MakeFiltered()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
             nonce,[filteredOriginal],Guid.NewGuid(),session,
-            new Dictionary<long,string>{{filteredOriginal.PositionId,"-62.75"}},Guid.NewGuid(),filteredProof,requireInEstimate:true);
+            new Dictionary<long,string>{{filteredOriginal.PositionId,filteredAmount.ToString(System.Globalization.CultureInfo.InvariantCulture)}},
+            Guid.NewGuid(),filteredProof,requireInEstimate:true);
         var filteredStale=MakeFiltered();
         SetIdentity(kpIds[2],tag+" Ё","шт");
         Check(Execute(filteredStale).State==SqlWriteExecutionState.Rejected,
@@ -367,15 +374,17 @@ internal static class SqlSchema32NumericChecks
         SetIdentity(kpIds[2],tag+" Е","шт");
         var filteredCommand=MakeFiltered();
         var filteredAck=Applied(filteredCommand);
-        Value(filteredOriginal.PositionId,SqlPositionNumericField.WorkCost,-62.75);
+        Value(filteredOriginal.PositionId,SqlPositionNumericField.WorkCost,filteredAmount);
         Check(Read(hiddenOriginal.PositionId,SqlPositionNumericField.WorkCost).Price.Equals(hiddenOriginal.Value),
             "Filtered Summary changed a hidden target.");
-        var hiddenPeer=Make(Read(hiddenOriginal.PositionId,SqlPositionNumericField.WorkCost),"93.5",peer);
+        var hiddenAmount=hiddenOriginal.Value.Equals(SqlWriteValue.From(93.5d)) ? 94.5d : 93.5d;
+        var hiddenPeer=Make(Read(hiddenOriginal.PositionId,SqlPositionNumericField.WorkCost),
+            hiddenAmount.ToString(System.Globalization.CultureInfo.InvariantCulture),peer);
         var hiddenAck=Applied(hiddenPeer);
         Applied(filteredCommand.CreateInverse(session,filteredAck,Guid.NewGuid()));
         Check(Read(filteredOriginal.PositionId,SqlPositionNumericField.WorkCost).Price.Equals(filteredOriginal.Value),
             "Filtered Summary inverse lost original.");
-        Value(hiddenOriginal.PositionId,SqlPositionNumericField.WorkCost,93.5);
+        Value(hiddenOriginal.PositionId,SqlPositionNumericField.WorkCost,hiddenAmount);
         Applied(hiddenPeer.CreateInverse(peer,hiddenAck,Guid.NewGuid()));
         var singleton=SqlScopedNumericCell.From(Read(kpIds[2],SqlPositionNumericField.Quantity));
         var singletonSelector=SqlCostGroupOriginal.FromOwnedSummary([singleton],SqlCostGroupMode.Same,name:tag+" Е",unit:"шт");
@@ -463,6 +472,21 @@ internal static class SqlSchema32NumericChecks
             markupSelection,selectionKeys.Reverse()).Evidence),"Summary group selector order changed evidence.");
         Refuse<SqlWriteDependencyException>(()=>SqlCostGroupOriginal.FromOwnedSummarySameSelection(markupSelection,
             [(tag+" Ё","шт")]));
+        var filteredSelection=new[]{markupSelection[0],markupSelection[2]};
+        var filteredUnion=SqlCostGroupOriginal.FromOwnedSummarySameSelection(filteredSelection,selectionKeys,fullGroupIds:kpIds);
+        Check(filteredUnion.PositionIds.SequenceEqual(filteredSelection.Select(cell=>cell.PositionId).Order()),
+            "Filtered Summary multi-group selector widened target set.");
+        Check(filteredUnion.Evidence.Equals(SqlCostGroupOriginal.FromOwnedSummarySameSelection(
+            filteredSelection.Reverse().ToArray(),selectionKeys.Reverse(),fullGroupIds:kpIds.Reverse()).Evidence),
+            "Filtered Summary multi-group evidence is not canonical.");
+        using (var membershipConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using (var membershipTx=membershipConn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(membershipConn,membershipTx,nonce);
+            Check(filteredUnion.RequireCurrent(membershipConn,membershipTx)==epoch,
+                "Filtered Summary multi-group membership proof rejected its own snapshot.");
+            membershipTx.Rollback();
+        }
         var incompleteAll=SqlCostGroupOriginal.FromOwnedSummary(markupSelection,SqlCostGroupMode.SummaryAll);
         var allPairs=markupSelection.Select(cell=>(cell,SqlScopedNumericCell.From(
             Read(cell.PositionId,SqlPositionNumericField.WorkCost)))).ToArray();
