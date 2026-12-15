@@ -67,21 +67,16 @@ public partial class ProcurementPane
             if (dialog.ShowDialog(Window.GetWindow(this)) != true || !IsCurrent()) return;
             var path = dialog.FileName;
             var pdf = dialog.FilterIndex == 2;
-            // Once the user confirms a destination, finish this captured
-            // report independently of later view switches, using atomic save.
-            await Task.Run(() =>
+            if (!await PublishBuyReportAsync(path, stream =>
             {
                 if (pdf)
-                {
-                    var data = ProcurementPdfExport.CreateControl(snapshot, withMoney: false);
-                    ExportFilePublication.WriteBytes(path, data);
-                }
+                    stream.Write(ProcurementPdfExport.CreateControl(snapshot, withMoney: false));
                 else
                 {
                     using var workbook = ProcurementControlExport.CreateWorkbook(snapshot, withMoney: false);
-                    ExportFilePublication.Write(path, stream => workbook.SaveAs(stream));
+                    workbook.SaveAs(stream);
                 }
-            });
+            }, nonce is null ? null : IsCurrent)) return;
             if (IsCurrent())
             {
                 SetStatus("Контроль оборудования сохранён: " + path);
@@ -168,11 +163,9 @@ public partial class ProcurementPane
             var number = preview.Number;
             var due = preview.Due;
             var destination = file.FileName;
-            await Task.Run(() =>
-            {
-                var bytes = ProcurementPdfExport.CreateShopOrder(snapshot.info, lines, number, due);
-                ExportFilePublication.WriteBytes(destination, bytes);
-            });
+            if (!await PublishBuyReportAsync(destination, stream =>
+                stream.Write(ProcurementPdfExport.CreateShopOrder(snapshot.info, lines, number, due)),
+                nonce is null ? null : IsCurrent)) return;
             if (IsCurrent())
             {
                 SetStatus($"Заявка в цех сохранена: {file.FileName}");
@@ -184,6 +177,26 @@ public partial class ProcurementPane
             if (IsCurrent()) SetStatus("Заявка в цех не сохранена: " + ex.Message);
         }
         finally { _controlExportBusy = false; }
+    }
+
+    private static async Task<bool> PublishBuyReportAsync(string destination, Action<Stream> render,
+        Func<bool>? isCurrent)
+    {
+        if (isCurrent is null)
+        {
+            // Preserve legacy behavior after the destination is accepted.
+            await Task.Run(() => ExportFilePublication.Write(destination, render));
+            return true;
+        }
+
+        // Render into a sibling temporary file off the UI thread. The scoped
+        // owner guard reads WPF state only on the captured Dispatcher.
+        using var prepared = await Task.Run(() => ExportFilePublication.Stage(destination, render));
+        if (!isCurrent()) return false;
+        // The small final rename and guard share a Dispatcher turn: do not
+        // queue a second worker that can publish after a new visit begins.
+        prepared.Publish();
+        return true;
     }
 
     private static void TryOpenExport(string path)

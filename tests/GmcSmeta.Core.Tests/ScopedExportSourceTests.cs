@@ -108,6 +108,38 @@ public sealed class ScopedExportSourceTests
     }
 
     [Fact]
+    public void OwnedProcurementReportsStageBeforeCheckingOwnerAndPublishing()
+    {
+        var source = Source("ProcurementPane.Exports.cs");
+        var controlStart = source.IndexOf("private async void ProcurementExport_Click", StringComparison.Ordinal);
+        var shopStart = source.IndexOf("private async void ProcurementShopOrder_Click", StringComparison.Ordinal);
+        var helperStart = source.IndexOf("private static async Task<bool> PublishBuyReportAsync", StringComparison.Ordinal);
+        var helperEnd = source.IndexOf("private static void TryOpenExport", StringComparison.Ordinal);
+        Assert.True(controlStart >= 0 && shopStart > controlStart && helperStart > shopStart && helperEnd > helperStart);
+        var control = source[controlStart..shopStart];
+        var shop = source[shopStart..helperStart];
+        foreach (var route in new[] { control, shop })
+        {
+            Assert.Contains("if (!await PublishBuyReportAsync(", route);
+            Assert.Contains("nonce is null ? null : IsCurrent)) return;", route);
+            Assert.Contains("visit == _controlExportVisibilityGeneration", route);
+            Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot)", route);
+            Assert.Contains("ReferenceEquals(observed, _scopedBuyHistoryCursor)", route);
+            Assert.DoesNotContain("ExportFilePublication.Write", route);
+        }
+        Assert.Contains("selectionVersion == _scopedBuySelectionVersion", shop);
+        var helper = source[helperStart..helperEnd];
+        Assert.Contains("if (isCurrent is null)", helper);
+        Assert.Contains("await Task.Run(() => ExportFilePublication.Write(destination, render));", helper);
+        var stage = helper.IndexOf("using var prepared = await Task.Run(() => ExportFilePublication.Stage(destination, render));", StringComparison.Ordinal);
+        var check = helper.IndexOf("if (!isCurrent()) return false;", StringComparison.Ordinal);
+        var publish = helper.IndexOf("prepared.Publish();", StringComparison.Ordinal);
+        Assert.True(stage >= 0 && check > stage && publish > check);
+        Assert.DoesNotContain("await ", helper[check..publish]);
+        Assert.DoesNotContain("Task.Run", helper[check..]);
+    }
+
+    [Fact]
     public void SummaryExportCancelledOnDetachAndAuthoritativeInvalidation()
     {
         Assert.Contains("_summaryExcelCancellation?.Cancel();", Source("EstimateView.xaml.cs"));
