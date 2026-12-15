@@ -288,19 +288,25 @@ public partial class EstimateView
             includeEstimateFields: !document.Locked, includeCostNote: includeCostNote, expectedEpoch: expectedEpoch,
             maxRows: EstimateDragPlan.MaxPositions,
             estimateNoteIds: document.Locked ? null : document.Rows
-                .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id));
+                .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
+            costTextIds: includeCostNote && !noteOnly ? document.Rows
+                .Where(r => !r.IsSystem && r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id) : null);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, IEnumerable<long> candidates, SqlPositionFeedFields fields, CancellationToken token,
         bool includeEstimateFields = false, bool includeCostNote = false, Guid? expectedEpoch = null,
-        int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null)
+        int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null,
+        IEnumerable<long>? costTextIds = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
             throw new ArgumentException("Expanded customer notes require the displayed unsigned estimate Snapshot.");
+        if (costTextIds is not null && (!includeCostNote || expectedEpoch is null))
+            throw new ArgumentException("Component cost text requires the displayed owned Snapshot.");
         var ids = candidates.Distinct().Take(maxRows + 1).ToArray();
         var noteIds = estimateNoteIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
+        var costIds = costTextIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         // Internal material notes use the same owned note adapter, without
         // fetching the unrelated customer note in the materials projection.
         var admission = includeCostNote ? fields | SqlPositionFeedFields.Note : fields;
@@ -310,7 +316,10 @@ public partial class EstimateView
         var noteAdmitted = noteIds.Length > 0 && noteIds.Length <= maxRows &&
             ((primaryAdmitted && (fields & SqlPositionFeedFields.Note) != 0) ||
              SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token));
-        if (!primaryAdmitted && !noteAdmitted) return null;
+        var costAdmitted = costIds.Length > 0 && costIds.Length <= maxRows &&
+            (primaryAdmitted || noteAdmitted ||
+             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token));
+        if (!primaryAdmitted && !noteAdmitted && !costAdmitted) return null;
         var notes = new Dictionary<long, SqlNoteWriteBaseline>();
         var numbers = new Dictionary<(long, string), SqlScopedNumericCell>();
         var additionalText = new Dictionary<(long, string), SqlNoteWriteBaseline>();
@@ -348,9 +357,10 @@ public partial class EstimateView
             }
             // Only rows missing the strict combined projection need a
             // note-only read, with the same snapshot and text budget.
+            if (!primaryAdmitted && (noteAdmitted || costAdmitted))
+                SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
             if (noteAdmitted)
             {
-                if (!primaryAdmitted) SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
                 foreach (var chunk in noteIds.Where(id => !notes.ContainsKey(id)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 {
                     token.ThrowIfCancellationRequested();
@@ -364,6 +374,22 @@ public partial class EstimateView
                     }
                 }
             }
+            // Only the component cost fields are captured by this fallback.
+            // No numeric, customer-note or supplier capability is widened.
+            if (costAdmitted)
+                foreach (var chunk in costIds.Where(id => !additionalText.ContainsKey((id, "cost_note")))
+                    .Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                {
+                    token.ThrowIfCancellationRequested();
+                    foreach (var pair in SqlPlainPositionRead.ReadSchema32CostTexts(conn, tx,
+                        chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget))
+                    {
+                        if (pair.Note.ProtocolEpoch != expectedEpoch || pair.Color.ProtocolEpoch != expectedEpoch)
+                            throw new SqlWriteDependencyException("Изменилось поколение исходных пометок S-01.");
+                        additionalText.Add((pair.Note.PositionId, pair.Note.Field), pair.Note);
+                        additionalText.Add((pair.Color.PositionId, pair.Color.Field), pair.Color);
+                    }
+                }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication
         return new(notes, numbers, additionalText);
