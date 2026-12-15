@@ -205,13 +205,26 @@ public static class SqlServerSmrMode
             " WHERE d.base_contract_id=@id) THEN 1 ELSE 0 END " +
             "FROM dbo.contracts c" + update + " JOIN dbo.objects o" + hold +
             " ON o.id=c.object_id WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0;" +
-            "SELECT p.work_price,p.work_sell,p.formulas" + (proveCanonical ? ",p.qty,p.id,p.system_id,p.out_of_kp" : "") +
+            // The scoped result has one sentinel row beyond the existing
+            // cap. Oversized formulas return an explicit failure flag, not
+            // an unbounded LOB or an indistinguishable native NULL.
+            (proveCanonical
+                ? "SELECT TOP (@rootLimit) p.work_price,p.work_sell," +
+                  "CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN NULL ELSE p.formulas END," +
+                  "p.qty,p.id,p.system_id,p.out_of_kp," +
+                  "CONVERT(bit,CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN 1 ELSE 0 END)"
+                : "SELECT p.work_price,p.work_sell,p.formulas") +
             " FROM dbo.positions p" + hold + " JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0" +
             (proveCanonical ? " ORDER BY p.system_id,p.[order],p.id;" : ";") +
             "SELECT p.qty,p.work_price FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0;", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        if (proveCanonical)
+        {
+            cmd.Parameters.Add("@rootLimit", SqlDbType.Int).Value = SqlFeedSnapshot.MaxLargeRows + 1;
+            cmd.Parameters.Add("@formulaByteLimit", SqlDbType.Int).Value = SqlWriteBinaryCodec.MaxTextLength * 2;
+        }
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         SqlTotalsArticleOriginal? identity = null;
@@ -239,12 +252,20 @@ public static class SqlServerSmrMode
         decimal canonicalWork = 0m;
         var budget = proveCanonical ? new SqlFeedProjectionBudget() : null;
         var rootCount = 0;
+        var legacyRootCount = 0;
         // Reuse the bounded journal scalar encoder for exact root evidence.
         // No retained row collection, no second projection and no additional
         // SELECT during preview. Legacy still uses the original calculations.
         string? nativeRootProof = null;
         if (proveCanonical)
-            nativeRootProof = SqlWriteFingerprint.ComputeEvidence(ReadRows);
+        {
+            try { nativeRootProof = SqlWriteFingerprint.ComputeEvidence(ReadRows); }
+            catch
+            {
+                CancelRejectedEvidence();
+                throw;
+            }
+        }
         else
             ReadRows(null);
 
@@ -253,25 +274,23 @@ public static class SqlServerSmrMode
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
+                if (proveCanonical && ++rootCount > SqlFeedSnapshot.MaxLargeRows)
+                    throw new SqlWriteDependencyException("SMR switch exceeds bounded root evidence.");
                 var rawPrice = r.IsDBNull(0) ? (double?)null : Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture);
                 var rawSell = r.IsDBNull(1) ? (double?)null : Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture);
                 var price = rawPrice ?? 0d;
                 if (rawSell.HasValue && price != rawSell.Value)
                     reprices++;
-                if (proveCanonical)
-                {
-                    if (++rootCount > SqlFeedSnapshot.MaxLargeRows)
-                        throw new SqlWriteDependencyException("SMR switch exceeds bounded root evidence.");
-                    budget!.Charge(r, 2);
-                }
-                var formulas = r.IsDBNull(2) ? null : r.GetString(2);
+                var formulas = proveCanonical ? ReadScopedRootFormula(r, budget!)
+                    : r.IsDBNull(2) ? null : r.GetString(2);
                 if (witness is not null)
                 {
                     var rawQty = r.IsDBNull(3) ? (double?)null : Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture);
                     canonicalWork += Money.FromDouble(rawQty ?? 0d) * Money.FromDouble(price);
+                    bool? outsideKp = r.IsDBNull(6) ? null : SqlFlag.Read(r, 6);
+                    if (outsideKp is false) legacyRootCount++;
                     WriteNativeRootProof(witness, SqlInteger.ReadInt64(r, 4), SqlInteger.ReadInt64(r, 5),
-                        rawQty, rawPrice, rawSell, formulas,
-                        r.IsDBNull(6) ? null : SqlFlag.Read(r, 6));
+                        rawQty, rawPrice, rawSell, formulas, outsideKp);
                 }
                 if (string.IsNullOrWhiteSpace(formulas)) continue;
                 try
@@ -289,13 +308,23 @@ public static class SqlServerSmrMode
         }
         Next();
         double sum = 0;
+        var legacyRows = 0;
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
+            // The floating calculation is deliberately unchanged, including
+            // its SELECT. Scoped evidence already knows its exact row count.
+            if (proveCanonical && ++legacyRows > legacyRootCount)
+            {
+                CancelRejectedEvidence();
+                throw new SqlWriteDependencyException("SMR legacy sum row count differs from root evidence.");
+            }
             var qty = r.IsDBNull(0) ? 0d : Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture);
             var work = r.IsDBNull(1) ? 0d : Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture);
             sum += qty * work;
         }
+        if (proveCanonical && legacyRows != legacyRootCount)
+            throw new SqlWriteDependencyException("SMR legacy sum row count differs from root evidence.");
         if (r.NextResult()) throw new InvalidDataException("Unexpected SMR evidence result.");
         token.ThrowIfCancellationRequested();
         var state = new SmrModeSwitchSnapshot(current,
@@ -309,6 +338,23 @@ public static class SqlServerSmrMode
             token.ThrowIfCancellationRequested();
             if (!r.NextResult()) throw new InvalidDataException("Incomplete SMR evidence.");
         }
+
+        // Do not drain the remainder of an already rejected read-only batch
+        // during SqlDataReader.Dispose. No output parameters are used.
+        void CancelRejectedEvidence()
+        {
+            try { cmd.Cancel(); }
+            catch (SqlException) { /* Preserve the original rejection. */ }
+            catch (InvalidOperationException) { /* Command already completed. */ }
+        }
+    }
+
+    internal static string? ReadScopedRootFormula(IDataRecord reader, SqlFeedProjectionBudget budget)
+    {
+        if (SqlFlag.Read(reader, 7))
+            throw new SqlWriteDependencyException("Scoped projection text budget exceeded.");
+        budget.Charge(reader, 2);
+        return reader.IsDBNull(2) ? null : reader.GetString(2);
     }
 
     internal static void WriteNativeRootProof(BinaryWriter witness, long position, long system,

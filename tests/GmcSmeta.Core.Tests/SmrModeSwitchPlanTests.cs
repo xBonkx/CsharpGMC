@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
@@ -131,6 +132,79 @@ public sealed class SmrModeSwitchPlanTests
         Assert.NotEqual(original,Proof(11,2,0,null,"{ }"));
         Assert.NotEqual(original,Proof(11,3,0,null,"{}"));
         Assert.NotEqual(original,Proof(11,2,0,null,"{}",null));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  { }  ")]
+    public void ScopedRootFormulaDistinguishesNativeNullFromServerOverflow(string? formula)
+    {
+        using var rows = new DataTable();
+        for (var i = 0; i < 7; i++) rows.Columns.Add("c" + i, i == 2 ? typeof(string) : typeof(long));
+        rows.Columns.Add("overflow", typeof(bool));
+        rows.Rows.Add(0L, 0L, (object?)formula ?? DBNull.Value, 0L, 1L, 1L, 0L, false);
+        rows.Rows.Add(0L, 0L, DBNull.Value, 0L, 1L, 1L, 0L, true);
+        using var reader = rows.CreateDataReader();
+        var budget = new SqlFeedProjectionBudget();
+        Assert.True(reader.Read());
+        Assert.Equal(formula, SqlServerSmrMode.ReadScopedRootFormula(reader, budget));
+        Assert.Equal((formula?.Length ?? 0) * 2L, budget.Bytes);
+        Assert.True(reader.Read());
+        Assert.Throws<SqlWriteDependencyException>(() => SqlServerSmrMode.ReadScopedRootFormula(reader, budget));
+        Assert.Equal((formula?.Length ?? 0) * 2L, budget.Bytes);
+    }
+
+    [Fact]
+    public void ScopedRootFormulaUsesWholeProjectionBudget()
+    {
+        using var rows = new DataTable();
+        for (var i = 0; i < 7; i++) rows.Columns.Add("c" + i, i == 2 ? typeof(string) : typeof(long));
+        rows.Columns.Add("overflow", typeof(bool));
+        var text = new string('x', SqlWriteBinaryCodec.MaxTextLength);
+        for (var i = 0; i < 9; i++)
+            rows.Rows.Add(0L, 0L, text, 0L, 1L, 1L, 0L, false);
+        using var reader = rows.CreateDataReader();
+        var budget = new SqlFeedProjectionBudget();
+        for (var i = 0; i < 8; i++)
+        {
+            Assert.True(reader.Read());
+            Assert.Equal(text, SqlServerSmrMode.ReadScopedRootFormula(reader, budget));
+        }
+        Assert.Equal(16_000_000L, budget.Bytes);
+        Assert.True(reader.Read());
+        Assert.Throws<SqlWriteDependencyException>(() => SqlServerSmrMode.ReadScopedRootFormula(reader, budget));
+        Assert.Equal(16_000_000L, budget.Bytes);
+    }
+
+    [Fact]
+    public void ScopedRootEvidenceBoundsServerPayloadWithoutChangingLegacyFloatingSum()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerSmrMode.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        Assert.Contains("SELECT TOP (@rootLimit) p.work_price,p.work_sell,", source);
+        Assert.Contains("CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN NULL ELSE p.formulas END,", source);
+        Assert.Contains("CONVERT(bit,CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN 1 ELSE 0 END)", source);
+        Assert.Contains("SqlFeedSnapshot.MaxLargeRows + 1", source);
+        Assert.Contains("SqlWriteBinaryCodec.MaxTextLength * 2", source);
+        Assert.Contains("ORDER BY p.system_id,p.[order],p.id;", source);
+        Assert.Contains("SELECT p.work_price,p.work_sell,p.formulas", source);
+        Assert.Contains("SELECT p.qty,p.work_price FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id ", source);
+        Assert.Contains("WHERE sy.contract_id=@id AND p.parent_id IS NULL AND p.out_of_kp=0;", source);
+        Assert.Contains("if (outsideKp is false) legacyRootCount++;", source);
+        Assert.Contains("proveCanonical && ++legacyRows > legacyRootCount", source);
+        Assert.Contains("proveCanonical && legacyRows != legacyRootCount", source);
+        var start = source.IndexOf("void ReadRows(BinaryWriter? witness)", StringComparison.Ordinal);
+        var bound = source.IndexOf("++rootCount > SqlFeedSnapshot.MaxLargeRows", start, StringComparison.Ordinal);
+        var materialize = source.IndexOf("var rawPrice", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && bound > start && materialize > bound);
+        Assert.Contains("sum += qty * work;", source);
+        Assert.Contains("try { nativeRootProof = SqlWriteFingerprint.ComputeEvidence(ReadRows); }", source);
+        Assert.Contains("CancelRejectedEvidence();", source);
+        Assert.Contains("try { cmd.Cancel(); }", source);
     }
 
     [Fact]
