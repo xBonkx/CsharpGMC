@@ -21,6 +21,7 @@ public partial class EstimateView
         long[] Ids, SqlScopedNumericCell[] Originals, string InitialInput, string DisplayInput, bool PreserveUntouched);
     private ScopedFormulaEdit? _scopedFormulaEdit;
     private bool _formulaWasScoped;
+    private long _formulaEditGeneration;
     private TextBox? _formulaEditor;
     private EditableEstimateRow? _formulaRow;
     private DataGridColumn? _formulaColumn;
@@ -112,10 +113,12 @@ public partial class EstimateView
         if (!EstimateGrid.BeginEdit(e)) return;
         var editor = _formulaEditor ?? _scopedFormulaEdit?.Editor;
         if (editor is null) return;
-        editor.Text = "=";
-        editor.CaretIndex = 1;
-        editor.Focus();
+        var generation = _formulaEditGeneration;
         e.Handled = true;
+        editor.Text = "=";
+        if (!EstimateFormulaEditorCurrent(editor, generation)) return;
+        editor.CaretIndex = 1;
+        if (EstimateFormulaEditorCurrent(editor, generation)) editor.Focus();
     }
 
     private void EstimateFormula_PreviewMouseDown(object sender, MouseButtonEventArgs e)
@@ -145,6 +148,26 @@ public partial class EstimateView
             SetStatus("Исходные значения формулы S-01 изменились. Отмените ввод и повторите после сверки.", true);
             return;
         }
+        var generation = _formulaEditGeneration;
+        var candidate = new EstimateFormulaPick(row, cell.Column, value, basis);
+        bool PickCurrent() => EstimateFormulaEditorCurrent(editor, generation) &&
+            (!_formulaWasScoped || (_scopedCellBurst is null && ScopedEstimateFormulaPickCurrent(candidate)));
+
+        // Focus and selection can synchronously reopen or refresh an editor.
+        // Never register a token against the replacement edit or a newer source.
+        editor.Focus();
+        if (!PickCurrent()) return;
+        var text = editor.Text;
+        var trimmed = text.TrimStart();
+        if (!trimmed.StartsWith("=")) return;
+        // A pick may replace the expression, but never its leading '='.
+        var minimumStart = editor.Text.Length - trimmed.Length + 1;
+        var start = Math.Max(minimumStart, editor.SelectionStart);
+        var end = Math.Max(start, editor.SelectionStart + editor.SelectionLength);
+        editor.Select(start, end - start);
+        if (!PickCurrent() || !string.Equals(editor.Text, text, StringComparison.Ordinal) ||
+            editor.SelectionStart != start || editor.SelectionLength != end - start) return;
+
         // An explicit new click may create a fresh token, but must never
         // change what an existing token in the editor refers to.
         var existing = _formulaPicks.FirstOrDefault(p =>
@@ -154,22 +177,18 @@ public partial class EstimateView
         if (index == 0)
         {
             index = _formulaPicks.Count + 1;
-            _formulaPicks[index] = new(row, cell.Column, value, basis);
+            _formulaPicks[index] = candidate;
         }
         var token = $"[{index}]";
-        editor.Focus();
-        if (!ReferenceEquals(editor, _formulaEditor)) return;
-        var trimmed = editor.Text.TrimStart();
-        if (!trimmed.StartsWith("=")) return;
-        // A pick may replace the expression, but never its leading '='.
-        var minimumStart = editor.Text.Length - trimmed.Length + 1;
-        var start = Math.Max(minimumStart, editor.SelectionStart);
-        var end = Math.Max(start, editor.SelectionStart + editor.SelectionLength);
-        editor.Select(start, end - start);
         editor.SelectedText = token;
+        if (!EstimateFormulaEditorCurrent(editor, generation)) return;
         editor.CaretIndex = start + token.Length;
-        editor.SelectionLength = 0;
+        if (EstimateFormulaEditorCurrent(editor, generation)) editor.SelectionLength = 0;
     }
+
+    private bool EstimateFormulaEditorCurrent(TextBox editor, long generation) =>
+        generation == _formulaEditGeneration &&
+        (ReferenceEquals(editor, _formulaEditor) || ReferenceEquals(editor, _scopedFormulaEdit?.Editor));
 
     private ScopedEstimateFormulaPickBasis? CaptureScopedEstimateFormulaPick(EditableEstimateRow row, DataGridColumn column)
     {
@@ -223,7 +242,7 @@ public partial class EstimateView
 
     private void EstimateFormula_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_formulaEditor is not { } editor) return;
+        if (_formulaEditor is not { } editor || !ReferenceEquals(sender, editor)) return;
         IReadOnlyList<int> refs = editor.Text.TrimStart().StartsWith("=")
             ? EstimateCellFormula.References(editor.Text) : Array.Empty<int>();
         if (refs.Count == 0)
@@ -377,6 +396,7 @@ public partial class EstimateView
 
     private void EndEstimateFormulaEdit()
     {
+        _formulaEditGeneration++;
         if (_formulaEditor is { } editor)
         {
             editor.TextChanged -= EstimateFormula_TextChanged;
