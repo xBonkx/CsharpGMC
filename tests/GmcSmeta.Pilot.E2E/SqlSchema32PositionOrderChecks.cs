@@ -44,6 +44,8 @@ internal static class SqlSchema32PositionOrderChecks
         var roots=original.Entries.Where(e=>e.ParentId is null).OrderBy(e=>e.Order).ToArray();
         var children=original.Entries.Where(e=>e.ParentId==roots[0].Id).OrderBy(e=>e.Order).ToArray();
         Check(roots.Length==2 && children.Length==2,"Position tree shape changed.");
+        var scopeProbe=Make(original,new[]{roots[1].Id,roots[0].Id,children[0].Id,children[1].Id});
+        Check(scopeProbe.MatchesReadbackScope(original),"Original position scope was not recognized.");
         var indent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,original,
             Guid.NewGuid(),session,Guid.NewGuid(),roots[1].Id,true);
         SqlWriteExecutionResult ExecuteIndent(SqlPositionIndentCommand value)=>
@@ -82,6 +84,8 @@ internal static class SqlSchema32PositionOrderChecks
             Check(!SqlWriteReceipt.IsConfirmed(session,staleIndent.Intent,ExecuteIndent(staleIndent)),"Stale indent was reapplied.");
             // A new forward outdent, not merely the inverse of indent.
             var indented=Capture();
+            Check(!scopeProbe.MatchesReadbackScope(indented),
+                "A later peer parent change was admitted as the old position order readback.");
             var outdent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,indented,
                 Guid.NewGuid(),session,Guid.NewGuid(),roots[1].Id,false);
             var staleOutdent=SqlPositionIndentCommand.CreateOwnedSchema32(nonce,indented,
@@ -165,6 +169,8 @@ internal static class SqlSchema32PositionOrderChecks
         var boot=Await(SqlPositionFeedBootstrap.CaptureOwnedSchema32NotesAsync(cs,nonce,contract,[roots[1].Id]));
         var gate=new SqlNoteFeedPublicationGate(boot.View,boot.Cursor);
         var ack=Applied(command);
+        Check(command.MatchesReadbackScope(Capture()),
+            "Own position order readback lost exact owner or membership after unrelated peer notes.");
         Check(ack.Receipt?.Changes.Count==4 && Execute(command).AlreadyRecorded &&
             Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(reordered),
             "Position order lost exact complete receipt.");
@@ -217,6 +223,7 @@ internal static class SqlSchema32PositionOrderChecks
             tx.Commit();
         }
         var maximum=Capture();
+        Check(!command.MatchesReadbackScope(maximum),"Superseded position membership admitted old order readback.");
         Check(maximum.Entries.Count==SqlPositionOrderOriginal.MaxPositions,"Missing maximum reorder tree.");
         var childrenByRoot=maximum.Entries.ToLookup(e=>e.ParentId);
         var largeOrder=childrenByRoot[null].OrderByDescending(e=>e.Order).ThenByDescending(e=>e.Id)
@@ -230,6 +237,7 @@ internal static class SqlSchema32PositionOrderChecks
             !largeScope.ConflictsWith(outside.PrepareScope(outside.Intent)),
             "Maximum reorder widened the section-local scope or exceeded the common budget.");
         var largeAck=Applied(large);
+        Check(large.MatchesReadbackScope(Capture()),"Maximum position order lost native scope.");
         Check(largeAck.Receipt?.Changes.Count==maximum.Entries.Count &&
             Capture().Entries.OrderBy(e=>e.Order).Select(e=>e.Id).SequenceEqual(largeOrder),
             "Maximum reorder lost atomic receipt.");

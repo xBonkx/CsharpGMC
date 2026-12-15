@@ -103,10 +103,12 @@ public partial class EstimateView
             ? CanWrite() && ordinaryAnchor && targetCell.IsValid : ScopedPasteReady();
         var sectionContext = document is not null && singleReal && selected is { IsSystem: true }
             ? CaptureScopedSectionContext(document, selected) : null;
+        var positionOrderBasis = document is not null && selected is { IsSystem: false }
+            ? CaptureScopedPositionOrderBasis(document, selection) : null;
         bool ScopedOrderReady() => document is not null &&
             (selected is { IsSystem: true }
                 ? sectionContext is not null && ScopedSectionContextCurrent(sectionContext, reorder: true)
-                : ScopedStructureReady(document, selection, reorder: true));
+                : positionOrderBasis is not null && ScopedPositionOrderBasisCurrent(positionOrderBasis));
         bool ScopedRenameReady() => sectionContext is not null &&
             ScopedSectionContextCurrent(sectionContext, reorder: false);
         var emptyDocument = hit is null && _rows.Count == 0 && selection.Length == 0;

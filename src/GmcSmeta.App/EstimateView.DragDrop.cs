@@ -362,6 +362,8 @@ public partial class EstimateView
         // Python: drop on section header inserts immediately after header
         // (first row). On a component, normalise to its root.
         var targetSystem = (long)on.Source.SystemId;
+        if (data.Scoped is { } orderBasis && !ScopedPositionOrderAdmitted &&
+            orderBasis.Selection.All(r => r.Source.SystemId == targetSystem)) return false;
         if (data.Scoped is { } scoped &&
                 !CanStartScopedPositionTransfer(scoped.Selection) ||
             _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true)
@@ -515,7 +517,8 @@ public partial class EstimateView
         EstimateMovePreview.ArrowStep? step;
         if (source.Kind == DragKind.Rows)
         {
-            if (selected.Any(r => r.IsSystem || r.Source.SystemId != destination.SystemId) ||
+            if (!ScopedPositionOrderBasisCurrent(basis) ||
+                selected.Any(r => r.IsSystem || r.Source.SystemId != destination.SystemId) ||
                 !selected.Select(r => (long)(r.Source.ParentPositionId ?? r.Id)).ToHashSet().SetEquals(source.Ids)) return;
             step = EstimateMovePreview.TryPlanPositionPlacement(snapshot, source.Ids,
                 destination.SystemId, destination.AfterId, allowCrossSystem: false);

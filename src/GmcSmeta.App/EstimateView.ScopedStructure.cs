@@ -103,15 +103,38 @@ public partial class EstimateView
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }
 
+    // Keep this kind-specific gate separate from the shared structure guard:
+    // indent and cross-system transfer have their own admitted adapter kinds.
+    private bool ScopedPositionOrderAdmitted =>
+        _scopedCursor is { IsPartial: false } &&
+        _scopedFeedKinds?.Contains(SqlPositionOrderCommand.FixtureKind) == true;
+
+    private ScopedDragBasis? CaptureScopedPositionOrderBasis(EstimateDocument snapshot,
+        EditableEstimateRow[] selection) =>
+        selection.Length > 0 && selection.All(row => !row.IsSystem) &&
+        ReferenceEquals(snapshot, _estimate) && ScopedPositionOrderAdmitted &&
+        _scopedStructureIdentity is { } identity && _scopedCursor is { } cursor &&
+        _scopedReadNonce is { } nonce
+            ? new(snapshot, cursor, identity, nonce, _scopedSession, _sqlConnectionString, selection) : null;
+
+    private bool ScopedPositionOrderBasisCurrent(ScopedDragBasis basis) =>
+        ScopedPositionOrderAdmitted && basis.Nonce == _scopedReadNonce &&
+        basis.Owner == _scopedSession && basis.Connection == _sqlConnectionString &&
+        basis.Identity == _scopedStructureIdentity &&
+        _scopedCursor?.IsCompletedContinuationOf(basis.Cursor) == true &&
+        ReferenceEquals(basis.Snapshot, _estimate) &&
+        ScopedStructureReady(basis.Snapshot, basis.Selection, reorder: true);
+
     private async Task MoveScopedSelectionAsync(int direction)
     {
         if (_estimate is not { } snapshot) return;
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
         var section = selection.Length == 1 && selection[0].IsSystem;
         var context = section ? CaptureScopedSectionContext(snapshot, selection[0]) : null;
+        var positionBasis = section ? null : CaptureScopedPositionOrderBasis(snapshot, selection);
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid) ||
-            !ScopedStructureReady(snapshot, selection, reorder: true) ||
-            section && (context is null || !ScopedSectionContextCurrent(context, reorder: true))) return;
+            (section ? context is null || !ScopedSectionContextCurrent(context, reorder: true)
+                     : positionBasis is null || !ScopedPositionOrderBasisCurrent(positionBasis))) return;
         var step = EstimateMovePreview.TryPlanArrowStep(snapshot, selection.Select(r => r.Source).ToArray(), direction);
         if (step is null) return;
         await ApplyScopedOrderAsync(snapshot, selection, step.Preview);
@@ -175,6 +198,8 @@ public partial class EstimateView
             }
             else
             {
+                if (!ScopedPositionOrderAdmitted)
+                    throw new SqlWriteDependencyException("Перестановка позиций недоступна в текущем режиме S-01.");
                 var systemId = row.Source.SystemId;
                 // Only reorder inside the same system; no ownership changes.
                 // Compare membership outside the selected system as well.
@@ -258,7 +283,10 @@ public partial class EstimateView
             {
                 var system = pending.Intent.Expectations.Where(e => e.Target.Entity == SqlWriteEntity.Position &&
                     e.Target.Field == "system_id").Select(e => Convert.ToInt64(e.Expected.Value)).Distinct().Single();
-                var entries = SqlPositionOrderOriginal.Read(conn, tx, contractId, system, ct).Entries;
+                var current = SqlPositionOrderOriginal.Read(conn, tx, contractId, system, ct);
+                if (pending.Adapter is SqlPositionOrderCommand order && !order.MatchesReadbackScope(current))
+                    return null;
+                var entries = current.Entries;
                 var actual = entries.ToDictionary(e => new SqlWriteTarget(SqlWriteEntity.Position, e.Id, "order"),
                     e => SqlWriteValue.From(e.Order));
                 if (pending.Adapter is SqlPositionIndentCommand)
