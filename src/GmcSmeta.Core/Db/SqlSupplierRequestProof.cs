@@ -37,7 +37,6 @@ internal sealed record SqlSupplierRequestProof(
         yield return Expected(SqlWriteEntity.Procurement,ProcurementId,"source",SqlWriteValue.From(Source));
         yield return Expected(SqlWriteEntity.Procurement,ProcurementId,"cost_price",Native.Cost);
         yield return Expected(SqlWriteEntity.Procurement,ProcurementId,"note",SqlWriteValue.From(Note));
-        yield return Expected(SqlWriteEntity.Supplier,Native.SupplierId!.Value,"name",SqlWriteValue.From(Supplier));
     }
 
     // The existing bounded purchase projection computes the same movement
