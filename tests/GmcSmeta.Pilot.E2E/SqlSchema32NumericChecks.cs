@@ -585,6 +585,19 @@ internal static class SqlSchema32NumericChecks
             Guid.NewGuid(),session,"124",requireInEstimate:true);
         var signedMaterialAck=Applied(signedMaterialEdit);
         Value(signedRow,SqlPositionNumericField.PurchasePrice,124,document:signedContract);
+        var staleSignedPlan=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,signedMaterial.Number,
+            Guid.NewGuid(),peer,"125",requireInEstimate:true);
+        Check(Execute(staleSignedPlan).State==SqlWriteExecutionState.Rejected,
+            "Stale displayed signed material plan overwrote the confirmed value.");
+        var clearSignedPlan=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,
+            signedMaterialEdit.AdvanceOwnedLogical(session,signedMaterialAck),
+            Guid.NewGuid(),session,"",requireInEstimate:true);
+        var clearSignedAck=Applied(clearSignedPlan);
+        var clearedSignedPlan=Read(signedRow,SqlPositionNumericField.PurchasePrice,signedContract);
+        Check(clearedSignedPlan.Price.Value is null && clearedSignedPlan.FormulaEvidence.Value is null,
+            "Cleared signed material plan lost native NULL semantics.");
+        Applied(clearSignedPlan.CreateInverse(session,clearSignedAck,Guid.NewGuid()));
+        Value(signedRow,SqlPositionNumericField.PurchasePrice,124,document:signedContract);
         Applied(signedMaterialEdit.CreateInverse(session,signedMaterialAck,Guid.NewGuid()));
         Value(signedRow,SqlPositionNumericField.PurchasePrice,123,document:signedContract);
         foreach(var originalText in signedMaterial.Formatting)
