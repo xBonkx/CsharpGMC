@@ -1,3 +1,5 @@
+**В РАБОТЕ / CLAIM: grid-2215-preview-fence** — только PreviewGridPaste, общий GridSelectionScope и адресные регрессии выбора; detached preview, без SQL.
+
 # GRID-UNIFY-01 — КП, Материалы, Сводная
 
 13.12.2026 · P1 · PARTIAL. Дочерний пакет UNIFY-01 по прямому указанию владельца; не новый дублирующий глобальный ID. 12 рабочих пакетов: 12 PARTIAL, 0 NOT STARTED; DONE 0. Не включать повторно в исторические счётчики CTX/PERF/BUG-F61.
