@@ -623,6 +623,66 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         return ids.ToArray();
     }
 
+    // Whole-stage clear removes only the linked allocations. Independent
+    // positions and even empty/unmapped sections must survive the transaction.
+    // Keep a narrow identity projection, not a second full estimate snapshot.
+    internal readonly record struct ClearPosition(long Id, long System, long? Parent, long? Source, bool? OutOfKp);
+    internal readonly record struct ClearSection(long Id, long? Parent, long? Source);
+    internal sealed record ClearMembership(IReadOnlyList<ClearPosition> Positions, IReadOnlyList<ClearSection> Sections);
+
+    internal static bool MatchesClearMembership(ClearMembership before, ClearMembership after,
+        IReadOnlyCollection<long> removed)
+    {
+        var ids = removed.ToHashSet();
+        return ids.Count == removed.Count &&
+            before.Positions.Count - after.Positions.Count == ids.Count &&
+            before.Positions.Where(p => !ids.Contains(p.Id)).SequenceEqual(after.Positions) &&
+            before.Sections.SequenceEqual(after.Sections);
+    }
+
+    private static ClearMembership ReadClearMembership(SqlConnection conn, SqlTransaction tx, long stage)
+    {
+        using var cmd = new SqlCommand("""
+            SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp
+            FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            WHERE sy.contract_id=@stage ORDER BY p.id;
+            SELECT id,parent_id,stage_sys_src FROM dbo.systems
+            WHERE contract_id=@stage ORDER BY id;
+            """, conn, tx);
+        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stage;
+        using var reader = cmd.ExecuteReader();
+        long? OptionalId(int ordinal) => reader.IsDBNull(ordinal) ? null : SqlInteger.ReadInt64(reader, ordinal);
+        var positions = new List<ClearPosition>();
+        var sections = new List<ClearSection>();
+        long previous = 0;
+        if (reader.FieldCount != 5 || reader.GetName(0) != "id" || reader.GetName(4) != "out_of_kp")
+            throw new InvalidDataException("Unexpected stage clear position result.");
+        while (reader.Read())
+        {
+            var id = SqlInteger.ReadInt64(reader, 0);
+            if (id <= previous || positions.Count >= SqlWriteBinaryCodec.MaxItems)
+                throw new SqlWriteDependencyException("Некорректный или слишком большой состав этапа.");
+            positions.Add(new(id, SqlInteger.ReadInt64(reader, 1), OptionalId(2), OptionalId(3),
+                reader.IsDBNull(4) ? null : SqlFlag.Read(reader, 4)));
+            previous = id;
+        }
+        if (!reader.NextResult() || reader.FieldCount != 3 || reader.GetName(0) != "id" ||
+            reader.GetName(2) != "stage_sys_src")
+            throw new InvalidDataException("Unexpected stage clear section result.");
+        previous = 0;
+        while (reader.Read())
+        {
+            var id = SqlInteger.ReadInt64(reader, 0);
+            if (id <= previous || sections.Count >= SqlWriteBinaryCodec.MaxItems - positions.Count)
+                throw new SqlWriteDependencyException("Некорректный или слишком большой состав разделов этапа.");
+            sections.Add(new(id, OptionalId(1), OptionalId(2)));
+            previous = id;
+        }
+        if (reader.NextResult())
+            throw new InvalidDataException("Unexpected stage clear membership result.");
+        return new(positions, sections);
+    }
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if (intent.RequestFingerprint != Intent.RequestFingerprint)
@@ -650,6 +710,12 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             if (Evidence(current, current.Rows[i], perSource[ids[i]], currentPaths) !=
                 Evidence(original, original.Rows[i], perSource[ids[i]], originalPaths))
                 throw new SqlWriteDependencyException("Распределение выбранной позиции или комплектующие изменились.");
+        // Transaction-local proof for a whole-stage removal only. Unrelated
+        // position edits made before this transaction are not compared to
+        // the display baseline; they must merely survive our own DML.
+        var clearStage = original.WholeDocument && original.TargetStages.Count == 1 &&
+            pruneSections.Length == 0 && inputs.All(x => !x.Inline && Removes(x));
+        var clearBefore = clearStage ? ReadClearMembership(conn, tx, original.TargetStages[0]) : null;
         SqlServerStages.ApplyScopedAllocations(conn, tx, g.FullId,
             inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray(), pruneSections);
         var after = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids);
@@ -697,6 +763,9 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var removedSections = VerifySectionTransitions(current, after, inputs, pruneSections);
         SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds);
         SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx, removedSections);
+        if (clearBefore is not null &&
+            !MatchesClearMembership(clearBefore, ReadClearMembership(conn, tx, original.TargetStages[0]), removedPhysicalIds))
+            throw new InvalidDataException("Очистка изменила посторонние строки или разделы этапа.");
         var receipt = new SqlWriteReceipt(intent, applied);
         // A private post-DML original becomes usable only with the exact
         // confirmed receipt. Never substitute a later database snapshot.

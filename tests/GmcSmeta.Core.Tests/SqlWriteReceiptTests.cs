@@ -62,6 +62,14 @@ public sealed class SqlWriteReceiptTests
         var receipt = Convert.FromHexString(header + intent.RequestFingerprint + target + "02000201");
         Assert.Equal(receipt, SqlWriteReceiptCodec.Encode(actual));
         Assert.Equal(actual.Changes.ToArray(), SqlWriteReceiptCodec.Decode(receipt, intent).Changes.ToArray());
+        // Fingerprint comparison preserves ordinal uppercase identity and exact read length.
+        using (var headerOnly = new BinaryReader(new MemoryStream(receipt[..68])))
+            Assert.False(SqlWriteBinaryCodec.MatchesJournalIdentity(headerOnly, 1, intent.OperationId,
+                intent.ClientSessionId, null, intent.RequestFingerprint.ToLowerInvariant()));
+        Assert.Throws<EndOfStreamException>(() => SqlWriteReceiptCodec.Decode(receipt[..67], intent));
+        var corruptFingerprint = receipt.ToArray();
+        corruptFingerprint[67] ^= 1;
+        Assert.Throws<InvalidDataException>(() => SqlWriteReceiptCodec.Decode(corruptFingerprint, intent));
         foreach (var (value, encodedEpoch) in new (Guid?, string)[] { (intent.ProtocolEpoch, epoch), (null, emptyEpoch) })
         {
             var notification = Convert.FromHexString(header + encodedEpoch + intent.RequestFingerprint + target);

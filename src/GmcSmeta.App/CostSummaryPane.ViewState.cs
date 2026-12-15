@@ -34,14 +34,14 @@ public partial class CostSummaryPane
             ? grid.SelectedItems.Cast<object>().Select(CostViewKey).OfType<string>().ToHashSet(StringComparer.Ordinal)
             : new HashSet<string>(StringComparer.Ordinal);
         var selectedCells = grid.SelectionUnit == DataGridSelectionUnit.Cell
-            ? grid.SelectedCells.Where(cell => cell.IsValid && cell.Column.Visibility == Visibility.Visible)
+            ? GridSelectionScope.CaptureVisibleCells<object>(grid)
                 .Select(cell => (Key: CostViewKey(cell.Item), Column: cell.Column))
                 .Where(cell => cell.Key is not null).ToArray()
             : [];
         var wanted = selectedCells.Select(cell => cell.Key!).ToHashSet(StringComparer.Ordinal);
         wanted.UnionWith(selected);
         var current = grid.CurrentCell;
-        var currentKey = CostViewKey(current.Item);
+        var currentKey = GridSelectionScope.IsCurrentVisibleCell(grid, current) ? CostViewKey(current.Item) : null;
         var scroll = GridViewportOffsets.FindScrollViewer(grid);
         var vertical = scroll?.VerticalOffset ?? 0;
         var horizontal = scroll?.HorizontalOffset ?? 0;
@@ -55,7 +55,7 @@ public partial class CostSummaryPane
                 if (CostViewKey(row.Item) is not { } key || GridViewportOffsets.RowY(row, viewport, requireIntersection: true) is not { } y) continue;
                 var anchor = new SummaryViewportAnchor.Row(key, y);
                 if (top is null || y < top.Value.Y) top = anchor;
-                if (ReferenceEquals(row.Item, current.Item)) active = anchor;
+                if (key == currentKey && ReferenceEquals(row.Item, current.Item)) active = anchor;
             }
         }
         if (currentKey is not null) wanted.Add(currentKey);

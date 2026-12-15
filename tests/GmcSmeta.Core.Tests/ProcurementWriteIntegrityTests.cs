@@ -113,7 +113,7 @@ public sealed class ProcurementWriteIntegrityTests
     {
         var source = Source("SqlServerProcurement.Movements.cs");
         var add = source.IndexOf("public static SqlServerDatabase.SaveResult AddMovements(", StringComparison.Ordinal);
-        var helper = source.IndexOf("private static Dictionary<long, string>? ReadMovementTargets(", StringComparison.Ordinal);
+        var helper = source.IndexOf("private static Dictionary<long, MovementTarget>? ReadMovementTargets(", StringComparison.Ordinal);
         Assert.True(add >= 0 && helper > add);
         var method = source[add..helper];
         Assert.Contains("ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: false)", method);
@@ -126,7 +126,12 @@ public sealed class ProcurementWriteIntegrityTests
             method.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
         Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
             method.IndexOf("Independent movement batch readback mismatch", StringComparison.Ordinal));
-        Assert.Contains("OUTPUT INSERTED.id,@position,@qty INTO #gmc_independent_movements", method);
+        Assert.Contains("OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes INTO #gmc_independent_movements", method);
+        Assert.Contains("p.system_id<>e.system_id OR c.object_id<>e.object_id", method);
+        Assert.Contains("DATALENGTH(p.name)<>DATALENGTH(e.name_bytes)", method);
+        Assert.Contains("CONVERT(varbinary(max),p.name)<>e.name_bytes", method);
+        Assert.Contains("Value = target.NameBytes", method);
+        Assert.Contains("p.id,p.name,p.system_id,c.object_id,CONVERT(varbinary(max),p.name)", source);
         Assert.Contains("COUNT_BIG(*) FROM #gmc_independent_movements", method);
         Assert.Contains("LEFT JOIN dbo.movements m ON m.id=e.id", method);
         Assert.Contains("EXCEPT", method);
@@ -134,7 +139,8 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("m.shipment_id IS NOT NULL", method);
         Assert.Contains("rows.Chunk(256)", source);
         Assert.Contains("chunk.Any(row => !names.ContainsKey(row.PositionId))", source);
-        Assert.Contains("EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, name)", source);
+        Assert.Contains("EstimateStatistics.IsWorkName(name) || !names.TryAdd(id, new MovementTarget(name,", source);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 2), SqlInteger.ReadInt64(reader, 3), reader.GetFieldValue<byte[]>(4)", source);
         Assert.Contains("ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: true)", source);
         Assert.Contains("parent.id IS NOT NULL AND parent.parent_id IS NULL", source);
     }
@@ -159,13 +165,23 @@ public sealed class ProcurementWriteIntegrityTests
         }
         Assert.Contains("SqlDmlCount.Execute(update)", edit);
         Assert.Contains("SqlDmlCount.Execute(log)", edit);
-        Assert.Contains("ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId) != expected", edit);
+        Assert.Contains("var actual = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId)", edit);
+        Assert.Contains("actual != expected", edit);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(actual.Quantity) != BitConverter.DoubleToInt64Bits(expected.Quantity)", edit);
+        Assert.Contains("DateTime? CreatedAt", source);
+        Assert.Contains("c.object_id,m.created_at", source);
+        Assert.Contains("reader.IsDBNull(12) ? null : reader.GetDateTime(12)", source);
         Assert.Contains("m.doc,m.note,m.[user]", source);
         Assert.Contains("m.shipment_id,p.name,p.system_id,c.object_id", source);
         Assert.Contains("SqlDmlCount.Execute(delete)", remove);
         Assert.Contains("SqlDmlCount.Execute(log)", remove);
         Assert.True(remove.IndexOf("SqlDmlCount.Execute(log)", StringComparison.Ordinal) <
-            remove.IndexOf("SELECT COUNT_BIG(*) FROM dbo.movements WITH (HOLDLOCK) WHERE id=@mid", StringComparison.Ordinal));
+            remove.IndexOf("SELECT p.name,p.system_id,c.object_id", StringComparison.Ordinal));
+        Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.movements WITH (HOLDLOCK) WHERE id=@mid)", remove);
+        Assert.Contains("movement.PositionName, StringComparison.Ordinal", remove);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 1) != movement.SystemId", remove);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 2) != movement.ObjectId", remove);
+        Assert.Contains("reader.Read() || reader.NextResult()", remove);
     }
 
     [Fact]

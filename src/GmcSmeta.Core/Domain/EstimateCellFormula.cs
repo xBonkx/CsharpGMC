@@ -59,9 +59,18 @@ public static class EstimateCellFormula
         IReadOnlyDictionary<int, decimal> values, string? capturedRevision, string currentRevision,
         bool conflict, int pendingWrites, bool stage)
     {
-        var expanded = Expand(text, values);
-        if (expanded is null || capturedRevision != currentRevision || conflict || pendingWrites != 0 ||
+        if (capturedRevision != currentRevision || conflict || pendingWrites != 0 ||
             string.IsNullOrWhiteSpace(currentRevision))
+            return (null, "Проверьте формулу (до 40 символов после подстановки) и актуальность сметы.");
+        return ResolveInput(text, values, stage);
+    }
+
+    /// <summary>Resolve arithmetic after the caller has verified its own displayed snapshot.</summary>
+    public static (string? Input, string? Error) ResolveInput(string text,
+        IReadOnlyDictionary<int, decimal> values, bool stage)
+    {
+        var expanded = Expand(text, values);
+        if (expanded is null)
             return (null, "Проверьте формулу (до 40 символов после подстановки) и актуальность сметы.");
         if (stage && (NumberText.Parse(expanded) is not decimal qty || qty < 0 ||
             NumberText.FormulaText(expanded) is not null &&

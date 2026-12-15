@@ -93,15 +93,35 @@ public sealed class KsMutationAccessSourceTests
         Assert.True(capture>=0 && commit>capture && read>commit);
         Assert.Contains("finally { _openingScopedCreation=false; }",create);
         var lifecycle=Source("Db/SqlActLifecycleCommand.cs", "GmcSmeta.Core");
-        var peerBefore=lifecycle.IndexOf("ReadNativeDeletionLines(conn,tx,0,peerLineCount,agreementId:creation.AgreementId)",StringComparison.Ordinal);
+        var peerBefore=lifecycle.IndexOf("ReadNativeDeletionLines(conn,tx,0,peerLineCount,agreementId:creation.AgreementId,",StringComparison.Ordinal);
         var insert=lifecycle.IndexOf("SqlServerActs.ApplyCreate",peerBefore,StringComparison.Ordinal);
-        var peerAfter=lifecycle.IndexOf("ReadNativeDeletionLines(conn,tx,id,peerLineCount,agreementId:creation.AgreementId)",insert,StringComparison.Ordinal);
+        var peerAfter=lifecycle.IndexOf("ReadNativeDeletionLines(conn,tx,id,peerLineCount,agreementId:creation.AgreementId,",insert,StringComparison.Ordinal);
         Assert.True(peerBefore>=0 && insert>peerBefore && peerAfter>insert);
+        Assert.Contains("expectedPeerActs:peerActs",lifecycle[peerBefore..insert]);
+        Assert.Contains("expectedPeerActs:peerActs",lifecycle[peerAfter..]);
+        Assert.Contains("if(expectedPeerActs is int expectedHeaders)",lifecycle);
+        Assert.Contains("!reader.NextResult() || reader.FieldCount!=22",lifecycle);
+        Assert.Contains("if(headers!=expectedHeaders)",lifecycle);
+        Assert.Contains("a.pnr_amount",lifecycle);
+        Assert.Contains("a.note,a.smr_by_system,a.created_at",lifecycle);
+        Assert.Contains("a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json",lifecycle);
         Assert.Contains("writer.Write(agreementId.HasValue?0L:actId)",lifecycle);
         Assert.Contains("AND c.kind IN (N'main',N'dop') AND a.id<>@act",lifecycle);
         Assert.Contains("created.Total!=0m || created.Ks3Net!=0m || created.Vat!=0m",lifecycle);
         Assert.Contains("SELECT TOP(2) l.entity_id,CONVERT(bit,CASE WHEN EXISTS(",lifecycle);
         Assert.Contains("if(id<=0 || !exists || reader.Read() || reader.NextResult())",lifecycle);
+        // Check the native postimage only before COMMIT. Later recovery
+        // of a confirmed ID must not reject an independently edited act.
+        Assert.Contains("verifyCreatedFields:true,previousId:previous?.Id",lifecycle[insert..peerAfter]);
+        Assert.Contains("DATALENGTH(a.note)=0",lifecycle);
+        Assert.Contains("@previous IS NULL OR p.id IS NOT NULL",lifecycle);
+        Assert.Contains("CONVERT(varbinary(max),a.ds_no)=CONVERT(varbinary(max),ISNULL(p.ds_no,N''))",lifecycle);
+        Assert.Contains("CONVERT(varbinary(max),a.ds_extra)=CONVERT(varbinary(max),ISNULL(p.ds_extra,N''))",lifecycle);
+        Assert.Contains("a.ds_date IS NULL AND p.ds_date IS NULL",lifecycle);
+        Assert.Contains("@previous IS NULL AND DATALENGTH(a.ds_date)=0",lifecycle);
+        Assert.Contains("return ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId);",lifecycle);
+        Assert.Contains("createdHeader.Identity.AgreementVersion!=current.AgreementVersion",lifecycle);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(createdHeader.Identity.Discount)!=BitConverter.DoubleToInt64Bits(current.ContractDiscount)",lifecycle);
         Assert.DoesNotContain("requireAct:",lifecycle);
         var tree=Source("AllContractActsWindow.Selection.cs");
         Assert.Contains("return new(scope,document,cursor)",tree);

@@ -232,7 +232,9 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             return;
         if (IsScopedReadOnly)
         {
-            e.Handled = OpenOwnedReadOnlyAct?.Invoke(act) == true;
+            e.Handled = true;
+            if (OpenOwnedReadOnlyAct?.Invoke(act) != true && !_closed)
+                StatusText.Text = "Не удалось открыть выбранную КС-2. Откройте КС-3 заново из актуального списка.";
             return; // no legacy navigation or mutations from an owned report
         }
         e.Handled = true;

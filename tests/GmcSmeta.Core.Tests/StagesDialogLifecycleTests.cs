@@ -62,7 +62,7 @@ public sealed class StagesDialogLifecycleTests
     public void InlineColumnsAreVisibleAndAppendedAfterCoherentDocumentLoad()
     {
         var code = Source("GmcSmeta.App/EstimateView.InlineStages.cs");
-        Assert.Contains("if (!_isKp || _inlineStagesOn || _estimate is null || _detached) return;", code);
+        Assert.Contains("if (!_isKp || _inlineStagesOn || _estimate is null || _detached || _scopedCellBurst is not null) return;", code);
         Assert.Contains("data.Revision != _serverRevision", code);
         Assert.Contains("i <= data.Stages.Count", code);
         Assert.Contains("Visibility = Visibility.Visible", code);

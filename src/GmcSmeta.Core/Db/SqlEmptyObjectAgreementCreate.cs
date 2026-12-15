@@ -34,18 +34,20 @@ internal static class SqlEmptyObjectAgreementCreate
         return SqlServerAgreements.Save(conn,tx,v,captureWithTrigger:true);
     }
 
-    internal static Created VerifyCreated(SqlConnection conn,SqlTransaction tx,long objectId,long id,
-        SqlServerAgreements.Values v)
-    {
-        using var proof=new SqlCommand("""
+    internal static string CreatedProofSql(bool requireEmptyObject) => $$"""
             SELECT a.id,a.object_id,a.archived,a.number,a.agreement_date,a.company_id,a.subject,a.works_start,a.works_end,
               a.customer_address,a.contractor_full,a.contractor_post,a.contractor_name,a.customer_full,
               a.cust_org,a.cust_post,a.cust_name,a.second_role,a.second_org,a.second_post,a.second_name,a.work_title,
               CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts WHERE agreement_id=a.id)
-                  OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links WHERE agreement_id=a.id)
+                  {{(requireEmptyObject?"OR EXISTS(SELECT 1 FROM dbo.contracts WHERE object_id=@object) ":"")}}OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links WHERE agreement_id=a.id)
                   OR EXISTS(SELECT 1 FROM dbo.agreement_files WHERE agreement_id=a.id) THEN 1 ELSE 0 END
             FROM dbo.agreements a WHERE a.object_id=@object ORDER BY a.id;
-            """,conn,tx);
+            """;
+
+    internal static Created VerifyCreated(SqlConnection conn,SqlTransaction tx,long objectId,long id,
+        SqlServerAgreements.Values v,bool requireEmptyObject=false)
+    {
+        using var proof=new SqlCommand(CreatedProofSql(requireEmptyObject),conn,tx);
         proof.Parameters.Add("@object",SqlDbType.BigInt).Value=objectId;
         using var row=proof.ExecuteReader();
         if(id<=0 || !row.Read() || SqlInteger.ReadInt64(row,0)!=id || SqlInteger.ReadInt64(row,1)!=objectId ||

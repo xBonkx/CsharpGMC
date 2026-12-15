@@ -9,7 +9,10 @@ namespace GmcSmeta.App;
 public partial class MainWindow
 {
     private sealed record PendingObjectHeader(string Connection,string Nonce,int ObjectId,long NavigationGeneration,
-        SqlWriteFeedCursor Cursor,HeaderCommand Command,SqlWriteExecutionResult? Confirmed=null);
+        SqlWriteFeedCursor Cursor,HeaderCommand Command,SqlWriteExecutionResult? Confirmed=null,
+        int Direction=0,ObjectHeaderHistory? HistorySource=null);
+    private sealed record ObjectHeaderHistory(string Connection,string Nonce,int ObjectId,
+        SqlWriteFeedCursor Cursor,HeaderCommand Command,SqlWriteExecutionResult Result);
     private sealed record ObjectHeaderContext(ObjectRow Object,DocumentFileRoute Route,NavigationMode Mode,
         long DataGeneration,bool Page);
     private sealed record OwnedRenameDraft(ObjectHeaderContext Context,HeaderCommand.RenameBasis Basis);
@@ -18,6 +21,81 @@ public partial class MainWindow
     private readonly Guid _objectHeaderSession=Guid.NewGuid();
     private readonly OrderedWriteGate _objectHeaderOrder=new();
     private bool _objectHeaderBusy;
+    private readonly List<ObjectHeaderHistory> _objectHeaderUndo=new();
+    private readonly List<ObjectHeaderHistory> _objectHeaderRedo=new();
+
+    private static bool HeaderHistoryOwner(ObjectHeaderHistory entry,string connection,string nonce,int id) =>
+        entry.Connection==connection && entry.Nonce==nonce && entry.ObjectId==id;
+
+    private ObjectHeaderHistory? GetOwnedObjectHeaderHistory(ObjectRow target,string nonce,bool undo)
+    {
+        if (_objectHeaderBusy || _objectHeaderPending is not null || _ownedPageRenameDraft is not null ||
+            CaptureOwnedObjectHeaderContext(target,nonce,page:false) is not { } context)
+            return null;
+        var source=undo ? _objectHeaderUndo : _objectHeaderRedo;
+        var entry=source.LastOrDefault(h=>HeaderHistoryOwner(h,context.Route.Connection,nonce,target.Id));
+        return entry is not null && context.Route.Cursor?.IsCompletedContinuationOf(entry.Cursor)==true
+            ? entry : null;
+    }
+
+    private async Task RunOwnedObjectHeaderHistoryAsync(ObjectRow target,string nonce,ObjectHeaderHistory source,bool undo)
+    {
+        if (!ReferenceEquals(GetOwnedObjectHeaderHistory(target,nonce,undo),source) ||
+            CaptureOwnedObjectHeaderContext(target,nonce,page:false) is not { } context ||
+            context.Route.Cursor is not { } cursor)
+        {
+            StatusText.Text="История объекта или контекст изменились. Откройте меню заново.";
+            return;
+        }
+        _objectHeaderBusy=true;
+        try
+        {
+            // Invert the confirmed own receipt, never the freshly displayed header.
+            var inverse=source.Command.CreateInverse(_objectHeaderSession,source.Result,Guid.NewGuid());
+            await SubmitOwnedObjectHeaderAsync(context,cursor,inverse,undo ? -1 : 1,source);
+        }
+        catch(Exception ex) { ReportOwnedObjectHeaderError(ex); }
+        finally { _objectHeaderBusy=false; }
+    }
+
+    private void ClearOwnedObjectHeaderHistory(PendingObjectHeader pending)
+    {
+        _objectHeaderUndo.RemoveAll(h=>HeaderHistoryOwner(h,pending.Connection,pending.Nonce,pending.ObjectId));
+        _objectHeaderRedo.RemoveAll(h=>HeaderHistoryOwner(h,pending.Connection,pending.Nonce,pending.ObjectId));
+    }
+
+    private void SettleOwnedObjectHeaderHistory(PendingObjectHeader pending,SqlWriteExecutionResult result,
+        SqlWriteFeedCursor? cursor,bool current)
+    {
+        var receipt=SqlWriteReceipt.RequireConfirmed(_objectHeaderSession,pending.Command.Intent,result);
+        if (!current || cursor is null || !cursor.IsCompletedContinuationOf(pending.Cursor))
+        {
+            ClearOwnedObjectHeaderHistory(pending);
+            return;
+        }
+        if (!receipt.Changes.Any(c=>!c.Before.Equals(c.After))) return;
+        bool Own(ObjectHeaderHistory h)=>HeaderHistoryOwner(h,pending.Connection,pending.Nonce,pending.ObjectId);
+        if (pending.Direction==0)
+            _objectHeaderRedo.RemoveAll(Own);
+        else
+        {
+            var source=pending.Direction<0 ? _objectHeaderUndo : _objectHeaderRedo;
+            var index=source.FindLastIndex(h=>Own(h));
+            if (index<0 || !ReferenceEquals(source[index],pending.HistorySource))
+            {
+                ClearOwnedObjectHeaderHistory(pending);
+                return;
+            }
+            source.RemoveAt(index);
+        }
+        // Never retain an old history generation or a different object's redo as
+        // evidence for this entry. Bound both stacks across the whole shell.
+        _objectHeaderUndo.RemoveAll(h=>Own(h) && !cursor.IsCompletedContinuationOf(h.Cursor));
+        _objectHeaderRedo.RemoveAll(h=>Own(h) && !cursor.IsCompletedContinuationOf(h.Cursor));
+        var target=pending.Direction<0 ? _objectHeaderRedo : _objectHeaderUndo;
+        target.Add(new(pending.Connection,pending.Nonce,pending.ObjectId,cursor,pending.Command,result));
+        if (target.Count>100) target.RemoveAt(0);
+    }
 
     private void GuardOwnedObjectHeaderClose(object? sender,CancelEventArgs e)
     {
@@ -127,7 +205,8 @@ public partial class MainWindow
         await SubmitOwnedObjectHeaderAsync(draft.Context,draft.Basis.Cursor,command);
     }
 
-    private async Task SubmitOwnedObjectHeaderAsync(ObjectHeaderContext context,SqlWriteFeedCursor cursor,HeaderCommand command)
+    private async Task SubmitOwnedObjectHeaderAsync(ObjectHeaderContext context,SqlWriteFeedCursor cursor,HeaderCommand command,
+        int direction=0,ObjectHeaderHistory? historySource=null)
     {
         // Recheck the exact modal/inline context and cursor immediately before dispatch.
         if (_objectHeaderPending is not null || !OwnedObjectHeaderCurrent(context) ||
@@ -144,7 +223,8 @@ public partial class MainWindow
         var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(_objectHeaderSession,cursor.ProtocolEpoch,
             submitted=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection,submitted))));
-        var pending=new PendingObjectHeader(connection,nonce,context.Object.Id,context.Route.NavigationGeneration,cursor,command);
+        var pending=new PendingObjectHeader(connection,nonce,context.Object.Id,context.Route.NavigationGeneration,cursor,command,
+            Direction:direction,HistorySource:historySource);
         _objectHeaderPending=pending; // before dispatch, retained across shell navigation/errors
         ContractCellSaveQueue.Receipt ack;
         try { ack=await queue.EnqueueScoped(prepared,_objectHeaderOrder.Reserve()); }
@@ -183,6 +263,9 @@ public partial class MainWindow
         if(result is {HasConsistentEvidence:true} &&
             (result.State==SqlWriteExecutionState.ConfirmedFenced || !queriedJournal && result.State==SqlWriteExecutionState.Rejected))
         {
+            if (pending.Direction!=0 && result.State==SqlWriteExecutionState.Rejected &&
+                result.Conflict?.MatchesIntent(command.Intent)==true)
+                ClearOwnedObjectHeaderHistory(pending);
             _objectHeaderPending=null;
             var input=command.Intent.Changes.Count==1
                 ? " Введённое имя: "+command.Intent.Changes[0].Desired.Value : "";
@@ -221,6 +304,7 @@ public partial class MainWindow
             {
                 PublishScopedObjectRows(fresh);
                 RefreshNavigation();
+                SettleOwnedObjectHeaderHistory(pending,result,read.Cursor,current);
                 _objectHeaderPending=null;
                 if(SamePage()) ShowObject(fresh.Object,fresh); // existing owned snapshot path, without a second SQL card read
                 StatusText.Text="Запись подтверждена и сверена с SQL.";
@@ -236,6 +320,7 @@ public partial class MainWindow
         await ReloadNavigationDataAsync(SameShell);
         if(!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось при чтении результата.");
         RefreshNavigation();
+        SettleOwnedObjectHeaderHistory(pending,result,ScopedShellCursor,current);
         _objectHeaderPending=null;
         if(SamePage())
         {

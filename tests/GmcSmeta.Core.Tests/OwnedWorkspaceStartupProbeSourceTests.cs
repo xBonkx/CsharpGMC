@@ -16,6 +16,14 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
         Assert.True(parse >= 0 && admission > parse);
         Assert.DoesNotContain("new MainWindow", probe);
         Assert.DoesNotContain("SqlServerDatabase.Open(", probe);
+        // Malformed feed metadata is an expected admission rejection, not an
+        // unhandled process error or a reason to print the underlying payload.
+        var rejection = probe.IndexOf("catch (Exception ex) when (", admission, StringComparison.Ordinal);
+        Assert.True(rejection > admission);
+        Assert.Contains("or InvalidDataException or", probe[rejection..]);
+        Assert.Contains("ex.GetType().Name", probe[rejection..]);
+        Assert.Contains("return 1;", probe[rejection..]);
+        Assert.DoesNotContain("ex.Message", probe[rejection..]);
         var app = Source("App.xaml.cs");
         var directGate = app.IndexOf("SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(e.Args)", StringComparison.Ordinal);
         Assert.True(directGate >= 0);

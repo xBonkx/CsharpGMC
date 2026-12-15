@@ -61,7 +61,7 @@ internal static class SqlWriteFingerprint
 
     // One bounded binary hash pipeline; static callbacks avoid capturing a
     // request on the hot path. Each format still owns its exact byte layout.
-    private static byte[] ComputeEvidenceBytes<T>(T state, Action<BinaryWriter, T> encode, out int encodedBytes)
+    internal static byte[] ComputeEvidenceBytes<T>(T state, Action<BinaryWriter, T> encode, out int encodedBytes)
     {
         using var buffer = new BoundedHashStream();
         using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))

@@ -448,7 +448,8 @@ public partial class EstimateView
             .Where(cell => cell.Key is not null)
             .Select(cell => (cell.Key!, cell.Column)).ToArray();
         var current = grid.CurrentCell;
-        var currentKey = current.Item is SummaryRow row ? SummarySelectionKey(row) : null;
+        var currentKey = current.Item is SummaryRow row && GridSelectionScope.IsCurrentVisibleCell(grid, current)
+            ? SummarySelectionKey(row) : null;
         var scroll = GridViewportOffsets.FindScrollViewer(grid);
         SummaryViewportAnchor.Row? currentAnchor = null, topAnchor = null;
         if (grid.IsVisible && scroll is not null &&
@@ -462,7 +463,7 @@ public partial class EstimateView
                 if (topAnchor is null || y < topAnchor.Value.Y)
                     topAnchor = new(key, y);
                 // Like Python view_anchor: prefer the current row when its top is visible.
-                if (key == currentKey && y >= 0) currentAnchor = new(key, y);
+                if (key == currentKey && ReferenceEquals(item, current.Item) && y >= 0) currentAnchor = new(key, y);
             }
         }
         return new(selected, currentKey, current.Column, scroll?.VerticalOffset ?? 0,
@@ -1389,11 +1390,20 @@ public partial class EstimateView
         var selection = GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>().ToArray();
         var nonce = _scopedReadNonce;
         var cursor = _scopedSummaryCursor;
+        var owner = _scopedCursor;
+        var session = _scopedSession;
+        var originals = _scopedSummaryNumbers;
+        var estimateAtMenu = _estimate;
+        var data = _costSummaryData;
+        var mode = _summaryMode;
         var visit = _summaryFeedVisit;
         var load = _summaryLoadVersion;
         bool MenuCurrent() => MenuReady() && _contractId == contractId &&
             _summaryRevision == revision && connection == _sqlConnectionString && _scopedReadNonce == nonce &&
-            (nonce is null || ReferenceEquals(cursor, _scopedSummaryCursor) && visit == _summaryFeedVisit && load == _summaryLoadVersion) &&
+            ReferenceEquals(estimateAtMenu, _estimate) && ReferenceEquals(data, _costSummaryData) &&
+            mode == _summaryMode && visit == _summaryFeedVisit && load == _summaryLoadVersion &&
+            (nonce is null || session == _scopedSession && ReferenceEquals(owner, _scopedCursor) &&
+                ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(originals, _scopedSummaryNumbers)) &&
             ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
         var menu = new ContextMenu();
         // The Python action has no icon.

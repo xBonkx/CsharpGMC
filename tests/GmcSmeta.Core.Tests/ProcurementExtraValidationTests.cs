@@ -109,6 +109,56 @@ public sealed class ProcurementExtraValidationTests
     }
 
     [Fact]
+    public void OwnedEditPreservesNativeQuantityAndInvertsOnlyItsOwnConfirmedValues()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var cursor = new SqlWriteFeedCursor(epoch, 5, 2, 1);
+        var identity = new SqlSectionIdentity(7, 1, epoch, "", "kp", null, null, null,
+            "", null, null, null, false, true);
+        const double nativeQty = 2.123456789;
+        var original = new SqlServerProcurement.ExtraEditOriginal(cursor, identity, 11, 3,
+            new("Extra", "шт", SqlWriteValue.From(nativeQty)));
+        var session = Guid.NewGuid();
+        var command = SqlServerProcurement.OwnedExtraEdit.Create(nonce, original,
+            "Edited", "шт", 2.123457m, 2.123457m, Guid.NewGuid(), session);
+        var quantity = command.Intent.Changes.Single(c => c.Target.Field == "qty");
+        Assert.Equal(SqlWriteValue.From(nativeQty), quantity.Expected);
+        Assert.Equal(quantity.Expected, quantity.Desired);
+        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.Contains(prepared.DomainScope.Requests, r => r.Key == new SqlWriteScopeKey(
+            SqlWriteEntity.Contract, 7, SqlWriteScopeRole.Structure) && r.Mode == SqlWriteLockMode.Shared);
+        Assert.Contains(prepared.DomainScope.Requests, r => r.Key == new SqlWriteScopeKey(
+            SqlWriteEntity.Position, 11, SqlWriteScopeRole.Identity) && r.Mode == SqlWriteLockMode.Exclusive);
+        static SqlWriteExecutionResult Confirm(SqlServerProcurement.OwnedExtraEdit edit) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(edit.Intent,
+                edit.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        var ack = Confirm(command);
+        var inverse = command.CreateInverse(session, ack, Guid.NewGuid());
+        var name = inverse.Intent.Changes.Single(c => c.Target.Field == "name");
+        Assert.Equal(SqlWriteValue.From("Edited"), name.Expected);
+        Assert.Equal(SqlWriteValue.From("Extra"), name.Desired);
+        Assert.Equal(SqlWriteValue.From(nativeQty), inverse.Intent.Changes.Single(c => c.Target.Field == "qty").Desired);
+        var quantityEdit = SqlServerProcurement.OwnedExtraEdit.Create(nonce, original,
+            "Extra", "шт", 3m, 2.123457m, Guid.NewGuid(), session);
+        Assert.Equal(SqlWriteValue.From(nativeQty), quantityEdit.CreateInverse(session, Confirm(quantityEdit),
+            Guid.NewGuid()).Intent.Changes.Single(c => c.Target.Field == "qty").Desired);
+        var row = new SqlServerProcurement.BuyRow(11, "Section", "Edited", "шт", 2.123457m, 0,
+            "", "", "", "", null, "", "", "", null, null, "", "", false,
+            0, 0, false, true, [], SystemId: 3) { NativeExtraQuantity = nativeQty };
+        var snapshot = new SqlServerProcurement.ScopedBuySnapshot(
+            new([row], [], "", DateTime.Today), new(epoch, 6, 2, 1),
+            System.Collections.Immutable.ImmutableDictionary<(long, SqlProcurementField), SqlProcurementFieldOriginal>.Empty,
+            null, 7, true, true);
+        Assert.True(command.MatchesReadback(snapshot, session, ack));
+        Assert.False(command.MatchesReadback(snapshot with { Snapshot = snapshot.Snapshot with
+            { Rows = [row with { NativeExtraQuantity = 2.123457 }] } }, session, ack));
+        Assert.False(command.MatchesReadback(snapshot with { Snapshot = snapshot.Snapshot with
+            { Rows = [row with { Name = "Peer" }] } }, session, ack));
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), ack, Guid.NewGuid()));
+    }
+
+    [Fact]
     public void InvalidExtraCannotCauseProductionSqlConnection()
     {
         var save = SqlServerProcurement.AddExtra("Server=invalid;Database=Production",

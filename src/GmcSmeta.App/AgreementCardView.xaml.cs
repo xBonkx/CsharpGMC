@@ -73,7 +73,8 @@ public partial class AgreementCardView : UserControl
     }
 
     private async Task<bool> LoadCard(long? legalId,
-        Action<SqlServerWorkspace.AgreementCardSnapshot>? validateReadback = null)
+        Action<SqlServerWorkspace.AgreementCardSnapshot>? validateReadback = null,
+        Func<Task<SqlServerWorkspace.AgreementCardSnapshot>>? readScopedCard = null)
     {
         if ((_scopedNonce is null && !LegacyCardCurrent()) || _loadingCard || (_pendingPdf is not null &&
             (_pendingPdfResult is null || validateReadback is null))) return false;
@@ -84,7 +85,9 @@ public partial class AgreementCardView : UserControl
         try
         {
             var snapshot = _scopedNonce is { } nonce
-                ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId, displayed: _scopedLaunchCursor)
+                ? (readScopedCard is null
+                    ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId, displayed: _scopedLaunchCursor)
+                    : await readScopedCard())
                 : await Task.Run(() => SqlServerWorkspace.ReadAgreementCard(_connection, _objectId, legalId));
             if (!IsLoaded || (_scopedNonce is null && !LegacyCardCurrent())) return false;
             validateReadback?.Invoke(snapshot);

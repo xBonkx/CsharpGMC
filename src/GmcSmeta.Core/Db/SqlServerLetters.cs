@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using System.Text.Json;
 using GmcSmeta.Core.Domain;
@@ -376,6 +377,9 @@ END;
             LettersRules.SafeArchiveRelative(release.Path, "exports");
             if (release.Fingerprint != LettersRules.Fingerprint(document))
                 throw new InvalidOperationException("Письмо изменилось после формирования выпуска.");
+            if (release.Path.Length > 450 || release.ManifestSha256 is not { Length: 64 } ||
+                !release.ManifestSha256.All(Uri.IsHexDigit))
+                throw new ArgumentException("Некорректный путь или контрольная сумма выпуска.");
             document.Releases.Add(release.Path);
         }
         LettersRules.Validate(document);
@@ -416,15 +420,7 @@ END;
               WHERE id=@id AND revision=@previous
               """, conn, tx))
         {
-            cmd.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = document.Id;
-            cmd.Parameters.Add("@number", SqlDbType.NVarChar, 128).Value = document.Number.Trim();
-            cmd.Parameters.Add("@date", SqlDbType.Date).Value = day;
-            cmd.Parameters.Add("@subject", SqlDbType.NVarChar, 400).Value = document.Subject;
-            cmd.Parameters.Add("@object", SqlDbType.NVarChar, 400).Value = document.Object;
-            cmd.Parameters.Add("@recipient", SqlDbType.NVarChar, 4000).Value = document.Recipient;
-            cmd.Parameters.Add("@status", SqlDbType.NVarChar, 20).Value = document.Status;
-            cmd.Parameters.Add("@json", SqlDbType.NVarChar, -1).Value = json;
-            cmd.Parameters.Add("@rev", SqlDbType.BigInt).Value = rev;
+            BindLetterAfterImage(cmd, document, day, rev, json);
             if (existing is not null)
                 cmd.Parameters.Add("@previous", SqlDbType.BigInt).Value = existing.Revision;
             try
@@ -437,13 +433,24 @@ END;
                 throw new InvalidOperationException("Этот исходящий номер уже используется в выбранном году.", ex);
             }
         }
-        using (var history = new SqlCommand(
-            "INSERT INTO dbo.gmc_letter_history(letter_id,revision,payload_json) VALUES(@id,@rev,@json)", conn, tx))
+        long historyId;
+        using (var history = new SqlCommand("""
+            DECLARE @written table(id bigint NOT NULL);
+            INSERT INTO dbo.gmc_letter_history(letter_id,revision,payload_json)
+                OUTPUT INSERTED.id INTO @written VALUES(@id,@rev,@json);
+            SELECT id AS history_id FROM @written;
+            """, conn, tx))
         {
             history.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = document.Id;
             history.Parameters.Add("@rev", SqlDbType.BigInt).Value = rev;
             history.Parameters.Add("@json", SqlDbType.NVarChar, -1).Value = json;
-            history.ExecuteNonQuery();
+            using var reader = history.ExecuteReader();
+            if (reader.FieldCount != 1 || reader.GetName(0) != "history_id" ||
+                reader.GetFieldType(0) != typeof(long) || !reader.Read() || reader.IsDBNull(0))
+                throw new DBConcurrencyException("Не подтверждён ID новой записи истории письма.");
+            historyId = SqlInteger.ReadInt64(reader, 0);
+            if (historyId <= 0 || reader.Read() || reader.NextResult())
+                throw new DBConcurrencyException("Неоднозначная новая запись истории письма.");
         }
         using (var purge = new SqlCommand("DELETE FROM dbo.gmc_letter_files WHERE letter_id=@id", conn, tx))
         {
@@ -467,18 +474,6 @@ END;
             cmd.Parameters.AddWithValue("@position", i);
             cmd.ExecuteNonQuery();
         }
-        if (release is not null)
-        {
-            using var cmd = new SqlCommand("INSERT INTO dbo.gmc_letter_releases " +
-                "(letter_id,relative_path,fingerprint,manifest_sha256,combined) " +
-                "VALUES (@id,@path,@hash,@manifest,@combined)", conn, tx);
-            cmd.Parameters.AddWithValue("@id", document.Id);
-            cmd.Parameters.AddWithValue("@path", release.Path);
-            cmd.Parameters.AddWithValue("@hash", release.Fingerprint);
-            cmd.Parameters.AddWithValue("@manifest", release.ManifestSha256);
-            cmd.Parameters.AddWithValue("@combined", release.Combined);
-            cmd.ExecuteNonQuery();
-        }
         if (existing?.Sent is null && document.Sent is { } sent)
         {
             var sentDay = LettersRules.ParseDate(sent.Date);
@@ -493,10 +488,92 @@ END;
             cmd.ExecuteNonQuery();
             VerifySendingAfterImage(conn, tx, document.Id, sent, sentDay);
         }
+        // Release and first sending status are mutually exclusive above.
+        // On the release route, its former final INSERT is now in the verifier batch.
+        if (release is null) VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json);
+        else VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release);
         CommitPreservingArchive(tx);
         document.Revision = rev;
         original.AcceptSaved(document);
     }
+
+    private static void BindLetterAfterImage(SqlCommand cmd, LetterDocument document, DateTime day, long rev, string json)
+    {
+        cmd.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = document.Id;
+        cmd.Parameters.Add("@number", SqlDbType.NVarChar, 128).Value = document.Number.Trim();
+        cmd.Parameters.Add("@date", SqlDbType.Date).Value = day;
+        cmd.Parameters.Add("@subject", SqlDbType.NVarChar, 400).Value = document.Subject;
+        cmd.Parameters.Add("@object", SqlDbType.NVarChar, 400).Value = document.Object;
+        cmd.Parameters.Add("@recipient", SqlDbType.NVarChar, 4000).Value = document.Recipient;
+        cmd.Parameters.Add("@status", SqlDbType.NVarChar, 20).Value = document.Status;
+        cmd.Parameters.Add("@json", SqlDbType.NVarChar, -1).Value = json;
+        cmd.Parameters.Add("@rev", SqlDbType.BigInt).Value = rev;
+    }
+
+    private static void VerifySavedLetterAfterImage(SqlConnection conn, SqlTransaction tx,
+        LetterDocument document, DateTime day, long rev, long historyId, string json, LetterRelease? release = null)
+    {
+        // OUTPUT establishes identity, not proof: triggers can still modify
+        // the release, letter or history before the final native checks.
+        const string insertRelease = """
+            DECLARE @written_release table(id bigint NOT NULL);
+            INSERT INTO dbo.gmc_letter_releases (letter_id,relative_path,fingerprint,manifest_sha256,combined)
+              OUTPUT INSERTED.id INTO @written_release VALUES (@id,@path,@hash,@manifest,@combined);
+            """;
+        const string verifyRelease = """
+             AND (SELECT COUNT_BIG(*) FROM @written_release)=1 AND EXISTS (
+                SELECT 1 FROM @written_release AS w
+                JOIN dbo.gmc_letter_releases AS r ON r.id=w.id
+                WHERE w.id>0 AND r.letter_id=@id AND r.combined=@combined
+                  AND DATALENGTH(r.relative_path)=DATALENGTH(@path)
+                  AND CONVERT(varbinary(max),r.relative_path)=CONVERT(varbinary(max),@path)
+                  AND DATALENGTH(r.fingerprint)=DATALENGTH(@hash)
+                  AND CONVERT(varbinary(max),r.fingerprint)=CONVERT(varbinary(max),@hash)
+                  AND DATALENGTH(r.manifest_sha256)=DATALENGTH(@manifest)
+                  AND CONVERT(varbinary(max),r.manifest_sha256)=CONVERT(varbinary(max),@manifest)
+            )
+            """;
+        using var cmd = new SqlCommand((release is null ? "" : insertRelease + "\n") + """
+            SELECT CONVERT(bit, CASE WHEN EXISTS (
+                SELECT 1 FROM dbo.gmc_letters WHERE id=@id AND revision=@rev AND letter_date=@date
+                  AND DATALENGTH(outgoing_number)=DATALENGTH(@number)
+                  AND CONVERT(varbinary(max),outgoing_number)=CONVERT(varbinary(max),@number)
+                  AND DATALENGTH(subject)=DATALENGTH(@subject)
+                  AND CONVERT(varbinary(max),subject)=CONVERT(varbinary(max),@subject)
+                  AND DATALENGTH(object_name)=DATALENGTH(@object)
+                  AND CONVERT(varbinary(max),object_name)=CONVERT(varbinary(max),@object)
+                  AND DATALENGTH(recipient)=DATALENGTH(@recipient)
+                  AND CONVERT(varbinary(max),recipient)=CONVERT(varbinary(max),@recipient)
+                  AND DATALENGTH(status)=DATALENGTH(@status)
+                  AND CONVERT(varbinary(max),status)=CONVERT(varbinary(max),@status)
+                  AND DATALENGTH(payload_json)=DATALENGTH(@json)
+                  AND CONVERT(varbinary(max),payload_json)=CONVERT(varbinary(max),@json)
+            ) AND EXISTS (
+                SELECT 1 FROM dbo.gmc_letter_history WHERE id=@history AND letter_id=@id AND revision=@rev
+                  AND DATALENGTH(payload_json)=DATALENGTH(@json)
+                  AND CONVERT(varbinary(max),payload_json)=CONVERT(varbinary(max),@json)
+            )
+            """ + (release is null ? "" : verifyRelease) + " THEN 1 ELSE 0 END) AS letter_after_image;", conn, tx);
+        BindLetterAfterImage(cmd, document, day, rev, json);
+        cmd.Parameters.Add("@history", SqlDbType.BigInt).Value = historyId;
+        if (release is not null)
+        {
+            cmd.Parameters.Add("@path", SqlDbType.NVarChar, 450).Value = release.Path;
+            cmd.Parameters.Add("@hash", SqlDbType.Char, 64).Value = release.Fingerprint;
+            cmd.Parameters.Add("@manifest", SqlDbType.Char, 64).Value = release.ManifestSha256;
+            cmd.Parameters.Add("@combined", SqlDbType.Bit).Value = release.Combined;
+        }
+        using var reader = cmd.ExecuteReader();
+        if (!HasExactLetterAfterImage(reader))
+            throw new DBConcurrencyException(release is null
+                ? "Письмо или его история не совпали с внесёнными данными. Запись отменена."
+                : "Письмо, его история или выпуск не совпали с внесёнными данными. Запись отменена.");
+    }
+
+    internal static bool HasExactLetterAfterImage(DbDataReader reader) =>
+        reader.FieldCount == 1 && reader.GetName(0) == "letter_after_image" &&
+        reader.GetFieldType(0) == typeof(bool) && reader.Read() && !reader.IsDBNull(0) &&
+        reader.GetBoolean(0) && !reader.Read() && !reader.NextResult();
 
     private static void VerifySendingAfterImage(SqlConnection conn, SqlTransaction tx, Guid id,
         LetterSending sent, DateTime sentDay)

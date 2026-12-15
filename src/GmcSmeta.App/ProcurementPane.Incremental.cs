@@ -263,6 +263,7 @@ public partial class ProcurementPane
             SqlProcurementFieldCommand scalar => scalar.PositionIds,
             SqlMixedCellWriteCommand mixed => mixed.OwnedLogicalKeys().Select(key => key.Id),
             SqlServerProcurement.OwnedSheetInvoiceWrite invoice => invoice.PositionIds,
+            SqlServerProcurement.OwnedExtraEdit edit => new[] { edit.PositionId },
             _ => throw new InvalidOperationException("Неизвестная операция закупок.")
         }).Distinct().ToArray();
         var attachment = _attachmentGeneration;

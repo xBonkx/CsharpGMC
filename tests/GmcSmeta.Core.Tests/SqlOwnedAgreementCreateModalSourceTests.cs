@@ -41,9 +41,10 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
         Assert.True(pending>=0 && queue>pending && recover>queue);
         var recovery=modal[recover..];
         Assert.Contains("ReconcileOwnedSchema32(_connection,nonce,command.Intent)",recovery);
-        Assert.Contains("command.ReadConfirmedIdAsync",recovery);
-        Assert.Contains("await LoadCard(id",recovery);
-        Assert.Contains("legal.Id!=id || legal.ObjectId!=_objectId",recovery);
+        Assert.Contains("command.ReadConfirmedCardAsync",recovery);
+        Assert.DoesNotContain("command.ReadConfirmedIdAsync",recovery);
+        Assert.Contains("!ReferenceEquals(_ownedLegalCreatePending,pending)",recovery);
+        Assert.Contains("legal.ObjectId!=_objectId",recovery);
         Assert.Contains("cursor.ProtocolEpoch!=command.Intent.ProtocolEpoch",recovery);
         Assert.DoesNotContain("ExecutePrepared",recovery);
         Assert.DoesNotContain("EnqueueScoped",recovery);
@@ -57,6 +58,40 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
         Assert.True(markup.IndexOf("x:Name=\"RecoverLegalCreateButton\"",StringComparison.Ordinal) >
             markup.IndexOf("</ScrollViewer>",StringComparison.Ordinal));
     }
+    [Fact]
+    public void ExactCreationProofAndPublishedLegalCardUseTheSameSnapshot()
+    {
+        var reader=Source("Db/SqlServerWorkspace.AgreementCard.cs","GmcSmeta.Core");
+        var snapshot=reader.IndexOf("SqlFeedSnapshot.RunOwnedSchema32Async(",StringComparison.Ordinal);
+        var proof=reader.IndexOf("resolveCreatedId?.Invoke(conn, tx, cursor) ?? requestedLegalId",StringComparison.Ordinal);
+        var card=reader.IndexOf("ReadAgreementCardCore(conn, objectId, legalId, \"\", tx, cursor, ct)",StringComparison.Ordinal);
+        Assert.True(snapshot>=0 && proof>snapshot && card>proof);
+        var command=Source("Db/SqlOwnedEmptyAgreementCreate.cs","GmcSmeta.Core");
+        var confirmed=command.IndexOf("ReadConfirmedCardAsync(",StringComparison.Ordinal);
+        Assert.True(confirmed>=0);
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(owner,Intent,result)",command[confirmed..]);
+        Assert.Contains("displayed:displayed,resolveCreatedId:ReadExactCreatedId",command[confirmed..]);
+        Assert.Contains("SqlEmptyObjectAgreementCreate.VerifyCreated(conn,tx,original.ObjectId,id,desired)",command);
+        var view=Source("AgreementCardView.xaml.cs");
+        Assert.Contains("await readScopedCard()",view);
+        Assert.Contains("validateReadback?.Invoke(snapshot);",view);
+        Assert.Contains("_snapshot = snapshot;",view);
+    }
+
+    [Fact]
+    public void EmptyObjectIsRecheckedAfterAuditButNotRequiredToRecoverAConfirmedCommit()
+    {
+        var command=Source("Db/SqlOwnedEmptyAgreementCreate.cs","GmcSmeta.Core");
+        var audit=command.IndexOf("log.ExecuteNonQuery()",StringComparison.Ordinal);
+        var proof=command.IndexOf(
+            "VerifyCreated(conn,tx,original.ObjectId,createdId,desired,requireEmptyObject:true)",StringComparison.Ordinal);
+        var receipt=command.IndexOf("return new(intent",StringComparison.Ordinal);
+        Assert.True(audit>=0 && proof>audit && receipt>proof);
+        var recovery=command[command.IndexOf("private long ReadExactCreatedId(",StringComparison.Ordinal)..];
+        Assert.Contains("VerifyCreated(conn,tx,original.ObjectId,id,desired)",recovery);
+        Assert.DoesNotContain("requireEmptyObject:true",recovery);
+    }
+
     [Fact]
     public void OwnedAgreementCreationCapturesIdentityWithoutBareOutputAgainstGuardedTable()
     {

@@ -16,7 +16,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
 
     internal sealed record Original(SqlActChargeOriginal Header,string Digest,string AuditText,int LineCount,
         SqlServerKsContractScope.Scope? LegalScope=null,bool HasExtras=false,string? DeletionLinesDigest=null,
-        string? NativeLinesDigest=null);
+        string? NativeLinesDigest=null,string? ReviewedContentDigest=null);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
     private readonly bool desired;
@@ -42,7 +42,9 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_snapshot"),
                     SqlWriteValue.From(original.Digest)))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_native_lines"),
-                    SqlWriteValue.From(original.NativeLinesDigest))),protocolEpoch:h.Identity.Epoch);
+                    SqlWriteValue.From(original.NativeLinesDigest)))
+                .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_reviewed_content"),
+                    SqlWriteValue.From(original.ReviewedContentDigest))),protocolEpoch:h.Identity.Epoch);
         // Signature reads the entire displayed act and its current audit
         // dependencies. Other document edits keep the usual shared fences.
         scope=new(SqlActChargeCommand.SharedScopeRequests(h)
@@ -79,7 +81,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         // and cell writes do not acquire a second financial dependency.
         var legal=includeAudit && !act.Signed && header.Identity.ExplicitGroup is not null
             ? SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true) : null;
-        var original=new Original(header,digest,audit,act.Lines,legal,hasExtras);
+        var original=new Original(header,digest,audit,act.Lines,legal,hasExtras,
+            ReviewedContentDigest:ReviewedContentDigest(details,sheet));
         if(!includeAudit) return original;
         // The display rounds quantities; bind the exact persisted rows to the same
         // Snapshot as the pre-sign audit (including already signed acts).
@@ -109,6 +112,13 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         return Digest(new { Act=act,Details=details,sheet.Systems,sheet.Positions,sheet.NumManual,sheet.Form });
     }
 
+    // The signature and inherited discount are the only intended changes.
+    // Native rates are checked separately by the shared exact header proof.
+    // Preserve the reviewed sheet and remaining displayed details after audit.
+    internal static string ReviewedContentDigest(SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet) =>
+        Digest(new { Details=details with { Signed=false,DiscountPercent=0m },
+            sheet.Systems,sheet.Positions,sheet.NumManual,sheet.Form });
+
     internal static string Digest<T>(T value) => SqlWriteFingerprint.ComputeJsonEvidence(value);
 
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
@@ -130,7 +140,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     {
         ArgumentNullException.ThrowIfNull(original);
         if(!Guid.TryParseExact(nonce,"N",out _) || original.Header.Identity.Signed==desired ||
-            string.IsNullOrEmpty(original.NativeLinesDigest))
+            string.IsNullOrEmpty(original.NativeLinesDigest) || string.IsNullOrEmpty(original.ReviewedContentDigest))
             throw new ArgumentException("Exact owned signature transition required.");
         return new(nonce,original,operation,session,desired);
     }
@@ -147,9 +157,10 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var h=original.Header;
         var current=Read(conn,tx,h.Identity.ContractId,h.ActId,includeAudit:false);
-        if(current.Header.Identity!=h.Identity || !current.Header.Value.Equals(h.Value) ||
+        if(!current.Header.Identity.SameNative(h.Identity) || !current.Header.Value.Equals(h.Value) ||
             !current.Header.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts) ||
-            current.Digest!=original.Digest || current.HasExtras!=original.HasExtras ||
+            current.Digest!=original.Digest || current.ReviewedContentDigest!=original.ReviewedContentDigest ||
+            current.HasExtras!=original.HasExtras ||
             original.NativeLinesDigest!=SqlActLifecycleCommand.ReadNativeDeletionLines(
                 conn,tx,h.ActId,original.LineCount))
             throw new SqlWriteDependencyException("КС-2 изменилась после проверки. Обновите акт и подтвердите подпись заново.");
@@ -159,11 +170,19 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         // Reopening an inherited-rate act deliberately refreshes its
         // discount. Signed history and explicit/manual rates stay immutable.
         var after=ReadHeader(conn,tx,h.Identity.ContractId,h.ActId,desired,original.HasExtras);
-        if(after.Identity!=(h.Identity with { Signed=desired,Discount=ResultRate(h.Identity,desired) }) ||
+        if(!after.Identity.SameNative(h.Identity with { Signed=desired,Discount=ResultRate(h.Identity,desired) }) ||
             !after.Value.Equals(h.Value) || !after.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts) ||
             original.NativeLinesDigest!=SqlActLifecycleCommand.ReadNativeDeletionLines(
                 conn,tx,h.ActId,original.LineCount))
             throw new InvalidDataException("Signature changed an unjournaled dependency.");
+        // Native lines alone cannot detect an audit-trigger change to a reviewed
+        // estimate row, system, issued quantity or act requisites. Reuse the
+        // ordinary readers under the same transaction before publishing receipt.
+        var afterDetails=SqlServerActs.ReadDetails(conn,h.ActId,transaction:tx,rehearsalSchema:32);
+        var afterSheet=SqlServerActs.ActSheet(conn,h.ActId,h.Identity.ContractId,
+            snapshotForm:after.Identity.Form,transaction:tx);
+        if(ReviewedContentDigest(afterDetails,afterSheet)!=original.ReviewedContentDigest)
+            throw new InvalidDataException("Signature changed reviewed content outside the intended fields.");
         return new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
             change.Target==Target(h.ActId)?SqlWriteValue.From(after.Identity.Signed):SqlWriteValue.From(after.Identity.Discount))));
     }

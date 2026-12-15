@@ -35,6 +35,17 @@ public sealed class SqlActAdjustmentAggregateProofTests
         var expected=original with { DiscountOverride=true,ManualTotalCents=2345L,
             Discount=7.25d,SmrBySystem=true,SectionJson=desired.Json };
         SqlActAdjustmentCommand.RequirePersistedIdentity(original,desired,expected);
+        var zeroRate=desired with { ContractRate=0d,Percent=0d };
+        var zeroScope=original with { ContractDiscount=0d };
+        var expectedZero=expected with { ContractDiscount=0d,Discount=0d };
+        SqlActAdjustmentCommand.RequirePersistedIdentity(zeroScope,zeroRate,expectedZero);
+        Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedIdentity(
+            zeroScope,zeroRate,expectedZero with { ContractDiscount=BitConverter.Int64BitsToDouble(long.MinValue) }));
+        Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedIdentity(
+            zeroScope,zeroRate,expectedZero with { Discount=BitConverter.Int64BitsToDouble(long.MinValue) }));
+        SqlActAdjustmentCommand.RequirePersistedLines("native-lines","native-lines");
+        Assert.Throws<InvalidDataException>(()=>SqlActAdjustmentCommand.RequirePersistedLines(
+            "native-lines","different-lines"));
         foreach(var changed in new[] {
             expected with { Epoch=Guid.NewGuid() }, expected with { ObjectId=9 },
             expected with { ContractId=9 }, expected with { AgreementId=9 },

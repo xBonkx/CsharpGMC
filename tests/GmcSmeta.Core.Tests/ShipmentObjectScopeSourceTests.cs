@@ -33,6 +33,32 @@ public sealed class ShipmentObjectScopeSourceTests
     }
 
     [Fact]
+    public void AddRowsRequiresExactPersistedLineAndMovementQuantitiesBeforeCommit()
+    {
+        var sql = Source("GmcSmeta.Core/Db/SqlServerShipments.cs");
+        var start = sql.IndexOf("public static SqlServerDatabase.SaveResult AddRowsBatch(", StringComparison.Ordinal);
+        var end = sql.IndexOf("public static SqlServerDatabase.SaveResult RemoveRowsBatch(", start, StringComparison.Ordinal);
+        var route = sql[start..end];
+        var freeze = route.IndexOf("rows = rows.ToArray()", StringComparison.Ordinal);
+        var transaction = route.IndexOf("BeginTransaction(IsolationLevel.Serializable)", StringComparison.Ordinal);
+        var audit = route.IndexOf("INSERT INTO dbo.change_log", StringComparison.Ordinal);
+        var bump = route.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
+        var proof = route.IndexOf("ReadLinkedLineQuantities(conn, tx, shipmentId, ids, fixedList, expectedNative)", StringComparison.Ordinal);
+        var commit = route.IndexOf("tx.Commit()", StringComparison.Ordinal);
+        Assert.True(freeze >= 0 && transaction > freeze && audit > transaction && bump > audit && proof > bump && commit > proof);
+        Assert.Contains("rows.ToDictionary(row => row.PositionId, row => (double)row.Qty)", route);
+        var readerStart = sql.IndexOf("internal static Dictionary<long, decimal> ReadLinkedLineQuantities(", StringComparison.Ordinal);
+        var readerEnd = sql.IndexOf("internal static decimal LineQty(", readerStart, StringComparison.Ordinal);
+        var reader = sql[readerStart..readerEnd];
+        Assert.Contains("native != expected", reader);
+        Assert.Contains("Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture) != expected", reader);
+        Assert.Contains("quantities.Count != expectedNative.Count", reader);
+        Assert.Contains("!matched.Add(id)", reader);
+        Assert.Contains("!fixedList || !quantities.TryGetValue", reader);
+        Assert.Contains("!matched.Contains(id)", reader);
+    }
+
+    [Fact]
     public void WholeShipmentCommandsComparePublishedMembershipAndHeader()
     {
         var sql = Source("GmcSmeta.Core/Db/SqlServerShipments.WholeScope.cs");

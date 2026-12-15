@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -501,24 +502,47 @@ public static partial class SqlServerWorkspace
     }
 
     /// <summary>Реквизиты документа для диалога свойств (та же запись, что и в SQLite-линии).</summary>
-    public static ContractInfo ReadContract(SqlConnection conn, long id)
+    public static ContractInfo ReadContract(SqlConnection conn, long id) =>
+        ReadContractPropertiesRow(conn, null, id).Display;
+
+    // Preserve native editable text beside the familiar empty-string display.
+    // The row identity lives in Display; neither the SQL reader nor decoder
+    // establishes write admission on its own.
+    internal readonly record struct ContractPropertiesRow(ContractInfo Display,
+        string? Name, string? Note, string? Form);
+
+    private static ContractPropertiesRow ReadContractPropertiesRow(SqlConnection conn,
+        SqlTransaction? tx, long id, bool lockForWrite = false)
     {
+        if (lockForWrite && tx is null)
+            throw new ArgumentNullException(nameof(tx));
         using var cmd = new SqlCommand(
             "SELECT id,object_id,kind,number,[date],name,company_id,base_contract_id,vat_rate,note,form," +
             "locked,stage_of,smr_mode,smr_percent,smr_amount,transport_amount,m2_mode,pnr_amount," +
-            "transport_cost,transport_note,ks_site_part FROM dbo.contracts WHERE id=@id", conn);
+            "transport_cost,transport_note,ks_site_part FROM dbo.contracts " +
+            (lockForWrite ? "WITH (UPDLOCK,HOLDLOCK) " : "") + "WHERE id=@id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        using var r = cmd.ExecuteReader();
+        using var reader = cmd.ExecuteReader();
+        return DecodeContractPropertiesRow(reader);
+    }
+
+    internal static ContractPropertiesRow DecodeContractPropertiesRow(DbDataReader r)
+    {
         if (!r.Read()) throw new ArgumentException("Документ не найден.");
-        string Text(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
+        string? NativeText(int i) => r.IsDBNull(i) ? null : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture);
+        string Text(int i) => NativeText(i) ?? "";
         double Dbl(int i) => Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture);
         long? Id(int i) => r.IsDBNull(i) ? null : Convert.ToInt64(r.GetValue(i), CultureInfo.InvariantCulture);
-        return new ContractInfo(
-            Id(0)!.Value, Id(1)!.Value, Text(2), Text(3), Text(4), Text(5),
-            Id(6), Id(7), Dbl(8), Text(9), Text(10),
+        var name = NativeText(5);
+        var note = NativeText(9);
+        var form = NativeText(10);
+        var display = new ContractInfo(
+            Id(0)!.Value, Id(1)!.Value, Text(2), Text(3), Text(4), name ?? "",
+            Id(6), Id(7), Dbl(8), note ?? "", form ?? "",
             Convert.ToBoolean(r.GetValue(11), CultureInfo.InvariantCulture), Id(12),
             Text(13), Dbl(14), Dbl(15), Dbl(16), Text(17), Dbl(18),
             r.IsDBNull(19) ? null : Dbl(19), Text(20), Text(21));
+        return new(display, name, note, form);
     }
 
     /// <summary>
@@ -529,6 +553,25 @@ public static partial class SqlServerWorkspace
     /// </summary>
     public static bool UpdateContract(string connectionString, long id,
         ContractProperties properties, string expectedRevision, ContractHeaderScope? original = null)
+    {
+        var value = NormalizeContractProperties(id, properties);
+        RequirePilotDatabase(connectionString);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        // Only ordinary title/note/tag edits have a narrow scope. Changes
+        // to legal/financial identity retain the strict global guard.
+        var scoped = original is not null && IsOrdinaryContractHeaderEdit(original, value);
+        if (scoped) LockHeaderRevision(conn, tx, expectedRevision, original!.Revision);
+        else CheckRevision(conn, tx, expectedRevision);
+        if (original is not null && original.Revision != expectedRevision)
+            throw new DBConcurrencyException("Свойства этого документа изменились. Откройте их заново.");
+        if (!ApplyContractProperties(conn, tx, id, value, original)) return false;
+        BumpRevision(conn, tx);
+        tx.Commit();
+        return true;
+    }
+
+    private static ContractProperties NormalizeContractProperties(long id, ContractProperties properties)
     {
         if (properties is null) throw new ArgumentNullException(nameof(properties));
         if (properties.Kind is not ("kp" or "main" or "dop"))
@@ -542,36 +585,23 @@ public static partial class SqlServerWorkspace
             value.Date.Length > 32 || value.Name.Length > 255 || value.Form.Length > 32 ||
             value.VatRate is < 0m or > 100m)
             throw new ArgumentException("Некорректные реквизиты документа.");
-        RequirePilotDatabase(connectionString);
-        using var conn = SqlServerDatabase.Open(connectionString);
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        // Only ordinary title/note/tag edits have a narrow scope. Changes
-        // to legal/financial identity retain the strict global guard.
-        var scoped = original is not null && IsOrdinaryContractHeaderEdit(original, value);
-        if (scoped) LockHeaderRevision(conn, tx, expectedRevision, original!.Revision);
-        else CheckRevision(conn, tx, expectedRevision);
+        return value;
+    }
+
+    // The dialog always trims its title on submit, even when only another
+    // field was edited. Keep the original native value for that round trip.
+    internal static string? ResolveOrdinaryContractName(string? nativeName,string submittedName) =>
+        StringComparer.Ordinal.Equals(nativeName?.Trim() ?? "",submittedName) ? nativeName : submittedName;
+
+    // The caller supplies admission, a transaction and normalized values. Keep
+    // dependency checks, DML and audit in this transaction; no protocol or commit.
+    private static bool ApplyContractProperties(SqlConnection conn, SqlTransaction tx, long id,
+        ContractProperties value, ContractHeaderScope? original)
+    {
         RequireKpActive(conn, tx, id);
 
-        ContractInfo old;
-        using (var current = new SqlCommand(
-            "SELECT id,object_id,kind,number,[date],name,company_id,base_contract_id,vat_rate,note,form," +
-            "locked,stage_of,smr_mode,smr_percent,smr_amount,transport_amount,m2_mode,pnr_amount," +
-            "transport_cost,transport_note,ks_site_part " +
-            "FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx))
-        {
-            current.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            using var r = current.ExecuteReader();
-            if (!r.Read()) throw new ArgumentException("Документ не найден.");
-            string Text(int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? "";
-            double Dbl(int i) => Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture);
-            long? Id(int i) => r.IsDBNull(i) ? null : Convert.ToInt64(r.GetValue(i), CultureInfo.InvariantCulture);
-            old = new ContractInfo(
-                Id(0)!.Value, Id(1)!.Value, Text(2), Text(3), Text(4), Text(5),
-                Id(6), Id(7), Dbl(8), Text(9), Text(10),
-                Convert.ToBoolean(r.GetValue(11), CultureInfo.InvariantCulture), Id(12),
-                Text(13), Dbl(14), Dbl(15), Dbl(16), Text(17), Dbl(18),
-                r.IsDBNull(19) ? null : Dbl(19), Text(20), Text(21));
-        }
+        var current = ReadContractPropertiesRow(conn, tx, id, lockForWrite: true);
+        var old = current.Display;
         if (old.Locked)
             throw new InvalidOperationException("Документ подписан. Изменение реквизитов недоступно.");
         if (old.StageOf is not null)
@@ -581,7 +611,7 @@ public static partial class SqlServerWorkspace
 
         if (original is not null)
         {
-            if (original.Revision != expectedRevision || original.Info != old ||
+            if (original.Info != old ||
                 original.Document.Id != id || original.Document.ObjectId != old.ObjectId)
                 throw new DBConcurrencyException("Свойства этого документа изменились. Откройте их заново.");
             RequireOriginalDocumentMetadata(conn, tx, original.Document);
@@ -651,7 +681,9 @@ public static partial class SqlServerWorkspace
         Compare("kind", old.Kind, value.Kind);
         Compare("number", old.Number, value.Number);
         Compare("date", old.Date, value.Date);
-        Compare("name", old.Name, value.Name);
+        if (original is not null && IsOrdinaryContractHeaderEdit(original, value))
+            Compare("name", current.Name, ResolveOrdinaryContractName(current.Name, value.Name));
+        else Compare("name", old.Name, value.Name);
         Compare("company_id", old.CompanyId, value.CompanyId);
         Compare("base_contract_id", old.BaseContractId, value.BaseContractId);
 
@@ -697,8 +729,6 @@ public static partial class SqlServerWorkspace
                 validateNewAnnex: old.Kind != "main" && value.Kind == "main" ||
                     linkChanged && value.Kind == "dop");
         Log(conn, tx, "contract", id, "update", string.Join("; ", details), id, old.ObjectId);
-        BumpRevision(conn, tx);
-        tx.Commit();
         return true;
     }
 

@@ -12,7 +12,7 @@ internal static class SqlSystemSmrTransfer
 {
     internal const int BatchSize = 256;
     internal sealed record Entry(long Id, decimal Amount, SqlWriteValue Original,
-        SqlWriteValue? DirectName = null, long? DirectParent = null);
+        SqlWriteValue? DirectName = null, long? DirectParent = null, SqlWriteValue? DirectDiscount = null);
     internal sealed record Change(long Id, SqlWriteValue Before, SqlWriteValue After);
 
     private const string ReadSql = """
@@ -26,8 +26,8 @@ internal static class SqlSystemSmrTransfer
     // A manually entered system amount owns only one native scalar; no
     // work_sell aggregation or priced-position eligibility is needed.
     private const string DirectSql = """
-        SELECT sy.id,sy.smr_amount,sy.name,sy.parent_id
-        FROM dbo.systems sy
+        SELECT sy.id,sy.smr_amount,sy.name,sy.parent_id,c.discount_percent
+        FROM dbo.systems sy JOIN dbo.contracts c ON c.id=sy.contract_id
         WHERE sy.contract_id=@id AND sy.id=@system AND sy.stage_sys_src IS NULL
           AND (sy.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.systems parent
                WHERE parent.id=sy.parent_id AND parent.contract_id=sy.contract_id));
@@ -111,7 +111,7 @@ internal static class SqlSystemSmrTransfer
                     throw new InvalidDataException("Unexpected direct system amount result.");
                 entries.Add(new Entry(id, 0m, ReadValue(reader, 1),
                     SqlWriteValue.From(reader.IsDBNull(2) ? null : reader.GetString(2)),
-                    reader.IsDBNull(3) ? null : SqlInteger.ReadInt64(reader, 3)));
+                    reader.IsDBNull(3) ? null : SqlInteger.ReadInt64(reader, 3), ReadValue(reader, 4)));
             }
             else
             {

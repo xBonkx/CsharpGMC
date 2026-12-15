@@ -87,6 +87,20 @@ public sealed class KsPreSignAuditTests
         Assert.NotEqual(expected,Digest(act with { Signed=true },details,sheet));
         Assert.NotEqual(expected,Digest(act,details with { Pnr=1m },sheet));
         Assert.NotEqual(expected,Digest(act,details with { PeriodFrom=date.AddDays(-1) },sheet));
+        string Reviewed(SqlServerActs.ActDetails d,SqlServerActs.ActSheetData sh)=>
+            SqlActSignatureCommand.ReviewedContentDigest(d,sh);
+        var reviewed=Reviewed(details,sheet);
+        // Only the two intended fields are normalized here; native rate bits
+        // and the requested signature are independently proved in the writer.
+        Assert.Equal(reviewed,Reviewed(details with { Signed=true,DiscountPercent=15.123456m },sheet));
+        Assert.NotEqual(reviewed,Reviewed(details with { DsNo="ДС 1" },sheet));
+        Assert.NotEqual(reviewed,Reviewed(details with { Pnr=1m },sheet));
+        Assert.NotEqual(reviewed,Reviewed(details with { PeriodFrom=date.AddDays(-1) },sheet));
+        Assert.NotEqual(reviewed,Reviewed(details,sheet with { Systems=new[]{new SqlServerActs.ActSheetSystem(1,"Другая система",false,0)} }));
+        foreach(var changed in new[]{row with { Name="Другая позиция" },row with { Unit="шт" },
+            row with { LineQty=3m },row with { LinePrice=126m },row with { LineFormula="=1+1" },
+            row with { Issued=1m },row with { ClosedByOthers=2m }})
+            Assert.NotEqual(reviewed,Reviewed(details,sheet with { Positions=new[]{changed} }));
     }
 
     [Fact]

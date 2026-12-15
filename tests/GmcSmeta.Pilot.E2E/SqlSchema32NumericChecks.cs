@@ -167,6 +167,23 @@ internal static class SqlSchema32NumericChecks
         var nextAck=Applied(nextCommand);
         Check(nextCommand.AdvanceOwnedLogical(session,nextAck).InputText=="3*4","Next logical edit lost exact formula.");
         Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        IReadOnlyDictionary<(long,string),SqlScopedNumericCell> LatestLogicalReadback() =>
+            new Dictionary<(long,string),SqlScopedNumericCell>
+            { [(logicalId,"qty")]=SqlScopedNumericCell.From(Read(logicalId,SqlPositionNumericField.Quantity)) };
+        Check(nextCommand.MatchesOwnedReadback(nextAck.Receipt!,LatestLogicalReadback()) &&
+            !logicalCommand.MatchesOwnedReadback(logicalAck.Receipt!,LatestLogicalReadback()),
+            "Only the latest logical receipt may prove a repeated same-cell burst.");
+        var committedIdentity=Read(logicalId,SqlPositionNumericField.Quantity).Identity;
+        try
+        {
+            SetIdentity(logicalId,committedIdentity.Name.Value,"S1 peer unit after ACK");
+            Value(logicalId,SqlPositionNumericField.Quantity,12d,"3*4");
+            Check(!nextCommand.MatchesOwnedReadback(nextAck.Receipt!,LatestLogicalReadback()),
+                "Unchanged numeric value and formula concealed a changed row identity after ACK.");
+        }
+        finally { SetIdentity(logicalId,committedIdentity.Name.Value,committedIdentity.Unit.Value); }
+        Check(nextCommand.MatchesOwnedReadback(nextAck.Receipt!,LatestLogicalReadback()),
+            "Exact restored identity did not match the latest logical receipt.");
         Refuse<InvalidOperationException>(()=>logicalCommand.AdvanceOwnedLogical(peer,logicalAck));
         Pass("s1_schema32_logical_numeric_ack_reuses_only_own_key_and_preserves_peer");
 
@@ -317,7 +334,28 @@ internal static class SqlSchema32NumericChecks
         Check(Execute(stalePriceLike).State==SqlWriteExecutionState.Rejected,"Price-like used a stale source.");
         Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
         Applied(peerSource.CreateInverse(peer,peerSourceAck,Guid.NewGuid()));
+        // The source is an exact no-op witness, but must still be in the
+        // displayed KP after audit. A purchase-price group also requires the
+        // contract to remain unsigned, unlike an individual purchase edit.
         var priceLike=MakePriceLike();
+        Check(priceLike.Intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Contract,contract,"locked") &&
+            Equals(e.Expected.Value,false)), "Price-like unsigned permission is missing.");
+        Check(kpIds.All(position=>priceLike.Intent.Expectations.Any(e=>
+            e.Target==new SqlWriteTarget(SqlWriteEntity.Position,position,"out_of_kp") &&
+            Equals(e.Expected.Value,false))), "Price-like estimate membership is missing.");
+        foreach (var faultSql in new[] {
+            $"UPDATE dbo.positions SET out_of_kp=1 WHERE id={kpIds[0]};",
+            $"UPDATE dbo.contracts SET locked=1 WHERE id={contract};" })
+        {
+            RejectPostTrigger(priceLike.Intent,priceLike,
+                "CREATE TRIGGER dbo.s1_fixture_price_like_after_audit ON dbo.change_log AFTER INSERT AS " +
+                "BEGIN SET NOCOUNT ON; "+faultSql+" END;",
+                ex=>ex is InvalidDataException && ex.Message is
+                    ("Unexpected numeric evidence." or "Unexpected numeric row or order."));
+            Value(kpIds[0],SqlPositionNumericField.PurchasePrice,86d,"43*2");
+            Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"40+46");
+            Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
+        }
         var priceAck=Applied(priceLike);
         Value(kpIds[0],SqlPositionNumericField.PurchasePrice,86d,"43*2");
         Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"40+46");
@@ -370,6 +408,44 @@ internal static class SqlSchema32NumericChecks
             "Departed or substituted group member caused a partial numeric write.");
         SetIdentity(kpIds[0],tag+" Ё","шт");
         SetIdentity(kpIds[2],tag+" Е","шт");
+
+        // The same material group can change the customer price, not the plan.
+        // Keep the exact native value/formula, group ownership and inclusion
+        // for the original edit, a rejected stale edit and own undo/redo.
+        var materialSales=logicalGroupRows.Select(position=>SqlScopedNumericCell.From(
+            Read(position,SqlPositionNumericField.SalePrice))).ToArray();
+        var materialSaleProof=SqlCostGroupOriginal.FromOwnedMaterials(materialSales,tag+" Ё","шт");
+        SqlPurchasePriceKeyCommand MakeMaterialSale(string input, Guid writerSession) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,materialSales,Guid.NewGuid(),writerSession,
+                logicalGroupRows.ToDictionary(position=>position,_=>input),Guid.NewGuid(),
+                materialSaleProof,requireInEstimate:true);
+        var materialSale=MakeMaterialSale("74.25",session);
+        var materialSaleAck=Applied(materialSale);
+        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.SalePrice,74.25d);
+        Check(Execute(MakeMaterialSale("75",peer)).State==SqlWriteExecutionState.Rejected,
+            "Stale displayed customer price overwrote a confirmed material group.");
+        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.SalePrice,74.25d);
+        var materialSaleUndo=materialSale.CreateInverse(session,materialSaleAck,Guid.NewGuid());
+        var materialSaleUndoAck=Applied(materialSaleUndo);
+        Check(logicalGroupRows.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.SalePrice)))
+            .Zip(materialSales).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
+                pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),
+            "Customer price inverse lost the native material value or formula.");
+        var materialSaleRedo=materialSaleUndo.CreateInverse(session,materialSaleUndoAck,Guid.NewGuid());
+        var materialSaleRedoAck=Applied(materialSaleRedo);
+        foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.SalePrice,74.25d);
+        Applied(materialSaleRedo.CreateInverse(session,materialSaleRedoAck,Guid.NewGuid()));
+        SetIdentity(kpIds[2],tag+" Ё","шт");
+        Check(Execute(MakeMaterialSale("75",session)).State==SqlWriteExecutionState.Rejected,
+            "Customer price group accepted an undisplayed entering material.");
+        SetIdentity(kpIds[2],tag+" Е","шт");
+        Check(logicalGroupRows.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.SalePrice)))
+            .Zip(materialSales).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
+                pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)) &&
+            logicalGroupRows.Select(position=>SqlScopedNumericCell.From(Read(position,SqlPositionNumericField.PurchasePrice)))
+            .Zip(materialOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
+                pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),
+            "Customer price history or rejection changed a material value, formula or purchase plan.");
         // Summary planning values are native scalars, including NULL, and
         // use the same normalized full selector rather than a partial ID list.
         var summaryPlanning = logicalGroupRows.Select(position => SqlScopedNumericCell.From(

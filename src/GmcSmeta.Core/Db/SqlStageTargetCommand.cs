@@ -482,6 +482,29 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         return receipt;
     }
 
+    // Shared for target and lifecycle receipts, on the caller's transaction.
+    // Check current contributions, not stale peer values; sum-only needs no SQL.
+    internal static void RequireCanonicalParentMoney(SqlConnection conn, SqlTransaction tx,
+        long fullId, NativeMoney current, CancellationToken token)
+    {
+        if (!current.Mode.Equals(SqlWriteValue.From("sum")) ||
+            !current.Stages.Any(s => !s.Rest && s.Target.Value is not null))
+            throw new SqlWriteDependencyException("Изменился расчётный режим полного КП.");
+        static decimal Amount(SqlWriteValue value) =>
+            value.Value is double native ? Money.FromDouble(native) : 0m;
+        IEnumerable<SqlServerStages.ParentMoneyPart> parts =
+            current.Stages.Any(s => s.Mode.Value is "percent" or "pos" or "systems")
+                ? SqlServerStages.ReadParentMoneyParts(conn, tx, fullId, token: token)
+                    ?? throw new SqlWriteDependencyException("Нет расчётного состава этапов.")
+                : current.Stages.Select(s => new SqlServerStages.ParentMoneyPart(s.Id,
+                    Amount(s.Smr), Amount(s.Transport)));
+        token.ThrowIfCancellationRequested();
+        var parent = SqlServerStages.TotalParentMoney(parts);
+        if (!current.Smr.Equals(SqlWriteValue.From((double)parent.Smr)) ||
+            !current.Transport.Equals(SqlWriteValue.From((double)parent.Transport)))
+            throw new SqlWriteDependencyException("Денежные итоги полного КП не совпадают с расчётом этапов.");
+    }
+
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
@@ -490,29 +513,8 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         // pre-edit eligibility reader to confirm the successful write.
         var current = ReadNative(conn, tx, h, token);
         var stage = current.Stages.Single(s => s.Id == h.StageId);
-        // A matching native receipt alone does not prove that the derived
-        // parent still agrees with the actual stage contributions. Check the
-        // current group, not the old peer values: independent later changes
-        // may be legitimate. Sum-only groups need no additional SQL read.
         if (refreshParent)
-        {
-            if (!current.Mode.Equals(SqlWriteValue.From("sum")) ||
-                !current.Stages.Any(s => !s.Rest && s.Target.Value is not null))
-                throw new SqlWriteDependencyException("Изменился расчётный режим полного КП.");
-            static decimal Amount(SqlWriteValue value) =>
-                value.Value is double native ? Money.FromDouble(native) : 0m;
-            IEnumerable<SqlServerStages.ParentMoneyPart> parts =
-                current.Stages.Any(s => s.Mode.Value is "percent" or "pos" or "systems")
-                    ? SqlServerStages.ReadParentMoneyParts(conn, tx, h.FullId)
-                        ?? throw new SqlWriteDependencyException("Нет расчётного состава этапов.")
-                    : current.Stages.Select(s => new SqlServerStages.ParentMoneyPart(s.Id,
-                        Amount(s.Smr), Amount(s.Transport)));
-            token.ThrowIfCancellationRequested();
-            var parent = SqlServerStages.TotalParentMoney(parts);
-            if (!current.Smr.Equals(SqlWriteValue.From((double)parent.Smr)) ||
-                !current.Transport.Equals(SqlWriteValue.From((double)parent.Transport)))
-                throw new SqlWriteDependencyException("Денежные итоги полного КП не совпадают с расчётом этапов.");
-        }
+            RequireCanonicalParentMoney(conn, tx, h.FullId, current, token);
         var systems = Intent.Changes.Any(c => c.Target.Entity == SqlWriteEntity.System)
             ? SqlServerStages.ReadNativeStageSystems(conn, tx, h.StageId, token, limit: MaxSystems)
                 .ToDictionary(s => s.Id, s => s.Amount) : null;

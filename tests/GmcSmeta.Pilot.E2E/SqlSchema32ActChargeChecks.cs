@@ -1248,6 +1248,15 @@ internal static class SqlSchema32ActChargeChecks
         RefuseLifecycleAuditCollateral(create,create.Intent,
             "UPDATE a SET number=N'9999' FROM dbo.acts a JOIN inserted i ON i.entity_id=a.id WHERE i.entity=N'act' AND i.action=N'create'",
             "Новая КС не соответствует подтверждённой операции.");
+        var creationPeerId=mainCreation.Scope.Acts.First().Id;
+        // The overview omits note and can round native FLOAT values. Neither
+        // change may escape the transaction-local peer witness.
+        RefuseLifecycleAuditCollateral(create,create.Intent,
+            $"UPDATE dbo.acts SET note=N'R08 collateral note' WHERE id={creationPeerId} AND EXISTS(SELECT 1 FROM inserted WHERE entity=N'act' AND action=N'create')",
+            "Создание КС-2 изменило точные строки или реквизиты соседних актов.");
+        RefuseLifecycleAuditCollateral(create,create.Intent,
+            $"UPDATE dbo.acts SET pnr_amount=ISNULL(pnr_amount,0)+0.0000001 WHERE id={creationPeerId} AND EXISTS(SELECT 1 FROM inserted WHERE entity=N'act' AND action=N'create')",
+            "Создание КС-2 изменило точные строки или реквизиты соседних актов.");
         Check(SqlServerKsContractScope.MatchesGroupWrite(mainCreation.Scope,Creation(linked[0]).Scope),
             "Rejected creation changed the legal scope.");
         var created=Lifecycle(create);

@@ -14,7 +14,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     public string Kind=>FixtureKind;
     internal sealed record Native(bool Override,long Cents,double Percent,double ContractRate,
         double Smr,double Transport,bool BySystem,string Json,double Pnr);
-    internal sealed record Original(SqlActChargeOriginal.Scope Identity,long ActId,Native Values,string Projection);
+    internal sealed record Original(SqlActChargeOriginal.Scope Identity,long ActId,Native Values,string Projection,
+        int LineCount,string NativeLinesDigest);
     internal sealed record SectionOriginal(Original Basis,SqlServerActs.Schema31Sections Sections,string Digest);
     private readonly Original original;
     private readonly Native desired;
@@ -29,6 +30,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         if(!Guid.TryParseExact(nonce,"N",out _) || original.Identity.Signed ||
             (discount is null)==(allocation is null)) throw new ArgumentException("Exact adjustment required.");
         FixtureNonce=nonce; this.original=original; this.discount=discount; this.sections=sections; this.allocation=allocation;
+        if(original.LineCount<0 || string.IsNullOrEmpty(original.NativeLinesDigest))
+            throw new ArgumentException("Exact adjustment line witness required.");
         var h=original.Identity; var n=original.Values;
         desired=discount is not null ? n with { Override=discount.Override,Cents=discount.ManualTotalCents,Percent=(double)discount.Percent } :
             n with { Smr=h.SmrMode=="pos"?n.Smr:(double)allocation!.Smr,
@@ -84,9 +87,13 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         if(info.Id!=act || info.ContractId!=contract || details.Id!=act || details.ContractId!=contract ||
             details.Signed || details.ContractLocked || !details.SupportsAdjustment)
             throw new SqlWriteDependencyException("Корректировка КС недоступна.");
+        var lines=sheet.Positions.Where(p=>p.LineId is not null).ToArray();
+        if(lines.Length!=info.Lines || lines.Select(p=>p.LineId).Distinct().Count()!=lines.Length)
+            throw new SqlWriteDependencyException("Отображён не весь состав строк КС-2.");
         var basis=ReadBasis(conn,tx,contract,act,token);
         return new(basis.Identity,act,basis.Values,
-            SqlActSignatureCommand.ProjectionDigest(info,details,sheet));
+            SqlActSignatureCommand.ProjectionDigest(info,details,sheet),info.Lines,
+            SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,info.Lines,token));
     }
 
     private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long act,CancellationToken token=default)
@@ -133,7 +140,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var h=original.Identity; var act=original.ActId;
         var current=Read(conn,tx,h.ContractId,act);
-        if(current!=original || !MatchesNative(original.Values,current.Values))
+        if(current!=original || !current.Identity.SameNative(h) || !MatchesNative(original.Values,current.Values))
             throw new SqlWriteDependencyException("Суммы или реквизиты КС изменились после проверки.");
         var n=current.Values;
         if(discount is not null)
@@ -156,8 +163,10 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         // changes, before producing the transactional receipt.
         var persisted=ReadBasis(conn,tx,h.ContractId,act);
         var actual=persisted.Values;
-        RequirePersistedIdentity(h,desired,persisted.Identity);
         RequirePersistedAdjustment(desired,actual);
+        RequirePersistedIdentity(h,desired,persisted.Identity);
+        RequirePersistedLines(original.NativeLinesDigest,
+            SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,original.LineCount));
         return new(intent,Changes(act,n,actual,discount is not null)
             .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
     }
@@ -167,8 +176,14 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     {
         var expected=original with { DiscountOverride=desired.Override,ManualTotalCents=desired.Cents,
             Discount=desired.Percent,SmrBySystem=desired.BySystem,SectionJson=desired.Json };
-        if(actual!=expected)
+        if(!actual.SameNative(expected))
             throw new InvalidDataException("При сохранении корректировки изменилась юридическая принадлежность или реквизиты КС.");
+    }
+
+    internal static void RequirePersistedLines(string expected,string actual)
+    {
+        if(!string.Equals(expected,actual,StringComparison.Ordinal))
+            throw new InvalidDataException("При сохранении корректировки изменились строки или исторические цены КС-2.");
     }
 
     private static bool MatchesNative(Native expected,Native actual) =>

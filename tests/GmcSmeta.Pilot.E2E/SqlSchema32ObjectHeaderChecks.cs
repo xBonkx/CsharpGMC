@@ -78,8 +78,10 @@ internal static class SqlSchema32ObjectHeaderChecks
             MustRefuse(()=>active.CreateInverse(peer,result,Guid.NewGuid()));
             Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,active.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
                 "Owned object receipt was not recoverable.");
-            Check(SqlWriteExecutor.Execute(cs,stale.Intent,stale).State==SqlWriteExecutionState.Rejected,
-                "Stale object original overwrote another confirmed writer.");
+            var staleResult=SqlWriteExecutor.Execute(cs,stale.Intent,stale);
+            Check(staleResult.State==SqlWriteExecutionState.Rejected &&
+                staleResult.Conflict?.MatchesIntent(stale.Intent)==true,
+                "Stale object original did not return an exact conflict.");
             var undo=active.CreateInverse(session,result,Guid.NewGuid());
             // A separate writer commits between receipt proof and card projection.
             // Both reads must still describe the same Snapshot; a new Snapshot
@@ -120,10 +122,20 @@ internal static class SqlSchema32ObjectHeaderChecks
             _=SqlWriteReceipt.RequireConfirmed(session,rename.Intent,renameResult);
             Check(rename.IsConfirmedCurrentAsync(cs,renameBasis.Cursor,session,renameResult).GetAwaiter().GetResult(),
                 "Name-only receipt did not survive an independent header edit.");
-            Check(SqlWriteExecutor.Execute(cs,staleRename.Intent,staleRename).State==SqlWriteExecutionState.Rejected,
-                "Stale name-only command overwrote a peer's name.");
+            var staleNameResult=SqlWriteExecutor.Execute(cs,staleRename.Intent,staleRename);
+            Check(staleNameResult.State==SqlWriteExecutionState.Rejected &&
+                staleNameResult.Conflict?.MatchesIntent(staleRename.Intent)==true,
+                "Stale name-only command did not return an exact conflict.");
             var renameUndo=rename.CreateInverse(session,renameResult,Guid.NewGuid());
-            _=SqlWriteReceipt.RequireConfirmed(session,renameUndo.Intent,SqlWriteExecutor.Execute(cs,renameUndo.Intent,renameUndo));
+            var renameUndoResult=SqlWriteExecutor.Execute(cs,renameUndo.Intent,renameUndo);
+            _=SqlWriteReceipt.RequireConfirmed(session,renameUndo.Intent,renameUndoResult);
+            var renameRedo=renameUndo.CreateInverse(session,renameUndoResult,Guid.NewGuid());
+            var renameRedoResult=SqlWriteExecutor.Execute(cs,renameRedo.Intent,renameRedo);
+            _=SqlWriteReceipt.RequireConfirmed(session,renameRedo.Intent,renameRedoResult);
+            Check(renameRedo.IsConfirmedCurrentAsync(cs,renameBasis.Cursor,session,renameRedoResult).GetAwaiter().GetResult(),
+                "Redo did not restore the exact confirmed name.");
+            var finalUndo=renameRedo.CreateInverse(session,renameRedoResult,Guid.NewGuid());
+            _=SqlWriteReceipt.RequireConfirmed(session,finalUndo.Intent,SqlWriteExecutor.Execute(cs,finalUndo.Intent,finalUndo));
             var peerUndo=peerHeader.CreateInverse(peer,peerResult,Guid.NewGuid());
             _=SqlWriteReceipt.RequireConfirmed(peer,peerUndo.Intent,SqlWriteExecutor.Execute(cs,peerUndo.Intent,peerUndo));
             Check(AtBefore(),"Name-only write/undo did not preserve the peer's header evidence.");

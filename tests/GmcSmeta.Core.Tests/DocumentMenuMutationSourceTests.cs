@@ -63,6 +63,86 @@ public sealed class DocumentMenuMutationSourceTests
     }
 
     [Fact]
+    public void ContractPropertiesRejectsAStaleModalOwnerBeforeWriting()
+    {
+        var route = Source("GmcSmeta.App", "MainWindow.SqlServer.cs").Split(
+            "private void EditSqlServerContractProperties(", StringSplitOptions.None)[1];
+        var capture = route[..route.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal)];
+        Assert.Contains("var sourcePage = PageHost.Content;", capture);
+        Assert.Contains("var navigationGeneration = _estimateOpenGeneration;", capture);
+        Assert.Contains("var sourceConnection = _serverConn;", capture);
+        var applyGuard = route[route.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal)..
+            route.IndexOf("SqlServerWorkspace.UpdateContract(", StringComparison.Ordinal)];
+        Assert.Contains("_startupClosed", applyGuard);
+        Assert.Contains("navigationGeneration != _estimateOpenGeneration", applyGuard);
+        Assert.Contains("!ReferenceEquals(sourcePage, PageHost.Content)", applyGuard);
+        Assert.Contains("!ReferenceEquals(sourceConnection, _serverConn)", applyGuard);
+        Assert.Contains("!ObjectMutationCurrent(parent, captured)", applyGuard);
+        Assert.Contains("!DocumentLocallyCurrent(doc)", applyGuard);
+        Assert.Contains("!CanStartDocumentMutation(doc)", applyGuard);
+        Assert.DoesNotContain("SqlServerDatabase.Revision(", applyGuard);
+    }
+
+    [Fact]
+    public void ContractPropertiesUsesOneCallerOwnedTransactionKernel()
+    {
+        var route = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.cs").Split(
+            "public static bool UpdateContract(", StringSplitOptions.None)[1].Split(
+            "public static bool SetKpPhase(", StringSplitOptions.None)[0];
+        var boundary = route.IndexOf("private static bool ApplyContractProperties(", StringComparison.Ordinal);
+        Assert.True(boundary >= 0);
+        var wrapper = route[..boundary];
+        var kernel = route[boundary..];
+        Assert.Contains("BeginTransaction(IsolationLevel.Serializable)", wrapper);
+        Assert.Contains("LockHeaderRevision(conn, tx, expectedRevision", wrapper);
+        Assert.Contains("CheckRevision(conn, tx, expectedRevision)", wrapper);
+        Assert.Contains("if (!ApplyContractProperties(conn, tx, id, value, original)) return false;", wrapper);
+        Assert.Contains("BumpRevision(conn, tx);", wrapper);
+        Assert.Contains("tx.Commit();", wrapper);
+        Assert.DoesNotContain("UPDATE dbo.contracts", wrapper);
+        Assert.Contains("RequireKpActive(conn, tx, id)", kernel);
+        Assert.Contains("ReadContractPropertiesRow(conn, tx, id, lockForWrite: true)", kernel);
+        Assert.Contains("original.Info != old", kernel);
+        Assert.Contains("RequireOriginalDocumentMetadata(conn, tx, original.Document)", kernel);
+        Assert.Contains("RequireOriginalTags(conn, tx, old.Form, value.Form, original.Tags)", kernel);
+        Assert.Contains("CompanyVat(conn, tx, newCompany)", kernel);
+        Assert.Contains("SqlServerKsExplicitGroups.Read(conn, tx", kernel);
+        Assert.Contains("SqlServerAgreements.AttachNewDocument(conn, tx", kernel);
+        Assert.Contains("if (changes.Count == 0) return false;", kernel);
+        Assert.Contains("UPDATE dbo.contracts", kernel);
+        Assert.DoesNotContain("BeginTransaction", kernel);
+        Assert.DoesNotContain("expectedRevision", kernel);
+        Assert.DoesNotContain("BumpRevision", kernel);
+        Assert.DoesNotContain("Commit()", kernel);
+    }
+
+    [Fact]
+    public void ContractHeaderDisplayAndWriteUseOneNativeProjectionWithTheOriginalLock()
+    {
+        var route = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.cs").Split(
+            "public static ContractInfo ReadContract(", StringSplitOptions.None)[1].Split(
+            "public static bool SetKpPhase(", StringSplitOptions.None)[0];
+        Assert.Contains("ReadContractPropertiesRow(conn, null, id).Display", route);
+        Assert.Contains("ReadContractPropertiesRow(conn, tx, id, lockForWrite: true)", route);
+        Assert.Single(route.Split("SELECT id,object_id,kind,number,[date],name", StringSplitOptions.None).Skip(1));
+        Assert.Contains("lockForWrite ? \"WITH (UPDLOCK,HOLDLOCK) \" : \"\"", route);
+        Assert.Contains("return DecodeContractPropertiesRow(reader);", route);
+    }
+
+    [Fact]
+    public void OnlyTheConfirmedOrdinaryContractPathPreservesTheNativeRoundTripName()
+    {
+        var route = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.cs").Split(
+            "private static bool ApplyContractProperties(", StringSplitOptions.None)[1].Split(
+            "public static bool SetKpPhase(", StringSplitOptions.None)[0];
+        var guard = route.IndexOf("original.Info != old", StringComparison.Ordinal);
+        var decision = route.IndexOf("if (original is not null && IsOrdinaryContractHeaderEdit(original, value))", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && decision > guard);
+        Assert.Contains("Compare(\"name\", current.Name, ResolveOrdinaryContractName(current.Name, value.Name))", route);
+        Assert.Contains("else Compare(\"name\", old.Name, value.Name);", route);
+    }
+
+    [Fact]
     public void RatePreviewDoesNotReadNewRevisionAtApply()
     {
         var code = Source("GmcSmeta.App", "RateTransferDialog.xaml.cs");

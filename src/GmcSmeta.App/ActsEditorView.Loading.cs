@@ -15,7 +15,8 @@ public partial class ActsEditorView
         ContractTotals? Totals, TagRules? Rules, HashSet<long> SharedExtraIds, bool ContractCanWrite,
         CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null,
         ScopedActInputs? ScopedInputs = null,bool ScopedCreationEnabled=false,
-        IReadOnlySet<string>? EnabledKinds=null,bool ReusePublished=false,bool FeedHistoryLost=false);
+        IReadOnlySet<string>? EnabledKinds=null,bool ReusePublished=false,bool FeedHistoryLost=false,
+        (string? Key, DateTime? Date)? LinkedGroup = null);
 
     // Explicit isolated binding. Never fabricate a legacy revision
     // from a feed watermark: legacy commands remain unavailable.
@@ -42,20 +43,34 @@ public partial class ActsEditorView
     }
 
     private sealed record OwnedLinkedAct(string Connection, string Nonce, int OverviewDocumentId,
-        long AgreementId, int SourceDocumentId, long ActId, SqlWriteFeedCursor Cursor);
+        long AgreementId, int SourceDocumentId, SqlServerActs.ActInfo ExpectedAct,
+        (string? Key, DateTime? Date) ExpectedGroup, SqlWriteFeedCursor Cursor)
+    {
+        public long ActId => ExpectedAct.Id;
+    }
     private OwnedLinkedAct? _ownedLinkedAct;
 
     internal Task BindOwnedLinkedSchema32ReadOnlyAsync(string connection, string nonce,
-        int overviewDocumentId, long agreementId, int sourceDocumentId, string title,
-        long actId, SqlWriteFeedCursor expectedCursor)
+        int overviewDocumentId, long agreementId, SqlServerActs.ActInfo expectedAct, SqlWriteFeedCursor expectedCursor)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, nonce);
+        ArgumentNullException.ThrowIfNull(expectedAct);
         ArgumentNullException.ThrowIfNull(expectedCursor);
-        if (overviewDocumentId <= 0 || agreementId <= 0 || sourceDocumentId <= 0 || actId <= 0 ||
-            expectedCursor.IsPartial || _contractId != 0 || _ownedLinkedAct is not null)
+        if (overviewDocumentId <= 0 || agreementId <= 0 || expectedAct.ContractId is <= 0 or > int.MaxValue ||
+            expectedAct.Id <= 0 || expectedCursor.IsPartial || _contractId != 0 || _ownedLinkedAct is not null)
             throw new InvalidOperationException("Нужен новый редактор и точный снимок связанного КС-2.");
-        _ownedLinkedAct = new(connection, nonce, overviewDocumentId, agreementId, sourceDocumentId, actId, expectedCursor);
-        return BindDocument(connection, sourceDocumentId, title, actId, exactAct: true, scopedReadNonce: nonce);
+        var sourceDocumentId = checked((int)expectedAct.ContractId);
+        // Both readers use the same native financial projection. Only the
+        // legal overview adds the source label and group/view annotations.
+        var nativeAct = expectedAct with
+        {
+            SourceName = "", PreviewKs3Group = null, ExplicitKs3Group = null,
+            ExplicitKs3Date = null, Ks3OrderGroup = null, Ks3OrderIndex = null
+        };
+        _ownedLinkedAct = new(connection, nonce, overviewDocumentId, agreementId, sourceDocumentId, nativeAct,
+            (expectedAct.ExplicitKs3Group, expectedAct.ExplicitKs3Date), expectedCursor);
+        return BindDocument(connection, sourceDocumentId, expectedAct.SourceName, expectedAct.Id,
+            exactAct: true, scopedReadNonce: nonce);
     }
 
     internal sealed record ActReadContext(string ConnectionString, int ContractId, string Revision,
@@ -188,6 +203,7 @@ public partial class ActsEditorView
                 requiredDisplayed is not null && !cursor.IsCompletedContinuationOf(requiredDisplayed) ||
                 launchCursor is not null && !cursor.IsCompletedContinuationOf(launchCursor))
                 throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
+            (string? Key, DateTime? Date)? linkedGroup = null;
             if (linked is { } target)
             {
                 if (editable || !exactRequested || contractId != target.SourceDocumentId || requestedId != target.ActId ||
@@ -199,8 +215,12 @@ public partial class ActsEditorView
                         requireOverview: true, membershipOnly: true);
                     if (scope.LegalAgreementId != target.AgreementId ||
                         !scope.Documents.Any(d => d.Id == target.SourceDocumentId) ||
-                        !scope.Acts.Any(a => a.ContractId == target.SourceDocumentId && a.Id == target.ActId))
+                        scope.Acts.SingleOrDefault(a => a.ContractId == target.SourceDocumentId && a.Id == target.ActId)
+                            is not { } member)
                         throw new SqlWriteDependencyException("КС-2 больше не относится к открытому договору.");
+                    // A present (null, null) means the selected member has no
+                    // persisted assignment; absence of evidence is different.
+                    linkedGroup = (member.ExplicitKs3Group, member.ExplicitKs3Date);
                 }
             }
             if(checkpoint.Unchanged)
@@ -216,7 +236,7 @@ public partial class ActsEditorView
             var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct);
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,
-                EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost);
+                EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost,LinkedGroup:linkedGroup);
         },token);
     }
 
@@ -365,6 +385,16 @@ public partial class ActsEditorView
                 !ReferenceEquals(observedCursor, _scopedActFeedCursor) ||
                 !ReferenceEquals(launchCursor, _scopedActLaunchCursor)))
                 throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
+            // The immutable act list and sheet belong to the same SQL Snapshot,
+            // including when the feed prefetched it. Check the original on
+            // first publication (and its retries), not on later refreshes.
+            if (linked is not null && _publishedActId == 0)
+            {
+                if (loaded.ActId != linked.ExpectedAct.Id ||
+                    loaded.Acts.SingleOrDefault(a => a.Id == linked.ExpectedAct.Id) != linked.ExpectedAct ||
+                    loaded.LinkedGroup != linked.ExpectedGroup)
+                    throw new SqlWriteDependencyException("КС-2 изменилась после выбора. Откройте её заново из актуального списка.");
+            }
             // Keep the accepted SQL observation even if clearing history or binding the UI fails.
             acceptedCursor = loaded.ScopedCursor;
             _building = true;
