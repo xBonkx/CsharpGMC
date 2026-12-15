@@ -206,9 +206,13 @@ public static class SqlWriteClientAdmission
         catch { conn.Dispose(); throw; }
     }
 
+    // Keep the native token PK lookup, then verify the exact nvarchar(40)
+    // provenance. Collation equality alone can accept case or padding drift.
     internal const string OwnedFixturePredicate = """
         CONVERT(int,SERVERPROPERTY('IsLocalDB'))=1
         AND (SELECT COUNT(*) FROM dbo.__pilot_provenance WHERE token=@nonce
+             AND DATALENGTH(token)=DATALENGTH(@nonce)
+             AND CONVERT(varbinary(80),token)=CONVERT(varbinary(80),@nonce)
              AND database_name=DB_NAME() AND server_name=@@SERVERNAME)=1
         """;
 

@@ -85,9 +85,9 @@ public static partial class SqlServerProcurement
             // Existing SQL uses OUTPUT before triggers. Authoritative reads
             // in the SAME transaction must equal all requested native values.
             var values=ReadInvoiceOriginals(conn,tx,contractId,ids);
-            var exact=values.ToDictionary(x=>new SqlWriteTarget(SqlWriteEntity.Procurement,x.ProcurementId,"invoice_ref"),x=>x.Value);
-            if(exact.Count!=Intent.Changes.Count ||
-                Intent.Changes.Any(x=>!exact.TryGetValue(x.Target,out var value) || !value.Equals(x.Desired)) ||
+            if(values.Count!=Intent.Changes.Count || values.Any(row=>row.ProtocolEpoch!=Intent.ProtocolEpoch) ||
+                !MatchesInvoiceAfterImage(writer.Intent,values.SelectMany(row=>row.Dependencies().Append(
+                    new SqlWriteExpectation(row.Target("invoice_ref"),row.Value)))) ||
                 !string.Equals(protectedBefore,ReadOwnedSheetNativeProof(conn,tx,contractId,ids,token,
                     preserveOthersOnly:true),StringComparison.Ordinal))
                 throw new InvalidDataException("Сохранённые реквизиты или соседние поля отличаются от операции импорта.");
@@ -109,6 +109,22 @@ public static partial class SqlServerProcurement
             var inverse=writer.CreateInverse(owner,ConfirmInner(owner,result),operation);
             return new(FixtureNonce,null,inverse,Intent.RequestFingerprint);
         }
+    }
+
+    // Canonical intent includes preimages for written fields. Only those
+    // addresses advance; every other native dependency remains exact. Shared
+    // dependencies can be repeated by selected rows but cannot disagree.
+    internal static bool MatchesInvoiceAfterImage(SqlWriteIntent inner, IEnumerable<SqlWriteExpectation> native)
+    {
+        var expected=inner.Expectations.ToDictionary(witness=>witness.Target,witness=>witness.Expected);
+        foreach(var change in inner.Changes) expected[change.Target]=change.Desired;
+        var seen=new HashSet<SqlWriteTarget>();
+        foreach(var witness in native)
+        {
+            if(!expected.TryGetValue(witness.Target,out var value) || !value.Equals(witness.Expected)) return false;
+            seen.Add(witness.Target);
+        }
+        return seen.Count==expected.Count;
     }
 
     internal static Task<OwnedSheetInvoiceWrite> PrepareOwnedSheetInvoicesAsync(string cs,string nonce,

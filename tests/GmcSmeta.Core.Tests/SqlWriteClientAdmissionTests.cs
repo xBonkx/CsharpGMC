@@ -314,6 +314,16 @@ public sealed class SqlWriteClientAdmissionTests
     }
 
     [Fact]
+    public void OwnedFixtureProvenanceKeepsTheTokenSeekButRequiresExactStoredBytes()
+    {
+        var proof = SqlWriteClientAdmission.OwnedFixturePredicate;
+        Assert.Contains("FROM dbo.__pilot_provenance WHERE token=@nonce", proof);
+        Assert.Contains("DATALENGTH(token)=DATALENGTH(@nonce)", proof);
+        Assert.Contains("CONVERT(varbinary(80),token)=CONVERT(varbinary(80),@nonce)", proof);
+        Assert.Contains("database_name=DB_NAME() AND server_name=@@SERVERNAME", proof);
+    }
+
+    [Fact]
     public void OwnedStartupRejectsIneligibleAndCancelledRequestsBeforeAnySqlOrProjection()
     {
         var projected = false;

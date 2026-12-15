@@ -130,6 +130,55 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
             proof>scope && compare>proof && publish>compare);
     }
 
+    [Theory]
+    [InlineData("exact", true)]
+    [InlineData("unselected-peer", true)]
+    [InlineData("inverse", true)]
+    [InlineData("missing-row", false)]
+    [InlineData("wrong-invoice", false)]
+    [InlineData("new-company", false)]
+    [InlineData("case-drift", false)]
+    [InlineData("parallel-owner-disagrees", false)]
+    [InlineData("foreign-proof", false)]
+    public void NativeInvoiceAfterImageRequiresAllAndOnlyItsStableDependencies(string drift, bool expected)
+    {
+        var invoiceA=new SqlWriteTarget(SqlWriteEntity.Procurement,1,"invoice_ref");
+        var invoiceB=new SqlWriteTarget(SqlWriteEntity.Procurement,2,"invoice_ref");
+        var company=new SqlWriteTarget(SqlWriteEntity.Contract,20,"company_id");
+        var noteOwner=new SqlWriteTarget(SqlWriteEntity.Position,21,"name");
+        var peer=new SqlWriteTarget(SqlWriteEntity.Position,22,"note");
+        var blank=SqlWriteValue.From("");
+        var codeA=SqlWriteValue.From("IN-A");
+        var codeB=SqlWriteValue.From("IN-B");
+        var originalCompany=SqlWriteValue.From(null);
+        var originalName=SqlWriteValue.From("Valve ");
+        var owner=Guid.NewGuid();
+        var intent=new SqlWriteIntent(Guid.NewGuid(),owner,SqlProcurementFieldCommand.FixtureKind,
+            [new(invoiceA,blank,codeA),new(invoiceB,blank,codeB)],
+            [new(company,originalCompany),new(noteOwner,originalName)],Guid.NewGuid(),Guid.NewGuid());
+        if(drift=="inverse")
+        {
+            var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+            intent=SqlWriteUndoStep.FromConfirmed(owner,intent,new(SqlWriteExecutionState.ConfirmedApplied,receipt))
+                .CreateInverse(Guid.NewGuid(),SqlProcurementFieldCommand.FixtureKind);
+        }
+        // Physical reread is scoped to the selected IDs. An unrelated peer
+        // change outside that scope neither adds to nor replaces its evidence.
+        var current=new Dictionary<SqlWriteTarget,SqlWriteValue>
+        {
+            [invoiceA]=drift=="wrong-invoice"?blank:intent.Changes[0].Desired,
+            [invoiceB]=intent.Changes[1].Desired,
+            [company]=drift=="new-company"?SqlWriteValue.From(9L):originalCompany,
+            [noteOwner]=drift=="case-drift"?SqlWriteValue.From("valve "):originalName,
+            [peer]=SqlWriteValue.From(drift=="unselected-peer"?"peer updated":"before")
+        };
+        var native=current.Where(w=>w.Key!=peer || drift=="foreign-proof")
+            .Where(w=>w.Key!=invoiceB || drift!="missing-row")
+            .Reverse().Select(w=>new SqlWriteExpectation(w.Key,w.Value))
+            .Append(new(company,drift=="parallel-owner-disagrees"?SqlWriteValue.From(9L):current[company]));
+        Assert.Equal(expected,MatchesInvoiceAfterImage(intent,native));
+    }
+
     [Fact]
     public void OwnedSheetTextBudgetCountsAllInputFieldsAndRemainsSharedForReadback()
     {
