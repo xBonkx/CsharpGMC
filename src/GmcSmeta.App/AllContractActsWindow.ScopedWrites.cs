@@ -38,16 +38,19 @@ public partial class AllContractActsWindow
             if(!result.Saved) throw new InvalidOperationException(result.Error);
             return;
         }
-        if(!_mutating || !ReferenceEquals(scope,_scope) || !HasGroupWriteSnapshot(scope) ||
-            _scopedBasis is not { } basis)
-            throw new InvalidOperationException("Снимок КС-3 изменился.");
-        _groupWriteOwner=Window.GetWindow(this);
-        if(_groupWriteOwner is not null) _groupWriteOwner.Closing+=ProtectGroupWrite;
+        if(_closed || !IsLoaded || !_mutating || !ReferenceEquals(scope,_scope) || !HasGroupWriteSnapshot(scope) ||
+            _scopedBasis is not { } basis || Window.GetWindow(this) is not { } owner)
+            throw new InvalidOperationException("Снимок или окно КС-3 изменились.");
+        _groupWriteOwner=owner;
+        owner.Closing+=ProtectGroupWrite;
         try
         {
             var command=await Task.Run(()=>build(basis));
-            if(_closed || !ReferenceEquals(scope,_scope) || !HasGroupWriteSnapshot(scope))
-                throw new InvalidOperationException("Снимок КС-3 изменился.");
+            // Preparation can yield to navigation. Never dispatch against a detached
+            // tree or a different window whose closing is not guarded by this intent.
+            if(_closed || !IsLoaded || !_mutating || !ReferenceEquals(Window.GetWindow(this),owner) ||
+                !ReferenceEquals(scope,_scope) || !HasGroupWriteSnapshot(scope))
+                throw new InvalidOperationException("Снимок или окно КС-3 изменились.");
             var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
             _pendingScopedGroup=prepared;
             var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(_groupSession,basis.Epoch,
