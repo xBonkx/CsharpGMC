@@ -28,7 +28,8 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.DoesNotContain("MaterialsRebuild", equalBranch);
         Assert.Contains("_scopedMaterialsCells = scoped.Cells;", route);
         Assert.Contains("_scopedMaterialsArticles = scoped.Articles;", route);
-        Assert.Contains("schema32Fixture: true, includeTransportNote: true", route);
+        Assert.Contains("ReadDirectOwned(conn, tx, contract, kind, token,", route);
+        Assert.Contains("includeTransportNote: true", route);
         var materials = Source("EstimateView.Materials.cs");
         var click = materials[materials.IndexOf("private async void MatTileTrans_Click", StringComparison.Ordinal)..];
         var owned = click.IndexOf("await EditScopedMaterialsTransportAsync();", StringComparison.Ordinal);
@@ -42,6 +43,12 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("SqlServerCostOperations.ReadSupplierCosts(conn, tx, contract, false, ct)", scoped);
         Assert.Contains("SqlTotalsArticleCommand.CreateOwnedTransport(nonce, original", scoped);
         Assert.Contains("await SubmitScopedEstimateAsync", scoped);
+        Assert.Contains("original.LegalHasActs ?", scoped);
+        Assert.Contains("dialog.PreserveCalculationNote", scoped);
+        var dialog = Source("CostTransportDialog.cs");
+        Assert.Contains("_customer.Text == initialCustomerText", dialog);
+        Assert.Contains("unchangedCost ? current.Cost", dialog);
+        Assert.Contains("CalculationNote = current.Note", dialog);
         Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
         Assert.DoesNotContain("SqlServerCostOperations.SaveTransport", scoped);
         Assert.True(scoped.IndexOf("if (!Current()) throw", StringComparison.Ordinal) <
