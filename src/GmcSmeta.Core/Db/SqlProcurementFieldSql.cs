@@ -74,16 +74,26 @@ internal static class SqlProcurementFieldSql
                 " DROP TABLE " + SqlProcurementFieldBatch.TableName + ";"
             : mutation;
         using var reader = cmd.ExecuteReader();
+        var witness = new SqlNativeValueWitness();
         return new SqlWriteReceipt(intent, Actual());
 
-        SqlWriteValue Value(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
         IEnumerable<SqlWriteAppliedChange> Actual()
         {
+            var index = 0;
             while (reader.Read())
             {
                 var id = SqlInteger.ReadInt64(reader, 0);
-                yield return new(new(SqlWriteEntity.Procurement, id, column), Value(1), Value(2));
-                if (stage) yield return new(new(SqlWriteEntity.Procurement, id, companion!), Value(3), Value(4));
+                while (index < originals.Count && originals[index].ProcurementId < id) index++;
+                if (index >= originals.Count || originals[index].ProcurementId != id)
+                    throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+                var (change, stageChange) = SqlProcurementFieldCommand.Changes(intent, originals[index], index);
+                index++;
+                if (!witness.Matches(reader, 1, change.Expected) || !witness.Matches(reader, 2, change.Desired) ||
+                    stageChange is not null && (!witness.Matches(reader, 3, stageChange.Expected) ||
+                        !witness.Matches(reader, 4, stageChange.Desired)))
+                    throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+                yield return new(change.Target, change.Expected, change.Desired);
+                if (stageChange is not null) yield return new(stageChange.Target, stageChange.Expected, stageChange.Desired);
             }
             if (reader.NextResult()) throw new InvalidDataException("Unexpected procurement evidence.");
         }
@@ -105,6 +115,7 @@ internal static class SqlProcurementFieldSql
             throw new InvalidOperationException("Exact bounded order readback required.");
         // Keep each physical read below the provider bound, with one shared
         // expected set. Every batch is inside the same caller transaction.
+        var witness = new SqlNativeValueWitness();
         foreach (var batch in keys.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
         {
             using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
@@ -130,7 +141,7 @@ internal static class SqlProcurementFieldSql
                 {
                     var target = new SqlWriteTarget(SqlWriteEntity.Procurement, id, fields[i]);
                     if (!expected.Remove(target, out var desired)) continue;
-                    if (!desired.Equals(SqlWriteValue.From(reader.IsDBNull(i + 1) ? null : reader.GetValue(i + 1))))
+                    if (!witness.Matches(reader, i + 1, desired))
                         throw new InvalidDataException("Сохранённые реквизиты заказа / оплаты отличаются от операции.");
                 }
             }

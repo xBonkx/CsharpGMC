@@ -100,6 +100,7 @@ internal static class SqlNoteWriteSql
         }
         command.CommandText = sql.ToString();
         using var reader = command.ExecuteReader();
+        var witness = new SqlNativeValueWitness();
         return new SqlWriteReceipt(intent, Actual());
 
         IEnumerable<SqlWriteAppliedChange> Actual()
@@ -117,16 +118,31 @@ internal static class SqlNoteWriteSql
                         throw new InvalidOperationException("Incomplete actual receipt.");
                     var ordinal = SqlPlainPositionRead.EstimateNoteBeforeOrdinal;
                     budget.Charge(reader, ordinal);
-                    yield return new(new(SqlWriteEntity.Position, original.PositionId, field),
-                        SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal)), actual.OriginalNote);
+                    var change = intent.Changes.Single();
+                    if (!witness.Matches(reader, ordinal, change.Expected) || !change.Desired.Equals(actual.OriginalNote))
+                        throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+                    yield return new(change.Target, change.Expected, change.Desired);
                 }
                 if (reader.Read()) throw new InvalidDataException("Ambiguous note receipt.");
             }
             else
+            {
+                var index = 0;
                 while (reader.Read())
-                    yield return new(new(SqlWriteEntity.Position, reader.GetInt64(0), field),
-                        SqlWriteValue.From(reader.IsDBNull(1) ? null : reader.GetValue(1)),
-                        SqlWriteValue.From(reader.IsDBNull(2) ? null : reader.GetValue(2)));
+                {
+                    var id = reader.GetInt64(0);
+                    // Missing rows must remain incomplete receipts, not an
+                    // apparent conflict on the next otherwise valid row.
+                    while (index < intent.Changes.Count && intent.Changes[index].Target.Id < id) index++;
+                    if (index >= intent.Changes.Count)
+                        throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+                    var change = intent.Changes[index++];
+                    if (change.Target != new SqlWriteTarget(SqlWriteEntity.Position, id, field) ||
+                        !witness.Matches(reader, 1, change.Expected) || !witness.Matches(reader, 2, change.Desired))
+                        throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+                    yield return new(change.Target, change.Expected, change.Desired);
+                }
+            }
             if (reader.NextResult()) throw new InvalidDataException("Unexpected guarded note mutation result.");
         }
     }

@@ -304,4 +304,53 @@ public sealed class SqlWriteReceiptTests
         Assert.Throws<ArgumentException>(() => SqlWriteBinaryCodec.TextSize(new string('x', 1_000_001)));
     }
 
+
+    [Fact]
+    public void NativeWitnessComparesLongTextExactlyIncludingFinalChunkAndNull()
+    {
+        using var table = new System.Data.DataTable();
+        table.Columns.Add("text", typeof(string));
+        var text = new string('Ж', SqlNativeValueWitness.TextChunkChars * 3) + "😀 ";
+        table.Rows.Add(text);
+        table.Rows.Add(text[..^1] + "X");
+        table.Rows.Add("");
+        table.Rows.Add(DBNull.Value);
+        table.Rows.Add(text + new string('x', 8192));
+        using var reader = table.CreateDataReader();
+        var witness = new SqlNativeValueWitness();
+        Assert.True(reader.Read());
+        Assert.True(witness.Matches(reader, 0, SqlWriteValue.From(text)));
+        Assert.False(witness.Matches(reader, 0, SqlWriteValue.From(text.TrimEnd())));
+        Assert.True(reader.Read());
+        Assert.False(witness.Matches(reader, 0, SqlWriteValue.From(text)));
+        Assert.True(reader.Read());
+        Assert.True(witness.Matches(reader, 0, SqlWriteValue.From("")));
+        Assert.False(witness.Matches(reader, 0, SqlWriteValue.From(null)));
+        Assert.True(reader.Read());
+        Assert.True(witness.Matches(reader, 0, SqlWriteValue.From(null)));
+        Assert.False(witness.Matches(reader, 0, SqlWriteValue.From("")));
+        Assert.True(reader.Read());
+        Assert.False(witness.Matches(reader, 0, SqlWriteValue.From(text)));
+    }
+
+    [Fact]
+    public void NativeWitnessDoesNotCoerceNumericOrDateEvidence()
+    {
+        using var table = new System.Data.DataTable();
+        table.Columns.Add("number", typeof(double));
+        table.Columns.Add("id", typeof(long));
+        table.Columns.Add("date", typeof(DateTime)).DateTimeMode = System.Data.DataSetDateTime.Unspecified;
+        var date = new DateTime(2026, 12, 15);
+        table.Rows.Add(2.00000000001d, 42L, date);
+        using var reader = table.CreateDataReader();
+        Assert.True(reader.Read());
+        var witness = new SqlNativeValueWitness();
+        Assert.True(witness.Matches(reader, 0, SqlWriteValue.From(2.00000000001d)));
+        Assert.False(witness.Matches(reader, 0, SqlWriteValue.From(2d)));
+        Assert.True(witness.Matches(reader, 1, SqlWriteValue.From(42L)));
+        Assert.False(witness.Matches(reader, 1, SqlWriteValue.From(42)));
+        Assert.True(witness.Matches(reader, 2, SqlWriteValue.From(date)));
+        Assert.False(witness.Matches(reader, 2, SqlWriteValue.From(DateTime.SpecifyKind(date, DateTimeKind.Utc))));
+    }
+
 }

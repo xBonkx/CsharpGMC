@@ -287,7 +287,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("intent.Changes.ToDictionary(c => c.Target, c => c.Desired)", sql);
         Assert.Contains("p.id=r.id AND p.position_id=r.position_id", sql);
         Assert.Contains("expected.Remove(target, out var desired)", sql);
-        Assert.Contains("!desired.Equals(SqlWriteValue.From(", sql);
+        Assert.Contains("!witness.Matches(reader, i + 1, desired)", sql);
         Assert.Contains("rows != batch.Length || reader.NextResult()", sql);
         Assert.Contains("if (expected.Count != 0)", sql);
         Assert.Contains("keys.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", sql);
