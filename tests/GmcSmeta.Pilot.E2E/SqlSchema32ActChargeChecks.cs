@@ -1728,8 +1728,18 @@ internal static class SqlSchema32ActChargeChecks
         ExtraApplied(literalRedo.CreateInverse(session,literalRedoAck,Guid.NewGuid()));
         SqlActExtraCommand.Original LinkedExtraQuantityBasis()=>Await(
             SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],extraActId,sectionId,captureQuantityGraph:true));
+        var linkedSourceBefore=LinkedExtraQuantityBasis();
+        var linkedSourceStale=SqlActExtraCommand.SetQuantity(nonce,linkedSourceBefore,extraId,0m,
+            Guid.NewGuid(),session,"@"+annexMissing+"+3");
+        var linkedSourceChange=Quantity(Await(SqlActQuantityCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],extraActId,[annexMissing])),1m,peer);
+        var linkedSourceAck=LinkedApply(linkedSourceChange);
+        Check(ExtraWrite(linkedSourceStale).State==SqlWriteExecutionState.Rejected,
+            "Linked extra accepted changed source quantity.");
+        LinkedApply(linkedSourceChange.CreateInverse(peer,linkedSourceAck,Guid.NewGuid()));
         var linkedPrivateBefore=LinkedExtraQuantityBasis();
-        var linkedPrivateFormula="@"+annexMissing+"*0+3";
+        Check(linkedPrivateBefore.Digest==linkedSourceBefore.Digest,"Linked source restoration changed baseline.");
+        var linkedPrivateFormula="@"+annexMissing+"+3";
         var linkedPrivate=SqlActExtraCommand.SetQuantity(nonce,linkedPrivateBefore,extraId,0m,
             Guid.NewGuid(),session,linkedPrivateFormula);
         var linkedPrivateStale=SqlActExtraCommand.SetQuantity(nonce,linkedPrivateBefore,extraId,0m,
