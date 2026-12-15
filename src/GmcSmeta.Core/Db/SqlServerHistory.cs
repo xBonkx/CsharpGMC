@@ -54,17 +54,18 @@ public static class SqlServerHistory
         throw new InvalidOperationException("Документ изменился при чтении истории. Откройте её повторно.");
     }
 
-    internal static HistorySnapshot ReadOwnedSchema32OnWorker(string connectionString, string nonce,
+    internal static (HistorySnapshot Snapshot, SqlWriteFeedCursor Cursor) ReadOwnedSchema32OnWorker(string connectionString, string nonce,
         long? contractId, SqlWriteFeedCursor? displayed, int limit = Limit, CancellationToken token = default)
     {
         ValidateLimit(limit);
         token.ThrowIfCancellationRequested();
         return SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
         {
-            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            return contractId is long id
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var snapshot = contractId is long id
                 ? ReadDocumentProjection(conn, tx, id, limit, ct)
                 : new HistorySnapshot(null, List(conn, null, limit, ct, tx));
+            return (snapshot, cursor);
         }, token);
     }
 
