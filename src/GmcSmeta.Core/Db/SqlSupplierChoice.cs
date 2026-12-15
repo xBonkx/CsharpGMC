@@ -99,6 +99,12 @@ public sealed class SqlSupplierChoice
         if (choices.Count == 0) return;
         if (choices.Count > SqlProcurementFieldCommand.MaxOwnedPositions + 1)
             throw new ArgumentException("Supplier choice budget exceeded.");
+        foreach (var batch in choices.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            RequireBatch(conn, tx, batch);
+    }
+
+    private static void RequireBatch(SqlConnection conn, SqlTransaction tx, IReadOnlyList<SqlSupplierChoice> choices)
+    {
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         var parameters = new string[choices.Count];
         for (var i = 0; i < choices.Count; i++)
