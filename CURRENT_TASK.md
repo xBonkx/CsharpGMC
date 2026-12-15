@@ -1,3 +1,5 @@
+16.12.2026, 02:30-A — S-01 PARTIAL: R52.04, R36.06, R53.04, R58.06. 134/134 адресных xUnit, 0 пропусков. App.Checks cross-target 103 предупреждения/0 ошибок, Pilot.E2E Release 1 предупреждений/0 ошибок, не запускался. Не выполнялись живые SQL/WPF, нагрузка, cutover, выпуск. Context7 quota, официальные Microsoft Learn сверены. [Результаты и остаток](docs/S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026, 02:15 — GRID-UNIFY-01.05/.07 PARTIAL: повторный Ctrl+F выделяет текущий запрос, активный редактор не перехватывается. 7/7 модельных, 54/54 xUnit, App.Checks cross-target 0 ошибок; живой WPF/SQL и выпуск не выполнялись. [GRID TODO](docs/GRID_UNIFY_TODO_20261213.md).
 
 16.12.2026, 02:16 — S-01 PARTIAL: R09.05, R62.01. 45/45 адресных xUnit, 0 пропусков. App.Checks cross-target 103 предупреждения/0 ошибок, Pilot.E2E Release 1 предупреждений/0 ошибок, не запускался. Не выполнялись живые SQL/WPF, нагрузка, cutover, выпуск. Context7 quota, официальные Microsoft Learn сверены. [Результаты и остаток](docs/S1_REMAINING_STEPS_20261214.md).

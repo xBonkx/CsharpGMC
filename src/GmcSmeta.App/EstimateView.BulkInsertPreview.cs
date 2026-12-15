@@ -104,12 +104,23 @@ public partial class EstimateView
     {
         if (!receipt.Saved || receipt.CellBefore is null || receipt.CellAfter is null ||
             receipt.CellBaseline?.ContractId != _contractId || receipt.Revision != _serverRevision)
-            throw new InvalidOperationException("Не получен подтверждённый снимок вставки. Требуется сверка SQL.");
-        AcceptMoveReceipt(receipt);
-        if (_bulkInsertPreview is not { } batch) return;
-        var map = MapBulkInsertIds(batch.Rows, receipt.InsertedPositionIds);
-        if (!receipt.Saved || map is null || map.Values.Any(RowViewIndex.ByPositionId.ContainsKey))
+        {
+            ForgetAmbiguousDraftHistory();
+            throw new InvalidOperationException("Не получён подтверждённый снимок вставки. Требуется сверка SQL.");
+        }
+
+        var batch = _bulkInsertPreview;
+        var map = batch is null ? null : MapBulkInsertIds(batch.Rows, receipt.InsertedPositionIds);
+        if (batch is not null && (map is null || map.Values.Any(RowViewIndex.ByPositionId.ContainsKey)))
+        {
+            ForgetAmbiguousDraftHistory();
             throw new InvalidOperationException("Вставка подтверждена не полностью: список новых ID не совпадает.");
+        }
+
+        // Do not advance the baseline or queue Undo before the published drafts
+        // have a complete receipt. Reconcile a rejected ACK without replaying it.
+        AcceptMoveReceipt(receipt);
+        if (batch is null || map is null) return;
         batch.ServerIds = map;
         await FlushDraftEditsUnderLockAsync(batch.Buffered, id => map[id]);
     }

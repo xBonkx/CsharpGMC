@@ -244,6 +244,7 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var nonce = _scopedReadNonce;
         var displayed = _scopedCursor;
+        var summaryBasis = _summaryFeedBasis;
         var observed = _summaryFeedObserved;
         var visit = _summaryFeedVisit;
         var document = _estimate;
@@ -261,6 +262,7 @@ public partial class EstimateView
         _summaryRevision = "";
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryNumbers = null;
+        _scopedSummarySuppliers = null;
         _scopedSummaryArticles = null;
         _scopedSummaryTransfer = null;
         SummaryUpdateTransferButton();
@@ -279,10 +281,7 @@ public partial class EstimateView
                         throw new InvalidOperationException("Сначала обновите документ S-01.");
                     var scopedData = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
                     {
-                        var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(displayed, observed);
-                        var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, recoveryBasis);
-                        if (observed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(observed))
-                            throw new SqlWriteDependencyException("Изменилось поколение истории сводной S-01.");
+                        var checkpoint = CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed);
                         var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct);
                         return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
                     }, token);
@@ -318,6 +317,7 @@ public partial class EstimateView
             {
                 if (_visibleEstimateMode != "summary" || expected != _serverRevision ||
                     visit != _summaryFeedVisit || !ReferenceEquals(document, _estimate) ||
+                    !ReferenceEquals(summaryBasis, _summaryFeedBasis) ||
                     !ReferenceEquals(observed, _summaryFeedObserved) ||
                     !ReferenceEquals(displayed, _scopedCursor) ||
                     snapshot.Cursor?.IsCompletedContinuationOf(displayed) != true ||

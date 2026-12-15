@@ -394,7 +394,7 @@ internal static class SqlWriteSchemaReview
             ("agreement_files","id",8,false), ("agreement_files","agreement_id",8,false),
             ("agreement_files","role",64,false), ("agreement_files","original_name",510,false),
             ("agreement_files","file_address",4000,false), ("agreement_files","sha256",32,false),
-            ("agreement_files","signed",1,false),
+            ("agreement_files","signed",1,false), ("agreement_files","created_utc",8,false),
             ("change_log","id",8,false), ("change_log","user",128,false),
             ("change_log","entity",64,false), ("change_log","action",64,false),
             ("change_log","details",-1,false), ("change_log","entity_id",8,true),
@@ -403,8 +403,11 @@ internal static class SqlWriteSchemaReview
             if (byName.TryGetValue((required.Table,required.Column), out var column) &&
                 (column.Length != required.Length || column.Nullable != required.Nullable))
                 blockers.Add("Unreviewed length/nullability: " + required.Table + "." + required.Column);
-        if (byName.TryGetValue(("contracts","locked_at"), out var lockTime) && lockTime.Scale != 7)
-            blockers.Add("Unreviewed datetime2 precision: contracts.locked_at");
+        // Preserve the reviewed fractional scale even for datetime2(5/6),
+        // which occupies the same width as the declared datetime2(7).
+        foreach (var key in new[] { ("contracts","locked_at"), ("agreement_files","created_utc") })
+            if (byName.TryGetValue(key, out var time) && time.Scale != 7)
+                blockers.Add("Unreviewed datetime2 precision: " + key.Item1 + "." + key.Item2);
         foreach (var key in new[] { ("positions","note"), ("positions","formulas") })
             if (byName.TryGetValue(key, out var column) && column.Length != -1)
                 blockers.Add("Unreviewed text capacity: " + key.Item1 + "." + key.Item2);

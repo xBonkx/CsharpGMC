@@ -13,10 +13,31 @@ public partial class EstimateView
         ScopedStructureContextReady(snapshot) && ScopedOrderViewReady && CommandSelectionCurrent(selection) &&
         selection.Count > 0 && selection.All(row => !row.IsSystem && !row.IsAreaSummary && row.Id > 0);
 
-    private async Task MoveScopedPositionBlockAsync(long[] roots, long target, long? after,
-        EditableEstimateRow[] selection)
+    // The picker pumps the dispatcher. Pin the displayed and observed feeds,
+    // the same editor/window, and the exact selected rows, not their IDs alone.
+    private Func<bool>? CaptureScopedPositionTransferOwner(EditableEstimateRow[] selection)
     {
-        if (_estimate is not { } snapshot || !CanStartScopedPositionTransfer(selection)) return;
+        if (!CanStartScopedPositionTransfer(selection) || _estimate is not { } snapshot ||
+            _scopedCursor is not { IsPartial: false } cursor || _scopedReadNonce is not { } nonce ||
+            _scopedStructureIdentity is not { } identity || Window.GetWindow(this) is not { } window)
+            return null;
+        var observed = _scopedFeedCursor;
+        if (observed is not null && !observed.IsCompletedContinuationOf(cursor)) return null;
+        var connection = _sqlConnectionString;
+        var session = _scopedSession;
+        return () => !_detached && IsLoaded && IsVisible && IsEnabled &&
+            ReferenceEquals(window, Window.GetWindow(this)) &&
+            session == _scopedSession && nonce == _scopedReadNonce &&
+            connection == _sqlConnectionString && identity == _scopedStructureIdentity &&
+            ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(observed, _scopedFeedCursor) &&
+            ReferenceEquals(snapshot, _estimate) && CommandSelectionCurrent(selection);
+    }
+
+    private async Task MoveScopedPositionBlockAsync(long[] roots, long target, long? after,
+        EditableEstimateRow[] selection, Func<bool>? ownerCurrent = null)
+    {
+        ownerCurrent ??= CaptureScopedPositionTransferOwner(selection);
+        if (ownerCurrent is null || !ownerCurrent() || _estimate is not { } snapshot) return;
         try
         {
             if (!selection.Select(row => (long)(row.Source.ParentPositionId ?? row.Id)).ToHashSet().SetEquals(roots))
@@ -24,9 +45,10 @@ public partial class EstimateView
             var original = SqlPositionTransferOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot);
             var command = SqlPositionTransferCommand.CreateOwnedSchema32(_scopedReadNonce!, original,
                 Guid.NewGuid(), _scopedSession, Guid.NewGuid(), roots, target, after);
-            if (!ReferenceEquals(snapshot, _estimate) || !CanStartScopedPositionTransfer(selection))
-                throw new SqlWriteDependencyException("Смета или выделение изменились. Повторите перенос.");
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            if (!ownerCurrent() || !CanStartScopedPositionTransfer(selection))
+                throw new SqlWriteDependencyException("Перенос не отправлен: смета или выделение изменились.");
+            await SubmitScopedEstimateAsync(prepared,
                 "Перенос позиций", "system_id", string.Join(", ", selection.Select(row => row.Name)),
                 recoveryPositions: roots);
         }
@@ -37,7 +59,7 @@ public partial class EstimateView
     {
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || _estimate is not { } snapshot) return;
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-        if (!CanStartScopedPositionTransfer(selection)) return;
+        if (CaptureScopedPositionTransferOwner(selection) is not { } ownerCurrent) return;
         var roots = selection.OrderBy(row => row.SortKey)
             .Select(row => (long)(row.Source.ParentPositionId ?? row.Id)).Distinct().ToArray();
         var moving = roots.ToHashSet();
@@ -47,11 +69,33 @@ public partial class EstimateView
             .Select(row => ((long)row.SystemId, row.Name)).ToArray();
         if (targets.Length == 0) return;
         var picker = new SectionPickerDialog(targets) { Owner = Window.GetWindow(this) };
-        if (picker.ShowDialog() != true || picker.SelectedSectionId is not long target ||
-            !targets.Any(item => item.Item1 == target) || !ReferenceEquals(snapshot, _estimate) ||
-            !CanStartScopedPositionTransfer(selection)) return;
+        // Reject hide/show or detach/reattach even if the same editor and rows
+        // are back by the time the dialog returns.
+        var hidden = false;
+        void TrackVisibility(object sender, DependencyPropertyChangedEventArgs args)
+        {
+            if (!IsVisible) hidden = true;
+        }
+        void TrackUnload(object sender, RoutedEventArgs args) => hidden = true;
+        bool? accepted;
+        IsVisibleChanged += TrackVisibility;
+        Unloaded += TrackUnload;
+        try { accepted = picker.ShowDialog(); }
+        finally
+        {
+            Unloaded -= TrackUnload;
+            IsVisibleChanged -= TrackVisibility;
+        }
+        if (accepted != true || picker.SelectedSectionId is not long target ||
+            !targets.Any(item => item.Item1 == target)) return;
+        if (hidden || !ownerCurrent() || !CanStartScopedPositionTransfer(selection))
+        {
+            if (IsLoaded && IsVisible && !_detached)
+                SetStatus("Перенос не отправлен: смета или выделение изменились.", true);
+            return;
+        }
         var last = snapshot.Rows.LastOrDefault(row => !row.IsSystem && row.ParentPositionId is null &&
             row.SystemId == target && !moving.Contains(row.Id));
-        await MoveScopedPositionBlockAsync(roots, target, last?.Id, selection);
+        await MoveScopedPositionBlockAsync(roots, target, last?.Id, selection, ownerCurrent);
     }
 }

@@ -56,6 +56,23 @@ public partial class EstimateView
         return new(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers);
     }
 
+    private static SqlFeedSnapshot.OwnedProjectionCheckpoint CaptureSummaryRecoveryCheckpoint(
+        SqlConnection conn, SqlTransaction tx, CancellationToken token, SqlWriteFeedCursor displayed,
+        SqlWriteFeedCursor? summaryBasis, SqlWriteFeedCursor? observed)
+    {
+        // The estimate owner, the Summary's last full display (even after
+        // revocation), and its later no-op observation must agree on the
+        // generation. The newest proves the forward floor, never retention.
+        var newestDisplay = SqlFeedSnapshot.RequireRecoveryBasis(displayed, summaryBasis);
+        var newest = SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed);
+        var oldestDisplay = summaryBasis is not null && summaryBasis.Version < displayed.Version
+            ? summaryBasis : displayed;
+        // No cache kinds: recovery always reads the full projection and tests
+        // the oldest displayed version against retention in that same Snapshot.
+        return SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, token,
+            displayed: oldestDisplay, probeCursor: newest);
+    }
+
     private void PublishLoadedSummary(CostSummaryData data, PreparedSummaryProjection prepared, string revision,
         CellWriteBaseline? baseline, SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner,
         OwnedSummarySnapshot? owned = null, IReadOnlySet<string>? kinds = null)

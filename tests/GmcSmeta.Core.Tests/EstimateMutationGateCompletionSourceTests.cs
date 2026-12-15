@@ -179,7 +179,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var cells = Source("EstimateView.Cells.cs");
         var reload = Source("EstimateView.xaml.cs");
         Assert.Contains("MapBulkInsertIds(batch.Rows, receipt.InsertedPositionIds)", draft);
-        Assert.Contains("if (!receipt.Saved || map is null", draft);
+        Assert.Contains("if (batch is not null && (map is null", draft);
         Assert.Contains("batch.ServerIds = map;", draft);
         Assert.Contains("await FlushDraftEditsUnderLockAsync(batch.Buffered, id => map[id]);", draft);
         Assert.Contains("CellEditRecoveryLedger.ResolveDraft(draftEdit", draft);
@@ -230,6 +230,24 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var delete = Source("EstimateView.DraftDelete.cs");
         Assert.Contains("realIds, revision, baseline", delete);
         Assert.Contains("AcceptMoveReceipt(result)", delete);
+    }
+
+    [Fact]
+    public void BulkInsertRejectsIncompleteIdentityBeforePublishingBaselineOrUndo()
+    {
+        var source = Source("EstimateView.BulkInsertPreview.cs");
+        var start = source.IndexOf("private async Task AcceptBulkInsertReceiptAsync(", StringComparison.Ordinal);
+        var end = source.IndexOf("private async Task FlushDraftEditsUnderLockAsync(", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var body = source[start..end];
+        var snapshot = body.IndexOf("receipt.CellBaseline?.ContractId != _contractId", StringComparison.Ordinal);
+        var map = body.IndexOf("MapBulkInsertIds(batch.Rows, receipt.InsertedPositionIds)", StringComparison.Ordinal);
+        var reject = body.IndexOf("map.Values.Any(RowViewIndex.ByPositionId.ContainsKey)", StringComparison.Ordinal);
+        var publish = body.IndexOf("AcceptMoveReceipt(receipt);", StringComparison.Ordinal);
+        var flush = body.IndexOf("await FlushDraftEditsUnderLockAsync(", StringComparison.Ordinal);
+        Assert.True(snapshot >= 0 && map > snapshot && reject > map && publish > reject && flush > publish);
+        Assert.Contains("ForgetAmbiguousDraftHistory();", body[reject..publish]);
+        Assert.Contains("throw new InvalidOperationException", body[reject..publish]);
     }
 
     [Fact]

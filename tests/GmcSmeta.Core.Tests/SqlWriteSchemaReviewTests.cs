@@ -59,12 +59,13 @@ public sealed class SqlWriteSchemaReviewTests
                 ("attachments","is_primary") or ("agreement_files","signed") => (1,false),
                 ("agreement_files","file_address") => (4000,false),
                 ("agreement_files","sha256") => (32,false),
+                ("agreement_files","created_utc") => (8,false),
                 ("change_log","entity_id") or ("change_log","contract_id") or ("change_log","object_id") => (8,true),
                 _ when c.Table=="act_lines" => (8,false),
                 _ when c.Type == "float" => (8,true),
                 _ => (-1,false)
             };
-            return new Column(c.Table,c.Column,c.Type,shape.Item1,c.Type=="float"?53:0,c.Table=="contracts" && c.Column=="locked_at"?7:0,shape.Item2,false,false,null,false);
+            return new Column(c.Table,c.Column,c.Type,shape.Item1,c.Type=="float"?53:0,(c.Table,c.Column) is ("contracts","locked_at") or ("agreement_files","created_utc") ? 7 : 0,shape.Item2,false,false,null,false);
         }).ToArray();
     }
 
@@ -106,6 +107,20 @@ public sealed class SqlWriteSchemaReviewTests
         Assert.Contains(message + ": objects.archived_on", Assess(Healthy(),columns,Composite(),Keys(),[]));
         Assert.Throws<InvalidOperationException>(() =>
             RequireSyntheticInstallShape(new Report(Healthy(),columns,Composite(),Keys(),[],[])));
+    }
+
+    [Theory]
+    [InlineData(true, 7, 8, "Unreviewed length/nullability")]
+    [InlineData(false, 6, 8, "Unreviewed datetime2 precision")]
+    [InlineData(false, 4, 7, "Unreviewed length/nullability")]
+    public void SignedAgreementFileReviewRequiresExactCreatedUtcShape(bool nullable, int scale, int length, string message)
+    {
+        var columns = Columns().Select(c => (c.Table,c.Name) == ("agreement_files","created_utc")
+            ? c with { Nullable = nullable, Scale = scale, Length = length } : c).ToArray();
+
+        Assert.Contains(message + ": agreement_files.created_utc", Assess(Healthy(), columns, Composite(), Keys(), []));
+        Assert.Throws<InvalidOperationException>(() =>
+            RequireSyntheticInstallShape(new Report(Healthy(), columns, Composite(), Keys(), [], [])));
     }
 
     [Fact]

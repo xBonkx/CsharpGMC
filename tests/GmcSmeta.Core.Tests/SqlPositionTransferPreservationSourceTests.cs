@@ -3,6 +3,40 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlPositionTransferPreservationSourceTests
 {
     [Fact]
+    public void TransferPickerPinsOwnerAndCursorUntilSharedFifoSubmission()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedPositionTransfer.cs"));
+        var route = source[source.IndexOf("private async Task MoveScopedPositionsFromPickerAsync()", StringComparison.Ordinal)..];
+        var capture = route.IndexOf("CaptureScopedPositionTransferOwner(selection)", StringComparison.Ordinal);
+        var modal = route.IndexOf("picker.ShowDialog()", StringComparison.Ordinal);
+        var check = route.IndexOf("!ownerCurrent()", StringComparison.Ordinal);
+        var relay = route.IndexOf("MoveScopedPositionBlockAsync(roots, target, last?.Id, selection, ownerCurrent)", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && modal > capture && check > modal && relay > check);
+        Assert.Contains("IsVisibleChanged += TrackVisibility", route[..modal]);
+        Assert.Contains("Unloaded += TrackUnload", route[..modal]);
+        Assert.Contains("Unloaded -= TrackUnload", route[modal..check]);
+        Assert.Contains("IsVisibleChanged -= TrackVisibility", route[modal..check]);
+        Assert.Contains("if (!IsVisible) hidden = true;", route);
+        Assert.Contains("if (hidden || !ownerCurrent()", route);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", source);
+        Assert.Contains("ReferenceEquals(observed, _scopedFeedCursor)", source);
+        Assert.Contains("observed.IsCompletedContinuationOf(cursor)", source);
+        Assert.Contains("ReferenceEquals(window, Window.GetWindow(this))", source);
+        Assert.Contains("session == _scopedSession && nonce == _scopedReadNonce", source);
+        Assert.Contains("connection == _sqlConnectionString && identity == _scopedStructureIdentity", source);
+        Assert.Contains("ReferenceEquals(snapshot, _estimate) && CommandSelectionCurrent(selection)", source);
+        var prepared = source.IndexOf("var prepared = SqlWriteExecutor.Prepare(command.Intent, command);", StringComparison.Ordinal);
+        var finalGuard = source.IndexOf("if (!ownerCurrent() || !CanStartScopedPositionTransfer(selection))", prepared, StringComparison.Ordinal);
+        var fifo = source.IndexOf("await SubmitScopedEstimateAsync(prepared,", finalGuard, StringComparison.Ordinal);
+        Assert.True(prepared >= 0 && finalGuard > prepared && fifo > finalGuard);
+        Assert.Contains("recoveryPositions: roots", source[fifo..]);
+        Assert.DoesNotContain("ExecutePrepared", source);
+    }
+
+    [Fact]
     public void TransferPreservesNativeFormulaAndOriginsForTheExactChangedRowsAfterAudit()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);

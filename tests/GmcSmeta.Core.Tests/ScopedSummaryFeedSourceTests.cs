@@ -96,6 +96,24 @@ public sealed class ScopedSummaryFeedSourceTests
     }
 
     [Fact]
+    public void ExplicitSummaryRecoveryRetainsRevokedDisplayFloorAndRechecksBothObservations()
+    {
+        var summary = Source("EstimateView.CostSummary.cs");
+        Assert.Contains("var summaryBasis = _summaryFeedBasis;", summary);
+        Assert.Contains("!ReferenceEquals(summaryBasis, _summaryFeedBasis)", summary);
+        Assert.Contains("CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed)", summary);
+
+        var feed = Source("EstimateView.ScopedSummaryFeed.cs");
+        var recovery = feed[feed.IndexOf("private static SqlFeedSnapshot.OwnedProjectionCheckpoint CaptureSummaryRecoveryCheckpoint", StringComparison.Ordinal)..
+            feed.IndexOf("private void PublishLoadedSummary", StringComparison.Ordinal)];
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(displayed, summaryBasis)", recovery);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed)", recovery);
+        Assert.Contains("summaryBasis.Version < displayed.Version", recovery);
+        Assert.Contains("displayed: oldestDisplay, probeCursor: newest", recovery);
+        Assert.DoesNotContain("probeKinds:", recovery);
+    }
+
+    [Fact]
     public void TabSwitchCancelsOnlyTheRetiredScopedOwnerEvenIfTheTimerKeepsRunning()
     {
         var feed = Source("EstimateView.ScopedFeed.cs");
