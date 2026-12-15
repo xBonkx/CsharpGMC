@@ -180,7 +180,7 @@ internal static class SqlWriteJournalChecks
         Pass("journal_rejects_empty_and_oversized_receipt_before_client_payload_allocation");
 
         // A correct receipt with a malformed, empty or oversized invalidation
-        // cannot become confirmed evidence. SQL returns only bounded evidence.
+        // cannot become confirmed evidence. SQL computes only a bounded digest.
         foreach (var size in new[] { 0, SqlWriteReceiptCodec.MaxPayloadBytes + 1, 88 })
         {
             var corrupt = Intent("pending note", "malformed notification");

@@ -100,7 +100,7 @@ public static partial class SqlServerProcurement
             SheetCandidate? candidate = null;
             if (row.PositionId is long explicitId)
             {
-                if (!byId.TryGetValue(explicitId, out candidate) ||
+                if (explicitId <= 0 || !byId.TryGetValue(explicitId, out candidate) ||
                     SheetKey(candidate.System, candidate.Name, candidate.Unit, candidate.Quantity) != key)
                 {
                     result.Add(Block("ID не найден в договоре или реквизиты позиции отличаются.", explicitId));
@@ -285,6 +285,12 @@ public static partial class SqlServerProcurement
         var ids = decisions.Where(d => d.PositionId.HasValue)
             .Select(d => d.PositionId!.Value).ToHashSet();
         var targets = snapshot.Candidates.Where(c => ids.Contains(c.Id)).OrderBy(c => c.Id).ToArray();
+        // A blocked sheet is diagnostic only. Its rejected explicit IDs
+        // may not exist in this contract, so never include them in a SQL
+        // native proof or resolve suppliers for a non-writable plan.
+        if (decisions.Any(d => d.State == "BLOCKED"))
+            return new OwnedSheetPlan(contractId, cursor, rows, Array.AsReadOnly(decisions.ToArray()),
+                Array.AsReadOnly(targets), [], "");
         var byId = targets.ToDictionary(c => c.Id);
         var names = decisions.Where(d => d.State == "READY" && d.PositionId is long id &&
                 string.IsNullOrWhiteSpace(byId[id].Supplier))

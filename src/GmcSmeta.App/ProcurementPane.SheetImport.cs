@@ -311,7 +311,16 @@ public partial class ProcurementPane
         {
             var nr = row.FirstCell().Address.RowNumber;
             var name = Get(nr, "name");
-            if (string.IsNullOrWhiteSpace(name)) continue;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                // A gap is harmless; a partly populated input row is not.
+                // Never drop a position ID or invoice from a reviewed sheet.
+                if (columns.Values.Any(col =>
+                    sheet.Cell(nr, col).HasFormula ||
+                    !string.IsNullOrWhiteSpace(sheet.Cell(nr, col).GetString())))
+                    throw new FormatException($"Строка {nr}: отсутствует наименование позиции.");
+                continue;
+            }
             var id = columns.TryGetValue("id", out var idColumn)
                 ? ReadProcurementSheetPositionId(sheet.Cell(nr,idColumn),nr) : null;
             var qty = ParseMoney(Get(nr, "qty"), "количество", nr);

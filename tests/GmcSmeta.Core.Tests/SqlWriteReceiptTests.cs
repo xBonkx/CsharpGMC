@@ -39,6 +39,38 @@ public sealed class SqlWriteReceiptTests
     }
 
     [Fact]
+    public void ReplayVerifiesAndReusesExactLargeTextWithoutRetainingDuplicateStrings()
+    {
+        var before = new string('Ж', 120_000) + "\uD800\r\n ";
+        var after = new string('я', 120_000) + "\uDC00\t ";
+        var intent = Intent(before, after);
+        var encoded = SqlWriteReceiptCodec.Encode(Actual(intent));
+        var replay = SqlWriteReceiptCodec.Decode(encoded, intent);
+        Assert.Same(intent.Changes[0].Expected, replay.Changes[0].Before);
+        Assert.Same(intent.Changes[0].Desired, replay.Changes[0].After);
+        Assert.Equal(encoded, SqlWriteReceiptCodec.Encode(replay));
+        var changed = (byte[])encoded.Clone();
+        changed[^2] ^= 1; // final UTF-16 character, same length
+        Assert.Throws<InvalidOperationException>(() => SqlWriteReceiptCodec.Decode(changed, intent));
+        Assert.Throws<EndOfStreamException>(() => SqlWriteReceiptCodec.Decode(encoded[..^1], intent));
+
+        // The decoder has always accepted unique targets in a different
+        // physical order; verify each against its own immutable intent.
+        var group = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "note",
+            [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From(before), SqlWriteValue.From(after)),
+             new(new(SqlWriteEntity.Position, 2, "note"), SqlWriteValue.From(after), SqlWriteValue.From(before))]);
+        var bytes = SqlWriteReceiptCodec.Encode(Actual(group));
+        using var swapped = new MemoryStream();
+        swapped.Write(bytes, 0, 72);
+        var second = (bytes.Length - 72) / 2;
+        swapped.Write(bytes, 72 + second, second);
+        swapped.Write(bytes, 72, second);
+        var reordered = SqlWriteReceiptCodec.Decode(swapped.ToArray(), group);
+        Assert.Equal(bytes, SqlWriteReceiptCodec.Encode(reordered));
+        Assert.Same(group.Changes[1].Desired, reordered.Changes[1].After);
+    }
+
+    [Fact]
     public void CorruptTruncatedTrailingAndOtherOperationPayloadsAreRejected()
     {
         var intent = Intent("before", "after");
@@ -114,7 +146,7 @@ public sealed class SqlWriteReceiptTests
         rows.Columns.Add("receipt_length", typeof(long));
         rows.Columns.Add("receipt_payload", typeof(byte[]));
         rows.Columns.Add("notification_length", typeof(long));
-        rows.Columns.Add("notification_evidence", typeof(byte[]));
+        rows.Columns.Add("notification_hash", typeof(byte[]));
         var hash = Convert.FromHexString(intent.RequestFingerprint);
         var noMatchProven = false;
         void Observe() => noMatchProven = true;
@@ -250,25 +282,27 @@ public sealed class SqlWriteReceiptTests
             Assert.Equal(SqlWriteJournalState.Recorded, SqlWriteReceiptStore.ReadLookup(validNoOp, noOp, Observe).State);
         Assert.False(noMatchProven);
 
-        // A maximum-size KP palette exceeds the SQL Server 2012 HASHBYTES
-        // input cap. The same journal reader verifies native evidence in
-        // bounded chunks, including a corruption after the first chunk.
+        // A 2500-row palette is larger than 8000 bytes. The admitted
+        // SQL Server 2016+ route keeps the same digest-only wire shape,
+        // never transfers the full notification and uses the shared codec.
         var palette = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "fixture32_position_note",
             Enumerable.Range(1, 2500).Select(i => new SqlWriteChange(
                 new(SqlWriteEntity.Position, i, "cost_color"), SqlWriteValue.From(""), SqlWriteValue.From("#E8F0FE"))),
             atomicGroupId: Guid.NewGuid(), protocolEpoch: Guid.NewGuid());
-        var paletteReceipt = SqlWriteReceiptCodec.Encode(Actual(palette));
-        var paletteNotification = SqlWriteNotificationCodec.Encode(Actual(palette), palette.ProtocolEpoch);
-        Assert.True(paletteNotification.Length > 8192);
-        Assert.Contains("CONVERT(varbinary(8000),notification)", SqlWriteReceiptStore.LookupSql);
-        Assert.Contains("BETWEEN 8001 AND @maxReceiptBytes", SqlWriteReceiptStore.LookupSql);
-        void AddPalette(byte[] evidence)
+        var actualPalette = Actual(palette);
+        var paletteReceipt = SqlWriteReceiptCodec.Encode(actualPalette);
+        var paletteNotification = SqlWriteNotificationCodec.Encode(actualPalette, palette.ProtocolEpoch);
+        Assert.True(paletteNotification.Length > 8000);
+        var paletteDigest = System.Security.Cryptography.SHA256.HashData(paletteNotification);
+        Assert.Equal(paletteDigest, SqlWriteNotificationCodec.Digest(actualPalette, palette.ProtocolEpoch, out var paletteLength));
+        Assert.Equal(paletteNotification.Length, paletteLength);
+        void AddPalette(long length, byte[] digest)
         {
             rows.Clear();
             rows.Rows.Add(palette.ClientSessionId, Convert.FromHexString(palette.RequestFingerprint), 1, (byte)1,
-                (long)paletteReceipt.Length, paletteReceipt, (long)paletteNotification.Length, evidence);
+                (long)paletteReceipt.Length, paletteReceipt, length, digest);
         }
-        AddPalette(paletteNotification);
+        AddPalette(paletteLength, paletteDigest);
         using (var large = rows.CreateDataReader())
         {
             var result = SqlWriteReceiptStore.ReadLookup(large, palette, Observe);
@@ -277,9 +311,11 @@ public sealed class SqlWriteReceiptTests
         }
         var corruptLarge = (byte[])paletteNotification.Clone();
         corruptLarge[^1] ^= 1;
-        foreach (var evidence in new[] { corruptLarge, paletteNotification[..^1], paletteNotification.Append((byte)0).ToArray() })
+        foreach (var invalid in new[] {
+            (Length: (long)paletteLength, Digest: System.Security.Cryptography.SHA256.HashData(corruptLarge)),
+            (Length: (long)paletteLength - 1, Digest: paletteDigest) })
         {
-            AddPalette(evidence);
+            AddPalette(invalid.Length, invalid.Digest);
             using var invalidLarge = rows.CreateDataReader();
             Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(invalidLarge, palette, Observe));
             Assert.False(noMatchProven);
@@ -368,6 +404,9 @@ public sealed class SqlWriteReceiptTests
         foreach (var target in targets) SqlWriteBinaryCodec.Target(writer, target);
         var payload = SqlWriteNotificationCodec.Encode(receipt, epoch);
         Assert.Equal(buffer.ToArray(), payload);
+        var digest = SqlWriteNotificationCodec.Digest(receipt, epoch, out var encodedBytes);
+        Assert.Equal(payload.Length, encodedBytes);
+        Assert.Equal(System.Security.Cryptography.SHA256.HashData(payload), digest);
         Assert.Equal(targets, SqlWriteNotificationCodec.Decode(payload, receipt.OperationId,
             receipt.ClientSessionId, epoch, receipt.RequestFingerprint, 1).Targets.ToArray());
     }

@@ -75,13 +75,19 @@ internal static class SqlWriteBinaryCodec
         }
     }
 
-    internal static string Text(BinaryReader reader, int maxLength = MaxTextLength)
+    private static int ReadTextLength(BinaryReader reader, int maxLength)
     {
         var count = reader.ReadInt32();
         if (count < 0 || count > maxLength) throw new InvalidDataException("Invalid scalar text length.");
         var stream = reader.BaseStream;
         if (stream.CanSeek && stream.Length - stream.Position < (long)count * 2)
             throw new EndOfStreamException("Truncated scalar text.");
+        return count;
+    }
+
+    internal static string Text(BinaryReader reader, int maxLength = MaxTextLength)
+    {
+        var count = ReadTextLength(reader, maxLength);
         return string.Create(count, reader, static (chars, source) =>
         {
             for (var index = 0; index < chars.Length; index++) chars[index] = (char)source.ReadUInt16();
@@ -109,9 +115,27 @@ internal static class SqlWriteBinaryCodec
         }
     }
 
-    internal static SqlWriteValue Scalar(BinaryReader reader)
+    internal static SqlWriteValue Scalar(BinaryReader reader) => Scalar(reader, reader.ReadByte());
+
+    // A replay already owns immutable exact originals. Verify the complete
+    // serialized UTF-16 evidence without allocating a second long string.
+    // Other scalar types keep the existing canonical decoding and equality.
+    internal static SqlWriteValue ReceiptScalar(BinaryReader reader, SqlWriteValue expected)
     {
-        object? value = reader.ReadByte() switch
+        var tag = reader.ReadByte();
+        if (tag != 1) return Scalar(reader, tag);
+        var count = ReadTextLength(reader, MaxTextLength);
+        if (expected.Value is not string text || text.Length != count)
+            throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+        for (var index = 0; index < count; index++)
+            if (reader.ReadUInt16() != text[index])
+                throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
+        return expected;
+    }
+
+    private static SqlWriteValue Scalar(BinaryReader reader, byte tag)
+    {
+        object? value = tag switch
         {
             0 => null,
             1 => Text(reader),
