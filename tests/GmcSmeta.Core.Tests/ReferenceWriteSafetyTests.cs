@@ -57,6 +57,27 @@ public sealed class ReferenceWriteSafetyTests
         Assert.True(deleteWrite >= 0);
         var deleteGuard = source.LastIndexOf("if (!LegacyAdmissionCurrent || revision != _revision || _editingId != item.Id) return;", deleteWrite, StringComparison.Ordinal);
         Assert.True(deleteGuard >= 0 && deleteGuard < deleteWrite);
+
+        // A dispatched legacy write consumes its displayed basis before awaiting SQL.
+        // LoadCoreAsync may return immediately if the shell loses admission.
+        foreach (var (guard, call) in new[] { (saveGuard, write), (deleteGuard, deleteWrite) })
+        {
+            var worker = source.LastIndexOf("await Task.Run", call, StringComparison.Ordinal);
+            var invalidate = source.LastIndexOf("_revision = \"\";", call, StringComparison.Ordinal);
+            Assert.True(guard < invalidate && invalidate < worker && worker < call);
+        }
+        var load = source.IndexOf("private async Task LoadCoreAsync", StringComparison.Ordinal);
+        var readWorker = source.IndexOf("var tuple = await Task.Run", load, StringComparison.Ordinal);
+        var denied = window == "CompanyWindow"
+            ? "if (!LegacyAdmissionCurrent) { _revision = \"\"; return; }"
+            : "if (_scopedNonce is null && !LegacyAdmissionCurrent) { _revision = \"\"; return; }";
+        Assert.Equal(2, source[load..readWorker].Split(denied).Length - 1);
+        var afterRead = source.IndexOf("if (_closed || token.IsCancellationRequested) return;", readWorker, StringComparison.Ordinal);
+        var publishGuard = source.IndexOf("if (!LegacyAdmissionCurrent) return;", afterRead, StringComparison.Ordinal);
+        var publish = source.IndexOf(window == "CompanyWindow" ? "_revision = tuple.Revision;" :
+            "PublishTagRows(tuple.Rows, tuple.Revision, selectId);", publishGuard, StringComparison.Ordinal);
+        Assert.True(readWorker < afterRead && afterRead < publishGuard && publishGuard < publish);
+        Assert.Contains("if (LegacyAdmissionCurrent && !string.IsNullOrWhiteSpace(_revision)) return true;\n        _revision = \"\";", source.ReplaceLineEndings("\n"));
     }
 
     [Fact]
