@@ -388,6 +388,58 @@ internal static class SqlSchema32FinancialSnapshotChecks
         CheckOriginalPurchase();
         Pass("s1_schema32_single_purchase_price_preserves_client_basis_and_exact_history");
 
+        // A standalone KP quantity edit must update both sales and cost
+        // projections, independently of any simultaneous price change.
+        var quantityBefore=snapshot;
+        SqlScopedNumericCell ReadQuantity() => SqlScopedNumericCell.From(
+            SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,
+                [((long)contract,target)],SqlPositionNumericField.Quantity)[0]);
+        var quantityOriginal=ReadQuantity();
+        var quantityEdit=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,quantityOriginal,
+            Guid.NewGuid(),session,"7.25",requireInEstimate:true);
+        SqlWriteExecutionResult ExecuteQuantity(SqlPurchasePriceKeyCommand command,decimal expected)
+        {
+            var result=ExecutePrice(command);
+            var native=ReadQuantity();
+            Check(command.MatchesOwnedReadback(result.Receipt!,
+                new Dictionary<(long,string),SqlScopedNumericCell>{[(target,"qty")]=native}),
+                "Quantity or inverse lacks exact native readback.");
+            var actual=snapshot.Summary.Rows.Single(r=>r.Id==target);
+            var prior=quantityBefore.Summary.Rows.Single(r=>r.Id==target);
+            Check(snapshot.HasExactClientBasis && actual.Qty==expected &&
+                actual.UPrice==prior.UPrice && actual.UCost==prior.UCost &&
+                actual.Plan==prior.Plan && actual.FactPrice==prior.FactPrice &&
+                actual.MSell==decimal.Round(expected*prior.UPrice,2) &&
+                actual.MCost==decimal.Round(prior.ComponentCost+
+                    (prior.UCost is { } cost?expected*cost:0m),2) &&
+                ReferenceEquals(quantityBefore.Summary.Rows.Single(r=>r.Id==second),
+                    snapshot.Summary.Rows.Single(r=>r.Id==second)),
+                "Quantity edit lost financial contributions or changed an independent row.");
+            return result;
+        }
+        void CheckOriginalQuantity()
+        {
+            var restored=ReadQuantity();
+            Check(restored.Value.Equals(quantityOriginal.Value) &&
+                restored.FormulaEvidence.Equals(quantityOriginal.FormulaEvidence) &&
+                snapshot.Summary.Rows.SequenceEqual(quantityBefore.Summary.Rows) &&
+                snapshot.Summary.DocumentTotals==quantityBefore.Summary.DocumentTotals &&
+                snapshot.Amounts.Amounts==quantityBefore.Amounts.Amounts &&
+                snapshot.Totals.Lines.SequenceEqual(quantityBefore.Totals.Lines) &&
+                (snapshot.Totals with { Lines=quantityBefore.Totals.Lines })==quantityBefore.Totals,
+                "Quantity inverse did not restore native original and financial totals.");
+        }
+        var originalQty=quantityBefore.Summary.Rows.Single(r=>r.Id==target).Qty;
+        var quantityResult=ExecuteQuantity(quantityEdit,7.25m);
+        var quantityUndo=quantityEdit.CreateInverse(session,quantityResult,Guid.NewGuid());
+        var quantityUndoResult=ExecuteQuantity(quantityUndo,originalQty);
+        CheckOriginalQuantity();
+        var quantityRedo=quantityUndo.CreateInverse(session,quantityUndoResult,Guid.NewGuid());
+        var quantityRedoResult=ExecuteQuantity(quantityRedo,7.25m);
+        _=ExecuteQuantity(quantityRedo.CreateInverse(session,quantityRedoResult,Guid.NewGuid()),originalQty);
+        CheckOriginalQuantity();
+        Pass("s1_schema32_single_kp_quantity_exact_financial_delta_and_history");
+
         Numeric(target,SqlPositionNumericField.SalePrice,"100000000000",peer);
         Check(Publish().ClientCalculation==SqlClientCalculation.FullNumericRead && !snapshot.HasExactClientBasis,
             "Out-of-proof contribution used incremental sum.");
