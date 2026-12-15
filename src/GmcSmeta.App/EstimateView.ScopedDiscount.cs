@@ -112,7 +112,7 @@ public partial class EstimateView
             SqlSmrModeOriginal? mode = null;
             var articlesAdmitted = enabled.Contains(SqlTotalsArticleCommand.FixtureKind);
             // Reuse the identity returned with the canonical safe-mode proof.
-            // Unsupported legal/staged documents do not acquire a KP writer.
+            // Legal and staged documents never acquire the KP-only mode writer.
             if (metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest)
             {
                 if (enabled.Contains(SqlSmrModeCommand.FixtureKind))
@@ -126,6 +126,15 @@ public partial class EstimateView
                     try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct,
                         schema32Fixture: true, includeTransportNote: transportReadback); }
                     catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
+            }
+            else if ((metadata.Kind is "main" or "dop") && !metadata.IsStage && !metadata.StageRest &&
+                (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand))
+            {
+                var transportReadback = pending?.Adapter is SqlTotalsArticleCommand &&
+                    pending.Intent.Changes.Any(change => change.Target.Field == "transport_note");
+                try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct,
+                    schema32Fixture: true, includeTransportNote: transportReadback, legalDocument: true); }
+                catch (SqlWriteDependencyException) { /* unsupported legal groups stay read-only */ }
             }
             // Section identity is independent of financial eligibility and
             // is captured in this same displayed Snapshot, including legal
@@ -609,6 +618,8 @@ public partial class EstimateView
                 return MatchesScopedStructuralChange(loaded,change);
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||
                 change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != articles.ContractId) return false;
+            if (pending.Command.Adapter is SqlTotalsArticleCommand articleCommand &&
+                !articleCommand.MatchesReadbackOwner(articles)) return false;
             if (change.Target.Field == "smr_mode") return change.After.Equals(articles.SmrMode);
             if (change.Target == articles.TransportNoteTarget) return change.After.Equals(articles.TransportNote);
             return SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&

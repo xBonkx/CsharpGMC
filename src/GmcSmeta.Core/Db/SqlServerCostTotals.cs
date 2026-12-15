@@ -91,7 +91,7 @@ public static class SqlServerCostTotals
         SqlTotalsArticleOriginal? original = null;
         if (kinds.Contains(SqlTotalsArticleCommand.FixtureKind))
         {
-            try { original = SqlTotalsArticleOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true); }
+            try { original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, document.Kind, ct); }
             catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
         }
         ct.ThrowIfCancellationRequested();

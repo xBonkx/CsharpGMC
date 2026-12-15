@@ -42,8 +42,8 @@ public partial class EstimateView
         // transfer capture when possible, rather than reading that row twice.
         SqlTotalsArticleOriginal? articles = articlesAdmitted ? transfer?.Identity : null;
         if (articlesAdmitted && articles is null)
-            try { articles = SqlTotalsArticleOriginal.Read(conn, tx, contract, token,
-                schema32Fixture: true, includeTransportNote: true); }
+            try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, document.Kind, token,
+                includeTransportNote: true); }
             catch (SqlWriteDependencyException) { /* unsupported document remains read-only */ }
         if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch ||
             transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
