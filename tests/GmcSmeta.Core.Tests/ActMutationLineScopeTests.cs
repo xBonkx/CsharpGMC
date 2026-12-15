@@ -52,6 +52,8 @@ public sealed class ActMutationLineScopeTests
         Assert.NotNull(root);
         var scoped = File.ReadAllText(Path.Combine(root!.FullName, scopedPath));
         Assert.Contains("SqlServerActs.InvalidActLinesPredicate", scoped);
+        Assert.Contains("AND DATALENGTH(c.form)=0", scoped);
+        Assert.DoesNotContain("AND c.form=N''", scoped);
         Assert.DoesNotContain("SqlServerActs.ActLinesMatchContract(", scoped);
         Assert.Contains("c.id=@cid", scoped);
         Assert.Contains("cmd.Parameters.Add(\"@cid\",SqlDbType.BigInt).Value=contractId", scoped);
