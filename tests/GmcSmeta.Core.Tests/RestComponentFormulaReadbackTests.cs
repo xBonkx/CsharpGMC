@@ -44,7 +44,11 @@ public sealed class RestComponentFormulaReadbackTests
         var exit = group.IndexOf("return;", StringComparison.Ordinal);
         var legacy = group.IndexOf("SyncParentMoney(conn, tx, fullId);", StringComparison.Ordinal);
         Assert.True(scoped >= 0 && parent > scoped && exit > parent && legacy > exit);
-        Assert.Contains("RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney)", stages);
+        Assert.Contains("RepairAndConfirmRestRefresh(conn, tx, fullId, restId, rows, actual, afterRestMoney, componentPlan!)", stages);
+        var capture = stages.IndexOf("ReadRestRootsAndComponents(conn, tx, fullId, restId, rows, out componentPlan)", StringComparison.Ordinal);
+        var firstWrite = stages.IndexOf("componentPlan?.Prepare(row.SrcId);", capture, StringComparison.Ordinal);
+        Assert.True(capture >= 0 && firstWrite > capture);
+        Assert.Contains("onCreatedComponent: recordCreated", stages);
         Assert.Contains("!MatchesNativeStageChildQuantity(existing!.NativeQuantity, (double)want)", stages);
         Assert.Contains("RequireStageUncommitted(conn, tx, mine.Value);", stages);
         Assert.Contains("saved.Id != expectedId", stages);
@@ -62,10 +66,12 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.True(refresh >= 0 && outer > refresh && needsProof > outer && verify > needsProof);
         Assert.Equal(1, proof.Split("afterRestMoney?.Invoke()").Length - 1);
         Assert.Equal(1, proof.Split("Scan(confirm: true);").Length - 1);
-        Assert.Contains("onCreated: (sourceId, destinationId)", proof);
-        Assert.Contains("components[sourceId] = component with { DestinationId = destinationId };", proof);
-        Assert.Contains("expected.Matches(source, sourceQuantity, destinationId, formula)", proof);
-        Assert.Contains("seenChildren.Count == components.Count", proof);
+        Assert.Contains("StageExistingRowReader.ReadStageSql + \";\"", proof);
+        Assert.Contains("StageExistingRowReader.ReadStageRows(reader)", proof);
+        Assert.Contains("onCreated: componentPlan.RecordCreated", proof);
+        Assert.Contains("items[source] = component with { DestinationId = destination };", proof);
+        Assert.Contains("componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula, confirm)", proof);
+        Assert.Contains("seenChildren.Count == componentPlan.Count", proof);
         Assert.Contains("onCreated?.Invoke(child.Id, created);", stages);
     }
 
@@ -93,5 +99,9 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.False((component with { DestinationId = null }).Matches(10, 7d, null, component.Formula));
         Assert.False((component with { SourceQuantity = null }).Matches(10, 0d, 25, component.Formula));
         Assert.False((component with { Formula = null }).Matches(10, 7d, 25, ""));
+        var missing = component with { DestinationId = null };
+        Assert.True(missing.MatchesBeforeRepair(10, 7d, null, null, component.Formula));
+        Assert.False(missing.MatchesBeforeRepair(10, 7d, null, null, "{}"));
+        Assert.False(missing.MatchesBeforeRepair(10, 7d, 25, component.Formula, component.Formula));
     }
 }
