@@ -46,7 +46,8 @@ public sealed class PeopleWorkspaceSourceTests
         Assert.Contains("PeopleWorkspaceHost.Visibility = Visibility.Collapsed;", denied);
         Assert.Contains("DocumentsWorkspaceSurface.Visibility = Visibility.Visible;", denied);
         Assert.Contains("return;", denied);
-        Assert.Contains("legacyAdmission: () => SqlWritesEnabled", host);
+        Assert.Contains("legacyAdmission: () =>", host);
+        Assert.Contains("!_startupClosed && SqlWritesEnabled && connection == _sqlConnectionString", host);
         var people = Source("PeopleWindow.xaml.cs");
         var close = people.IndexOf("internal bool TryLeave()", StringComparison.Ordinal);
         var guard = people.IndexOf("if (!LegacyAdmissionCurrent)", close, StringComparison.Ordinal);
