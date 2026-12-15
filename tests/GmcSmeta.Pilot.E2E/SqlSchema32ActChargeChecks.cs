@@ -1874,6 +1874,17 @@ internal static class SqlSchema32ActChargeChecks
         Check(ExtraBasis().Digest==rawDirectAfter.Digest,"Direct extra redo lost native formula or quantity.");
         ExtraApplied(rawDirectRedo.CreateInverse(session,rawDirectRedoAck,Guid.NewGuid()));
         var rawPrivateBefore=ExtraEditGraph(zeroGraphId);
+        // Exercise the parameter-bounded SQL witness, not only its planner.
+        // Deleted IDs are deliberately absent from the result just as in
+        // normal post-DML verification; the existing private row is retained.
+        var liveExtraLine=rawPrivateBefore.FixedExtras.Single(l=>l.PositionId==zeroGraphId).NativeLine;
+        var wideWitnessLines=new[]{liveExtraLine}.Concat(Enumerable.Range(0,256).Select(i=>
+            liveExtraLine with {Id=long.MaxValue-i,PositionId=long.MaxValue-i})).ToArray();
+        var wideWitness=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlActExtraCommand.ReadFormulaEvidence(conn,tx,rawPrivateBefore.Header,wideWitnessLines,
+                null,ct,annexRoots.ToHashSet()),default));
+        Check(SqlActSignatureCommand.Digest(wideWitness)==SqlActSignatureCommand.Digest(rawPrivateBefore.LinkedExtraEvidence),
+            "Wide SQL formula witness changed native membership or protected-link evidence.");
         Check(rawPrivateBefore.LinkedExtraEvidence!.Positions.Single(p=>p.Id==zeroGraphId).Qty==(double)preciseHistoricalQty,
             "Private native aggregate fixture was rounded.");
         var rawPrivateEdit=EditGraphExtra(rawPrivateBefore,zeroGraphId,linkedPrivateFormula,session);
