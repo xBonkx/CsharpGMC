@@ -972,7 +972,7 @@ public partial class EstimateView
         if (!GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent)) return;
         if (currentItem is not null)
             GridSelectionScope.RestoreCurrentCell(grid, currentItem, current.Column);
-        if (IsCurrent()) viewport?.Restore(grid);
+        viewport?.Restore(grid, IsCurrent);
     }
 
     private void MaterialsSyncFilters((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
