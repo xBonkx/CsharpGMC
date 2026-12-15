@@ -214,8 +214,12 @@ public partial class EstimateView
                 if(!root.RemovesRoot) createdPosition=id;
                 return values;
             }
+            if (pending.Adapter is SqlProcurementFieldCommand procurement)
+                return procurement.ReadRequestReceiptValues(conn, tx, contractId, ct);
             if (pending.Adapter is SqlPositionTransferCommand transfer)
                 return transfer.ReadReceiptValues(conn, tx, ct);
+            if (pending.Adapter is SqlExcelAppendCommand excel)
+                return excel.ReadReceiptValues(conn, tx, ct);
             if (pending.Adapter is SqlPositionOrderCommand or SqlPositionIndentCommand)
             {
                 var system = pending.Intent.Expectations.Where(e => e.Target.Entity == SqlWriteEntity.Position &&

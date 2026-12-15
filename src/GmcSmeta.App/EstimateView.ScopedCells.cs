@@ -1,6 +1,7 @@
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
+using System.Windows.Controls;
 
 namespace GmcSmeta.App;
 
@@ -44,6 +45,7 @@ public partial class EstimateView
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
         internal Dictionary<(long Id, string Field), SqlNoteWriteBaseline> Text { get; } = new();
         internal Dictionary<(long Id, string Field), SqlScopedNumericCell> Numbers { get; } = new();
+        internal CellEditRecoveryLedger.Attempt? UnfinishedRecovery { get; set; }
         internal int Next { get; set; }
         internal int Bytes { get; set; }
         internal bool Running { get; set; }
@@ -189,6 +191,74 @@ public partial class EstimateView
         }
     }
 
+    // WPF can retain a row transaction after CellEditEnding has already
+    // enqueued the exact cell input. That idle row must not starve readback.
+    private bool ScopedEstimateEditorReadbackPending =>
+        _scopedReadNonce is not null && _saveAwaitingReadback &&
+        _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        _scopedCellBurst is not { Running: true } && !_scopedWritePending &&
+        Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0;
+
+    private bool TryFinishScopedEstimateEditorForReadback()
+    {
+        if (!ScopedEstimateEditorReadbackPending || _detached || !IsLoaded)
+            return !HasActiveEstimateEdit();
+
+        if (GridEditInteraction.EditingCellContent(EstimateGrid) is { } content)
+        {
+            // A successful burst leaves the next real editor alone. A failed
+            // burst cannot admit that input anymore: retain it before closing
+            // the editor, without dispatching or claiming an unknown COMMIT.
+            if (_scopedCellBurst is not { Running: false } burst ||
+                !ReferenceEquals(burst.Document, _estimate) ||
+                !ReferenceEquals(burst.Cursor, _scopedCursor) ||
+                burst.Nonce != _scopedReadNonce || burst.Connection != _sqlConnectionString ||
+                !(_serverConflict || _saveError is not null ||
+                  _scopedUnresolved is not null || _scopedQueue?.Blocked == true) ||
+                EstimateGrid.CurrentCell.Item is not EditableEstimateRow row ||
+                row.Id <= 0 || row.IsVirtual || row.IsGroup || row.IsSystem ||
+                EstimateGrid.CurrentCell.Column is not { } column ||
+                Field(column) is not { } field || !IsScopedBurstField(field) ||
+                GridEditInteraction.FindTextEditor(content) is not { } editor)
+                return false;
+            var rawInput = editor.Text;
+            var previous = burst.Accepted.LastOrDefault(item => item.Id == row.Id && item.Field == field);
+            // If WPF left the accepted cell editor open, its exact text is
+            // already owned by a confirmed receipt or the retained attempt.
+            var retained = burst.UnfinishedRecovery;
+            if (previous?.Recovery.Input != rawInput &&
+                !(retained is not null && retained.PositionIds[0] == row.Id &&
+                  retained.Field == field && retained.Input == rawInput))
+            {
+                var attempt = _cellRecovery.Begin([(long)row.Id], field, rawInput, row.Source.Name);
+                _cellRecovery.RecordFailure(attempt, false,
+                    "Правка не отправлена: предыдущая запись требует сверки. Сравните ввод с сервером.");
+                burst.UnfinishedRecovery = attempt;
+                AttachSaveCloseGuard();
+            }
+            // Preserve first, even if WPF cancellation fails or throws.
+            try
+            {
+                if (!EstimateGrid.CancelEdit(DataGridEditingUnit.Cell)) return false;
+            }
+            catch (InvalidOperationException ex)
+            {
+                SetStatus("Не удалось закрыть редактор: " + ex.Message, true);
+                return false;
+            }
+        }
+
+        // A virtual insertion has its own lifecycle; never finish it here.
+        if (EstimateGrid.CurrentCell.Item is EditableEstimateRow { IsPendingInsert: true })
+            return !HasActiveEstimateEdit();
+        try { return GridEditInteraction.FinishIdleRowEdit(EstimateGrid); }
+        catch (InvalidOperationException ex)
+        {
+            SetStatus("Не удалось завершить строку: " + ex.Message, true);
+            return false;
+        }
+    }
+
     // Exact eligible roots and feed cursor belong to the same displayed Snapshot.
     // Reuse the bounded reader and keep only logical numeric keys, not raw maps.
     private static ScopedCells? ReadScopedCells(SqlConnection conn, SqlTransaction tx, string nonce,
@@ -200,21 +270,31 @@ public partial class EstimateView
             document.Rows.Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
             document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
             includeEstimateFields: !document.Locked, includeCostNote: includeCostNote, expectedEpoch: expectedEpoch,
-            maxRows: EstimateDragPlan.MaxPositions);
+            maxRows: EstimateDragPlan.MaxPositions,
+            estimateNoteIds: document.Locked ? null : document.Rows
+                .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id));
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
         int contractId, IEnumerable<long> candidates, SqlPositionFeedFields fields, CancellationToken token,
         bool includeEstimateFields = false, bool includeCostNote = false, Guid? expectedEpoch = null,
-        int maxRows = SqlFeedSnapshot.MaxLargeRows)
+        int maxRows = SqlFeedSnapshot.MaxLargeRows, IEnumerable<long>? estimateNoteIds = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
+        if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
+            throw new ArgumentException("Expanded customer notes require the displayed unsigned estimate Snapshot.");
         var ids = candidates.Distinct().Take(maxRows + 1).ToArray();
+        var noteIds = estimateNoteIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         // Internal material notes use the same owned note adapter, without
         // fetching the unrelated customer note in the materials projection.
         var admission = includeCostNote ? fields | SqlPositionFeedFields.Note : fields;
-        if (ids.Length == 0 || ids.Length > maxRows ||
-            !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, admission, token)) return null;
+        if (ids.Length > maxRows) return null;
+        var primaryAdmitted = ids.Length != 0 &&
+            SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, admission, token);
+        var noteAdmitted = noteIds.Length > 0 && noteIds.Length <= maxRows &&
+            ((primaryAdmitted && (fields & SqlPositionFeedFields.Note) != 0) ||
+             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token));
+        if (!primaryAdmitted && !noteAdmitted) return null;
         var notes = new Dictionary<long, SqlNoteWriteBaseline>();
         var numbers = new Dictionary<(long, string), SqlScopedNumericCell>();
         var additionalText = new Dictionary<(long, string), SqlNoteWriteBaseline>();
@@ -223,9 +303,10 @@ public partial class EstimateView
         {
             // One provenance check for all bounded eligibility chunks; repack
             // the complete eligible set instead of leaving a tail per chunk.
-            var eligible = SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
+            var eligible = primaryAdmitted ? SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
                 ids.Select(id => ((long)contractId, id)).ToArray(), token,
-                allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields).ToArray();
+                allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields).ToArray()
+                : Array.Empty<long>();
             foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
             {
                 var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
@@ -249,6 +330,24 @@ public partial class EstimateView
                 foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
                     numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
             }
+            // Only rows missing the strict combined projection need a
+            // note-only read, with the same snapshot and text budget.
+            if (noteAdmitted)
+            {
+                if (!primaryAdmitted) SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+                foreach (var chunk in noteIds.Where(id => !notes.ContainsKey(id)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                {
+                    token.ThrowIfCancellationRequested();
+                    foreach (var note in SqlPlainPositionRead.ReadSchema32Notes(conn, tx,
+                        chunk.Select(id => ((long)contractId, id)).ToArray(), token, budget,
+                        estimateNoteOnly: true, allowIneligible: true))
+                    {
+                        if (note.ProtocolEpoch != expectedEpoch)
+                            throw new SqlWriteDependencyException("Изменилось поколение исходных примечаний S-01.");
+                        notes.Add(note.PositionId, note);
+                    }
+                }
+            }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication
         return new(notes, numbers, additionalText);
@@ -259,7 +358,7 @@ public partial class EstimateView
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||
             _visibleEstimateMode != "estimate" || _inlineStagesOn || _scopedCells is not { } originals ||
-            field is null || row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp ||
+            field is null || row.IsSystem || ((row.IsSub || row.IsAreaSummary) && field != "note") || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos",

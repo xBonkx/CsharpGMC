@@ -26,6 +26,7 @@ public sealed class SqlWriteScopeLockException : InvalidOperationException
 public static class SqlWriteScopeLocks
 {
     internal const int MaxRequests = 1000;
+    internal const int CompactTransportThreshold = 128;
     internal const int ReservedExecutorRequests = 2; // operation + protocol
     internal const int MaxDomainRequests = MaxRequests - ReservedExecutorRequests;
 
@@ -78,7 +79,11 @@ public static class SqlWriteScopeLocks
         var count = prefixCount ?? plan.Requests.Count;
         if (count < 1 || count > plan.Requests.Count) throw new ArgumentOutOfRangeException(nameof(prefixCount));
         command.Parameters.Add("@timeout", SqlDbType.Int).Value = lockTimeoutMs;
-        command.CommandText = "DECLARE @result int;\n" + BindRange(command, plan, 0, count);
+        // The journal prefix remains individually bound and independently verifiable.
+        command.CommandText = "DECLARE @result int;\n" +
+            (prefixCount is null && count >= CompactTransportThreshold
+                ? SqlWriteScopeBatch.Bind(command, plan, 0, count)
+                : BindRange(command, plan, 0, count));
     }
 
     // Only the existing preparation batch uses this continuation, after the
@@ -108,7 +113,9 @@ public static class SqlWriteScopeLocks
                 !StringComparer.Ordinal.Equals(actual, plan.Requests[index].Key.Resource))
                 throw new ArgumentException("Scope continuation does not match the bound resource keys.", nameof(plan));
         }
-        command.CommandText += BindRange(command, plan, prefixCount, plan.Requests.Count);
+        command.CommandText += plan.Requests.Count - prefixCount >= CompactTransportThreshold
+            ? SqlWriteScopeBatch.Bind(command, plan, prefixCount, plan.Requests.Count)
+            : BindRange(command, plan, prefixCount, plan.Requests.Count);
     }
 
     private static string ResourceParameter(int index) => "@resource" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);

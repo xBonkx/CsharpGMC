@@ -89,10 +89,24 @@ public sealed class SqlTotalsArticleOriginal
     // Null reference means not captured; a SqlWriteValue can represent SQL NULL.
     internal SqlWriteValue? TransportNote { get; }
     internal bool Schema32Fixture { get; }
+    // Explicit direct-article admission only. Do not widen the KP-only
+    // identity used by the SMR mode, transfer, numeric feed or structural paths.
+    internal SqlSectionIdentity? LegalOwner { get; }
+    internal bool LegalHasActs { get; }
+    internal bool StageGroup { get; }
+    internal bool StageGroupAllocated { get; }
+    internal bool StageHasTarget { get; }
 
     private SqlTotalsArticleOriginal(long contractId, long objectId, Guid epoch, SqlWriteValue form, SqlWriteValue[] values, SqlWriteValue locked, SqlWriteValue smrMode,
-        bool schema32Fixture = false, SqlWriteValue? transportNote = null)
-    { ContractId = contractId; ObjectId = objectId; ProtocolEpoch = epoch; Form = form; this.values = values; Locked = locked; SmrMode = smrMode; Schema32Fixture = schema32Fixture; TransportNote = transportNote; }
+        bool schema32Fixture = false, SqlWriteValue? transportNote = null,
+        SqlSectionIdentity? legalOwner = null, bool legalHasActs = false, bool stageGroup = false,
+        bool stageGroupAllocated = false, bool stageHasTarget = false)
+    {
+        ContractId = contractId; ObjectId = objectId; ProtocolEpoch = epoch; Form = form;
+        this.values = values; Locked = locked; SmrMode = smrMode; Schema32Fixture = schema32Fixture;
+        TransportNote = transportNote; LegalOwner = legalOwner; LegalHasActs = legalHasActs; StageGroup = stageGroup;
+        StageGroupAllocated = stageGroupAllocated; StageHasTarget = stageHasTarget;
+    }
 
     public SqlWriteValue Value(SqlTotalsArticle article)
     {
@@ -104,13 +118,42 @@ public sealed class SqlTotalsArticleOriginal
         new(SqlWriteEntity.Contract, ContractId, SqlTotalsArticlePolicy.Column(article));
 
     internal SqlWriteTarget TransportNoteTarget => new(SqlWriteEntity.Contract, ContractId, "transport_note");
+    internal SqlWriteTarget TransportSupplierBasisTarget => new(SqlWriteEntity.Contract, ContractId, "transport_supplier_basis");
+
+    internal bool SameTransportEvidence(SqlTotalsArticleOriginal other) =>
+        SameIdentity(other) && Locked.Equals(other.Locked) && LegalHasActs == other.LegalHasActs && TransportNote is not null &&
+        TransportNote.Equals(other.TransportNote) &&
+        Value(SqlTotalsArticle.TransportCost).Equals(other.Value(SqlTotalsArticle.TransportCost)) &&
+        Value(SqlTotalsArticle.TransportAmount).Equals(other.Value(SqlTotalsArticle.TransportAmount));
 
     internal bool SameIdentity(SqlTotalsArticleOriginal other) =>
         ContractId == other.ContractId && ObjectId == other.ObjectId &&
-        ProtocolEpoch == other.ProtocolEpoch && Schema32Fixture == other.Schema32Fixture && Form.Equals(other.Form);
+        ProtocolEpoch == other.ProtocolEpoch && Schema32Fixture == other.Schema32Fixture &&
+        Form.Equals(other.Form) && StageGroup == other.StageGroup && Equals(LegalOwner, other.LegalOwner);
+
+    internal bool SameStageEditability(SqlTotalsArticleOriginal other) =>
+        StageGroupAllocated == other.StageGroupAllocated && StageHasTarget == other.StageHasTarget;
 
     internal IEnumerable<SqlWriteExpectation> Dependencies(IEnumerable<SqlTotalsArticle> selected)
     {
+        if (LegalOwner is { } legal)
+        {
+            foreach (var dependency in legal.Dependencies()) yield return dependency;
+            if (StageGroup) yield return new(new(SqlWriteEntity.Contract, ContractId, "direct_articles_stage_group"), SqlWriteValue.From(true));
+            if (selected.Any(SqlTotalsArticlePolicy.IsClient))
+            {
+                yield return new(new(SqlWriteEntity.Contract, ContractId, "locked"), Locked);
+                yield return new(new(SqlWriteEntity.Contract, ContractId, "direct_articles_has_acts"), SqlWriteValue.From(LegalHasActs));
+                if (StageGroup)
+                {
+                    yield return new(new(SqlWriteEntity.Contract, legal.StageOf ?? ContractId, "stage_money_allocated"), SqlWriteValue.From(StageGroupAllocated));
+                    yield return new(new(SqlWriteEntity.Contract, ContractId, "stage_target_present"), SqlWriteValue.From(StageHasTarget));
+                }
+            }
+            if (selected.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null))
+                yield return new(new(SqlWriteEntity.Contract, ContractId, "smr_mode"), SmrMode);
+            yield break;
+        }
         yield return new(new(SqlWriteEntity.Contract, ContractId, "object_id"), SqlWriteValue.From(ObjectId));
         yield return new(new(SqlWriteEntity.Contract, ContractId, "kind"), SqlWriteValue.From("kp"));
         yield return new(new(SqlWriteEntity.Contract, ContractId, "form"), Form);
@@ -132,10 +175,27 @@ public sealed class SqlTotalsArticleOriginal
             yield return new(new(SqlWriteEntity.Contract, ContractId, "smr_mode"), SmrMode);
     }
 
+    // This is a separate capability: never admit these fields through
+    // the scalar adapter when the parent aggregate must be updated.
+    internal bool CanUseStageMoneyArticle(SqlTotalsArticle article) =>
+        StageGroup && StageGroupAllocated && !StageHasTarget && !LegalHasActs &&
+        LegalOwner is { StageOf: not null, ParentKind: "kp" } &&
+        Locked.Equals(SqlWriteValue.From(false)) &&
+        SmrMode.Value is ("sum" or "pos" or "percent" or "systems") &&
+        (article == SqlTotalsArticle.TransportAmount ||
+            article == SqlTotalsArticle.SmrAmount && SmrMode.Value is "sum" ||
+            article == SqlTotalsArticle.SmrPercent && SmrMode.Value is "percent");
+
     internal void RequireEditable(IEnumerable<SqlTotalsArticle> selected)
     {
         foreach (var article in selected)
         {
+            // Before the first target all child PNR/transport/SMR amounts
+            // are proportional. Afterwards PNR is independent (not part of
+            // SyncParentMoney); the other client fields still need the group.
+            if (StageGroup && SqlTotalsArticlePolicy.IsClient(article) &&
+                (article != SqlTotalsArticle.PnrAmount || !StageGroupAllocated || StageHasTarget))
+                throw new SqlWriteDependencyException("Деньги этапов изменяются через общий расчёт этапов.");
             if (SqlTotalsArticlePolicy.IsClient(article) && !Locked.Equals(SqlWriteValue.From(false)))
                 throw new SqlWriteDependencyException("Signed contract cannot change customer amounts.");
             if (SqlTotalsArticlePolicy.RequiredMode(article) is string mode &&
@@ -144,11 +204,22 @@ public sealed class SqlTotalsArticleOriginal
         }
     }
 
-    internal IEnumerable<SqlWriteScopeRequest> IdentityScopes() => [
+    internal IEnumerable<SqlWriteScopeRequest> IdentityScopes()
+    {
+        if (LegalOwner is { } legal)
+        {
+            var requests = legal.IdentityScopes(exclusiveContract: false).Append(
+                new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared));
+            if (legal.AgreementId is long agreement)
+                requests = requests.Append(new(new(SqlWriteEntity.Agreement, agreement, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Shared));
+            return requests;
+        }
+        return [
         new(new(SqlWriteEntity.Object, ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
         new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
         new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
         new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)];
+    }
 
     public static SqlTotalsArticleOriginal Capture(SqlConnection conn, SqlTransaction tx, long contractId,
         CancellationToken token = default)
@@ -192,24 +263,88 @@ public sealed class SqlTotalsArticleOriginal
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
             (conn, tx, ct) => Read(conn, tx, contractId, ct, schema32Fixture: true), token);
 
-    internal static string ReadSql(bool schema32Fixture, bool includeTransportNote)
+    private static readonly string LegalOriginalSql = """
+        SELECT pm.epoch,c.object_id,c.form,c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost,
+               c.pnr_amount,c.transport_amount,c.smr_amount,c.smr_percent,c.locked,c.smr_mode,
+               c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
+               CONVERT(varchar(16),g.row_version,2),c.number,b.number,
+               CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id) THEN 1 ELSE 0 END)
+        FROM dbo.contracts c
+        """ + " " + SqlActChargeOriginal.DocumentJoins + """
+         WHERE c.id=@id AND c.kind IN(N'main',N'dop') AND c.annex_number IS NOT NULL
+        """ + " " + SqlActChargeOriginal.DocumentEligibility.Replace("@unstaged", "1", StringComparison.Ordinal) +
+        " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");";
+
+    // Internal expenses are local to the selected contract even in a stage
+    // group. Share the existing document/group ownership checks, not the
+    // heavy position graph or the stage aggregate calculation.
+    private static readonly string StageGroupOriginalSql = """
+        SELECT pm.epoch,c.object_id,c.form,c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost,
+               c.pnr_amount,c.transport_amount,c.smr_amount,c.smr_percent,c.locked,c.smr_mode,
+               c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
+               CONVERT(varchar(16),g.row_version,2),c.number,b.number,
+               CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id) THEN 1 ELSE 0 END),
+               c.stage_of,CASE WHEN c.stage_of IS NOT NULL THEN r.kind END,
+               CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END,
+               CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=r.id
+                   AND s.stage_sum IS NOT NULL AND s.stage_rest=0) THEN 1 ELSE 0 END),
+               CONVERT(bit,CASE WHEN c.stage_sum IS NOT NULL THEN 1 ELSE 0 END)
+        """ + " " + SqlSectionOrderOriginal.OwnedIdentityFrom + """
+          AND (c.stage_of IS NOT NULL OR EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id))
+          AND (
+        """ + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");";
+
+    // Legal articles are an explicit opt-in; callers sharing the original KP
+    // projection keep the old eligibility and column shape.
+    internal static SqlTotalsArticleOriginal ReadDirectOwned(SqlConnection conn, SqlTransaction tx, long contractId,
+        string displayedKind, CancellationToken token = default, bool includeTransportNote = false,
+        bool stageGroupHint = false)
     {
-        var sql = schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(OriginalSql) : OriginalSql;
+        // Canonical owner metadata can identify a stage group without first
+        // issuing a known-ineligible independent-document query.
+        if (displayedKind is not ("kp" or "main" or "dop"))
+            throw new SqlWriteDependencyException("Document kind is outside direct article scope.");
+        SqlTotalsArticleOriginal original;
+        try
+        {
+            original = Read(conn, tx, contractId, token, schema32Fixture: true,
+                includeTransportNote: includeTransportNote, legalDocument: !stageGroupHint && displayedKind is ("main" or "dop"),
+                stageGroup: stageGroupHint);
+        }
+        catch (SqlWriteDependencyException) when (!stageGroupHint)
+        {
+            // Only a verified stage group can acquire this separate capability.
+            original = Read(conn, tx, contractId, token, schema32Fixture: true,
+                includeTransportNote: includeTransportNote, stageGroup: true);
+        }
+        if ((original.LegalOwner?.Kind ?? "kp") != displayedKind)
+            throw new SqlWriteDependencyException("Displayed document kind changed.");
+        return original;
+    }
+
+    internal static string ReadSql(bool schema32Fixture, bool includeTransportNote, bool legalDocument = false,
+        bool stageGroup = false)
+    {
+        if ((legalDocument || stageGroup) && !schema32Fixture || legalDocument && stageGroup)
+            throw new InvalidOperationException("Explicit article ownership requires owned schema 32.");
+        var sql = stageGroup ? StageGroupOriginalSql : legalDocument ? LegalOriginalSql :
+            schema32Fixture ? SqlPlainPositionRead.WithSchema32Eligibility(OriginalSql) : OriginalSql;
         return includeTransportNote
             ? sql.Replace("c.locked,c.smr_mode", "c.locked,c.smr_mode,c.transport_note", StringComparison.Ordinal)
             : sql;
     }
 
     internal static SqlTotalsArticleOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false)
+        CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false,
+        bool legalDocument = false, bool stageGroup = false)
     {
         RequireReadTransaction(conn, tx, contractId, token);
-        var sql = ReadSql(schema32Fixture, includeTransportNote);
+        var sql = ReadSql(schema32Fixture, includeTransportNote, legalDocument, stageGroup);
         using var cmd = new SqlCommand(sql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
-        var result = ReadCurrentResult(reader, contractId, token, schema32Fixture, includeTransportNote);
+        var result = ReadCurrentResult(reader, contractId, token, schema32Fixture, includeTransportNote, legalDocument, stageGroup);
         if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article result.");
         token.ThrowIfCancellationRequested();
         return result;
@@ -217,7 +352,8 @@ public sealed class SqlTotalsArticleOriginal
 
     // Consume exactly one identity row. The caller owns the next result set.
     internal static SqlTotalsArticleOriginal ReadCurrentResult(SqlDataReader reader, long contractId,
-        CancellationToken token, bool schema32Fixture = false, bool includeTransportNote = false)
+        CancellationToken token, bool schema32Fixture = false, bool includeTransportNote = false,
+        bool legalDocument = false, bool stageGroup = false)
     {
         token.ThrowIfCancellationRequested();
         if (!reader.Read()) throw new SqlWriteDependencyException("Totals document is missing, protected or outside narrow KP scope.");
@@ -232,9 +368,33 @@ public sealed class SqlTotalsArticleOriginal
                 throw new SqlWriteDependencyException("Transport note exceeds the bounded text budget.");
             transportNote = SqlWriteValue.From(reader.IsDBNull(14) ? null : reader.GetString(14));
         }
+        SqlSectionIdentity? legalOwner = null;
+        var legalHasActs = false;
+        var stageGroupAllocated = false;
+        var stageHasTarget = false;
+        if (legalDocument || stageGroup)
+        {
+            var first = includeTransportNote ? 15 : 14;
+            long? Id(int ordinal) => reader.IsDBNull(ordinal) ? null : SqlInteger.ReadInt64(reader, ordinal);
+            string? Text(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+            // Lock is a separate native scalar: signed internal costs retain
+            // their historical exception, without granting customer edits.
+            legalOwner = new(contractId, SqlInteger.ReadInt64(reader, 1), reader.GetGuid(0), reader.GetString(2),
+                reader.GetString(first), Id(first + 1), Id(first + 2), Id(first + 3), reader.GetString(first + 4),
+                Text(first + 5), Text(first + 6), Text(first + 7), false, true,
+                stageGroup ? Id(first + 9) : null, stageGroup ? Text(first + 10) : null,
+                stageGroup ? Id(first + 11) : null);
+            legalHasActs = SqlFlag.Read(reader, first + 8);
+            if (stageGroup)
+            {
+                stageGroupAllocated = SqlFlag.Read(reader, first + 12);
+                stageHasTarget = SqlFlag.Read(reader, first + 13);
+            }
+        }
         var result = new SqlTotalsArticleOriginal(contractId, SqlInteger.ReadInt64(reader, 1),
             reader.GetGuid(0), SqlWriteValue.From(reader.GetString(2)), values,
-            SqlWriteValue.From(SqlFlag.Read(reader, 12)), SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetString(13)), schema32Fixture, transportNote);
+            SqlWriteValue.From(SqlFlag.Read(reader, 12)), SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetString(13)),
+            schema32Fixture, transportNote, legalOwner, legalHasActs, stageGroup, stageGroupAllocated, stageHasTarget);
         if (reader.Read()) throw new InvalidDataException("Ambiguous totals article original.");
         token.ThrowIfCancellationRequested();
         return result;
@@ -264,7 +424,9 @@ public sealed class SqlTotalsArticleOriginal
         foreach (var article in SqlTotalsArticlePolicy.Articles)
             if ((refresh.ArticleFields & SqlTotalsArticleFeed.GroupFor(article)) != 0)
                 next[(int)article] = observed.Value(article);
-        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture);
+        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture,
+            legalOwner: LegalOwner, legalHasActs: LegalHasActs, stageGroup: StageGroup,
+            stageGroupAllocated: StageGroupAllocated, stageHasTarget: StageHasTarget);
     }
 
     internal SqlTotalsArticleOriginal Advance(SqlWriteReceipt receipt)
@@ -286,7 +448,8 @@ public sealed class SqlTotalsArticleOriginal
                 throw new InvalidOperationException("Transport note receipt lost its original.");
             note = noteChange.After;
         }
-        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture, note);
+        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture, note, LegalOwner, LegalHasActs, StageGroup,
+            StageGroupAllocated, StageHasTarget);
     }
 }
 
@@ -306,11 +469,17 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
 
+    internal bool MatchesReadbackOwner(SqlTotalsArticleOriginal observed) =>
+        original.SameIdentity(observed);
+
     private SqlTotalsArticleCommand(SqlTotalsArticleOriginal original, SqlWriteIntent intent, string? fixtureNonce = null)
     {
         FixtureNonce = fixtureNonce;
         this.original = original;
         Intent = intent;
+        // Legal lifecycle already takes the same Agreement Membership /
+        // Aggregate and Contract State scopes exclusively. Keep these shared
+        // here; independent article fields on a main/annex remain compatible.
         scope = new(original.IdentityScopes()
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
@@ -349,6 +518,47 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             original.Dependencies([article]), atomicGroupId, original.ProtocolEpoch), nonce);
     }
 
+    // The existing Materials calculator owns these three values together.
+    // Even an unchanged customer amount is exact evidence, not a second write.
+    internal static SqlTotalsArticleCommand CreateOwnedTransport(string nonce, SqlTotalsArticleOriginal original,
+        Guid operationId, Guid session, decimal? cost, decimal customer, string calculationNote,
+        IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, Guid atomicGroupId,
+        bool preserveCalculationNote = false)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        ArgumentNullException.ThrowIfNull(calculationNote);
+        ArgumentNullException.ThrowIfNull(suppliers);
+        if (!Guid.TryParseExact(nonce, "N", out _) || !original.Schema32Fixture ||
+            original.TransportNote is not { } note || atomicGroupId == Guid.Empty)
+            throw new ArgumentException("Exact owned transport evidence required.");
+
+        var costArticle = SqlTotalsArticle.TransportCost;
+        var saleArticle = SqlTotalsArticle.TransportAmount;
+        var beforeCost = original.Value(costArticle);
+        var beforeSale = original.Value(saleArticle);
+        var desiredCost = SqlTotalsArticlePolicy.Prepare(costArticle, cost);
+        var desiredSale = SqlTotalsArticlePolicy.Prepare(saleArticle, customer);
+        // Keep SQL-native NULL and float when the displayed amount is unchanged.
+        if (cost == (beforeCost.Value is double rawCost ? Convert.ToDecimal(rawCost) : (decimal?)null))
+            desiredCost = beforeCost;
+        if (customer == (beforeSale.Value is double rawSale ? Convert.ToDecimal(rawSale) : 0m))
+            desiredSale = beforeSale;
+        if (!beforeSale.Equals(desiredSale)) original.RequireEditable([saleArticle]);
+
+        if (preserveCalculationNote && !beforeCost.Equals(desiredCost))
+            throw new ArgumentException("Cannot preserve the previous calculation note for a changed cost.");
+        var desiredNote = preserveCalculationNote ? note : SqlWriteValue.From(calculationNote);
+        var dependencies = original.Dependencies([costArticle, saleArticle]);
+        if (!preserveCalculationNote && calculationNote.Length != 0)
+            dependencies = dependencies.Append(new(original.TransportSupplierBasisTarget,
+                SqlWriteValue.From(SqlServerCostOperations.SupplierCostsFingerprint(suppliers))));
+        return new(original, new(operationId, session, FixtureKind,
+            [new(original.Target(costArticle), beforeCost, desiredCost),
+             new(original.Target(saleArticle), beforeSale, desiredSale),
+             new(original.TransportNoteTarget, note, desiredNote)],
+            dependencies, atomicGroupId, original.ProtocolEpoch), nonce);
+    }
+
     private static SqlTotalsArticleCommand CreateCore(SqlTotalsArticleOriginal original, Guid operationId, Guid session,
         IReadOnlyDictionary<SqlTotalsArticle, decimal?> amounts, Guid? atomicGroupId, string? fixtureNonce)
     {
@@ -371,6 +581,12 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     {
         var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId,
             FixtureNonce is not null ? FixtureKind : Intent.Kind is ClientKind or ClientHistoryKind ? ClientHistoryKind : HistoryKind);
+        // Undo/redo restores confirmed native values; it never recalculates
+        // old transport using the current supplier purchases.
+        if (inverse.Expectations.Any(e => e.Target == original.TransportSupplierBasisTarget))
+            inverse = new(inverse.OperationId, inverse.ClientSessionId, inverse.Kind, inverse.Changes,
+                inverse.Expectations.Where(e => e.Target != original.TransportSupplierBasisTarget),
+                inverse.AtomicGroupId, inverse.ProtocolEpoch);
         return new(original.Advance(result.Receipt!), inverse, FixtureNonce);
     }
 
@@ -394,14 +610,24 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var note = intent.Changes.SingleOrDefault(change => change.Target == original.TransportNoteTarget);
         var current = SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId,
-            schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null);
+            schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null,
+            legalDocument: original.LegalOwner is not null && !original.StageGroup, stageGroup: original.StageGroup);
         if (!original.SameIdentity(current)) throw new SqlWriteDependencyException("Totals document identity changed.");
         SqlWriteConflict? conflict = null;
         var conflicts = 0;
         var articleChanges = intent.Changes.Where(change => change.Target != original.TransportNoteTarget).ToArray();
         var articles = articleChanges.Select(c => SqlTotalsArticlePolicy.Articles.Single(a => original.Target(a) == c.Target)).ToArray();
-        current.RequireEditable(articles);
-        if (articles.Any(SqlTotalsArticlePolicy.IsClient) && !original.Locked.Equals(current.Locked) ||
+        var transportGroup = note is not null && articles.Length == 2 &&
+            articles.Contains(SqlTotalsArticle.TransportCost) && articles.Contains(SqlTotalsArticle.TransportAmount);
+        // Signed transport permits our cost/note, but never a changed customer
+        // amount. The unchanged sale is still in CAS, receipt and lock evidence.
+        current.RequireEditable(transportGroup
+            ? articles.Where((article, index) => article != SqlTotalsArticle.TransportAmount ||
+                !articleChanges[index].Expected.Equals(articleChanges[index].Desired))
+            : articles);
+        if (articles.Any(SqlTotalsArticlePolicy.IsClient) &&
+                (!original.Locked.Equals(current.Locked) || original.LegalHasActs != current.LegalHasActs ||
+                 !original.SameStageEditability(current)) ||
             articles.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null) && !original.SmrMode.Equals(current.SmrMode))
             throw new SqlWriteDependencyException("Displayed client article editability changed.");
         for (var i = 0; i < articles.Length; i++)
@@ -418,7 +644,24 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             conflicts++;
         }
         if (conflict is not null) throw new SqlWriteConflictException(conflict with { Isolated = conflicts == 1 });
-        if (intent.Changes.All(c => c.Expected.Equals(c.Desired)))
+        var supplierBasis = intent.Expectations.SingleOrDefault(e => e.Target == original.TransportSupplierBasisTarget);
+        if (supplierBasis is not null && !transportGroup)
+            throw new InvalidOperationException("Unexpected transport supplier proof.");
+        var noChange = intent.Changes.All(c => c.Expected.Equals(c.Desired));
+        // Direct contract articles do not reprice saved acts. Their remaining
+        // charges are derived at read time. For a real client change, pin the
+        // native act amounts in this transaction, not in the old UI snapshot.
+        // This permits already confirmed peer act edits and preserves them.
+        var verifyActs = current.LegalOwner is not null && current.LegalHasActs &&
+            articleChanges.Where((change, index) => SqlTotalsArticlePolicy.IsClient(articles[index]))
+                .Any(change => !change.Expected.Equals(change.Desired));
+        var dependentBefore = verifyActs
+            ? SqlContractDiscountCommand.ReadRates(conn, tx, original.ContractId, default, lockForArticle: true)
+            : default;
+        if (verifyActs && dependentBefore.Acts.Length == 0)
+            throw new SqlWriteDependencyException("Dependent act membership changed.");
+        RequireSupplierBasis();
+        if (noChange)
             return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
 
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 30 };
@@ -480,7 +723,9 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES " +
             string.Join(",", audit) + "; IF @@ROWCOUNT<>" + audit.Count.ToString(CultureInfo.InvariantCulture) +
             " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before" + noteSelect + " FROM @actual;" +
-            SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null);
+            SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null,
+                original.LegalOwner is not null && !original.StageGroup, original.StageGroup) +
+            (verifyActs ? SqlContractDiscountCommand.RatesSql() : "");
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("Missing totals article receipt.");
         var actual = new SqlWriteAppliedChange[articles.Length];
@@ -497,9 +742,21 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         // OUTPUT reflects the UPDATE, not later writes by contract or audit triggers.
         // Reuse the same bounded eligibility/identity projection after all DML.
         var final = SqlTotalsArticleOriginal.ReadCurrentResult(reader, original.ContractId, default,
-            schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null);
-        if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article verification result.");
-        if (!current.SameIdentity(final) || !lockedBefore.Equals(final.Locked) || !modeBefore.Equals(final.SmrMode))
+            schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null,
+            legalDocument: original.LegalOwner is not null && !original.StageGroup, stageGroup: original.StageGroup);
+        if (verifyActs)
+        {
+            if (!reader.NextResult())
+                throw new InvalidDataException("Missing dependent act financial verification.");
+            var dependentAfter = SqlContractDiscountCommand.ReadRatesResult(reader, default);
+            if (dependentAfter.Rate != dependentBefore.Rate ||
+                !dependentAfter.Acts.SequenceEqual(dependentBefore.Acts))
+                throw new SqlWriteDependencyException("Dependent act amounts or discount changed during direct article write.");
+        }
+        else if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article verification result.");
+        if (!current.SameIdentity(final) || !lockedBefore.Equals(final.Locked) || !modeBefore.Equals(final.SmrMode) ||
+            articles.Any(SqlTotalsArticlePolicy.IsClient) && (current.LegalHasActs != final.LegalHasActs ||
+                !current.SameStageEditability(final)))
             throw new SqlWriteDependencyException("Totals document dependencies changed during the write.");
         foreach (var article in SqlTotalsArticlePolicy.Articles)
         {
@@ -510,7 +767,19 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         }
         if (actualNote is not null && !actualNote.After.Equals(final.TransportNote))
             throw new SqlWriteDependencyException("Transport note verification changed the selected value.");
+        // OUTPUT is pre-trigger. Recheck the calculation basis after audit
+        // as well, while holding the same transaction-owned source locks.
+        reader.Close();
+        RequireSupplierBasis();
         return new(intent, actualNote is null ? actual : actual.Append(actualNote));
+
+        void RequireSupplierBasis()
+        {
+            if (supplierBasis is null) return;
+            var costs = SqlServerCostOperations.ReadSupplierCosts(conn, tx, original.ContractId, true, default);
+            if (!supplierBasis.Expected.Equals(SqlWriteValue.From(SqlServerCostOperations.SupplierCostsFingerprint(costs))))
+                throw new SqlWriteDependencyException("Закуп поставщиков изменился. Пересчитайте транспорт.");
+        }
 
         SqlWriteValue ReadValue(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal));
         SqlWriteValue ReadText(int ordinal)

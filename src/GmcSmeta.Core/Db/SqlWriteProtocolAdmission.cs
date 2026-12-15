@@ -109,6 +109,7 @@ internal static class SqlWriteProtocolAdmission
         { SqlPositionTransferCommand.FixtureKind, adapter => (adapter as SqlPositionTransferCommand)?.FixtureNonce },
         { SqlPositionIndentCommand.FixtureKind, adapter => (adapter as SqlPositionIndentCommand)?.FixtureNonce },
         { SqlRootPositionInsertCommand.FixtureKind, adapter => (adapter as SqlRootPositionInsertCommand)?.FixtureNonce },
+        { SqlExcelAppendCommand.FixtureKind, adapter => (adapter as SqlExcelAppendCommand)?.FixtureNonce },
         { SqlActChargeCommand.FixtureKind, adapter => (adapter as SqlActChargeCommand)?.FixtureNonce },
         { SqlActQuantityCommand.FixtureKind, adapter => (adapter as SqlActQuantityCommand)?.FixtureNonce },
         { SqlActExtraCommand.FixtureKind, adapter => (adapter as SqlActExtraCommand)?.FixtureNonce },

@@ -15,13 +15,20 @@ public partial class EstimateView
     private SqlWriteFeedCursor? _materialsFeedObserved;
     private IReadOnlySet<string>? _materialsFeedKinds;
 
-    private sealed record ScopedMaterialsSnapshot(SqlWriteFeedCursor Cursor, CostMaterialsData Data, ScopedCells? Cells);
+    private SqlTotalsArticleOriginal? _scopedMaterialsArticles;
+    private sealed record ScopedMaterialsSnapshot(SqlWriteFeedCursor Cursor, CostMaterialsData Data, ScopedCells? Cells,
+        SqlTotalsArticleOriginal? Articles);
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
-        string nonce, int contract, SqlWriteFeedCursor cursor, CancellationToken token)
+        string nonce, int contract, string kind, SqlWriteFeedCursor cursor, CancellationToken token,
+        bool stageGroupHint = false)
     {
         var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token);
-        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token));
+        SqlTotalsArticleOriginal? articles = null;
+        try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
+            includeTransportNote: true, stageGroupHint: stageGroupHint); }
+        catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
+        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token), articles);
     }
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
@@ -40,6 +47,7 @@ public partial class EstimateView
         _materialsCellBaseline = null;
         _materialsCellBaselineRevision = "";
         _scopedMaterialsCells = scoped.Cells;
+        _scopedMaterialsArticles = scoped.Articles;
         _scopedMaterialsCursor = scoped.Cursor;
     }
 
@@ -65,6 +73,8 @@ public partial class EstimateView
         var token = cancellation.Token;
         var connection = _sqlConnectionString;
         var contract = _contractId;
+        var kind = _doc.Kind;
+        var stageGroupHint = _doc.IsStage || _estimate?.MoneyFromStages == true;
         var version = _materialsLoadVersion;
         var visit = _materialsFeedVisit;
         var revision = _materialsRevision;
@@ -91,7 +101,7 @@ public partial class EstimateView
                 var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                     probeCursor: probeCursor, probeKinds: probeKinds);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)
-                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, checkpoint.Cursor, ct) : null;
+                    ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint.Cursor, ct, stageGroupHint) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!Current()) return;
@@ -99,6 +109,7 @@ public partial class EstimateView
             {
                 _materialsRevision = "";
                 _scopedMaterialsCells = null;
+                _scopedMaterialsArticles = null;
                 _scopedMaterialsCursor = null;
                 SetStatus("Изменилось поколение S-01. Повторно откройте документ для обновления материалов.", true);
                 return;

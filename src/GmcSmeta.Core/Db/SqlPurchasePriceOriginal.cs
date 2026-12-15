@@ -28,6 +28,8 @@ public sealed class SqlPurchasePriceOriginal
     internal SqlPurchasePriceOriginal(SqlNoteWriteBaseline identity, SqlWriteValue price, SqlWriteValue formulas,
         SqlPositionNumericField field, SqlWriteValue? markupCost = null)
     {
+        if (identity.EstimateNoteOnly)
+            throw new ArgumentException("A customer-note-only original cannot authorize a numeric write.");
         if (markupCost is not null && (field != SqlPositionNumericField.WorkSell || markupCost.Value is not (null or double)))
             throw new ArgumentException("Exact markup cost requires a work-sell original.");
         MarkupCost = markupCost;

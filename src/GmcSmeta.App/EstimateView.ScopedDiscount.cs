@@ -14,6 +14,7 @@ public partial class EstimateView
     private SqlContractDiscountCommand.Original? _scopedDiscountOriginal;
     private SqlTotalsArticleOriginal? _scopedArticleOriginal, _scopedTotalsGridOriginal;
     private SqlSectionIdentity? _scopedStructureIdentity;
+    private SqlExcelAppendCommand.Original? _scopedExcelAppendOriginal;
     private SqlSmrModeOriginal? _scopedModeOriginal;
     private readonly List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> _scopedUndo = new(), _scopedRedo = new();
     private (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt)? _scopedConfirmedReadback;
@@ -78,7 +79,7 @@ public partial class EstimateView
         string? TrashNavigationError = null, bool? StageBurstReadback = null, bool ArticlesAdmitted = false,
         IReadOnlySet<string>? EnabledKinds = null, bool FeedHistoryLost = false,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? PositionInsertOriginals = null,
-        long? CreatedPosition = null);
+        long? CreatedPosition = null, SqlExcelAppendCommand.Original? ExcelAppendOriginal = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -87,9 +88,12 @@ public partial class EstimateView
     {
         var pending = _scopedConfirmedReadback?.Command;
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
+        var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
-            var mayReuse = pending is null && stageReadbacks.Length == 0 &&
+            // Even a confirmed no-op cell has native evidence to reconcile.
+            // Never replace that mandatory projection with a cursor-only hit.
+            var mayReuse = pending is null && stageReadbacks.Length == 0 && !hasCellReadbacks &&
                 !string.IsNullOrEmpty(publishedRevision);
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 probeCursor: mayReuse ? probeCursor : null, probeKinds: probeKinds);
@@ -110,22 +114,20 @@ public partial class EstimateView
             SqlTotalsArticleOriginal? articles = null;
             SqlSmrModeOriginal? mode = null;
             var articlesAdmitted = enabled.Contains(SqlTotalsArticleCommand.FixtureKind);
-            // Reuse the identity returned with the canonical safe-mode proof.
-            // Unsupported legal/staged documents do not acquire a KP writer.
-            if (metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest)
-            {
-                if (enabled.Contains(SqlSmrModeCommand.FixtureKind))
-                    try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
-                    catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
-                    { /* unsafe mode switch remains unavailable */ }
-                var transportReadback = pending?.Adapter is SqlTotalsArticleCommand &&
-                    pending.Intent.Changes.Any(change => change.Target.Field == "transport_note");
-                if (mode is not null && !transportReadback) articles = mode.Identity;
-                else if (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand)
-                    try { articles = SqlTotalsArticleOriginal.Read(conn, tx, _contractId, ct,
-                        schema32Fixture: true, includeTransportNote: transportReadback); }
-                    catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
-            }
+            // Reuse the safe-mode identity only for the existing independent KP
+            // capability. All direct financial owners share one capture path.
+            if (metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest &&
+                !document.MoneyFromStages && enabled.Contains(SqlSmrModeCommand.FixtureKind))
+                try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
+                catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
+                { /* unsafe mode switch remains unavailable */ }
+            var transportReadback = pending?.Adapter is SqlTotalsArticleCommand &&
+                pending.Intent.Changes.Any(change => change.Target.Field == "transport_note");
+            if (mode is not null && !transportReadback) articles = mode.Identity;
+            else if (!metadata.StageRest && (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand))
+                try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,
+                    includeTransportNote: transportReadback, stageGroupHint: metadata.IsStage || document.MoneyFromStages); }
+                catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             // Section identity is independent of financial eligibility and
             // is captured in this same displayed Snapshot, including legal
             // contracts and their draft acts; never grant a money writer.
@@ -133,6 +135,11 @@ public partial class EstimateView
             if ((metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest && !document.Locked)
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
+            SqlExcelAppendCommand.Original? excelAppend = null;
+            if (enabled.Contains(SqlExcelAppendCommand.FixtureKind) && !cursor.IsPartial &&
+                structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null })
+                try { excelAppend = SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct); }
+                catch (SqlWriteDependencyException) { /* wider import graphs remain unadmitted */ }
             var cells = metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is "cost_note" or "cost_color") == true,
@@ -189,7 +196,7 @@ public partial class EstimateView
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
-                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition);
+                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend);
         }, token);
     }
 
@@ -210,6 +217,8 @@ public partial class EstimateView
     {
         if (original is null || original.ContractId != _contractId ||
             original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch) return false;
+        if (original.CanUseStageMoneyArticle(article) &&
+            _scopedFeedKinds?.Contains(SqlStageTargetCommand.FixtureKind) == true) return true;
         try { original.RequireEditable([article]); return true; }
         catch (SqlWriteDependencyException) { return false; }
     }
@@ -222,7 +231,30 @@ public partial class EstimateView
             if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
                 !SqlTotalsArticlePolicy.TryFind(field, out var article) || !ScopedArticleAvailable(original, article))
                 throw new InvalidOperationException("Статья недоступна: обновите документ S-01.");
-            var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, original!,
+            if (original!.CanUseStageMoneyArticle(article))
+            {
+                var nonce = _scopedReadNonce!;
+                var cursor = _scopedCursor;
+                var contract = _contractId;
+                var mode = _visibleEstimateMode;
+                var connection = _sqlConnectionString;
+                bool Current() => ScopedEstimateReady(estimate) && _contractId == contract &&
+                    _sqlConnectionString == connection && _scopedReadNonce == nonce &&
+                    ReferenceEquals(cursor, _scopedCursor) && _visibleEstimateMode == mode &&
+                    ReferenceEquals(original, mode == "totals" ? _scopedTotalsGridOriginal : _scopedArticleOriginal);
+                if (!Current()) throw new SqlWriteDependencyException("Исходный снимок этапа изменился.");
+                // Only acquire the full group when the user actually edits a
+                // derived amount. Compare native displayed inputs, not a
+                // global feed version; the parent proof is transaction-local.
+                var stage = await SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,
+                    original.LegalOwner!.StageOf!.Value, contract);
+                if (!Current()) throw new SqlWriteDependencyException("Исходный снимок этапа изменился.");
+                var grouped = SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce, stage, original,
+                    article, value, Guid.NewGuid(), _scopedSession);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(grouped.Intent, grouped), caption, field, input);
+                return;
+            }
+            var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, original,
                 Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [article] = value });
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), caption, field, input);
         }
@@ -260,7 +292,10 @@ public partial class EstimateView
             SqlPurchasePriceKeyCommand number => SqlPositionNumericPolicy.RequiresUnsigned(number.Field),
             SqlTotalsArticleCommand => steps[^1].Command.Intent.Changes.Any(change =>
                 change.Target.Field != "transport_note" &&
-                (!SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) || SqlTotalsArticlePolicy.IsClient(article))),
+                (!SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) ||
+                    SqlTotalsArticlePolicy.IsClient(article) &&
+                    !(article == SqlTotalsArticle.TransportAmount && change.Expected.Equals(change.Desired) &&
+                      steps[^1].Command.Intent.Expectations.Any(e => e.Target.Field == "locked" && e.Expected.Value is true)))),
             _ => true
         })) return false;
         // Availability, keyboard execution and the asynchronous root history
@@ -281,6 +316,7 @@ public partial class EstimateView
             {
                 SqlSchema32NoteCommand note => PrepareInverse(note.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPurchasePriceKeyCommand number => PrepareInverse(number.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlProcurementFieldCommand procurement => PrepareInverse(procurement.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlTotalsArticleCommand article => PrepareInverse(article.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSmrModeCommand mode => PrepareInverse(mode.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSystemSmrTransferCommand transfer => PrepareInverse(transfer.CreateInverse(_scopedSession, previous.Result, operation)),
@@ -304,6 +340,7 @@ public partial class EstimateView
         {
             SqlSchema32NoteCommand note => SqlWriteExecutor.Prepare(note.Intent, note),
             SqlPurchasePriceKeyCommand number => SqlWriteExecutor.Prepare(number.Intent, number),
+            SqlProcurementFieldCommand procurement => SqlWriteExecutor.Prepare(procurement.Intent, procurement),
             SqlTotalsArticleCommand article => SqlWriteExecutor.Prepare(article.Intent, article),
             SqlSmrModeCommand mode => SqlWriteExecutor.Prepare(mode.Intent, mode),
             SqlSystemSmrTransferCommand transfer => SqlWriteExecutor.Prepare(transfer.Intent, transfer),
@@ -349,7 +386,7 @@ public partial class EstimateView
         else
         {
             _scopedRedo.Clear();
-            if (prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
+            if (prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
                 SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
                 CanReverseScopedStage(prepared, confirmed))
                 Append(_scopedUndo);
@@ -595,11 +632,13 @@ public partial class EstimateView
                 return discount.Acts.Any(act => act.Id == change.Target.Id &&
                     change.After.Equals(SqlWriteValue.From(act.Rate)));
             }
-            if (pending.Command.Adapter is SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
+            if (pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||
                 change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != articles.ContractId) return false;
+            if (pending.Command.Adapter is SqlTotalsArticleCommand articleCommand &&
+                !articleCommand.MatchesReadbackOwner(articles)) return false;
             if (change.Target.Field == "smr_mode") return change.After.Equals(articles.SmrMode);
             if (change.Target == articles.TransportNoteTarget) return change.After.Equals(articles.TransportNote);
             return SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&

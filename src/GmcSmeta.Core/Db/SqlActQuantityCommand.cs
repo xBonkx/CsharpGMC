@@ -736,8 +736,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
         // Validate existing reference ownership as well as edited references.
         // The ordinary calculator validates syntax, cycles, bounds and order.
-        _=ActQuantityFormulas.Calculate(lines,lines.ToDictionary(pair=>pair.Key,
+        var existingFormulas=ActQuantityFormulas.Calculate(lines,lines.ToDictionary(pair=>pair.Key,
             pair=>(pair.Value.Qty,pair.Value.QtyFormula)),sources);
+        var linkedEvaluation=existingFormulas.Count!=0 || edits.Any(edit=>edit.Formula.Contains('@'));
+        var independentLines=new Dictionary<long,(string QtyFormula,decimal Qty)>();
         foreach(var edit in edits)
         {
             if(edit.Qty<0m || edit.Qty>1_000_000_000_000m)
@@ -751,7 +753,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             // Same sequential plan as the ordinary batch. Keep native SQL
             // roundtrip between input edits, just as a preceding write would.
             foreach(var (pid,newQty,formula,fromEdit) in ActCommandPolicy.PlanFormulaUpdates(
-                lines,sources,edit.PositionId,edit.Qty,edit.Formula))
+                linkedEvaluation?lines:independentLines,sources,edit.PositionId,edit.Qty,edit.Formula))
             {
                 var old=lines.GetValueOrDefault(pid).Qty;
                 if(newQty<0m || newQty>1_000_000_000_000m ||

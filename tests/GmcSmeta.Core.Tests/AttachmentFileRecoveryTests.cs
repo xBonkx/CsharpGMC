@@ -14,4 +14,53 @@ public sealed class AttachmentFileRecoveryTests
     [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,"Pending")]
     public void OnlyDirectDispatchRejectionCanPermitCleanup(SqlWriteExecutionState state,bool queriedJournal,string expected)
         => Assert.Equal(expected,AttachmentFileRecovery.Disposition(state,queriedJournal).ToString());
+
+    private sealed class Guard(Action close) : IDisposable
+    {
+        public void Dispose() => close();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CleanupContinuesAfterGuardFailureAndRespectsRetention(bool retain)
+    {
+        var order = new List<string>();
+        var original = new IOException("original failure");
+        var closeFailure = new IOException("close failure");
+        var deleteFailure = new IOException("delete failure");
+        var guards = new (string Path, IDisposable Guard)[]
+        {
+            ("owned-a", new Guard(() => { order.Add("close-a"); throw closeFailure; })),
+            ("owned-b", new Guard(() => order.Add("close-b")))
+        };
+        var result = AttachmentFileRecovery.FinishCopies(guards, ["owned-a", "owned-b"], retain, original,
+            path =>
+            {
+                order.Add("delete-" + path);
+                if (path == "owned-a") throw deleteFailure;
+            });
+        Assert.Equal(retain ? new[] { "close-a", "close-b" } :
+            new[] { "close-a", "close-b", "delete-owned-a", "delete-owned-b" }, order);
+        var combined = Assert.IsType<IOException>(result);
+        var aggregate = Assert.IsType<AggregateException>(combined.InnerException);
+        Assert.Same(original, aggregate.InnerExceptions[0]);
+        Assert.Same(closeFailure, aggregate.InnerExceptions[1].InnerException);
+        Assert.Equal(retain ? 2 : 3, aggregate.InnerExceptions.Count);
+        if (!retain) Assert.Same(deleteFailure, aggregate.InnerExceptions[2].InnerException);
+        Assert.Contains("owned-a", combined.Message);
+        if (retain) Assert.Contains("owned-b", combined.Message);
+    }
+
+    [Fact]
+    public void SuccessfulCleanupReturnsOriginalFailureAndDoesNotDeleteUnownedCandidates()
+    {
+        var original = new IOException("uncertain destination path");
+        var deleted = new List<string>();
+        var result = AttachmentFileRecovery.FinishCopies([], ["owned-temp"], false, original, deleted.Add);
+        Assert.Same(original, result);
+        Assert.Equal(new[] { "owned-temp" }, deleted);
+        Assert.Null(AttachmentFileRecovery.FinishCopies([], ["confirmed"], true, null,
+            _ => throw new InvalidOperationException("confirmed copy must not be deleted")));
+    }
 }

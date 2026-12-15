@@ -344,6 +344,7 @@ public partial class EstimateView
         _materialsLoading = true;
         _materialsRevision = "";
         _scopedMaterialsCells = null;
+        _scopedMaterialsArticles = null;
         _scopedMaterialsCursor = null;
         var version = ++_materialsLoadVersion;
         using var request = _materialsLoadRequest.Begin();
@@ -359,11 +360,13 @@ public partial class EstimateView
             {
                 var owner = _scopedCursor;
                 var displayed = _estimate;
+                var kind = _doc.Kind;
                 if (owner is null || displayed is null) return;
+                var stageGroupHint = _doc.IsStage || displayed.MoneyFromStages;
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
                     var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, owner);
-                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, cursor, ct);
+                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, cursor, ct, stageGroupHint);
                 }, token);
                 // Release the SQL Snapshot before CPU-heavy UI projection.
                 var prepared = await Task.Run(() =>
@@ -1271,7 +1274,8 @@ public partial class EstimateView
                 clearIds = [];
             if (ScopedMaterialsSelection("cost_color", colorIds) is null) colorIds = [];
         }
-        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0)
+        var scopedRequest = scoped && ids.Count > 0 && ScopedMaterialsRequestReady;
+        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0 && !scopedRequest)
         {
             e.Handled = true;
             return;
@@ -1318,6 +1322,11 @@ public partial class EstimateView
             Add("Подставить закуп из справочника (где пусто)", MaterialsCatalog_Click, "Book");
             Add(ids.Count > 1 ? $"Поставщик для выделенных… ({ids.Count})" : "Поставщик для выделенных…",
                 MaterialsSupplier_Click, "Building");
+            Add("Заявка поставщику…", MaterialsRequest_Click, "File");
+        }
+        else if (scopedRequest)
+        {
+            if (menu.Items.Count > 0) menu.Items.Add(new Separator());
             Add("Заявка поставщику…", MaterialsRequest_Click, "File");
         }
         if (colorIds.Length > 0)
@@ -1610,6 +1619,11 @@ public partial class EstimateView
 
     private async void MaterialsRequest_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await OpenScopedMaterialsRequestAsync();
+            return;
+        }
         if (!MaterialsSnapshotReady) return;
         var expectedRevision = _materialsRevision;
         var supplier = ((GridSelectionScope.ContainsCell(MaterialsGrid, MaterialsGrid.CurrentCell)
@@ -1741,6 +1755,11 @@ public partial class EstimateView
 
     private async void MatTileTrans_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await EditScopedMaterialsTransportAsync();
+            return;
+        }
         if (!MaterialsSnapshotReady) return;
         var data = _materialsData;
         if (data is null) return;
@@ -1778,6 +1797,91 @@ public partial class EstimateView
         {
             SetStatus("Транспорт: " + ex.Message, true);
             await LoadMaterialsAsync(force: true);
+        }
+        finally
+        {
+            _materialsBusy = false;
+            UpdateUndoButtons();
+        }
+    }
+
+    private async Task EditScopedMaterialsTransportAsync()
+    {
+        if (_scopedReadNonce is not { } nonce || _estimate is not { } estimate ||
+            _scopedMaterialsArticles is not { } original || original.TransportNote is not { } note ||
+            _scopedMaterialsCursor is not { IsPartial: false } displayed ||
+            _scopedCursor is not { IsPartial: false } owner ||
+            _materialsData is not { } data || _materialsBusy ||
+            !displayed.IsCompletedContinuationOf(owner) ||
+            !ScopedArticleAvailable(_scopedArticleOriginal, SqlTotalsArticle.TransportCost) ||
+            !ScopedArticleAvailable(original, SqlTotalsArticle.TransportCost))
+        {
+            SetStatus("Транспорт недоступен: обновите материалы S-01.", true);
+            return;
+        }
+
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
+        var revision = _materialsRevision;
+        var visit = _materialsFeedVisit;
+        var version = _materialsLoadVersion;
+        bool Current() => ScopedEstimateReady(estimate) && _visibleEstimateMode == "materials" &&
+            !_materialsLoading && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
+            !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
+            _costTabSavingMode is null && !HasGridEdit(MaterialsGrid) &&
+            revision.Length != 0 && revision == _materialsRevision && revision == _serverRevision &&
+            contract == _contractId && connection == _sqlConnectionString && nonce == _scopedReadNonce &&
+            visit == _materialsFeedVisit && version == _materialsLoadVersion &&
+            ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(displayed, _scopedMaterialsCursor) &&
+            ReferenceEquals(original, _scopedMaterialsArticles) && ReferenceEquals(data, _materialsData);
+        if (!Current()) return;
+
+        _materialsBusy = true;
+        string? input = null;
+        try
+        {
+            // Supplier purchases are first displayed in the dialog. Read them
+            // in a single owned Snapshot, but never replace the earlier exact
+            // article originals captured with the Materials projection.
+            var suppliers = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+            {
+                var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+                var fresh = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract,
+                    original.LegalOwner?.Kind ?? "kp", ct, includeTransportNote: true,
+                    stageGroupHint: original.StageGroup);
+                if (!cursor.IsCompletedContinuationOf(displayed) || !original.SameTransportEvidence(fresh))
+                    throw new SqlWriteDependencyException("Транспорт изменился. Обновите материалы.");
+                return SqlServerCostOperations.ReadSupplierCosts(conn, tx, contract, false, ct);
+            }, default);
+            if (!Current()) return;
+
+            var current = (Cost: original.Value(SqlTotalsArticle.TransportCost).Value is double cost
+                ? Convert.ToDecimal(cost) : (decimal?)null,
+                Customer: original.Value(SqlTotalsArticle.TransportAmount).Value is double sale
+                    ? Convert.ToDecimal(sale) : 0m,
+                Note: note.Value as string ?? "");
+            var dialog = new CostTransportDialog(current, suppliers, original.Locked.Value is true,
+                original.StageGroup ? "Сумма клиента определяется денежным расчётом этапов." : null)
+            { Owner = Window.GetWindow(this) };
+            if (dialog.ShowDialog() != true) return;
+            input = $"Себестоимость: {dialog.OurCost}; клиенту: {dialog.CustomerAmount}; расчёт: {dialog.CalculationNote}";
+            if (!Current()) throw new SqlWriteDependencyException("Контекст транспорта изменился.");
+            var command = SqlTotalsArticleCommand.CreateOwnedTransport(nonce, original,
+                Guid.NewGuid(), _scopedSession, dialog.OurCost, dialog.CustomerAmount,
+                dialog.CalculationNote, suppliers, Guid.NewGuid(), dialog.PreserveCalculationNote);
+            _materialsBusy = false;
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                "Транспорт в материалах", "transport", input);
+        }
+        catch (Exception ex)
+        {
+            if (input is not null)
+            {
+                _cellRecovery.RecordFailure(_cellRecovery.BeginContract(contract, "transport", input,
+                    "Транспорт в материалах"), false, ex.Message);
+                ScheduleCellRecoveryReport();
+            }
+            SetStatus("Транспорт: " + ex.Message, true);
         }
         finally
         {

@@ -188,7 +188,7 @@ public sealed class ProcurementCommandScopeSourceTests
         var pane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
         Assert.Contains("PopulateScopedBulkStatusMenu(MovementMenu, selected, includeSupplier: true)", pane);
         Assert.Contains("PopulateScopedBulkStatusMenu(scopedMenu,", nav);
-        Assert.Contains("selected.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions", nav);
+        Assert.Contains("selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions", nav);
         Assert.Contains("original.ProtocolEpoch != basis.Cursor.ProtocolEpoch", nav);
         Assert.Contains("originals.SequenceEqual(current)", nav);
         Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration", nav);
@@ -266,4 +266,99 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.DoesNotContain("BumpPositionRevision", creation);
         Assert.DoesNotContain("tx.Commit()", creation);
     }
+
+    [Fact]
+    public void ProcurementReceiptUsesFinalNativeValuesAfterAllOrderParts()
+    {
+        var sql = Source("GmcSmeta.Core/Db/SqlProcurementFieldSql.cs");
+        var audit = sql.IndexOf("INSERT dbo.change_log", StringComparison.Ordinal);
+        var final = sql.IndexOf("SELECT a.id,a.b,p.[", StringComparison.Ordinal);
+        var receipt = sql.IndexOf("return new SqlWriteReceipt(intent, Actual())", StringComparison.Ordinal);
+        Assert.True(audit >= 0 && final > audit && receipt > final);
+        Assert.Contains("JOIN dbo.procurement p ON p.id=a.id AND p.position_id=r.position_id", sql);
+        Assert.DoesNotContain("SELECT id,b,a,bs,as_ FROM @actual", sql);
+        var mixed = Source("GmcSmeta.Core/Db/SqlMixedCellWriteCommand.cs");
+        var start = mixed.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var apply = mixed.IndexOf("part.Adapter.Apply", start, StringComparison.Ordinal);
+        var verify = mixed.IndexOf("SqlProcurementFieldSql.RequireOrderReadback(", apply, StringComparison.Ordinal);
+        var outer = mixed.IndexOf("return new(intent, actual);", verify, StringComparison.Ordinal);
+        Assert.True(start >= 0 && apply > start && verify > apply && outer > verify);
+        Assert.Contains("if (orderContractId is not null)", mixed[start..outer]);
+        Assert.Contains("intent.Changes.ToDictionary(c => c.Target, c => c.Desired)", sql);
+        Assert.Contains("p.id=r.id AND p.position_id=r.position_id", sql);
+        Assert.Contains("expected.Remove(target, out var desired)", sql);
+        Assert.Contains("!desired.Equals(SqlWriteValue.From(", sql);
+        Assert.Contains("rows != keys.Count || expected.Count != 0 || reader.NextResult()", sql);
+    }
+
+
+    [Fact]
+    public void SupplierRequestReusesOwnedOrderWriterAndRejectsChangedSource()
+    {
+        var requests=Source("GmcSmeta.App/ProcurementPane.Requests.cs");
+        var start=requests.IndexOf("private async Task OpenScopedSupplierRequestAsync",StringComparison.Ordinal);
+        var end=requests.IndexOf("private async void ProcurementToShop_Click",start,StringComparison.Ordinal);
+        var route=requests[start..end];
+        var read=route.IndexOf("ReadOwnedReportOnWorker",StringComparison.Ordinal);
+        var save=route.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal);
+        var verify=route.IndexOf("RequireMarkedRequestRows",StringComparison.Ordinal);
+        var prepare=route.IndexOf("CreateOwnedSupplierRequest",StringComparison.Ordinal);
+        var enqueue=route.IndexOf("SubmitScopedBuyPrepared",StringComparison.Ordinal);
+        Assert.True(read>=0 && verify>read && prepare>verify && save>prepare && enqueue>save);
+        Assert.Contains("PrepareMarking = (supplier, onlyNew, marked, number)",route);
+        Assert.Contains("return SqlWriteExecutor.Prepare(command.Intent, command);",route);
+        Assert.Contains("dialog.PreparedMarking is not { } prepared",route);
+        var dialog=Source("GmcSmeta.App/ProcurementRequestDialog.cs");
+        var preflight=dialog.IndexOf("prepared = prepare(supplier, OnlyNew, marked, number)",StringComparison.Ordinal);
+        var file=dialog.IndexOf("XlsxExport.SaveCreatedWorkbook",StringComparison.Ordinal);
+        var publish=dialog.IndexOf("PreparedMarking = prepared;",StringComparison.Ordinal);
+        Assert.True(preflight>=0 && file>preflight && publish>file);
+        Assert.Contains("if (!success) return;",dialog);
+        Assert.Contains("if (!IsCurrent())",route);
+        Assert.Contains("ReferenceEquals(observed, _scopedBuyHistoryCursor)",route);
+        Assert.DoesNotContain("SetProc(",route);
+        Assert.DoesNotContain("Revision",route);
+        var command=Source("GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");
+        Assert.Contains("requestProof:proof",command);
+        Assert.Contains("supplierChoices, FixtureNonce,requestProof",command);
+        Assert.Equal(2,command.Split("SqlSupplierRequestProof.RequireCurrent(connection,transaction").Length-1);
+        var proof=Source("GmcSmeta.Core/Db/SqlSupplierRequestProof.cs");
+        Assert.Contains("holdRequestLocks:true",proof);
+        Assert.Contains("SequenceEqual(actual)",proof);
+        Assert.Contains("Native.Qty",proof);
+        Assert.Contains("Native.SupplierId",proof);
+        var sql=Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
+        Assert.Contains("var hold = holdRequestLocks ? \" WITH(HOLDLOCK)\" : \"\";",sql);
+        Assert.Contains("positionCount == 0",sql);
+        Assert.Contains("FROM dbo.movements m\" + hold",sql);
+    }
+
+
+    [Fact]
+    public void OwnedProcurementCapacityRetainsSharedAtomicAndProviderBudgets()
+    {
+        Assert.Equal(32,SqlProcurementFieldCommand.PositionLimit(false));
+        Assert.Equal(SqlNoteWriteBaseline.MaxRefreshPositions,SqlProcurementFieldCommand.PositionLimit(true));
+        Assert.InRange(SqlProcurementFieldCommand.MaxOwnedPositions,33,SqlServerProcurement.MaxIncrementalBuyRows);
+        // id, position, before, after, two companion values and audit text;
+        // up to four common parameters. VALUES has at most 1000 input rows.
+        Assert.True(7*SqlProcurementFieldCommand.MaxOwnedPositions+4<2100);
+        Assert.True(SqlProcurementFieldCommand.MaxOwnedPositions<=1000);
+        var command=Source("GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");
+        Assert.Contains("SqlWriteScopeLocks.RequireDomainBudget(scope);",command);
+        Assert.Contains("rows.Length > PositionLimit(fixtureNonce is not null)",command);
+        Assert.Contains("originals.Take(MaxOwnedPositions + 1)",command);
+        var writer=Source("GmcSmeta.Core/Db/SqlProcurementFieldSql.cs");
+        Assert.Contains("PositionLimit(originals[0].Identity.Schema32Fixture)",writer);
+        Assert.Contains("keys.Count is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions",writer);
+        var original=Source("GmcSmeta.Core/Db/SqlProcurementFieldOriginal.cs");
+        Assert.Contains("SqlNoteWriteBaseline.BoundedTargets(targets)",original);
+        Assert.Contains("targets.Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1)",original);
+        var order=Source("GmcSmeta.Core/Db/SqlMixedCellWriteCommand.cs");
+        Assert.Contains("MaxCells = SqlNoteWriteBatchAdapter.MaxPositions",order);
+        Assert.Contains("r.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions",order);
+        var proof=Source("GmcSmeta.Core/Db/SqlSupplierRequestProof.cs");
+        Assert.Contains("originals.Count is <1 or >SqlProcurementFieldCommand.MaxOwnedPositions",proof);
+    }
+
 }

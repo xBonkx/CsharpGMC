@@ -53,6 +53,59 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void ScopedAppendBindsDetachedPayloadAndContractLocalFence()
+    {
+        var identity = new SqlSectionIdentity(42, 8, Guid.NewGuid(), "", "kp", null,
+            null, null, "", null, "", null, false, true);
+        var original = new SqlExcelAppendCommand.Original(identity, new string('A', 64));
+        var section = new ExcelImportSection { Name = "П1" };
+        var root = new ExcelImportPosition { Name = "Root", Quantity = 2m, SourceRow = 3 };
+        section.Positions.Add(root);
+        var block = new ExcelImportBlock { Sheet = "Лист", FirstRow = 2, LastRow = 3 };
+        block.Sections.Add(section);
+        var nonce = Guid.NewGuid().ToString("N");
+        var operation = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var first = SqlExcelAppendCommand.CreateOwnedSchema32(nonce, original, "book.xlsx", [block], operation, owner);
+        var hash = first.Intent.RequestFingerprint;
+        root.Quantity = 3m;
+        var changed = SqlExcelAppendCommand.CreateOwnedSchema32(nonce, original, "book.xlsx", [block], operation, owner);
+        Assert.NotEqual(hash, changed.Intent.RequestFingerprint);
+        Assert.Equal(hash, first.Intent.RequestFingerprint);
+        Assert.Throws<ArgumentException>(() => first.PrepareScope(changed.Intent));
+        var local = first.PrepareScope(first.Intent);
+        Assert.True(local.TryGetMode(new(SqlWriteEntity.Contract, 42, SqlWriteScopeRole.Structure), out var mode));
+        Assert.Equal(SqlWriteLockMode.Exclusive, mode);
+        var other = SqlExcelAppendCommand.CreateOwnedSchema32(nonce,
+            original with { Identity = identity with { ContractId = 43 } }, "book.xlsx", [block], Guid.NewGuid(), owner);
+        Assert.False(local.ConflictsWith(other.PrepareScope(other.Intent)));
+    }
+
+    [Fact]
+    public void ScopedAppendUsesDisplayedOriginalAndCommonFifoWithoutLegacyFallback()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        string Read(string name) => File.ReadAllText(Path.Combine(app, name));
+        var load = Read("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct)", load);
+        Assert.Contains("ExcelAppendOriginal: excelAppend", load);
+        Assert.Contains("SqlRootPositionInsertCommand or SqlExcelAppendCommand", load);
+        Assert.Contains("_scopedExcelAppendOriginal = loaded.ExcelAppendOriginal", Read("EstimateView.xaml.cs"));
+        Assert.Contains("excel.ReadReceiptValues(conn, tx, ct)", Read("EstimateView.ScopedStructure.cs"));
+        var route = Read("EstimateView.Import.Structured.cs");
+        Assert.Contains("ReferenceEquals(original, _scopedExcelAppendOriginal)", route);
+        var scoped = route.IndexOf("if (nonce is not null)", StringComparison.Ordinal);
+        var legacy = route.IndexOf("SqlServerExcelAppend.Append(", StringComparison.Ordinal);
+        Assert.True(scoped >= 0 && legacy > scoped);
+        Assert.Contains("SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command)", route[scoped..legacy]);
+        Assert.Contains("return;", route[scoped..legacy]);
+        Assert.Contains("scoped mode never falls through", Read("EstimateView.Import.cs"));
+    }
+
+    [Fact]
     public void ImportTransactionCoresDoNotOwnRevisionOrCommit()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

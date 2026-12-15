@@ -104,11 +104,18 @@ internal sealed class SqlSectionOrderOriginal
     // stage membership follows the existing stage creation/rename policy.
     // A signed KS uses live section names/order in print, so retain its
     // explicit guard until immutable historical presentation is available.
-    internal static readonly string OwnedIdentitySql = """
+    private const string OwnedIdentityProjection = """
         SELECT pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
                CONVERT(varchar(16),g.row_version,2),c.number,b.number,c.locked,c.stage_of,
                CASE WHEN c.stage_of IS NOT NULL THEN r.kind END,
                CASE WHEN c.stage_of IS NOT NULL THEN r.base_contract_id END
+        """;
+
+    // Contract/group ownership only. Scalar internal expenses do not mutate
+    // positions, allocations or historical print names and must not scan
+    // those graphs. Keep signature/target and structural constraints in the
+    // structural caller, while sharing the same exact legal/group identity.
+    internal const string OwnedIdentityFrom = """
         FROM dbo.contracts c
         JOIN dbo.contracts r ON r.id=COALESCE(c.stage_of,c.id) AND r.object_id=c.object_id
         JOIN dbo.objects o ON o.id=c.object_id
@@ -116,12 +123,12 @@ internal sealed class SqlSectionOrderOriginal
         LEFT JOIN dbo.contracts b ON b.id=r.base_contract_id
         CROSS JOIN dbo.gmc_write_protocol pm
         WHERE c.id=@id AND pm.id=1 AND pm.protocol_version=2
-          AND c.locked=0 AND c.stage_rest=0 AND o.archived=0
+          AND c.stage_rest=0 AND o.archived=0
           AND c.form IS NOT NULL AND c.annex_number IS NOT NULL
           AND r.stage_of IS NULL AND r.stage_rest=0
           AND (c.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0))
           AND (c.stage_of IS NULL OR (c.kind=N'kp' AND c.base_contract_id IS NULL
-              AND DATALENGTH(c.annex_number)=0 AND c.stage_sum IS NULL AND r.locked=0
+              AND DATALENGTH(c.annex_number)=0 AND r.locked=0
               AND ISNULL(c.company_id,0)=ISNULL(r.company_id,0)
               AND ISNULL(c.agreement_id,0)=ISNULL(r.agreement_id,0)))
           AND ((r.kind=N'kp' AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number)=0)
@@ -152,6 +159,10 @@ internal sealed class SqlSectionOrderOriginal
               OR EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),d.id)
                   AND m.[value] IS NOT NULL)
               OR EXISTS(SELECT 1 FROM dbo.contracts nested WHERE nested.stage_of=d.id OR nested.base_contract_id=d.id)))
+        """;
+
+    internal static readonly string OwnedIdentitySql = OwnedIdentityProjection + " " + OwnedIdentityFrom + """
+          AND c.locked=0 AND (c.stage_of IS NULL OR c.stage_sum IS NULL)
           AND NOT EXISTS(SELECT 1 FROM dbo.acts a
               WHERE a.contract_id=c.id AND (a.signed<>0 OR c.kind=N'kp'))
           AND NOT EXISTS(SELECT 1 FROM dbo.systems sy

@@ -13,6 +13,7 @@ public sealed class SqlNoteWriteBaseline
     internal const int MaxRefreshPositions = 256;
     public Guid ProtocolEpoch { get; }
     internal bool Schema32Fixture { get; }
+    internal bool EstimateNoteOnly { get; }
     public long ContractId { get; }
     public long PositionId { get; }
     public long SystemId { get; }
@@ -32,18 +33,21 @@ public sealed class SqlNoteWriteBaseline
             ? field : throw new ArgumentException("Unsupported scoped text field.", nameof(field));
 
     internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
-        string field = "note", int valueOrdinal = 6, int? parentOrdinal = null)
+        string field = "note", int valueOrdinal = 6, int? parentOrdinal = null, bool estimateNoteOnly = false)
     {
         Field = RequireTextField(field, schema32Fixture);
         Schema32Fixture = schema32Fixture;
+        if (estimateNoteOnly && (!schema32Fixture || Field != "note" || parentOrdinal is null))
+            throw new ArgumentException("Expanded estimate admission is only for the native customer note.");
+        EstimateNoteOnly = estimateNoteOnly;
         ProtocolEpoch = reader.GetGuid(0);
         ContractId = contractId;
         PositionId = positionId;
         SystemId = SqlInteger.ReadInt64(reader, 1);
         ObjectId = SqlInteger.ReadInt64(reader, 2);
         ParentId = parentOrdinal is int ordinal && !reader.IsDBNull(ordinal) ? SqlInteger.ReadInt64(reader, ordinal) : null;
-        if (ParentId is not null && (!schema32Fixture || Field is not ("cost_note" or "cost_color")))
-            throw new ArgumentException("Only owned material formatting can target a component.");
+        if (ParentId is not null && !estimateNoteOnly && (!schema32Fixture || Field is not ("cost_note" or "cost_color")))
+            throw new ArgumentException("Only reviewed owned text routes can target a component.");
         Name = Value(reader, 3);
         Unit = Value(reader, 4);
         CatalogId = SqlWriteValue.From(reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5));
@@ -56,7 +60,10 @@ public sealed class SqlNoteWriteBaseline
     private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after, string? projectedField = null)
     {
         Schema32Fixture = original.Schema32Fixture;
+        EstimateNoteOnly = original.EstimateNoteOnly;
         Field = projectedField is null ? original.Field : RequireTextField(projectedField, Schema32Fixture);
+        if (EstimateNoteOnly && Field != "note")
+            throw new ArgumentException("An estimate note-only original cannot authorize another field.");
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
         SystemId = original.SystemId; ObjectId = original.ObjectId; ParentId = original.ParentId;
         Name = projectedField is null && original.Field == "name" ? after : original.Name;

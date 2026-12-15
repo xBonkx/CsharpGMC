@@ -165,6 +165,168 @@ internal static class SqlSchema32FinancialFieldsChecks
             Equals(P(legal[1].Position,SqlProcurementField.Note,legal[1].Document).Value.Value,"peer annex"),
             "Legal procurement undo touched another document.");
         Pass("s1_schema32_procurement_legal_main_annex_own_history");
+
+        // Explicit legal article originals are not a widened plain-KP
+        // capability. The canonical Totals read and the write original
+        // belong to one Snapshot; legal amounts on distinct documents
+        // preserve each other's independent edits and exact inverse.
+        SqlTotalsArticleOriginal LegalArticles(int doc) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,doc,
+                    doc==legal[1].Document?"dop":"main",ct),default)
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var legalMainArticles=LegalArticles(legal[0].Document);
+        var legalAnnexArticles=LegalArticles(legal[1].Document);
+        Check(legalMainArticles.LegalOwner?.Kind=="main" &&
+            legalAnnexArticles.LegalOwner?.BaseContractId==legal[0].Document &&
+            legalAnnexArticles.LegalOwner?.AgreementId==legalMainArticles.LegalOwner?.AgreementId,
+            "Direct article ownership is not exact.");
+        Refuse<SqlWriteDependencyException>(()=>A(legal[0].Document));
+        Refuse<SqlWriteDependencyException>(()=>LegalArticles(linkedContract));
+        var ownLegalCost=Article(legalMainArticles,SqlTotalsArticle.PnrCost,42.5m);
+        var peerLegalCost=Article(legalAnnexArticles,SqlTotalsArticle.PnrCost,17.5m,peer);
+        SaveA(peerLegalCost);
+        var ownLegalCostAck=SaveA(ownLegalCost);
+        var legalCostUndo=ownLegalCost.CreateInverse(session,ownLegalCostAck,Guid.NewGuid());
+        var legalCostUndone=SaveA(legalCostUndo);
+        Check(LegalArticles(legal[0].Document).Value(SqlTotalsArticle.PnrCost)
+                .Equals(legalMainArticles.Value(SqlTotalsArticle.PnrCost)) &&
+            LegalArticles(legal[1].Document).Value(SqlTotalsArticle.PnrCost).Equals(SqlWriteValue.From(17.5d)),
+            "Legal direct cost inverse touched another document.");
+        var legalCostRedo=legalCostUndo.CreateInverse(session,legalCostUndone,Guid.NewGuid());
+        var legalCostRedone=SaveA(legalCostRedo);
+        Check(LegalArticles(legal[0].Document).Value(SqlTotalsArticle.PnrCost).Equals(SqlWriteValue.From(42.5d)),
+            "Legal direct cost redo lost native value.");
+        SaveA(legalCostRedo.CreateInverse(session,legalCostRedone,Guid.NewGuid()));
+        // Compare original client articles independently: the same field on
+        // a peer annex must not prevent a write to the main contract.
+        Check(!legalMainArticles.LegalHasActs && !legalAnnexArticles.LegalHasActs,
+            "Unstaged direct-article fixture unexpectedly owns acts.");
+        var ownLegalSale=Article(legalMainArticles,SqlTotalsArticle.PnrAmount,45m);
+        var peerLegalSale=Article(legalAnnexArticles,SqlTotalsArticle.PnrAmount,18m,peer);
+        Check(!SqlWriteExecutor.Prepare(ownLegalSale.Intent,ownLegalSale).DomainScope.ConflictsWith(
+            SqlWriteExecutor.Prepare(peerLegalSale.Intent,peerLegalSale).DomainScope),
+            "Independent legal client articles have conflicting logical lock scopes.");
+        var peerLegalSaleAck=SaveA(peerLegalSale);
+        var ownLegalSaleAck=SaveA(ownLegalSale);
+        Check(LegalArticles(legal[0].Document).Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(45d)) &&
+            LegalArticles(legal[1].Document).Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(18d)),
+            "Legal direct sale lost independent annex value.");
+        var staleLegalSale=Article(legalMainArticles,SqlTotalsArticle.PnrAmount,99m,peer);
+        Check(Execute(staleLegalSale.Intent,staleLegalSale).State==SqlWriteExecutionState.Rejected,
+            "Stale legal article overwrote a confirmed client sum.");
+        SaveA(ownLegalSale.CreateInverse(session,ownLegalSaleAck,Guid.NewGuid()));
+        Check(LegalArticles(legal[0].Document).Value(SqlTotalsArticle.PnrAmount)
+                .Equals(legalMainArticles.Value(SqlTotalsArticle.PnrAmount)) &&
+            LegalArticles(legal[1].Document).Value(SqlTotalsArticle.PnrAmount).Equals(SqlWriteValue.From(18d)),
+            "Legal client inverse touched peer annex.");
+        SaveA(peerLegalSale.CreateInverse(peer,peerLegalSaleAck,Guid.NewGuid()));
+        var peerLegalCostConfirmed=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,peerLegalCost.Intent);
+        SaveA(peerLegalCost.CreateInverse(peer,peerLegalCostConfirmed,Guid.NewGuid()));
+
+        // Existing legal acts are historical sums, not copies of today's
+        // contract articles. Use the already seeded linked KS main/annex
+        // with a signed act and a draft in the annex.
+        var linkedKs=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var cmd=new SqlCommand("""
+                SELECT b.id,c.id FROM dbo.contracts c JOIN dbo.contracts b ON b.id=c.base_contract_id
+                WHERE c.name=N'S1 linked KS annex'
+                """,conn,tx);
+            using var r=cmd.ExecuteReader();
+            Check(r.Read(),"Missing linked KS article fixture.");
+            var ids=(Main:SqlInteger.ReadInt32(r,0),Annex:SqlInteger.ReadInt32(r,1));
+            Check(!r.Read(),"Ambiguous linked KS article fixture.");
+            return ids;
+        },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var ksBefore=ReadLegalFinance(linkedKs.Main,"main");
+        var annexBefore=ReadLegalFinance(linkedKs.Annex,"dop");
+        Check(ksBefore.Original.LegalHasActs && annexBefore.Original.LegalHasActs &&
+            annexBefore.Acts.Any(a=>a.Signed) && annexBefore.Acts.Any(a=>!a.Signed),
+            "Dependent act fixture is incomplete.");
+        var mainPnr=Article(ksBefore.Original,SqlTotalsArticle.PnrAmount,66m);
+        var annexTr=Article(annexBefore.Original,SqlTotalsArticle.TransportAmount,85m,peer);
+        Check(!mainPnr.PrepareScope(mainPnr.Intent).ConflictsWith(annexTr.PrepareScope(annexTr.Intent)),
+            "Direct articles of different legal documents acquired a shared exclusive group scope.");
+        var annexTrAck=SaveA(annexTr);
+        var mainPnrAck=SaveA(mainPnr);
+        var mainAfter=ReadLegalFinance(linkedKs.Main,"main");
+        var annexAfter=ReadLegalFinance(linkedKs.Annex,"dop");
+        Check(mainAfter.Totals.Pnr==66m && annexAfter.Totals.Transport==85m &&
+            mainAfter.NativeActs.SequenceEqual(ksBefore.NativeActs) &&
+            annexAfter.NativeActs.SequenceEqual(annexBefore.NativeActs) &&
+            mainAfter.Acts.SequenceEqual(ksBefore.Acts) && annexAfter.Acts.SequenceEqual(annexBefore.Acts),
+            "Contract article edit modified saved KS amounts or failed to update canonical totals.");
+        var percentEdit=Article(annexAfter.Original,SqlTotalsArticle.SmrPercent,25m,peer);
+        var percentAck=SaveA(percentEdit);
+        var percentAfter=ReadLegalFinance(linkedKs.Annex,"dop");
+        Check(percentAfter.Totals.Smr==60m && percentAfter.Acts.SequenceEqual(annexBefore.Acts),
+            "Legal percent repricing modified historical act totals.");
+        SaveA(percentEdit.CreateInverse(peer,percentAck,Guid.NewGuid()));
+        var mainInverse=mainPnr.CreateInverse(session,mainPnrAck,Guid.NewGuid());
+        var mainInverseAck=SaveA(mainInverse);
+        Check(ReadLegalFinance(linkedKs.Main,"main").Totals==ksBefore.Totals &&
+            ReadLegalFinance(linkedKs.Annex,"dop").Totals.Transport==85m,
+            "Direct legal article undo touched annex money.");
+        var mainRedo=mainInverse.CreateInverse(session,mainInverseAck,Guid.NewGuid());
+        var mainRedoAck=SaveA(mainRedo);
+        SaveA(mainRedo.CreateInverse(session,mainRedoAck,Guid.NewGuid()));
+        SaveA(annexTr.CreateInverse(peer,annexTrAck,Guid.NewGuid()));
+        Check(ReadLegalFinance(linkedKs.Main,"main").Totals==ksBefore.Totals &&
+            ReadLegalFinance(linkedKs.Annex,"dop").Totals==annexBefore.Totals,
+            "Legal article history did not restore original canonical totals.");
+
+        // Inject a change to an already signed act from a contract audit
+        // trigger after ordinary admission. The adapter must reject it and
+        // the transaction must leave both the estimate and act intact.
+        var dependentFault=Article(ReadLegalFinance(linkedKs.Annex,"dop").Original,
+            SqlTotalsArticle.TransportAmount,91m);
+        var dependentPrepared=SqlWriteExecutor.Prepare(dependentFault.Intent,dependentFault);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        {
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,dependentPrepared.ExecutionScope,dependentPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Dependent audit fault requires a fresh operation.");
+            var docLiteral=linkedKs.Annex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_legal_article_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE a SET pnr_amount=COALESCE(a.pnr_amount,0)+1 FROM dbo.acts a
+                    WHERE a.contract_id={docLiteral} AND a.signed=1 AND EXISTS(
+                        SELECT 1 FROM inserted i WHERE i.contract_id=a.contract_id AND i.entity=N'contract');
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=dependentFault.Apply(conn,fault,dependentFault.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Dependent act amounts or discount changed during direct article write.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Dependent act amount mutation was accepted after audit.");
+        }
+        Check(ReadLegalFinance(linkedKs.Annex,"dop").NativeActs.SequenceEqual(annexBefore.NativeActs) &&
+            ReadLegalFinance(linkedKs.Annex,"dop").Totals==annexBefore.Totals,
+            "Faulted legal article left a dependent amount or contract sum changed.");
+        var retryDependent=SaveA(dependentFault);
+        Check(!retryDependent.AlreadyRecorded,"Faulted legal article left a receipt.");
+        SaveA(dependentFault.CreateInverse(session,retryDependent,Guid.NewGuid()));
+
+        (SqlTotalsArticleOriginal Original,GmcSmeta.Core.Domain.ContractTotals Totals,
+            SqlContractDiscountCommand.ActRate[] NativeActs,List<SqlServerActs.ActInfo> Acts)
+            ReadLegalFinance(int doc,string kind) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var articles=SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,doc,kind,ct);
+                var (totals,_)=GmcSmeta.Core.Domain.Totals.ReadOneWithRules(conn,doc,ct,tx,32);
+                var rates=SqlContractDiscountCommand.ReadRates(conn,tx,doc,ct);
+                return (articles,totals??throw new InvalidOperationException("Missing legal totals."),
+                    rates.Acts,SqlServerActs.ActsOfVersion(conn,doc,tx,32,ct));
+            },default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+
+
         var component=mainBuy.Snapshot.Rows.Single(r=>r.Name=="Procurement legal component");
         var extra=mainBuy.Snapshot.Rows.Single(r=>r.Name=="Procurement legal extra");
         var componentNote=mainBuy.Originals[(component.PositionId,SqlProcurementField.Note)];
@@ -333,6 +495,47 @@ internal static class SqlSchema32FinancialFieldsChecks
             after.Skip(1).All(o=>Equals(o.Value.Value,"batch invoice")),"Procurement group inverse partially applied.");
         Pass("s1_schema32_procurement_atomic32_whole_group_conflict");
 
+        // A larger complete group can reuse the same native bounded batch.
+        // Never split an over-budget group into independently committed writes.
+        var largeTargets=Enumerable.Range(432,64).Select(i=>((long)contract,row+i)).ToArray();
+        var largeOriginals=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,largeTargets,SqlProcurementField.InvoiceRef);
+        var large=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,largeOriginals,Guid.NewGuid(),session,
+            largeOriginals.ToDictionary(o=>o.PositionId,_=>"large batch invoice"),day,Guid.NewGuid());
+        var largePrepared=SqlWriteExecutor.Prepare(large.Intent,large);
+        Check(largePrepared.ExecutionScope.Requests.Count<=SqlWriteScopeLocks.MaxRequests,
+            "Large procurement group bypassed shared scope budget.");
+        var largeAck=SaveP(large);
+        Check(largeAck.Receipt?.Changes.Count==64 && Execute(large.Intent,large).AlreadyRecorded &&
+            large.AdvanceConfirmed(session,largeAck).All(o=>o.InputText=="large batch invoice"),
+            "Large procurement receipt is incomplete.");
+        var last=largeTargets[^1].Item2;
+        SaveP(Proc(P(last,SqlProcurementField.Note),"peer note in large group",peer));
+        var largeInverse=large.CreateInverse(session,largeAck,Guid.NewGuid());
+        SaveP(Proc(P(last,SqlProcurementField.InvoiceRef),"peer invoice at last row",peer));
+        Check(Execute(largeInverse.Intent,largeInverse).State==SqlWriteExecutionState.Rejected,
+            "Late conflict in large procurement inverse accepted.");
+        var afterLarge=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,largeTargets,SqlProcurementField.InvoiceRef);
+        Check(afterLarge.Take(63).All(o=>o.InputText=="large batch invoice") &&
+            afterLarge[^1].InputText=="peer invoice at last row",
+            "Late conflict partly undid large procurement group.");
+        SaveP(Proc(P(last,SqlProcurementField.InvoiceRef),"large batch invoice",peer));
+        // Use a new operation identity after a rejected attempt, with the
+        // original receipt's exact expected values (no refresh/rebase).
+        var retryInverse=large.CreateInverse(session,largeAck,Guid.NewGuid());
+        SaveP(retryInverse);
+        var restoredLarge=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,largeTargets,SqlProcurementField.InvoiceRef);
+        Check(largeOriginals.Zip(restoredLarge).All(pair=>pair.First.SameEvidence(pair.Second)) &&
+            P(last,SqlProcurementField.Note).InputText=="peer note in large group",
+            "Large procurement inverse overwrote unrelated peer changes.");
+        var tooMany=SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,
+            Enumerable.Range(400,96).Select(i=>((long)contract,row+i)),SqlProcurementField.InvoiceRef);
+        Refuse<SqlWriteDependencyException>(()=>SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,
+            tooMany,Guid.NewGuid(),session,tooMany.ToDictionary(o=>o.PositionId,_=>"must not split"),day,Guid.NewGuid()));
+        Check(tooMany.Zip(SqlProcurementFieldOriginal.CaptureOwnedSchema32(cs,nonce,
+            tooMany.Select(o=>(o.ContractId,o.PositionId)),SqlProcurementField.InvoiceRef))
+            .All(pair=>pair.First.SameEvidence(pair.Second)),"Over-budget group modified SQL.");
+        Pass("s1_schema32_procurement_atomic64_and_scope_budget_refusal");
+
         // Nine direct articles across two valid SMR modes, not a mode change.
         var articles=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,A(),Guid.NewGuid(),session,
             new Dictionary<SqlTotalsArticle,decimal?>{[SqlTotalsArticle.PnrCost]=0m,[SqlTotalsArticle.TransportCost]=120m,
@@ -348,6 +551,8 @@ internal static class SqlSchema32FinancialFieldsChecks
         Refuse<SqlWriteDependencyException>(()=>Article(A(signedContract),SqlTotalsArticle.PnrAmount,20m));
         SaveA(Article(A(signedContract),SqlTotalsArticle.PnrCost,20m));
         AV(SqlTotalsArticle.PnrCost,20d,signedContract);
+        AV(SqlTotalsArticle.PnrAmount,100d);
+        AV(SqlTotalsArticle.TransportAmount,200d);
         AV(SqlTotalsArticle.SmrAmount,300d);
         AV(SqlTotalsArticle.TransportCost,120d);
         Pass("s1_schema32_nine_direct_articles_preserve_smr_mode_and_signature");
@@ -356,10 +561,16 @@ internal static class SqlSchema32FinancialFieldsChecks
         SetP(SqlProcurementField.Note,"peer after articles");
         var articleUndo=articles.CreateInverse(session,articleAck,Guid.NewGuid());
         var articleUndone=SaveA(articleUndo);
+        AV(SqlTotalsArticle.PnrAmount,aOriginal.Value(SqlTotalsArticle.PnrAmount).Value);
+        AV(SqlTotalsArticle.TransportAmount,aOriginal.Value(SqlTotalsArticle.TransportAmount).Value);
+        AV(SqlTotalsArticle.SmrAmount,aOriginal.Value(SqlTotalsArticle.SmrAmount).Value);
         AV(SqlTotalsArticle.TransportCost,aOriginal.Value(SqlTotalsArticle.TransportCost).Value);
         PV(SqlProcurementField.Note,"peer after articles");
         var articleRedo=articleUndo.CreateInverse(session,articleUndone,Guid.NewGuid());
         var articleRedone=SaveA(articleRedo);
+        AV(SqlTotalsArticle.PnrAmount,100d);
+        AV(SqlTotalsArticle.TransportAmount,200d);
+        AV(SqlTotalsArticle.SmrAmount,300d);
         AV(SqlTotalsArticle.TransportCost,120d);
         Pass("s1_schema32_article_undo_redo_preserves_foreign_procurement");
 
@@ -510,6 +721,102 @@ internal static class SqlSchema32FinancialFieldsChecks
         }
         Check(Transport().TransportNote!.Equals(transportOriginal.TransportNote),"Faulted manual cost changed transport note.");
         AV(SqlTotalsArticle.TransportCost,120d);
+
+        // The Materials dialog owns cost, customer amount and calculation note
+        // together. The supplier projection is bound to the initial request,
+        // not to its historical inverse.
+        IReadOnlyList<SqlServerCostOperations.SupplierCost> Suppliers(int doc) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>SqlServerCostOperations.ReadSupplierCosts(conn,tx,doc,false,ct),default)
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        SqlTotalsArticleCommand Calculator(SqlTotalsArticleOriginal basis,decimal? cost,decimal sale,string note,
+            IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers,bool preserveNote=false) =>
+            SqlTotalsArticleCommand.CreateOwnedTransport(nonce,basis,Guid.NewGuid(),session,cost,sale,note,suppliers,
+                Guid.NewGuid(),preserveNote);
+        var calculatorBasis=Transport();
+        var suppliers=Suppliers(contract);
+        decimal? NativeAmount(SqlTotalsArticleOriginal basis,SqlTotalsArticle field) =>
+            basis.Value(field).Value is double raw ? Convert.ToDecimal(raw) : null;
+        var unchangedCost=NativeAmount(calculatorBasis,SqlTotalsArticle.TransportCost);
+        var unchangedSale=NativeAmount(calculatorBasis,SqlTotalsArticle.TransportAmount)??0m;
+        var unchangedCalculator=Calculator(calculatorBasis,unchangedCost,unchangedSale,
+            calculatorBasis.TransportNote!.Value as string??"",[],preserveNote:true);
+        Check(unchangedCalculator.Intent.Changes.All(c=>c.Expected.Equals(c.Desired)) &&
+            !unchangedCalculator.Intent.Expectations.Any(e=>e.Target==calculatorBasis.TransportSupplierBasisTarget),
+            "Reopened calculator replaced native values or read an unused supplier basis.");
+        SaveA(unchangedCalculator);
+        Check(calculatorBasis.SameTransportEvidence(Transport()),"Reopened calculator changed native evidence.");
+        Refuse<ArgumentException>(()=>Calculator(calculatorBasis,(unchangedCost??0m)+1m,unchangedSale,
+            "",[],preserveNote:true));
+        var saleOnly=Calculator(calculatorBasis,unchangedCost,unchangedSale+1m,"",[],preserveNote:true);
+        var saleOnlyAck=SaveA(saleOnly);
+        Check(Transport().TransportNote!.Equals(calculatorBasis.TransportNote) &&
+            Transport().Value(SqlTotalsArticle.TransportCost).Equals(calculatorBasis.Value(SqlTotalsArticle.TransportCost)),
+            "Customer-only calculator change modified the cost or prior note.");
+        SaveA(saleOnly.CreateInverse(session,saleOnlyAck,Guid.NewGuid()));
+        Check(calculatorBasis.SameTransportEvidence(Transport()),"Customer-only inverse lost original evidence.");
+        const string calculatedNote="{\"sup\":[],\"pct\":5,\"base\":2500,\"sum\":125}";
+        var staleSupplier=Calculator(calculatorBasis,125m,205m,calculatedNote,
+            suppliers.Append(new SqlServerCostOperations.SupplierCost("stale supplier fixture",1m,1,0,false)).ToArray());
+        Check(Execute(staleSupplier.Intent,staleSupplier).State==SqlWriteExecutionState.Rejected &&
+            calculatorBasis.SameTransportEvidence(Transport()),"Stale supplier calculation partially wrote transport.");
+        var calculated=Calculator(calculatorBasis,125m,205m,calculatedNote,suppliers);
+        var calculatedAck=SaveA(calculated);
+        Check(calculatedAck.Receipt?.Changes.Count==3 &&
+            Transport().TransportNote!.Equals(SqlWriteValue.From(calculatedNote)), "Calculator receipt lost a field.");
+        AV(SqlTotalsArticle.TransportCost,125d);
+        AV(SqlTotalsArticle.TransportAmount,205d);
+        var calculatedUndo=calculated.CreateInverse(session,calculatedAck,Guid.NewGuid());
+        Check(!calculatedUndo.Intent.Expectations.Any(e=>e.Target==calculatorBasis.TransportSupplierBasisTarget),
+            "Historical inverse attempted to recalculate supplier purchases.");
+        SetP(SqlProcurementField.Note,"peer during transport history");
+        var calculatedUndone=SaveA(calculatedUndo);
+        Check(calculatorBasis.SameTransportEvidence(Transport()),"Transport undo lost native before values.");
+        PV(SqlProcurementField.Note,"peer during transport history");
+        var calculatedRedo=calculatedUndo.CreateInverse(session,calculatedUndone,Guid.NewGuid());
+        var calculatedRedone=SaveA(calculatedRedo);
+        AV(SqlTotalsArticle.TransportCost,125d);
+        AV(SqlTotalsArticle.TransportAmount,205d);
+        Check(Transport().TransportNote!.Equals(SqlWriteValue.From(calculatedNote)),"Transport redo lost note.");
+        SaveA(calculatedRedo.CreateInverse(session,calculatedRedone,Guid.NewGuid()));
+        Check(calculatorBasis.SameTransportEvidence(Transport()),"Transport reset lost original.");
+
+        var signedCalculatorBasis=Transport(signedContract);
+        var signedSale=signedCalculatorBasis.Value(SqlTotalsArticle.TransportAmount).Value is double rawSale
+            ? Convert.ToDecimal(rawSale) : 0m;
+        Refuse<SqlWriteDependencyException>(()=>Calculator(signedCalculatorBasis,43m,signedSale+1m,"",[]));
+        var signedCalculator=Calculator(signedCalculatorBasis,43m,signedSale,"",[]);
+        var signedCalculatorAck=SaveA(signedCalculator);
+        AV(SqlTotalsArticle.TransportCost,43d,signedContract);
+        AV(SqlTotalsArticle.TransportAmount,signedCalculatorBasis.Value(SqlTotalsArticle.TransportAmount).Value,signedContract);
+        SaveA(signedCalculator.CreateInverse(session,signedCalculatorAck,Guid.NewGuid()));
+        Check(signedCalculatorBasis.SameTransportEvidence(Transport(signedContract)),
+            "Signed calculator inverse changed customer amount or native note.");
+
+        SqlTotalsArticleOriginal LegalTransport(int doc,string kind) =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,doc,kind,ct,includeTransportNote:true),default)
+                .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        var legalMainTransport=LegalTransport(legal[0].Document,"main");
+        var legalAnnexTransport=LegalTransport(legal[1].Document,"dop");
+        var mainTransportEdit=Calculator(legalMainTransport,31.25m,41.25m,"",[]);
+        var annexTransportEdit=Calculator(legalAnnexTransport,22.5m,32.5m,"",[]);
+        Check(!mainTransportEdit.PrepareScope(mainTransportEdit.Intent)
+            .ConflictsWith(annexTransportEdit.PrepareScope(annexTransportEdit.Intent)),
+            "Independent legal transport calculator groups share exclusive scope.");
+        var annexTransportAck=SaveA(annexTransportEdit);
+        var mainTransportAck=SaveA(mainTransportEdit);
+        Check(LegalTransport(legal[0].Document,"main").Value(SqlTotalsArticle.TransportAmount).Equals(SqlWriteValue.From(41.25d)) &&
+            LegalTransport(legal[1].Document,"dop").Value(SqlTotalsArticle.TransportCost).Equals(SqlWriteValue.From(22.5d)),
+            "Legal calculator did not preserve independent document values.");
+        SaveA(mainTransportEdit.CreateInverse(session,mainTransportAck,Guid.NewGuid()));
+        Check(legalMainTransport.SameTransportEvidence(LegalTransport(legal[0].Document,"main")) &&
+            LegalTransport(legal[1].Document,"dop").Value(SqlTotalsArticle.TransportAmount).Equals(SqlWriteValue.From(32.5d)),
+            "Legal calculator inverse touched peer annex.");
+        SaveA(annexTransportEdit.CreateInverse(session,annexTransportAck,Guid.NewGuid()));
+        Check(legalAnnexTransport.SameTransportEvidence(LegalTransport(legal[1].Document,"dop")),
+            "Annex calculator inverse lost native evidence.");
+
         Pass("s1_schema32_summary_transport_cost_note_exact_history_signed_and_post_audit_rollback");
 
         var articleBoot=SqlTotalsArticleFeed.CaptureOwnedSchema32Async(cs,nonce,contract,SqlPositionFeedFields.ContractTotalsArticles)

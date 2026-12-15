@@ -159,6 +159,9 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("option.IsEnabled = targetMode == mode || plan?.Allowed == true", header);
         Assert.Contains("var enabled = checkpoint.EnabledKinds;", scoped);
         Assert.Contains("pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand", scoped);
+        Assert.Contains("SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,", scoped);
+        Assert.Contains("stageGroupHint: metadata.IsStage || document.MoneyFromStages", scoped);
+        Assert.Contains("!articleCommand.MatchesReadbackOwner(articles)", scoped);
         Assert.Contains("loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null", Source("EstimateView.xaml.cs"));
         var totals = Source("EstimateView.CostTotals.cs");
         Assert.Contains("SqlServerCostTotals.CaptureOwnedTotalsAsync", totals);
@@ -168,6 +171,10 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("ReferenceEquals(displayed, _scopedCursor)", totals);
         Assert.Contains("CanEditTotalsArticle", totals);
         Assert.Contains("ScopedArticleAvailable(_scopedTotalsGridOriginal, article)", totals);
+        Assert.Contains("original.CanUseStageMoneyArticle(article)", scoped);
+        Assert.Contains("SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce, stage, original,", scoped);
+        Assert.Contains("ReferenceEquals(original, mode == \"totals\" ? _scopedTotalsGridOriginal : _scopedArticleOriginal)", scoped);
+        Assert.Contains("await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(grouped.Intent, grouped)", scoped);
         Assert.Contains("TotalsField(row.Key, column)", totals);
         Assert.Contains("column switch", totals);
         Assert.Contains("SqlTotalsArticleCommand article => PrepareInverse", scoped);

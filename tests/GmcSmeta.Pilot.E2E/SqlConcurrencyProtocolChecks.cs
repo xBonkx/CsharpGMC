@@ -106,14 +106,14 @@ internal static class SqlConcurrencyProtocolChecks
                 throw new InvalidOperationException("Mismatched transaction connection accepted.");
             }
             catch (InvalidOperationException ex) when (ex.Message.StartsWith("Scope locks require", StringComparison.Ordinal)) { }
-            var oversized = new SqlWriteScopePlan(Enumerable.Range(1, 1001).Select(i =>
-                new SqlWriteScopeRequest(Field(i, "note"), SqlWriteLockMode.Exclusive)));
             try
             {
+                var oversized = new SqlWriteScopePlan(Enumerable.Range(1, SqlWriteScopeLocks.MaxRequests + 1).Select(i =>
+                    new SqlWriteScopeRequest(Field(i, "note"), SqlWriteLockMode.Exclusive)));
                 SqlWriteScopeLocks.Acquire(conn, validationTx, oversized, 0);
-                throw new InvalidOperationException("Oversized SQL parameter plan accepted.");
+                throw new InvalidOperationException("Oversized SQL scope plan accepted.");
             }
-            catch (ArgumentException ex) when (ex.ParamName == "plan") { }
+            catch (SqlWriteDependencyException) { }
             validationTx.Rollback();
             Pass("invalid_connection_and_parameter_budget_rejected");
         }
@@ -167,6 +167,53 @@ internal static class SqlConcurrencyProtocolChecks
             held.Rollback();
             Pass("partial_scope_acquisition_rollback_releases_prefix");
         }
+
+        // Exact compact transport uses the same keys and modes as the inline
+        // path, including a failed late ordinal and rollback of its prefix.
+        var compact = new SqlWriteScopePlan(Enumerable.Range(1, SqlWriteScopeLocks.CompactTransportThreshold + 1)
+            .Select(i => new SqlWriteScopeRequest(Field(row + i, "scope_probe"),
+                i % 2 == 0 ? SqlWriteLockMode.Shared : SqlWriteLockMode.Exclusive)));
+        using (var held = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        using (var partial = second.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn, held, new([compact.Requests[^1] with {Mode=SqlWriteLockMode.Exclusive}]), 0);
+            try
+            {
+                SqlWriteScopeLocks.Acquire(second, partial, compact, 0);
+                throw new InvalidOperationException("Compact transport accepted a blocked last scope.");
+            }
+            catch (SqlWriteScopeLockException ex) when (ex.ReturnCode == -1 &&
+                ex.FailedIndex == compact.Requests.Count-1) { }
+            using var observer = new SqlConnection(cs);
+            observer.Open();
+            var first = new SqlWriteScopePlan([compact.Requests[0] with {Mode=SqlWriteLockMode.Exclusive}]);
+            ExpectBlocked(observer,first);
+            partial.Rollback();
+            using (var released=observer.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteScopeLocks.Acquire(observer,released,first,0);
+                released.Rollback();
+            }
+            held.Rollback();
+        }
+        using (var acquired=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(conn,acquired,compact,0);
+            foreach(var request in compact.Requests)
+            {
+                using var inspect=new SqlCommand("SELECT APPLOCK_MODE(N'public',@r,N'Transaction')",conn,acquired);
+                inspect.Parameters.Add("@r",SqlDbType.NVarChar,255).Value=request.Key.Resource;
+                if(!Equals(inspect.ExecuteScalar(),request.Mode.ToString()))
+                    throw new InvalidOperationException("Compact transport changed the canonical lock mode.");
+            }
+            acquired.Rollback();
+        }
+        using (var released=second.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteScopeLocks.Acquire(second,released,compact,0);
+            released.Rollback();
+        }
+        Pass("compact_scope_exact_modes_last_conflict_and_transaction_release");
 
         // Test-only receipt table. No existing product table is rebuilt or migrated.
         using (var ddl = new SqlCommand("CREATE TABLE dbo.__sql_concur_probe_receipts(" +

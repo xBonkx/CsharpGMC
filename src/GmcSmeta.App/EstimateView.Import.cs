@@ -21,6 +21,30 @@ public partial class EstimateView
     {
         if (_estimate?.Locked != false) return;
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
+        if (_scopedReadNonce is not null)
+        {
+            if (_estimate is not { } scopedSnapshot || !CanStartScopedExcelAppend(scopedSnapshot))
+            {
+                SetStatus("Добавление Excel не допущено для текущего документа S-01.", true);
+                return;
+            }
+            var scopedRevision = _serverRevision;
+            var scopedOriginal = _scopedExcelAppendOriginal;
+            var picker = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Загрузить строки КП из Excel",
+                Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls"
+            };
+            if (picker.ShowDialog(Window.GetWindow(this)) != true) return;
+            if (!ReferenceEquals(scopedOriginal, _scopedExcelAppendOriginal) ||
+                scopedRevision != _serverRevision || !CanStartScopedExcelAppend(scopedSnapshot))
+            {
+                SetStatus("Исходная смета изменилась. Повторите выбор файла.", true);
+                return;
+            }
+            await ImportStructuredExcelFile(picker.FileName, scopedRevision, null);
+            return; // scoped mode never falls through to the legacy TSV/append writer
+        }
         var revision = _serverRevision;
         var baseline = MoveWriteBaseline(revision);
         if (_estimate is not { } snapshot || !CanAppendImport(revision))

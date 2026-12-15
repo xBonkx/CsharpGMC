@@ -193,12 +193,21 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         Intent=new(operation,session,FixtureKind,changes,h.Dependencies()
             .Append(new(new(SqlWriteEntity.Act,h.ActId,"extra_original"),SqlWriteValue.From(original.Digest))),
             protocolEpoch:h.Identity.Epoch);
+        // The large dependent cascade already owns the same contract-local
+        // legal fence as the complete quantity graph. Keep the exact intent
+        // and native readback, not thousands of duplicate descendant locks.
+        var largeDeletion=formulaDeletion?.Edits.Count>InlineFormulaEvidenceRows;
         scope=new(SqlActChargeCommand.SharedScopeRequests(h)
             .Append(new(new(SqlWriteEntity.Contract,h.Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
             .Append(new(new(SqlWriteEntity.Act,h.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive))
-            .Append(new(new(SqlWriteEntity.System,original.SystemId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive))
-            .Concat(formulaDeletion?.Scopes()??Enumerable.Empty<SqlWriteScopeRequest>())
-            .Concat(Intent.Changes.Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
+            .Concat(largeDeletion
+                ? new[]{SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership}
+                    .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,h.Identity.ContractId,role),SqlWriteLockMode.Exclusive))
+                : new[]{new SqlWriteScopeRequest(new(SqlWriteEntity.System,original.SystemId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive)}
+                    .Concat(formulaDeletion?.Scopes()??Enumerable.Empty<SqlWriteScopeRequest>()))
+            .Concat(Intent.Changes.Where(c=>!largeDeletion || c.Target.Entity is not (SqlWriteEntity.Position or SqlWriteEntity.ActLine))
+                .Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
+        SqlWriteScopeLocks.RequireDomainBudget(scope);
         SqlWriteTarget Pos(string field)=>new(SqlWriteEntity.Position,positionId,field);
     }
 

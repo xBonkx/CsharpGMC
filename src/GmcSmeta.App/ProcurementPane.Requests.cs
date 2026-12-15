@@ -9,6 +9,11 @@ public partial class ProcurementPane
 {
     private async void ProcurementSupplierRequest_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is not null)
+        {
+            await OpenScopedSupplierRequestAsync();
+            return;
+        }
         using var operation = TryBeginOperation();
         if (operation is null) return;
         SetStatus("Подготовка заявки поставщику…");
@@ -67,6 +72,64 @@ public partial class ProcurementPane
             await TryReloadAsync(preserveStatus: true);
         }
 
+    }
+
+    private async Task OpenScopedSupplierRequestAsync()
+    {
+        if (_controlExportBusy || !ScopedBuyReportReady ||
+            _scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis ||
+            _scopedBuyHistoryCursor is not { } observed) return;
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var visit = _controlExportVisibilityGeneration;
+        var preferred = (GridSelectionScope.Primary(BuyGrid) as ProcurementPreviewRow)?.Supplier ?? "";
+        bool IsCurrent() => ScopedBuyReportReady && attachment == _attachmentGeneration &&
+            generation == _reloadGeneration && visit == _controlExportVisibilityGeneration &&
+            ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor);
+        _controlExportBusy = true;
+        var fileSaved = false;
+        try
+        {
+            SetStatus("Подготовка заявки поставщику…");
+            var snapshot = await Task.Run(() => ProcurementRequestPlanner.ReadOwnedReportOnWorker(
+                _connectionString, nonce, _contractId, ProcurementRequestPlanner.ReportKind.Supplier, observed));
+            if (!IsCurrent()) return;
+            var dialog = new ProcurementRequestDialog(snapshot.Document, snapshot.Rows, snapshot.Children,
+                snapshot.Number, preferred)
+            {
+                Owner = Window.GetWindow(this),
+                PrepareMarking = (supplier, onlyNew, marked, number) =>
+                {
+                    if (!IsCurrent())
+                        throw new SqlWriteDependencyException("Изменился контекст закупок.");
+                    var rows = ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot, supplier, onlyNew, marked);
+                    var command = SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce, basis, rows,
+                        Guid.NewGuid(), _scopedBuySession, Guid.NewGuid(), number);
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                }
+            };
+            if (dialog.ShowDialog() != true || !dialog.FileSaved) return;
+            fileSaved = true;
+            if (dialog.MarkedIds.Count == 0)
+            {
+                if (IsCurrent()) SetStatus("Заявка Excel сохранена без изменения статусов закупок.");
+                return;
+            }
+            if (!IsCurrent())
+            {
+                if (IsLoaded && IsVisible) SetStatus("Excel сохранён, но статусы не изменены: контекст закупок изменился.");
+                return;
+            }
+            if (dialog.PreparedMarking is not { } prepared ||
+                !SubmitScopedBuyPrepared(prepared, basis))
+                SetStatus("Excel сохранён, но статусы не изменены: контекст закупок изменился.");
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded && IsVisible)
+                SetStatus((fileSaved ? "Excel сохранён, но отметка не отправлена: " : "Ошибка заявки: ") + ex.Message);
+        }
+        finally { _controlExportBusy = false; }
     }
 
     private async void ProcurementToShop_Click(object sender, RoutedEventArgs e)

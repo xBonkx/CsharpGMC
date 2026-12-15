@@ -7,29 +7,20 @@ namespace GmcSmeta.Core.Db;
 /// <summary>One bounded set-based DML/audit batch; exact actual values for every target, including no-ops.</summary>
 internal static class SqlNoteWriteSql
 {
-    private static string ExactBefore(string field,string requestedColumn="before_value") => $"""
-        ((p.[{field}] COLLATE Latin1_General_100_BIN2=r.{requestedColumn} COLLATE Latin1_General_100_BIN2
-          AND DATALENGTH(p.[{field}])=DATALENGTH(r.{requestedColumn}))
-         OR (p.[{field}] IS NULL AND r.{requestedColumn} IS NULL))
-        """;
-
     internal static SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<SqlNoteWriteBaseline> originals)
     {
         if (originals.Count is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions || originals.Count != intent.Changes.Count)
             throw new ArgumentException("Exact bounded note group required.");
         var field = SqlNoteWriteBaseline.RequireTextField(originals[0].Field, originals[0].Schema32Fixture);
-        var identityChange = field is "name" or "unit";
         var membership = originals[0].Schema32Fixture ? " AND ISNULL(p.out_of_kp,0)=0" : "";
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
-        var identityColumns = identityChange ? ",after_name,after_unit,after_catalog" : "";
-        var identityShape = identityChange ? ",after_name nvarchar(max),after_unit nvarchar(max),after_catalog bigint" : "";
         var sql = new StringBuilder($"""
             SET NOCOUNT ON;
             DECLARE @requested TABLE(id bigint PRIMARY KEY,before_value nvarchar(max),after_value nvarchar(max),
-              changed bit NOT NULL,contract_id bigint,object_id bigint,details nvarchar(max){identityShape});
+              changed bit NOT NULL,details nvarchar(max),{SqlPlainPositionWriteIdentity.Shape});
             DECLARE @actual TABLE(id bigint PRIMARY KEY,before_value nvarchar(max));
-            INSERT @requested(id,before_value,after_value,changed,contract_id,object_id,details{identityColumns}) VALUES
+            INSERT @requested(id,before_value,after_value,changed,details,{SqlPlainPositionWriteIdentity.Columns}) VALUES
             """);
         var changedCount = 0;
         for (var index = 0; index < originals.Count; index++)
@@ -52,26 +43,14 @@ internal static class SqlNoteWriteSql
             if (changed)
             {
                 changedCount++;
-                sql.Append("@contract").Append(suffix).Append(",@object").Append(suffix)
-                    .Append(",@details").Append(suffix);
-                command.Parameters.Add("@contract" + suffix, SqlDbType.BigInt).Value = original.ContractId;
-                command.Parameters.Add("@object" + suffix, SqlDbType.BigInt).Value = original.ObjectId;
+                sql.Append("@details").Append(suffix);
                 command.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value =
                     $"{original.ContractName} / {original.SystemName} / {original.Name.Value}: {field}: «{change.Expected.Value ?? ""}» → «{change.Desired.Value ?? ""}»";
             }
-            else sql.Append("NULL,NULL,NULL");
-            if (identityChange)
-            {
-                // Reuse @after for the changed key instead of sending its text twice.
-                sql.Append(',').Append(field == "name" ? after : "@finalName" + suffix)
-                    .Append(',').Append(field == "unit" ? after : "@finalUnit" + suffix)
-                    .Append(",@finalCatalog").Append(suffix);
-                if (field == "unit")
-                    command.Parameters.Add("@finalName" + suffix, SqlDbType.NVarChar, -1).Value = original.Name.Value ?? DBNull.Value;
-                else
-                    command.Parameters.Add("@finalUnit" + suffix, SqlDbType.NVarChar, -1).Value = original.Unit.Value ?? DBNull.Value;
-                command.Parameters.Add("@finalCatalog" + suffix, SqlDbType.BigInt).Value = original.CatalogId.Value ?? DBNull.Value;
-            }
+            else sql.Append("NULL");
+            var identityField = field is "name" or "unit" ? field : null;
+            SqlPlainPositionWriteIdentity.AppendValues(sql, command, original, suffix,
+                identityField, identityField is null ? null : after);
             sql.Append(')');
         }
         sql.AppendLine(";");
@@ -82,7 +61,7 @@ internal static class SqlNoteWriteSql
                 UPDATE p SET [{field}]=r.after_value
                 OUTPUT inserted.id,deleted.[{field}] INTO @actual
                 FROM dbo.positions p JOIN @requested r ON r.id=p.id WHERE r.changed=1 AND
-                """).Append(' ').Append(ExactBefore(field)).Append(membership).AppendLine(";");
+                """).Append(' ').Append(SqlPlainPositionWriteIdentity.ExactText(field, "before_value")).Append(membership).AppendLine(";");
             sql.AppendLine("IF @@ROWCOUNT<>@changed_count THROW 51007,'Guarded note target changed',1;");
             command.Parameters.Add("@changed_count", SqlDbType.Int).Value = changedCount;
         }
@@ -91,7 +70,7 @@ internal static class SqlNoteWriteSql
             sql.Append($"""
                 INSERT @actual SELECT p.id,p.[{field}] FROM dbo.positions p
                 JOIN @requested r ON r.id=p.id WHERE r.changed=0 AND
-                """).Append(' ').Append(ExactBefore(field)).Append(membership).AppendLine(";");
+                """).Append(' ').Append(SqlPlainPositionWriteIdentity.ExactText(field, "before_value")).Append(membership).AppendLine(";");
         }
         // Both actual sets must be complete before any business audit is inserted.
         sql.AppendLine("IF (SELECT COUNT(*) FROM @actual)<>@expected_count THROW 51007,'Guarded note target changed',1;");
@@ -110,11 +89,10 @@ internal static class SqlNoteWriteSql
         // OUTPUT is pre-trigger evidence. Only the deleted value belongs in
         // the witness table; confirm the persisted target after UPDATE and
         // audit triggers in the same transaction, including no-op members.
-        var actualJoin = "JOIN dbo.positions p ON p.id=a.id" + membership;
-        if (identityChange)
-            actualJoin += " JOIN @requested r ON r.id=a.id AND " + ExactBefore("name","after_name") +
-                " AND " + ExactBefore("unit","after_unit") +
-                " AND (p.catalog_item_id=r.after_catalog OR (p.catalog_item_id IS NULL AND r.after_catalog IS NULL))";
+        var actualJoin = SqlPlainPositionWriteIdentity.FinalJoin(originals[0].Schema32Fixture,
+            field is not ("cost_note" or "cost_color"), originals[0].Schema32Fixture);
+        if (originals[0].EstimateNoteOnly)
+            actualJoin += " " + SqlPlainPositionRead.EstimateNoteFinalEligibility;
         sql.AppendLine($"SELECT a.id,a.before_value,p.[{field}] FROM @actual a {actualJoin} ORDER BY a.id;");
         command.CommandText = sql.ToString();
         using var reader = command.ExecuteReader();

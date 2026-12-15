@@ -170,14 +170,30 @@ public partial class AgreementCardView
         try { ack = await queue.EnqueueScoped(prepared, _pdfOrder.Reserve()); }
         finally { await queue.SealScopedAndDrainAsync(); }
         var result = ack.ScopedResult;
+        var queriedJournal = false;
         if (!ack.Saved && !ack.UnknownCommit && result is null)
             result = new(SqlWriteExecutionState.Rejected, errorType: "NotDispatched");
         else if (ack.UnknownCommit || result is null || result.State == SqlWriteExecutionState.Unconfirmed)
+        {
+            queriedJournal = true;
             result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connection, nonce, command.Intent));
+        }
         if (SqlWriteReceipt.IsConfirmed(_pdfSession, command.Intent, result))
             _pendingPdfResult = result; // keep exact receipt until readback
-        else if (result.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
-            ClearPendingPdf();
+        else
+        {
+            switch (AttachmentFileRecovery.Disposition(result.State, queriedJournal))
+            {
+                case AttachmentFileRecovery.Result.BeforeCommitRejected:
+                case AttachmentFileRecovery.Result.FencedKeepCopies:
+                    ClearPendingPdf();
+                    break;
+                default:
+                    // The file worker must not treat a failed journal query as
+                    // a direct dispatch rejection; keep the pending command.
+                    throw new InvalidOperationException("Исход записи PDF не подтверждён.");
+            }
+        }
         return result;
     }
 

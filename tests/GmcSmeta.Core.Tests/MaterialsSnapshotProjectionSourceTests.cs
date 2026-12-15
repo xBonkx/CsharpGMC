@@ -45,7 +45,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var branch=code[scoped..legacy];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async",branch);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, owner)",branch);
-        Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, cursor, ct)",branch);
+        Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, cursor, ct, stageGroupHint)",branch);
         var feed=Read("EstimateView.ScopedMaterialsFeed.cs","GmcSmeta.App");
         Assert.Contains("MaterialsDataInSnapshot(conn, tx, contract, token)",feed);
         Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token)",feed);

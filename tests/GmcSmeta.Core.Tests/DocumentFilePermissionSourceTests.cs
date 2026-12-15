@@ -34,8 +34,12 @@ public sealed class DocumentFilePermissionSourceTests
         Assert.Contains("ownedPaths.Add(temp);", app);
         Assert.Contains("ownedPaths.Remove(temp);", app);
         Assert.Contains("ownedPaths.Add(dst);", app);
-        Assert.Contains("catch (Exception error) when (error is not (SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException))", app);
-        Assert.Contains("foreach (var path in ownedPaths)", app);
+        Assert.Contains("retainCopies = error is SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException", app);
+        Assert.Contains("AttachmentFileRecovery.FinishCopies(publishedGuards, ownedPaths, retainCopies, failure,", app);
+        var recovery = Read("GmcSmeta.Core", "Db/AttachmentFileRecovery.cs");
+        Assert.Contains("if (!retainCopies)", recovery);
+        Assert.Contains("foreach (var path in ownedPaths)", recovery);
+        Assert.Contains("try { delete(path); }", recovery);
         Assert.DoesNotContain("if (File.Exists(temp)) File.Delete", app);
     }
 

@@ -110,7 +110,7 @@ public partial class ProcurementPane
         originals = [];
         if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
             _scopedBuySnapshot is not { } basis ||
-            selected.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions ||
+            selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             !CurrentBuyingSelection(selected)) return false;
         var found = new List<SqlProcurementFieldOriginal>(selected.Length);
         foreach (var row in selected)

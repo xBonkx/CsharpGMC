@@ -27,8 +27,77 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("PublishScopedMaterialsEvidence(snapshot);", equalBranch);
         Assert.DoesNotContain("MaterialsRebuild", equalBranch);
         Assert.Contains("_scopedMaterialsCells = scoped.Cells;", route);
+        Assert.Contains("_scopedMaterialsArticles = scoped.Articles;", route);
+        Assert.Contains("ReadDirectOwned(conn, tx, contract, kind, token,", route);
+        Assert.Contains("includeTransportNote: true", route);
+        var materials = Source("EstimateView.Materials.cs");
+        var click = materials[materials.IndexOf("private async void MatTileTrans_Click", StringComparison.Ordinal)..];
+        var owned = click.IndexOf("await EditScopedMaterialsTransportAsync();", StringComparison.Ordinal);
+        var legacy = click.IndexOf("SqlServerCostOperations.SaveTransport", StringComparison.Ordinal);
+        Assert.True(owned >= 0 && legacy > owned);
+        Assert.Contains("return;", click[owned..legacy]);
+        var scoped = click[click.IndexOf("private async Task EditScopedMaterialsTransportAsync", StringComparison.Ordinal)..];
+        Assert.Contains("original.SameTransportEvidence(fresh)", scoped);
+        Assert.Contains("ReferenceEquals(original, _scopedMaterialsArticles)", scoped);
+        Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor)", scoped);
+        Assert.Contains("SqlServerCostOperations.ReadSupplierCosts(conn, tx, contract, false, ct)", scoped);
+        Assert.Contains("SqlTotalsArticleCommand.CreateOwnedTransport(nonce, original", scoped);
+        Assert.Contains("await SubmitScopedEstimateAsync", scoped);
+        Assert.Contains("new CostTransportDialog(current, suppliers, original.Locked.Value is true,", scoped);
+        Assert.Contains("original.StageGroup ?", scoped);
+        Assert.Contains("dialog.PreserveCalculationNote", scoped);
+        var dialog = Source("CostTransportDialog.cs");
+        Assert.Contains("_customer.Text == initialCustomerText", dialog);
+        Assert.Contains("unchangedCost ? current.Cost", dialog);
+        Assert.Contains("CalculationNote = current.Note", dialog);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", scoped);
+        Assert.DoesNotContain("SqlServerCostOperations.SaveTransport", scoped);
+        Assert.True(scoped.IndexOf("if (!Current()) throw", StringComparison.Ordinal) <
+            scoped.IndexOf("await SubmitScopedEstimateAsync", StringComparison.Ordinal));
         Assert.Contains("_scopedMaterialsCursor = scoped.Cursor;", route);
         Assert.DoesNotContain("SqlServerDatabase.Revision", route);
+    }
+
+    [Fact]
+    public void SupplierRequestUsesTheEstimateOwnerAndChecksExactAckAndUndo()
+    {
+        var materials=Source("EstimateView.Materials.cs");
+        var click=materials[materials.IndexOf("private async void MaterialsRequest_Click",StringComparison.Ordinal)..
+            materials.IndexOf("private async void MaterialsExport_Click",StringComparison.Ordinal)];
+        var scoped=click.IndexOf("await OpenScopedMaterialsRequestAsync();",StringComparison.Ordinal);
+        var legacy=click.IndexOf("SqlServerProcurement.SetProc(",StringComparison.Ordinal);
+        Assert.True(scoped>=0 && legacy>scoped);
+        Assert.Contains("return;",click[scoped..legacy]);
+        Assert.Contains("else if (scopedRequest)",materials);
+        var route=Source("EstimateView.MaterialsRequest.cs");
+        Assert.Contains("captureRequestOriginals: true",route);
+        Assert.Contains("visit == _materialsFeedVisit",route);
+        Assert.Contains("version == _materialsLoadVersion",route);
+        Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor)",route);
+        Assert.Contains("ReferenceEquals(owner, _scopedCursor)",route);
+        Assert.Contains("ReferenceEquals(data, _materialsData)",route);
+        var saved=route.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal);
+        var proof=route.IndexOf("RequireMarkedRequestRows",StringComparison.Ordinal);
+        var prepare=route.IndexOf("CreateOwnedSupplierRequest",StringComparison.Ordinal);
+        var submit=route.IndexOf("await SubmitScopedEstimateAsync",StringComparison.Ordinal);
+        Assert.True(proof>=0 && prepare>proof && saved>prepare && submit>saved);
+        Assert.Contains("PrepareMarking = (selectedSupplier, onlyNew, marked, number)",route);
+        Assert.Contains("return SqlWriteExecutor.Prepare(command.Intent, command);",route);
+        Assert.Contains("dialog.PreparedMarking is not { } prepared",route);
+        Assert.Contains("if (!Current() || estimate.Locked",route);
+        Assert.Contains("snapshot.RequestBasis",route);
+        Assert.Contains("recoveryPositions: command.PositionIds.ToArray()",route);
+        Assert.DoesNotContain("SetProc(",route);
+        Assert.DoesNotContain("SqlServerDatabase.Revision",route);
+        Assert.DoesNotContain("new ProcurementPane(",route);
+        var history=Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("SqlProcurementFieldCommand procurement => PrepareInverse(procurement.CreateInverse",history);
+        Assert.Contains("SqlProcurementFieldCommand procurement => SqlWriteExecutor.Prepare",history);
+        Assert.Contains("or SqlProcurementFieldCommand or SqlTotalsArticleCommand",history);
+        Assert.Contains("pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand",history);
+        Assert.Contains("return MatchesScopedStructuralChange(loaded,change)",history);
+        Assert.Contains("return procurement.ReadRequestReceiptValues(conn, tx, contractId, ct);",
+            Source("EstimateView.ScopedStructure.cs"));
     }
 
     private static string Source(string name)

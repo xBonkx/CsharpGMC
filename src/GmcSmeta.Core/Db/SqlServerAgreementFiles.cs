@@ -262,6 +262,12 @@ public static class SqlServerAgreementFiles
                 ". Перед повтором проверьте журнал операции и архив.",error) { }
     }
 
+    internal sealed class RegistrationFencedException : InvalidOperationException
+    {
+        internal RegistrationFencedException(string path)
+            : base("Регистрация PDF не выполнена. Копия сохранена: "+path) { }
+    }
+
     // Call on a worker; no connection/transaction is retained while copying.
     // The owner supplies its existing FIFO/reconciliation delegate, retaining
     // the immutable command if acknowledgement is unknown. Never auto-replay.
@@ -282,7 +288,9 @@ public static class SqlServerAgreementFiles
             try { result=submit(command); }
             catch(Exception error) { throw new RegistrationUnconfirmedException(pdf.Path,error); }
             if(result is not null && SqlWriteReceipt.IsConfirmed(session,command.Intent,result)) return;
-            if(result?.State is SqlWriteExecutionState.Rejected or SqlWriteExecutionState.ConfirmedFenced)
+            if(result?.State==SqlWriteExecutionState.ConfirmedFenced)
+                throw new RegistrationFencedException(pdf.Path);
+            if(result?.State==SqlWriteExecutionState.Rejected)
                 throw new InvalidOperationException("Регистрация PDF отклонена: "+result.ErrorType);
             throw new RegistrationUnconfirmedException(pdf.Path,new InvalidOperationException("Исход SQL COMMIT неизвестен."));
         });
@@ -297,34 +305,40 @@ public static class SqlServerAgreementFiles
         var destination=GmcSmeta.Core.Demo.DemoMode.ProfilePath(Path.Combine(folder,Guid.NewGuid().ToString("N")+".pdf"));
         if(destination.Length>2000) throw new ArgumentException("Слишком длинный путь PDF (до 2000 символов).");
         GmcSmeta.Core.Demo.DemoMode.EnsureProfileDirectory(folder);
-        var ownedFile=false;
+        FileStream? output=null;
+        var retainFile=false;
+        Exception? failure=null;
         try
         {
-            byte[] hash;
+            // Hold the exact copied/hashed file through registration. There is no
+            // second path lookup or interval in which the hash can become stale.
+            output=new FileStream(GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None);
             using(var input=new FileStream(sourceFile,FileMode.Open,FileAccess.Read,FileShare.Read))
-            using(var output=new FileStream(GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
-            {
-                ownedFile=true;
                 input.CopyTo(output);
-                output.Flush(flushToDisk:true);
-                output.Position=0;
-                hash=AgreementPdfIntegrity.ReadHash(output);
-            }
+            output.Flush(flushToDisk:true);
+            output.Position=0;
+            var hash=AgreementPdfIntegrity.ReadHash(output);
             register(new PublishedPdf(original,destination,Convert.ToHexString(hash)));
+            retainFile=true;
         }
-        catch(Exception error) when(error is not RegistrationUnconfirmedException)
+        catch(Exception error)
         {
-            if(ownedFile)
-            {
-                try { File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination)); }
-                catch(Exception cleanup)
-                {
-                    throw new IOException("Регистрация отменена, но не удалось убрать незарегистрированную копию: "+
-                        destination,new AggregateException(error,cleanup));
-                }
-            }
-            throw;
+            retainFile=error is RegistrationUnconfirmedException or RegistrationFencedException;
+            // A failed CreateNew may have been executed remotely. A path is
+            // owned only after we obtain the file handle.
+            failure=output is null ? new IOException(
+                "Создание PDF не подтверждено. Путь не удалялся; проверьте его состояние: "+
+                destination+"\n"+error.Message,error) : error;
         }
+        finally
+        {
+            failure=AttachmentFileRecovery.FinishCopies(
+                output is null ? [] : [(destination,output)],
+                output is null ? [] : [destination],retainFile,failure,
+                path=>File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(path)));
+        }
+        if(failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     private static string ReadActiveFolder(SqlConnection conn,SqlTransaction tx,long agreementId,long objectId,

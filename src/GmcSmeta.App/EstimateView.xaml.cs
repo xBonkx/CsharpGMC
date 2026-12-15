@@ -907,7 +907,10 @@ public partial class EstimateView : UserControl
             _reloadTimer.Start();
             return;
         }
-        if (HasActiveCostGridEdit() || Keyboard.FocusedElement is TextBox editor && IsInside(editor, EstimateGrid))
+        if (HasActiveCostGridEdit() ||
+            (ScopedEstimateEditorReadbackPending
+                ? !TryFinishScopedEstimateEditorForReadback()
+                : Keyboard.FocusedElement is TextBox editor && IsInside(editor, EstimateGrid)))
         {
             _reloadTimer.Start();
             return;
@@ -980,7 +983,9 @@ public partial class EstimateView : UserControl
             if (prefetchedScoped is not null && !ScopedEstimateFeedContextCurrent()) return;
             if (Volatile.Read(ref _pendingWrites) != (ownedMoveReadback ? 1 : 0) ||
                 (ownedMoveReadback && _queuedMoveSteps.Count != 0) ||
-                HasActiveEstimateEdit() || HasActiveCostGridEdit())
+                HasActiveCostGridEdit() ||
+                (HasActiveEstimateEdit() &&
+                    (!ScopedEstimateEditorReadbackPending || !TryFinishScopedEstimateEditorForReadback())))
             {
                 _reloadTimer.Start(); // Last writer will re-arm this timer.
                 return;
@@ -1192,6 +1197,7 @@ public partial class EstimateView : UserControl
                     _scopedDiscountOriginal = loaded.DiscountOriginal;
                     _scopedArticleOriginal = loaded.ArticlesAdmitted ? loaded.ArticleOriginal : null;
                     _scopedStructureIdentity = loaded.StructureIdentity;
+                    _scopedExcelAppendOriginal = loaded.ExcelAppendOriginal;
                     _scopedPositionInsertOriginals = loaded.PositionInsertOriginals;
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;

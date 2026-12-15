@@ -333,7 +333,8 @@ public partial class ActsEditorView
     {
         if(!ScopedCanSubmit || edits.Count==0)
             throw new InvalidOperationException("S-01: контекст изменился; ничего не сохранено.");
-        if(_details?.SmrMode=="pos" || edits.Any(edit=>edit.Formula.Length!=0) ||
+        if(_details?.SmrMode=="pos" || edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
+            edits.Any(edit=>edit.Formula.Length!=0) ||
             _sheet?.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula))==true)
         {
             var graph=_scopedInputs!.FormulaGraph ??
@@ -342,8 +343,7 @@ public partial class ActsEditorView
                 Guid.NewGuid(),_scopedSession,edits,Guid.NewGuid());
             return SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand);
         }
-        if(edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
-            edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count)
+        if(edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count)
             throw new InvalidOperationException("S-01: недопустимый размер или состав пакета; ничего не сохранено.");
         var originals=edits.Select(edit=>_scopedInputs!.Quantities.TryGetValue(edit.PositionId,out var basis)
             ? basis : throw new InvalidOperationException("S-01: пакет содержит неподдерживаемую строку; ничего не сохранено.")).ToArray();

@@ -222,6 +222,72 @@ internal static class SqlSchema32MixedCellChecks
             orderBasis[SqlProcurementField.PaidDate].All(o=>o.SameEvidence(P(o.PositionId,o.Field))) &&
             Equals(P(procurementRow+1,SqlProcurementField.InvoiceRef).Value.Value,"peer invoice during dialog"),
             "Stale order dialog partially applied.");
+        // Fault injection is transaction-local, AFTER real admission and
+        // validation. Roll back the trigger, DML and audit together.
+        var faultBasis=OrderBasis();
+        var faultPosition=procurementRow.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var scalarFault=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,
+            faultBasis[SqlProcurementField.OrderRef][0],Guid.NewGuid(),session,"native fault order",day);
+        var scalarPrepared=SqlWriteExecutor.Prepare(scalarFault.Intent,scalarFault);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,scalarPrepared.ExecutionScope,scalarPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Scalar order fault requires fresh admission.");
+            scalarFault.Validate(conn,fault,scalarFault.Intent);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_procurement_after_audit ON dbo.change_log AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE p SET order_ref=N'native fault order '
+                    FROM dbo.procurement p WHERE p.position_id={faultPosition}
+                        AND EXISTS(SELECT 1 FROM inserted i WHERE i.entity=N'procurement' AND i.entity_id=p.position_id);
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=scalarFault.Apply(conn,fault,scalarFault.Intent); }
+            catch(InvalidOperationException ex) when(ex.Message=="Actual receipt does not match the exact submitted command.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Scalar procurement accepted a post-audit text substitution.");
+        }
+        Check(Journal(scalarFault.Intent.OperationId)==0 &&
+            faultBasis.Values.SelectMany(o=>o).All(o=>o.SameEvidence(P(o.PositionId,o.Field))),
+            "Scalar order fault changed persisted data or recorded an operation.");
+        var outerFault=SqlMixedCellWriteCommand.CreateOwnedOrder(nonce,Guid.NewGuid(),session,Guid.NewGuid(),
+            faultBasis,false,null,"ordered","outer fault order","outer fault invoice",null,false,null,day)!;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prior=SqlWritePreparation.Read(conn,fault,outerFault.ExecutionScope,outerFault.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Outer order fault requires fresh admission.");
+            outerFault.Adapter.Validate(conn,fault,outerFault.Intent);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_order_cross_part ON dbo.procurement AFTER UPDATE AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF TRIGGER_NESTLEVEL()>1 OR NOT UPDATE(invoice_ref) RETURN;
+                    UPDATE p SET order_ref=N'outer fault order '
+                    FROM dbo.procurement p JOIN inserted i ON i.id=p.id WHERE p.position_id={faultPosition};
+                END;
+                """,conn,fault);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=outerFault.Adapter.Apply(conn,fault,outerFault.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Сохранённые реквизиты заказа / оплаты отличаются от операции.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Outer order receipt accepted a later part's change to an earlier target.");
+        }
+        Check(Journal(outerFault.Intent.OperationId)==0 &&
+            faultBasis.Values.SelectMany(o=>o).All(o=>o.SameEvidence(P(o.PositionId,o.Field))),
+            "Outer order fault changed persisted data or recorded an operation.");
+        Pass("s1_schema32_procurement_native_after_audit_and_outer_readback");
         var shopBasis=OrderBasis();
         var shopCommand=SqlMixedCellWriteCommand.CreateOwnedOrder(nonce,Guid.NewGuid(),session,Guid.NewGuid(),
             shopBasis,true,choice,"shop_queued",null,null,null,false,null,day)!;
@@ -238,6 +304,59 @@ internal static class SqlSchema32MixedCellChecks
             shopBasis.Values.SelectMany(o=>o).All(o=>o.SameEvidence(P(o.PositionId,o.Field))),
             "Workshop dispatch inverse did not restore original stage/source.");
         Pass("s1_schema32_procurement_explicit_order_payment_atomic_inverse");
+        // Request preview uses the same native owned projection and existing
+        // scalar order writer; a peer change to the request source must refuse.
+        var requestSupplier=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,
+            OrderBasis()[SqlProcurementField.Supplier],Guid.NewGuid(),session,choice,Guid.NewGuid());
+        var supplierAck=Applied(requestSupplier.Intent,requestSupplier);
+        var requestBasis=Await(SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(cs,nonce,contract));
+        var requestReport=ProcurementRequestPlanner.ReadOwnedReportOnWorker(cs,nonce,contract,
+            ProcurementRequestPlanner.ReportKind.Supplier,requestBasis.Cursor,captureRequestOriginals:true);
+        var requestRows=requestReport.Rows.Where(r=>orderRows.Contains(r.PositionId)).ToArray();
+        Check(requestRows.Length==2 && requestRows.All(r=>r.RequestValues?.SupplierId==choice.Id),
+            "Supplier request preview lost native source identity.");
+        SqlProcurementFieldCommand Request()=>SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce,
+            requestBasis,requestRows,Guid.NewGuid(),session,Guid.NewGuid(),"fixture request");
+        var buyRequest=Request();
+        Check(requestReport.RequestBasis is { } && requestReport.RequestBasis.Cursor.IsCompletedContinuationOf(requestBasis.Cursor),
+            "Materials preview did not capture its exact original request fields.");
+        var requestCommand=SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce,requestReport.RequestBasis!,
+            requestRows,buyRequest.Intent.OperationId,session,buyRequest.Intent.AtomicGroupId!.Value,"fixture request");
+        Check(requestCommand.Intent.RequestFingerprint==buyRequest.Intent.RequestFingerprint,
+            "Materials and procurement request owners produced different write evidence.");
+        bool RequestReadback(SqlProcurementFieldCommand command,SqlWriteExecutionResult result)=>
+            Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var values=command.ReadRequestReceiptValues(conn,tx,contract,ct);
+                return values.Count==result.Receipt!.Changes.Count &&
+                    result.Receipt.Changes.All(change=>values.TryGetValue(change.Target,out var value) && change.After.Equals(value));
+            },default));
+        var requestAck=Applied(requestCommand.Intent,requestCommand);
+        Check(RequestReadback(requestCommand,requestAck),"Materials request authoritative ACK differs from receipt.");
+        Check(orderRows.All(p=>Equals(P(p,SqlProcurementField.OrderRef).Value.Value,"Заявка №fixture request") &&
+            Equals(P(p,SqlProcurementField.OrderRef).Stage?.Value,"ordered")),
+            "Supplier request did not mark the exact rows.");
+        var requestInverse=requestCommand.CreateInverse(session,requestAck,Guid.NewGuid());
+        var requestUndoAck=Applied(requestInverse.Intent,requestInverse);
+        Check(RequestReadback(requestInverse,requestUndoAck),"Materials request inverse ACK differs from receipt.");
+        Check(requestBasis.Originals.Where(x=>orderRows.Contains(x.Key.PositionId) &&
+            x.Key.Field==SqlProcurementField.OrderRef).All(x=>x.Value.SameEvidence(P(x.Key.PositionId,x.Key.Field))),
+            "Supplier request inverse lost the original order/status.");
+        var staleRequest=SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce,requestReport.RequestBasis!,
+            requestRows,Guid.NewGuid(),session,Guid.NewGuid(),"fixture request");
+        var requestNote=P(procurementRow,SqlProcurementField.Note);
+        PeerProc(procurementRow,SqlProcurementField.Note,"changed request source note");
+        Check(SqlWriteExecutor.Execute(cs,staleRequest.Intent,staleRequest).State==SqlWriteExecutionState.Rejected &&
+            requestBasis.Originals.Where(x=>orderRows.Contains(x.Key.PositionId) &&
+                x.Key.Field==SqlProcurementField.OrderRef).All(x=>x.Value.SameEvidence(P(x.Key.PositionId,x.Key.Field))),
+            "Stale request source was marked or partially changed.");
+        PeerProc(procurementRow,SqlProcurementField.Note,(string)requestNote.Value.Value!);
+        if(requestSupplier.Intent.Changes.Any(c=>!c.Expected.Equals(c.Desired)))
+        {
+            var supplierInverse=requestSupplier.CreateInverse(session,supplierAck,Guid.NewGuid());
+            Applied(supplierInverse.Intent,supplierInverse);
+        }
+        Pass("s1_schema32_supplier_request_native_source_and_inverse");
         return new(outcomes.ToArray(),redo,Two("delayed note","77"));
     }
 }

@@ -89,6 +89,7 @@ public static partial class SqlServerProcurement
     {
         // Native procurement membership is captured only by the owned full/delta readers.
         internal long? ProcurementId { get; init; }
+        internal SqlSupplierRequestProof.NativeValues? RequestValues { get; init; }
         public BuyRowStructure Structure => new(PositionId, SystemId, ParentSystemId,
             ParentPositionId, SystemOrder, PositionOrder);
     }
@@ -122,13 +123,17 @@ public static partial class SqlServerProcurement
 
     public static string BuyRowsQuery(int positionCount) => BuyRowsQuery(positionCount, includeProcurementIdentity: false);
 
-    private static string BuyRowsQuery(int positionCount, bool includeProcurementIdentity)
+    internal static string BuyRowsQuery(int positionCount, bool includeProcurementIdentity,
+        bool includeRequestEvidence = false, bool holdRequestLocks = false)
     {
         if (positionCount < 0 || positionCount > MaxIncrementalBuyRows)
             throw new ArgumentOutOfRangeException(nameof(positionCount));
         var ids = string.Join(",", Enumerable.Range(0, positionCount).Select(i => $"@pos{i}"));
         var movementFilter = positionCount == 0 ? "" : " AND m.position_id IN (" + ids + ")";
         var positionFilter = positionCount == 0 ? "" : " AND p.id IN (" + ids + ")";
+        if (includeRequestEvidence && !includeProcurementIdentity || holdRequestLocks && (!includeRequestEvidence || positionCount == 0))
+            throw new ArgumentException("Exact bounded supplier request evidence required.");
+        var hold = holdRequestLocks ? " WITH(HOLDLOCK)" : "";
         return
         "SELECT p.id, sy.name, p.name, p.unit, p.qty, p.price, p.out_of_kp, " +
         "ISNULL(mv.qty_in,0) - ISNULL(mv.qty_back_supplier,0) AS received, " +
@@ -138,11 +143,12 @@ public static partial class SqlServerProcurement
         "ISNULL(pr.direct_to_site,0), sup.name, ISNULL(pr.source,N'buy'), sy.id, sy.parent_id, " +
         "mv.last_issue_date, ISNULL(pr.buy_name,N''), pr.paid_date, ISNULL(pr.responsible,N''), p.parent_id, ISNULL(pp.name,N''), sy.[order], p.[order]" +
         (includeProcurementIdentity ? ", pr.id " : " ") +
-        "FROM dbo.positions p " +
-        "JOIN dbo.systems sy ON sy.id=p.system_id " +
-        "LEFT JOIN dbo.positions pp ON pp.id=p.parent_id " +
-        "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
-        "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
+        (includeRequestEvidence ? ", pr.supplier_id " : "") +
+        "FROM dbo.positions p" + hold + " " +
+        "JOIN dbo.systems sy" + hold + " ON sy.id=p.system_id " +
+        "LEFT JOIN dbo.positions pp" + hold + " ON pp.id=p.parent_id " +
+        "LEFT JOIN dbo.procurement pr" + hold + " ON pr.position_id=p.id " +
+        "LEFT JOIN dbo.suppliers sup" + hold + " ON sup.id=pr.supplier_id " +
         "LEFT JOIN (" +
         " SELECT m.position_id, " +
         " SUM(CASE WHEN m.kind=N'in' THEN m.qty ELSE 0 END) AS qty_in, " +
@@ -150,9 +156,9 @@ public static partial class SqlServerProcurement
         " SUM(CASE WHEN m.kind=N'out' THEN m.qty ELSE 0 END) AS qty_out, " +
         " SUM(CASE WHEN m.kind=N'back' THEN m.qty ELSE 0 END) AS qty_back, " +
         " MAX(CASE WHEN m.kind=N'out' THEN m.[date] END) AS last_issue_date " +
-        " FROM dbo.movements m " +
-        " JOIN dbo.positions mp ON mp.id=m.position_id " +
-        " JOIN dbo.systems ms ON ms.id=mp.system_id " +
+        " FROM dbo.movements m" + hold + " " +
+        " JOIN dbo.positions mp" + hold + " ON mp.id=m.position_id " +
+        " JOIN dbo.systems ms" + hold + " ON ms.id=mp.system_id " +
         " WHERE ms.contract_id=@id" + movementFilter + " GROUP BY m.position_id" +
         ") mv ON mv.position_id=p.id " +
         "WHERE sy.contract_id=@id" + positionFilter + " ORDER BY sy.[order], sy.id, p.[order], p.id";
@@ -640,7 +646,12 @@ public static partial class SqlServerProcurement
             r.FieldCount > 27 && !r.IsDBNull(27) ? SqlInteger.ReadInt64(r, 27) : null,
             r.FieldCount > 28 && !r.IsDBNull(28) ? SqlInteger.ReadInt64(r, 28) : null)
         {
-            ProcurementId = r.FieldCount > 29 && !r.IsDBNull(29) ? SqlInteger.ReadInt64(r, 29) : null
+            ProcurementId = r.FieldCount > 29 && !r.IsDBNull(29) ? SqlInteger.ReadInt64(r, 29) : null,
+            RequestValues = r.FieldCount > 30 ? new(
+                SqlWriteValue.From(r.IsDBNull(4) ? null : r.GetValue(4)),
+                SqlWriteValue.From(r.GetValue(7)), SqlWriteValue.From(r.GetValue(8)),
+                r.IsDBNull(30) ? null : SqlInteger.ReadInt64(r, 30),
+                SqlWriteValue.From(r.IsDBNull(12) ? null : r.GetValue(12))) : null
         };
     }
 

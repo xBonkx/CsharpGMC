@@ -25,14 +25,15 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     }
 
     internal static IReadOnlyList<SqlNoteWriteBaseline> CaptureOwned(string cs, string nonce,
-        IEnumerable<(long ContractId, long PositionId)> targets, string field = "note")
+        IEnumerable<(long ContractId, long PositionId)> targets, string field = "note", bool estimateNoteOnly = false)
     {
         field = SqlNoteWriteBaseline.RequireTextField(field, schema32Fixture: true);
         var requested = SqlNoteWriteBaseline.BoundedTargets(targets);
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
         SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
-        var notes = SqlPlainPositionRead.ReadSchema32Notes(conn, tx, requested, field: field);
+        var notes = SqlPlainPositionRead.ReadSchema32Notes(conn, tx, requested, field: field,
+            estimateNoteOnly: estimateNoteOnly);
         tx.Commit();
         return notes;
     }

@@ -33,7 +33,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.DoesNotContain("foreach (var row in rows) _rows.Add(row)", source);
         Assert.Contains("finally { await ReloadAsync(); }", source);
         Assert.Contains("private bool CanWrite => _scopedNonce is null ? CanWriteLegacy", source);
-        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token)", source);
+        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)", source);
         Assert.Contains("ReferenceEquals(original, _scopedBasis)", source);
         Assert.Contains("SqlAttachmentRegisterCommand.CreateOwnedSchema32", source);
         Assert.Contains("queue.EnqueueScoped(prepared, _writeOrder.Reserve())", source);
@@ -60,6 +60,43 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("if (_scopedNonce is null) SqlServerAttachments.Delete", source.Replace("\r\n", "\n"));
         Assert.Contains("if (_scopedNonce is null)\n                    SqlServerAttachments.SetSigned", source.Replace("\r\n", "\n"));
         Assert.Contains("!ReferenceEquals(original, _scopedBasis)", source.Replace("\r\n", "\n"));
+        // The published bytes and size stay read-shared through SQL dispatch, including
+        // role marking; validation owns a separate reader and cannot release the guard.
+        var guardHelper = source.IndexOf("private static FileStream OpenAttachmentGuard", StringComparison.Ordinal);
+        var role = source.IndexOf("private async Task ChangeRoleAsync", guardHelper, StringComparison.Ordinal);
+        Assert.True(guardHelper >= 0 && role > guardHelper);
+        Assert.Contains("var guard = File.OpenRead(path);", source[guardHelper..role]);
+        Assert.Contains("if (pdf) ValidatePdf(path);", source[guardHelper..role]);
+        Assert.Contains("guard.Dispose();", source[guardHelper..role]);
+        var add = source.IndexOf("private async void AddFiles()", role, StringComparison.Ordinal);
+        Assert.True(add > role);
+        var roleBody = source[role..add];
+        Assert.Contains("using var fileGuard = signed", roleBody);
+        Assert.True(roleBody.IndexOf("OpenAttachmentGuard(", StringComparison.Ordinal) <
+            roleBody.IndexOf("await RunScopedAsync(", StringComparison.Ordinal));
+        var register = source.IndexOf("private async Task RegisterScopedAsync", add, StringComparison.Ordinal);
+        Assert.True(register > add);
+        var addBody = source[add..register];
+        var copied = addBody.IndexOf("copiedSize = output.Length;", StringComparison.Ordinal);
+        var moved = addBody.IndexOf("File.Move(temp, dst);", StringComparison.Ordinal);
+        var held = addBody.IndexOf("publishedGuards.Add((dst, guard));", StringComparison.Ordinal);
+        var checkedSize = addBody.IndexOf("guard.Length != copiedSize", StringComparison.Ordinal);
+        var dispatched = addBody.IndexOf("await RegisterScopedAsync(original!, files);", StringComparison.Ordinal);
+        var retained = addBody.IndexOf("retainCopies = true;", dispatched, StringComparison.Ordinal);
+        var finished = addBody.IndexOf("AttachmentFileRecovery.FinishCopies(", retained, StringComparison.Ordinal);
+        var cleaned = addBody.IndexOf("File.Delete(", finished, StringComparison.Ordinal);
+        Assert.True(copied >= 0 && moved > copied && held > moved && checkedSize > held &&
+            dispatched > checkedSize && retained > dispatched && finished > retained && cleaned > finished);
+        var create = addBody.IndexOf("FileMode.CreateNew", StringComparison.Ordinal);
+        var temporaryCandidate = addBody.IndexOf("unconfirmedPath = temp;", StringComparison.Ordinal);
+        var temporaryOwned = addBody.IndexOf("ownedPaths.Add(temp);", StringComparison.Ordinal);
+        var destinationCandidate = addBody.IndexOf("unconfirmedPath = dst;", StringComparison.Ordinal);
+        var destinationOwned = addBody.IndexOf("ownedPaths.Add(dst);", StringComparison.Ordinal);
+        Assert.True(temporaryCandidate >= 0 && create > temporaryCandidate && temporaryOwned > create &&
+            destinationCandidate > temporaryOwned && moved > destinationCandidate && destinationOwned > moved);
+        Assert.Contains("retainCopies = error is SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException", addBody);
+        Assert.Contains("unconfirmedPath + \"\\n\" + error.Message", addBody);
+        Assert.Contains("ExceptionDispatchInfo.Capture(failure).Throw()", addBody);
         Assert.Equal(1, source.Split("new ContractCellSaveQueue").Length - 1);
     }
     [Fact]

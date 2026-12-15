@@ -203,6 +203,13 @@ internal static class SqlSchema32FileChecks
         SqlServerAgreementFiles.PublishOwnedSchema32(cs,nonce,original.Original,input,Guid.NewGuid(),session,command=>
         {
             saved=command;
+            if(OperatingSystem.IsWindows())
+            {
+                var guarded=false;
+                try { using var other=File.OpenRead(command.Published.Path); }
+                catch(IOException) { guarded=true; }
+                Check(guarded,"PDF publication released the copied file before SQL registration.");
+            }
             return receipt=Applied(command.Intent,command);
         });
         Check(saved is not null && receipt is not null,"PDF publication did not submit.");
@@ -231,6 +238,24 @@ internal static class SqlSchema32FileChecks
             Check(rejectedPath is not null && !File.Exists(rejectedPath),"Rejected PDF copy was not cleaned.");
         }
         Check(History(fixture.Agreement).Files.Count==2 && File.Exists(selected.Path),"Duplicate changed PDF history.");
+        // A terminal reconciliation fence does not authorize file deletion.
+        // No real writer is dispatched for this synthetic result.
+        string? fencedPath=null;
+        try
+        {
+            SqlServerAgreementFiles.PublishOwnedSchema32(cs,nonce,History(fixture.Agreement).Original,input,
+                Guid.NewGuid(),peer,command=>
+                {
+                    fencedPath=command.Published.Path;
+                    return new(SqlWriteExecutionState.ConfirmedFenced,errorType:"SyntheticFence");
+                });
+            throw new Exception("Fenced PDF was reported as registered.");
+        }
+        catch(SqlServerAgreementFiles.RegistrationFencedException)
+        {
+            Check(fencedPath is not null && File.Exists(fencedPath),"Fenced PDF copy deleted.");
+        }
+        Check(History(fixture.Agreement).Files.Count==2,"Fenced PDF changed history.");
         // Simulate lost ACK at the caller boundary, after a real committed transaction.
         SqlAgreementPdfRegisterCommand? lost=null;
         var peerHistory=History(fixture.OtherAgreement);

@@ -659,28 +659,78 @@ internal static class SqlSchema32ActChargeChecks
         var largePeer=Quantity(new(largeGraphBasis.Header,[largeGraphRows[0]],[]),2m,peer);
         Check(largeScope.ConflictsWith(largePeer.PrepareScope(largePeer.Intent)),
             "Compact full graph lost direct quantity fencing.");
-        // A normal large contract must not consume one application lock
-        // per native field or one query parameter per root. Every original
-        // remains in the exact intent; only the contract fence is compact.
-        var normalLargeRows=Enumerable.Range(0,2500).Select(i=>largeGraphRows[i%largeGraphRows.Length] with
-            {PositionId=2_000_000L+i}).ToArray();
-        var normalLargeBasis=largeGraphBasis with {Rows=normalLargeRows};
-        var normalLargeCommand=Formula(normalLargeBasis,session,
-            new SqlServerActs.ActQuantityEdit(normalLargeRows[0].PositionId,2m,"=1+1",false));
-        var normalLargeScope=normalLargeCommand.PrepareScope(normalLargeCommand.Intent);
-        var exactTargets=normalLargeCommand.Intent.Expectations.Select(e=>e.Target).ToHashSet();
-        Check(normalLargeScope.Requests.Count<100 &&
-            normalLargeScope.TryGetMode(new(SqlWriteEntity.Contract,normalLargeBasis.Header.Identity.ContractId,
-                SqlWriteScopeRole.State),out var contractMode) && contractMode==SqlWriteLockMode.Exclusive &&
-            normalLargeRows.All(row=>exactTargets.Contains(row.Target) &&
-                exactTargets.Contains(row.FormulaTarget) && exactTargets.Contains(row.HistoricalPriceTarget) &&
-                exactTargets.Contains(new(SqlWriteEntity.Position,row.PositionId,"price"))),
-            "Normal large graph lost exact native evidence or exceeded contract-local scope.");
-        var normalLargePeer=Quantity(new(normalLargeBasis.Header,[normalLargeRows[^1]],[]),2m,peer);
-        Check(normalLargeScope.ConflictsWith(normalLargePeer.PrepareScope(normalLargePeer.Intent)),
-            "Large contract fence failed to protect an ordinary source.");
-        Check(!normalLargeScope.ConflictsWith(annexQty.PrepareScope(annexQty.Intent)),
-            "Large graph blocked a separate contract.");
+        // Actual large SQL graph, not just a synthetic lock-plan check.
+        // Seed and exercise it inside the same rollback-only owned fixture
+        // transaction so the ordinary scenarios below keep their original rows.
+        using(var largeConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var largeTx=largeConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(largeConn,largeTx,nonce);
+            using(var seed=new SqlCommand("""
+                DECLARE @next int=(SELECT ISNULL(MAX([order]),-1)+1 FROM dbo.positions WHERE system_id=@system);
+                WITH digits(n) AS (SELECT n FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) d(n)),
+                seq AS (SELECT TOP(2500) ROW_NUMBER() OVER(ORDER BY a.n,b.n,c.n,d.n) AS n
+                    FROM digits a CROSS JOIN digits b CROSS JOIN digits c CROSS JOIN digits d)
+                INSERT dbo.positions(system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,
+                    purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual,
+                    work_price,cost_note,cost_color,work_sell,work_cost)
+                SELECT @system,NULL,NULL,N'',N'',CONCAT(N'Large graph ',n),N'шт',10,1,
+                    NULL,N'',N'',NULL,@next+n,0,N'',NULL,NULL,NULL,N'',N'',NULL,NULL
+                FROM seq;
+                """,largeConn,largeTx))
+            {
+                seed.Parameters.Add("@system",SqlDbType.BigInt).Value=graphBefore.Rows[0].SystemId;
+                Check(SqlDmlCount.Execute(seed)==2500,"Large graph fixture insert incomplete.");
+            }
+            long[] largeIds;
+            using(var read=new SqlCommand("""
+                SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id;
+                """,largeConn,largeTx))
+            {
+                read.Parameters.Add("@cid",SqlDbType.BigInt).Value=contract;
+                using var reader=read.ExecuteReader();
+                var ids=new List<long>();
+                while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
+                largeIds=ids.ToArray();
+            }
+            Check(largeIds.Length==allRoots.Length+2500,"Large SQL root membership incomplete.");
+            var largeBefore=SqlActQuantityCommand.Read(largeConn,largeTx,contract,act,largeIds,fullFormulaScope:true);
+            var addedIds=largeIds.Except(allRoots).ToArray();
+            var independentBatch=Formula(largeBefore,session,addedIds.Select(id=>
+                new SqlServerActs.ActQuantityEdit(id,1m,"",false)).ToArray());
+            var independentTargets=independentBatch.Intent.Changes.Where(change=>!change.Expected.Equals(change.Desired))
+                .Select(change=>change.Target).ToHashSet();
+            Check(independentTargets.Count==addedIds.Length &&
+                largeBefore.Rows.Where(row=>addedIds.Contains(row.PositionId)).All(row=>independentTargets.Contains(row.Target)),
+                "Large independent batch lost exact selected quantities.");
+            var target=addedIds[^1];
+            var largeEdit=Formula(largeBefore,session,new SqlServerActs.ActQuantityEdit(target,0m,expression,false));
+            var largePrepared=SqlWriteExecutor.Prepare(largeEdit.Intent,largeEdit);
+            var largePlan=largeEdit.PrepareScope(largeEdit.Intent);
+            var exactTargets=largeEdit.Intent.Expectations.Select(e=>e.Target).ToHashSet();
+            Check(largePlan.Requests.Count<100 &&
+                largePlan.TryGetMode(new(SqlWriteEntity.Contract,contract,SqlWriteScopeRole.State),out var contractMode) &&
+                contractMode==SqlWriteLockMode.Exclusive &&
+                largeBefore.Rows.All(row=>exactTargets.Contains(row.Target) &&
+                    exactTargets.Contains(row.FormulaTarget) && exactTargets.Contains(new(SqlWriteEntity.Position,row.PositionId,"price"))) &&
+                largePlan.ConflictsWith(plainPeer.PrepareScope(plainPeer.Intent)) &&
+                !largePlan.ConflictsWith(annexQty.PrepareScope(annexQty.Intent)),
+                "Large graph lost exact scope or blocked an unrelated contract.");
+            var admission=SqlWritePreparation.Read(largeConn,largeTx,largePrepared.ExecutionScope,largePrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(admission.State==SqlWriteJournalState.NotRecorded,"Large graph exact admission unavailable.");
+            var receipt=largeEdit.Apply(largeConn,largeTx,largeEdit.Intent);
+            var largeAfter=SqlActQuantityCommand.Read(largeConn,largeTx,contract,act,largeIds,fullFormulaScope:true);
+            Check(receipt.Changes.Count==largeEdit.Intent.Changes.Count &&
+                largeAfter.Rows.Single(row=>row.PositionId==target) is {Formula:var linkedText,Quantity:var linkedQty} &&
+                linkedText==expression && linkedQty.Equals(SqlWriteValue.From(2d)) &&
+                largeAfter.Rows.Where(row=>row.PositionId!=target).SequenceEqual(largeBefore.Rows.Where(row=>row.PositionId!=target)) &&
+                largeAfter.OtherLines.SequenceEqual(largeBefore.OtherLines),
+                "Large SQL graph failed exact mutation/readback.");
+            largeTx.Rollback();
+        }
+        Check(Graph().Rows.SequenceEqual(graphBefore.Rows),"Large graph rollback escaped owned fixture.");
         var formulaAck=Queue(formula);
         var graphAfter=Graph();
         try
@@ -2037,6 +2087,17 @@ internal static class SqlSchema32ActChargeChecks
             positionalAct,posRow.SystemId,linkedDeletionTarget:positionalExtraId,captureFormulaEffects:true));
         Check(positionalDeletionBasis.Smr==15d && positionalDeletionBasis.FormulaDeletion is {Edits.Count:1},
             "Numeric zero omitted the positional formula dependent.");
+        // Verify the wide parameter route against the exact existing
+        // witness. Absent IDs model the post-delete readback shape.
+        var existingDependent=positionalDeletionBasis.FormulaDeletion!.Edits.Single().Before;
+        var wideDeletionLines=new[]{existingDependent}.Concat(Enumerable.Range(0,256).Select(i=>
+            existingDependent with {Id=long.MaxValue-i,PositionId=long.MaxValue-i})).ToArray();
+        var wideDeletionWitness=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlActExtraCommand.ReadFormulaEvidence(conn,tx,positionalDeletionBasis.Header,
+                wideDeletionLines,null,ct,posIds.ToHashSet()),default));
+        Check(SqlActSignatureCommand.Digest(wideDeletionWitness)==
+            SqlActSignatureCommand.Digest(positionalDeletionBasis.FormulaDeletion.Evidence),
+            "Wide deletion evidence differed from exact inline witness.");
         var positionalDeleteAck=ExtraApplied(SqlActExtraCommand.SetQuantity(nonce,positionalDeletionBasis,
             positionalExtraId,0m,Guid.NewGuid(),session));
         Check(positionalDeleteAck.Receipt!.Changes.Any(c=>c.Target.Field=="smr_amount" &&
