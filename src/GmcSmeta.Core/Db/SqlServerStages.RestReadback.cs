@@ -6,13 +6,22 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerStages
 {
+    // One predicate for the legacy-compatible field update and its scoped
+    // native-rate forecast. A NULL comparison which does not select an UPDATE
+    // must not be interpreted as permission to normalize the old SQL value.
+    private const string RestFieldsDifferSql = """
+        (dst.name<>src.name OR dst.unit<>src.unit OR dst.price<>src.price
+            OR ISNULL(dst.purchase_price,0)<>ISNULL(src.purchase_price,0) OR dst.note<>src.note
+            OR ISNULL(dst.work_price,0)<>ISNULL(src.work_price,0)
+            OR ISNULL(dst.area_manual,0)<>ISNULL(src.area_manual,0) OR dst.num<>src.num)
+        """;
     // Capture the retained source/derived component graph in the same provider
     // batch as the original root read, before any remainder DML can change it.
     private static Dictionary<long, StageExistingRowReader.Row> ReadRestRootsAndComponents(
         SqlConnection conn, SqlTransaction tx, long fullId, long restId,
         IReadOnlyList<StageTableRow> rows, out RestComponentRefreshPlan plan)
     {
-        using var cmd = new SqlCommand(StageExistingRowReader.ReadStageSql + ";" + """
+        using var cmd = new SqlCommand(StageExistingRowReader.ReadStageSql + ";" + $"""
             WITH rest_roots AS (
                 SELECT p.id,p.stage_src FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE sy.contract_id=@stage AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0)
@@ -32,16 +41,22 @@ public static partial class SqlServerStages
             LEFT JOIN rest_roots r ON r.stage_src=root.id
             LEFT JOIN dbo.positions d ON d.parent_id=r.id AND d.stage_src=src.id
             WHERE rootSys.contract_id=@full AND root.parent_id IS NULL AND root.out_of_kp=0 AND src.out_of_kp=0;
-            SELECT src.id,d.id,
-                CASE WHEN d.id IS NULL THEN src.formulas ELSE d.formulas END,
-                CASE WHEN d.id IS NULL THEN src.work_sell ELSE d.work_sell END,
-                CASE WHEN d.id IS NULL THEN src.work_cost ELSE d.work_cost END
+            SELECT src.id,dst.id,
+                CASE WHEN dst.id IS NULL THEN src.formulas ELSE dst.formulas END,
+                CASE WHEN copy.copy_rates=1 THEN src.price ELSE dst.price END,
+                CASE WHEN copy.copy_rates=1 THEN src.purchase_price ELSE dst.purchase_price END,
+                CASE WHEN copy.copy_rates=1 THEN src.work_price ELSE dst.work_price END,
+                CASE WHEN dst.id IS NULL THEN src.work_sell ELSE dst.work_sell END,
+                CASE WHEN dst.id IS NULL THEN src.work_cost ELSE dst.work_cost END
             FROM dbo.positions src JOIN dbo.systems sy ON sy.id=src.system_id
             LEFT JOIN (
-                SELECT p.id,p.stage_src,p.formulas,p.work_sell,p.work_cost
+                SELECT p.id,p.stage_src,p.formulas,p.work_sell,p.work_cost,p.name,p.unit,p.price,
+                    p.purchase_price,p.note,p.work_price,p.area_manual,p.num
                 FROM dbo.positions p JOIN dbo.systems rs ON rs.id=p.system_id
                 WHERE rs.contract_id=@stage AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0
-            ) d ON d.stage_src=src.id
+            ) dst ON dst.stage_src=src.id
+            CROSS APPLY (SELECT CASE WHEN dst.id IS NULL OR {{RestFieldsDifferSql}}
+                THEN 1 ELSE 0 END AS copy_rates) copy
             WHERE sy.contract_id=@full AND src.parent_id IS NULL AND src.out_of_kp=0;
             """, conn, tx);
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = restId;
@@ -82,9 +97,7 @@ public static partial class SqlServerStages
             if (destination != existing?.Id)
                 throw new SqlWriteDependencyException("Изменился исходный ID корня остатка.");
             var formula = reader.IsDBNull(2) ? null : reader.GetString(2);
-            var original = new RestRootOriginal(formula,
-                reader.IsDBNull(3) ? null : reader.GetDouble(3),
-                reader.IsDBNull(4) ? null : reader.GetDouble(4));
+            var original = new RestRootOriginal(formula, ReadRestComponentRates(reader, 3));
             if (existing is null || !MatchesNativeStageChildQuantity(existing.NativeQuantity, (double)wanted))
                 original = original.WithQuantityWrite();
             if (!rootInputs.TryAdd(source, original))
@@ -221,9 +234,10 @@ public static partial class SqlServerStages
                         reader.IsDBNull(12) ? null : reader.GetString(12),
                         reader.IsDBNull(19) ? null : reader.GetDouble(19));
                     if (!componentPlan.MatchesRoot(source, new RestRootOriginal(inputs.Formula,
-                        reader.IsDBNull(20) ? null : reader.GetDouble(20),
-                        reader.IsDBNull(21) ? null : reader.GetDouble(21))))
-                        throw new InvalidDataException("Изменились исходные формулы или внутренние цены работ корня остатка.");
+                        new RestComponentRates(inputs.Price, inputs.PurchasePrice, inputs.WorkPrice,
+                            reader.IsDBNull(20) ? null : reader.GetDouble(20),
+                            reader.IsDBNull(21) ? null : reader.GetDouble(21)))))
+                        throw new InvalidDataException("Изменились исходные формулы или расценки корня остатка.");
                     if (!MatchesNativeStageChildQuantity(inputs.Quantity,
                         (double)StageAllocationCommandPolicy.ComputedRest(row.Rest)) ||
                         !RestComponentFormulaIsDerived(inputs.Formula))
@@ -281,12 +295,11 @@ public static partial class SqlServerStages
             SameNullableRestInput(WorkCost, other.WorkCost);
     }
 
-    internal readonly record struct RestRootOriginal(string? Formula, double? WorkSell, double? WorkCost)
+    internal readonly record struct RestRootOriginal(string? Formula, RestComponentRates Rates)
     {
         internal RestRootOriginal WithQuantityWrite() => this with { Formula = StageQtyFormulas(Formula, null) };
         internal bool MatchesNative(RestRootOriginal other) =>
-            string.Equals(Formula, other.Formula, StringComparison.Ordinal) &&
-            SameNullableRestInput(WorkSell, other.WorkSell) && SameNullableRestInput(WorkCost, other.WorkCost);
+            string.Equals(Formula, other.Formula, StringComparison.Ordinal) && Rates.MatchesNative(other.Rates);
     }
 
     internal readonly record struct RestComponentRefresh(long RootSource, double? SourceQuantity,
