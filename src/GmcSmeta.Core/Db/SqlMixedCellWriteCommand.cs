@@ -28,12 +28,28 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
     public string Kind => Intent.Kind;
     internal IReadOnlyList<string> RequiredKinds { get; }
 
-    private SqlMixedCellWriteCommand(Part[] parts, Guid operationId, Guid session,
+    private SqlMixedCellWriteCommand(IEnumerable<Part> sourceParts, Guid operationId, Guid session,
         Guid epoch, Guid groupId, bool history, string? fixtureNonce = null, long? orderContractId = null)
     {
         FixtureNonce = fixtureNonce;
-        if (parts.Length < 2)
-            throw new ArgumentException("Use the existing single-field group for a homogeneous operation.");
+        // Construct each constituent only when the outer intent requests its
+        // changes. Its shared byte budget can reject an oversized mixed edit
+        // without preparing the remaining constituent payloads or scopes.
+        var captured = new List<Part>();
+        IEnumerable<SqlWriteChange> PreparedChanges()
+        {
+            foreach (var part in sourceParts)
+            {
+                captured.Add(part);
+                foreach (var change in part.Intent.Changes)
+                    yield return change;
+            }
+            if (captured.Count < 2)
+                throw new ArgumentException("Use the existing single-field group for a homogeneous operation.");
+        }
+        Intent = new(operationId, session, fixtureNonce is not null ? FixtureKind : history ? HistoryKind : CommandKind,
+            PreparedChanges(), captured.SelectMany(p => p.Intent.Expectations), groupId, epoch);
+        var parts = captured.ToArray();
         this.parts = parts;
         this.orderContractId = orderContractId;
         var plans = parts.Select(p => p.Adapter.PrepareScope(p.Intent)).ToArray();
@@ -60,8 +76,6 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         scope = new(plans.SelectMany(p => p.Requests));
         RequiredKinds = Array.AsReadOnly(parts.Select(p => p.Intent.Kind).Distinct(StringComparer.Ordinal)
             .OrderBy(k => k, StringComparer.Ordinal).ToArray());
-        Intent = new(operationId, session, fixtureNonce is not null ? FixtureKind : history ? HistoryKind : CommandKind,
-            parts.SelectMany(p => p.Intent.Changes), parts.SelectMany(p => p.Intent.Expectations), groupId, epoch);
     }
 
     /// <summary>Freeze exact originals from the displayed selection before input.
@@ -164,44 +178,46 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         if (identities.Length != 1)
             throw new ArgumentException("Mixed group requires one exact contract and epoch.");
 
-        var parts = new List<Part>();
-        if (noteRows.Length != 0)
+        IEnumerable<Part> PreparedParts()
         {
-            var originals = noteRows.Select(e => e.Original).ToArray();
-            var inputs = noteRows.ToDictionary(e => e.Original.PositionId, e => e.Input);
-            if (fixtureNonce is not null)
+            if (noteRows.Length != 0)
             {
-                var command = SqlSchema32NoteCommand.CreateMixedPart(fixtureNonce, originals,
-                    operationId, session, inputs, atomicGroupId);
-                parts.Add(new(command.Intent, command));
+                var originals = noteRows.Select(e => e.Original).ToArray();
+                var inputs = noteRows.ToDictionary(e => e.Original.PositionId, e => e.Input);
+                if (fixtureNonce is not null)
+                {
+                    var command = SqlSchema32NoteCommand.CreateMixedPart(fixtureNonce, originals,
+                        operationId, session, inputs, atomicGroupId);
+                    yield return new(command.Intent, command);
+                }
+                else
+                {
+                    var adapter = new SqlNoteWriteBatchAdapter(originals);
+                    var intent = adapter.CreateIntent(operationId, session, inputs, atomicGroupId);
+                    yield return new(intent, adapter, Array.AsReadOnly(originals));
+                }
             }
-            else
+            foreach (var group in numericRows.GroupBy(e => e.Original.Field).OrderBy(g => g.Key))
             {
-                var adapter = new SqlNoteWriteBatchAdapter(originals);
-                var intent = adapter.CreateIntent(operationId, session, inputs, atomicGroupId);
-                parts.Add(new(intent, adapter, Array.AsReadOnly(originals)));
+                var inputs = group.ToDictionary(e => e.Original.PositionId, e => e.Input);
+                var command = fixtureNonce is null
+                    ? SqlPurchasePriceKeyCommand.CreateGroup(group.Select(e => e.Original), operationId, session, inputs, atomicGroupId)
+                    : SqlPurchasePriceKeyCommand.CreateOwnedSchema32Group(fixtureNonce, group.Select(e => e.Original),
+                        operationId, session, inputs, atomicGroupId);
+                yield return new(command.Intent, command);
+            }
+            foreach (var group in procurementRows.GroupBy(e => e.Original.Field).OrderBy(g => g.Key))
+            {
+                var inputs = group.ToDictionary(e => e.Original.PositionId, e => e.Input);
+                var command = fixtureNonce is null
+                    ? SqlProcurementFieldCommand.CreateGroup(group.Select(e => e.Original), operationId, session, inputs,
+                        inputDay.GetValueOrDefault(), atomicGroupId)
+                    : SqlProcurementFieldCommand.CreateOwnedSchema32Group(fixtureNonce, group.Select(e => e.Original),
+                        operationId, session, inputs, inputDay.GetValueOrDefault(), atomicGroupId);
+                yield return new(command.Intent, command);
             }
         }
-        foreach (var group in numericRows.GroupBy(e => e.Original.Field).OrderBy(g => g.Key))
-        {
-            var inputs = group.ToDictionary(e => e.Original.PositionId, e => e.Input);
-            var command = fixtureNonce is null
-                ? SqlPurchasePriceKeyCommand.CreateGroup(group.Select(e => e.Original), operationId, session, inputs, atomicGroupId)
-                : SqlPurchasePriceKeyCommand.CreateOwnedSchema32Group(fixtureNonce, group.Select(e => e.Original),
-                    operationId, session, inputs, atomicGroupId);
-            parts.Add(new(command.Intent, command));
-        }
-        foreach (var group in procurementRows.GroupBy(e => e.Original.Field).OrderBy(g => g.Key))
-        {
-            var inputs = group.ToDictionary(e => e.Original.PositionId, e => e.Input);
-            var command = fixtureNonce is null
-                ? SqlProcurementFieldCommand.CreateGroup(group.Select(e => e.Original), operationId, session, inputs,
-                    inputDay.GetValueOrDefault(), atomicGroupId)
-                : SqlProcurementFieldCommand.CreateOwnedSchema32Group(fixtureNonce, group.Select(e => e.Original),
-                    operationId, session, inputs, inputDay.GetValueOrDefault(), atomicGroupId);
-            parts.Add(new(command.Intent, command));
-        }
-        return new(parts.ToArray(), operationId, session, identities[0].ProtocolEpoch, atomicGroupId, history: false, fixtureNonce: fixtureNonce);
+        return new(PreparedParts(), operationId, session, identities[0].ProtocolEpoch, atomicGroupId, history: false, fixtureNonce: fixtureNonce);
     }
 
     // Existing displayed note/logical-numeric projections; unlike the raw
@@ -225,20 +241,22 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
             rows.Select(row => (row.ContractId,row.ProtocolEpoch)).Distinct().Count() != 1 ||
             inputs.Count != rows.Length || rows.Any(row => !inputs.ContainsKey(row.PositionId) || inputs[row.PositionId] is null))
             throw new ArgumentException("Exact bounded displayed mixed originals required.");
-        var parts = new List<Part>();
-        if (noteRows.Length != 0)
+        IEnumerable<Part> PreparedParts()
         {
-            var command = SqlSchema32NoteCommand.CreateMixedPart(nonce, noteRows, operation, session,
-                noteRows.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
-            parts.Add(new(command.Intent, command));
+            if (noteRows.Length != 0)
+            {
+                var command = SqlSchema32NoteCommand.CreateMixedPart(nonce, noteRows, operation, session,
+                    noteRows.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
+                yield return new(command.Intent, command);
+            }
+            foreach (var group in numericRows.GroupBy(row => row.Field).OrderBy(g => g.Key))
+            {
+                var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMixedPart(nonce, group, operation, session,
+                    group.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
+                yield return new(command.Intent, command);
+            }
         }
-        foreach (var group in numericRows.GroupBy(row => row.Field).OrderBy(g => g.Key))
-        {
-            var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMixedPart(nonce, group, operation, session,
-                group.ToDictionary(row => row.PositionId, row => inputs[row.PositionId]), groupId);
-            parts.Add(new(command.Intent, command));
-        }
-        return new(parts.ToArray(), operation, session, rows[0].ProtocolEpoch, groupId, history: false, fixtureNonce: nonce);
+        return new(PreparedParts(), operation, session, rows[0].ProtocolEpoch, groupId, history: false, fixtureNonce: nonce);
     }
 
     internal IEnumerable<(long Id, SqlPositionNumericField? Field, SqlProcurementField? Procurement)> OwnedLogicalKeys()

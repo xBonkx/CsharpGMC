@@ -382,20 +382,22 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         requireInEstimate |= originals.Any(o => o.Identity.ComponentNumeric);
         var column = SqlPositionNumericPolicy.Column(field);
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
-        var stride = hasFormula ? 2 : 1;
-        var changes = new SqlWriteChange[originals.Length * stride];
-        for (var i = 0; i < originals.Length; i++)
+        // The intent charges its canonical budget before requesting the next
+        // change. Do not retain all parsed formula payloads before that check.
+        IEnumerable<SqlWriteChange> PreparedChanges()
         {
-            var original = originals[i];
-            var formula = original.Formula;
-            var desired = markupPercent is decimal percent
-                ? (Value: SqlPositionNumericPolicy.PrepareMarkup(original.Price, original.MarkupCost!, percent), Formula: formula)
-                : keepUnspecified && !inputs!.ContainsKey(original.Identity.PositionId)
-                    ? (Value: original.Price, Formula: formula)
-                    : SqlPositionNumericPolicy.Prepare(field, original.Price, formula, inputs![original.Identity.PositionId]);
-            if (hasFormula)
-                changes[i * stride] = new(Target(original, SqlPositionNumericPolicy.FormulaTarget(field)), formula, desired.Formula);
-            changes[i * stride + stride - 1] = new(Target(original, column), original.Price, desired.Value);
+            foreach (var original in originals)
+            {
+                var formula = original.Formula;
+                var desired = markupPercent is decimal percent
+                    ? (Value: SqlPositionNumericPolicy.PrepareMarkup(original.Price, original.MarkupCost!, percent), Formula: formula)
+                    : keepUnspecified && !inputs!.ContainsKey(original.Identity.PositionId)
+                        ? (Value: original.Price, Formula: formula)
+                        : SqlPositionNumericPolicy.Prepare(field, original.Price, formula, inputs![original.Identity.PositionId]);
+                if (hasFormula)
+                    yield return new(Target(original, SqlPositionNumericPolicy.FormulaTarget(field)), formula, desired.Formula);
+                yield return new(Target(original, column), original.Price, desired.Value);
+            }
         }
         var dependencies = originals.SelectMany(o => SqlPositionNumericPolicy.Dependencies(o.Identity, field));
         if (requireInEstimate && hasFormula)
@@ -409,7 +411,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (materialFact is not null)
             dependencies = dependencies.Append(new(materialFact.Target("cost_price"), materialFact.Value));
         var intent = new SqlWriteIntent(operationId, session,
-            fixtureNonce is not null ? FixtureKind : markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, changes,
+            fixtureNonce is not null ? FixtureKind : markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, PreparedChanges(),
             dependencies, group, originals[0].Identity.ProtocolEpoch);
         return new(originals, intent, field, displayGroup, fixtureNonce);
     }

@@ -78,7 +78,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         if (inputs.Count != originals.Length || originals.Any(o => !inputs.ContainsKey(o.PositionId)))
             throw new ArgumentException("Exactly one input for each original required.", nameof(inputs));
         var intent = CreateExactIntent(operationId, clientSessionId,
-            originals.ToDictionary(o => o.PositionId, o => o.DesiredFromInput(inputs[o.PositionId])), atomicGroupId);
+            (o, _) => o.DesiredFromInput(inputs[o.PositionId]), atomicGroupId);
         // This exact immutable instance was constructed from our validated
         // originals and inputs, so PrepareScope need not rebuild/hash it.
         // Foreign instances and history inverses still use RequireIntent.
@@ -87,9 +87,9 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     }
 
     private SqlWriteIntent CreateExactIntent(Guid operationId, Guid clientSessionId,
-        IReadOnlyDictionary<long, SqlWriteValue> desired, Guid? atomicGroupId) =>
+        Func<SqlNoteWriteBaseline, int, SqlWriteValue> desired, Guid? atomicGroupId) =>
         new(operationId, clientSessionId, Kind,
-            originals.Select(o => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired[o.PositionId])),
+            originals.Select((o, index) => new SqlWriteChange(new(SqlWriteEntity.Position, o.PositionId, field), o.OriginalNote, desired(o, index))),
             Dependencies().Concat(DisplayGroup is { } group ? new[] { group.Evidence } : []),
             atomicGroupId, originals[0].ProtocolEpoch);
 
@@ -143,7 +143,7 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
                 throw new ArgumentException("Exact note target set required.", nameof(intent));
         var canonical = exactHistory
             ? CreateExactIntent(intent.OperationId, intent.ClientSessionId,
-                intent.Changes.ToDictionary(c => c.Target.Id, c => c.Desired), intent.AtomicGroupId)
+                (_, index) => intent.Changes[index].Desired, intent.AtomicGroupId)
             : CreateIntent(intent.OperationId, intent.ClientSessionId,
                 intent.Changes.ToDictionary(c => c.Target.Id, c => (string?)c.Desired.Value ?? ""), intent.AtomicGroupId);
         if (canonical.RequestFingerprint != intent.RequestFingerprint)
