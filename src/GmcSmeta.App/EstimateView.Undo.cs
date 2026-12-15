@@ -448,6 +448,10 @@ public partial class EstimateView
         if (_scopedReadNonce is not null && key == Key.V && modifiers == ModifierKeys.Control)
             return selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&
                 CanPasteScopedNumber(anchor, Field(cell.Column));
+        if (_scopedReadNonce is not null && key == Key.F2 && anchor.IsSystem)
+            return _estimate is { } renameDocument && selection.Length == 1 &&
+                ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&
+                ScopedStructureReady(renameDocument, selection, reorder: false);
         if (_scopedReadNonce is not null && reorder)
             return _estimate is { } document && ScopedStructureReady(document, selection, reorder: true);
         if (_scopedReadNonce is not null && key == Key.M)

@@ -171,6 +171,11 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
         return new(original.WithName((string)Intent.Changes[0].Desired.Value!), inverse, FixtureNonce);
     }
 
+    // After COMMIT the name alone does not prove that the same structural
+    // owner/parent/order still exists. Keep the receipt valid but refuse
+    // publication/history if a peer superseded the native dependency scope.
+    internal bool MatchesReadbackScope(SqlSectionRenameOriginal current) => original.SameScope(current);
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         ArgumentNullException.ThrowIfNull(intent);

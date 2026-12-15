@@ -42,6 +42,37 @@ public sealed class EstimateKeyboardRouteSourceTests
     }
 
     [Fact]
+    public void ScopedSectionCommandsKeepOwnerAcrossEditorMenuAndModalCallbacks()
+    {
+        var keyboard = Source("EstimateView.Undo.cs");
+        var gate = keyboard.IndexOf("if (_scopedReadNonce is not null && key == Key.F2 && anchor.IsSystem)", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && gate < keyboard.IndexOf("if (!CanAppendImport(_serverRevision))", gate, StringComparison.Ordinal));
+        Assert.Contains("ScopedStructureReady(renameDocument, selection, reorder: false)", keyboard);
+        var route = Source("EstimateView.ScopedStructure.cs");
+        Assert.Contains("_scopedCursor is not { IsPartial: false }", route);
+        Assert.Contains("SqlSectionRenameCommand.FixtureKind", route);
+        Assert.Contains("SqlSectionOrderCommand.FixtureKind", route);
+        Assert.Contains("context.Nonce == _scopedReadNonce && context.Owner == _scopedSession", route);
+        Assert.Contains("context.Connection == _sqlConnectionString && context.Identity == _scopedStructureIdentity", route);
+        Assert.Contains("_scopedCursor?.IsCompletedContinuationOf(context.Cursor) == true", route);
+        var rename = route.IndexOf("private async Task RenameScopedSectionAsync", StringComparison.Ordinal);
+        var capture = route.IndexOf("CaptureScopedSectionContext(snapshot, row)", rename, StringComparison.Ordinal);
+        var commit = route.IndexOf("GridEditInteraction.TryCommitEditor(EstimateGrid)", rename, StringComparison.Ordinal);
+        var prompt = route.IndexOf("prompt.ShowDialog()", rename, StringComparison.Ordinal);
+        var verify = route.IndexOf("!ScopedSectionContextCurrent(context, reorder: false)", prompt, StringComparison.Ordinal);
+        var prepare = route.IndexOf("SqlSectionRenameCommand.CreateOwnedSchema32(context.Nonce", verify, StringComparison.Ordinal);
+        Assert.True(capture > rename && commit > capture && prompt > commit && verify > prompt && prepare > verify);
+        var picker = route.IndexOf("picker.ShowDialog()", StringComparison.Ordinal);
+        Assert.True(picker >= 0 && route.IndexOf("!ScopedSectionContextCurrent(context, reorder: true)", picker, StringComparison.Ordinal) > picker);
+        Assert.Contains("!rename.MatchesReadbackScope(current)", route);
+        Assert.Contains("!sections.MatchesReadbackScope(current)", route);
+        var menu = Source("EstimateView.TemporaryView.cs");
+        Assert.Contains("CaptureScopedSectionContext(document, selected)", menu);
+        Assert.Contains("ScopedSectionContextCurrent(sectionContext, reorder: false)", menu);
+        Assert.Contains("ScopedSectionContextCurrent(sectionContext, reorder: true)", menu);
+    }
+
+    [Fact]
     public void SectionKeyboardCommandsUseExistingGuardedRoutes()
     {
         var source = Source("EstimateView.Undo.cs");
