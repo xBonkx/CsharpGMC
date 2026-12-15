@@ -56,7 +56,16 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if (loaded.ReusePublished)", feed);
         Assert.Contains("prefetched: loaded", feed);
         Assert.Contains("new ScopedPending(command,input,direction,ScopedReadCursor!)", scoped);
-        Assert.Contains("previousHistory?.IsCompletedContinuationOf(pending.Cursor)==true", scoped);
+        Assert.Contains("previousHistory?.IsCompletedContinuationOf(pending.Cursor)!=true", scoped);
+        var historyMethod=scoped[scoped.IndexOf("internal Task ApplyScopedHistoryAsync",StringComparison.Ordinal)..
+            scoped.IndexOf("private Task BeginScopedActWrite",StringComparison.Ordinal)];
+        Assert.Contains("_scopedHistoryActId!=_actId",historyMethod);
+        Assert.Contains("cursor.IsCompletedContinuationOf(_scopedHistoryCursor)",historyMethod);
+        Assert.Contains("_scopedActFeedCursor.IsCompletedContinuationOf(cursor)",historyMethod);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedSession,step.Command.Intent,step.Result)",historyMethod);
+        Assert.Contains("step.Command.Intent.ProtocolEpoch!=cursor.ProtocolEpoch",historyMethod);
+        Assert.Contains("CanRetainScopedActExtraHistory(candidateExtra,result)",scoped);
+        Assert.Contains("extra.CreateInverse(_scopedSession,result,Guid.NewGuid())",scoped);
         Assert.Contains("current.IsCompletedContinuationOf(pending.Cursor)", scoped);
         Assert.Contains("current.IsCompletedContinuationOf(previousHistory)", scoped);
         Assert.Contains("if(failure is null && !_loadFailed && !readbackContinuous)", scoped);
