@@ -813,6 +813,13 @@ internal static class Program
     // child, and a closed child must never keep its former parent pinned.
     private static void CheckOwnedWindowCloseGuard()
     {
+        CheckOwnedWindowCloseGuard(0); // constructor-time registration
+        CheckOwnedWindowCloseGuard(1); // already loaded owner
+        CheckOwnedWindowCloseGuard(2); // exact operation lifetime
+    }
+
+    private static void CheckOwnedWindowCloseGuard(int mode)
+    {
         static Window NewWindow() => new()
         {
             Width = 200, Height = 120, ShowActivated = false, ShowInTaskbar = false
@@ -824,8 +831,13 @@ internal static class Program
         root.Closed += (_, _) => rootClosed = true;
         parent.Closed += (_, _) => parentClosed = true;
         child.Closed += (_, _) => childClosed = true;
-        child.Closing += (_, e) => { if (pending) e.Cancel = true; };
-        ReferenceWindowOperation.ProtectOwnerCloseWhile(child, () => pending);
+        void Guard(object? sender, System.ComponentModel.CancelEventArgs e)
+        {
+            if (pending) e.Cancel = true;
+        }
+        child.Closing += Guard;
+        IDisposable? operation = null;
+        if (mode == 0) ReferenceWindowOperation.ProtectOwnerCloseWhile(child, () => pending);
         try
         {
             root.Show();
@@ -834,6 +846,8 @@ internal static class Program
             child.Owner = parent;
             child.Show();
             PumpUntil(() => child.IsLoaded, "owned window close guard attached");
+            if (mode == 1) ReferenceWindowOperation.ProtectOwnerCloseWhile(child, () => pending);
+            if (mode == 2) operation = ReferenceWindowOperation.ProtectAncestorClose(child, Guard);
 
             child.Close();
             parent.Close();
@@ -843,18 +857,21 @@ internal static class Program
                 throw new InvalidOperationException("An unresolved owned SQL operation lost its window.");
 
             pending = false;
+            operation?.Dispose(); // operation settled before its host closes
+            operation?.Dispose(); // idempotent release
             child.Close();
             if (!childClosed)
                 throw new InvalidOperationException("A settled child cannot close.");
-            pending = true; // stale callback must not be invoked after actual Closed
+            pending = true; // stale callback must not be invoked after release/Closed
             root.Close();
             if (!rootClosed || !parentClosed)
                 throw new InvalidOperationException("A closed child left an ancestor guard attached.");
-            Console.WriteLine("PASS S-01 owned window close guard: pending child, ancestor close, repeated cancellation, release.");
+            Console.WriteLine($"PASS S-01 owned window close guard ({mode}): pending child, ancestor close, repeated cancellation, release.");
         }
         finally
         {
             pending = false;
+            operation?.Dispose();
             if (!childClosed) child.Close();
             if (!parentClosed) parent.Close();
             if (!rootClosed) root.Close();
