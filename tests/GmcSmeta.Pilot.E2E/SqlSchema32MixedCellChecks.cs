@@ -345,6 +345,21 @@ internal static class SqlSchema32MixedCellChecks
             shopBasis[SqlProcurementField.InvoiceRef].All(o=>o.SameEvidence(P(o.PositionId,o.Field))) &&
             shopBasis[SqlProcurementField.PaidDate].All(o=>o.SameEvidence(P(o.PositionId,o.Field))),
             "Workshop dispatch changed an omitted reference, invoice or payment date.");
+        // A non-workshop supplier must not normalize the existing workshop
+        // source when selected from Materials rather than the Buy pane.
+        var shopMaterialOriginals=orderRows.Select(id=>P(id,SqlProcurementField.Supplier)).ToArray();
+        var shopClear=SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,shopMaterialOriginals,
+            Guid.NewGuid(),session,null,Guid.NewGuid(),[]);
+        var shopClearAck=Applied(shopClear.Intent,shopClear);
+        Check(RequestReadback(shopClear,shopClearAck) && orderRows.All(id=>
+            P(id,SqlProcurementField.Supplier).Value.Value is null &&
+            Equals(P(id,SqlProcurementField.Supplier).Companion?.Value,"shop")),
+            "Clearing a workshop material supplier changed source.");
+        var shopAssign=SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
+            orderRows.Select(id=>P(id,SqlProcurementField.Supplier)),Guid.NewGuid(),session,choice,Guid.NewGuid(),[]);
+        var shopAssignAck=Applied(shopAssign.Intent,shopAssign);
+        Check(RequestReadback(shopAssign,shopAssignAck) && shopMaterialOriginals.All(o=>o.SameEvidence(P(o.PositionId,o.Field))),
+            "Selecting a material supplier normalized workshop source.");
         var shopInverse=((SqlMixedCellWriteCommand)shopCommand.Adapter).CreateInverse(session,shopAck,Guid.NewGuid());
         Check(SqlWriteReceipt.IsConfirmed(session,shopInverse.Intent,Applied(shopInverse.Intent,shopInverse)) &&
             shopBasis.Values.SelectMany(o=>o).All(o=>o.SameEvidence(P(o.PositionId,o.Field))),

@@ -155,7 +155,6 @@ public partial class EstimateView
     // represents every matching top position, not just its visible children.
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field)
     {
-        if (field == "supplier") return ScopedMaterialsSupplierTargets(row);
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color")) ||
             _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
@@ -168,8 +167,10 @@ public partial class EstimateView
             _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
             row.IsSystemHeader || row.IsWork ||
             row.IsSub && field is not ("qty" or "purchase_price" or "cost_note" or "cost_color") ||
-            MaterialsGrid?.Items.Contains(row) != true || _scopedMaterialsCells is not { } originals)
+            MaterialsGrid?.Items.Contains(row) != true)
             return null;
+        if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
+        if (_scopedMaterialsCells is not { } originals) return null;
 
         bool Eligible(long id)
         {
@@ -259,7 +260,7 @@ public partial class EstimateView
     {
         if (!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column) ||
             !ReferenceEquals(editor.Originals, _scopedMaterialsCells) ||
-            editor.Field == "supplier" && !ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier) ||
+            (editor.Field == "supplier" && !ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier)) ||
             editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce ||
             editor.Contract != _contractId || ScopedMaterialsField(column.Header?.ToString() ?? "") != editor.Field ||
             !string.Equals(editor.Input, ScopedMaterialsInput(row, editor.Field), StringComparison.Ordinal) ||
@@ -1080,7 +1081,7 @@ public partial class EstimateView
             if (e.Row.Item is not MaterialsRow scopedRow ||
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
                 ScopedMaterialsTargets(scopedRow, field) is not { } ids ||
-                field != "supplier" && _scopedMaterialsCells is null || _scopedMaterialsCursor is not { } cursor)
+                (field != "supplier" && _scopedMaterialsCells is null) || _scopedMaterialsCursor is not { } cursor)
             {
                 e.Cancel = true;
                 return;
@@ -1511,7 +1512,7 @@ public partial class EstimateView
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (contractId != _contractId || connectionString != _sqlConnectionString ||
                 revision != _materialsRevision || !ReferenceEquals(originals, _scopedMaterialsCells) ||
-                field == "supplier" && !ReferenceEquals(supplierBasis, _scopedMaterialsSupplier) ||
+                (field == "supplier" && !ReferenceEquals(supplierBasis, _scopedMaterialsSupplier)) ||
                 !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 ScopedMaterialsSelection(field, ids, column) is not { } current || !current.SequenceEqual(selection))
             {

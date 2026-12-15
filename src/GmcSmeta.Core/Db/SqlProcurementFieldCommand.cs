@@ -343,8 +343,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.PositionId);
-    // Only the order fields that this command wrote are read for the
-    // estimate owner's ACK. The SQL-native original still proves ownership.
+    // Only the procurement fields that this request/material command wrote
+    // are read for the estimate owner's ACK. Native ownership remains exact.
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadRequestReceiptValues(
         SqlConnection connection, SqlTransaction transaction, int contractId, CancellationToken token)
     {

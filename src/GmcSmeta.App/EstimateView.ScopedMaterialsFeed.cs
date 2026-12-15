@@ -24,7 +24,8 @@ public partial class EstimateView
         string nonce, int contract, string kind, SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds,
         CancellationToken token, bool stageGroupHint = false)
     {
-        var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token);
+        var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token,
+            captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind));
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
             includeTransportNote: true, stageGroupHint: stageGroupHint); }
@@ -137,7 +138,7 @@ public partial class EstimateView
             {
                 _materialsRevision = "";
                 _scopedMaterialsCells = null;
-            _scopedMaterialsSupplier = null;
+                _scopedMaterialsSupplier = null;
                 _scopedMaterialsArticles = null;
                 _scopedMaterialsCursor = null;
                 SetStatus("Изменилось поколение S-01. Повторно откройте документ для обновления материалов.", true);

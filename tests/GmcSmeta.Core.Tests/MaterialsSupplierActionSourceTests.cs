@@ -35,6 +35,9 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", owned);
         Assert.Contains("ReferenceEquals(basis.Cursor, cursor)", owned);
         Assert.Contains("original.SupplierName ?? \"\", source.Supplier", owned);
+        Assert.Contains("original.ProcurementId == source.NativeProcurementId", owned);
+        Assert.Contains("p.NativeProcurementId is > 0", owned);
+        Assert.Contains("captureProcurementIdentity: enabledKinds.Contains", feed);
         Assert.Contains("_materialsMode != \"same\"", owned);
         Assert.Contains("SequenceEqual(ids)", owned);
         Assert.Contains("AssignOwnedMaterialSupplier(nonce", owned);

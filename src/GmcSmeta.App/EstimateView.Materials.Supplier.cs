@@ -18,7 +18,7 @@ public partial class EstimateView
         SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds, CancellationToken token)
     {
         if (data.Locked || !enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)) return null;
-        var ids = data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary)
+        var ids = data.Positions.Where(p => p.NativeProcurementId is > 0 && p.ParentId is null && !p.Work && !p.IsAreaSummary)
             .Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
         if (ids.Length is < 1 or > SqlFeedSnapshot.MaxLargeRows ||
             !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, token)) return null;
@@ -40,25 +40,17 @@ public partial class EstimateView
         catch (SqlWriteDependencyException) { return null; }
     }
 
-    private long[]? ScopedMaterialsSupplierTargets(MaterialsRow row)
+    private long[]? ScopedMaterialsSupplierTargets(MaterialsRow row, SqlWriteFeedCursor cursor)
     {
-        if (_estimate is not { } estimate || estimate.Locked || !ScopedEstimateReady(estimate) ||
-            _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
-            _materialsSearchDirty || _materialsViewProjection.IsPending ||
-            _materialsSearchProjection.IsPending || _materialsProjection.IsPending ||
-            _materialsRevision != _serverRevision || _materialsData is not { Locked: false } ||
-            _scopedMaterialsCursor is not { } cursor || _scopedCursor is not { } owner ||
-            !cursor.IsCompletedContinuationOf(owner) ||
-            _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
-            _scopedMaterialsSupplier is not { } basis || !ReferenceEquals(basis.Cursor, cursor) ||
-            row.IsSystemHeader || row.IsSub || row.IsWork || MaterialsGrid?.Items.Contains(row) != true)
+        if (_scopedMaterialsSupplier is not { } basis || !ReferenceEquals(basis.Cursor, cursor))
             return null;
 
         bool Eligible(long id) =>
             _materialsById.TryGetValue(id, out var source) && source.ParentId is null &&
             !source.Work && !source.IsAreaSummary && basis.Originals.TryGetValue(id, out var original) &&
             original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch &&
-            original.PositionId == id && original.Identity.SystemId == source.SystemId &&
+            original.PositionId == id && original.ProcurementId == source.NativeProcurementId &&
+            original.Identity.SystemId == source.SystemId &&
             original.Identity.ParentId is null && original.LegalParentId is null && original.LegalOutOfKp != true &&
             string.Equals(original.Identity.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) &&
             string.Equals(original.Identity.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) &&

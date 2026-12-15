@@ -14,6 +14,7 @@ public sealed record CostMaterialsPosition(
     /// <summary>Закупочная за единицу: факт по счёту, иначе плановый закуп (Position.cost_unit).</summary>
     public decimal? UnitCost => SqlServerCostSummary.EffectiveUnitCost(Fact, Plan);
     public bool IsAreaSummary { get; init; }
+    internal long? NativeProcurementId { get; init; }
 }
 
 /// <summary>Данные вкладки «Материалы» КП (cost_view.load): системы в порядке КП, все строки, транспорт.</summary>
@@ -58,17 +59,21 @@ public static partial class SqlServerCostSummary
     // Owned S-01 callers share the exact Snapshot and feed cursor with the
     // editable originals; no separate connection or legacy revision read.
     internal static CostMaterialsData MaterialsDataInSnapshot(SqlConnection conn, SqlTransaction tx,
-        int contractId, CancellationToken token = default)
+        int contractId, CancellationToken token = default, bool captureProcurementIdentity = false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        return MaterialsDataCore(conn, tx, contractId, token);
+        return MaterialsDataCore(conn, tx, contractId, token, captureProcurementIdentity);
     }
 
     private static CostMaterialsData MaterialsDataCore(SqlConnection conn, SqlTransaction? tx,
-        int contractId, CancellationToken token)
+        int contractId, CancellationToken token, bool captureProcurementIdentity = false)
     {
         token.ThrowIfCancellationRequested();
-        using var read = new SqlCommand(MaterialsReadBatchSql, conn, tx);
+        // The supplier editor needs the exact existing procurement identity;
+        // add it to the already joined row, not a separate existence query.
+        var sql = captureProcurementIdentity ? MaterialsReadBatchSql.Replace(
+            "p.cost_note, p.extra_json ", "p.cost_note, p.extra_json, pr.id ", StringComparison.Ordinal) : MaterialsReadBatchSql;
+        using var read = new SqlCommand(sql, conn, tx);
         read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(read, token);
         using var r = SqlReadCancellation.ExecuteReader(read, token);
@@ -114,6 +119,7 @@ public static partial class SqlServerCostSummary
                     EstimateStatistics.IsWorkName(name))
                 {
                     IsAreaSummary = Area.IsSummary(Text(12)),
+                    NativeProcurementId = captureProcurementIdentity && !r.IsDBNull(13) ? SqlInteger.ReadInt64(r, 13) : null,
                 });
             }
         }
