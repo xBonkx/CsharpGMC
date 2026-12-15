@@ -67,7 +67,16 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("WHERE al.act_id=@act ORDER BY al.position_id,al.id", code);
         Assert.Contains("AND l.act_id<>@act ORDER BY l.id", code);
         var graph=Read("GmcSmeta.Core/Db/SqlActExtraCommand.FormulaDeletion.cs");
-        Assert.Contains("MaxFormulaDeletionRows=128",graph);
+        Assert.Contains("InlineFormulaEvidenceRows=128",graph);
+        Assert.Contains("MaxFormulaDeletionRows=EstimateDragPlan.MaxPositions",graph);
+        Assert.Contains("DECLARE @formulaIds TABLE",graph);
+        Assert.Contains("SqlDbType.Xml",graph);
+        Assert.Contains("IF @@ROWCOUNT<>@formulaCount",graph);
+        Assert.Contains("SELECT pos FROM @formulaIds WHERE extra=1",graph);
+        var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("MaxFormulaRows = EstimateDragPlan.MaxPositions",quantity);
+        Assert.Contains("fullFormulaScope ? Array.Empty<string>()",quantity);
+        Assert.Contains("wholeContractScope=original.FullFormulaScope",quantity);
         Assert.Equal(6,graph.Split("TOP(@maxOriginalRowsPlusOne)").Length-1);
         Assert.Contains("lines.Count is <1 or >MaxFormulaDeletionRows",graph);
         Assert.Contains("after.ExistingLineIds.SequenceEqual",graph);
