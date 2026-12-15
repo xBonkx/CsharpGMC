@@ -10,6 +10,29 @@ internal static class SqlWriteBinaryCodec
     internal const int MaxItems = 100_000;
     internal const int MaxPayloadBytes = 16 * 1024 * 1024;
 
+    // Receipt and notification v1 share the identity fields; notification
+    // alone includes an epoch between session and fingerprint. Keep the
+    // exact historical ordering and representation of both formats.
+    internal static void WriteJournalIdentity(BinaryWriter writer, int version,
+        Guid operation, Guid session, Guid? epoch, string fingerprint)
+    {
+        writer.Write(version);
+        writer.Write(operation.ToByteArray());
+        writer.Write(session.ToByteArray());
+        if (epoch is Guid value) writer.Write(value.ToByteArray());
+        writer.Write(Convert.FromHexString(fingerprint));
+    }
+
+    internal static bool MatchesJournalIdentity(BinaryReader reader, int version,
+        Guid operation, Guid session, Guid? epoch, string fingerprint) =>
+        reader.ReadInt32() == version &&
+        new Guid(Bytes(reader, 16)) == operation &&
+        new Guid(Bytes(reader, 16)) == session &&
+        (!epoch.HasValue || new Guid(Bytes(reader, 16)) == epoch.Value) &&
+        Convert.ToHexString(Bytes(reader, 32)) == fingerprint;
+
+    private static string CanonicalDecimal(decimal value) => value.ToString("G29", CultureInfo.InvariantCulture);
+
     // Exact v1 byte counts, used to allocate only the final journal payload.
     // These mirror the explicit little-endian wire encoding below.
     internal static int TextSize(string text)
@@ -28,7 +51,7 @@ internal static class SqlWriteBinaryCodec
         short => 2,
         int or float => 4,
         long or double or DateTime => 8,
-        decimal number => TextSize(number.ToString("G29", CultureInfo.InvariantCulture)),
+        decimal number => TextSize(CanonicalDecimal(number)),
         DateTimeOffset or Guid => 16,
         _ => throw new InvalidOperationException("Unsupported request scalar.")
     });
@@ -105,7 +128,7 @@ internal static class SqlWriteBinaryCodec
             case short number: writer.Write((byte)4); writer.Write(number); break;
             case int number: writer.Write((byte)5); writer.Write(number); break;
             case long number: writer.Write((byte)6); writer.Write(number); break;
-            case decimal number: writer.Write((byte)7); Text(writer, number.ToString("G29", CultureInfo.InvariantCulture)); break;
+            case decimal number: writer.Write((byte)7); Text(writer, CanonicalDecimal(number)); break;
             case double number: writer.Write((byte)8); writer.Write(BitConverter.DoubleToInt64Bits(number)); break;
             case float number: writer.Write((byte)9); writer.Write(BitConverter.SingleToInt32Bits(number)); break;
             case DateTime date: writer.Write((byte)10); writer.Write(date.ToBinary()); break;
@@ -166,7 +189,7 @@ internal static class SqlWriteBinaryCodec
         // Parsing alone may silently round excess precision or accept aliases.
         var text = Text(reader, 40);
         if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
-            !string.Equals(text, value.ToString("G29", CultureInfo.InvariantCulture), StringComparison.Ordinal))
+            !string.Equals(text, CanonicalDecimal(value), StringComparison.Ordinal))
             throw new InvalidDataException("Noncanonical decimal scalar encoding.");
         return value;
     }

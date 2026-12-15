@@ -39,6 +39,35 @@ public sealed class SqlWriteReceiptTests
     }
 
     [Fact]
+    public void ReceiptAndNotificationKeepTheirDistinctVersionOneByteLayouts()
+    {
+        const string operation = "00000000000000000000000000000001";
+        const string session = "00000000000000000000000000000002";
+        const string epoch = "00000000000000000000000000000003";
+        const string emptyEpoch = "00000000000000000000000000000000";
+        const string header = "01000000" + operation + session;
+        // count=1, Position=3, id=1, four UTF-16 code units spelling note.
+        const string target = "01000000030000000100000000000000040000006E006F0074006500";
+        var intent = new SqlWriteIntent(Guid.ParseExact(operation, "N"), Guid.ParseExact(session, "N"), "cell",
+            [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From(false), SqlWriteValue.From(true))],
+            protocolEpoch: Guid.ParseExact(epoch, "N"));
+        var actual = Actual(intent);
+        var receipt = Convert.FromHexString(header + intent.RequestFingerprint + target + "02000201");
+        Assert.Equal(receipt, SqlWriteReceiptCodec.Encode(actual));
+        Assert.Equal(actual.Changes.ToArray(), SqlWriteReceiptCodec.Decode(receipt, intent).Changes.ToArray());
+        foreach (var (value, encodedEpoch) in new (Guid?, string)[] { (intent.ProtocolEpoch, epoch), (null, emptyEpoch) })
+        {
+            var notification = Convert.FromHexString(header + encodedEpoch + intent.RequestFingerprint + target);
+            Assert.Equal(notification, SqlWriteNotificationCodec.Encode(actual, value));
+            Assert.Equal(System.Security.Cryptography.SHA256.HashData(notification),
+                SqlWriteNotificationCodec.Digest(actual, value, out var length));
+            Assert.Equal(notification.Length, length);
+            Assert.Equal(intent.Changes[0].Target, SqlWriteNotificationCodec.Decode(notification,
+                intent.OperationId, intent.ClientSessionId, value ?? Guid.Empty, intent.RequestFingerprint, 1).Targets.Single());
+        }
+    }
+
+    [Fact]
     public void ReplayVerifiesAndReusesExactLargeTextWithoutRetainingDuplicateStrings()
     {
         var before = new string('Ж', 120_000) + "\uD800\r\n ";

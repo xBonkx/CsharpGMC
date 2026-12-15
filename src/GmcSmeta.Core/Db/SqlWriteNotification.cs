@@ -58,11 +58,8 @@ internal static class SqlWriteNotificationCodec
     // One v1 encoding, used for the stored bytes and recovery's bounded hash.
     private static void Write(BinaryWriter writer, SqlWriteReceipt receipt, Guid? epoch, int count)
     {
-        writer.Write(Version);
-        writer.Write(receipt.OperationId.ToByteArray());
-        writer.Write(receipt.ClientSessionId.ToByteArray());
-        writer.Write((epoch ?? Guid.Empty).ToByteArray());
-        writer.Write(Convert.FromHexString(receipt.RequestFingerprint));
+        SqlWriteBinaryCodec.WriteJournalIdentity(writer, Version,
+            receipt.OperationId, receipt.ClientSessionId, epoch ?? Guid.Empty, receipt.RequestFingerprint);
         writer.Write(count);
         foreach (var change in receipt.Changes)
             if (!change.Before.Equals(change.After)) SqlWriteBinaryCodec.Target(writer, change.Target);
@@ -80,9 +77,7 @@ internal static class SqlWriteNotificationCodec
             throw new InvalidDataException("Notification budget exceeded.");
         using var buffer = new MemoryStream(payload, 0, payloadLength, writable: false);
         using var reader = new BinaryReader(buffer);
-        if (reader.ReadInt32() != Version || new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != operation ||
-            new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != session || new Guid(SqlWriteBinaryCodec.Bytes(reader, 16)) != epoch ||
-            Convert.ToHexString(SqlWriteBinaryCodec.Bytes(reader, 32)) != fingerprint)
+        if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, Version, operation, session, epoch, fingerprint))
             throw new InvalidDataException("Notification identity, epoch or version mismatch.");
         var count = reader.ReadInt32();
         if (count is < 0 or > SqlWriteBinaryCodec.MaxItems) throw new InvalidDataException("Notification target count invalid.");
