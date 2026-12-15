@@ -17,11 +17,12 @@ def method(owner, kind=None, calls=(), file="src/GmcSmeta.Core/Db/SqlServerDatab
 
 
 class CoverageChecks(unittest.TestCase):
-    def generate(self, methods, edit_registry=None, existing=None):
+    def generate(self, methods, edit_registry=None, existing=None, *, complete=False, diagnostics=()):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             inventory, registry, output = (root / name for name in ("inventory.json", "registry.csv", "coverage.csv"))
-            inventory.write_text(json.dumps({"Methods": methods}), encoding="utf-8")
+            inventory.write_text(json.dumps({"FormatVersion": 1, "Diagnostics": list(diagnostics),
+                                             "Methods": methods}), encoding="utf-8")
             rows = [{"File": m["File"], "Owner": m["Owner"], "Line": str(m["Line"]), "Access": m["Access"],
                      "Category": m["Category"], "DirectTables": ";".join(m["DirectTables"]),
                      "Evidence": ";".join("%s:%s:%s" % (e["Line"], e["Kind"], e["Name"]) for e in m["Evidence"])} for m in methods]
@@ -34,7 +35,7 @@ class CoverageChecks(unittest.TestCase):
             if existing:
                 output.write_text(existing, encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()):
-                code = coverage.main(inventory, registry, output)
+                code = coverage.main(inventory, registry, output, complete_inventory=complete)
             return code, output.read_text(encoding="utf-8") if output.exists() else None
 
     def test_exact_kind_not_sql_like_name(self):
@@ -129,6 +130,31 @@ class CoverageChecks(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual([row["Assignment"] for row in csv.DictReader(io.StringIO(result))],
                          ["X-DEFERRED"] * 66)
+        # Full reports must account for the two other exact reviewed exclusions
+        # as well. A matching compact registry cannot hide a missing owner.
+        for (file, owner), tables in coverage.FALSE_POSITIVE_EVIDENCE.items():
+            item = method(owner, "SqlWriteLiteralCandidate", file=file)
+            item["Evidence"][0]["Name"] = "DML"
+            item["DirectTables"] = list(tables)
+            reviewed.append(item)
+        self.assertEqual(len(reviewed), 68)
+        code, result = self.generate(reviewed, complete=True)
+        self.assertEqual(code, 0)
+        self.assertCountEqual([row["Assignment"] for row in csv.DictReader(io.StringIO(result))],
+                              ["X-DEFERRED"] * 66 + ["X-FALSEPOSITIVE"] * 2)
+        for missing in (0, 65, 66, 67):
+            with self.subTest(missing=reviewed[missing]["Owner"]):
+                self.assertEqual(self.generate(reviewed[:missing] + reviewed[missing+1:],
+                    existing="previous report", complete=True), (1, "previous report"))
+        duplicate = dict(reviewed[0], Line=1001)
+        self.assertEqual(self.generate(reviewed + [duplicate], existing="previous report", complete=True),
+                         (1, "previous report"))
+        # Parse errors make a syntactically matching report incomplete; the
+        # analyzer's existing inactive-preprocessor diagnostic is still reviewed separately.
+        self.assertEqual(self.generate(reviewed, existing="previous report", complete=True,
+                    diagnostics=[{"Kind": "CS1002"}]), (1, "previous report"))
+        self.assertEqual(self.generate(reviewed, complete=True,
+                    diagnostics=[{"Kind": "DisabledPreprocessorText"}])[0], 0)
         unknown_file = method("Future/Writer()", "ExecuteNonQuery",
                               file="src/GmcSmeta.Core/Db/SqlServerPtoFuture.cs")
         self.assertEqual(self.generate([unknown_file], existing="previous report"), (1, "previous report"))
