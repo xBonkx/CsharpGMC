@@ -118,12 +118,12 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
     {
         foreach (var request in SqlPlainPositionRead.IdentityScopes(original)) yield return request;
         if (original.NoteOwner is { } owner)
-        {
             foreach (var request in owner.IdentityScopes(exclusiveContract: false)) yield return request;
-            foreach (var related in new[] { original.ParentId, original.StageSourceId }.OfType<long>().Distinct())
-                foreach (var role in new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership })
-                    yield return new(new(SqlWriteEntity.Position, related, role), SqlWriteLockMode.Shared);
-        }
+        // The parent edge is an exact dependency for component cost text too,
+        // even though the narrow KP original has no expanded legal owner.
+        foreach (var related in new[] { original.ParentId, original.StageSourceId }.OfType<long>().Distinct())
+            foreach (var role in new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership })
+                yield return new(new(SqlWriteEntity.Position, related, role), SqlWriteLockMode.Shared);
         yield return SqlPlainPositionRead.FieldScope(
             new(SqlWriteEntity.Position, original.PositionId, original.Field), SqlWriteLockMode.Exclusive);
     }
