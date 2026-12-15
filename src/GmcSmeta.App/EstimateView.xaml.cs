@@ -302,7 +302,10 @@ public partial class EstimateView : UserControl
         EditableEstimateRow? selected = focusSystem is int systemId
             ? RowViewIndex.FindSection(systemId)
             : focusId is int id ? RowViewIndex.ByPositionId.GetValueOrDefault(id) : null;
-        if (selected is not null && EstimateGrid.Items.Contains(selected))
+        bool FocusOwnerCurrent() => _scopedReadNonce is null || (_reloadGate.IsLatest(request) &&
+            !token.IsCancellationRequested && visit == _scopedEstimateVisit &&
+            ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor));
+        if (selected is not null && EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent())
         {
             if (!ReferenceEquals(EstimateGrid.SelectedItem, selected) &&
                 (focusSystem is not null || selectedId != focusId || !EstimateGrid.SelectedItems.Contains(selected)))
@@ -314,10 +317,7 @@ public partial class EstimateView : UserControl
                     // after navigation, another reload or a change of selection.
                     bool FocusCurrent() => !_detached && EstimateGrid.IsVisible &&
                         ReferenceEquals(EstimateGrid.SelectedItem, selected) &&
-                        EstimateGrid.Items.Contains(selected) &&
-                        (_scopedReadNonce is null || (_reloadGate.IsLatest(request) &&
-                            !token.IsCancellationRequested && visit == _scopedEstimateVisit &&
-                            ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor)));
+                        EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent();
                     if (!FocusCurrent()) return;
                     EstimateGrid.ScrollIntoView(selected);
                     if (!selected.IsSystem && editAfterReload && FocusCurrent())
@@ -1164,8 +1164,8 @@ public partial class EstimateView : UserControl
                 // prepared feed snapshot awaits publication. Do not schedule a mandatory reload
                 // for a discarded idle observation; the next eligible feed tick will retry.
                 if (prefetchedScoped is not null && (!ScopedEstimateFeedContextCurrent() ||
-                    visit != _scopedEstimateVisit || HasNestedCacheActivity ||
-                    HasActiveEstimateEdit() || HasActiveCostGridEdit())) return;
+                    visit != _scopedEstimateVisit ||
+                    HasNestedCacheActivity || HasActiveEstimateEdit() || HasActiveCostGridEdit())) return;
                 if (HasActiveEstimateEdit() || HasActiveCostGridEdit())
                 {
                     if (_reloadGate.IsLatest(request)) _reloadTimer.Start();
@@ -1349,6 +1349,7 @@ public partial class EstimateView : UserControl
                     DetachSaveCloseGuard();
                 if (identityChanged)
                     SetStatus("Тип или принадлежность документа изменились. Нажмите F5 для повторного открытия.", true);
+                if (!PublicationCurrent()) return;
                 // The cache entry was initially added before its rows arrived.
                 if (Window.GetWindow(this) is MainWindow metadataOwner)
                 {
