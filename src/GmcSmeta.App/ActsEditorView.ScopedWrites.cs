@@ -32,6 +32,8 @@ public partial class ActsEditorView
     private sealed record ScopedPending(SqlWritePreparedCommand Command,string Input,int Direction,SqlWriteFeedCursor Cursor,
         string ConnectionString,string Nonce,int ContractId,long ActId,Window Owner,
         ScopedHistory? HistorySource,SqlWriteFeedCursor? HistoryCursor);
+    private sealed record ScopedConfirmedAct(ScopedPending Pending,SqlWriteReceipt Receipt,
+        long CreatedActId,long CreatedPositionId);
     private ScopedPending? _scopedPending;
     private readonly List<Window> _scopedWriteCloseOwners=new();
     internal Task? ScopedWriteCompletion { get; private set; }
@@ -619,6 +621,7 @@ public partial class ActsEditorView
         var unknown=reconcileOnly;
         var applied=false;
         var historyUnavailable=false;
+        SqlWriteReceipt? confirmedReceipt=null;
         ContractCellSaveQueue? queue=null;
         try
         {
@@ -689,6 +692,7 @@ public partial class ActsEditorView
                 // eligible for another reconciliation or another submission.
                 applied=true;
                 unknown=false;
+                confirmedReceipt=result.Receipt!;
                 _scopedPending=null;
                 failure=null;
                 // Signing is an explicit lifecycle barrier, not a cell undo.
@@ -795,7 +799,22 @@ public partial class ActsEditorView
             _scopedCreationEnabled=false;
             ShowActUnavailable(failure ?? "Исход COMMIT не подтверждён. Повторите сверку SQL.");
         }
-        else await ReloadAsync(reloadId,reuseList:false,requiredReadback:true);
+        else
+        {
+            var confirmed=confirmedReceipt is null ? null : new ScopedConfirmedAct(pending,confirmedReceipt,
+                pending.Command.Adapter is SqlActLifecycleCommand { IsCreation:true } ? reloadId : 0,
+                pending.Command.Adapter is SqlActExtraCommand { IsCreation:true } ? selectPosition : 0);
+            var matches=await ReloadAsync(reloadId,reuseList:false,requiredReadback:true,confirmedReadback:confirmed);
+            // Historical COMMIT evidence survives supersession. Do not retain
+            // an inverse whose actual targets are no longer the own postimage.
+            if(applied && matches!=true)
+            {
+                _scopedUndo.Clear(); _scopedRedo.Clear();
+                selectPosition=0;
+                if(!_loadFailed)
+                    failure??="SQL подтвердил запись, но её точные значения уже не совпадают с текущим снимком. История сброшена; не повторяйте ввод.";
+            }
+        }
         var readbackContinuous=ScopedReadCursor is { } current && current.IsCompletedContinuationOf(pending.Cursor) &&
             current.IsCompletedContinuationOf(previousHistory);
         if(failure is null && !_loadFailed && !readbackContinuous)
