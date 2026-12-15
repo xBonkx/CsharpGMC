@@ -100,6 +100,9 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
 
+    internal bool MatchesReadbackOwner(SqlTotalsArticleOriginal observed) =>
+        original.Identity.SameIdentity(observed);
+
     private SqlSmrModeCommand(SqlSmrModeOriginal original, SqlWriteIntent intent, string? fixtureNonce = null)
     {
         FixtureNonce = fixtureNonce;
