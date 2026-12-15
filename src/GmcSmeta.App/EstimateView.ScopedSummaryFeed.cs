@@ -65,11 +65,20 @@ public partial class EstimateView
         _summarySearchIndex = prepared.Input.Index;
         _summaryIndexedData = data;
         if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
-        SummaryFillSystemFilter();
-        SummaryRebuild();
-        PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);
-        _summaryRevision = revision;
-        SummaryUpdateTransferButton();
+        try
+        {
+            SummaryFillSystemFilter();
+            SummaryRebuild();
+            PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);
+            _summaryRevision = revision;
+            SummaryUpdateTransferButton();
+        }
+        catch (Exception ex) when (owner is not null)
+        {
+            RevokeScopedSummaryRead();
+            SetStatus("Сводная: ошибка публикации данных — " + ex.Message, true);
+            throw;
+        }
     }
 
     private void PublishSummaryEvidence(string revision, CellWriteBaseline? baseline,
