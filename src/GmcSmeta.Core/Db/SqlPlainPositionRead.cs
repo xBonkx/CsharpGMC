@@ -213,13 +213,15 @@ internal static class SqlPlainPositionRead
         if (includeNumeric)
             sql = sql.Replace(",p.parent_id,p.cost_color", ",p.parent_id,p.cost_color,p.purchase_price," +
                 (includeQuantity ? "p.qty" : "CAST(NULL AS float)") + ",p.formulas," +
-                (includeQuantity ? ComponentParentExtra : "CAST(NULL AS nvarchar(max))"), StringComparison.Ordinal);
+                (includeQuantity ? ComponentParentExtra : "CAST(NULL AS nvarchar(max))") +
+                ",p.extra_json,c.locked", StringComparison.Ordinal);
         return ReadCore(conn, tx, targets, sql, (reader, contractId, positionId) =>
         {
             var note = ReadCostTextOriginal(reader, contractId, positionId, "cost_note", budget);
             budget.Charge(reader, 12);
             var color = note.WithProjectedText(reader, "cost_color", 12);
-            if (!includeNumeric || note.ParentId is null) return new ComponentValues(note, color, []);
+            if (!includeNumeric || note.ParentId is null ||
+                !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 17, budget)) return new ComponentValues(note, color, []);
             budget.Charge(reader, 15);
             var identity = new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
                 valueOrdinal: 6, parentOrdinal: 11, componentNumeric: true);
@@ -227,7 +229,8 @@ internal static class SqlPlainPositionRead
             var map = SqlWriteValue.From(reader.IsDBNull(15) ? null : reader.GetString(15));
             var purchase = new SqlPurchasePriceOriginal(identity,
                 SqlWriteValue.From(reader.IsDBNull(13) ? null : reader.GetDouble(13)), map, SqlPositionNumericField.PurchasePrice);
-            return new ComponentValues(note, color, includeQuantity && SqlPurchasePriceOriginal.IsPlainManualArea(reader, 16, budget)
+            return new ComponentValues(note, color, includeQuantity && !SqlFlag.Read(reader, 18) &&
+                SqlPurchasePriceOriginal.IsPlainManualArea(reader, 16, budget)
                 ? [purchase, new(identity, SqlWriteValue.From(reader.IsDBNull(14) ? null : reader.GetDouble(14)),
                     map, SqlPositionNumericField.Quantity)]
                 : [purchase]);
@@ -329,7 +332,9 @@ internal static class SqlPlainPositionRead
                     (SqlPositionNumericPolicy.HasFormula(numericField) ? "p.formulas" : "CAST(NULL AS nvarchar(max))") +
                     (includeMarkupCost ? ",p.work_cost" : "") +
                     (numericField == SqlPositionNumericField.ManualArea ? ",p.extra_json" : "") +
-                    (includeComponents ? ",p.parent_id," + ComponentParentExtra : ""))
+                    (includeComponents ? ",p.parent_id," +
+                        (numericField == SqlPositionNumericField.Quantity ? ComponentParentExtra : "CAST(NULL AS nvarchar(max))") +
+                        ",p.extra_json" : ""))
                 .Replace("{{lockPredicate}}", (SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0 " : "") +
                     (SqlPositionNumericPolicy.HasFormula(numericField) && !requireInEstimate && !includeComponents ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
             _ => throw new ArgumentOutOfRangeException(nameof(field))
