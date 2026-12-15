@@ -139,6 +139,17 @@ public sealed class EstimateTotalsProjectionTests
         Assert.Equal(before.SmrEditable, next.SmrEditable);
         Assert.Equal(0, next.NoCost);
         Assert.Same(next, SqlServerCostTotals.ApplyFinancialAmounts(next, amounts, observed, 0));
+        var countOnly = SqlServerCostTotals.ApplyFinancialAmounts(next, amounts, observed, 1);
+        Assert.Same(next.Lines, countOnly.Lines);
+        Assert.Equal(1, countOnly.NoCost);
+        var materialOnly = SqlServerCostTotals.ApplyFinancialAmounts(next,
+            amounts with { MaterialCost = amounts.MaterialCost + 1m }, observed, 0);
+        Assert.NotSame(next.Lines, materialOnly.Lines);
+        Assert.NotSame(next.Lines[0], materialOnly.Lines[0]);
+        Assert.Same(next.Lines[1], materialOnly.Lines[1]);
+        Assert.Equal(next.Lines[0].Cost + 1m, materialOnly.Lines[0].Cost);
+        for (var i = 2; i < next.Lines.Count; i++)
+            Assert.Same(next.Lines[i], materialOnly.Lines[i]);
 
         // Mixed actual/plan prices (including an actual zero), correction,
         // components and fractional common costs must use the same subtotal
