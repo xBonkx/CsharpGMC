@@ -60,6 +60,34 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("if (_scopedNonce is null) SqlServerAttachments.Delete", source.Replace("\r\n", "\n"));
         Assert.Contains("if (_scopedNonce is null)\n                    SqlServerAttachments.SetSigned", source.Replace("\r\n", "\n"));
         Assert.Contains("!ReferenceEquals(original, _scopedBasis)", source.Replace("\r\n", "\n"));
+        // The published bytes and size stay read-shared through SQL dispatch, including
+        // role marking; validation owns a separate reader and cannot release the guard.
+        var guardHelper = source.IndexOf("private static FileStream OpenAttachmentGuard", StringComparison.Ordinal);
+        var role = source.IndexOf("private async Task ChangeRoleAsync", guardHelper, StringComparison.Ordinal);
+        Assert.True(guardHelper >= 0 && role > guardHelper);
+        Assert.Contains("var guard = File.OpenRead(path);", source[guardHelper..role]);
+        Assert.Contains("if (pdf) ValidatePdf(path);", source[guardHelper..role]);
+        Assert.Contains("guard.Dispose();", source[guardHelper..role]);
+        var add = source.IndexOf("private async void AddFiles()", role, StringComparison.Ordinal);
+        Assert.True(add > role);
+        var roleBody = source[role..add];
+        Assert.Contains("using var fileGuard = signed", roleBody);
+        Assert.True(roleBody.IndexOf("OpenAttachmentGuard(", StringComparison.Ordinal) <
+            roleBody.IndexOf("await RunScopedAsync(", StringComparison.Ordinal));
+        var register = source.IndexOf("private async Task RegisterScopedAsync", add, StringComparison.Ordinal);
+        Assert.True(register > add);
+        var addBody = source[add..register];
+        var copied = addBody.IndexOf("copiedSize = output.Length;", StringComparison.Ordinal);
+        var moved = addBody.IndexOf("File.Move(temp, dst);", StringComparison.Ordinal);
+        var held = addBody.IndexOf("publishedGuards.Add(guard);", StringComparison.Ordinal);
+        var checkedSize = addBody.IndexOf("guard.Length != copiedSize", StringComparison.Ordinal);
+        var dispatched = addBody.IndexOf("await RegisterScopedAsync(original!, files);", StringComparison.Ordinal);
+        var released = addBody.IndexOf("ReleaseGuards();", dispatched, StringComparison.Ordinal);
+        var cleaned = addBody.IndexOf("File.Delete(", released, StringComparison.Ordinal);
+        Assert.True(copied >= 0 && moved > copied && held > moved && checkedSize > held &&
+            dispatched > checkedSize && released > dispatched && cleaned > released);
+        Assert.Contains("finally { ReleaseGuards(); }", addBody);
+        Assert.Contains("error is not (SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException)", addBody);
         Assert.Equal(1, source.Split("new ContractCellSaveQueue").Length - 1);
     }
     [Fact]
