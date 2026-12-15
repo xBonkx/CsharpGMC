@@ -411,6 +411,31 @@ internal static class SqlSchema32NumericChecks
         var noteCommand=MakeMaterialNotes("Группа материалов");
         var noteAck=ExecuteNote(noteCommand);
         Check(SqlWriteReceipt.IsConfirmed(session,noteCommand.Intent,noteAck),"Material note group did not commit.");
+        // Clear the visible material note group through the same writer.
+        // Confirm exact empty native text without losing the previous values
+        // or turning the clear into a new unrelated history operation.
+        var clearOriginals=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,
+            logicalGroupRows.Select(position=>((long)contract,position)),field:"cost_note").ToArray();
+        var clearNotes=SqlSchema32NoteCommand.CreateGroup(nonce,clearOriginals,Guid.NewGuid(),session,
+            logicalGroupRows.ToDictionary(position=>position,_=>""),Guid.NewGuid(),
+            SqlCostGroupOriginal.FromOwnedMaterialNotes(clearOriginals,tag+" Ё","шт"));
+        var clearedNotes=ExecuteNote(clearNotes);
+        Check(SqlWriteReceipt.IsConfirmed(session,clearNotes.Intent,clearedNotes) &&
+            clearedNotes.Receipt!.Changes.All(change=>Equals(change.After.Value,"")),
+            "Material note group clear did not preserve the exact empty text.");
+        var undoClearNotes=clearNotes.CreateInverse(session,clearedNotes,Guid.NewGuid());
+        var undoneClear=ExecuteNote(undoClearNotes);
+        Check(SqlWriteReceipt.IsConfirmed(session,undoClearNotes.Intent,undoneClear) &&
+            undoneClear.Receipt!.Changes.All(change=>Equals(change.After.Value,"Группа материалов")),
+            "Material note group clear inverse lost the confirmed text.");
+        var redoClearNotes=undoClearNotes.CreateInverse(session,undoneClear,Guid.NewGuid());
+        var redoneClear=ExecuteNote(redoClearNotes);
+        Check(SqlWriteReceipt.IsConfirmed(session,redoClearNotes.Intent,redoneClear) &&
+            redoneClear.Receipt!.Changes.All(change=>Equals(change.After.Value,"")),
+            "Material note group clear redo lost the exact empty value.");
+        var restoreClearNotes=redoClearNotes.CreateInverse(session,redoneClear,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(session,restoreClearNotes.Intent,ExecuteNote(restoreClearNotes)),
+            "Could not restore note state for the membership regression.");
         var noteInverse=noteCommand.CreateInverse(session,noteAck,Guid.NewGuid());
         SetIdentity(kpIds[2],tag+" Ё","шт");
         Check(ExecuteNote(noteInverse).State==SqlWriteExecutionState.Rejected,

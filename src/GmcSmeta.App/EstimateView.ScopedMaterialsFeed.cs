@@ -49,6 +49,9 @@ public partial class EstimateView
         _scopedMaterialsCells = scoped.Cells;
         _scopedMaterialsArticles = scoped.Articles;
         _scopedMaterialsCursor = scoped.Cursor;
+        _materialsFeedBasis = scoped.Cursor;
+        _materialsFeedObserved = scoped.Cursor;
+        _materialsFeedKinds = null;
     }
 
     private bool CanPollScopedMaterials() =>
@@ -100,12 +103,14 @@ public partial class EstimateView
             {
                 var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                     probeCursor: probeCursor, probeKinds: probeKinds);
-                var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner)
+                var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
+                    checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)
                     ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint.Cursor, ct, stageGroupHint) : null;
                 return (Checkpoint: checkpoint, Snapshot: snapshot);
             }, token);
             if (!Current()) return;
-            if (!result.Checkpoint.Cursor.IsCompletedContinuationOf(owner))
+            if (!result.Checkpoint.Cursor.IsCompletedContinuationOf(owner) ||
+                !result.Checkpoint.Cursor.IsCompletedContinuationOf(probeCursor))
             {
                 _materialsRevision = "";
                 _scopedMaterialsCells = null;

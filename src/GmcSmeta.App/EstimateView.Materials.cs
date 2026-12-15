@@ -155,20 +155,30 @@ public partial class EstimateView
             _materialsRevision != _serverRevision || _materialsData is not { } data ||
             data.Locked != estimate.Locked ||
             _scopedMaterialsCursor is not { } cursor || _scopedCursor is not { } owner ||
-            cursor.ProtocolEpoch != owner.ProtocolEpoch ||
-            cursor.TrackingStartVersion != owner.TrackingStartVersion ||
-            cursor.JournalTableObjectId != owner.JournalTableObjectId ||
+            !cursor.IsCompletedContinuationOf(owner) ||
+            _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
             row.IsSystemHeader || row.IsSub || row.IsWork ||
             MaterialsGrid?.Items.Contains(row) != true || _scopedMaterialsCells is not { } originals)
             return null;
 
-        bool Eligible(long id) => id > 0 && _materialsById.TryGetValue(id, out var source) &&
-            source.ParentId is null && !source.Work && !source.IsAreaSummary &&
-            (field is "cost_note" or "cost_color" ? originals.AdditionalText.ContainsKey((id, field)) :
-                originals.Numbers.ContainsKey((id, field)));
+        bool Eligible(long id)
+        {
+            if (id <= 0 || !_materialsById.TryGetValue(id, out var source) ||
+                source.ParentId is not null || source.Work || source.IsAreaSummary) return false;
+            if (field is not ("cost_note" or "cost_color")) return originals.Numbers.ContainsKey((id, field));
+            if (!originals.AdditionalText.TryGetValue((id, field), out var original)) return false;
+            // Keep SQL NULL distinct in the original and the inverse; only
+            // the displayed projection maps NULL to empty text.
+            return original.ProtocolEpoch == cursor.ProtocolEpoch && original.ContractId == _contractId &&
+                original.PositionId == id && original.SystemId == source.SystemId &&
+                original.ParentId == source.ParentId &&
+                string.Equals(original.OriginalNote.Value as string ?? "",
+                    field == "cost_note" ? source.CostNote : source.CostColor, StringComparison.Ordinal);
+        }
 
         if (!row.IsGroup)
-            return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId])
+            return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId]) &&
+                (field != "cost_note" || string.Equals(row.NoteText, _materialsById[row.PositionId].CostNote, StringComparison.Ordinal))
                 ? new[] { row.PositionId } : null;
 
         // Filtering changes visibility, never the displayed aggregate's member IDs.
@@ -181,8 +191,16 @@ public partial class EstimateView
             return null;
         var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);
         var ids = row.MemberIds.Order().ToArray();
-        return _materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key)
-            .Select(p => p.Id).Order().SequenceEqual(ids) ? ids : null;
+        if (!_materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key)
+            .Select(p => p.Id).Order().SequenceEqual(ids)) return null;
+        if (field == "cost_note")
+        {
+            var first = _materialsById[ids[0]].CostNote;
+            var shown = ids.Any(id => !string.Equals(_materialsById[id].CostNote, first, StringComparison.Ordinal))
+                ? "разные" : first;
+            if (!string.Equals(row.NoteText, shown, StringComparison.Ordinal)) return null;
+        }
+        return ids;
     }
 
     private bool TrySubmitScopedMaterialsCell(MaterialsRow row, string column, string input)
@@ -359,6 +377,7 @@ public partial class EstimateView
             if (_scopedReadNonce is { } nonce)
             {
                 var owner = _scopedCursor;
+                var observed = _materialsFeedObserved;
                 var displayed = _estimate;
                 var kind = _doc.Kind;
                 if (owner is null || displayed is null) return;
@@ -366,6 +385,8 @@ public partial class EstimateView
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
                     var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, owner);
+                    if (observed is not null && !cursor.IsCompletedContinuationOf(observed))
+                        throw new SqlWriteDependencyException("Изменилось поколение истории материалов S-01.");
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, cursor, ct, stageGroupHint);
                 }, token);
                 // Release the SQL Snapshot before CPU-heavy UI projection.
@@ -374,6 +395,7 @@ public partial class EstimateView
                 if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                     _detached || _visibleEstimateMode != "materials" || expected != _serverRevision ||
                     !ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor) ||
+                    !ReferenceEquals(observed, _materialsFeedObserved) ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)) return;
                 PublishScopedMaterialsSnapshot(scoped, prepared, expected);
                 return;
