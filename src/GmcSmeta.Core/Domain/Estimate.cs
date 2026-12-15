@@ -303,14 +303,38 @@ public static partial class EstimateReader
         if (string.Equals(head.Form, "r4", StringComparison.OrdinalIgnoreCase))
             foreach (var p in positions)
                 p.Basis = AreaCellPresentation.WorkCode(p.Basis, p.ExtraJson);
-        var bySystem = positions.GroupBy(p => p.SystemId)
-                                .ToDictionary(g => g.Key, g => g.OrderBy(p => p.Order).ThenBy(p => p.Id).ToList());
+        // SQL rows normally already arrive in native order. Build the final
+        // per-system lists directly, without the temporary LINQ Lookup.
+        // NULL order is normalized by the reader; an out-of-order group
+        // retains the exact previous stable Order/Id ordering.
+        var bySystem = new Dictionary<int, List<PositionRow>>();
+        var needsSort = new HashSet<int>();
+        foreach (var p in positions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!bySystem.TryGetValue(p.SystemId, out var list))
+                bySystem.Add(p.SystemId, list = new List<PositionRow>());
+            if (list.Count > 0)
+            {
+                var previous = list[^1];
+                if (previous.Order > p.Order ||
+                    (previous.Order == p.Order && previous.Id > p.Id))
+                    needsSort.Add(p.SystemId);
+            }
+            list.Add(p);
+        }
+        foreach (var systemId in needsSort)
+        {
+            token.ThrowIfCancellationRequested();
+            bySystem[systemId] = bySystem[systemId].OrderBy(p => p.Order).ThenBy(p => p.Id).ToList();
+        }
 
         // One parent index for the whole snapshot. Lookup groups preserve
         // source order for monetary sums; display order is sorted explicitly.
         var systemsByParent = systems.ToLookup(system => system.ParentId);
 
         var rows = new List<EstimateRow>();
+        var inOrder = new List<EstimateRow>();
         var sort = 0;
         var num = 1;   // сквозная нумерация документа, как в Python: разделы и позиции подряд
 
@@ -371,11 +395,15 @@ public static partial class EstimateReader
             {
                 token.ThrowIfCancellationRequested();
                 var rowNum = numManual ? p.Num : p.OutOfKp ? "" : (num++).ToString();
-                rows.Add(MakeRow(p, level, roundRows, sort++, rowNum));
+                var row = MakeRow(p, level, roundRows, sort++, rowNum);
+                rows.Add(row);
+                inOrder.Add(row);
                 foreach (var s in children[p.Id])
                 {
                     token.ThrowIfCancellationRequested();
-                    rows.Add(MakeRow(s, level + 1, roundRows, sort++, numManual ? s.Num : ""));
+                    var child = MakeRow(s, level + 1, roundRows, sort++, numManual ? s.Num : "");
+                    rows.Add(child);
+                    inOrder.Add(child);
                 }
             }
         }
@@ -395,13 +423,10 @@ public static partial class EstimateReader
         token.ThrowIfCancellationRequested();
         var totals = CalculateTotals(head, rules, systems, positions, token);
 
-        // SortKey is assigned monotonically as rows are appended.
-        var inOrder = rows.Where(r => r.Kind == RowKind.Position).ToList();
-
         return new EstimateDocument(
             contractId, head.Title, head.KindTitle, head.ObjectName, head.Company,
             head.Form, head.VatRate, vatTop, head.Locked, head.LockedBy,
-            rows.Count(r => r.Kind == RowKind.System), inOrder.Count,
+            rows.Count - inOrder.Count, inOrder.Count,
             rows, inOrder, totals)
         {
             AnnexDisplayTitle = head.Kind == "main" ? AgreementPresentation.AnnexTitle(contractId, head.Name) : null,
