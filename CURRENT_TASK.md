@@ -1,3 +1,5 @@
+15.12.2026 — IN PROGRESS / CLAIM: R43.03 — s01-r4303-catalog-native-1215-2255 (main; SqlServerCatalog.cs, existing CatalogMutationScopeTests and catalog/tag route verification only; exact catalog persisted links and native readback; no other agents' writers, no live SQL/WPF/Pilot).
+
 15.12.2026 — R62.06 PARTIAL / RELEASED: общий owned admission запрещает внешний TransactionScope до SQL, включая Enlist=false; код +4/-0, тесты +25/-0, 14/14 статических сверок, xUnit/SQL/WPF недоступны. [R-ID и доказательства](docs/S1_REMAINING_STEPS_20261214.md). Штатный startup/reconnect и cutover открыты; рабочая БД/версия/релиз без изменений.
 
 15.12.2026 — IN PROGRESS / CLAIM: R45.06 — s01-r4506-excel-membership-2253 (main; ExcelExistingUpdatePlan, SqlServerExcelExistingUpdate composition validation and dedicated existing tests; native section identity and stale composition before DML; no changes to Undo, area recalculation or other import routes; no live SQL/WPF/Pilot).
