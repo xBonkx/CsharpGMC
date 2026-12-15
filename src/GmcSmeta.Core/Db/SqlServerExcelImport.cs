@@ -55,6 +55,7 @@ public static partial class SqlServerExcelImport
         var revision = SqlServerDatabase.LockRevision(conn, tx);
         if (string.IsNullOrWhiteSpace(revision))
             throw new DBConcurrencyException("Нет ревизии после импорта Excel.");
+        SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken, completeContracts: true);
         try { tx.Commit(); }
         catch (Exception ex)
         {
@@ -89,7 +90,8 @@ public static partial class SqlServerExcelImport
 
     // Caller owns admission, original comparison, transaction, operation journal
     // and COMMIT. The existing public writer is one caller, not a second DML path.
-    // ValidateInput must run before opening the transaction.
+    // ValidateInput must run before opening the transaction. The caller uses
+    // the staged graph for a final native proof after its last write.
     internal static Applied ApplyInTransaction(SqlConnection conn, SqlTransaction tx,
         long? existingObjectId, string newObjectName, string fileName,
         IReadOnlyList<ExcelImportChoice> choices, CancellationToken cancellationToken)
@@ -237,7 +239,6 @@ public static partial class SqlServerExcelImport
             if (!collapsed.Saved) throw new InvalidOperationException(collapsed.Error);
         }
         areaWitness?.Flush(conn, tx, cancellationToken);
-        SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken, completeContracts: true);
         // All area transformations and business audit DML have run. Compare
         // actual document metadata with the original requested native values.
         foreach (var header in expectedHeaders)

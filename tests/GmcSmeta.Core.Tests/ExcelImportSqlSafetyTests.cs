@@ -186,7 +186,10 @@ public sealed class ExcelImportSqlSafetyTests
             Assert.DoesNotContain("BumpPositionRevision(", core);
             Assert.DoesNotContain("tx.Commit(", core);
             Assert.DoesNotContain("BeginTransaction(", core);
-            Assert.Contains("SqlServerExcelPositionBatch.Verify(", core);
+            if (name.Contains("Append", StringComparison.Ordinal))
+                Assert.DoesNotContain("SqlServerExcelPositionBatch.Verify(", core);
+            else
+                Assert.Contains("if (hasArea) SqlServerExcelPositionBatch.Verify(", core);
         }
         var header = File.ReadAllText(Path.Combine(db, "SqlServerExcelImport.Headers.cs"));
         Assert.Contains("OUTPUT INSERTED.id INTO @made", header);
@@ -198,8 +201,10 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("COALESCE(m.extra_json,r.extra_json)", batch);
         Assert.Contains("Excel area summary differs from calculated values", batch);
         var import = File.ReadAllText(Path.Combine(db, "SqlServerExcelImport.cs"));
-        Assert.True(import.IndexOf("areaWitness?.Flush", StringComparison.Ordinal) <
-            import.LastIndexOf("SqlServerExcelPositionBatch.Verify", StringComparison.Ordinal));
+        var areaProof = import.IndexOf("if (hasArea) SqlServerExcelPositionBatch.Verify",StringComparison.Ordinal);
+        var collapse = import.IndexOf("CollapseAreaInTransaction(",StringComparison.Ordinal);
+        var flush = import.IndexOf("areaWitness?.Flush",StringComparison.Ordinal);
+        Assert.True(areaProof>=0 && collapse>areaProof && flush>collapse);
     }
 
     [Fact]

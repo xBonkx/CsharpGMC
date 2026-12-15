@@ -33,6 +33,9 @@ public static class SqlServerExcelAppend
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, (int)contractId,
             expectedRevision, revision, updated, before);
+        // A trailing revision trigger must not invalidate the imported
+        // graph after its only verification.
+        SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested(); // still before COMMIT
         tx.Commit();
         return receipt;
@@ -54,7 +57,8 @@ public static class SqlServerExcelAppend
     }
 
     // The same DML can be called by the existing revision wrapper or a future
-    // admitted scoped adapter. No legacy revision, journal or COMMIT here.
+    // admitted scoped adapter. The caller verifies the staged graph once
+    // after its last write (revision or scoped operation marker) before COMMIT.
     internal static void ApplyInTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
         IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken)
     {
@@ -127,7 +131,6 @@ public static class SqlServerExcelAppend
             if (SqlDmlCount.Execute(log) != 1)
                 throw new DBConcurrencyException("Не записано подтверждение добавления Excel.");
         }
-        SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
     }
 

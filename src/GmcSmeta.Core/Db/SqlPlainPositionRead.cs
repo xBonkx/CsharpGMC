@@ -136,14 +136,20 @@ internal static class SqlPlainPositionRead
         field, ",requested.before_value");
 
     internal static SqlNoteWriteBaseline ReadEstimateScalarOriginal(SqlDataReader reader, long contractId,
-        long positionId, SqlFeedProjectionBudget budget, string field)
+        long positionId, SqlFeedProjectionBudget budget, string field,
+        (SqlNativeValueWitness Witness, SqlWriteValue Expected)? receipt = null)
     {
         budget.ChargeIdentity(reader);
         budget.Charge(reader, 6);
+        // Keep the native charge even when the receipt can reuse the submitted
+        // value. Projection callers still materialize the authoritative value.
+        if (receipt is { } proof && !proof.Witness.Matches(reader, 6, proof.Expected))
+            throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
         var owner = SqlSectionIdentity.ReadOwnedRow(reader, contractId, EstimateScalarOwnerOrdinal, budget);
         return new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
             field: field, parentOrdinal: 11, estimateScalarOnly: true, noteOwner: owner,
-            stageSourceId: reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader, 12));
+            stageSourceId: reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader, 12),
+            verifiedValue: receipt?.Expected);
     }
 
     // Full unsigned documents: project color and only the still-missing

@@ -1233,7 +1233,7 @@ public static partial class SqlServerActs
     // Shared business DML. Caller owns the transaction, exact identity,
     // legal/line guards and confirmed original state; no revision or commit.
     internal static string? ApplySignature(SqlConnection conn,SqlTransaction tx,long actId,long contractId,
-        string number,bool oldSigned,bool signed,bool schema31)
+        string number,bool oldSigned,bool signed,bool schema31,bool verifyNativeAudit=false)
     {
         using (var update = new SqlCommand(
             "UPDATE dbo.acts SET signed=@signed" +
@@ -1250,9 +1250,30 @@ public static partial class SqlServerActs
             if (SqlDmlCount.Execute(update) != 1)
                 return "Акт изменился; перечитайте данные.";
         }
-        using (var log = new SqlCommand(
-            "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
-            "VALUES (@ts,@user,N'act',@id,@action,@details,@contract)", conn, tx))
+        // The legacy call keeps its existing DML count. Scoped acknowledgement
+        // also proves the same audit row still exists after the INSERT triggers.
+        const string auditInsert = "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) ";
+        const string auditValues = "VALUES (@ts,@user,N'act',@id,@action,@details,@contract);";
+        var auditSql = verifyNativeAudit
+            ? "DECLARE @inserted table(id bigint NOT NULL,ts datetime2 NOT NULL,object_id bigint NULL); " +
+              auditInsert + "OUTPUT INSERTED.id,INSERTED.ts,INSERTED.object_id INTO @inserted " +
+              auditValues + """
+              SELECT CONVERT(bit,CASE WHEN EXISTS(
+                  SELECT 1 FROM dbo.change_log l WHERE l.id=i.id AND i.id>0 AND l.ts=i.ts
+                    AND l.contract_id=@contract AND l.entity_id=@id
+                    AND (l.object_id=i.object_id OR (l.object_id IS NULL AND i.object_id IS NULL))
+                    AND DATALENGTH(l.entity)=DATALENGTH(N'act')
+                    AND CONVERT(varbinary(max),l.entity)=CONVERT(varbinary(max),N'act')
+                    AND DATALENGTH(l.[user])=DATALENGTH(@user)
+                    AND CONVERT(varbinary(max),l.[user])=CONVERT(varbinary(max),@user)
+                    AND DATALENGTH(l.action)=DATALENGTH(@action)
+                    AND CONVERT(varbinary(max),l.action)=CONVERT(varbinary(max),@action)
+                    AND DATALENGTH(l.details)=DATALENGTH(@details)
+                    AND CONVERT(varbinary(max),l.details)=CONVERT(varbinary(max),@details)
+              ) THEN 1 ELSE 0 END) AS confirmed_native_audit FROM @inserted i;
+              """
+            : auditInsert + auditValues;
+        using (var log = new SqlCommand(auditSql, conn, tx))
         {
             log.Parameters.AddWithValue("@ts", DateTime.Now);
             log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
@@ -1261,8 +1282,19 @@ public static partial class SqlServerActs
             log.Parameters.AddWithValue("@details",
                 $"КС-2 № {number}: " + (signed ? "Отмечен как подписанный" : "Снята отметка «Подписан»"));
             log.Parameters.AddWithValue("@contract", contractId);
-            if (SqlDmlCount.Execute(log) != 1)
-                throw new InvalidDataException("Запись журнала подписи КС-2 не подтверждена.");
+            if (!verifyNativeAudit)
+            {
+                if (SqlDmlCount.Execute(log) != 1)
+                    throw new InvalidDataException("Запись журнала подписи КС-2 не подтверждена.");
+            }
+            else
+            {
+                using var reader = log.ExecuteReader();
+                if (reader.FieldCount!=1 || reader.GetName(0)!="confirmed_native_audit" ||
+                    reader.GetFieldType(0)!=typeof(bool) ||
+                    !reader.Read() || !reader.GetBoolean(0) || reader.Read() || reader.NextResult())
+                    throw new InvalidDataException("Запись журнала подписи КС-2 изменилась после записи.");
+            }
         }
         return null;
     }

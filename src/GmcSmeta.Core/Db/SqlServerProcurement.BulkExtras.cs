@@ -154,7 +154,7 @@ public static partial class SqlServerProcurement
     // Shared business DML. The caller owns admission, the exact original
     // dependency inspection, transaction, journal/legacy revision and COMMIT.
     private static void ApplyExtraDeletion(SqlConnection conn, SqlTransaction tx, int contractId,
-        IReadOnlyList<ExtraInspection> plan)
+        IReadOnlyList<ExtraInspection> plan, IReadOnlyDictionary<long,long>? procurementIds = null)
     {
         if (!ReferenceEquals(tx.Connection, conn) || plan.Count == 0 ||
             plan.Any(item => item.Decision.State != "READY" || item.SystemId <= 0))
@@ -168,8 +168,14 @@ public static partial class SqlServerProcurement
             foreach (var item in chunk)
             {
                 var id = item.Decision.PositionId;
-                var procurement = new SqlBatchCommand("DELETE FROM dbo.procurement WHERE position_id=@id");
+                var procurement = new SqlBatchCommand("DELETE FROM dbo.procurement WHERE position_id=@id" +
+                    (procurementIds is null ? "" : " AND id=@procurement"));
                 procurement.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = id });
+                if (procurementIds is not null)
+                    procurement.Parameters.Add(new SqlParameter("@procurement", SqlDbType.BigInt)
+                    {
+                        Value = procurementIds.TryGetValue(id, out var procurementId) ? (object)procurementId : DBNull.Value
+                    });
                 commands.Add(procurement);
 
                 var remove = new SqlBatchCommand(
@@ -217,32 +223,23 @@ public static partial class SqlServerProcurement
                 "THROW 51000, N'Изменился владелец системы при удалении закупок.', 1;");
         }
         // Verify absence after all DML, not merely the pre-trigger row counts.
-        if (!ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default))
+        if (!ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default, procurementIds))
             throw new DBConcurrencyException("После удаления остались позиции, закупки или зависимые записи.");
     }
 
     // The same bounded native proof is used before COMMIT and in the later
     // authoritative Snapshot. A row outside the visible contract is not absent.
     private static bool ExtraDeletionAbsent(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyList<long> ids, CancellationToken token)
+        IReadOnlyList<long> ids, CancellationToken token, IReadOnlyDictionary<long,long>? procurementIds = null)
     {
         if (ids.Count is < 1 or > 2500 || ids.Any(id => id <= 0))
             throw new ArgumentException("Exact deleted position IDs required.", nameof(ids));
         foreach (var chunk in ids.Chunk(256))
         {
             token.ThrowIfCancellationRequested();
-            var parameters = string.Join(",", Enumerable.Range(0, chunk.Length).Select(i => $"@id{i}"));
-            using var verify = new SqlCommand(
-                "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions WHERE id IN (" + parameters +
-                ")) OR EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id IN (" + parameters +
-                ")) OR EXISTS(SELECT 1 FROM dbo.positions WHERE parent_id IN (" + parameters +
-                ") OR stage_src IN (" + parameters +
-                ")) OR EXISTS(SELECT 1 FROM dbo.act_lines WHERE position_id IN (" + parameters +
-                ")) OR EXISTS(SELECT 1 FROM dbo.movements WHERE position_id IN (" + parameters +
-                ")) OR EXISTS(SELECT 1 FROM dbo.shipment_lines WHERE position_id IN (" + parameters +
-                ")) THEN 0 ELSE 1 END AS gmc_extra_absent", conn, tx);
-            for (var i = 0; i < chunk.Length; i++)
-                verify.Parameters.Add($"@id{i}", SqlDbType.BigInt).Value = chunk[i];
+            using var verify = BuildExtraDeletionAbsenceQuery(chunk, procurementIds);
+            verify.Connection = conn;
+            verify.Transaction = tx;
             using var cancel = SqlReadCancellation.Register(verify, token);
             using var reader = SqlReadCancellation.ExecuteReader(verify, token);
             if (reader.FieldCount != 1 || reader.GetName(0) != "gmc_extra_absent" ||
@@ -255,4 +252,32 @@ public static partial class SqlServerProcurement
         }
         return true;
     }
+    // The second ID domain is disjoint: a procurement row moved to a different
+    // position is still present. Bound both parameter sets to this same chunk.
+    internal static SqlCommand BuildExtraDeletionAbsenceQuery(IReadOnlyList<long> chunk,
+        IReadOnlyDictionary<long,long>? procurementIds)
+    {
+        var parameters = string.Join(",", Enumerable.Range(0, chunk.Count).Select(i => $"@id{i}"));
+        var physicalIds = new List<long>();
+        if (procurementIds is not null)
+            foreach (var id in chunk)
+                if (procurementIds.TryGetValue(id, out var physicalId)) physicalIds.Add(physicalId);
+        var physicalGuard = physicalIds.Count == 0 ? "" : " OR id IN (" +
+            string.Join(",", Enumerable.Range(0, physicalIds.Count).Select(i => $"@proc{i}")) + ")";
+        var verify = new SqlCommand(
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions WHERE id IN (" + parameters +
+            ")) OR EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id IN (" + parameters + ")" + physicalGuard +
+            ") OR EXISTS(SELECT 1 FROM dbo.positions WHERE parent_id IN (" + parameters +
+            ") OR stage_src IN (" + parameters +
+            ")) OR EXISTS(SELECT 1 FROM dbo.act_lines WHERE position_id IN (" + parameters +
+            ")) OR EXISTS(SELECT 1 FROM dbo.movements WHERE position_id IN (" + parameters +
+            ")) OR EXISTS(SELECT 1 FROM dbo.shipment_lines WHERE position_id IN (" + parameters +
+            ")) THEN 0 ELSE 1 END AS gmc_extra_absent");
+        for (var i = 0; i < chunk.Count; i++)
+            verify.Parameters.Add($"@id{i}", SqlDbType.BigInt).Value = chunk[i];
+        for (var i = 0; i < physicalIds.Count; i++)
+            verify.Parameters.Add($"@proc{i}", SqlDbType.BigInt).Value = physicalIds[i];
+        return verify;
+    }
+
 }

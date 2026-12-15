@@ -43,7 +43,7 @@ public sealed class DocumentMenuMutationSourceTests
         Assert.Contains("else CheckRevision(conn, tx, expectedRevision)", writer);
         var archive = Source("GmcSmeta.Core", "Db/SqlServerWorkspace.KpArchive.cs");
         Assert.Contains("RequireOriginalDocumentMetadata(conn, tx, original.Document)", archive);
-        Assert.Contains("WHERE stage_of=@id OR base_contract_id=@id", archive);
+        Assert.Contains("WHERE d.stage_of=@id OR d.base_contract_id=@id", archive);
         var ui = Source("GmcSmeta.App", "MainWindow.SqlServer.cs");
         Assert.Contains("new SqlServerWorkspace.ContractHeaderScope(revision, info, doc, tags, legalId, annexNumber)", ui);
         Assert.Contains("SaveSqlServerObjectProperties(values, id, revision, original)", ui);

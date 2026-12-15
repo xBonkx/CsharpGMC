@@ -274,7 +274,7 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("reader.GetName(0) != \"gmc_extra_absent\"", source);
         Assert.Contains("absent is not (0 or 1) || reader.Read() || reader.NextResult()", source);
         Assert.Contains("if (absent == 0) return false;", source);
-        Assert.Contains("ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default)", source);
+        Assert.Contains("ExtraDeletionAbsent(conn, tx, plan.Select(p => p.Decision.PositionId).ToArray(), default, procurementIds)", source);
         Assert.Contains("p.system_id=@sys AND sy.contract_id=@contract", source);
         Assert.Contains("delete_referential_action<>0", source);
         Assert.Contains("WHERE ch.parent_id=p.id", source);
@@ -315,7 +315,7 @@ public sealed class ProcurementWriteIntegrityTests
             new SqlServerProcurement.ExtraOrder(3, 11, 1) };
         var session = Guid.NewGuid();
         var command = new SqlServerProcurement.OwnedExtraDelete(nonce, cursor, identity,
-            plan, new string('A', 64), orders, Guid.NewGuid(), session);
+            plan, new(new string('A', 64), new Dictionary<long,long>()), orders, Guid.NewGuid(), session);
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
         Assert.Equal(2, prepared.Intent.Changes.Count);
         Assert.Contains(prepared.Intent.Changes, c => c.Target.Id == 10 &&
@@ -356,7 +356,7 @@ public sealed class ProcurementWriteIntegrityTests
             .Append(new(3, 5001, 5000)).Append(new(4, 5002, 5000))
             .OrderBy(item => item.SystemId).ThenBy(item => item.Order).ThenBy(item => item.PositionId).ToArray();
         var bulkCommand = new SqlServerProcurement.OwnedExtraDelete(nonce, cursor, identity,
-            bulk, new string('B', 64), bulkOrders, Guid.NewGuid(), session);
+            bulk, new(new string('B', 64), new Dictionary<long,long>()), bulkOrders, Guid.NewGuid(), session);
         var bulkPrepared = SqlWriteExecutor.Prepare(bulkCommand.Intent, bulkCommand);
         Assert.Equal(2501, bulkPrepared.Intent.Changes.Count);
         var bulkAck = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,

@@ -145,12 +145,12 @@ internal static class SqlNoteWriteSql
                     var original = originals[index];
                     var change = intent.Changes[index++];
                     var actual = SqlPlainPositionRead.ReadEstimateScalarOriginal(reader,
-                        original.ContractId, original.PositionId, budget, field);
+                        original.ContractId, original.PositionId, budget, field, (witness, change.Desired));
                     if (!SqlPlainPositionRead.SameIdentity(original, actual))
                         throw new InvalidOperationException("Incomplete actual receipt.");
                     var ordinal = SqlPlainPositionRead.EstimateScalarBeforeOrdinal;
                     budget.Charge(reader, ordinal);
-                    if (!witness.Matches(reader, ordinal, change.Expected) || !change.Desired.Equals(actual.OriginalNote))
+                    if (!witness.Matches(reader, ordinal, change.Expected))
                         throw new InvalidOperationException("Actual receipt does not match the exact submitted command.");
                     yield return new(change.Target, change.Expected, change.Desired);
                 }

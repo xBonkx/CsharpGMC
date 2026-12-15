@@ -46,8 +46,11 @@ public static partial class SqlServerWorkspace
             RequireOriginalDocumentMetadata(conn, tx, original.Document);
         }
 
+        // The metadata comparison above already checked whether the legal
+        // columns exist. Only legacy callers without a snapshot need a probe.
+        var legalEnabled = original is null ? SqlServerAgreements.Enabled(conn, tx) : original.Document.LegalIdentity is not null;
         var key = KpArchiveKey(documentId);
-        var before = ReadKpArchiveState(conn, tx, documentId, key, archived);
+        var before = ReadKpArchiveState(conn, tx, documentId, key, archived, legalEnabled);
         if ((before.Marker is not null) == archived) return false;
 
         // A historical NULL marker means active, just like IsKpArchived.
@@ -71,7 +74,7 @@ public static partial class SqlServerWorkspace
 
         // Audit/metadata triggers can alter the marker after DML. Prove the
         // persisted owner, eligibility and exact value before acknowledging it.
-        var after = ReadKpArchiveState(conn, tx, documentId, key, archived);
+        var after = ReadKpArchiveState(conn, tx, documentId, key, archived, legalEnabled);
         if (after != (before with { MarkerExists = archived, Marker = marker, Header = after.Header }) ||
             !before.Header.SequenceEqual(after.Header))
             throw new DBConcurrencyException("Состояние КП изменилось при архивировании.");
@@ -84,7 +87,7 @@ public static partial class SqlServerWorkspace
         bool? Locked, bool MarkerExists, string? Marker, SqlWriteValue[] Header);
 
     private static KpArchiveState ReadKpArchiveState(SqlConnection conn, SqlTransaction tx,
-        long documentId, string key, bool archive)
+        long documentId, string key, bool archive, bool legalEnabled)
     {
         // Read the marker and owner together, preserving an absent key vs a
         // physical row with NULL. Only archive needs the dependent range fence;
@@ -98,8 +101,9 @@ public static partial class SqlServerWorkspace
                 : ",0")
             + @",c.number,c.[date],c.company_id,c.[order],c.stage_no,c.kp_phase,c.note,c.form,
                  c.vat_rate,c.smr_mode,c.smr_percent,c.smr_amount,c.transport_amount,c.pnr_amount,
-                 c.transport_cost,c.transport_note,c.m2_mode,c.ks_site_part
-                 FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
+                 c.transport_cost,c.transport_note,c.m2_mode,c.ks_site_part"
+            + (legalEnabled ? ",c.agreement_id,c.annex_number" : "")
+            + @" FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
                  JOIN dbo.objects o WITH (UPDLOCK,HOLDLOCK) ON o.id=c.object_id
                  LEFT JOIN dbo.meta km WITH (UPDLOCK,HOLDLOCK) ON km.[key]=@key
                  WHERE c.id=@id", conn, tx);
@@ -121,9 +125,7 @@ public static partial class SqlServerWorkspace
             throw new DBConcurrencyException("Не подтверждён точный ключ архива КП.");
         // Capture existing header fields in the same query. Never compare a
         // normalized display value or decimal-rounded financial projection.
-        var header = new SqlWriteValue[r.FieldCount - 11];
-        for (var i = 0; i < header.Length; i++)
-            header[i] = SqlWriteValue.From(r.IsDBNull(i + 11) ? null : r.GetValue(i + 11));
+        var header = DecodeKpArchiveHeader(r, legalEnabled);
         var state = new KpArchiveState(SqlInteger.RequireInt64(r.GetValue(0)),
             r.IsDBNull(1) ? null : r.GetString(1), r.GetString(2),
             r.IsDBNull(3) ? null : SqlInteger.RequireInt64(r.GetValue(3)),
@@ -134,6 +136,18 @@ public static partial class SqlServerWorkspace
             !r.IsDBNull(7), r.IsDBNull(8) ? null : r.GetString(8), header);
         if (r.Read()) throw new DBConcurrencyException("Неоднозначное состояние архива КП.");
         return state;
+    }
+
+    internal static SqlWriteValue[] DecodeKpArchiveHeader(IDataRecord row, bool legalEnabled)
+    {
+        const int offset = 11;
+        var count = legalEnabled ? 20 : 18;
+        if (row.FieldCount != offset + count)
+            throw new DBConcurrencyException("Не подтверждён состав реквизитов архива КП.");
+        var header = new SqlWriteValue[count];
+        for (var i = 0; i < header.Length; i++)
+            header[i] = SqlWriteValue.From(row.IsDBNull(i + offset) ? null : row.GetValue(i + offset));
+        return header;
     }
 
 }

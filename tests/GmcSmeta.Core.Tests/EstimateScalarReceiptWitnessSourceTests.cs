@@ -1,0 +1,30 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class EstimateScalarReceiptWitnessSourceTests
+{
+    [Fact]
+    public void ExpandedReceiptVerifiesNativeAfterValueBeforeReusingTheSubmittedReference()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db");
+        var projection = File.ReadAllText(Path.Combine(db, "SqlPlainPositionRead.cs"));
+        var start = projection.IndexOf("internal static SqlNoteWriteBaseline ReadEstimateScalarOriginal", StringComparison.Ordinal);
+        var end = projection.IndexOf("// Full unsigned documents:", start, StringComparison.Ordinal);
+        var scalar = projection[start..end];
+        var charge = scalar.IndexOf("budget.Charge(reader, 6);", StringComparison.Ordinal);
+        var verify = scalar.IndexOf("proof.Witness.Matches(reader, 6, proof.Expected)", StringComparison.Ordinal);
+        var reuse = scalar.IndexOf("verifiedValue: receipt?.Expected", StringComparison.Ordinal);
+        Assert.True(charge >= 0 && verify > charge && reuse > verify);
+        Assert.Contains("SqlSectionIdentity.ReadOwnedRow", scalar);
+
+        var write = File.ReadAllText(Path.Combine(db, "SqlNoteWriteSql.cs"));
+        Assert.Contains("original.ContractId, original.PositionId, budget, field, (witness, change.Desired)", write);
+        Assert.Contains("SqlPlainPositionRead.SameIdentity(original, actual)", write);
+        Assert.Contains("witness.Matches(reader, ordinal, change.Expected)", write);
+        Assert.Contains("if (index != originals.Count)", write);
+        var baseline = File.ReadAllText(Path.Combine(db, "SqlNoteWriteBaseline.cs"));
+        Assert.Contains("verifiedValue ?? Value(reader, valueOrdinal)", baseline);
+    }
+}

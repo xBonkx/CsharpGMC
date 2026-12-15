@@ -132,6 +132,30 @@ public sealed class ProcurementCommandScopeSourceTests
     }
 
     [Fact]
+    public void OwnedProcurementHistoryMenuCannotReviveAfterHiddenVisit()
+    {
+        var menu = Source("GmcSmeta.App/ProcurementPane.Navigation.cs");
+        var load = Source("GmcSmeta.App/ProcurementPane.Loading.cs");
+        var pane = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
+        var reports = Source("GmcSmeta.App/ProcurementPane.Exports.cs");
+        Assert.Contains("else SuspendBuyReads();", pane);
+        Assert.Contains("private void SuspendBuyReads()\n    {\n        InvalidateBuyReportVisit();", load);
+        Assert.Contains("private void InvalidateBuyReportVisit() => ++_controlExportVisibilityGeneration;", reports);
+
+        var start = menu.IndexOf("private void ProcurementMore_Click", StringComparison.Ordinal);
+        var end = menu.IndexOf("MenuChoice(menu, ", start, StringComparison.Ordinal);
+        var history = menu[start..end];
+        Assert.Contains("var generation = _reloadGeneration;\n        var historyVisit = _controlExportVisibilityGeneration;", history);
+        Assert.Contains("bool HistoryMenuCurrent() => historyVisit == _controlExportVisibilityGeneration &&", history);
+        Assert.Contains("attachment == _attachmentGeneration && generation == _reloadGeneration;", history);
+        Assert.Contains("if (HistoryMenuCurrent())\n                    RunScopedBuyHistory(true, undoStep);", history);
+        Assert.Contains("if (HistoryMenuCurrent())\n                    RunScopedBuyHistory(false, redoStep);", history);
+        Assert.Contains("enabled: HistoryMenuCurrent() && CanScopedBuyHistory(true)", history);
+        Assert.Contains("enabled: HistoryMenuCurrent() && CanScopedBuyHistory(false)", history);
+        Assert.DoesNotContain("ClearScopedBuyHistory", history);
+    }
+
+    [Fact]
     public void OwnedProcurementSupplierAndHistoryUseExactCapturedEvidence()
     {
         var owner = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
@@ -393,10 +417,10 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate) return false;", incremental);
         Assert.Contains("deletion.MatchesReadback(current, _scopedBuySession, result)", owner);
         Assert.Contains("if (!historyRetained || irreversible)", owner);
-        Assert.Contains("ReadExtraDeleteProof(conn, tx, contract, plan, default) != proof", deletion);
+        Assert.Contains("ReadExtraDeleteProof(conn, tx, contract, plan, default, procurementIds).Digest != proof", deletion);
         Assert.Contains("SequenceEqual(originalOrders)", deletion);
         Assert.Contains("SequenceEqual(expectedOrders)", deletion);
-        Assert.Contains("ApplyExtraDeletion(conn, tx, contract, plan)", deletion);
+        Assert.Contains("ApplyExtraDeletion(conn, tx, contract, plan, procurementIds)", deletion);
         Assert.DoesNotContain("LockRevision", deletion);
         Assert.DoesNotContain("BumpPositionRevision", deletion);
         Assert.DoesNotContain("tx.Commit()", deletion);
@@ -425,7 +449,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("id = ReadExtraInsertedId(insert);", legacyCreate);
         var created = creation.IndexOf("ReadCreatedId(conn, tx, default, result.CreatedSystemId)", StringComparison.Ordinal);
         var ownerAfterCreate = creation.IndexOf("ReadExtraDeleteOwner(conn, tx, contract, default) != identity", created, StringComparison.Ordinal);
-        var deleted = deletion.IndexOf("ApplyExtraDeletion(conn, tx, contract, plan)", StringComparison.Ordinal);
+        var deleted = deletion.IndexOf("ApplyExtraDeletion(conn, tx, contract, plan, procurementIds)", StringComparison.Ordinal);
         var ownerAfterDelete = deletion.IndexOf("ReadExtraDeleteOwner(conn, tx, contract, default) != identity", deleted, StringComparison.Ordinal);
         Assert.True(created >= 0 && ownerAfterCreate > created);
         Assert.True(deleted >= 0 && ownerAfterDelete > deleted);

@@ -40,7 +40,8 @@ public sealed class SqlNoteWriteBaseline
 
     internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
         string field = "note", int valueOrdinal = 6, int? parentOrdinal = null, bool estimateScalarOnly = false,
-        SqlSectionIdentity? noteOwner = null, long? stageSourceId = null, bool componentNumeric = false)
+        SqlSectionIdentity? noteOwner = null, long? stageSourceId = null, bool componentNumeric = false,
+        SqlWriteValue? verifiedValue = null)
     {
         Field = RequireTextField(field, schema32Fixture);
         Schema32Fixture = schema32Fixture;
@@ -64,7 +65,7 @@ public sealed class SqlNoteWriteBaseline
         Name = Value(reader, 3);
         Unit = Value(reader, 4);
         CatalogId = SqlWriteValue.From(reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5));
-        OriginalNote = componentNumeric ? SqlWriteValue.From(null) : Value(reader, valueOrdinal);
+        OriginalNote = componentNumeric ? SqlWriteValue.From(null) : verifiedValue ?? Value(reader, valueOrdinal);
         ContractName = reader.IsDBNull(7) ? "" : reader.GetString(7);
         SystemName = reader.IsDBNull(8) ? "" : reader.GetString(8);
         Form = Value(reader, 9);

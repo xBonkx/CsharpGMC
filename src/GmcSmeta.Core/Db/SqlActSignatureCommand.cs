@@ -198,7 +198,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("КС-2 изменилась после проверки. Обновите акт и подтвердите подпись заново.");
         var financialSettings=ReadNativeFinancialSettings(conn,tx,h.Identity.ContractId,h.ActId);
         if(SqlServerActs.ApplySignature(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
-            h.Identity.Signed,desired,schema31:true) is { } error)
+            h.Identity.Signed,desired,schema31:true,verifyNativeAudit:true) is { } error)
             throw new SqlWriteDependencyException(error);
         // Reopening an inherited-rate act deliberately refreshes its
         // discount. Signed history and explicit/manual rates stay immutable.

@@ -1,0 +1,57 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class KpArchiveLegalPostimageTests
+{
+    [Fact]
+    public void ArchiveVerifiesLegalHeaderInsideItsExistingAfterAuditProbe()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        const string relative="src/GmcSmeta.Core/Db/SqlServerWorkspace.KpArchive.cs";
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        Assert.Contains("original is null ? SqlServerAgreements.Enabled(conn, tx) : original.Document.LegalIdentity is not null",source);
+        Assert.Contains("legalEnabled ? \",c.agreement_id,c.annex_number\" : \"\"",source);
+        var stale=source.IndexOf("RequireOriginalDocumentMetadata(conn, tx, original.Document)",StringComparison.Ordinal);
+        var before=source.IndexOf("var before = ReadKpArchiveState(conn, tx, documentId, key, archived, legalEnabled)",StringComparison.Ordinal);
+        var bump=source.IndexOf("BumpRevision(conn, tx)",StringComparison.Ordinal);
+        var after=source.IndexOf("var after = ReadKpArchiveState(conn, tx, documentId, key, archived, legalEnabled)",StringComparison.Ordinal);
+        var compare=source.IndexOf("before.Header.SequenceEqual(after.Header)",StringComparison.Ordinal);
+        var commit=source.IndexOf("tx.Commit()",StringComparison.Ordinal);
+        Assert.True(stale>=0 && stale<before && before<bump && bump<after && after<compare && compare<commit);
+    }
+
+    [Fact]
+    public void ArchiveHeaderPreservesNativeLinkAndAnnexIncludingNullAndPadding()
+    {
+        var before=Header(42L,"Annex ");
+        Assert.Equal(20,before.Length);
+        Assert.Equal(42L,before[^2].Value);
+        Assert.Equal("Annex ",before[^1].Value);
+        Assert.True(before.SequenceEqual(Header(42L,"Annex ")));
+        Assert.False(before.SequenceEqual(Header(43L,"Annex ")));
+        Assert.False(before.SequenceEqual(Header(null,"Annex ")));
+        Assert.False(before.SequenceEqual(Header(42L,"Annex")));
+        Assert.False(Header(null,null).SequenceEqual(Header(null,"")));
+        Assert.Equal(18,Header(null,null,legal:false).Length);
+    }
+
+    private static SqlWriteValue[] Header(long? agreementId,string? annex,bool legal=true)
+    {
+        using var table=new DataTable();
+        var values=new object?[legal?31:29];
+        if(legal)
+        {
+            values[^2]=agreementId;
+            values[^1]=annex;
+        }
+        for(var i=0;i<values.Length;i++) table.Columns.Add(new DataColumn("c"+i,typeof(object)));
+        table.Rows.Add(values);
+        using var reader=table.CreateDataReader();
+        Assert.True(reader.Read());
+        return SqlServerWorkspace.DecodeKpArchiveHeader(reader,legal);
+    }
+}

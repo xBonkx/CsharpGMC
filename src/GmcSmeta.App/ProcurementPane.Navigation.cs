@@ -288,6 +288,7 @@ public partial class ProcurementPane
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
+        var historyVisit = _controlExportVisibilityGeneration;
         var primary = GridSelectionScope.Primary(BuyGrid);
         var rows = _allRows;
         RoutedEventHandler Guard(RoutedEventHandler action) => (s, args) =>
@@ -399,18 +400,21 @@ public partial class ProcurementPane
             }, enabled: CanEditScopedBuyInvoice());
             var undoStep = ScopedBuyHistoryTop(true);
             var redoStep = ScopedBuyHistoryTop(false);
+            // Hiding and returning can leave both the snapshot and stack unchanged.
+            bool HistoryMenuCurrent() => historyVisit == _controlExportVisibilityGeneration &&
+                attachment == _attachmentGeneration && generation == _reloadGeneration;
             MenuAction(menu, "Отменить мою правку закупок", (_, _) =>
             {
-                if (attachment == _attachmentGeneration && generation == _reloadGeneration)
+                if (HistoryMenuCurrent())
                     RunScopedBuyHistory(true, undoStep);
                 else SetStatus("История закупок изменилась. Откройте меню заново.");
-            }, enabled: CanScopedBuyHistory(true));
+            }, enabled: HistoryMenuCurrent() && CanScopedBuyHistory(true));
             MenuAction(menu, "Повторить мою правку закупок", (_, _) =>
             {
-                if (attachment == _attachmentGeneration && generation == _reloadGeneration)
+                if (HistoryMenuCurrent())
                     RunScopedBuyHistory(false, redoStep);
                 else SetStatus("История закупок изменилась. Откройте меню заново.");
-            }, enabled: CanScopedBuyHistory(false));
+            }, enabled: HistoryMenuCurrent() && CanScopedBuyHistory(false));
         }
         menu.Items.Add(new Separator());
         MenuChoice(menu, "Только незакрытые", _openOnly, () => { _openOnly = !_openOnly; RequestBuyFilter(); });
