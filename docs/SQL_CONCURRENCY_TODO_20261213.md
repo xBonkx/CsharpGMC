@@ -1,3 +1,5 @@
+16.12.2026 — S-01 R11.05 PARTIAL: [PR #197 / 20b33e25](https://github.com/xBonkx/CsharpGMC/pull/197) — точный legacy zero-cost skip, повторное доказательство полного состава группы после business DML/audit в том же SQL-пакете, bounded membership transport. 30 source checks, 14 independent model cases; сборка/xUnit/live SQL/WPF/замеры недоступны. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026, 07:00-WAIT — S-01 PARTIAL: R16.04, R22.06, R25.02, R27.02, R36.06, R44.05. Семь независимых доработок зафиксированы, ждут сверки поверх новой версии main. [Проверки](S1_REMAINING_STEPS_20261214.md#s01-check-1612-07-00-wait).
 
 16.12.2026 — S-01 R60.05 PARTIAL: [PR #195 / b45e279c](https://github.com/xBonkx/CsharpGMC/pull/195) — общий Excel staging ограничен и по объёму UTF-16 текста, и по строкам; широкая строка отдельно, без усечения, одна исходная транзакция. 15 source checks, 10 independent model cases; сборка/xUnit/live SQL/WPF/замеры недоступны. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md).
