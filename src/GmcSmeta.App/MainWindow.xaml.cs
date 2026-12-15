@@ -838,6 +838,10 @@ public partial class MainWindow : Window
             ? ReferenceEquals(PageHost.Content, owner) && owner.CanOpenOwnedFiles(route.Connection, route.Nonce!)
             : route.Nonce is null || PageHost.Content is not EstimateView);
 
+    private bool LegacyAttachmentCurrent(DocumentFileRoute route, DocRow doc) =>
+        route.Nonce is null && SqlWritesEnabled && DocumentFileRouteCurrent(route) &&
+        _docs.Any(current => Equals(current, doc));
+
     private void AddDocumentFileMenu(ContextMenu menu, DocRow doc, Func<bool>? menuTarget = null)
     {
         var connection = _sqlConnectionString;
@@ -860,7 +864,8 @@ public partial class MainWindow : Window
             {
                 if (route is not null && ValidTarget())
                     new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce,
-                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor,
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc))
                         { Owner = this }.ShowDialog();
             };
             menu.Items.Add(select);
@@ -871,7 +876,8 @@ public partial class MainWindow : Window
         {
             if (route is not null && ValidTarget())
                 new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce,
-                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor,
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc))
                     { Owner = this }.ShowDialog();
         };
         menu.Items.Add(attachments);
@@ -962,7 +968,8 @@ public partial class MainWindow : Window
         {
             if (button.IsLoaded && DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc))
                 new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: true, ownedSchema32Nonce: route.Nonce,
-                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor,
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc))
                     { Owner = this }.ShowDialog();
         };
         menu.Items.Add(select);
@@ -975,7 +982,8 @@ public partial class MainWindow : Window
         if (CardFileTarget(sender) is { } doc && _sqlConnectionString is { } connection &&
             CaptureDocumentFileRoute(connection) is { } route && DocumentFileRouteCurrent(route))
             new AttachmentWindow(route.Connection, doc.Id, doc.Title, signedOnly: false, ownedSchema32Nonce: route.Nonce,
-                        expectedObjectId: doc.ObjectId, displayed: route.Cursor)
+                        expectedObjectId: doc.ObjectId, displayed: route.Cursor,
+                        legacyAdmission: () => LegacyAttachmentCurrent(route, doc))
                 { Owner = this }.ShowDialog();
     }
 
