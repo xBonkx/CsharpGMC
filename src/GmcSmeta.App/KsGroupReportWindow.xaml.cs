@@ -32,6 +32,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     internal event EventHandler<Button>? GroupActionsRequested;
     internal string? ExpectedRevision => _expectedRevision;
     private SqlServerActs.ActInfo? _vorMenuAct;
+    private long _actSelectionGeneration;
+    private long _vorMenuSelectionGeneration;
     internal string? InitialExport { get; set; }
     internal string GroupKey => _groupKey;
     internal bool IsSavedGroup => _selectedActIds is null;
@@ -171,9 +173,10 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         if (_package is not { } p) return;
         var act = _vorMenuAct;
         if (act is null || !ReferenceEquals(act, ActGrid.SelectedItem) ||
+            IsScopedReadOnly && _vorMenuSelectionGeneration != _actSelectionGeneration ||
             !p.Report.Acts.Any(a => a.Id == act.Id && a.ContractId == act.ContractId)) return;
         await ExportFileAsync("ВОР КС-2 №" + act.Number, false,
-            stream => SaveWorkbook(stream, () => KsVorForms.Create(p, act.Id)));
+            stream => SaveWorkbook(stream, () => KsVorForms.Create(p, act.Id)), selectedAct: act);
     }
 
     private static void SaveWorkbook(Stream stream, Func<XLWorkbook> create)
@@ -201,7 +204,11 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             _package is not null && !string.IsNullOrWhiteSpace(_expectedRevision);
     }
 
-    private void ActGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateCardCommands();
+    private void ActGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        _actSelectionGeneration++;
+        UpdateCardCommands();
+    }
 
     private void ExportMenu_Click(object sender, RoutedEventArgs e)
     {
@@ -214,6 +221,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private void ExportMenu_Opened(object sender, RoutedEventArgs e)
     {
         _vorMenuAct = SelectedReportAct();
+        _vorMenuSelectionGeneration = _actSelectionGeneration;
         SetExportButtons(!_closed && !_exportInProgress && _package is not null);
     }
 
@@ -262,25 +270,33 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     // The preview package and selected act are captured on the UI thread.
     // Rendering never touches the visual tree or re-reads a different act.
     private async Task ExportFileAsync(string name, bool pdf, Action<Stream> render,
-        SqlServerKsPrintData.Package? printPackage = null)
+        SqlServerKsPrintData.Package? printPackage = null, SqlServerActs.ActInfo? selectedAct = null)
     {
         if (_closed || _exportInProgress) return;
+        var package = _package;
+        if (package is null || printPackage is not null && !ReferenceEquals(package, printPackage)) return;
+        var selectionGeneration = _actSelectionGeneration;
         _exportInProgress = true;
         SetExportButtons(false);
         UpdateCardCommands();
         ExportFilePublication.PreparedExport? prepared = null;
         var token = _lifetime.Token;
+        bool IsCurrent() => !_closed && !token.IsCancellationRequested &&
+            (!IsScopedReadOnly || IsLoaded && IsVisible && ReferenceEquals(package, _package) &&
+                (selectedAct is null || selectionGeneration == _actSelectionGeneration &&
+                    ReferenceEquals(selectedAct, ActGrid.SelectedItem)));
         try
         {
+            if (!IsCurrent()) return;
             if (printPackage is not null && !KsExportRequisitesDialog.Confirm(this, _connectionString,
-                new[] { printPackage }, () => !_closed && IsLoaded && IsVisible &&
-                    !token.IsCancellationRequested && ReferenceEquals(printPackage, _package),
+                new[] { printPackage }, () => IsCurrent() && IsLoaded && IsVisible &&
+                    ReferenceEquals(printPackage, _package),
                 allowFill:!IsScopedReadOnly))
             {
                 if (!_closed) StatusText.Text = "Экспорт отменён. После заполнения реквизитов повторите выгрузку.";
                 return;
             }
-            if (_closed) return;
+            if (!IsCurrent()) return;
             var invalid = Path.GetInvalidFileNameChars();
             var owner = Window.GetWindow(this);
             var path = ContractDocumentSave.Destination(owner,
@@ -288,13 +304,13 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 pdf ? "PDF (*.pdf)|*.pdf" : "Excel (*.xlsx)|*.xlsx",
                 pdf ? ".pdf" : ".xlsx",
                 string.Concat(name.Select(c => invalid.Contains(c) ? (pdf ? '_' : ' ') : c)).Trim());
-            if (path is null || _closed || token.IsCancellationRequested) return;
+            if (path is null || !IsCurrent()) return;
             var destination = Path.GetFullPath(path);
             StatusText.Text = "Формирование файла…";
             var timer = Stopwatch.StartNew();
             prepared = await Task.Run(() => ExportFilePublication.Stage(destination, render), token);
             var renderMs = timer.ElapsedMilliseconds;
-            if (_closed) return;
+            if (!IsCurrent()) return;
 
             // Commit point: until here an existing destination is untouched.
             timer.Restart();
@@ -304,7 +320,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 prepared.Publish();
             }, token);
             Trace.WriteLine($"KS group export: render+stage={renderMs}ms; publish={timer.ElapsedMilliseconds}ms");
-            if (_closed) return;
+            if (!IsCurrent()) return;
             StatusText.Text = "Сохранено: " + Path.GetFileName(destination);
             try { Process.Start(new ProcessStartInfo(destination) { UseShellExecute = true }); }
             catch { /* Viewer is optional. */ }
@@ -312,7 +328,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (!_closed) StatusText.Text = "Ошибка экспорта: " + ex.Message;
+            if (IsCurrent()) StatusText.Text = "Ошибка экспорта: " + ex.Message;
             else Trace.WriteLine("KS group export failed after close: " + ex.GetType().Name);
         }
         finally
