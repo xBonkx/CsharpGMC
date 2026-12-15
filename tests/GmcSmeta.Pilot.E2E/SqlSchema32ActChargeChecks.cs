@@ -1755,6 +1755,28 @@ internal static class SqlSchema32ActChargeChecks
             linkedPrivateAfter.PeerLines.SequenceEqual(linkedPrivateBefore.PeerLines) &&
             ExtraWrite(linkedPrivateStale).State==SqlWriteExecutionState.Rejected,
             "Linked private extra quantity, identity or stale fence failed.");
+        // A subsequent ordinary KP edit must update the dependent extra in
+        // the same receipt and restore both source and aggregate on undo.
+        var linkedPrivateGraph=ExtraGraph();
+        var linkedSourceEdit=Formula(linkedPrivateGraph,session,
+            new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
+        var linkedSourceEditAck=LinkedApply(linkedSourceEdit);
+        var linkedPrivateRecalculated=LinkedExtraQuantityBasis();
+        Check(linkedPrivateRecalculated.Positions.Single(p=>p.Id==extraId).Qty==4d &&
+            linkedPrivateRecalculated.Lines.Single(l=>l.PositionId==extraId) is {Qty:4d,Formula:var recalculatedFormula} &&
+            recalculatedFormula==linkedPrivateFormula &&
+            linkedSourceEditAck.Receipt!.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position &&
+                c.Target.Id==extraId && c.Target.Field=="qty" && c.After.Equals(SqlWriteValue.From(4d))),
+            "Ordinary source edit did not atomically recalculate its dependent extra.");
+        var linkedSourceInverse=linkedSourceEdit.CreateInverse(session,linkedSourceEditAck,Guid.NewGuid());
+        var linkedSourceInverseAck=LinkedApply(linkedSourceInverse);
+        Check(LinkedExtraQuantityBasis().Digest==linkedPrivateAfter.Digest,
+            "Ordinary source inverse did not restore the linked extra.");
+        var linkedSourceRedo=linkedSourceInverse.CreateInverse(session,linkedSourceInverseAck,Guid.NewGuid());
+        var linkedSourceRedoAck=LinkedApply(linkedSourceRedo);
+        Check(LinkedExtraQuantityBasis().Digest==linkedPrivateRecalculated.Digest,
+            "Ordinary source redo did not restore the dependent quantity.");
+        LinkedApply(linkedSourceRedo.CreateInverse(session,linkedSourceRedoAck,Guid.NewGuid()));
         var linkedPrivateUndo=linkedPrivate.CreateInverse(session,linkedPrivateAck,Guid.NewGuid());
         var linkedPrivateUndoAck=ExtraApplied(linkedPrivateUndo);
         Check(LinkedExtraQuantityBasis().Digest==linkedPrivateBefore.Digest,"Linked extra undo lost native baseline.");
@@ -2031,7 +2053,7 @@ internal static class SqlSchema32ActChargeChecks
         Check(ExtraBasis().Digest==sharedQtyAfter.Digest,"Shared quantity redo did not restore its own change.");
         ExtraApplied(sharedQtyRedo.CreateInverse(session,sharedQtyRedoAck,Guid.NewGuid()));
         var linkedSharedBefore=LinkedExtraQuantityBasis();
-        var linkedSharedFormula="@"+annexMissing+"*0+4.125";
+        var linkedSharedFormula="@"+annexMissing+"+4.125";
         var linkedShared=SqlActExtraCommand.SetQuantity(nonce,linkedSharedBefore,sharedId,0m,
             Guid.NewGuid(),session,linkedSharedFormula);
         var linkedSharedAck=ExtraApplied(linkedShared);
@@ -2041,6 +2063,15 @@ internal static class SqlSchema32ActChargeChecks
             sharedLine.Formula==linkedSharedFormula &&
             linkedSharedAfter.PeerLines.SequenceEqual(linkedSharedBefore.PeerLines),
             "Linked shared formula changed the signed peer or aggregate.");
+        var sharedSourceEdit=Formula(ExtraGraph(),session,new SqlServerActs.ActQuantityEdit(annexMissing,1m,"",false));
+        var sharedSourceAck=LinkedApply(sharedSourceEdit);
+        var sharedSourceAfter=LinkedExtraQuantityBasis();
+        Check(sharedSourceAfter.Positions.Single(p=>p.Id==sharedId).Qty==8.125d &&
+            sharedSourceAfter.Lines.Single(l=>l.PositionId==sharedId).Qty==5.125d &&
+            sharedSourceAfter.PeerLines.SequenceEqual(linkedSharedBefore.PeerLines),
+            "Ordinary source edit changed signed shared extra evidence.");
+        LinkedApply(sharedSourceEdit.CreateInverse(session,sharedSourceAck,Guid.NewGuid()));
+        Check(LinkedExtraQuantityBasis().Digest==linkedSharedAfter.Digest,"Shared source inverse failed.");
         var linkedSharedUndo=linkedShared.CreateInverse(session,linkedSharedAck,Guid.NewGuid());
         var linkedSharedUndoAck=ExtraApplied(linkedSharedUndo);
         Check(LinkedExtraQuantityBasis().Digest==linkedSharedBefore.Digest,"Linked shared undo failed.");
