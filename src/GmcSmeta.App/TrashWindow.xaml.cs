@@ -17,6 +17,8 @@ public partial class TrashWindow : Window
 {
     private readonly string _connectionString;
     private readonly bool _canWrite;
+    private readonly Func<bool>? _legacyAdmission;
+    private bool LegacyAdmissionCurrent => _scopedNonce is null && (_legacyAdmission?.Invoke() ?? true);
     private readonly string? _scopedNonce;
     private readonly long _scopedFullId;
     private readonly Guid _scopedEpoch;
@@ -31,13 +33,16 @@ public partial class TrashWindow : Window
     /// <summary>("object" | "contract", новый id) для главного окна, как TrashDialog.restored.</summary>
     public SqlServerTrash.RestoredItem? Restored { get; private set; }
 
-    public TrashWindow(string connectionString) : this(connectionString, null, 0, Guid.Empty) { }
+    public TrashWindow(string connectionString, Func<bool>? legacyAdmission = null)
+        : this(connectionString, null, 0, Guid.Empty, legacyAdmission) { }
 
     // Scoped mode is a selector only. The existing estimate owner executes
     // the confirmed command after this dialog closes, through its own FIFO.
-    internal TrashWindow(string connectionString, string? scopedNonce, long fullId, Guid epoch)
+    internal TrashWindow(string connectionString, string? scopedNonce, long fullId, Guid epoch,
+        Func<bool>? legacyAdmission = null)
     {
         _connectionString = connectionString;
+        _legacyAdmission = legacyAdmission;
         _scopedNonce = scopedNonce;
         _scopedFullId = fullId;
         _scopedEpoch = epoch;
@@ -63,7 +68,7 @@ public partial class TrashWindow : Window
 
     private async Task SafeReloadAsync()
     {
-        if (_loadCancellation is not null) return;
+        if (_loadCancellation is not null || (_scopedNonce is null && !LegacyAdmissionCurrent)) return;
         _revision = "";
         RestoreButton.IsEnabled = ForgetButton.IsEnabled = false;
         TrashGrid.ItemsSource = null;
@@ -89,12 +94,13 @@ public partial class TrashWindow : Window
                 return (Rows: rows, Revision: revision);
             }, token);
             if (token.IsCancellationRequested || !IsLoaded) return;
+            if (_scopedNonce is null && !LegacyAdmissionCurrent) return;
             TrashGrid.ItemsSource = snapshot.Rows;
             var hasData = snapshot.Rows.Count > 0;
             EmptyText.Text = "Корзина пуста — ничего не удаляли.";
             EmptyText.Visibility = hasData ? Visibility.Collapsed : Visibility.Visible;
             if (hasData) TrashGrid.SelectedIndex = 0;
-            if (!_commitUncertain && _canWrite)
+            if (!_commitUncertain && _canWrite && (_scopedNonce is not null || LegacyAdmissionCurrent))
             {
                 _revision = snapshot.Revision;
                 RestoreButton.IsEnabled = _scopedNonce is null && hasData;
@@ -163,7 +169,7 @@ public partial class TrashWindow : Window
             await SelectScopedStageAsync(nonce);
             return;
         }
-        if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
+        if (!LegacyAdmissionCurrent || !_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             string.IsNullOrWhiteSpace(_revision) || TrashGrid.SelectedItems.Count != 1 ||
             TrashGrid.SelectedItem is not Row row) return;
         var id = row.Id;
@@ -173,12 +179,13 @@ public partial class TrashWindow : Window
                 "При обнаружении защищённых зависимостей операция будет отменена.",
                 "Восстановление из корзины", MessageBoxButton.YesNo, MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
+        if (!LegacyAdmissionCurrent || !_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             _revision != revision || TrashGrid.SelectedItems.Count != 1 ||
             !ReferenceEquals(TrashGrid.SelectedItem, row)) return;
         BeginMutation();
         try
         {
+            if (!LegacyAdmissionCurrent) return;
             Restored = await Task.Run(() => SqlServerTrash.Restore(_connectionString, id, revision));
         }
         catch (Exception ex)
@@ -273,7 +280,7 @@ public partial class TrashWindow : Window
             await SelectScopedStageAsync(nonce, forget: true);
             return; // no legacy fallback in scoped selector
         }
-        if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
+        if (!LegacyAdmissionCurrent || !_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             string.IsNullOrWhiteSpace(_revision) || TrashGrid.SelectedItems.Count != 1 ||
             TrashGrid.SelectedItem is not Row row) return;
         var id = row.Id;
@@ -281,12 +288,13 @@ public partial class TrashWindow : Window
         if (MessageBox.Show(this, $"Удалить навсегда «{row.Title}»?\nКарточка: {row.ObjectName}. Позиций: {row.RowsText}.\n" +
                 "Снимок будет удалён без возможности возврата. Связанные архивы и файлы проверяются на сервере.",
                 "Удалить навсегда", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        if (!_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy ||
+        if (!LegacyAdmissionCurrent || !_canWrite || !IsLoaded || _loadCancellation is not null || _mutationBusy ||
             _revision != revision || TrashGrid.SelectedItems.Count != 1 ||
             !ReferenceEquals(TrashGrid.SelectedItem, row) || _commitUncertain) return;
         BeginMutation();
         try
         {
+            if (!LegacyAdmissionCurrent) return;
             if (!await Task.Run(() => SqlServerTrash.Forget(_connectionString, id, revision)))
                 throw new InvalidOperationException("Запись корзины уже отсутствует. Обновите список.");
         }
