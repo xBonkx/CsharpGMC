@@ -80,18 +80,17 @@ public static class SqlServerCostTotals
     // Always read the canonical projection, including protected documents.
     // The optional writer original is independently admitted in this Snapshot.
     internal sealed record OwnedTotals(CostTotalsData Totals, SqlTotalsArticleOriginal? Original,
-        SqlWriteFeedCursor Cursor, IReadOnlySet<string> EnabledKinds);
+        SqlWriteFeedCursor Cursor, IReadOnlySet<string> EnabledKinds, bool HistoryLost);
 
     internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(string connection, string nonce,
         int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default,
         SqlWriteFeedCursor? observed = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            if (observed is not null && !cursor.IsCompletedContinuationOf(observed))
+            var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed);
+            if (observed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
-            var kinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
-            return ReadOwnedTotals(conn, tx, contractId, cursor, kinds, ct);
+            return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct);
         }, token);
 
     internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)> PollOwnedTotalsAsync(
@@ -99,16 +98,19 @@ public static class SqlServerCostTotals
         SqlWriteFeedCursor? observed, IReadOnlySet<string>? kinds, CancellationToken token) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
+            var observationContinuesOwner = observed?.IsCompletedContinuationOf(owner) == true;
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                probeCursor: observed, probeKinds: kinds);
+                displayed: observationContinuesOwner ? null : owner,
+                probeCursor: observationContinuesOwner ? observed : null,
+                probeKinds: observationContinuesOwner ? kinds : null);
             var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                 (observed is null || checkpoint.Cursor.IsCompletedContinuationOf(observed))
-                ? ReadOwnedTotals(conn, tx, contractId, checkpoint.Cursor, checkpoint.EnabledKinds, ct) : null;
+                ? ReadOwnedTotals(conn, tx, contractId, checkpoint, ct) : null;
             return (Checkpoint: checkpoint, Data: data);
         }, token);
 
     private static OwnedTotals ReadOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
-        SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken ct)
+        SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct)
     {
         var summary = SqlServerCostSummary.Summary(conn, contractId, out var document, out var rules, ct,
             transaction: tx, rehearsalSchema: 32);
@@ -116,13 +118,13 @@ public static class SqlServerCostTotals
             throw new SqlWriteDependencyException("Документ итогов недоступен.");
         var totals = BuildTotals(conn, contractId, summary, document, rules, ct, tx);
         SqlTotalsArticleOriginal? original = null;
-        if (kinds.Contains(SqlTotalsArticleCommand.FixtureKind))
+        if (checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind))
         {
             try { original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, document.Kind, ct); }
             catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
         }
         ct.ThrowIfCancellationRequested();
-        return new OwnedTotals(totals, original, cursor, kinds);
+        return new OwnedTotals(totals, original, checkpoint.Cursor, checkpoint.EnabledKinds, checkpoint.HistoryLost);
     }
 
     // Caller supplies the summary from the same revision-checked read.

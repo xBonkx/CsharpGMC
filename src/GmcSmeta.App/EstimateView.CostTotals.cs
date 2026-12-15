@@ -238,22 +238,38 @@ public partial class EstimateView
 
     private void PublishScopedTotals(SqlServerCostTotals.OwnedTotals financial, SqlWriteFeedCursor owner, string revision)
     {
+        var visit = _totalsFeedVisit;
+        var load = _totalsLoadVersion;
+        var document = _estimate;
+        var observed = _totalsFeedObserved;
+        var original = _scopedTotalsGridOriginal;
+        var data = _costTotalsData;
+        bool PublicationCurrent() => !_detached && _visibleEstimateMode == "totals" &&
+            _totalsFeedVisit == visit && _totalsLoadVersion == load && _serverRevision == revision &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
+            ReferenceEquals(observed, _totalsFeedObserved) && ReferenceEquals(original, _scopedTotalsGridOriginal) &&
+            ReferenceEquals(data, _costTotalsData);
         _totalsRevision = "";
-        SyncTotalsEditAvailability();
-        _scopedTotalsGridOriginal = financial.Original;
-        _costTotalsData = financial.Totals;
-        _totalsSourceSummary = null;
         try
         {
+            SyncTotalsEditAvailability();
+            if (!PublicationCurrent()) return;
+            _scopedTotalsGridOriginal = original = financial.Original;
+            _costTotalsData = data = financial.Totals;
+            _totalsSourceSummary = null;
             TotalsShow(preserveRows: true);
+            if (!PublicationCurrent()) return;
+            if (financial.HistoryLost) ClearScopedEstimateHistory();
             _totalsFeedOwner = owner;
-            _totalsFeedObserved = financial.Cursor;
+            _totalsFeedObserved = observed = financial.Cursor;
             _totalsFeedKinds = financial.EnabledKinds;
             _totalsRevision = revision; // local publication generation, not a SQL CAS
             SyncTotalsEditAvailability();
+            if (financial.HistoryLost && PublicationCurrent()) UpdateUndoButtons();
         }
         catch (Exception ex)
         {
+            if (!PublicationCurrent()) return;
             _totalsRevision = "";
             _scopedTotalsGridOriginal = null;
             SyncTotalsEditAvailability();
