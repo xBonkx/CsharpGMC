@@ -342,6 +342,37 @@ public static partial class SqlServerActs
         }
     }
 
+    // Scoped flag-only route for the existing ordinary draft checkbox.
+    // Sums and allocation stay untouched; audit and change log stay in the
+    // same transaction as the single native column update.
+    internal static bool ApplySmrBySystem(SqlConnection conn,SqlTransaction tx,long actId,long contractId,bool bySystem)
+    {
+        using(var update=new SqlCommand(
+            "UPDATE a SET a.smr_by_system=@bySystem "+
+            "FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id "+
+            "WHERE a.id=@id AND a.contract_id=@cid AND a.signed=0 AND DATALENGTH(c.form)=0",conn,tx))
+        {
+            update.Parameters.Add("@bySystem",SqlDbType.Bit).Value=bySystem;
+            update.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
+            update.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
+            if(SqlDmlCount.Execute(update)!=1) return false;
+        }
+        using(var log=new SqlCommand(
+            "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) "+
+            "VALUES (@ts,@user,N'act',@id,N'edit',@details,@contract)",conn,tx))
+        {
+            log.Parameters.AddWithValue("@ts",DateTime.Now);
+            log.Parameters.AddWithValue("@user",ChangeLog.CurrentUser);
+            log.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
+            log.Parameters.Add("@details",SqlDbType.NVarChar,-1).Value=
+                "СМР по системам: "+(bySystem?"включено":"выключено");
+            log.Parameters.Add("@contract",SqlDbType.BigInt).Value=contractId;
+            if(SqlDmlCount.Execute(log)!=1)
+                throw new InvalidDataException("Запись журнала признака СМР по системам не подтверждена.");
+        }
+        return true;
+    }
+
     internal static void LogDraftEdit(SqlConnection conn,SqlTransaction tx,long actId,long contractId,ActDraftEdit edit)
     {
         using (var log=new SqlCommand(

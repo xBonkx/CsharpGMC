@@ -23,22 +23,26 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     private readonly SectionOriginal? sections;
     private readonly DiscountPolicy.ActDiscount? discount;
     private readonly KsSectionEditPolicy.Validated? allocation;
+    private readonly bool? bySystem;
     private readonly SqlWriteScopePlan scope;
 
     private SqlActAdjustmentCommand(string nonce,Original original,DiscountPolicy.ActDiscount? discount,
-        SectionOriginal? sections,KsSectionEditPolicy.Validated? allocation,Guid operation,Guid session)
+        SectionOriginal? sections,KsSectionEditPolicy.Validated? allocation,bool? bySystem,Guid operation,Guid session)
     {
-        if(!Guid.TryParseExact(nonce,"N",out _) || original.Identity.Signed ||
-            (discount is null)==(allocation is null)) throw new ArgumentException("Exact adjustment required.");
+        var modes=(discount is null?0:1)+(allocation is null?0:1)+(bySystem is null?0:1);
+        if(!Guid.TryParseExact(nonce,"N",out _) || original.Identity.Signed || modes!=1)
+            throw new ArgumentException("Exact adjustment required.");
         FixtureNonce=nonce; this.original=original; this.discount=discount; this.sections=sections; this.allocation=allocation;
+        this.bySystem=bySystem;
         if(original.LineCount<0 || string.IsNullOrEmpty(original.NativeLinesDigest) ||
             string.IsNullOrEmpty(original.ProtectedHeaderDigest))
             throw new ArgumentException("Exact adjustment line witness required.");
         var h=original.Identity; var n=original.Values;
         desired=discount is not null ? n with { Override=discount.Override,Cents=discount.ManualTotalCents,Percent=(double)discount.Percent } :
-            n with { Smr=h.SmrMode=="pos"?n.Smr:(double)allocation!.Smr,
-                Transport=(double)allocation!.Transport,BySystem=h.SmrMode=="pos"?n.BySystem:true,Json=allocation.Json };
-        Intent=new(operation,session,FixtureKind,Changes(original.ActId,n,desired,discount is not null),
+            allocation is not null ? n with { Smr=h.SmrMode=="pos"?n.Smr:(double)allocation.Smr,
+                Transport=(double)allocation.Transport,BySystem=h.SmrMode=="pos"?n.BySystem:true,Json=allocation.Json } :
+            n with { BySystem=bySystem!.Value };
+        Intent=new(operation,session,FixtureKind,Changes(original.ActId,n,desired,discount is not null,bySystem is not null),
             new SqlWriteExpectation[]
             {
                 new(new(SqlWriteEntity.Act,original.ActId,"adjustment_snapshot"),SqlWriteValue.From(
@@ -59,11 +63,12 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         scope=new(requests);
     }
 
-    private static SqlWriteChange[] Changes(long act,Native before,Native after,bool rate)
+    private static SqlWriteChange[] Changes(long act,Native before,Native after,bool rate,bool flagOnly=false)
     {
         SqlWriteChange C(string field,object a,object b)=>new(new(SqlWriteEntity.Act,act,field),SqlWriteValue.From(a),SqlWriteValue.From(b));
         return rate?[C("discount_override",before.Override,after.Override),C("manual_total_cents",before.Cents,after.Cents),
             C("discount_percent",before.Percent,after.Percent)]:
+            flagOnly?[C("smr_by_system",before.BySystem,after.BySystem)]:
             [C("smr_amount",before.Smr,after.Smr),C("transport_amount",before.Transport,after.Transport),
              C("smr_by_system",before.BySystem,after.BySystem),C("section_amounts_json",before.Json,after.Json)];
     }
@@ -209,10 +214,24 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         },default);
 
     internal static SqlActAdjustmentCommand Discount(string nonce,Original original,string mode,decimal? value,Guid operation,Guid session)=>
-        new(nonce,original,DiscountPolicy.Normalize(mode,value,Rate(original.Values.ContractRate)),null,null,operation,session);
+        new(nonce,original,DiscountPolicy.Normalize(mode,value,Rate(original.Values.ContractRate)),null,null,null,operation,session);
     internal static SqlActAdjustmentCommand Sections(string nonce,SectionOriginal original,KsActAllocation.SectionAmounts amounts,
         Guid operation,Guid session)=>
-        new(nonce,original.Basis,null,original,SqlServerActs.ValidateSections(original.Sections,amounts),operation,session);
+        new(nonce,original.Basis,null,original,SqlServerActs.ValidateSections(original.Sections,amounts),null,operation,session);
+    // Only the existing ordinary draft flag is admitted here. Manual section
+    // allocation owns the flag (ApplySections forces it on), and special/stage
+    // forms keep their existing routes open in R06.03/R06.05.
+    internal static SqlActAdjustmentCommand BySystem(string nonce,Original original,bool value,Guid operation,Guid session)
+    {
+        var h=original.Identity;
+        if(h.Form.Length!=0 || h.SpecialForm is not null)
+            throw new SqlWriteDependencyException("Особая форма КС не допускает отдельный ввод признака СМР по системам.");
+        if(h.SectionJson.Length!=0)
+            throw new SqlWriteDependencyException("Ручная разбивка КС уже определяет распределение СМР по системам.");
+        if(h.SmrBySystem==value)
+            throw new SqlWriteDependencyException("Признак СМР по системам уже имеет это значение.");
+        return new(nonce,original,null,null,null,value,operation,session);
+    }
 
     private static decimal Rate(double value)=>decimal.Parse(value.ToString("R",System.Globalization.CultureInfo.InvariantCulture),
         System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture);
@@ -236,15 +255,20 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             if(!SqlServerActs.ApplyDiscount(conn,tx,act,h.ContractId,new(n.Override,n.Cents,Rate(n.Percent)),discount))
                 throw new SqlWriteDependencyException("Корректировка не подтверждена.");
         }
-        else
+        else if(allocation is not null)
         {
             var snapshot=SqlServerActs.ReadSchema31Sections(conn,tx,act,"",scoped:true);
             if(snapshot.ContractId!=h.ContractId || !snapshot.Supported || snapshot.Locked || snapshot.Signed ||
                 SqlActSignatureCommand.Digest(snapshot)!=sections!.Digest)
                 throw new SqlWriteDependencyException("Остатки или разбивка КС изменились.");
-            var validated=SqlServerActs.ValidateSections(snapshot,allocation!.Amounts);
+            var validated=SqlServerActs.ValidateSections(snapshot,allocation.Amounts);
             if(validated.Json!=allocation.Json || !SqlServerActs.ApplySections(conn,tx,snapshot,validated))
                 throw new SqlWriteDependencyException("Разбивка не подтверждена.");
+        }
+        else
+        {
+            if(!SqlServerActs.ApplySmrBySystem(conn,tx,act,h.ContractId,desired.BySystem))
+                throw new SqlWriteDependencyException("Признак СМР по системам не подтверждён.");
         }
         // DML/audit triggers can change an untargeted legal field or amount.
         // Confirm the same legal basis, allowing only the intended native
@@ -257,7 +281,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,original.LineCount));
         RequirePersistedHeader(original.ProtectedHeaderDigest,
             ReadProtectedHeader(conn,tx,persisted.Identity,act,out _));
-        return new(intent,Changes(act,n,actual,discount is not null)
+        return new(intent,Changes(act,n,actual,discount is not null,bySystem is not null)
             .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
     }
 

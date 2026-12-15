@@ -472,7 +472,9 @@ public partial class ActsEditorView : UserControl
             SmrInput.IsEnabled = !_signed && !_contractLocked && !_isPosSmr && !manualSections;
             TrInput.IsEnabled = !_signed && !_contractLocked && !manualSections;
             PnrInput.IsEnabled = !_signed && !_contractLocked;
-            SmrBySystemCheck.IsEnabled = !_signed && !_contractLocked && !manualSections;
+            SmrBySystemCheck.IsEnabled = !_signed && !_contractLocked && !manualSections &&
+                (_scopedReadNonce is null || (_scopedInputs?.Adjustment is not null &&
+                    _scopedInputs.Adjustment.Identity.Form.Length==0));
             var adjustmentAvailable=SqlSchemaCompatibility.Schema31WritesAllowed(_connectionString)&&_details?.SupportsAdjustment==true;
             ActDiscountMenuItem.Visibility=SectionAmountsMenuItem.Visibility=adjustmentAvailable?Visibility.Visible:Visibility.Collapsed;
             ActDiscountMenuItem.IsEnabled=SectionAmountsMenuItem.IsEnabled=adjustmentAvailable&&!_signed&&!_contractLocked;
@@ -1730,6 +1732,29 @@ public partial class ActsEditorView : UserControl
         if(!string.IsNullOrEmpty(_details.SectionAmountsJson))return;
         var value = SmrBySystemCheck.IsChecked == true;
         if (value == _details.SmrBySystem) return;
+        if (target.ScopedNonce is { } nonce)
+        {
+            var basis = _scopedInputs?.Adjustment;
+            if (basis is null || !ScopedAdjustmentCanSubmit || !IsCurrentReadCommand(target) ||
+                !ReferenceEquals(basis, _scopedInputs?.Adjustment) ||
+                basis.Identity.Form.Length != 0 || basis.Identity.SectionJson.Length != 0)
+            {
+                SmrBySystemCheck.IsChecked = _details.SmrBySystem;
+                return;
+            }
+            try
+            {
+                var command = SqlActAdjustmentCommand.BySystem(nonce, basis, value, Guid.NewGuid(), _scopedSession);
+                await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent, command),
+                    "СМР по системам: " + (value ? "включено" : "выключено"));
+            }
+            catch (Exception ex)
+            {
+                SmrBySystemCheck.IsChecked = _details.SmrBySystem;
+                SetStatus(ex.Message, true);
+            }
+            return;
+        }
         try
         {
             var edit = new SqlServerActs.ActDraftEdit(_details.Number, _details.Date, _details.PeriodFrom,
