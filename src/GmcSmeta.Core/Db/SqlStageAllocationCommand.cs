@@ -54,6 +54,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     private readonly long[] removedPhysicalIds;
     private readonly OwnedSectionRemoval[] pruneSections;
     private Original? confirmedReadback;
+    private long[]? confirmedRemovedSections;
 
     private SqlStageAllocationCommand(string nonce, Original original, IEnumerable<Input> requested,
         Guid operation, Guid session, IReadOnlyList<OwnedSectionRemoval>? prune = null)
@@ -220,7 +221,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 var path = InPlaceSectionEvidence(snapshot, row, x);
                 return new { x.StageId, path.SourceSection, path.SourceParent, path.TargetSection, path.TargetParent };
             }).ToArray();
-        // Keep the existing request fingerprint for structural allocation routes.
+        // Only structural requests add the complete path digest. Existing
+        // in-place requests keep their narrow section-edge witness.
         return inPlaceSections.Length == 0 ? SqlActSignatureCommand.Digest(existing) :
             SqlActSignatureCommand.Digest(new { Existing = existing, InPlaceSections = inPlaceSections });
     }
@@ -669,21 +671,23 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 }
             }
         }
-        VerifySectionTransitions(current, after, inputs, pruneSections);
+        var removedSections = VerifySectionTransitions(current, after, inputs, pruneSections);
         SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds);
-        SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx, pruneSections);
+        SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx, removedSections);
         var receipt = new SqlWriteReceipt(intent, applied);
         // A private post-DML original becomes usable only with the exact
         // confirmed receipt. Never substitute a later database snapshot.
         confirmedReadback = after;
+        confirmedRemovedSections = removedSections;
         return receipt;
     }
 
-    private static void VerifySectionTransitions(Original before, Original after,
+    private static long[] VerifySectionTransitions(Original before, Original after,
         IReadOnlyList<Input> requested, IReadOnlyList<OwnedSectionRemoval> prune)
     {
         var rows = before.Rows.ToDictionary(r => r.Id);
         var explicitlyRemoved = prune.Select(s => (s.StageId, s.SourceSystem)).ToHashSet();
+        var removed = new List<long>();
         var mayCreate = new HashSet<(long, long)>();
         var mayInlineRemove = new HashSet<(long, long)>();
         var required = new HashSet<(long, long)>();
@@ -713,6 +717,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             {
                 if (old is null || saved is not null)
                     throw new InvalidDataException("Собственный раздел не удалён при отмене.");
+                removed.Add(old.Id);
             }
             else if (old is not null && saved is not null)
             {
@@ -724,11 +729,17 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 if (!mayCreate.Contains(key) || !CanonicalCopy(after, key.Contract, key.Source))
                     throw new InvalidDataException("Создан неожиданный раздел этапа.");
             }
-            else if (old is not null && (!mayInlineRemove.Contains(key) || required.Contains(key)))
-                throw new InvalidDataException("Удалён неожиданный раздел этапа.");
+            else if (old is not null)
+            {
+                if (!mayInlineRemove.Contains(key) || required.Contains(key) ||
+                    old.Smr is not null || !CanonicalCopy(before, key.Contract, key.Source))
+                    throw new InvalidDataException("Удалён неожиданный раздел этапа.");
+                removed.Add(old.Id);
+            }
         }
         if (required.Any(key => after.SectionFor(key.Item1, key.Item2) is null))
             throw new InvalidDataException("Не подтверждён полный путь раздела этапа.");
+        return removed.OrderBy(id => id).ToArray();
     }
 
     // The full transaction receipt includes native root and component values.
@@ -742,7 +753,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var before = original.Rows.ToDictionary(r => r.Id);
         var committed = confirmedReadback?.Rows.ToDictionary(r => r.Id);
         SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds, token);
-        SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx, pruneSections, token);
+        SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx,
+            confirmedRemovedSections ?? pruneSections.Select(s => s.Section.Id).ToArray(), token);
         if (pruneSections.Any(s => current.SectionFor(s.StageId, s.SourceSystem) is not null))
             throw new SqlWriteDependencyException("Связь собственного удалённого раздела уже изменилась.");
         var values = new Dictionary<SqlWriteTarget, SqlWriteValue>();
@@ -789,7 +801,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     internal sealed record ReadbackCell(long StageId, long SourceId, IReadOnlyList<long> NativeSourceIds,
         IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Expected,
         IReadOnlyDictionary<long, long>? DestinationIds,
-        IReadOnlyList<long> RemovedPhysicalIds)
+        IReadOnlyList<long> RemovedPhysicalIds,
+        IReadOnlyList<long> RemovedPhysicalSectionIds)
     {
         internal bool Matches(Original current, bool requireNativeIdentity = false)
         {
@@ -824,7 +837,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         return new(input.StageId, input.SourceId,
             original.Rows.Single(r => r.Id == input.SourceId).Source.Select(n => n.Id).ToArray(),
             receipt.Changes.ToDictionary(c => c.Target, c => c.After), destinationIds,
-            removedPhysicalIds);
+            removedPhysicalIds, confirmedRemovedSections ?? pruneSections.Select(s => s.Section.Id).ToArray());
     }
 
     internal static bool VerifyReadbackCells(SqlConnection conn, SqlTransaction tx, long fullId,
@@ -848,6 +861,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 var current = Read(conn, tx, fullId, stages, roots.OrderBy(id => id).ToArray(), token);
                 SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx,
                     batch.SelectMany(cell => cell.RemovedPhysicalIds).Distinct().ToArray(), token);
+                SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx,
+                    batch.SelectMany(cell => cell.RemovedPhysicalSectionIds).Distinct().ToArray(), token);
                 return batch.All(cell => cell.Matches(current));
             }
             foreach (var row in group)
