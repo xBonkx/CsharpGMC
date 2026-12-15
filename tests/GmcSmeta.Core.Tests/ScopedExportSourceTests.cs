@@ -66,7 +66,9 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("ProcurementRequestPlanner.ReadReport(connectionString, contractId,", source);
         Assert.Contains("ProcurementRequestPlanner.ReportKind.Control", source);
         var pane = Source("ProcurementPane.Exports.cs");
-        Assert.Contains("if (_controlExportBusy || !IsLoaded) return;", pane);
+        Assert.Contains("if (_controlExportBusy || !BuyReadAdmissionCurrent || !IsLoaded) return;", pane);
+        Assert.Contains("dialog.ShowDialog(Window.GetWindow(this)) != true || !IsCurrent()", pane);
+        Assert.Contains("nonce is null ? LegacyBuyAdmissionCurrent : ScopedBuyReportReady", pane);
         Assert.Contains("if (!IsCurrent()) return;", pane);
         Assert.Contains("finally { _controlExportBusy = false; }", pane);
     }
