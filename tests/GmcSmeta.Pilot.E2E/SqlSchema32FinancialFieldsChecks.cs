@@ -377,8 +377,21 @@ internal static class SqlSchema32FinancialFieldsChecks
             }
             using(var changeForm=new SqlCommand("UPDATE dbo.contracts SET form=@form WHERE id=@id",conn,tx))
             {
-                changeForm.Parameters.Add("@form",SqlDbType.NVarChar,16).Value=form;
+                var formParameter=changeForm.Parameters.Add("@form",SqlDbType.NVarChar,16);
                 changeForm.Parameters.Add("@id",SqlDbType.BigInt).Value=linkedKs.Annex;
+                if(form=="dns")
+                {
+                    // Isolate padding from the KS-3 metadata exclusions below.
+                    var draftId=annexBefore.Acts.First(a=>!a.Signed).Id;
+                    var ordinary=SqlActChargeOriginal.Read(conn,tx,linkedKs.Annex,draftId,
+                        SqlActChargeField.Pnr,allowExtras:true);
+                    Check(ordinary.Identity.Form.Length==0,"Expected a native empty form before the padding probe.");
+                    formParameter.Value=" ";
+                    Check(changeForm.ExecuteNonQuery()==1,"Missing whitespace-form fixture.");
+                    Refuse<SqlWriteDependencyException>(()=>SqlActChargeOriginal.Read(conn,tx,
+                        linkedKs.Annex,draftId,SqlActChargeField.Pnr,allowExtras:true));
+                }
+                formParameter.Value=form;
                 Check(changeForm.ExecuteNonQuery()==1,"Missing special-form fixture.");
             }
             var owner=annexBefore.Original.LegalOwner!;
