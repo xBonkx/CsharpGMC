@@ -1,3 +1,5 @@
+15.12.2026 — R57.06 PARTIAL: исправлена история подтверждённых Undo/Redo в EstimateView, единая матрица R51.03 сохранена. Остаток: 67 R-ID, 288 микро-ID, 20 проходов R64. Сборка/SQL/WPF не выполнялись. [Доказательства](docs/SQL_CONCURRENCY_UNDO_20261213.md).
+
 15.12.2026 — **IN PROGRESS / ЗАНЯТО R37.01–R37.02**: indent/outdent, проверка штатного UI, точного родителя/порядка/циклов, inverse и регрессий. Ветка `s01/r37-01-02-indent-outdent-owner-1215`; область: EstimateView.ScopedIndent.cs, EstimateView.Sections.cs, SqlPositionIndentCommand и адресные тесты. Другим агентам не брать эти микро-ID до записи результата.
 
 15.12.2026 — R50.04: завершена статическая инвентаризация структуры/юридических операций и справочников, без изменения writers. Остаток: 67 R-ID, 293 микро-ID, 20 проходов R64. R50.06/.07 и runtime открыты. [Доказательства](docs/S1_PROCUREMENT_STRUCTURE_COVERAGE_20261213.md).

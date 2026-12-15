@@ -55,8 +55,7 @@ public partial class EstimateView
         // the same irreversible lifecycle barrier as its active owner.
         if (CanTransferDocument)
         {
-            _scopedUndo.Clear();
-            _scopedRedo.Clear();
+            ClearScopedEstimateHistory();
             _publishedEstimateRevision = "";
             UpdateUndoButtons();
         }
@@ -359,38 +358,47 @@ public partial class EstimateView
     private void RecordScopedFinancialHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult confirmed,
         int direction, bool stageBurst = false, bool cellBurst = false)
     {
+        var receipt = SqlWriteReceipt.RequireConfirmed(_scopedSession, prepared.Intent, confirmed);
         if (cellBurst)
         {
             _scopedCellReadbackEpoch = prepared.Intent.ProtocolEpoch;
-            foreach (var change in confirmed.Receipt!.Changes)
+            foreach (var change in receipt.Changes)
                 _scopedCellReadbacks[change.Target] = change;
         }
         else if (stageBurst)
         {
-            var cell = ((SqlStageAllocationCommand)prepared.Adapter).DescribeSingleCellReadback(confirmed.Receipt!);
+            var cell = ((SqlStageAllocationCommand)prepared.Adapter).DescribeSingleCellReadback(receipt);
             _scopedStageReadbacks[(cell.StageId, cell.SourceId)] = cell;
         }
-        else _scopedConfirmedReadback = (prepared, confirmed.Receipt!);
-        // Discard changes only a separate trash snapshot, not any live
-        // estimate field. Keep the existing local edit history intact.
-        if (prepared.Adapter is SqlTrashForgetCommand ||
-            prepared.Adapter is SqlStandaloneTrashRestoreCommand restored && !restored.AffectsLiveContract(_contractId) ||
-            prepared.Adapter is SqlStageRestoreCommand stage && !stage.AffectsLiveContract(_contractId)) return;
-        if (!confirmed.Receipt!.Changes.Any(c => !c.Before.Equals(c.After))) return;
+        else _scopedConfirmedReadback = (prepared, receipt);
+        // A separate trash snapshot cannot invalidate the live document history.
+        if (IsScopedHistoryNeutral(prepared.Adapter) ||
+            !receipt.Changes.Any(c => !c.Before.Equals(c.After))) return;
+        // An Undo/Redo can itself lose the transaction-local postimage on journal
+        // reconciliation. Test the inverse factory in BOTH directions before
+        // moving a step to another stack; an acknowledged write is still saved.
+        if (!(prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
+                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
+                CanReverseScopedStage(prepared, confirmed)))
+        {
+            ClearScopedEstimateHistory();
+            return;
+        }
         if (direction != 0)
         {
             var source = direction < 0 ? _scopedUndo : _scopedRedo;
+            if (source.Count == 0)
+            {
+                ClearScopedEstimateHistory();
+                return;
+            }
             source.RemoveAt(source.Count - 1);
             Append(direction < 0 ? _scopedRedo : _scopedUndo);
         }
         else
         {
             _scopedRedo.Clear();
-            if (prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
-                SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
-                CanReverseScopedStage(prepared, confirmed))
-                Append(_scopedUndo);
-            else _scopedUndo.Clear(); // explicit irreversible financial barrier
+            Append(_scopedUndo);
         }
 
         void Append(List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> history)
@@ -398,6 +406,17 @@ public partial class EstimateView
             history.Add((prepared, confirmed));
             if (history.Count > UndoManager.MaxSteps) history.RemoveAt(0);
         }
+    }
+
+    private bool IsScopedHistoryNeutral(ISqlWriteAdapter adapter) =>
+        adapter is SqlTrashForgetCommand ||
+        adapter is SqlStandaloneTrashRestoreCommand restored && !restored.AffectsLiveContract(_contractId) ||
+        adapter is SqlStageRestoreCommand stage && !stage.AffectsLiveContract(_contractId);
+
+    private void ClearScopedEstimateHistory()
+    {
+        _scopedUndo.Clear();
+        _scopedRedo.Clear();
     }
 
     // Only reconcile the original operation, never submit it again.
@@ -597,26 +616,14 @@ public partial class EstimateView
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
             if (!matches)
-            {
-                _saveError = "Ячейки подтверждены журналом, но текущие данные отличаются. Обновите документ.";
-                _saveAwaitingReadback = true;
-                _serverConflict = true;
-                SetStatus(_saveError, true);
-                return false;
-            }
+                return RejectScopedHistoryReadback("Ячейки подтверждены журналом, но текущие данные отличаются. Обновите документ.");
         }
         if (_scopedStageReadbacks.Count != 0)
         {
             var matches = scopedContinuation && loaded.StageBurstReadback == true;
             _scopedStageReadbacks.Clear();
             if (!matches)
-            {
-                _saveError = "Записи этапов подтверждены журналом, но текущие данные отличаются. Обновите документ.";
-                _saveAwaitingReadback = true;
-                _serverConflict = true;
-                SetStatus(_saveError, true);
-                return false;
-            }
+                return RejectScopedHistoryReadback("Записи этапов подтверждены журналом, но текущие данные отличаются. Обновите документ.");
         }
         if (_scopedConfirmedReadback is not { } pending) return true;
         bool Matches(SqlWriteAppliedChange change)
@@ -655,9 +662,19 @@ public partial class EstimateView
         }
         // The receipt still proves the original commit. A later peer change
         // or missing authoritative target is not a reason to replay it.
-        _saveError = "Запись подтверждена журналом, но текущие данные отличаются. Обновите документ.";
+        return RejectScopedHistoryReadback("Запись подтверждена журналом, но текущие данные отличаются. Обновите документ.",
+            clearHistory: !IsScopedHistoryNeutral(pending.Command.Adapter));
+    }
+
+    private bool RejectScopedHistoryReadback(string message, bool clearHistory = true)
+    {
+        // Do not offer an inverse of a superseded or unproved publication.
+        // An unrelated peer edit that leaves all our targets intact is not a barrier.
+        if (clearHistory) ClearScopedEstimateHistory();
+        _saveError = message;
         _saveAwaitingReadback = true;
         _serverConflict = true;
+        UpdateUndoButtons();
         SetStatus(_saveError, true);
         return false;
     }
