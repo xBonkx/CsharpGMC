@@ -237,6 +237,28 @@ internal static class SummaryRowSequenceChecks
         Equal(Build(Input(appended) with { CachedKpGroups = cached.KpGroups }), Build(Input(appended)));
         var reordered = next with { Rows = new[] { next.Rows[1], next.Rows[0], next.Rows[2], next.Rows[3] } };
         Equal(Build(Input(reordered) with { CachedKpGroups = cached.KpGroups }), Build(Input(reordered)));
+        // Display grouping must not become an alternative financial ledger.
+        // Fractional common expenses and the canonical position breakdown
+        // remain unchanged across sorting, grouping, collapse and filters.
+        var fractional = data with
+        {
+            Rows = data.Rows.Append(Make(5, 2, "Д", 0.006m, 0.015m)).ToArray(),
+            Extra = data.Extra.Concat(new[] { (Name: "Прочее", Cost: 0.004m, Sell: 0m, Kind: "other") }).ToArray()
+        };
+        var canonical = fractional.Amounts;
+        foreach (var mode in new[] { "kp", "same", "sup" })
+        {
+            var view = Build(Input(fractional) with { Mode = mode, Sort = "cost", CollapsedSystems = new() { 1 } });
+            var total = view.Rows.Single(r => r.Kind == "total");
+            Require(view.MCost == canonical.MaterialCost && view.MSell == canonical.MaterialSell &&
+                view.WCost == canonical.WorkCost && view.WSell == canonical.WorkSell &&
+                total.TotalCostText == GmcSmeta.Core.Money.Format(canonical.TotalCost) &&
+                total.TotalSellText == GmcSmeta.Core.Money.Format(canonical.PositionSell),
+                "Unfiltered grouped summary differs from canonical financial totals.");
+        }
+        var filteredMoney = Build(Input(fractional) with { SystemIds = new() { 1 } });
+        Require(filteredMoney.Filtered && filteredMoney.MCost == fractional.Rows.Where(r => r.SystemId == 1).Sum(r => r.MCost),
+            "Canonical document total must not replace the filtered subtotal.");
     }
 
     private static IEnumerable<Row> ThrowOnEnumeration()
