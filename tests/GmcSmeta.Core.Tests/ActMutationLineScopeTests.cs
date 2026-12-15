@@ -115,6 +115,14 @@ public sealed class ActMutationLineScopeTests
         Assert.Equal("{\"vat_top\":true,\"round_rows\":false}",
             SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns",
                 "{\"vat_top\":true,\"round_rows\":false}",20d,true).Rules);
+
+        // Native NVARCHAR budgets count UTF-16 code units, including spaces,
+        // not characters after trimming or supplementary-character folding.
+        const string unicodeRules="{\"note\":\"\uD83D\uDE00\"}";
+        var boundary=unicodeRules+new string(' ',SqlWriteBinaryCodec.MaxTextLength-unicodeRules.Length);
+        Assert.Same(boundary,SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns",boundary,20d,true).Rules);
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlActChargeOriginal.RequireSpecialForm("dns",7,"dns",boundary+" ",20d,true));
     }
 
 }
