@@ -271,6 +271,18 @@ public sealed class SqlStageAllocationBatchBudgetTests
         Assert.Equal(SqlWriteValue.From(2d), finalQuantity.Expected);
         Assert.Equal(SqlWriteValue.From(5d), finalQuantity.Desired);
 
+        // Both existing removal routes must also support the full planner bound
+        // in one intent. No per-root commits or inferred physical IDs.
+        var clearIntent = SqlStageAllocationCommand.CreateClearOwnedSchema32(Guid.NewGuid().ToString("N"),
+            original, stage, Guid.NewGuid(), Guid.NewGuid())!.Intent;
+        var returnIntent = SqlStageAllocationCommand.CreateBatchOwnedSchema32(Guid.NewGuid().ToString("N"),
+            original, StageBatchPlanner.Action.ReturnSelected, null, Guid.NewGuid(), Guid.NewGuid())!.Intent;
+        Assert.Equal(4 * count, clearIntent.Changes.Count);
+        Assert.Equal(clearIntent.Changes, returnIntent.Changes);
+        Assert.All(clearIntent.Changes, change => Assert.Equal(SqlWriteValue.From(null), change.Desired));
+        Assert.InRange(clearIntent.EncodedPayloadBytes, 1, SqlWriteBinaryCodec.MaxPayloadBytes);
+        Assert.InRange(returnIntent.EncodedPayloadBytes, 1, SqlWriteBinaryCodec.MaxPayloadBytes);
+
         var deletions = rows.Select(r => new SqlStageAllocationCommand.Edit(r,
             new(stage, r.Id, 0m, Inline: false))).ToArray();
         using var removal = new SqlCommand();
