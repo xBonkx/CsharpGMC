@@ -235,7 +235,7 @@ public partial class ProcurementPane : UserControl
         !_needsReloadAfterAttach && _snapshotDay == DateTime.Today && !string.IsNullOrWhiteSpace(_revision);
     private bool CanStartOperation => CanStartReadOperation && _snapshotCanWrite;
     internal bool HasCacheActivity => _batchBusy || _pendingScopedBuy is not null ||
-        GridEditInteraction.HasPendingEdit(BuyGrid);
+        GridEditInteraction.HasLayoutBlockingEdit(BuyGrid);
 
     // Closing must never commit a grid cell or dispatch an unknown write.
     // The operator can finish/cancel input in the still-live window, or use
@@ -560,7 +560,7 @@ public partial class ProcurementPane : UserControl
         {
             _categoryDispatchQueued = false;
             if (!IsLoaded || attachment != _attachmentGeneration || !_categoryRefreshPending || _batchBusy) return;
-            if (BuyGrid.ItemsSource is ListCollectionView { IsEditingItem: true })
+            if (GridEditInteraction.HasLayoutBlockingEdit(BuyGrid))
             {
                 if (!finishEdit) return;
                 if (!BuyGrid.CommitEdit(DataGridEditingUnit.Cell, true))
@@ -570,7 +570,7 @@ public partial class ProcurementPane : UserControl
                 }
                 // A real cell change starts an operation that owns row commit
                 // and authoritative readback. Do not commit twice or replace its view.
-                if (_batchBusy) return;
+                if (_batchBusy || GridEditInteraction.EditingCellContent(BuyGrid) is not null) return;
                 if (!BuyGrid.CommitEdit(DataGridEditingUnit.Row, true))
                 {
                     SetStatus("Завершите редактирование строки. Выбранный фильтр будет применён после сохранения.");
@@ -898,7 +898,7 @@ public partial class ProcurementPane : UserControl
     internal void RefreshOnTabReturn()
     {
         if (!IsLoaded || !IsVisible || _batchBusy || _ordinaryReloadCancellation is not null ||
-            GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+            GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;
         if (ResumeScopedBuyPending()) return;
         _ = TryReloadAsync(allowUnchanged: true, requiredReadback: false);
     }
@@ -908,7 +908,7 @@ public partial class ProcurementPane : UserControl
 
     private async Task RefreshBuyExplicitAsync()
     {
-        if (!IsLoaded || !IsVisible || _batchBusy || GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+        if (!IsLoaded || !IsVisible || _batchBusy || GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;
         if (_pendingScopedBuy is not null)
         {
             await RecoverScopedBuyAsync();
@@ -954,6 +954,13 @@ public partial class ProcurementPane : UserControl
 
     private void BuyGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        // Collection and selection callbacks run synchronously during publication.
+        // Do not admit a new editor against a partly rebound snapshot.
+        if (_applyingBuySnapshot || _restoringBuySelection)
+        {
+            e.Cancel = true;
+            return;
+        }
         _buyEditSnapshot = null;
         if (!(CanStartOperation || CanEditQueuedBuyCells || CanStartScopedBuyCell || CanStartLinkedNoteCell) ||
             e.Row.Item is not ProcurementPreviewRow row || !CurrentBuyingRow(row) || row.SnapshotRow is null)
