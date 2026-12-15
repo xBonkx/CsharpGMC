@@ -21,7 +21,7 @@ public partial class EstimateView
     private sealed record ScopedFinancialPending(SqlWritePreparedCommand Command, CellEditRecoveryLedger.Attempt Recovery,
         int Direction, bool StageBurst = false, bool CellBurst = false);
     private readonly Dictionary<(long Stage, long Source), SqlStageAllocationCommand.ReadbackCell> _scopedStageReadbacks = new();
-    private readonly Dictionary<SqlWriteTarget, SqlWriteAppliedChange> _scopedCellReadbacks = new();
+    private readonly Dictionary<SqlWriteTarget, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> _scopedCellReadbacks = new();
     private Guid? _scopedCellReadbackEpoch;
     private ScopedFinancialPending? _scopedUnresolved;
     private readonly Guid _scopedSession = Guid.NewGuid();
@@ -393,8 +393,11 @@ public partial class EstimateView
         if (cellBurst)
         {
             _scopedCellReadbackEpoch = prepared.Intent.ProtocolEpoch;
-            foreach (var change in receipt.Changes)
-                _scopedCellReadbacks[change.Target] = change;
+            // A burst admits single logical cells only. Keep the latest receipt
+            // per cell (a numeric cell includes both scalar and formula evidence).
+            // Reuse the adapter's identity-aware proof instead of comparing only
+            // target values: a peer may move/rename the row after our COMMIT.
+            _scopedCellReadbacks[receipt.Changes[0].Target] = (prepared.Adapter, receipt);
         }
         else if (stageBurst)
         {
@@ -666,7 +669,10 @@ public partial class EstimateView
         if (_scopedCellReadbacks.Count != 0)
         {
             var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
-                _scopedCellReadbacks.Values.All(change => loaded.Cells?.Matches(change) == true);
+                loaded.Cells is { } cells && _scopedCellReadbacks.Values.All(cell =>
+                    cell.Adapter is SqlPurchasePriceKeyCommand number
+                        ? number.MatchesOwnedReadback(cell.Receipt, cells.Numbers)
+                        : cell.Receipt.Changes.All(cells.Matches));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
             if (!matches)
