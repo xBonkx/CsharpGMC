@@ -94,6 +94,14 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("Workspace.ReadScopedObjectNavigation(conn, tx, o.Id, null, cursor, ct, mode)", cards);
         Assert.Contains("restored is { Cards: not null }", cards);
         var shellTrash = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.Trash.cs"));
+        var closeStart = shellTrash.IndexOf("private void GuardShellTrashClose(", StringComparison.Ordinal);
+        var closeEnd = shellTrash.IndexOf("private async Task OpenOwnedShellTrashAsync", closeStart, StringComparison.Ordinal);
+        Assert.True(closeStart >= 0 && closeEnd > closeStart);
+        var closeGuard = shellTrash[closeStart..closeEnd];
+        Assert.Contains("if (!_shellTrashBusy && _shellTrashPending is null) return;", closeGuard);
+        Assert.Contains("e.Cancel = true;", closeGuard);
+        Assert.DoesNotContain("MessageBox.Show", closeGuard);
+        Assert.DoesNotContain("ReconcileOwnedSchema32", closeGuard);
         Assert.Contains("new TrashWindow(connection, nonce, 0, cursor.ProtocolEpoch)", shellTrash);
         Assert.Contains("reservation = _shellTrashOrder.Reserve();", shellTrash);
         Assert.Contains("queue.EnqueueScoped(prepared, reservation)", shellTrash);
