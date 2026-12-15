@@ -185,6 +185,7 @@ public sealed class SqlWriteClientAdmissionTests
         var transport = source[transportStart..transportEnd];
         Assert.Contains("ConnectRetryCount = 0", transport);
         Assert.Contains("Pooling = false", transport);
+        Assert.Contains("Enlist = false", transport);
         Assert.True(transport.IndexOf("RequireOwnedFixtureTarget(connectionString, nonce)", StringComparison.Ordinal) <
             transport.IndexOf("conn.Open()", StringComparison.Ordinal));
         Assert.Contains("conn.Open(); RequireScopedPilot(conn);", transport);
@@ -337,13 +338,18 @@ public sealed class SqlWriteClientAdmissionTests
     [InlineData("uSeR iNsTaNcE=true;")]
     [InlineData("Application Intent=ReadOnly;")]
     [InlineData("ApplicationIntent=ReadOnly;")]
-    public void OwnedSnapshotReconnectRejectsAlternateServerBeforeTransport(string option)
+    [InlineData("MultipleActiveResultSets=True;")]
+    [InlineData("mUlTiPlEaCtIvErEsUlTsEtS=true;")]
+    public void OwnedSnapshotReconnectRejectsUnsafeConnectionOptionsBeforeTransport(string option)
     {
         const string nonce = "90abcdef1234567890abcdef12345678";
         const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_90abcdef1234;Integrated Security=True;";
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs + "MultipleActiveResultSets=False;", nonce);
         Assert.Throws<InvalidOperationException>(() =>
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs + option, nonce));
+        Assert.Throws<InvalidOperationException>(() =>
+            SqlWorkspaceStartupAdmission.RequireTarget(cs + option, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, Guid.NewGuid()));
     }
 
     [Theory]
