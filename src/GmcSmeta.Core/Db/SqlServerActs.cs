@@ -181,14 +181,16 @@ public static partial class SqlServerActs
         return (lines, available);
     }
 
+    internal const string ClosedByActsQuery =
+        "SELECT al.position_id, al.qty FROM dbo.act_lines al " +
+        "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid AND a.id != @exclude";
+
     /// <summary>Закрыто другими актами (acts.closed_by_acts): {позиция: Σ количеств}.</summary>
     public static Dictionary<long, decimal> ClosedByActs(SqlConnection conn, long contractId, long excludeActId,
         SqlTransaction? transaction = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand(
-            "SELECT al.position_id, al.qty FROM dbo.act_lines al " +
-            "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid AND a.id != @exclude", conn, transaction);
+        using var cmd = new SqlCommand(ClosedByActsQuery, conn, transaction);
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@exclude", SqlDbType.BigInt).Value = excludeActId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
