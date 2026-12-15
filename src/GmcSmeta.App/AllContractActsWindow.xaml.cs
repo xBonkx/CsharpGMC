@@ -322,6 +322,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 incompleteOwnedBind = true;
                 _scope = null;
                 _scopedBasis=null; _scopedCursor=null; _scopedGroupEnabled=false;
+                _scopedOverviewFeedCursor=observedCursor ?? displayedCursor;
                 _scopedOverviewFeedKinds=null;
             }
             else _scope = scope;
@@ -344,8 +345,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
-            // Ordinary hidden reads are cancelled; the authoritative old tree remains
-            // until the next visible refresh. Group write readback is not cancelled.
+            // Ordinary hidden reads are cancelled. An incomplete owned rebind
+            // stays revoked until the next full refresh. Group write readback is not cancelled.
         }
         catch (Exception ex)
         {
@@ -391,7 +392,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 {
                     if (!_mutating && _refreshRequested)
                         ReplayRefreshRequest();
-                    else if (completed is bool success)
+                    else if (completed is bool success && !token.IsCancellationRequested &&
+                        ReferenceEquals(launchCursor, OwnedLaunchCursor?.Invoke()))
                         OverviewReadCompleted?.Invoke(this, success);
                 }
             }
