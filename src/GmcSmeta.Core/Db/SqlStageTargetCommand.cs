@@ -325,15 +325,17 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     internal static SqlStageTargetCommand CreateDirectArticleOwnedSchema32(string nonce, Original original,
         SqlTotalsArticleOriginal displayed, SqlTotalsArticle article, decimal? amount, Guid operation, Guid session)
     {
-        if (!Guid.TryParseExact(nonce, "N", out _) || !displayed.CanUseStageMoneyArticle(article))
+        if (!Guid.TryParseExact(nonce, "N", out _) || !displayed.CanUseStageMoneyArticle(article) ||
+            displayed.LegalOwner is not { } owner || original.Finance is not { } finance ||
+            original.Money.HasProtectedDocuments)
             throw new SqlWriteDependencyException("Статья этапа недоступна для независимого ввода.");
         var h = original.Identity;
         var stage = original.Money.Stages.Single(s => s.Id == h.StageId);
-        if (displayed.ContractId != h.StageId || displayed.LegalOwner?.StageOf != h.FullId ||
+        if (displayed.ContractId != h.StageId || owner.StageOf != h.FullId ||
             displayed.ProtocolEpoch != h.Epoch || displayed.ObjectId != h.ObjectId ||
-            displayed.LegalOwner.AgreementId != h.AgreementId ||
-            displayed.LegalOwner.AgreementVersion != h.AgreementVersion ||
-            displayed.LegalOwner.CompanyId != h.CompanyId ||
+            owner.AgreementId != h.AgreementId ||
+            owner.AgreementVersion != h.AgreementVersion ||
+            owner.CompanyId != h.CompanyId ||
             !displayed.Form.Equals(SqlWriteValue.From(stage.Form)) ||
             !displayed.SmrMode.Equals(stage.Mode) || stage.Locked || stage.Rest || stage.Target.Value is not null ||
             !displayed.Value(SqlTotalsArticle.SmrPercent).Equals(stage.Percent) ||
@@ -359,7 +361,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         {
             SqlTotalsArticle.SmrAmount => part with { Smr = native },
             SqlTotalsArticle.SmrPercent => part with { Smr = StageMoneyAllocation.ParentPercent(
-                original.Finance!.Display.Materials, native) },
+                finance.Display.Materials, native) },
             _ => part with { Transport = native }
         };
         var parts = original.Parts.Select(p => p.Id == part.Id ? part : p).ToArray();
