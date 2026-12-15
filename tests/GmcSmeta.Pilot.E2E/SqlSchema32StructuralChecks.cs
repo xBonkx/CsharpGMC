@@ -2439,6 +2439,33 @@ internal static class SqlSchema32StructuralChecks
                 calcParent.Money.Smr.Equals(SqlWriteValue.From((double)calcParent.ParentSmr)) &&
                 calcParent.Money.Transport.Equals(SqlWriteValue.From((double)calcParent.ParentTransport)),
                 "Calculated stage article changed mode/native SMR or left a stale parent.");
+            var calcReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>calcEdit.ReadReceiptValues(conn,tx,ct),default));
+            Check(calcEditAck.Receipt!.Changes.All(c=>calcReadback.TryGetValue(c.Target,out var v)&&v.Equals(c.After)),
+                "Calculated stage article failed authoritative receipt readback.");
+            // Receipt fields alone can still match if a later malformed write
+            // changes a sibling's calculated contribution without its parent.
+            // Keep the synthetic drift inside a rollback-only owned transaction.
+            using(var driftConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var drift=driftConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                AdmitFixtureDrift(driftConn,drift,SqlStageTargetCommand.FixtureKind,legalParent);
+                var sql=lifecycleMode=="systems"
+                    ? "UPDATE dbo.systems SET smr_amount=ISNULL(smr_amount,0)+10 WHERE contract_id=@rest;"
+                    : "UPDATE p SET qty=ISNULL(p.qty,0)+10 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@rest AND p.parent_id IS NULL;";
+                using var change=new SqlCommand(sql,driftConn,drift);
+                change.Parameters.Add("@rest",SqlDbType.BigInt).Value=legalRest;
+                Check(SqlDmlCount.Execute(change)>0,"Missing calculated sibling drift fixture.");
+                try
+                {
+                    _=calcEdit.ReadReceiptValues(driftConn,drift,default);
+                    throw new InvalidOperationException("Receipt readback accepted stale derived parent money.");
+                }
+                catch(SqlWriteDependencyException ex) when(ex.Message=="Денежные итоги полного КП не совпадают с расчётом этапов.") { }
+                finally { drift.Rollback(); }
+            }
+            Check(Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored)).Digest==calcParent.Digest,
+                "Rollback-only readback drift escaped its transaction.");
             var calcUndo=calcEdit.CreateInverse(session,calcEditAck,Guid.NewGuid());
             Applied(calcUndo.Intent,calcUndo);
             Check(Await(SqlStageTargetCommand.CaptureOwnedMoneyAsync(cs,nonce,legalParent,calculatedRestored)).Digest==calcGroup.Digest,
