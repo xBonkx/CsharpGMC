@@ -149,6 +149,13 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("notes.Add(note.PositionId, note)", owner[noteOnly..endNote]);
         Assert.DoesNotContain("numbers.Add", owner[noteOnly..endNote]);
         Assert.DoesNotContain("additionalText.Add", owner[noteOnly..endNote]);
+        Assert.Contains("noteOnly: metadata.Kind != \"kp\" || metadata.IsStage", financial);
+        Assert.Contains("noteOnly ? Array.Empty<long>()", owner);
+        Assert.Contains("noteOnly ? SqlPositionFeedFields.Note", owner);
+        Assert.Contains("(!_inlineStagesOn || field == \"note\" && ScopedInlineNoteReady)", owner);
+        Assert.Contains("ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null)", owner);
+        Assert.Contains("_stageEditSession is null", owner);
+        Assert.Contains("_scopedCellBurst is { Running: false, StageSnapshot: not null }", owner);
     }
 
     private static string Source(string name)
