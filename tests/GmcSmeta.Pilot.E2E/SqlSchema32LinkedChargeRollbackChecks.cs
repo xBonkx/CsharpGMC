@@ -36,9 +36,19 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
             return value;
         },default).GetAwaiter().GetResult();
         var originalTransport=Collateral();
-        foreach(var update in new [] { "pnr_amount=271.5", "transport_amount=COALESCE(transport_amount,0)+1" })
+        foreach(var (update,onJournal,noOp) in new []
         {
-            var write=SqlActChargeCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,271.25m);
+            ("pnr_amount=271.5",false,false),
+            ("transport_amount=COALESCE(transport_amount,0)+1",false,false),
+            ("pnr_amount=271.5",true,false),
+            ("transport_amount=COALESCE(transport_amount,0)+1",true,false),
+            ("pnr_amount=COALESCE(pnr_amount,0)+1",true,true)
+        })
+        {
+            var amount=noOp ? Convert.ToDecimal(original.Value.Value,CultureInfo.InvariantCulture) : 271.25m;
+            var write=SqlActChargeCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,amount);
+            if(!write.RequiresTerminalGraph || noOp && !SqlActChargeOriginal.Prepare(amount).Equals(original.Value))
+                throw new InvalidOperationException("Linked fixture needs the terminal path and exact no-op amount.");
             var prepared=SqlWriteExecutor.Prepare(write.Intent,write);
             var refused=false;
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
@@ -51,7 +61,14 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
                     throw new InvalidOperationException("Linked rollback probe needs a new exact operation.");
                 // Install only after complete guard/admission was proven on the
                 // clean schema; the fixture DDL and all DML are rolled back.
-                using var poison=new SqlCommand($"""
+                using var poison=new SqlCommand(onJournal ? $"""
+                    CREATE TRIGGER dbo.[{name}] ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{write.Intent.OperationId:D}')
+                            UPDATE dbo.acts SET {update} WHERE id={target};
+                    END
+                    """ : $"""
                     CREATE TRIGGER dbo.[{name}] ON dbo.acts AFTER UPDATE AS
                     BEGIN
                         SET NOCOUNT ON;
@@ -61,7 +78,7 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
                     END
                     """,conn,fault);
                 poison.ExecuteNonQuery();
-                try { _=write.Apply(conn,fault,write.Intent); }
+                try { _=write.ApplyAndRecord(conn,fault,write.Intent); }
                 catch(InvalidDataException ex) when(ex.Message==
                     (update.StartsWith("pnr_amount=",StringComparison.Ordinal)
                         ? "Изменились привязка или фактические суммы КС приложения."
