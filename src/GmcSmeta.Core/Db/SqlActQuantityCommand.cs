@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -43,6 +44,19 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         new(SqlWriteEntity.Act,actId,"position_"+positionId.ToString(System.Globalization.CultureInfo.InvariantCulture)+"_qty");
     private static decimal Amount(SqlWriteValue value) =>
         value.Value is double number ? Money.FromDouble(number) : 0m;
+
+    // A native volume can contain more than six decimal places. Preserve
+    // the SQL FLOAT for receipt/inverse; only the legacy calculator's
+    // next input uses the six-decimal conversion.
+    internal static decimal NativeAmount(SqlWriteValue value)
+    {
+        if(value.Value is not double number || !double.IsFinite(number) || number<0d ||
+            number>(double)NumberText.MaxNumber ||
+            !decimal.TryParse(number.ToString("R",CultureInfo.InvariantCulture),NumberStyles.Float,
+                CultureInfo.InvariantCulture,out var exact) || (double)exact!=number)
+            throw new SqlWriteDependencyException("Native KS quantity cannot be restored exactly.");
+        return exact;
+    }
 
     // Other acts' existing lines participate in the ordinary remaining-KP
     // calculation, irrespective of signature. Retain their exact identity
@@ -320,7 +334,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 formula=reader.GetString(9);
                 if(formula.Length>1024 || (!fullFormulaScope && formula.Length!=0))
                     throw new SqlWriteDependencyException("Formula outside exact reviewed graph.");
-                if(Amount(quantity)<=0.000001m || !Reversible(quantity))
+                if(NativeAmount(quantity)<=0.000001m)
                     throw new SqlWriteDependencyException("Existing line quantity is not exactly reversible.");
                 var nativePrice=Native(7);
                 var nativeWork=Native(8);
@@ -477,11 +491,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         {
             var qty=inputs[row.PositionId];
             if(qty<0m || qty>1_000_000_000_000m ||
-                Money.FromDouble((double)qty)!=qty ||
                 ActQuantityPolicy.ExceedsKp(qty,Amount(row.Limit),
                     closed.GetValueOrDefault(row.PositionId),0m))
                 throw new ArgumentOutOfRangeException(nameof(inputs),"Only exact ordinary quantities within KP balance are admitted.");
             var desired=SqlWriteValue.From(qty<=0.000001m ? null : (object)(double)qty);
+            if(desired.Value is not null) _=NativeAmount(desired);
             return new[]{new SqlWriteChange(row.Target,row.Quantity,desired)}.Concat(row.HistoricalChanges(desired));
         }).SelectMany(changes=>changes).ToArray();
         return new(nonce,original,new(operation,session,FixtureKind,changes,
@@ -696,7 +710,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 restoredPrices.Add(row.PositionId,(historicalPrice,historicalWork));
             if(changed)
             {
-                desired.Add((row.PositionId,Amount(change.Desired)));
+                desired.Add((row.PositionId,change.Desired.Value is null ? 0m : NativeAmount(change.Desired)));
                 formulas?.Add(row.PositionId,expression);
             }
         }
