@@ -188,7 +188,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         var reuse = read.IndexOf("if (checkpoint.Unchanged)", checkpoint, StringComparison.Ordinal);
         var full = read.IndexOf("EstimateReader.LoadSqlAsync", checkpoint, StringComparison.Ordinal);
         Assert.True(checkpoint >= 0 && required > checkpoint && reuse > required && full > reuse);
-        Assert.Contains("var recoveryBasis = requiredObserved ?? requiredDisplayed ?? _scopedLaunchCursor;", read[..checkpoint]);
+        Assert.Contains("var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;", read[..checkpoint]);
         Assert.Contains("ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null", read[..checkpoint]);
         Assert.Contains("displayed: mayReuse ? null : recoveryBasis", read[checkpoint..reuse]);
         Assert.Contains("probeKinds: mayReuse ? probeKinds : null", read[checkpoint..reuse]);
