@@ -48,13 +48,24 @@ public static partial class SqlServerActs
         var numManual = rules.Has(form, "num_manual");
 
         var systemRows = new List<(long Id, string Name, string Heading, long Parent)>();
-        using (var read = new SqlCommand(
+        var positions = new List<(long Id, long SystemId, string Num, string Name, string Unit,
+            decimal Qty, decimal Price)>();
+        const string systemsQuery =
             "SELECT s.id, s.name, s.heading, ISNULL(s.parent_id,0) FROM dbo.systems s " +
-            "WHERE s.contract_id=@id ORDER BY s.[order], s.id", conn, transaction))
+            "WHERE s.contract_id=@id ORDER BY s.[order], s.id";
+        const string positionsQuery =
+            "SELECT p.id, p.system_id, p.num, p.name, p.unit, p.qty, p.price " +
+            "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0 " +
+            "ORDER BY sy.[order], sy.id, p.[order], p.id";
+        const string aggregatesQuery =
+            "SELECT al.position_id, al.act_id, SUM(al.qty), SUM(al.qty*al.price) FROM dbo.act_lines al " +
+            "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid " +
+            "GROUP BY al.position_id, al.act_id";
+        var batched = transaction?.IsolationLevel == IsolationLevel.Snapshot;
+
+        void ReadSystems(IDataReader r)
         {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            using var cancellation = SqlReadCancellation.Register(read, token);
-            using var r = SqlReadCancellation.ExecuteReader(read, token);
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
@@ -66,17 +77,8 @@ public static partial class SqlServerActs
             }
         }
 
-        var positions = new List<(long Id, long SystemId, string Num, string Name, string Unit,
-            decimal Qty, decimal Price)>();
-        using (var read = new SqlCommand(
-            "SELECT p.id, p.system_id, p.num, p.name, p.unit, p.qty, p.price " +
-            "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0 " +
-            "ORDER BY sy.[order], sy.id, p.[order], p.id", conn, transaction))
+        void ReadPositions(IDataReader r)
         {
-            read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
-            using var cancellation = SqlReadCancellation.Register(read, token);
-            using var r = SqlReadCancellation.ExecuteReader(read, token);
             decimal D(int i) => r.IsDBNull(i) ? 0m :
                 Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
             string S(int i) => r.IsDBNull(i) ? "" :
@@ -91,27 +93,54 @@ public static partial class SqlServerActs
             }
         }
 
-        var qtyByAct = new Dictionary<(long Pid, long ActId), decimal>();
-        var sumByAct = new Dictionary<(long Pid, long ActId), decimal>();
-        // Under Snapshot, the root/non-extra membership already read above
-        // is authoritative for the whole projection. No aggregate or movement
-        // read is needed when no KP rows can be rendered. Keep the legacy SQL
-        // aggregation unchanged (including native float SUM semantics).
-        if (transaction?.IsolationLevel == IsolationLevel.Snapshot && positions.Count == 0)
-            return KsProgressProjection.Summary(acts, systemRows, positions, qtyByAct, sumByAct,
-                new Dictionary<long, decimal>(), numManual, token);
-
-        // Extra/component/foreign positions are not consumed by Summary;
-        // keep the existing SQL SUM and conversion order for visible rows.
-        var visibleIds = positions.Select(p => p.Id).ToHashSet();
-        using (var read = new SqlCommand(
-            "SELECT al.position_id, al.act_id, SUM(al.qty), SUM(al.qty*al.price) FROM dbo.act_lines al " +
-            "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id=@cid " +
-            "GROUP BY al.position_id, al.act_id", conn, transaction))
+        void ReadPair(string first, string second, Action<IDataReader> readFirst, Action<IDataReader> readSecond)
         {
+            using var read = new SqlCommand(first + "; " + second, conn, transaction);
+            read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
             using var cancellation = SqlReadCancellation.Register(read, token);
             using var r = SqlReadCancellation.ExecuteReader(read, token);
+            readFirst(r);
+            token.ThrowIfCancellationRequested();
+            var hasNext = r.NextResult();
+            token.ThrowIfCancellationRequested();
+            if (!hasNext) throw new InvalidOperationException("Неполный пакет сводной КС.");
+            readSecond(r);
+            token.ThrowIfCancellationRequested();
+            var hasMore = r.NextResult();
+            token.ThrowIfCancellationRequested();
+            if (hasMore) throw new InvalidOperationException("Лишний набор строк сводной КС.");
+        }
+
+        void ReadSingle(string query, string parameter, Action<IDataReader> consume)
+        {
+            using var read = new SqlCommand(query, conn, transaction);
+            read.Parameters.Add(parameter, SqlDbType.BigInt).Value = contractId;
+            using var cancellation = SqlReadCancellation.Register(read, token);
+            using var r = SqlReadCancellation.ExecuteReader(read, token);
+            consume(r);
+        }
+
+        if (batched)
+            ReadPair(systemsQuery, positionsQuery, ReadSystems, ReadPositions);
+        else
+        {
+            ReadSingle(systemsQuery, "@id", ReadSystems);
+            ReadSingle(positionsQuery, "@cid", ReadPositions);
+        }
+
+        var qtyByAct = new Dictionary<(long Pid, long ActId), decimal>();
+        var sumByAct = new Dictionary<(long Pid, long ActId), decimal>();
+        // Under Snapshot, root/non-extra membership is authoritative.
+        // Skip aggregate and movement reads entirely for an empty projection.
+        if (batched && positions.Count == 0)
+            return KsProgressProjection.Summary(acts, systemRows, positions, qtyByAct, sumByAct,
+                new Dictionary<long, decimal>(), numManual, token);
+
+        // Preserve the existing SQL SUM(float) and conversion semantics.
+        var visibleIds = positions.Select(p => p.Id).ToHashSet();
+        void ReadAggregates(IDataReader r)
+        {
             decimal D(int i) => r.IsDBNull(i) ? 0m :
                 Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
             while (r.Read())
@@ -127,7 +156,15 @@ public static partial class SqlServerActs
             }
         }
 
-        var issued = ReadIssued(conn, contractId, transaction, token);
+        Dictionary<long, decimal> issued = new();
+        if (batched)
+            ReadPair(aggregatesQuery, IssuedQuery, ReadAggregates,
+                r => issued = ReadIssuedQuantities(r, token, visibleIds));
+        else
+        {
+            ReadSingle(aggregatesQuery, "@cid", ReadAggregates);
+            issued = ReadIssued(conn, contractId, transaction, token);
+        }
         return KsProgressProjection.Summary(acts, systemRows, positions, qtyByAct, sumByAct, issued, numManual, token);
     }
 
