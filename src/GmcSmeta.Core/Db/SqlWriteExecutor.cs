@@ -179,16 +179,39 @@ public static class SqlWriteExecutor
         finally
         {
             // Cleanup cannot turn a received COMMIT ACK into an apparent failed mutation.
-            try { tx?.Dispose(); } catch { Trace.TraceError("SQL write transaction cleanup incomplete."); }
-            if (conn?.State == ConnectionState.Open)
-                try { SqlWriteProtocolAdmission.Clear(conn); }
+            var retire = false;
+            try { tx?.Dispose(); }
+            catch
+            {
+                retire = true;
+                TraceCleanupFailure("SQL write transaction cleanup incomplete.");
+            }
+            if (conn is not null)
+            {
+                try
+                {
+                    if (conn.State == ConnectionState.Open)
+                        SqlWriteProtocolAdmission.Clear(conn);
+                }
                 catch
                 {
-                    Trace.TraceError("SQL write protocol context cleanup incomplete; retiring pooled connection.");
-                    try { SqlConnection.ClearPool(conn); }
-                    catch { Trace.TraceError("SQL write connection pool retirement incomplete."); }
+                    retire = true;
+                    TraceCleanupFailure("SQL write protocol context cleanup incomplete; retiring pooled connection.");
                 }
-            try { conn?.Dispose(); } catch { Trace.TraceError("SQL write connection cleanup incomplete."); }
+                if (retire)
+                    try { SqlConnection.ClearPool(conn); }
+                    catch { TraceCleanupFailure("SQL write connection pool retirement incomplete."); }
+                try { conn.Dispose(); }
+                catch { TraceCleanupFailure("SQL write connection cleanup incomplete."); }
+            }
         }
+    }
+
+    // A configured diagnostic listener may itself throw. Never let diagnostics
+    // interrupt cleanup or replace the already classified transaction outcome.
+    private static void TraceCleanupFailure(string message)
+    {
+        try { Trace.TraceError(message); }
+        catch { }
     }
 }
