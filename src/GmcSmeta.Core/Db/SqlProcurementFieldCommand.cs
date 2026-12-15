@@ -327,7 +327,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             token.ThrowIfCancellationRequested();
             var before = originals[i];
             var now = current[i];
-            if (!before.WithConfirmed(now.Value, now.Companion).SameEvidence(now))
+            if (!before.SameOwnership(now))
                 throw new SqlWriteDependencyException("Изменился исходный состав заявки.");
             actual.Add(now.Target("order_ref"), now.Value);
             actual.Add(now.Target("stage"), now.Companion!);
