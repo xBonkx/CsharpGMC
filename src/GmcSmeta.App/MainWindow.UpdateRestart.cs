@@ -7,8 +7,12 @@ public partial class MainWindow
     // Reuse the document transfer/eviction safety rules for all cached views,
     // not only the active tab. A pending edit, COMMIT/readback, nested editor
     // operation or blocked save must postpone an automatic restart.
+    // The existing updater launches the ordinary --open/--restart-after path.
+    // Never use it to restart an explicitly admitted S-01 session as legacy.
+    internal bool CanUseLegacyAutoRestart => ScopedShellNonce is null;
+
     internal bool CanRestartForUpdate =>
-        _ready && !_startupClosed && !_startupInProgress && IsEnabled &&
+        CanUseLegacyAutoRestart && _ready && !_startupClosed && !_startupInProgress && IsEnabled &&
         !_workspaceDeletionBusy && !_workspaceDeletionUncertain &&
         ObjectRenameBox.Visibility != Visibility.Visible &&
         (_peopleWorkspace is null || _peopleWorkspace.CanRestart) &&
