@@ -154,7 +154,7 @@ public sealed class SqlCostGroupOriginal
 
     internal void RequireOwnedEstimateTargets(IReadOnlyList<SqlScopedNumericCell> rows)
     {
-        if (Mode is not (SqlCostGroupMode.EstimateSame or SqlCostGroupMode.EstimateCatalog) || ProtocolEpoch == Guid.Empty ||
+        if (IsOwnedEstimateColor || Mode is not (SqlCostGroupMode.EstimateSame or SqlCostGroupMode.EstimateCatalog) || ProtocolEpoch == Guid.Empty ||
             !rows.Select(row => row.PositionId).Order().SequenceEqual(PositionIds) ||
             rows.Any(row => !row.Identity.Schema32Fixture || row.ContractId != ContractId ||
                 row.Identity.ProtocolEpoch != ProtocolEpoch ||
@@ -402,7 +402,7 @@ public sealed class SqlCostGroupOriginal
     internal void RequireTargets(IEnumerable<SqlPurchasePriceOriginal> originals)
     {
         var rows = originals.ToArray();
-        if (rows.Any(o => o.ContractId != ContractId || o.ProtocolEpoch != ProtocolEpoch) ||
+        if (IsOwnedEstimateColor || rows.Any(o => o.ContractId != ContractId || o.ProtocolEpoch != ProtocolEpoch) ||
             !rows.Select(o => o.PositionId).Order().SequenceEqual(PositionIds))
             throw new ArgumentException("Numeric originals do not exactly cover the captured group.");
     }
