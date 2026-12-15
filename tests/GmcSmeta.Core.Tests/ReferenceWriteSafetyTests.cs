@@ -139,7 +139,12 @@ public sealed class ReferenceWriteSafetyTests
         ui = ui[ui.IndexOf("public sealed class TagsWindow",StringComparison.Ordinal)..];
         Assert.Contains("SqlTagUpdateCommand.CaptureOwnedSchema32Async",ui);
         Assert.Contains("SqlTagUpdateCommand.Create(nonce",ui);
-        Assert.Contains("queue.EnqueueScoped(prepared, _tagOrder.Reserve())",ui);
+        Assert.Contains("reservation = _tagOrder.Reserve();", ui);
+        Assert.Contains("queue.EnqueueScoped(prepared, reservation)", ui);
+        Assert.Contains("reservation?.DiscardIfUnused();", ui);
+        Assert.Contains("if (reservation is null || !reservation.HasQueueAdmission) _pendingTag = null;", ui);
+        Assert.Contains("HasConsistentEvidence: true", ui);
+        Assert.Contains("HasConsistentEvidence: true, State: SqlWriteExecutionState.ConfirmedFenced", ui);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32",ui);
         Assert.Contains("pending.Command.AssessReadback(fresh, result)",ui);
         Assert.Contains("_pendingTag is not null) { e.Cancel = true; return; }",ui);
