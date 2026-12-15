@@ -138,6 +138,16 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("DATALENGTH(ISNULL(p.extra_json,N''))<>DATALENGTH(", sql);
         Assert.Contains("CONVERT(varbinary(max),ISNULL(p.extra_json,N''))<>CONVERT(varbinary(max),", sql);
         Assert.Contains("ExistingMetadataDiffers(\"e.old_extra\")", sql);
+        Assert.Contains("ExistingMetadataDiffers(\"e.new_extra\")", sql);
+        Assert.Contains("p.qty IS NULL OR p.qty<>e.new_qty", sql);
+        Assert.Contains("allowSummaryChanges ? \"e.area_role<>2 AND \"", sql);
+        Assert.Contains("SqlDmlCount.Execute(update) != quantitySnapshot.Length", sql);
+        Assert.Contains("SqlDmlCount.Execute(log) != quantitySnapshot.Length", sql);
+        Assert.Contains("SqlDmlCount.Execute(journal) != 1", sql);
+        Assert.Contains("SqlDmlCount.Execute(evidence) != 1", sql);
+        var verify = sql.IndexOf("VerifyExistingPreserved(conn, tx, verifyMatched: true", StringComparison.Ordinal);
+        Assert.True(verify > sql.IndexOf("SqlDmlCount.Execute(evidence)", StringComparison.Ordinal));
+        Assert.True(sql.IndexOf("try { tx.Commit(); }", verify, StringComparison.Ordinal) > verify);
         Assert.Contains("ExistingMetadataDiffers(\"e.applied_extra\")", undo);
         Assert.DoesNotContain("ISNULL(p.extra_json,N'')<>e.old_extra", sql);
         Assert.DoesNotContain("ISNULL(p.extra_json,N'')<>e.applied_extra", undo);
