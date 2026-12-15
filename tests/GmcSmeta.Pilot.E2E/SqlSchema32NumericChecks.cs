@@ -567,6 +567,23 @@ internal static class SqlSchema32NumericChecks
             .SequenceEqual(markupPairs.Select(pair=>pair.Cost.Value)) &&
             logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkSell).Price)
                 .SequenceEqual(markupPairs.Select(pair=>pair.Sell.Value)), "Faulted markup was not rolled back.");
+        // A non-target entering the full group after audit must roll back the
+        // same atomic markup, even though all targeted price/identity evidence matches.
+        var outside = kpIds[2];
+        var outsideBefore = Read(outside, SqlPositionNumericField.WorkSell);
+        RejectPostTrigger(markupFault.Intent, markupFault, $"""
+            CREATE TRIGGER dbo.s1_fixture_markup_membership_after_audit ON dbo.change_log AFTER INSERT AS
+            BEGIN
+                SET NOCOUNT ON;
+                UPDATE p SET name=(SELECT name FROM dbo.positions WHERE id={logicalGroupRows[0]})
+                FROM dbo.positions p WHERE p.id={outside}
+                AND EXISTS(SELECT 1 FROM inserted WHERE entity=N'position' AND entity_id={logicalGroupRows[0]});
+            END;
+            """, ex => ex is SqlWriteDependencyException && ex.Message=="Displayed cost group membership changed.");
+        var outsideAfter = Read(outside, SqlPositionNumericField.WorkSell);
+        Check(outsideAfter.Identity.Name.Equals(outsideBefore.Identity.Name) && outsideAfter.Price.Equals(outsideBefore.Price) &&
+            logicalGroupRows.Select(position=>Read(position,SqlPositionNumericField.WorkSell).Price)
+                .SequenceEqual(markupPairs.Select(pair=>pair.Sell.Value)), "Markup membership fault did not roll back.");
         // Both exact binary midpoints exercise Python ties-to-even (SQL ROUND differs).
         // Choose a non-no-op result so the exact inverse is always available.
         var markupPercent=markupPairs[0].Sell.Value.Equals(SqlWriteValue.From(2.62d)) ? 200m : 0m;
