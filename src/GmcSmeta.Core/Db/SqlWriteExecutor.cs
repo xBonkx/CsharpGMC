@@ -209,7 +209,7 @@ public static class SqlWriteExecutor
 
     // A configured diagnostic listener may itself throw. Never let diagnostics
     // interrupt cleanup or replace the already classified transaction outcome.
-    private static void TraceCleanupFailure(string message)
+    internal static void TraceCleanupFailure(string message)
     {
         try { Trace.TraceError(message); }
         catch { }
