@@ -130,9 +130,16 @@ public partial class AgreementCardView
                 StatusText.Text = "PDF зарегистрирован, но перечитывание карточки не удалось. " +
                     (_pendingPdf is not null ? "Повторите сверку записи PDF." : "Откройте её заново.");
         }
-        catch (SqlServerAgreementFiles.RegistrationUnconfirmedException error) when (_scopedNonce is not null && _pendingPdf is not null)
+        catch (Exception error) when (_scopedNonce is not null && _pendingPdf is { } unresolved)
         {
-            if (IsLoaded) StatusText.Text = error.Message + " Используйте «Сверить запись PDF…».";
+            // FinishCopies may wrap an uncertain registration or a confirmed
+            // write in a cleanup error. Preserve the exact pending owner and
+            // direct the user to reconciliation, not a new registration.
+            var confirmed = _pendingPdfResult is { } result &&
+                SqlWriteReceipt.IsConfirmed(_pdfSession, unresolved.Intent, result);
+            if (IsLoaded) StatusText.Text = (confirmed ? "Запись PDF подтверждена. " :
+                "Исход записи PDF пока неизвестен. ") + error.Message +
+                " Копия сохранена: " + unresolved.Published.Path + " Используйте «Сверить запись PDF…».";
         }
         catch (Exception error)
         {

@@ -52,6 +52,9 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("RecoverPdf_Click",ui);
         Assert.Contains("AssessConfirmedReadback",ui);
         Assert.Contains("pending.Published.Path",ui);
+        Assert.Contains("catch (Exception error) when (_scopedNonce is not null && _pendingPdf is { } unresolved)",ui);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_pdfSession, unresolved.Intent, result)",ui);
+        Assert.Contains("unresolved.Published.Path",ui);
         var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
         Assert.Contains("SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async",host);
         Assert.Contains("_scopedNonce is not null || _saving",host);
