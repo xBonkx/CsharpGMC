@@ -33,7 +33,8 @@ internal static class SqlPurchasePriceWriteSql
     }
 
     internal static SqlWriteReceipt ApplyPhysical(SqlConnection connection, SqlTransaction transaction,
-        SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey)
+        SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey,
+        SqlCostGroupOriginal? markupGroup = null)
     {
         if (edits.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
             throw new ArgumentException("Exact bounded numeric group required.");
@@ -49,7 +50,8 @@ internal static class SqlPurchasePriceWriteSql
         var column = SqlPositionNumericPolicy.Column(field);
         var markup = edits[0].Original.MarkupCost is not null;
         if (edits.Any(edit => (edit.Original.MarkupCost is not null) != markup) ||
-            markup && field != SqlPositionNumericField.WorkSell)
+            markup && field != SqlPositionNumericField.WorkSell ||
+            markupGroup is not null && (!markup || !logicalKey))
             throw new ArgumentException("Exact homogeneous markup cost evidence required.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
             "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";
@@ -190,6 +192,11 @@ internal static class SqlPurchasePriceWriteSql
         else if (componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.CostTextReceiptEligibility);
         sql.AppendLine(" ORDER BY a.id;");
+        // A grouped markup must still have its exact full membership after
+        // business and audit triggers. Reuse the preflight query/decoder as a
+        // second result in this batch, rather than a new SQL round trip.
+        var verifyMarkupGroup = markupGroup is not null && changedCount > 0;
+        if (verifyMarkupGroup) sql.AppendLine(markupGroup!.BindCurrent(cmd));
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
         var witness = new SqlNativeValueWitness(bufferedSqlText: true);
@@ -237,7 +244,13 @@ internal static class SqlPurchasePriceWriteSql
                 }
                 yield return new(new(SqlWriteEntity.Position, id, column), beforePrice, afterPrice);
             }
-            if (index != edits.Count || reader.NextResult()) throw new InvalidDataException("Unexpected numeric evidence.");
+            if (index != edits.Count) throw new InvalidDataException("Unexpected numeric evidence.");
+            if (verifyMarkupGroup)
+            {
+                if (!reader.NextResult()) throw new InvalidDataException("Missing terminal markup membership.");
+                markupGroup!.ReadCurrentResult(reader);
+            }
+            else if (reader.NextResult()) throw new InvalidDataException("Unexpected numeric evidence.");
         }
     }
 }
