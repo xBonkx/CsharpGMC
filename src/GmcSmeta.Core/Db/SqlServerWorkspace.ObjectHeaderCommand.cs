@@ -69,7 +69,9 @@ public static partial class SqlServerWorkspace
                 var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,null,null);
                 if (checkpoint.Cursor.IsPartial || !checkpoint.EnabledKinds.Contains(FixtureKind))
                     throw new SqlWriteDependencyException("Переименование объекта не допущено.");
-                return new RenameBasis(checkpoint.Cursor,id,ReadName(conn,tx,id,ct));
+                var name=ReadName(conn,tx,id,ct) ??
+                    throw new SqlWriteDependencyException("Объект не найден или архивирован.");
+                return new RenameBasis(checkpoint.Cursor,id,name);
             },token);
 
         internal static SqlObjectHeaderCommand CreateRename(string nonce,RenameBasis basis,string name,
@@ -128,8 +130,12 @@ public static partial class SqlServerWorkspace
                 var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
                 if (!cursor.IsCompletedContinuationOf(originalCursor)) return false;
                 if (original is null)
-                    return receipt.Changes.Single().After.Equals(SqlWriteValue.From(ReadName(conn,tx,ObjectId,ct)));
-                var values=Read(conn,tx,ObjectId,false);
+                {
+                    var name=ReadName(conn,tx,ObjectId,ct);
+                    return name is not null && receipt.Changes.Single().After.Equals(SqlWriteValue.From(name));
+                }
+                var values=TryRead(conn,tx,ObjectId,false);
+                if(values is null) return false; // peer deleted/archived the confirmed object
                 if(!Fields.Select((f,i)=>receipt.Changes.Single(c=>c.Target==Target(ObjectId,f))
                     .After.Equals(SqlWriteValue.From(values[i]))).All(x=>x)) return false;
                 // The same form key is not enough: a peer may replace its
@@ -248,27 +254,39 @@ public static partial class SqlServerWorkspace
                 throw new SqlWriteDependencyException("Изменился выбранный тип объекта.");
         }
 
-        private static string ReadName(SqlConnection conn,SqlTransaction tx,long id,CancellationToken token)
+        private static string? ReadName(SqlConnection conn,SqlTransaction tx,long id,CancellationToken token)
         {
             using var cmd=new SqlCommand("SELECT name FROM dbo.objects WHERE id=@id AND archived=0",conn,tx);
             cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
             using var cancel=SqlReadCancellation.Register(cmd,token);
             using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-            if(!reader.Read() || reader.IsDBNull(0))
-                throw new SqlWriteDependencyException("Объект не найден или архивирован.");
+            if(!reader.Read())
+            {
+                if(reader.NextResult()) throw new InvalidDataException("Unexpected object name result.");
+                token.ThrowIfCancellationRequested();
+                return null;
+            }
+            if(reader.IsDBNull(0)) throw new InvalidDataException("Missing native object name.");
             var name=reader.GetString(0);
             if(reader.Read() || reader.NextResult()) throw new DBConcurrencyException("Неоднозначное имя объекта.");
             token.ThrowIfCancellationRequested();
             return name;
         }
 
-        private static string?[] Read(SqlConnection conn,SqlTransaction tx,long id,bool write)
+        private static string?[] Read(SqlConnection conn,SqlTransaction tx,long id,bool write) =>
+            TryRead(conn,tx,id,write) ?? throw new SqlWriteDependencyException("Объект не найден или архивирован.");
+
+        private static string?[]? TryRead(SqlConnection conn,SqlTransaction tx,long id,bool write)
         {
             using var cmd=new SqlCommand("SELECT name,customer,address,folder,note,form FROM dbo.objects" +
                 (write?" WITH(UPDLOCK,HOLDLOCK)":"")+" WHERE id=@id AND archived=0",conn,tx);
             cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
             using var r=cmd.ExecuteReader();
-            if(!r.Read()) throw new SqlWriteDependencyException("Объект не найден или архивирован.");
+            if(!r.Read())
+            {
+                if(r.NextResult()) throw new InvalidDataException("Unexpected object header result.");
+                return null;
+            }
             var result=Enumerable.Range(0,Fields.Length).Select(i=>r.IsDBNull(i)?null:r.GetString(i)).ToArray();
             if(r.Read() || r.NextResult()) throw new DBConcurrencyException("Неоднозначная карточка объекта.");
             return result;

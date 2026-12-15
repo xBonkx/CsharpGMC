@@ -1149,8 +1149,9 @@ public partial class MainWindow : Window
         var menu = new ContextMenu();
         var menuMode = CurrentMode;
         var menuConnection = _sqlConnectionString;
+        var menuNonce = ScopedShellNonce;
         bool MenuCurrent() => !_startupClosed && _serverConn is not null &&
-            CurrentMode == menuMode && menuConnection == _sqlConnectionString;
+            CurrentMode == menuMode && menuConnection == _sqlConnectionString && menuNonce==ScopedShellNonce;
         bool CanWriteMenu() => MenuCurrent() && SqlWritesEnabled;
         // A folder/document menu is scoped to the clicked node. Creating an
         // unrelated object belongs to the blank area/year menu or main toolbar.

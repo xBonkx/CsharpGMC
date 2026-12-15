@@ -60,6 +60,10 @@ public sealed class SqlObjectHeaderModalSourceTests
         Assert.Contains("result??=pending.Confirmed;",terminal);
         Assert.Contains("!queriedJournal && result.State==SqlWriteExecutionState.Rejected",terminal);
         Assert.Contains("HasConsistentEvidence:true",terminal);
+        Assert.Contains("PublishScopedObjectRows(fresh)",terminal);
+        Assert.Contains("ShowObject(fresh.Object,fresh)",terminal);
+        Assert.Contains("await ReloadNavigationDataAsync(SameShell)",terminal);
+        Assert.DoesNotContain("ReloadNavigationAfterWriteAsync",terminal);
     }
 
     [Fact]

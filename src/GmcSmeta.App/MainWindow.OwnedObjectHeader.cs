@@ -120,7 +120,9 @@ public partial class MainWindow
 
     private async Task SubmitOwnedObjectRenameAsync(OwnedRenameDraft draft,string name)
     {
-        if (name.Length==0 || name==draft.Basis.Name || !OwnedObjectHeaderCurrent(draft.Context)) return;
+        if (name.Length==0 || name==draft.Basis.Name) return;
+        if(!OwnedObjectHeaderCurrent(draft.Context))
+            throw new SqlWriteDependencyException("Контекст объекта изменился. Введённое имя: "+name);
         var command=HeaderCommand.CreateRename(draft.Context.Route.Nonce!,draft.Basis,name,Guid.NewGuid(),_objectHeaderSession);
         await SubmitOwnedObjectHeaderAsync(draft.Context,draft.Basis.Cursor,command);
     }
@@ -171,7 +173,10 @@ public partial class MainWindow
         var command=pending.Command;
         if(!ReferenceEquals(_objectHeaderPending,pending)) return;
         result??=pending.Confirmed;
-        var queriedJournal=result is not {HasConsistentEvidence:true} || result.State==SqlWriteExecutionState.Unconfirmed;
+        var queriedJournal=result is not {HasConsistentEvidence:true} ||
+            result.State==SqlWriteExecutionState.Unconfirmed ||
+            result.State==SqlWriteExecutionState.ConfirmedApplied &&
+                !SqlWriteReceipt.IsConfirmed(_objectHeaderSession,command.Intent,result);
         if(queriedJournal)
             result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection,pending.Nonce,command.Intent));
         if(!ReferenceEquals(_objectHeaderPending,pending)) return;
@@ -188,15 +193,38 @@ public partial class MainWindow
         // Recovery of a confirmed command never consults the journal or dispatches again.
         _objectHeaderPending=pending with {Confirmed=result};
         var current=await command.IsConfirmedCurrentAsync(pending.Connection,pending.Cursor,_objectHeaderSession,result);
-        _objectHeaderPending=null;
-        if(!_startupClosed && pending.Connection==_sqlConnectionString && pending.Nonce==ScopedShellNonce)
+        bool SameShell()=>!_startupClosed && pending.Connection==_sqlConnectionString && pending.Nonce==ScopedShellNonce;
+        if(!SameShell())
+            throw new SqlWriteDependencyException("Вернитесь в исходное подключение для чтения результата.");
+        bool SamePage()=>SameShell() && pending.NavigationGeneration==_estimateOpenGeneration && !_objectCardTransitionPending &&
+            ReferenceEquals(PageHost.Content,ObjectPage) && _selectedObject?.Id==pending.ObjectId &&
+            _openDocumentId is null && CurrentMode!=NavigationMode.Archive;
+        if(current && SamePage())
         {
-            if(pending.NavigationGeneration==_estimateOpenGeneration && !_objectCardTransitionPending &&
-                ReferenceEquals(PageHost.Content,ObjectPage) && _selectedObject is { } selected &&
-                selected.Id==pending.ObjectId && _openDocumentId is null && CurrentMode!=NavigationMode.Archive)
-                ShowObject(selected); // existing owned snapshot path; never ReloadAndSelect legacy
-            else
-                await ReloadNavigationAfterWriteAsync(rebuildTree:true); // don't redirect a different visible document
+            // Read the existing scoped card projection only once, then reuse it
+            // for the tree and the visible page. No fire-and-forget success.
+            var mode=CurrentMode;
+            var displayed=RequireScopedShellCursor();
+            var fresh=await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection,pending.Nonce,(conn,tx,ct)=>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+                return Workspace.ReadScopedObjectNavigation(conn,tx,pending.ObjectId,null,cursor,ct,mode);
+            },default);
+            if(!SamePage() || CurrentMode!=mode || !fresh.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                throw new SqlWriteDependencyException("Карточка изменилась во время чтения результата.");
+            PublishScopedObjectRows(fresh);
+            RefreshNavigation();
+            _objectHeaderPending=null;
+            ShowObject(fresh.Object,fresh); // existing owned snapshot path, without a second SQL card read
+        }
+        else
+        {
+            // Includes confirmed writes followed by peer deletion/archive or
+            // navigation to another document. Publish current navigation only.
+            await ReloadNavigationDataAsync(SameShell);
+            if(!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось при чтении результата.");
+            RefreshNavigation();
+            _objectHeaderPending=null;
         }
         StatusText.Text=current?"Запись подтверждена и сверена с SQL.":
             "Запись подтверждена, но свойства объекта уже изменились.";
