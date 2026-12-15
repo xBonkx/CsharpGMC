@@ -149,6 +149,26 @@ public sealed class KsGroupReportTests
     }
 
     [Fact]
+    public void ExplicitZeroDeductionsSurviveAnUnchangedDraftPreview()
+    {
+        var scope = Example();
+        var zero = new Ks3Deductions(0m, 0m);
+        var date = new DateTime(2026, 1, 25);
+        var ledger = new KsExplicitGroups(1, new[]
+        {
+            new KsExplicitGroup("2", new[] { new KsExplicitGroupMember(2, 10),
+                new KsExplicitGroupMember(3, 11) }, date) { Deductions = zero }
+        });
+        scope = ledger.Apply(scope);
+        var preview = scope with { Acts = scope.Acts.Select(a => a.Id is 2 or 3
+            ? a with { PreviewKs3Group = "2" } : a).ToArray() };
+        // A saved explicit zero is different from null (legacy R4 default).
+        Assert.Equal(zero, KsGroupReport.Calculate(preview, "2").Deductions);
+        Assert.Null(KsGroupReport.Calculate(preview with { Acts = preview.Acts.Select(a =>
+            a.Id == 3 ? a with { ContractId = 10 } : a).ToArray() }, "2").Deductions);
+    }
+
+    [Fact]
     public void GroupKeepsCanonicalDiscountAndManualPayableAmounts()
     {
         var scope = Example();

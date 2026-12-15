@@ -114,7 +114,8 @@ public sealed record KsGroupReport(
                 saved.Members.Select(m => (m.ActId, m.ContractId)).ToHashSet()
                     .SetEquals(group.Acts.Select(a => (a.Id, a.ContractId))) &&
                 group.Acts.All(a => a.ExplicitKs3Group == saved.Number &&
-                    a.ExplicitKs3Date == saved.Date?.Date && a.PreviewKs3Group is null);
+                    a.ExplicitKs3Date == saved.Date?.Date &&
+                    (a.PreviewKs3Group is null || deductions.IsEmpty && a.PreviewKs3Group == saved.Number));
             if (exact) return deductions;
             if (deductions.IsEmpty) return null; // a draft preview may change empty membership
             throw new InvalidOperationException("Состав или дата КС-3 с удержаниями изменились. Обновите список актов.");
