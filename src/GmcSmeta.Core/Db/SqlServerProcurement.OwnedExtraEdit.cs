@@ -35,10 +35,13 @@ public static partial class SqlServerProcurement
                     throw new SqlWriteDependencyException("Изменение дополнительных закупок ещё не допущено.");
             }
             var identity = ReadExtraDeleteOwner(conn, tx, displayed.ContractId, ct);
-            if (identity.ProtocolEpoch != cursor.ProtocolEpoch ||
+            if (!cursor.IsCompletedContinuationOf(displayed.Cursor) || identity.ProtocolEpoch != cursor.ProtocolEpoch ||
                 ReadExtraEditValues(conn, tx, displayed.ContractId, position, row.SystemId, ct) != expected)
                 throw new SqlWriteDependencyException("Строка изменилась. Обновите закупки перед редактированием.");
-            return new ExtraEditOriginal(cursor, identity, position, row.SystemId, expected);
+            // The native values were proved equal to the displayed original.
+            // Retain its full-list cursor: a later sparse ACK advances only the
+            // observed watermark, never the untouched rows of that list.
+            return new ExtraEditOriginal(displayed.Cursor, identity, position, row.SystemId, expected);
         }, token);
     }
 
