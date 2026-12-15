@@ -130,7 +130,7 @@ internal static class SqlNoteWriteSql
             ? sql.ToString().Replace("@requested", StagedColors, StringComparison.Ordinal) + "\nDROP TABLE " + StagedColors + ";"
             : sql.ToString();
         using var reader = command.ExecuteReader();
-        var witness = new SqlNativeValueWitness();
+        var witness = new SqlNativeValueWitness(bufferedSqlText: !estimateScalarOnly);
         return new SqlWriteReceipt(intent, Actual());
 
         IEnumerable<SqlWriteAppliedChange> Actual()

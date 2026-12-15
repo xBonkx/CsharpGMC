@@ -103,6 +103,56 @@ internal static class SqlPositionCopy
         proof.ExecuteNonQuery();
     }
 
+    internal static void VerifyContractMap(SqlConnection conn, SqlTransaction tx,
+        long sourceContract, long targetContract, bool withPositions)
+    {
+        // Both temp maps were populated from physical OUTPUT, before triggers.
+        // Compare terminal memberships in both directions, including empty copies.
+        using var proof = new SqlCommand("""
+            IF EXISTS(SELECT 1 FROM dbo.systems d LEFT JOIN #cross_copy_sections k ON k.dst=d.id
+                      WHERE d.contract_id=@target AND k.dst IS NULL)
+                THROW 51007,'Unexpected section in copied contract',1;
+            IF @withPositions=0 RETURN;
+            IF EXISTS(SELECT 1 FROM #cross_copy_sections k
+                LEFT JOIN dbo.systems s ON s.id=k.src
+                LEFT JOIN dbo.systems d ON d.id=k.dst
+                LEFT JOIN #cross_copy_sections p ON p.src=k.src_parent AND p.dst=k.dst_parent
+                WHERE s.id IS NULL OR d.id IS NULL OR (k.dst_parent IS NOT NULL AND p.dst IS NULL) OR EXISTS(
+                    SELECT @source,@target,k.src_parent,k.dst_parent
+                    EXCEPT SELECT s.contract_id,d.contract_id,s.parent_id,d.parent_id))
+               OR EXISTS(SELECT 1 FROM dbo.systems s LEFT JOIN #cross_copy_sections k ON k.src=s.id
+                    WHERE s.contract_id=@source AND k.src IS NULL)
+                THROW 51007,'Contract copy section map changed',1;
+            IF EXISTS(SELECT 1 FROM #cross_copy_positions k
+                LEFT JOIN dbo.positions s ON s.id=k.src
+                LEFT JOIN dbo.positions d ON d.id=k.dst
+                LEFT JOIN #cross_copy_sections sy ON sy.src=k.src_system AND sy.dst=k.dst_system
+                LEFT JOIN #cross_copy_positions p ON p.src=k.src_parent AND p.dst=k.dst_parent
+                WHERE s.id IS NULL OR d.id IS NULL OR sy.src IS NULL
+                    OR (k.src_parent IS NULL AND k.dst_parent IS NOT NULL)
+                    OR (k.src_parent IS NOT NULL AND (p.src IS NULL OR p.src_parent IS NOT NULL
+                        OR p.src_system<>k.src_system OR p.dst_system<>k.dst_system))
+                    OR EXISTS(
+                        SELECT k.src_system,k.dst_system,k.src_parent,k.dst_parent,k.[order],k.[order],
+                            DATALENGTH(k.formula),k.formula,DATALENGTH(k.formula),k.formula,0,0
+                        EXCEPT SELECT s.system_id,d.system_id,s.parent_id,d.parent_id,s.[order],d.[order],
+                            DATALENGTH(s.formulas),CONVERT(varbinary(max),s.formulas),
+                            DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas),ISNULL(s.out_of_kp,0),d.out_of_kp))
+               OR EXISTS(SELECT 1 FROM #cross_copy_sections sy JOIN dbo.positions d ON d.system_id=sy.dst
+                    LEFT JOIN #cross_copy_positions p ON p.dst=d.id WHERE p.dst IS NULL)
+               OR EXISTS(SELECT 1 FROM #cross_copy_sections sy JOIN dbo.positions s ON s.system_id=sy.src
+                    LEFT JOIN dbo.positions parent ON parent.id=s.parent_id
+                    LEFT JOIN #cross_copy_positions p ON p.src=s.id
+                    WHERE p.src IS NULL AND ISNULL(s.out_of_kp,0)=0
+                        AND (s.parent_id IS NULL OR ISNULL(parent.out_of_kp,0)=0))
+                THROW 51007,'Contract copy position map changed',1;
+            """, conn, tx);
+        proof.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceContract;
+        proof.Parameters.Add("@target", SqlDbType.BigInt).Value = targetContract;
+        proof.Parameters.Add("@withPositions", SqlDbType.Bit).Value = withPositions;
+        proof.ExecuteNonQuery();
+    }
+
     private static void CopyCore(SqlConnection connection, SqlTransaction transaction, long scope,
         IReadOnlyDictionary<long, long> systems, bool wholeContract, Func<string, string>? remapExtra, CrossSection? cross = null,
         Dictionary<long, long>? crossMap = null)
@@ -166,7 +216,7 @@ internal static class SqlPositionCopy
         var ordered = Ordered();
         var made = crossMap ?? new Dictionary<long, long>();
         foreach (var chunk in ordered.Chunk(BatchSize))
-            InsertBatch(connection, transaction, systems, chunk, made, remapExtra, cross is not null);
+            InsertBatch(connection, transaction, systems, chunk, made, remapExtra, cross is not null || wholeContract);
     }
 
     private static IEnumerable<Source> Interleave(IEnumerable<Source> roots, ILookup<long, Source> children)
@@ -234,7 +284,7 @@ internal static class SqlPositionCopy
                 command.Parameters.Add(extra, SqlDbType.NVarChar, -1).Value = remapExtra(row.Extra);
             }
             // The keyed physical OUTPUT is the same map used to link children.
-            // Expand its witness only for cross-document copy; no extra per-row reads.
+            // Expand its witness for cross-document and whole-contract copy; no extra per-row reads.
             var output = cross
                 ? $"OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id,inserted.[order],CONVERT(varbinary(max),inserted.formulas) INTO @made"
                 : $"OUTPUT {source},inserted.id INTO @made(src,dst)";

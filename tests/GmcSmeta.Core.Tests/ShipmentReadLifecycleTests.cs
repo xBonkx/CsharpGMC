@@ -166,7 +166,7 @@ public sealed class ShipmentReadLifecycleTests
         Assert.True(enable > ownerFence && finalFence > enable && publish > finalFence);
         Assert.Contains("if (!CurrentVisit()) return false;", publication[selected..bind]);
         Assert.Contains("if (generation == _loadGeneration && attachment == _attachmentGeneration)", poll);
-        Assert.Contains("nonce is null ? null : ScopedVisitCurrent", loader);
+        Assert.Contains("nonce is null && readback is null ? null : CurrentVisit", loader);
         Assert.Contains("IsLoaded && IsVisible && ReadAdmissionCurrent", loader);
         Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor);", loader);
         Assert.Contains("CaptureGridState()", poll);

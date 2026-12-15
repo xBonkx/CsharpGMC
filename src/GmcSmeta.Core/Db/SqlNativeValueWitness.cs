@@ -3,10 +3,10 @@ using System.Data.Common;
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Compare actual SQL evidence with the immutable expected scalar.
-/// Large text is compared as exact UTF-16 code units, without creating a
-/// second full managed string. This does not change provider-side buffering.
-/// One reusable bounded buffer per result reader; no SQL or transaction here.</summary>
-internal sealed class SqlNativeValueWitness
+/// Opt in to buffered SQL text only for a normal (non-SequentialAccess)
+/// SqlClient reader and native string columns. The default uses exact UTF-16
+/// chunks. Neither mode changes the reader's SQL or provider buffering.</summary>
+internal sealed class SqlNativeValueWitness(bool bufferedSqlText = false)
 {
     internal const int TextChunkChars = 1024;
     private char[]? buffer;
@@ -19,8 +19,13 @@ internal sealed class SqlNativeValueWitness
         if (expected.Value is not string text)
             return expected.MatchesNative(reader.GetValue(ordinal));
 
-        if (text.Length > SqlWriteBinaryCodec.MaxTextLength ||
-            reader.GetChars(ordinal, 0, null, 0, 0) != text.Length)
+        if (text.Length > SqlWriteBinaryCodec.MaxTextLength) return false;
+        // SqlClient GetChars on a buffered reader copies the full string to
+        // char[] even for a length probe. GetString uses the buffered value.
+        if (bufferedSqlText)
+            return string.Equals(text, reader.GetString(ordinal), StringComparison.Ordinal);
+
+        if (reader.GetChars(ordinal, 0, null, 0, 0) != text.Length)
             return false;
         if (text.Length == 0) return true;
         buffer ??= new char[TextChunkChars];

@@ -71,7 +71,7 @@ public sealed class SqlServerWorkspaceTests
         Assert.Contains("(contract_id,parent_id,name,[order],smr_amount,heading,source_num)", code);
         Assert.Contains("VALUES (@contract,{parent},{name},{order},{amount},{heading},{sourceNum})", code);
         Assert.Contains("systems.Chunk(SqlPositionCopy.BatchSize)", code);
-        Assert.Contains("OUTPUT {source},inserted.id INTO @made(src,dst)", code);
+        Assert.Contains("OUTPUT {source},inserted.id,{originalParent},inserted.parent_id INTO @made", code);
         Assert.Contains("made.TryGetValue(parentId, out var mapped)", code);
         Assert.Contains("expected.Contains(parentId)", code);
         Assert.Contains("parentId != sy.Id", code);

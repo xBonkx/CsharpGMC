@@ -475,12 +475,14 @@ public sealed class SqlWriteReceiptTests
     }
 
 
-    [Fact]
-    public void NativeWitnessComparesLongTextExactlyIncludingFinalChunkAndNull()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NativeWitnessComparesLongTextExactlyIncludingFinalChunkAndNull(bool bufferedSqlText)
     {
         var text = new string('Ж', SqlNativeValueWitness.TextChunkChars * 3) + "😀 ";
-        using var reader = new ChunkedTextReader(text, text[..^1] + "X", "", null, text + new string('x', 8192));
-        var witness = new SqlNativeValueWitness();
+        using var reader = new ChunkedTextReader(bufferedSqlText, text, text[..^1] + "X", "", null, text + new string('x', 8192));
+        var witness = new SqlNativeValueWitness(bufferedSqlText);
         Assert.True(reader.Read());
         Assert.True(witness.Matches(reader, 0, SqlWriteValue.From(text)));
         Assert.False(witness.Matches(reader, 0, SqlWriteValue.From(text.TrimEnd())));
@@ -494,6 +496,22 @@ public sealed class SqlWriteReceiptTests
         Assert.False(witness.Matches(reader, 0, SqlWriteValue.From("")));
         Assert.True(reader.Read());
         Assert.False(witness.Matches(reader, 0, SqlWriteValue.From(text)));
+    }
+
+    [Theory]
+    [InlineData("SqlNoteWriteSql.cs", "command", "!estimateScalarOnly", 1)]
+    [InlineData("SqlProcurementFieldSql.cs", "cmd", "true", 2)]
+    [InlineData("SqlPurchasePriceWriteSql.cs", "cmd", "true", 1)]
+    public void NativeWitnessBufferedCallsitesUseDefaultReader(string file, string command, string optIn, int count)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", file));
+        Assert.Equal(count, source.Split($"new SqlNativeValueWitness(bufferedSqlText: {optIn})").Length - 1);
+        Assert.Equal(count, source.Split(".ExecuteReader(").Length - 1);
+        Assert.Equal(count, source.Split($"{command}.ExecuteReader()").Length - 1);
+        Assert.DoesNotContain("SequentialAccess", source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -542,7 +560,7 @@ public sealed class SqlWriteReceiptTests
 
     // DataTableReader.GetChars expects char[], not a string column. Model
     // the forward reader contract explicitly without adding a database.
-    private sealed class ChunkedTextReader(params string?[] values) : System.Data.Common.DbDataReader
+    private sealed class ChunkedTextReader(bool bufferedSqlText, params string?[] values) : System.Data.Common.DbDataReader
     {
         private int row = -1;
         public override bool Read() => ++row < values.Length;
@@ -550,6 +568,7 @@ public sealed class SqlWriteReceiptTests
         public override Type GetFieldType(int ordinal) => typeof(string);
         public override long GetChars(int ordinal, long offset, char[]? buffer, int start, int count)
         {
+            Assert.False(bufferedSqlText, "Buffered SQL text must not call GetChars (the provider copies the entire value).");
             var value = values[row] ?? throw new InvalidOperationException();
             if (buffer is null) return value.Length;
             Assert.InRange(count, 1, SqlNativeValueWitness.TextChunkChars);
@@ -571,7 +590,11 @@ public sealed class SqlWriteReceiptTests
         public override object this[string name] => GetValue(GetOrdinal(name));
         public override object GetValue(int ordinal) => throw new NotSupportedException();
         public override int GetValues(object[] target) => throw new NotSupportedException();
-        public override string GetString(int ordinal) => throw new NotSupportedException();
+        public override string GetString(int ordinal)
+        {
+            Assert.True(bufferedSqlText, "The default path must not request full text.");
+            return values[row] ?? throw new InvalidOperationException();
+        }
         public override bool GetBoolean(int ordinal) => throw new NotSupportedException();
         public override byte GetByte(int ordinal) => throw new NotSupportedException();
         public override long GetBytes(int ordinal, long offset, byte[]? buffer, int start, int count) => throw new NotSupportedException();

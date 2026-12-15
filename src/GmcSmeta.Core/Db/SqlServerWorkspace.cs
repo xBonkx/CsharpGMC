@@ -407,10 +407,12 @@ public static partial class SqlServerWorkspace
                 if(discount.ExecuteNonQuery()!=1)
                     throw new DBConcurrencyException("Не удалось скопировать итоговую скидку договора.");
             }
+            SqlPositionCopy.BeginCrossDocumentMap(conn, tx);
             if (withPositions)
                 CopyStructure(conn, tx, sourceId, id);
             BumpRevision(conn, tx);
             VerifyCopiedTarget(id, order, agreementId);
+            SqlPositionCopy.VerifyContractMap(conn, tx, sourceId, id, withPositions);
             tx.Commit();
             return id;
         }
@@ -558,7 +560,7 @@ public static partial class SqlServerWorkspace
             using var insert = new SqlCommand { Connection = conn, Transaction = tx };
             insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = targetId;
             var sql = new System.Text.StringBuilder(
-                "SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE);");
+                "SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE,src_parent bigint NULL,dst_parent bigint NULL);");
             var expected = new HashSet<long>();
             for (var index = 0; index < chunk.Length; index++)
             {
@@ -567,8 +569,10 @@ public static partial class SqlServerWorkspace
                     throw new DBConcurrencyException("Повтор исходного раздела при копировании.");
                 var suffix = index.ToString(CultureInfo.InvariantCulture);
                 var source = "@src" + suffix;
+                var originalParent = "@srcParent" + suffix;
                 var parent = "NULL";
                 insert.Parameters.Add(source, SqlDbType.BigInt).Value = sy.Id;
+                insert.Parameters.Add(originalParent, SqlDbType.BigInt).Value = (object?)sy.ParentId ?? DBNull.Value;
                 if (sy.ParentId is long parentId && parentId != sy.Id)
                 {
                     if (made.TryGetValue(parentId, out var mapped))
@@ -598,11 +602,12 @@ public static partial class SqlServerWorkspace
                 insert.Parameters.Add(sourceNum, SqlDbType.NVarChar, 32).Value = sy.SourceNum;
                 sql.Append($"""
                     INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num)
-                    OUTPUT {source},inserted.id INTO @made(src,dst)
+                    OUTPUT {source},inserted.id,{originalParent},inserted.parent_id INTO @made
                     VALUES (@contract,{parent},{name},{order},{amount},{heading},{sourceNum});
                     IF @@ROWCOUNT<>1 THROW 51007,'Section copy insert count changed',1;
                     """);
             }
+            sql.Append("INSERT #cross_copy_sections(src,dst,src_parent,dst_parent) SELECT src,dst,src_parent,dst_parent FROM @made;");
             sql.Append("SELECT src,dst FROM @made;");
             insert.CommandText = sql.ToString();
             using var result = insert.ExecuteReader();

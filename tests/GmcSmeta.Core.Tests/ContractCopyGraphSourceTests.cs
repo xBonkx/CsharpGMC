@@ -1,0 +1,45 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ContractCopyGraphSourceTests
+{
+    private static string Read(string name)
+    {
+        const string relative = "src/GmcSmeta.Core/Db";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, relative, name));
+    }
+
+    [Fact]
+    public void WholeContractGraphIsProvedAfterRevisionBeforeCommit()
+    {
+        var code = Read("SqlServerWorkspace.cs").Split("public static long CopyContract(")[1];
+        var begin = code.IndexOf("BeginCrossDocumentMap(conn, tx)", StringComparison.Ordinal);
+        var copy = code.IndexOf("CopyStructure(conn, tx, sourceId, id)", StringComparison.Ordinal);
+        var revision = code.IndexOf("BumpRevision(conn, tx)", StringComparison.Ordinal);
+        var proof = code.IndexOf("VerifyContractMap(conn, tx, sourceId, id, withPositions)", StringComparison.Ordinal);
+        var commit = code.IndexOf("tx.Commit()", StringComparison.Ordinal);
+        Assert.True(begin >= 0 && begin < copy && copy < revision && revision < proof && proof < commit);
+        Assert.Contains("INSERT #cross_copy_sections", code);
+        Assert.Contains("inserted.parent_id INTO @made", code);
+    }
+
+    [Fact]
+    public void WholeContractGraphChecksPhysicalOwnershipEdgesAndBothMembershipDirections()
+    {
+        var code = Read("SqlPositionCopy.cs");
+        Assert.Contains("cross is not null || wholeContract", code);
+        var proof = code.Split("internal static void VerifyContractMap(")[1]
+            .Split("private static void CopyCore(")[0];
+        Assert.Contains("SELECT @source,@target,k.src_parent,k.dst_parent", proof);
+        Assert.Contains("d.contract_id=@target AND k.dst IS NULL", proof);
+        Assert.Contains("s.contract_id=@source AND k.src IS NULL", proof);
+        Assert.Contains("LEFT JOIN #cross_copy_positions p ON p.src=k.src_parent AND p.dst=k.dst_parent", proof);
+        Assert.Contains("SELECT k.src_system,k.dst_system,k.src_parent,k.dst_parent", proof);
+        Assert.Contains("WHERE p.dst IS NULL", proof);
+        Assert.Contains("WHERE p.src IS NULL", proof);
+        Assert.Contains("IF @withPositions=0", proof);
+    }
+}

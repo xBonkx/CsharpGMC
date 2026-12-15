@@ -128,25 +128,35 @@ public static partial class SqlServerWorkspace
             row.LegalIdentity is { ActiveCard: true } identity && identity.AgreementId == legal));
 
     private static HashSet<long> ReadAgreementDocumentIds(SqlConnection conn, long objectId, long legalId,
-        SqlTransaction? tx = null, CancellationToken token = default)
+        int expectedCount, SqlTransaction tx)
     {
         using var cmd = new SqlCommand(
-            "SELECT c.id,c.kind FROM dbo.contracts c JOIN dbo.agreements a ON a.id=c.agreement_id " +
-            "WHERE c.object_id=@object AND a.object_id=@object AND a.id=@legal AND a.archived=0 " +
-            "AND c.kind IN (N'main',N'dop')", conn, tx);
+            "SELECT TOP (@limit) c.id,c.object_id FROM dbo.agreements a " +
+            "JOIN dbo.objects o ON o.id=a.object_id AND o.archived=0 " +
+            "LEFT JOIN dbo.contracts c ON c.agreement_id=a.id " +
+            "AND c.kind IN (N'main',N'dop') AND (" +
+            "(DATALENGTH(CONVERT(nvarchar(max),c.kind))=8 AND CONVERT(varbinary(max),CONVERT(nvarchar(max),c.kind))=CONVERT(varbinary(max),N'main')) OR " +
+            "(DATALENGTH(CONVERT(nvarchar(max),c.kind))=6 AND CONVERT(varbinary(max),CONVERT(nvarchar(max),c.kind))=CONVERT(varbinary(max),N'dop'))) " +
+            "WHERE a.object_id=@object AND a.id=@legal AND a.archived=0", conn, tx);
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
         cmd.Parameters.Add("@legal", SqlDbType.BigInt).Value = legalId;
-        using var registration = SqlReadCancellation.Register(cmd, token);
-        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        // Order is immaterial: any extra qualifying row makes the count fail.
+        cmd.Parameters.Add("@limit", SqlDbType.BigInt).Value = (long)expectedCount + 1;
+        using var reader = cmd.ExecuteReader();
+        // An active, empty card has a NULL contract row. Zero rows means
+        // the legal card or its active owner no longer matches.
+        if (!reader.Read())
+            throw new DBConcurrencyException("Договор удалён, архивирован или относится к другому объекту.");
         var ids = new HashSet<long>();
-        while (reader.Read())
+        do
         {
-            token.ThrowIfCancellationRequested();
-            // The SQL collation can match case or padding variants; the
-            // displayed card uses the same ordinal kind check as this proof.
-            if (IsAgreementCardDocumentKind(reader.GetString(1)))
-                ids.Add(SqlInteger.ReadInt64(reader, 0));
-        }
+            if (reader.IsDBNull(0)) continue;
+            // Do not hide cross-object links from the write proof as we do in
+            // the display. They are inconsistent and must fail closed.
+            if (reader.IsDBNull(1) || SqlInteger.ReadInt64(reader, 1) != objectId)
+                throw new DBConcurrencyException("Документ юридической карточки относится к другому объекту.");
+            ids.Add(SqlInteger.ReadInt64(reader, 0));
+        } while (reader.Read());
         return ids;
     }
 
@@ -209,6 +219,14 @@ public static partial class SqlServerWorkspace
             ? null : SqlServerAgreements.Save(conn, tx, legal with { Print = print });
         Log(conn, tx, "object", objectId, "ks_requisites", "Обновлены общие реквизиты карточки договора", null, objectId);
         BumpRevision(conn, tx);
+        // Verify the exact existing legal scope after all writes, including
+        // audit/revision triggers, before publishing a successful save.
+        if (original is not null && legal is { Id: > 0 } existing)
+        {
+            if (savedLegalId != existing.Id)
+                throw new DBConcurrencyException("Изменился идентификатор юридической карточки.");
+            RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, existing.Id, original.Documents.Count, tx));
+        }
         tx.Commit();
         return savedLegalId;
     }

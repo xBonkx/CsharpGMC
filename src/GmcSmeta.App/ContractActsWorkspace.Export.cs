@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -9,12 +10,20 @@ public partial class ContractActsWorkspace
 {
     private CancellationTokenSource? _summaryExportCancellation;
 
+    // A pinned workbook may still publish when the owner advances to a floor
+    // already covered by its snapshot, but not after a newer observation.
+    private bool CanExportOwnedProgress(SqlWriteFeedCursor? cursor) =>
+        cursor is { IsPartial: false } &&
+        _ownedKs2LaunchCursor is { } launch && cursor.IsCompletedContinuationOf(launch) &&
+        (_ownedProgressObserved is not { } observed || cursor.IsCompletedContinuationOf(observed)) &&
+        (EmbeddedEditor.ScopedReadCursor is not { } editor || cursor.IsCompletedContinuationOf(editor));
+
     private async void SummaryExport_Click(object sender, RoutedEventArgs e)
     {
         if (_summaryExportCancellation is not null || _summaryCancellation is not null ||
             !IsVisible || SummaryPage.Visibility != Visibility.Visible ||
             (_ownedKs2Nonce is null ? string.IsNullOrWhiteSpace(_summaryRevision) :
-                _ownedProgressCursor is not { IsPartial: false })) return;
+                !CanExportOwnedProgress(_ownedProgressCursor))) return;
         var summary = _summary;
         var totals = _totals;
         if (summary is null || totals is null || _summaryActs.Count == 0)
@@ -42,7 +51,8 @@ public partial class ContractActsWorkspace
         bool IsCurrent() => !token.IsCancellationRequested && version == _summaryVersion &&
             IsLoaded && IsVisible && SummaryPage.Visibility == Visibility.Visible &&
             ReferenceEquals(summary, _summary) && nonce == _ownedKs2Nonce &&
-            ReferenceEquals(cursor, _ownedProgressCursor);
+            ReferenceEquals(cursor, _ownedProgressCursor) &&
+            (nonce is null || CanExportOwnedProgress(cursor));
         try
         {
             var invalid = Path.GetInvalidFileNameChars();

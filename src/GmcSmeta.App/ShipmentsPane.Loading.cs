@@ -14,6 +14,14 @@ public partial class ShipmentsPane
     private CancellationTokenSource? _ordinaryShipmentCancellation;
     private long _activeShipmentReadId;
     private long? _resumeShipmentId;
+    // Keep write outcome and exact target on this pane, independently of the visible visit.
+    private sealed record ShipmentReadback(long ShipmentId, string Message, bool Committed, bool MustMatchTarget = false);
+    private ShipmentReadback? _shipmentReadback;
+
+    private static string ShipmentReadbackFailure(ShipmentReadback? readback, Exception ex) => readback is null
+        ? "Не удалось загрузить выдачу: " + ex.Message + " · Нажмите «Обновить»."
+        : (readback.Committed ? "SQL-запись подтверждена" : "Результат операции не подтверждён") +
+          ", но ведомость не перечитана: " + ex.Message + ". Обновите данные, не повторяйте запись.";
     private DispatcherTimer? _scopedShipmentTimer;
     private CancellationTokenSource? _scopedShipmentPoll;
     // Keep the last admitted full journal identity even if the projection is discarded.
@@ -307,8 +315,9 @@ public partial class ShipmentsPane
             SetStatus("Выдача пока не поддерживается в этом режиме.");
             return;
         }
-        var targetId = requestedId ?? _resumeShipmentId ?? _shipmentId;
-        if (!requiredReadback && !IsVisible)
+        var readback = _shipmentReadback;
+        var targetId = readback?.ShipmentId ?? requestedId ?? _resumeShipmentId ?? _shipmentId;
+        if (!IsVisible && (!requiredReadback || readback is not null))
         {
             _resumeShipmentId = targetId;
             _needsReloadAfterAttach = true;
@@ -327,7 +336,7 @@ public partial class ShipmentsPane
         var nonce = _scopedNonce;
         var displayed = _scopedShipmentCursor;
         var editingFixedId = _editingFixedId;
-        var cached = reuseObject || allowUnchanged ? _objectSnapshot : null;
+        var cached = readback is null && (reuseObject || allowUnchanged) ? _objectSnapshot : null;
         var reuseScoped = nonce is not null && allowUnchanged && _shipmentSnapshotMayReuse &&
             !_needsReloadAfterAttach && targetId == _shipmentId && (Current?.Id ?? 0) == targetId;
         var reusableRevision = nonce is null && allowUnchanged && CanReuseShipmentSnapshot(
@@ -351,7 +360,7 @@ public partial class ShipmentsPane
                 : await ReadScopedShipmentAsync(nonce, targetId, displayed, cached, reuseScoped, token);
             if (token.IsCancellationRequested || generation != _loadGeneration ||
                 attachment != _attachmentGeneration || !IsLoaded ||
-                !requiredReadback && !IsVisible) return;
+                !IsVisible && (!requiredReadback || readback is not null)) return;
             if (nonce is not null && !ReferenceEquals(displayed, _scopedShipmentCursor)) return;
             if (!ReadAdmissionCurrent)
             {
@@ -380,24 +389,38 @@ public partial class ShipmentsPane
                 return;
             }
             if (!snapshot.ReusePublished && reusableRevision.Length > 0) ++_viewportGeneration;
-            bool ScopedVisitCurrent() => !token.IsCancellationRequested &&
+            bool CurrentVisit() => !token.IsCancellationRequested &&
                 generation == _loadGeneration && attachment == _attachmentGeneration &&
                 IsLoaded && IsVisible && ReadAdmissionCurrent &&
                 ReferenceEquals(displayed, _scopedShipmentCursor);
             if (!PublishShipmentSnapshot(snapshot, gridState, targetId,
-                    nonce is null ? null : ScopedVisitCurrent)) return;
-            if (snapshot.ReusePublished || (preserveStatus && !string.IsNullOrWhiteSpace(previousMessage)))
+                    nonce is null && readback is null ? null : CurrentVisit)) return;
+            if (readback is not null && CurrentVisit() && ReferenceEquals(_shipmentReadback, readback))
+            {
+                if (!readback.Committed)
+                    SetStatus("Результат операции не подтверждён: " + readback.Message +
+                        ". Проверьте данные и нажмите «Обновить», чтобы подтвердить сверку.");
+                else if (readback.MustMatchTarget && snapshot.ShipmentId != readback.ShipmentId)
+                    SetStatus("SQL-запись подтверждена, но созданная ведомость не найдена. Обновите данные, не повторяйте запись.");
+                else
+                {
+                    _shipmentReadback = null;
+                    SetStatus(readback.Message);
+                }
+            }
+            else if (snapshot.ReusePublished || (preserveStatus && !string.IsNullOrWhiteSpace(previousMessage)))
                 FooterText.Text = previousMessage;
             StartupTrace.Mark("shipment_load_end");
         }
         catch (Exception ex)
         {
-            if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+            if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded ||
+                (readback is not null && !IsVisible)) return;
             _objectSnapshot = null;
             _snapshotCanWrite = false;
             _revision = "";
             _needsReloadAfterAttach = true;
-            ClearShipment("Не удалось загрузить выдачу: " + ex.Message + " · Нажмите «Обновить».");
+            ClearShipment(ShipmentReadbackFailure(readback, ex));
             _shipmentId = targetId;
             NewShipmentButton.IsEnabled = false;
             StartupTrace.Mark("shipment_load_failed");

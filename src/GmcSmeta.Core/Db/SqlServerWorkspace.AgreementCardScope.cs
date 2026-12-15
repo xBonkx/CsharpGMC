@@ -44,7 +44,7 @@ public static partial class SqlServerWorkspace
             if (SqlServerAgreements.ReadEnabled(conn, objectId, tx)
                 .SingleOrDefault(a => a.Id == legal.Id) != original.SelectedLegal)
                 throw new DBConcurrencyException(changed);
-            RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, legal.Id, tx));
+            RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, legal.Id, original.Documents.Count, tx));
         }
 
         // Signatory defaults are populated from the displayed company list.

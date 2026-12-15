@@ -70,11 +70,40 @@ public sealed class AgreementCardReadRoundtripSourceTests
         Assert.Contains("ReadObjectDocumentMetadata(conn, objectId, tx, token)", card);
         Assert.Contains("d.LegalIdentity is null", card);
         Assert.Contains("IsAgreementCardDocument(d, objectId, enabled, selected?.Id)", card);
-        Assert.Contains("c.object_id=@object AND a.object_id=@object AND a.id=@legal AND a.archived=0", card);
-        Assert.Contains("IsAgreementCardDocumentKind(reader.GetString(1))", card);
+        Assert.Contains("c.agreement_id=a.id", card);
+        Assert.Contains("DATALENGTH(CONVERT(nvarchar(max),c.kind))", card);
         var scope = Source("SqlServerWorkspace.AgreementCardScope.cs");
-        Assert.Contains("RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, legal.Id, tx)",scope);
+        Assert.Contains("RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, legal.Id, original.Documents.Count, tx)",scope);
         Assert.Contains("!current.SetEquals(displayed.Select(d => (long)d.Document.Id))", scope);
+    }
+
+    [Fact]
+    public void ExistingLegalCardRechecksOwnerAndMembershipAfterAllWritesBeforeCommit()
+    {
+        var card = Source("SqlServerWorkspace.AgreementCard.cs");
+        Assert.Contains("JOIN dbo.objects o ON o.id=a.object_id AND o.archived=0", card);
+        Assert.Contains("LEFT JOIN dbo.contracts c ON c.agreement_id=a.id", card);
+        Assert.Contains("WHERE a.object_id=@object AND a.id=@legal AND a.archived=0", card);
+        Assert.Contains("if (!reader.Read())", card);
+        Assert.Contains("if (reader.IsDBNull(0)) continue;", card);
+        const string terminal = "RequireSameAgreementDocuments(original.Documents, ReadAgreementDocumentIds(conn, objectId, existing.Id, original.Documents.Count, tx))";
+        var check = card.IndexOf(terminal, StringComparison.Ordinal);
+        Assert.True(check > card.IndexOf("BumpRevision(conn, tx);", StringComparison.Ordinal));
+        Assert.True(check < card.IndexOf("tx.Commit();", StringComparison.Ordinal));
+        Assert.Contains("if (original is not null && legal is { Id: > 0 } existing)", card);
+    }
+
+    [Fact]
+    public void LegalMembershipReadsAtMostExpectedPlusOneAndRejectsCrossOwnerRows()
+    {
+        var card = Source("SqlServerWorkspace.AgreementCard.cs");
+        Assert.Contains("SELECT TOP (@limit) c.id,c.object_id", card);
+        Assert.Contains("SqlDbType.BigInt).Value = (long)expectedCount + 1;", card);
+        Assert.Contains("LEFT JOIN dbo.contracts c ON c.agreement_id=a.id ", card);
+        Assert.DoesNotContain("c.agreement_id=a.id AND c.object_id=@object", card);
+        Assert.Contains("DATALENGTH(CONVERT(nvarchar(max),c.kind))", card);
+        Assert.Contains("CONVERT(varbinary(max),CONVERT(nvarchar(max),c.kind))", card);
+        Assert.Contains("SqlInteger.ReadInt64(reader, 1) != objectId", card);
     }
 
     [Fact]

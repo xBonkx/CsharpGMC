@@ -74,7 +74,7 @@ internal static class SqlProcurementFieldSql
                 " DROP TABLE " + SqlProcurementFieldBatch.TableName + ";"
             : mutation;
         using var reader = cmd.ExecuteReader();
-        var witness = new SqlNativeValueWitness();
+        var witness = new SqlNativeValueWitness(bufferedSqlText: true);
         return new SqlWriteReceipt(intent, Actual());
 
         IEnumerable<SqlWriteAppliedChange> Actual()
@@ -115,7 +115,7 @@ internal static class SqlProcurementFieldSql
             throw new InvalidOperationException("Exact bounded order readback required.");
         // Keep each physical read below the provider bound, with one shared
         // expected set. Every batch is inside the same caller transaction.
-        var witness = new SqlNativeValueWitness();
+        var witness = new SqlNativeValueWitness(bufferedSqlText: true);
         foreach (var batch in keys.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
         {
             using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };

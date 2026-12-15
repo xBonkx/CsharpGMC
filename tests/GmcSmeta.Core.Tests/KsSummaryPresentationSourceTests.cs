@@ -69,8 +69,20 @@ public sealed class KsSummaryPresentationSourceTests
         Assert.Contains("SummaryGrid.IsMouseCaptureWithin", owned);
         Assert.DoesNotContain("SqlServerDatabase.Revision", owned);
         var export = File.ReadAllText(Path.Combine(app, "ContractActsWorkspace.Export.cs"));
-        Assert.Contains("_ownedProgressCursor is not { IsPartial: false }", export);
+        Assert.Contains("!CanExportOwnedProgress(_ownedProgressCursor)", export);
         Assert.Contains("ReferenceEquals(cursor, _ownedProgressCursor)", export);
+        Assert.Contains("nonce is null || CanExportOwnedProgress(cursor)", export);
+        Assert.Contains("cursor is { IsPartial: false }", export);
+        Assert.Contains("cursor.IsCompletedContinuationOf(launch)", export);
+        Assert.Contains("cursor.IsCompletedContinuationOf(observed)", export);
+        Assert.Contains("cursor.IsCompletedContinuationOf(editor)", export);
+        var dialog = export.IndexOf("ContractDocumentSave.Destination", StringComparison.Ordinal);
+        var afterDialog = export.IndexOf("if (path is null || !IsCurrent()) return;", dialog, StringComparison.Ordinal);
+        var stage = export.IndexOf("await Task.Run(() => ExportFilePublication.Stage", StringComparison.Ordinal);
+        var afterStage = export.IndexOf("if (!IsCurrent()) return;", stage, StringComparison.Ordinal);
+        var exportPublish = export.IndexOf("await Task.Run(prepared.Publish)", StringComparison.Ordinal);
+        Assert.True(dialog >= 0 && afterDialog > dialog && stage > afterDialog &&
+            afterStage > stage && exportPublish > afterStage);
         Assert.Contains("KsProgressExcelVerification.SaveAndVerify", export);
         var sameColumns = code.IndexOf("_summaryColumnKeys.SequenceEqual(keys)", StringComparison.Ordinal);
         var reusedProfile = code.IndexOf("ApplySummaryColumnProfile();", sameColumns, StringComparison.Ordinal);

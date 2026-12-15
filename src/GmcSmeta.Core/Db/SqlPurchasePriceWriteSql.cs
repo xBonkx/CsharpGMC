@@ -172,7 +172,7 @@ internal static class SqlPurchasePriceWriteSql
         sql.AppendLine(" ORDER BY a.id;");
         cmd.CommandText = sql.ToString();
         using var reader = cmd.ExecuteReader();
-        var witness = new SqlNativeValueWitness();
+        var witness = new SqlNativeValueWitness(bufferedSqlText: true);
         var areaBudget = field == SqlPositionNumericField.ManualArea || componentNumeric ? new SqlFeedProjectionBudget() : null;
         return new SqlWriteReceipt(intent, Actual());
 
