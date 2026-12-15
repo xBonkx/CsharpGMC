@@ -160,6 +160,7 @@ public static partial class ProcurementRequestPlanner
             using var registration = SqlReadCancellation.Register(cmd, token);
             using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
             document = ReadDocumentInfo(reader);
+            if (reader.Read()) throw new InvalidOperationException("Получено несколько карточек договора.");
             NextResult(reader, token);
             rows = SqlServerProcurement.ReadBuyRows(reader, day, token);
             if (kind == ReportKind.Supplier)
@@ -172,6 +173,10 @@ public static partial class ProcurementRequestPlanner
                 NextResult(reader, token);
                 issues = ReadIssueDates(reader, token);
             }
+            // Finish the exact report batch before accepting the projection.
+            // A late provider error or unexpected result must not become a file/marking baseline.
+            token.ThrowIfCancellationRequested();
+            if (reader.NextResult()) throw new InvalidOperationException("Получены лишние данные отчёта закупок.");
         }
 
         token.ThrowIfCancellationRequested();
