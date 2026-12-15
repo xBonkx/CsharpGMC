@@ -143,6 +143,8 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("RestoreActViewport(generation);", load);
         Assert.Contains("ViewportKey(string Connection, int Document, long Act)", view);
         Assert.Contains("GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid,", view);
+        Assert.Contains("_publishedActId == key.Act && ReferenceEquals(_sheet, sheet) && ReferenceEquals(_rows, source)", view);
+        Assert.Contains("GridEditInteraction.EditingCellContent(ActGrid) is null", view);
         Assert.Contains("GridSelectionScope.CaptureVisibleCells<KsRowVm>(ActGrid)", view);
         Assert.Contains("currentFirst: true, isCurrent: IsCurrent", view);
         Assert.Contains("!GridEditInteraction.HasPendingEdit(ActGrid)", view);

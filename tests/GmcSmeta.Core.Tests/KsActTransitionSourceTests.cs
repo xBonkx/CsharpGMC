@@ -91,7 +91,17 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("KsActSheetProjection.IncludeSectionAncestors(", editor);
         Assert.Contains("r.IsSection ? sectionIds.Contains(r.SystemId) : positions.Contains(r)", editor);
         Assert.Contains("GridSelectionScope.CaptureState<KsRowVm>(ActGrid, Identity)", queue);
-        Assert.Contains("GridSelectionScope.RestoreCellsAndCurrent(ActGrid, ActGrid.Items.OfType<KsRowVm>()", queue);
+        var viewport = queue[queue.IndexOf("private void PreserveQuantityViewport(Action refresh)", StringComparison.Ordinal)..
+            queue.IndexOf("private void ShowQuantityRecovery", StringComparison.Ordinal)];
+        Assert.Contains("GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid, ActGrid.Items.OfType<KsRowVm>()", viewport);
+        Assert.Contains("var generation = _actLoadGeneration;", viewport);
+        Assert.Contains("generation == _actLoadGeneration", viewport);
+        Assert.Contains("ReferenceEquals(_sheet, sheet)", viewport);
+        Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, source)", viewport);
+        Assert.Contains("SearchBox.Text == search", viewport);
+        Assert.Contains("GridEditInteraction.EditingCellContent(ActGrid) is null", viewport);
+        Assert.Contains("isCurrent: CurrentView", viewport);
+        Assert.Contains("if (CurrentView()) viewport?.Restore(ActGrid, CurrentView);", viewport);
         Assert.Contains("if (beginPublish is not null && !beginPublish()) return true;", editor);
         Assert.Contains("RefreshQuantityFilterIfNeeded();", editor);
         var preview = queue[queue.IndexOf("private void PublishQuantityPreview", StringComparison.Ordinal)..

@@ -6,7 +6,7 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerWorkspace
 {
-    internal sealed class SqlObjectHeaderCommand : ISqlWriteAdapter
+    internal sealed partial class SqlObjectHeaderCommand : ISqlWriteAdapter
     {
         internal const string FixtureKind = "fixture32_object_header";
         internal const string UpdateSql = "UPDATE dbo.objects SET name=@name,customer=@customer,address=@address," +
@@ -21,7 +21,7 @@ public static partial class SqlServerWorkspace
             TagEvidence OldTag,TagEvidence NewTag);
         internal string FixtureNonce { get; }
         internal SqlWriteIntent Intent { get; }
-        public string Kind => FixtureKind;
+        public string Kind => Intent.Kind;
         // A null full-header basis denotes the existing name-only action.
         // Its exact original is held by the same immutable intent/receipt.
         private readonly Basis? original;
@@ -148,6 +148,7 @@ public static partial class SqlServerWorkspace
                 originalCursor.ProtocolEpoch!=Epoch || originalCursor.IsPartial)
                 throw new SqlWriteDependencyException("Изменился исходный снимок карточки.");
             if (!cursor.IsCompletedContinuationOf(originalCursor)) return false;
+            if(IsEmptyMode) return IsConfirmedEmptyMode(conn,tx,receipt,token);
             if (original is null)
             {
                 var name=ReadName(conn,tx,ObjectId,token);
@@ -192,7 +193,7 @@ public static partial class SqlServerWorkspace
 
         internal SqlObjectHeaderCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
         {
-            var inverse=SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind);
+            var inverse=SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,Kind);
             if(original is null) return new(FixtureNonce,null,inverse);
             var reversed=original with {OldTag=original.NewTag,NewTag=original.OldTag};
             return new(FixtureNonce,reversed,new(operation,owner,FixtureKind,inverse.Changes,
@@ -224,6 +225,7 @@ public static partial class SqlServerWorkspace
         public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
         {
             RequireExact(intent);
+            if(IsEmptyMode) return PrepareEmptyModeScope(intent);
             var requests=new List<SqlWriteScopeRequest>
             {
                 new(new(SqlWriteEntity.Object,ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
@@ -245,6 +247,7 @@ public static partial class SqlServerWorkspace
         public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
         {
             RequireExact(intent);
+            if(IsEmptyMode) return ApplyEmptyMode(conn,tx,intent);
             var current=Read(conn,tx,ObjectId,true,out var archivedOn);
             if(original is not null) RequireTags(conn,tx);
             var count=original is null ? 1 : Fields.Length;

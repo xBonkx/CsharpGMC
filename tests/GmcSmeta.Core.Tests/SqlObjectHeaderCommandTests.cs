@@ -123,4 +123,55 @@ public sealed class SqlObjectHeaderCommandTests
         var rename=Header.CreateRename(nonce,new(cursor,42,"old"),"new",Guid.NewGuid(),owner);
         Assert.False(rename.IsRejectedHistoryEvidence(new(SqlWriteExecutionState.Rejected,errorType:tagError)));
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("contracts ")]
+    public void EmptyModeUsesExactDisplayedValueAndOwnInverse(string? previous)
+    {
+        var nonce=Guid.NewGuid().ToString("N");
+        var cursor=new SqlWriteFeedCursor(Guid.NewGuid(),10,2,123);
+        var owner=Guid.NewGuid();
+        var row=new ObjectRow(42,"object","","",false,"")
+            { EmptyModeOriginalKnown=true,EmptyModeOriginal=previous };
+        var cmd=Header.CreateEmptyMode(nonce,cursor,row,NavigationMode.Contracts,Guid.NewGuid(),owner);
+        Assert.Equal(Header.EmptyModeFixtureKind,cmd.Kind);
+        Assert.Equal(nonce,SqlWriteProtocolAdmission.RequireFixtureNonce(cmd.Kind,cmd));
+        Assert.Throws<ArgumentException>(()=>SqlWriteProtocolAdmission.RequireFixtureNonce(Header.FixtureKind,cmd));
+        var change=Assert.Single(cmd.Intent.Changes);
+        Assert.Equal(previous,change.Expected.Value);
+        Assert.Equal("contracts",change.Desired.Value);
+        Assert.Contains(cmd.PrepareScope(cmd.Intent).Requests,r=>
+            r.Key==new SqlWriteScopeKey(SqlWriteEntity.Object,42,SqlWriteScopeRole.Membership) &&
+            r.Mode==SqlWriteLockMode.Exclusive);
+        var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent,[new(change.Target,change.Expected,change.Desired)]));
+        var undo=cmd.CreateInverse(owner,result,Guid.NewGuid());
+        Assert.Equal(cmd.Kind,undo.Kind);
+        Assert.Equal(previous,Assert.Single(undo.Intent.Changes).Desired.Value);
+        Assert.Throws<SqlWriteDependencyException>(()=>Header.CreateEmptyMode(nonce,cursor,
+            row with {EmptyModeOriginalKnown=false},NavigationMode.Contracts,Guid.NewGuid(),owner));
+        Assert.Throws<SqlWriteDependencyException>(()=>Header.CreateEmptyMode(nonce,cursor,
+            row with {Archived=true},NavigationMode.Contracts,Guid.NewGuid(),owner));
+    }
+
+
+    [Fact]
+    public void EmptyFolderDeletionChecksMetadataAbsenceAfterAllDml()
+    {
+        const string relativePath="src/GmcSmeta.Core/Db/SqlServerWorkspace.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relativePath))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relativePath));
+        var clear=source.IndexOf("ClearEmptyObjectMode(conn, tx, objectId);",StringComparison.Ordinal);
+        Assert.True(clear>=0);
+        var delete=source.IndexOf("RequireSingleDeletion(conn, tx, \"objects\", objectId);",clear,StringComparison.Ordinal);
+        var revision=source.IndexOf("BumpRevision(conn, tx);",clear,StringComparison.Ordinal);
+        var proof=source.IndexOf("RequireEmptyObjectModeCleared(conn, tx, objectId);",clear,StringComparison.Ordinal);
+        var commit=source.IndexOf("CommitDeletion(tx);",clear,StringComparison.Ordinal);
+        Assert.True(delete>clear && revision>delete && proof>revision && commit>proof);
+    }
+
 }

@@ -23,8 +23,7 @@ internal sealed class SqlSectionOrderOriginal
     private SqlSectionOrderOriginal(SqlSectionIdentity identity, IEnumerable<Entry> entries)
     {
         Identity = identity;
-        Entries = Array.AsReadOnly(entries.OrderBy(e => e.Id).ToArray());
-        RequireTree(Entries);
+        Entries = CaptureBoundedTree(entries);
     }
 
     // Use the authoritative displayed Snapshot, not a later read that could
@@ -36,17 +35,26 @@ internal sealed class SqlSectionOrderOriginal
             document.NativeSectionSources is not { } sources || sources.Count != native.Count ||
             native.Count is < 2 or > MaxSections)
             throw new SqlWriteDependencyException("Exact displayed section tree is unavailable.");
-        var displayed = document.Rows.Where(r => r.IsSystem).ToArray();
+        var displayed = document.Rows.Where(r => r.IsSystem).Take(MaxSections + 1).ToArray();
         if (displayed.Length != native.Count)
             throw new SqlWriteDependencyException("Displayed section membership is incomplete.");
         var entries = displayed.Select(r => native.TryGetValue(r.SystemId, out var order) && order is int value
             && sources.TryGetValue(r.SystemId,out var stageSource)
             ? new Entry(r.SystemId, r.ParentSystemId, value,stageSource)
-            : throw new SqlWriteDependencyException("Exact native section order is unavailable.")).ToArray();
+            : throw new SqlWriteDependencyException("Exact native section order is unavailable."));
         var original = new SqlSectionOrderOriginal(identity, entries);
         if (!MatchesDisplayedTree(original.Entries, displayed.Select(r => ((long)r.SystemId, (long?)r.ParentSystemId))))
             throw new SqlWriteDependencyException("Displayed section order does not match the SQL snapshot.");
         return original;
+    }
+
+    // All structural owners retain at most one excess entry as evidence
+    // of an incomplete admission, before sorting/materializing the tree.
+    internal static IReadOnlyList<Entry> CaptureBoundedTree(IEnumerable<Entry> entries, int maxEntries = MaxSections)
+    {
+        var captured = entries.Take(maxEntries + 1).OrderBy(e => e.Id).ToArray();
+        RequireTree(captured, maxEntries);
+        return Array.AsReadOnly(captured);
     }
 
     internal static void RequireTree(IReadOnlyList<Entry> entries, int maxEntries = MaxSections, int minEntries = 2)

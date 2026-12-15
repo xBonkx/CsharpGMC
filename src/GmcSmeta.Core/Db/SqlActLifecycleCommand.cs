@@ -14,6 +14,9 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind=>FixtureKind;
     internal bool IsCreation=>creation is not null;
+    internal long ReceiptContractId=>creation?.ContractId ?? deletion!.Header.Identity.ContractId;
+    internal IEnumerable<(long PositionId,long SystemId)> ReceiptPositionOwners =>
+        extraCascade?.Positions.Select(p=>(p.Id,p.SystemId)) ?? Enumerable.Empty<(long,long)>();
     private readonly CreationOriginal? creation;
     private readonly SqlActSignatureCommand.Original? deletion;
     private readonly SqlActExtraCommand.DeletionCascade? extraCascade;
@@ -316,7 +319,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
 
     internal static string CreationMarker(Guid operation)=>" [S-01:"+operation.ToString("N")+"]";
     private static long ReadCreatedId(SqlConnection conn,SqlTransaction tx,long contractId,Guid operation,
-        bool verifyCreatedFields=false,long? previousId=null,long? contractVatRateBits=null)
+        bool verifyCreatedFields=false,long? previousId=null,long? contractVatRateBits=null,CancellationToken token=default)
     {
         // The existing create audit row is written atomically with the new
         // act and journal. Never infer identity from MAX(id) or next number.
@@ -351,7 +354,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=CreationMarker(operation);
         if(verifyCreatedFields)
             cmd.Parameters.Add("@previous",SqlDbType.BigInt).Value=(object?)previousId??DBNull.Value;
-        using var reader=cmd.ExecuteReader();
+        using var registration=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         if(reader.FieldCount!=(verifyCreatedFields?3:2) || !reader.Read())
             throw new SqlWriteDependencyException("Не найден точный ID созданной КС.");
         var id=SqlInteger.ReadInt64(reader,0);
@@ -364,6 +368,10 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         return id;
     }
 
+    internal long ReadReceiptCreatedId(SqlConnection conn,SqlTransaction tx,CancellationToken token) =>
+        creation is null ? throw new InvalidOperationException("Not a creation command.") :
+            ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId,token:token);
+
     internal Task<long> ReadConfirmedCreatedIdAsync(string cs,Guid session,SqlWriteExecutionResult result)
     {
         if(creation is null) throw new InvalidOperationException("Not a creation command.");
@@ -373,7 +381,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
             if(cursor.ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола создания КС.");
-            return ReadCreatedId(conn,tx,creation.ContractId,Intent.OperationId);
+            return ReadReceiptCreatedId(conn,tx,ct);
         },default);
     }
 

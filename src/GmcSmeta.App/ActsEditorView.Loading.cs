@@ -16,7 +16,8 @@ public partial class ActsEditorView
         CellWriteBaseline? WriteBaseline = null, SqlWriteFeedCursor? ScopedCursor = null,
         ScopedActInputs? ScopedInputs = null,bool ScopedCreationEnabled=false,
         IReadOnlySet<string>? EnabledKinds=null,bool ReusePublished=false,bool FeedHistoryLost=false,
-        (string? Key, DateTime? Date)? LinkedGroup = null, bool LinkedReportLinesConfirmed = false);
+        (string? Key, DateTime? Date)? LinkedGroup = null, bool LinkedReportLinesConfirmed = false,
+        bool? ConfirmedTargetsMatch = null);
 
     // Explicit isolated binding. Never fabricate a legacy revision
     // from a feed watermark: legacy commands remain unavailable.
@@ -193,7 +194,8 @@ public partial class ActsEditorView
         long requestedId,bool exactRequested,bool editable,CancellationToken token,SqlWriteFeedCursor? displayed=null,
         SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null,OwnedLinkedAct? linked=null,
         SqlWriteFeedCursor? ownerCursor=null,SqlWriteFeedCursor? requiredDisplayed=null,
-        SqlWriteFeedCursor? launchCursor=null, bool requireLinkedReportProof=false)
+        SqlWriteFeedCursor? launchCursor=null, bool requireLinkedReportProof=false,
+        ScopedConfirmedAct? confirmedReadback=null)
     {
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
@@ -248,10 +250,19 @@ public partial class ActsEditorView
             var inputs=editable && sheet is not null && details is { ContractLocked:false }
                 ? ReadScopedActInputs(conn,tx,contractId,id,sheet,details,totals,acts,ct,checkpoint.EnabledKinds) : null;
             var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct);
+            // The immutable receipt is historical COMMIT evidence; compare
+            // its actual targets against the same authoritative Snapshot.
+            bool? confirmedTargetsMatch=confirmedReadback is { } own
+                ? cursor.IsCompletedContinuationOf(own.Pending.Cursor) &&
+                  own.Pending.ContractId==contractId &&
+                  (own.CreatedActId<=0 || own.CreatedActId==id) &&
+                  SqlActReceiptReadback.Matches(conn,tx,contractId,own.Pending.ActId,
+                    own.Pending.Command,own.Receipt,own.CreatedActId,own.CreatedPositionId,ct)
+                : null;
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,
                 EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost,LinkedGroup:linkedGroup,
-                LinkedReportLinesConfirmed:linkedReportLinesConfirmed);
+                LinkedReportLinesConfirmed:linkedReportLinesConfirmed,ConfirmedTargetsMatch:confirmedTargetsMatch);
         },token);
     }
 
@@ -328,13 +339,13 @@ public partial class ActsEditorView
         EditorRoot.IsEnabled = true;
     }
 
-    private async Task ReloadAsync(long? requestedActId, bool reuseList, bool requiredReadback = true,
-        ActLoadSnapshot? prefetched = null)
+    private async Task<bool?> ReloadAsync(long? requestedActId, bool reuseList, bool requiredReadback = true,
+        ActLoadSnapshot? prefetched = null, ScopedConfirmedAct? confirmedReadback = null)
     {
         if (_contractId == 0 || ActWritePending || _actLoadRequired ||
-            (!requiredReadback && ScopedActReadBlocked)) return;
+            (!requiredReadback && ScopedActReadBlocked)) return null;
         if (prefetched is null) _scopedActPollCancellation?.Cancel();
-        else if (!CanPollScopedAct() || prefetched.ReusePublished) return;
+        else if (!CanPollScopedAct() || prefetched.ReusePublished) return null;
         var requested = requestedActId ?? SelectedActId;
         RememberActViewport();
         _actExportCancellation?.Cancel();
@@ -345,7 +356,7 @@ public partial class ActsEditorView
             _revision = "";
             _publishedActRevision = "";
             BeginActLoadingPresentation();
-            return;
+            return null;
         }
         _resumeActId = null;
         _actLoadRequired = requiredReadback;
@@ -369,6 +380,7 @@ public partial class ActsEditorView
         var publishedCursor = ScopedReadCursor;
         var launchCursor = _scopedActLaunchCursor;
         SqlWriteFeedCursor? acceptedCursor = null;
+        bool? publishedTargetsMatch = null;
         var linked = _ownedLinkedAct;
         ScopedReadCursor = null;
         _scopedInputs = null;
@@ -390,10 +402,11 @@ public partial class ActsEditorView
                     requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
                 : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,displayed:ownerCursor,linked:linked,
                     requiredDisplayed:publishedCursor,launchCursor:launchCursor,
-                    requireLinkedReportProof:linked?.ExpectedReportLines is not null && _publishedActId == 0));
+                    requireLinkedReportProof:linked?.ExpectedReportLines is not null && _publishedActId == 0,
+                    confirmedReadback:confirmedReadback));
             if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
                 connectionString != _connectionString || scopedNonce != _scopedReadNonce ||
-                scopedEditable != _scopedEditable || !ReferenceEquals(linked, _ownedLinkedAct)) return;
+                scopedEditable != _scopedEditable || !ReferenceEquals(linked, _ownedLinkedAct)) return null;
             if (scopedNonce is not null && (loaded.ScopedCursor is not { IsPartial:false } next ||
                 ownerCursor is not null && !next.IsCompletedContinuationOf(ownerCursor) ||
                 publishedCursor is not null && !next.IsCompletedContinuationOf(publishedCursor) ||
@@ -434,12 +447,17 @@ public partial class ActsEditorView
             _scopedHistoryActId = loaded.ActId;
             _scopedInputs = loaded.ScopedInputs;
             _scopedCreationEnabled=loaded.ScopedCreationEnabled;
+            if(confirmedReadback is not null && loaded.ConfirmedTargetsMatch!=true)
+            {
+                _scopedUndo.Clear(); _scopedRedo.Clear();
+            }
             ApplyScopedInputAccess();
             RememberReadContext(loaded);
             _publishedActId = loaded.ActId;
             _publishedActRevision = loaded.Revision;
             EndActLoadingPresentation();
             RestoreActViewport(generation);
+            publishedTargetsMatch = loaded.ConfirmedTargetsMatch;
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
@@ -447,7 +465,7 @@ public partial class ActsEditorView
         }
         catch (Exception ex)
         {
-            if (generation != _actLoadGeneration) return;
+            if (generation != _actLoadGeneration) return null;
             _building = true;
             _revision = "";
             _actsRevision = "";
@@ -483,5 +501,6 @@ public partial class ActsEditorView
                 ResumeActReadIfNeeded();
             }
         }
+        return publishedTargetsMatch;
     }
 }

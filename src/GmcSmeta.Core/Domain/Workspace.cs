@@ -11,6 +11,8 @@ public sealed record ObjectRow(int Id, string Name, string Customer, string Addr
     public string CreatedAt { get; init; } = "";
     public string Folder { get; init; } = "";
     public NavigationMode EmptyMode { get; init; } = NavigationMode.Kp;
+    internal bool EmptyModeOriginalKnown { get; init; }
+    internal string? EmptyModeOriginal { get; init; }
 }
 
 /// <summary>Explicit schema-32 link; null on DocRow means a legacy schema, not an unlinked card.</summary>
@@ -106,11 +108,19 @@ public static class Workspace
 
     public static List<ObjectRow> Objects(DbConnection conn) => ReadObjects(conn, null);
 
-    private static string ObjectQuery(int? objectId, bool sqlServer = false) =>
-        "SELECT id, name, customer, address, archived, archived_on, created_at, folder" +
-        (sqlServer ? ",(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]=" +
-            "N'gmc_empty_object_mode:' + CONVERT(nvarchar(32),objects.id))" : "") +
-        " FROM objects " + (objectId.HasValue ? "WHERE id=@object " : "") + "ORDER BY archived, name";
+    private static string ObjectQuery(int? objectId, bool sqlServer = false, bool nativeEmptyMode = false)
+    {
+        const string key="N'gmc_empty_object_mode:' + CONVERT(nvarchar(32),objects.id)";
+        return "SELECT id, name, customer, address, archived, archived_on, created_at, folder" +
+            (nativeEmptyMode ? ",CONVERT(nvarchar(32),em.mode_value),"+
+                "CONVERT(bit,CASE WHEN em.mode_key IS NULL OR (CONVERT(varbinary(128),em.mode_key)=CONVERT(varbinary(128),"+key+") "+
+                "AND DATALENGTH(em.mode_key)=DATALENGTH("+key+") AND DATALENGTH(em.mode_value)<=2000000) THEN 1 ELSE 0 END),"+
+                "CASE WHEN DATALENGTH(em.mode_value)<=2000000 THEN em.mode_value END" :
+                sqlServer ? ",(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]="+key+")" : "") +
+            " FROM objects " + (nativeEmptyMode ?
+                "OUTER APPLY (SELECT m.[key] AS mode_key,m.[value] AS mode_value FROM dbo.meta m WHERE m.[key]="+key+") em " : "") +
+            (objectId.HasValue ? "WHERE id=@object " : "") + "ORDER BY archived, name";
+    }
 
     private static List<ObjectRow> ReadObjects(DbConnection conn, int? objectId)
     {
@@ -135,7 +145,9 @@ public static class Workspace
                 Str(r, 3),
                 !r.IsDBNull(4) && Convert.ToBoolean(r.GetValue(4)),
                 Str(r, 5)) { CreatedAt = Str(r, 6), Folder = Str(r, 7),
-                    EmptyMode = r.FieldCount > 8 && Str(r, 8) == "contracts" ? NavigationMode.Contracts : NavigationMode.Kp });
+                    EmptyMode = r.FieldCount > 8 && Str(r, 8) == "contracts" ? NavigationMode.Contracts : NavigationMode.Kp,
+                    EmptyModeOriginalKnown = r.FieldCount > 10 && r.GetBoolean(9),
+                    EmptyModeOriginal = r.FieldCount > 10 && r.GetBoolean(9) && !r.IsDBNull(10) ? r.GetString(10) : null });
         }
         token.ThrowIfCancellationRequested();
         return list;
@@ -402,7 +414,7 @@ public static class Workspace
         using var timing = StartupTrace.Measure("navigation_sql_metadata");
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = ObjectQuery(objectId, sqlServer: true) + ";" +
+        cmd.CommandText = ObjectQuery(objectId, sqlServer: true, nativeEmptyMode: tx?.IsolationLevel==System.Data.IsolationLevel.Snapshot) + ";" +
             DocumentQuery(objectId, contractId, legal: tx is null ? LegalMetadataEnabled(conn, token) :
                 SqlServerAgreements.Enabled(conn, tx, token), sqlServer: true);
         if (objectId is int id) AddObjectParameter(cmd, id);

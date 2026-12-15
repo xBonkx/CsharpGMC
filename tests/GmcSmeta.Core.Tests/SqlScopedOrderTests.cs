@@ -40,6 +40,14 @@ public sealed class SqlScopedOrderTests
         Assert.True(SqlScopedOrderWrite.InlineLimit*3+7<2100);
         var maximum=Enumerable.Range(1,limit).Select(id=>new SqlSectionOrderOriginal.Entry(id,null,id)).ToArray();
         SqlSectionOrderOriginal.RequireTree(maximum);
+        Assert.Equal(maximum,SqlSectionOrderOriginal.CaptureBoundedTree(maximum.Reverse()));
+        var capturedCount=0;
+        IEnumerable<SqlSectionOrderOriginal.Entry> ExcessTree()
+        {
+            while(true) yield return new(++capturedCount,null,0);
+        }
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlSectionOrderOriginal.CaptureBoundedTree(ExcessTree()));
+        Assert.Equal(limit+1,capturedCount);
         Assert.True(SqlSectionOrderOriginal.MatchesDisplayedTree(maximum,maximum.Select(e=>(e.Id,e.ParentId))));
         Assert.Equal(maximum.Reverse().Select(e=>e.Id),
             SqlSectionOrderOriginal.RequirePermutation(maximum,maximum.Reverse().Select(e=>e.Id)));

@@ -134,6 +134,20 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
         return new(FixtureNonce, original with { Name = (string)Intent.Changes[0].Desired.Value! }, inverse);
     }
 
+    // Later authoritative readback must still belong to the exact original
+    // object/agreement. A peer may change an unrelated parent name or legal
+    // row version; those are not receipt targets.
+    internal string ReadReceiptName(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token)
+    {
+        if(fullId!=original.FullId)
+            throw new SqlWriteDependencyException("Изменился исходный владелец этапа.");
+        var current=Read(conn,tx,fullId,original.StageId,token);
+        if(current.Epoch!=original.Epoch || current.ObjectId!=original.ObjectId ||
+            current.AgreementId!=original.AgreementId || current.CompanyId!=original.CompanyId)
+            throw new SqlWriteDependencyException("Изменилась принадлежность переименованного этапа.");
+        return current.Name;
+    }
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if (Intent.RequestFingerprint != intent.RequestFingerprint)

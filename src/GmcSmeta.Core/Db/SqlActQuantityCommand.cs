@@ -202,6 +202,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     private readonly SqlActExtraCommand.FormulaDeletionPlan? extraPlan;
     private readonly SqlWriteScopePlan scope;
     private readonly bool wholeContractScope;
+    internal IEnumerable<(long LineId,long PositionId)> ReceiptLineOwners =>
+        extraPlan?.Edits.Select(e=>(e.Before.Id,e.Before.PositionId)) ?? Enumerable.Empty<(long,long)>();
+    internal IEnumerable<(long PositionId,long SystemId)> ReceiptPositionOwners =>
+        original.Rows.Select(r=>(r.PositionId,r.SystemId))
+            .Concat(extraPlan?.Edits.Select(e=>(e.Position.Id,e.Position.SystemId)) ?? Enumerable.Empty<(long,long)>());
     internal bool IsStructural=>extraPlan?.Edits.Any(edit=>edit.AfterLine is null)==true;
 
     private SqlActQuantityCommand(string nonce, Original original, SqlWriteIntent intent,FullRestOriginal? fullRest=null)

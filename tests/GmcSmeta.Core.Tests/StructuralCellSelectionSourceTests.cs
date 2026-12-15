@@ -61,7 +61,16 @@ public sealed class StructuralCellSelectionSourceTests
         Assert.Contains("!GridSelectionScope.HasSelection(LinesGrid) && CurrentShipmentFilterEntries", shipment);
         var acts = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs"));
         Assert.Contains("GridSelectionScope.CaptureState<KsRowVm>(ActGrid, Identity)", acts);
-        Assert.Contains("GridSelectionScope.RestoreCellsAndCurrent(ActGrid,", acts);
+        var reload = acts[acts.IndexOf("private async Task ReloadActAfterSave()", StringComparison.Ordinal)..
+            acts.IndexOf("private async void DeleteAct_Click", StringComparison.Ordinal)];
+        Assert.Contains("GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid,", reload);
+        Assert.Contains("var generation = _actLoadGeneration + 1;", reload);
+        Assert.Contains("generation == _actLoadGeneration", reload);
+        Assert.Contains("_publishedActRevision == _revision", reload);
+        Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, source)", reload);
+        Assert.Contains("GridEditInteraction.EditingCellContent(ActGrid) is null", reload);
+        Assert.Contains("isCurrent: CurrentView", reload);
+        Assert.Contains("if (restored is not null && CurrentView()) ActGrid.ScrollIntoView(restored);", reload);
         Assert.Contains("ContextMenuTarget.SelectCellRow<KsRowVm>", acts);
         var stages = File.ReadAllText(Path.Combine(app, "StagesDialog.xaml.cs"));
         Assert.Contains("ContextMenuTarget.SelectCellRow<DataRowView>", stages);

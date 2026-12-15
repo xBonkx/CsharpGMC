@@ -52,11 +52,14 @@ public partial class ActsEditorView
     {
         var key = new ViewportKey(_connectionString, _contractId, _actId);
         if (_rows is not { } source || !_actViewports.TryGetValue(key, out var saved)) return;
+        var sheet = _sheet;
         bool SameFilter() => SearchBox.Text == saved.Search && (OnlyActToggle.IsChecked == true) == saved.OnlyAct &&
             (OnlyRestToggle.IsChecked == true) == saved.OnlyRest;
         bool IsCurrent() => generation == _actLoadGeneration && IsLoaded && ActGrid.IsVisible && SameFilter() &&
             _connectionString == key.Connection && _contractId == key.Document && _actId == key.Act &&
-            ReferenceEquals(ActGrid.ItemsSource, source) && !GridEditInteraction.HasPendingEdit(ActGrid);
+            _publishedActId == key.Act && ReferenceEquals(_sheet, sheet) && ReferenceEquals(_rows, source) &&
+            ReferenceEquals(ActGrid.ItemsSource, source) && !GridEditInteraction.HasPendingEdit(ActGrid) &&
+            GridEditInteraction.EditingCellContent(ActGrid) is null;
         if (!IsCurrent()) return;
         // Composite section/position IDs must remain separate even when equal
         // numerically. Share the guarded restoration used by other tables.

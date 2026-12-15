@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Windows.Controls;
 using System.Windows;
 
@@ -13,6 +14,21 @@ namespace GmcSmeta.App;
 internal static class EstimateGridRowUpdates
 {
     private const int MaxReplacements = 32;
+    private sealed class PublicationVersion { internal long Value; }
+    private static readonly ConditionalWeakTable<DataGrid, PublicationVersion> PublicationVersions = new();
+
+    // A nested refresh can reuse the same collection, so its reference alone
+    // is not sufficient. The weak per-grid version has no document lifetime.
+    private static Func<bool> BeginSelectionPublication(DataGrid grid, object source)
+    {
+        var version = PublicationVersions.GetValue(grid, static _ => new PublicationVersion());
+        var generation = ++version.Value;
+        var loaded = grid.IsLoaded;
+        var visible = grid.IsVisible;
+        return () => version.Value == generation && ReferenceEquals(grid.ItemsSource, source) &&
+            grid.IsLoaded == loaded && grid.IsVisible == visible &&
+            !GridEditInteraction.HasPendingEdit(grid) && GridEditInteraction.EditingCellContent(grid) is null;
+    }
 
     internal static ObservableCollection<EditableEstimateRow> CreateSource(
         IEnumerable<EditableEstimateRow> rows) => new EstimateBatchRowCollection(rows);
@@ -64,20 +80,17 @@ internal static class EstimateGridRowUpdates
         EditableEstimateRow Map(EditableEstimateRow row) =>
             replacements.TryGetValue(row, out var updated) ? updated : row;
 
-        var selection = grid.SelectedItems.OfType<EditableEstimateRow>().Select(Map).ToArray();
+        var selection = GridSelectionScope.Rows(grid).OfType<EditableEstimateRow>().Select(Map).ToArray();
         var current = grid.CurrentCell;
-        var currentRow = current.IsValid && current.Item is EditableEstimateRow item ? Map(item) : null;
+        var currentRow = GridSelectionScope.IsCurrentVisibleCell(grid, current) &&
+            current.Item is EditableEstimateRow item ? Map(item) : null;
+        var canRestore = BeginSelectionPublication(grid, existing);
         foreach (var i in changed)
             existing[i] = next[i]; // NotifyCollectionChangedAction.Replace, never Reset.
 
         // WPF may drop selected/current items when their model is replaced.
         // Restore only the lost selection and retain the original column.
-        foreach (var row in selection)
-            if (!grid.SelectedItems.Contains(row)) grid.SelectedItems.Add(row);
-        if (currentRow is not null && current.Column is not null &&
-            (!ReferenceEquals(grid.CurrentCell.Item, currentRow) ||
-             !ReferenceEquals(grid.CurrentCell.Column, current.Column)))
-            GridSelectionScope.RestoreCurrentCell(grid, currentRow, current.Column);
+        GridSelectionScope.RestoreResolvedRows(grid, selection, null, currentRow, current.Column, canRestore);
         return true;
     }
 
@@ -104,17 +117,19 @@ internal static class EstimateGridRowUpdates
             if (remove.Count + replace.Count > MaxReplacements) return false;
         }
         if (j != next.Count) return false;
-        var primary = grid.SelectedItem as EditableEstimateRow;
+        var primary = grid.SelectedItem is EditableEstimateRow selectedPrimary &&
+            GridSelectionScope.IsCurrentRow(grid, selectedPrimary) ? selectedPrimary : null;
         var primaryIndex = primary is null ? -1 : existing.IndexOf(primary);
         var current = grid.CurrentCell;
-        var selection = grid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        var selection = GridSelectionScope.Rows(grid).OfType<EditableEstimateRow>().ToArray();
         var targets = EstimateSelectionRestore.Find(next, selection, primary,
-            current.IsValid ? current.Item as EditableEstimateRow : null);
+            GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as EditableEstimateRow : null);
         var neighbor = primaryIndex >= 0 && targets.Primary is null && targets.Selected.Length == 0
             ? NeighborAfterRemoval(existing, next, primaryIndex) : null;
+        var canRestore = BeginSelectionPublication(grid, existing);
         foreach (var (index, row) in replace) existing[index] = row;
         for (var i = remove.Count - 1; i >= 0; i--) existing.RemoveAt(remove[i]);
-        RestoreDeleteSelection(grid, targets, neighbor, current.Column);
+        RestoreDeleteSelection(grid, targets, neighbor, current.Column, canRestore);
         return true;
     }
 
@@ -134,11 +149,13 @@ internal static class EstimateGridRowUpdates
         if (reusable is not null && GridRowSequence.SameReferences(reusable, next)) return;
 
         var viewport = preserveViewport ? GridViewportOffsets.Capture(grid) : null;
-        var primary = grid.SelectedItem as EditableEstimateRow;
+        var primary = grid.SelectedItem is EditableEstimateRow selectedPrimary &&
+            GridSelectionScope.IsCurrentRow(grid, selectedPrimary) ? selectedPrimary : null;
         var previousCell = grid.CurrentCell;
-        var current = previousCell.IsValid ? previousCell.Item as EditableEstimateRow : null;
+        var current = GridSelectionScope.IsCurrentVisibleCell(grid, previousCell)
+            ? previousCell.Item as EditableEstimateRow : null;
         var selection = grid.SelectedItems.Count <= (preserveAllSelection ? 10_000 : MaxReplacements)
-            ? grid.SelectedItems.OfType<EditableEstimateRow>().ToArray()
+            ? GridSelectionScope.Rows(grid).OfType<EditableEstimateRow>().ToArray()
             : primary is null ? Array.Empty<EditableEstimateRow>() : new[] { primary };
 
         var targets = EstimateSelectionRestore.Find(next, selection, primary, current);
@@ -146,12 +163,15 @@ internal static class EstimateGridRowUpdates
         var primaryIndex = selectNeighbor && primary is not null ? grid.Items.IndexOf(primary) : -1;
         var neighbor = oldRows is not null && primaryIndex >= 0 && targets.Primary is null && targets.Selected.Length == 0
             ? NeighborAfterRemoval(oldRows, next, primaryIndex) : null;
+        IEnumerable<EditableEstimateRow> expected = reusable is not null
+            ? reusable : observable ? CreateSource(next) : next;
+        var canRestore = BeginSelectionPublication(grid, expected);
         if (reusable is not null)
             reusable.ReplaceSnapshot(next);
         else
-            grid.ItemsSource = observable ? CreateSource(next) : next;
-        RestoreDeleteSelection(grid, targets, neighbor, previousCell.Column);
-        viewport?.Restore(grid);
+            grid.ItemsSource = expected;
+        if (RestoreDeleteSelection(grid, targets, neighbor, previousCell.Column, canRestore))
+            viewport?.Restore(grid, canRestore);
     }
 
     // Prefer the next surviving row in the old visual order, then the
@@ -167,16 +187,10 @@ internal static class EstimateGridRowUpdates
         return next.Count == 0 ? null : next[Math.Min(index, next.Count - 1)];
     }
 
-    private static void RestoreDeleteSelection(DataGrid grid, EstimateSelectionRestore.Result targets,
-        EditableEstimateRow? neighbor, DataGridColumn? column)
-    {
-        if ((targets.Primary ?? neighbor) is { } primary && !ReferenceEquals(grid.SelectedItem, primary))
-            grid.SelectedItem = primary;
-        foreach (var row in targets.Selected)
-            if (!grid.SelectedItems.Contains(row)) grid.SelectedItems.Add(row);
-        if ((targets.Current ?? neighbor) is { } current)
-            GridSelectionScope.RestoreCurrentCell(grid, current, column);
-    }
+    private static bool RestoreDeleteSelection(DataGrid grid, EstimateSelectionRestore.Result targets,
+        EditableEstimateRow? neighbor, DataGridColumn? column, Func<bool> canRestore) =>
+        GridSelectionScope.RestoreResolvedRows(grid, targets.Selected, targets.Primary ?? neighbor,
+            targets.Current ?? neighbor, column, canRestore);
 
     private static bool SameIdentity(EditableEstimateRow a, EditableEstimateRow b, bool allowSortKeyChange = false) =>
         !a.IsVirtual && !b.IsVirtual && a.Id == b.Id && (allowSortKeyChange || a.SortKey == b.SortKey) &&

@@ -17,9 +17,8 @@ internal sealed class SqlPositionTransferOriginal
         Identity = identity;
         // Keep the first excess entry as a rejection witness, never truncate
         // a graph to its admissible prefix. Bound before sorting/enumerating.
-        Sections = Array.AsReadOnly(sections.Take(SqlSectionOrderOriginal.MaxSections + 1).OrderBy(e => e.Id).ToArray());
+        Sections = SqlSectionOrderOriginal.CaptureBoundedTree(sections);
         Rows = Array.AsReadOnly(rows.Take(EstimateDragPlan.MaxPositions + 1).OrderBy(e => e.Id).ToArray());
-        SqlSectionOrderOriginal.RequireTree(Sections);
         if (!identity.Schema32Fixture || identity.Locked || identity.Kind != "kp" ||
             identity.StageOf is not null || identity.AgreementId is not null ||
             Sections.Any(e => e.StageSource is not null) || Rows.Any(e => e.StageSource is not null) ||
