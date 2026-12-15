@@ -981,17 +981,26 @@ public partial class ShipmentsPane : UserControl
             return SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision);
         }
 
+        bool CurrentExport() => ReadAdmissionCurrent && IsLoaded && IsVisible &&
+            attachment == _attachmentGeneration && load == _loadGeneration &&
+            Equals(Current, current) &&
+            (nonce is null || !_needsReloadAfterAttach && !_building &&
+                ReferenceEquals(displayed, _objectSnapshot?.Cursor) &&
+                ReferenceEquals(displayed, _scopedShipmentCursor));
+
         _shipmentExportBusy = true;
         _scopedShipmentPoll?.Cancel();
         try
         {
+            // The common staged file saver evaluates this on the UI thread
+            // before/after the dialog and again before publishing the file.
+            Func<bool>? publishGuard = nonce is null ? null : CurrentExport;
             var saved = pdf
                 ? await ContractDocumentSave.PdfAsync(Window.GetWindow(this), name,
-                    () => ShipmentPdfForms.Create(ReadPrint()))
+                    () => ShipmentPdfForms.Create(ReadPrint()), isCurrent: publishGuard)
                 : await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), name,
-                    () => ShipmentExcelForms.Create(ReadPrint()));
-            if (saved && ReadAdmissionCurrent && IsLoaded && IsVisible && attachment == _attachmentGeneration &&
-                load == _loadGeneration && Equals(Current, current))
+                    () => ShipmentExcelForms.Create(ReadPrint()), default, isCurrent: publishGuard);
+            if (saved && CurrentExport())
                 MarkShipmentExported(current.Id);
         }
         finally { _shipmentExportBusy = false; }
