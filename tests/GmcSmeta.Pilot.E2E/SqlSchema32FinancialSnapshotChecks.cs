@@ -287,10 +287,11 @@ internal static class SqlSchema32FinancialSnapshotChecks
         // not only as part of a mixed page. Its own inverse and redo must
         // reproduce canonical totals without changing another position.
         var priceBefore=snapshot;
-        var priceOriginal=SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,
-            [((long)contract,target)],SqlPositionNumericField.SalePrice)[0];
-        var priceEdit=SqlPurchasePriceKeyCommand.CreateOwnedSchema32(nonce,priceOriginal,
-            Guid.NewGuid(),session,"63.25-1");
+        SqlScopedNumericCell ReadKpPrice(SqlPositionNumericField field) => SqlScopedNumericCell.From(
+            SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,[((long)contract,target)],field)[0]);
+        var priceOriginal=ReadKpPrice(SqlPositionNumericField.SalePrice);
+        var priceEdit=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,priceOriginal,
+            Guid.NewGuid(),session,"63.25-1",requireInEstimate:true);
         SqlWriteExecutionResult ExecutePrice(SqlPurchasePriceKeyCommand command,
             SqlClientCalculation expectedCalculation=SqlClientCalculation.ExactDelta)
         {
@@ -299,6 +300,11 @@ internal static class SqlSchema32FinancialSnapshotChecks
                 "Single price write or inverse lacks exact own receipt.");
             Check(Publish().ClientCalculation==expectedCalculation,
                 "Single price write or inverse used an unexpected client calculation.");
+            var native=ReadKpPrice(command.Field);
+            Check(command.MatchesOwnedReadback(result.Receipt!,
+                new Dictionary<(long,string),SqlScopedNumericCell>
+                { [(target,SqlPositionNumericPolicy.Column(command.Field))]=native }),
+                "Single KP numeric write or inverse lacks exact native identity/scalar/formula readback.");
             return result;
         }
         void CheckClientPrice(decimal expected)
@@ -315,9 +321,8 @@ internal static class SqlSchema32FinancialSnapshotChecks
         void CheckOriginalClientPrice()
         {
             CheckClientPrice(priceBefore.Summary.Rows.Single(r=>r.Id==target).UPrice);
-            var restored=SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,
-                [((long)contract,target)],SqlPositionNumericField.SalePrice)[0];
-            Check(restored.Price.Equals(priceOriginal.Price) &&
+            var restored=ReadKpPrice(SqlPositionNumericField.SalePrice);
+            Check(restored.Value.Equals(priceOriginal.Value) &&
                 restored.FormulaEvidence.Equals(priceOriginal.FormulaEvidence) &&
                 snapshot.Summary.DocumentTotals==priceBefore.Summary.DocumentTotals &&
                 snapshot.Amounts.Amounts==priceBefore.Amounts.Amounts &&
@@ -336,6 +341,49 @@ internal static class SqlSchema32FinancialSnapshotChecks
         _=ExecutePrice(priceRedo.CreateInverse(session,priceRedoResult,Guid.NewGuid()));
         CheckOriginalClientPrice();
 
+        // The separate "Работа за ед." KP field must take the same logical
+        // route, including exact receipt and canonical totals for each inverse.
+        var workBefore=snapshot;
+        var workOriginal=ReadKpPrice(SqlPositionNumericField.WorkPrice);
+        var workEdit=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,workOriginal,
+            Guid.NewGuid(),session,"20.25+1",requireInEstimate:true);
+        void CheckWorkPrice()
+        {
+            var native=ReadKpPrice(SqlPositionNumericField.WorkPrice);
+            var actual=snapshot.Summary.Rows.Single(r=>r.Id==target);
+            var prior=workBefore.Summary.Rows.Single(r=>r.Id==target);
+            Check(native.Value.Equals(SqlWriteValue.From(21.25d)) &&
+                snapshot.HasExactClientBasis && actual.Qty==prior.Qty &&
+                actual.UPrice==prior.UPrice && actual.UCost==prior.UCost &&
+                actual.MCost==prior.MCost && actual.MSell==prior.MSell &&
+                ReferenceEquals(workBefore.Summary.Rows.Single(r=>r.Id==second),
+                    snapshot.Summary.Rows.Single(r=>r.Id==second)),
+                "Single work price changed an independent material value or row.");
+        }
+        void CheckOriginalWorkPrice()
+        {
+            var restored=ReadKpPrice(SqlPositionNumericField.WorkPrice);
+            Check(restored.Value.Equals(workOriginal.Value) &&
+                restored.FormulaEvidence.Equals(workOriginal.FormulaEvidence) &&
+                snapshot.Summary.Rows.SequenceEqual(workBefore.Summary.Rows) &&
+                snapshot.Summary.DocumentTotals==workBefore.Summary.DocumentTotals &&
+                snapshot.Amounts.Amounts==workBefore.Amounts.Amounts &&
+                snapshot.Totals.Lines.SequenceEqual(workBefore.Totals.Lines) &&
+                (snapshot.Totals with { Lines=workBefore.Totals.Lines })==workBefore.Totals,
+                "Own KP work-price inverse did not restore native original and financial totals.");
+        }
+        var workResult=ExecutePrice(workEdit);
+        CheckWorkPrice();
+        var workUndo=workEdit.CreateInverse(session,workResult,Guid.NewGuid());
+        var workUndoResult=ExecutePrice(workUndo);
+        CheckOriginalWorkPrice();
+        var workRedo=workUndo.CreateInverse(session,workUndoResult,Guid.NewGuid());
+        var workRedoResult=ExecutePrice(workRedo);
+        CheckWorkPrice();
+        _=ExecutePrice(workRedo.CreateInverse(session,workRedoResult,Guid.NewGuid()));
+        CheckOriginalWorkPrice();
+        Pass("s1_schema32_single_kp_work_price_exact_readback_and_history");
+
         // A purchase-price-only change is not a client revenue change. Reuse
         // the logical KP command and financial feed, including exact history.
         var purchaseBefore=snapshot;
@@ -347,11 +395,6 @@ internal static class SqlSchema32FinancialSnapshotChecks
         {
             var result=ExecutePrice(command,SqlClientCalculation.None);
             Check(snapshot.HasExactClientBasis,"Purchase-only change lost the client basis.");
-            var native=SqlScopedNumericCell.From(SqlPurchasePriceOriginal.CaptureOwnedSchema32(
-                cs,nonce,[((long)contract,target)],SqlPositionNumericField.PurchasePrice)[0]);
-            Check(command.MatchesOwnedReadback(result.Receipt!,
-                new Dictionary<(long,string),SqlScopedNumericCell>{[(target,"purchase_price")]=native}),
-                "Purchase price or inverse lacks exact native readback.");
             var actual=snapshot.Summary.Rows.Single(r=>r.Id==target);
             var prior=purchaseBefore.Summary.Rows.Single(r=>r.Id==target);
             var effective=prior.FactPrice??expected;
@@ -400,10 +443,6 @@ internal static class SqlSchema32FinancialSnapshotChecks
         SqlWriteExecutionResult ExecuteQuantity(SqlPurchasePriceKeyCommand command,decimal expected)
         {
             var result=ExecutePrice(command);
-            var native=ReadQuantity();
-            Check(command.MatchesOwnedReadback(result.Receipt!,
-                new Dictionary<(long,string),SqlScopedNumericCell>{[(target,"qty")]=native}),
-                "Quantity or inverse lacks exact native readback.");
             var actual=snapshot.Summary.Rows.Single(r=>r.Id==target);
             var prior=quantityBefore.Summary.Rows.Single(r=>r.Id==target);
             Check(snapshot.HasExactClientBasis && actual.Qty==expected &&
