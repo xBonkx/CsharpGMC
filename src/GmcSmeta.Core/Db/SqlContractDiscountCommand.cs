@@ -79,14 +79,28 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
 
     // Confirm both the parent and its complete ordered act membership in one
     // provider command, including a document with no acts.
-    private static (double Rate,ActRate[] Acts,DependentMoney Money) ReadRates(SqlConnection conn,SqlTransaction tx,long contract,CancellationToken token)
+    // Direct articles with existing acts reuse this native money witness.
+    // Pin the contract row before the dependent act range only on that write
+    // path. Ordinary discount already owns its exclusive lifecycle fence.
+    internal static string RatesSql(bool lockForArticle=false) =>
+        "SELECT discount_percent,smr_amount,transport_amount,pnr_amount FROM dbo.contracts" +
+        (lockForArticle?" WITH (UPDLOCK,HOLDLOCK)":"") + " WHERE id=@id; "+
+        "SELECT id,signed,discount_override,manual_total_cents,discount_percent,smr_amount,transport_amount,pnr_amount "+
+        "FROM dbo.acts" + (lockForArticle?" WITH (HOLDLOCK)":"") + " WHERE contract_id=@id ORDER BY id;";
+
+    internal static (double Rate,ActRate[] Acts,DependentMoney Money) ReadRates(SqlConnection conn,SqlTransaction tx,long contract,
+        CancellationToken token,bool lockForArticle=false)
     {
-        using var cmd=new SqlCommand("SELECT discount_percent,smr_amount,transport_amount,pnr_amount FROM dbo.contracts WHERE id=@id; "+
-            "SELECT id,signed,discount_override,manual_total_cents,discount_percent,smr_amount,transport_amount,pnr_amount "+
-            "FROM dbo.acts WHERE contract_id=@id ORDER BY id",conn,tx);
+        using var cmd=new SqlCommand(RatesSql(lockForArticle),conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contract;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        return ReadRatesResult(reader,token);
+    }
+
+    internal static (double Rate,ActRate[] Acts,DependentMoney Money) ReadRatesResult(
+        System.Data.Common.DbDataReader reader,CancellationToken token)
+    {
         if(!reader.Read() || reader.IsDBNull(0))
             throw new SqlWriteDependencyException("Нет точной ставки договора.");
         var rate=reader.GetDouble(0);
