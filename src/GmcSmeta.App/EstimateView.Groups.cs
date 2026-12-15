@@ -19,14 +19,14 @@ public partial class EstimateView
     private readonly Dictionary<string, int> _frozenGroupedOrder = new(StringComparer.Ordinal);
     private EstimateGroups.Prepared? _preparedGroups;
 
-    private bool ApplyGroupedFilter(bool expandAllGroups, bool deleteReadback = false, bool moveReadback = false)
+    private bool? ApplyGroupedFilter(bool expandAllGroups, bool deleteReadback = false, bool moveReadback = false)
     {
         var displayEstimate = _deletePreview ?? _movePreview ?? _estimate;
         if (_temporaryGroupMode is not (EstimateGroups.Same or EstimateGroups.Type) ||
             displayEstimate is null)
         {
             _preparedGroups = null;
-            return false;
+            return null;
         }
 
         using var timing = GmcSmeta.Core.StartupTrace.Measure("estimate_ui_group_projection");
@@ -144,9 +144,9 @@ public partial class EstimateView
         var deletionProjection = deleteReadback || _deletePreview is not null || moving;
         if (deletionProjection) _estimateMeasuredMinimums = null;
         using (GmcSmeta.Core.StartupTrace.Measure("estimate_ui_group_items_source"))
-            EstimateGridRowUpdates.PublishFull(EstimateGrid, projected,
+            if (!EstimateGridRowUpdates.PublishFull(EstimateGrid, projected,
                 preserveViewport: true, selectNeighbor: _deletePreview is not null,
-                reuseSource: true, preserveAllSelection: moving);
+                reuseSource: true, preserveAllSelection: moving)) return false;
 
         // Materials has its own SQL snapshot, filter and row type.
         // Never publish the estimate's temporary projection to that grid.
