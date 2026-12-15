@@ -122,6 +122,8 @@ Scoped прямой ввод этапа ([PR #132](https://github.com/xBonkx/Csh
 
 ## Проверять связи по исходной принадлежности и после записи
 
+**КС-3: изменение номера/даты (R08.10):** `KsExplicitGroups.ReassignCore` при metadata-only изменении проверяет точный состав сохранённой группы по парам act/contract ID и исходной explicit date, а не только количество/ID актов; удержания берутся из той же проверенной записи. Для обычной естественной группы не допускается подмена сохранённой привязки. Прежние правила даты, подписанной истории, `KsGroupReport`, общий scoped FIFO/receipt/readback сохраняются. Не создавать второй writer и не переписывать периоды КС-2. [Код](https://github.com/xBonkx/CsharpGMC/commit/e767d1cf3584a4ca4d8708dff40a3315b0c3e133), [существующая регрессия](https://github.com/xBonkx/CsharpGMC/commit/533c54a39a4976a0ad32d2169a100bfaf2410a67); статическая проверка, runtime не выполнен.
+
 **Сверка схемы для новых семейств writers (R52.04):** при добавлении адаптера актуализировать существующий `SqlWriteSchemaReview.Required32`, точные native shape/PK/unique/FK проверки и его единый synthetic metadata test; `sys.columns.max_length` в байтах, `-1` для max. Доказательство по `PilotSchema.Ddl` не заменяет восстановленную read-only копию: например, synthetic FK `agreement_files` CASCADE отличается от NO_ACTION в предложении v32. Проверять реальное действие FK до допуска lifecycle, не считать metadata report правом на запись. [Сверка и ограничения](S1_ADAPTER_CONTRACT_AUDIT_20261215.md#4-r5204--структура-и-служебные-операции-15122026).
 
 **Когда:** смена системы/родителя влияет на финансовую группировку, КС, закупку или выдачу.
