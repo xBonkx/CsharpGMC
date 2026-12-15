@@ -173,7 +173,7 @@ public sealed class SqlWriteIntentTests
         var units = (SqlWriteBinaryCodec.MaxPayloadBytes - baseline.EncodedPayloadBytes) / 2;
         dependencies[^1] = new(Target(10), SqlWriteValue.From(new string('x', units)));
         var full = Build();
-        Assert.InRange(full.EncodedPayloadBytes, SqlWriteBinaryCodec.MaxPayloadBytes - 1, SqlWriteBinaryCodec.MaxPayloadBytes);
+        Assert.Equal(SqlWriteBinaryCodec.MaxPayloadBytes, full.EncodedPayloadBytes);
         dependencies.Add(dependencies[0]);
         Assert.Equal(full.RequestFingerprint, Build().RequestFingerprint);
         dependencies[8] = new(Target(10), SqlWriteValue.From(new string('x', units + 1)));

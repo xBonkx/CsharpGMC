@@ -80,11 +80,10 @@ public sealed class SqlWriteIntent
                 throw new ArgumentException("Command target budget exceeded.", nameof(changes));
             if (change is null || change.Target is null || change.Expected is null || change.Desired is null)
                 throw new ArgumentException("Incomplete field change.", nameof(changes));
-            if (originals.ContainsKey(change.Target))
-                throw new ArgumentException("Duplicate write target; preserve sequential commands separately.", nameof(changes));
             var originalSize = SqlWriteBinaryCodec.TargetSize(change.Target) + SqlWriteBinaryCodec.ScalarSize(change.Expected);
             Charge(2 * originalSize + SqlWriteBinaryCodec.ScalarSize(change.Desired));
-            originals.Add(change.Target, change.Expected);
+            if (!originals.TryAdd(change.Target, change.Expected))
+                throw new ArgumentException("Duplicate write target; preserve sequential commands separately.", nameof(changes));
             submitted.Add(change);
         }
         if (submitted.Count == 0) throw new ArgumentException("At least one exact target required.", nameof(changes));
