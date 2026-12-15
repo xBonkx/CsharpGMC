@@ -87,7 +87,7 @@ public static class SqlServerCostTotals
         SqlWriteFeedCursor? observed = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
-            var recoveryBasis = observed?.IsCompletedContinuationOf(displayed) == true ? observed : displayed;
+            var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(displayed, observed);
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, recoveryBasis);
             if (observed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
