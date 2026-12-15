@@ -2191,7 +2191,7 @@ internal static class SqlSchema32ActChargeChecks
 
             // Exercise the same deletion original captured by the editor,
             // including the nonzero native adjustment and exact special tag.
-            Refuse(()=>SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,resigned,Guid.NewGuid(),session));
+            Refuse(()=>SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,resigned));
             var deletionBasis=SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,ToggleSpecial(false));
             var specialDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,deletionBasis,Guid.NewGuid(),session);
             Enter(specialDelete.Intent,specialDelete);
