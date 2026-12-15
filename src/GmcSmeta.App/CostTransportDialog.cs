@@ -21,18 +21,22 @@ public sealed class CostTransportDialog : Window
     private readonly List<(SqlServerCostOperations.SupplierCost Source, CheckBox Check)> _suppliers = new();
     private readonly Button _put;
     private bool _hasAppliedCalculation;
+    private bool _explicitCalculationApplied;
     private sealed record Calculation(decimal Base, decimal Percent, decimal Amount, string[] Suppliers);
     private Calculation? _result;
 
     public decimal? OurCost { get; private set; }
     public decimal CustomerAmount { get; private set; }
     public string CalculationNote { get; private set; } = "";
+    internal bool PreserveCalculationNote { get; private set; }
 
     private static string Number(decimal value) => NumberText.QtyText(value);
 
     public CostTransportDialog((decimal? Cost, decimal Customer, string Note) current,
-        IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, bool locked)
+        IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, bool locked,
+        string? customerReadOnlyReason = null)
     {
+        var customerReadOnly = locked || customerReadOnlyReason is not null;
         Title = "Транспорт — клиенту и нам";
         Width = 660;
         SizeToContent = SizeToContent.Height;
@@ -63,7 +67,7 @@ public sealed class CostTransportDialog : Window
             return row;
         }
         _customer = new TextBox {
-            Text = current.Customer == 0m ? "" : Number(current.Customer), IsReadOnly = locked,
+            Text = current.Customer == 0m ? "" : Number(current.Customer), IsReadOnly = customerReadOnly,
             HorizontalContentAlignment = HorizontalAlignment.Right
         };
         AddField("Клиенту (в смете), ₽:", _customer);
@@ -72,9 +76,11 @@ public sealed class CostTransportDialog : Window
             HorizontalContentAlignment = HorizontalAlignment.Right
         };
         AddField("Нам (закуп), ₽:", _cost);
+        var initialCustomerText = _customer.Text;
+        var initialCostText = _cost.Text;
         root.Children.Add(DynamicFormLayout.Secondary(locked
             ? "Смета подписана: сумму клиенту менять нельзя, наш расход разрешено уточнить."
-            : "Сумма «Клиенту» совпадает с транспортом в итогах договора.", "LayoutDialogIntroGap"));
+            : customerReadOnlyReason ?? "Сумма «Клиенту» совпадает с транспортом в итогах договора.", "LayoutDialogIntroGap"));
         var supplierHeading = WorkspaceWindowUi.Heading("Посчитать от закупа у поставщика");
         supplierHeading.TextWrapping = TextWrapping.Wrap;
         supplierHeading.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogIntroGap");
@@ -127,6 +133,8 @@ public sealed class CostTransportDialog : Window
             Text = oldPct == 0m ? "" : Number(oldPct),
             HorizontalContentAlignment = HorizontalAlignment.Right
         };
+        var initialPercentText = _percent.Text;
+        var initialSelection = _suppliers.Select(x => x.Check.IsChecked == true).ToArray();
         var percentRow = AddField("× процент:", _percent);
         _percent.TextChanged += (_, _) => Recalculate();
         _calculation = DynamicFormLayout.Secondary("", "LayoutDialogIntroGap");
@@ -155,8 +163,12 @@ public sealed class CostTransportDialog : Window
         var save = new Button { Content = "Сохранить" };
         save.Click += (_, _) =>
         {
-            var sell = locked ? current.Customer : NumberText.Parse(_customer.Text);
-            var cost = NumberText.Parse(_cost.Text);
+            // The editor formats amounts to fewer fractional digits than the
+            // native original. Merely opening/saving is not a new amount.
+            var unchangedCost = !_explicitCalculationApplied && _cost.Text == initialCostText;
+            var sell = customerReadOnly || _customer.Text == initialCustomerText
+                ? current.Customer : NumberText.Parse(_customer.Text);
+            var cost = unchangedCost ? current.Cost : NumberText.Parse(_cost.Text);
             if ((_customer.Text.Trim().Length != 0 && sell is null) ||
                 (_cost.Text.Trim().Length != 0 && cost is null) ||
                 cost < 0m || sell < 0m)
@@ -167,7 +179,11 @@ public sealed class CostTransportDialog : Window
             }
             CustomerAmount = sell ?? 0m;
             OurCost = cost;
-            if (_hasAppliedCalculation && _result is { } result && cost is decimal expense &&
+            PreserveCalculationNote = unchangedCost && _percent.Text == initialPercentText &&
+                _suppliers.Select(x => x.Check.IsChecked == true).SequenceEqual(initialSelection);
+            if (PreserveCalculationNote)
+                CalculationNote = current.Note;
+            else if (_hasAppliedCalculation && _result is { } result && cost is decimal expense &&
                 Math.Abs(expense - result.Amount) <= 0.005m)
                 CalculationNote = JsonSerializer.Serialize(new {
                     sup = result.Suppliers, pct = result.Percent, @base = result.Base, sum = result.Amount
@@ -207,7 +223,7 @@ public sealed class CostTransportDialog : Window
     private void ApplyCalculation()
     {
         if (_result is not { } result) return;
-        _hasAppliedCalculation = true;
+        _hasAppliedCalculation = _explicitCalculationApplied = true;
         _cost.Text = Number(result.Amount);
     }
 
