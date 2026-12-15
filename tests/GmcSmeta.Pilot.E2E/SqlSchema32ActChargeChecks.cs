@@ -2627,6 +2627,35 @@ internal static class SqlSchema32ActChargeChecks
             sharedSourceAfter.FixedExtras.Single(l=>l.PositionId==sharedId).Quantity.Equals(SqlWriteValue.From(5.125d)) &&
             sharedSourceAfter.LinkedExtraEvidence.Peers.SequenceEqual(linkedSharedBefore.LinkedExtraEvidence.Peers),
             "Ordinary source edit changed signed shared extra evidence.");
+        // Clear an ordinary source and its shared extra in one transaction.
+        // The signed peer keeps its original quantity and physical line.
+        var sharedMixedLine=sharedSourceAfter.FixedExtras.Single(l=>l.PositionId==sharedId);
+        var sharedMixedClear=Formula(sharedSourceAfter,session,
+            new SqlServerActs.ActQuantityEdit(annexMissing,0m,"",false),
+            new SqlServerActs.ActQuantityEdit(sharedId,0m,"",false));
+        var sharedMixedPrepared=SqlWriteExecutor.Prepare(sharedMixedClear.Intent,sharedMixedClear);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var rollback=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,rollback,nonce);
+            var prior=SqlWritePreparation.Read(conn,rollback,sharedMixedPrepared.ExecutionScope,sharedMixedPrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Mixed shared clear requires exact admission.");
+            var receipt=sharedMixedClear.Apply(conn,rollback,sharedMixedPrepared.Intent);
+            Check(sharedMixedClear.IsStructural &&
+                receipt.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.ActLine &&
+                    c.Target.Id==sharedMixedLine.LineId && c.Target.Field=="line_exists" &&
+                    c.After.Equals(SqlWriteValue.From(false))) &&
+                receipt.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position &&
+                    c.Target.Id==sharedId && c.Target.Field=="qty" &&
+                    c.After.Equals(SqlWriteValue.From(3d))) &&
+                !receipt.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.Position &&
+                    c.Target.Id==sharedId && c.Target.Field=="extra_exists"),
+                "Mixed shared clear did not preserve the signed peer in one receipt.");
+            rollback.Rollback();
+        }
+        Check(ExtraGraphDigest(ExtraEditGraph(sharedId))==ExtraGraphDigest(sharedSourceAfter),
+            "Mixed shared clear rollback changed the original graph.");
         LinkedApply(sharedSourceEdit.CreateInverse(session,sharedSourceAck,Guid.NewGuid()));
         Check(ExtraGraphDigest(ExtraEditGraph(sharedId))==ExtraGraphDigest(linkedSharedAfter),"Shared source inverse failed.");
         var linkedSharedUndo=linkedShared.CreateInverse(session,linkedSharedAck,Guid.NewGuid());
