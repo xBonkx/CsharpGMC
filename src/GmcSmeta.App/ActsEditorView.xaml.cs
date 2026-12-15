@@ -122,14 +122,36 @@ public partial class ActsEditorView : UserControl
     }
 
     private Task BindDocument(string connectionString, int contractId, string title,
-        long? selectedActId, bool exactAct, string? scopedReadNonce = null, bool scopedEditable = false)
+        long? selectedActId, bool exactAct, string? scopedReadNonce = null, bool scopedEditable = false,
+        SqlWriteFeedCursor? scopedLaunchCursor = null)
     {
         if (ActWritePending || _actLoadRequired || _scopedPending is not null || ScopedChargeHasPendingInput())
             return Task.CompletedTask;
         RememberActViewport();
         var sameDocument = _contractId == contractId && _connectionString == connectionString &&
             _scopedReadNonce == scopedReadNonce && _scopedEditable == scopedEditable;
-        if(!sameDocument) ResetScopedActHistory();
+        if(!sameDocument)
+        {
+            // Retain the previous exact generation on a read-only/editable
+            // transition for the same document. New document owners get
+            // their own explicit launch cursor.
+            var sameOwner = _contractId == contractId && _connectionString == connectionString &&
+                _scopedReadNonce == scopedReadNonce && scopedReadNonce is not null;
+            var prior = sameOwner ? _scopedActFeedCursor ?? ScopedReadCursor ?? _scopedActLaunchCursor : null;
+            if (prior is not null && scopedLaunchCursor is not null &&
+                !prior.IsCompletedContinuationOf(scopedLaunchCursor) && !scopedLaunchCursor.IsCompletedContinuationOf(prior))
+                throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2.");
+            _scopedActLaunchCursor = scopedLaunchCursor ?? prior;
+            ResetScopedActHistory();
+        }
+        else if (scopedLaunchCursor is not null)
+        {
+            var prior = _scopedActFeedCursor ?? ScopedReadCursor ?? _scopedActLaunchCursor;
+            if (prior is not null && !prior.IsCompletedContinuationOf(scopedLaunchCursor) &&
+                !scopedLaunchCursor.IsCompletedContinuationOf(prior))
+                throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2.");
+            _scopedActLaunchCursor ??= scopedLaunchCursor;
+        }
         _scopedReadNonce = scopedReadNonce;
         _scopedEditable = scopedEditable;
         _scopedInputs = null;
