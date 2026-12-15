@@ -498,7 +498,7 @@ public partial class EstimateView
                 var stageGroupHint = _doc.IsStage || displayed.MoneyFromStages;
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
-                    var recoveryBasis = observed?.IsCompletedContinuationOf(owner) == true ? observed : owner;
+                    var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(owner, observed);
                     var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, recoveryBasis);
                     var cursor = checkpoint.Cursor;
                     if (observed is not null && !cursor.IsCompletedContinuationOf(observed))
