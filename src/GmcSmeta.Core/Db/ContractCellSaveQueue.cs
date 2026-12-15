@@ -155,12 +155,17 @@ public sealed class ContractCellSaveQueue
             var completion = EnqueueScoped(command, reservation);
             return new ProtectedPositionSubmission(command.Intent, completion, protection);
         }
-        catch
+        catch (Exception error)
         {
-            // Reserve/pre-admission exceptions must not strand a pending marker.
-            // A transferred ticket remains owned by the queue.
-            if (reservation is not null && !reservation.HasQueueAdmission) reservation.Dispose();
-            if (reservation is null || !reservation.HasQueueAdmission) protection.Dispose();
+            reservation?.DiscardIfUnused();
+            // The caller must receive the recovery handle even if submission
+            // threw after transfer. Retain its exact input and protection
+            // until the accepted prefix drains and the journal settles it.
+            if (reservation?.HasQueueAdmission == true)
+                return new ProtectedPositionSubmission(command.Intent,
+                    Task.FromResult(Receipt.Reject(error.Message, unknownCommit: true)
+                        with { ScopedIntent = command.Intent }), protection);
+            protection.Dispose();
             throw;
         }
     }
