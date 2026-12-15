@@ -1,0 +1,37 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ActsEditorScopedHistorySourceTests
+{
+    [Fact]
+    public void ConfirmedNoOpNeverBecomesAnUndoStepThatRedoCouldReplay()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/ActsEditorView.ScopedWrites.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+
+        // The ordinary award of history eligibility must use the receipt's own
+        // before/after evidence: a confirmed no-op (all targets equal) is not a
+        // new step and must not repopulate the opposite stack.
+        var applied = source.IndexOf("applied=true;", StringComparison.Ordinal);
+        var ordinary = source.IndexOf("else if(pending.Direction!=0 || result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)))",
+            applied, StringComparison.Ordinal);
+        Assert.True(applied >= 0 && ordinary > applied);
+        var block = source[ordinary..];
+        var noOpGate = block.IndexOf("if(!result.Receipt!.Changes.Any(change=>!change.Before.Equals(change.After)) ||",
+            StringComparison.Ordinal);
+        var clearBoth = block.IndexOf("_scopedUndo.Clear(); _scopedRedo.Clear();", StringComparison.Ordinal);
+        Assert.True(noOpGate >= 0 && clearBoth > noOpGate);
+        // Directional stacks are only touched after the no-op/source-stack gate.
+        var pop = block.IndexOf("if(pending.Direction<0) _scopedUndo.RemoveAt(_scopedUndo.Count-1);",
+            StringComparison.Ordinal);
+        Assert.True(pop > clearBoth);
+        Assert.Contains("// A confirmed no-op inverse or a lost source stack cannot become a new history step.", block);
+        // Neither reason clears history silently: a lost stack is reported as
+        // unusable history instead of letting redo resurrect the removed step.
+        var unavailable = block.IndexOf("historyUnavailable=true;", clearBoth, StringComparison.Ordinal);
+        Assert.True(unavailable > clearBoth && unavailable < pop);
+    }
+}
