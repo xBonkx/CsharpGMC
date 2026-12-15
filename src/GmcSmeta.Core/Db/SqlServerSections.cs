@@ -226,8 +226,8 @@ public static partial class SqlServerDatabase
               AND NOT
             """ + " " + SqlServerWorkspace.KpArchiveExistsForContractSql + " " + """
               AND NOT EXISTS (SELECT 1 FROM dbo.positions p WITH (HOLDLOCK) WHERE p.system_id=@id)
-              AND NOT EXISTS (SELECT 1 FROM dbo.systems linked WITH (HOLDLOCK)
-                              WHERE linked.parent_id=@id OR linked.stage_sys_src=@id)
+              AND NOT EXISTS (SELECT 1 FROM dbo.systems linked WITH (HOLDLOCK) WHERE linked.parent_id=@id)
+              AND NOT EXISTS (SELECT 1 FROM dbo.systems linked WITH (HOLDLOCK) WHERE linked.stage_sys_src=@id)
             ORDER BY sy.[order],sy.id;
             """, conn, tx);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
