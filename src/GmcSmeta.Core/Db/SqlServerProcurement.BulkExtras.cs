@@ -91,6 +91,8 @@ public static partial class SqlServerProcurement
                 if (!found.TryAdd(id, new ExtraInspection(decision, systemId, SqlInteger.ReadInt64(reader, 11))))
                     throw new DBConcurrencyException("Повторные данные доппозиции.");
             }
+            if (reader.NextResult())
+                throw new InvalidDataException("Неоднозначный состав дополнительных закупок.");
         }
         var result = new ExtraInspection[ids.Count];
         for (var i = 0; i < ids.Count; i++)
@@ -130,8 +132,8 @@ public static partial class SqlServerProcurement
             return SqlServerDatabase.SaveResult.Fail("Ревизия SQL изменилась. Обновите предпросмотр.", rev ?? "");
         // Never rely on SQL Server ON DELETE CASCADE for any related record.
         using (var cascades = new SqlCommand(
-            "SELECT COUNT_BIG(*) FROM sys.foreign_keys WHERE referenced_object_id=OBJECT_ID(N'dbo.positions') " +
-            "AND delete_referential_action<>0", conn, tx))
+            "SELECT COUNT_BIG(*) FROM sys.foreign_keys WHERE referenced_object_id IN " +
+            "(OBJECT_ID(N'dbo.positions'),OBJECT_ID(N'dbo.procurement')) AND delete_referential_action<>0", conn, tx))
         {
             if (SqlInteger.RequireInt64(cascades.ExecuteScalar()) > 0)
                 return SqlServerDatabase.SaveResult.Fail(
@@ -210,11 +212,19 @@ public static partial class SqlServerProcurement
             using var verify = new SqlCommand(
                 "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions WHERE id IN (" + parameters +
                 ")) OR EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id IN (" + parameters +
-                ")) THEN 0 ELSE 1 END", conn, tx);
+                ")) OR EXISTS(SELECT 1 FROM dbo.positions WHERE parent_id IN (" + parameters +
+                ") OR stage_src IN (" + parameters +
+                ")) OR EXISTS(SELECT 1 FROM dbo.act_lines WHERE position_id IN (" + parameters +
+                ")) OR EXISTS(SELECT 1 FROM dbo.movements WHERE position_id IN (" + parameters +
+                ")) OR EXISTS(SELECT 1 FROM dbo.shipment_lines WHERE position_id IN (" + parameters +
+                ")) THEN 0 ELSE 1 END AS gmc_extra_absent", conn, tx);
             for (var i = 0; i < chunk.Length; i++)
                 verify.Parameters.Add($"@id{i}", SqlDbType.BigInt).Value = chunk[i].Decision.PositionId;
-            if (SqlInteger.RequireInt32(verify.ExecuteScalar()) != 1)
-                throw new DBConcurrencyException("После удаления остались позиции или закупочные строки.");
+            using var reader = verify.ExecuteReader();
+            if (reader.FieldCount != 1 || reader.GetName(0) != "gmc_extra_absent" ||
+                reader.GetFieldType(0) != typeof(int) || !reader.Read() || reader.IsDBNull(0) ||
+                reader.GetInt32(0) != 1 || reader.Read() || reader.NextResult())
+                throw new DBConcurrencyException("После удаления остались позиции, закупки или зависимые записи.");
         }
     }
 }
