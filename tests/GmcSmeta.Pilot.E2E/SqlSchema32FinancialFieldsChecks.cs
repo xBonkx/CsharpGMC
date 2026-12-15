@@ -477,7 +477,8 @@ internal static class SqlSchema32FinancialFieldsChecks
         var delta=SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(cs,nonce,contract,[id],
             deltaBasis.Cursor,deltaBasis.Snapshot.Day).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(delta is not null && delta.Rows.Count==1 && delta.Rows[0].PositionId==id,"Sparse procurement ACK failed.");
-        var deltaMerged=SqlServerProcurement.MergeOwnedBuyDelta(deltaBasis,delta!);
+        var deltaMerged=SqlServerProcurement.TryMergeOwnedBuyDelta(deltaBasis,delta!) ??
+            throw new InvalidOperationException("Valid sparse procurement ACK could not merge.");
         Check(delta!.ObservedCursor.IsCompletedContinuationOf(deltaBasis.Cursor) &&
             delta.ObservedCursor.Version>deltaBasis.Cursor.Version &&
             ReferenceEquals(deltaBasis.Cursor,deltaMerged.Cursor) &&
@@ -492,7 +493,8 @@ internal static class SqlSchema32FinancialFieldsChecks
             wrongGeneration,deltaBasis.Snapshot.Day).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         Check(broken is { HistoryDiscontinuity:true } && broken.Rows.Count==0 && broken.Originals.Count==0,
             "Sparse ACK did not report journal discontinuity.");
-        Refuse<InvalidOperationException>(()=>SqlServerProcurement.MergeOwnedBuyDelta(deltaBasis,broken!));
+        Check(SqlServerProcurement.TryMergeOwnedBuyDelta(deltaBasis,broken!) is null,
+            "Discontinuous sparse procurement ACK was merged.");
         // The ordinary tab-return reader consumes the ENTIRE window after
         // a sparse own ACK. In particular it must not skip the peer's row.
         var refreshed=SqlServerProcurement.RefreshBuySnapshotOwnedSchema32Async(cs,nonce,contract,
