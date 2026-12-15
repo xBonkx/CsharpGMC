@@ -216,12 +216,12 @@ public partial class ShipmentsPane : UserControl
     private bool CanStartRead => ReadAdmissionCurrent && IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
         !_needsReloadAfterAttach && HasPublishedShipment;
     internal bool HasCacheActivity => _shipmentReadback is not null || _quantityBusy || _building || HasHeaderDraft() ||
-        GridEditInteraction.HasPendingEdit(LinesGrid);
+        HasShipmentGridEdit();
 
     public void RefreshFromSqlServer()
     {
         if (IsLoaded && !_quantityBusy && !_building && !HeaderDirty() &&
-            !GridEditInteraction.HasPendingEdit(LinesGrid))
+            !HasShipmentGridEdit())
         {
             _ = ReloadAsync(requiredReadback: false);
         }
@@ -230,7 +230,7 @@ public partial class ShipmentsPane : UserControl
     internal void RefreshOnTabReturn()
     {
         if (IsLoaded && !_quantityBusy && !_building && !HasHeaderDraft() &&
-            !GridEditInteraction.HasPendingEdit(LinesGrid))
+            !HasShipmentGridEdit())
             _ = ReloadAsync(allowUnchanged: true, requiredReadback: false);
     }
 
@@ -407,12 +407,19 @@ public partial class ShipmentsPane : UserControl
     private async Task<bool> TryApplyChangedRowsAsync(IReadOnlyList<long> positionIds, string committedRevision)
     {
         if (!LegacyAdmissionCurrent || !IsLoaded || !IsVisible || _needsReloadAfterAttach || positionIds.Count == 0 || positionIds.Count > SqlServerShipments.MaxIncrementalRows ||
-            Current is not { } current || LinesGrid.ItemsSource is not ListCollectionView { IsEditingItem: false })
-            return false;
+            Current is not { } current || LinesGrid.ItemsSource is not ListCollectionView { IsEditingItem: false } view ||
+            HasShipmentGridEdit()) return false;
         var attachment = _attachmentGeneration;
+        var generation = _loadGeneration;
+        var selection = _shipmentSelectionGeneration;
+        var rows = _rows;
+        bool CurrentProjection() => LegacyAdmissionCurrent && IsLoaded && IsVisible &&
+            attachment == _attachmentGeneration && generation == _loadGeneration &&
+            ReferenceEquals(rows, _rows) && ReferenceEquals(view, LinesGrid.ItemsSource) &&
+            !HasShipmentGridEdit();
         var changes = await Task.Run(() => SqlServerShipments.ReadChangedRows(
             _connectionString, _objectId, current.Id, positionIds, committedRevision));
-        if (!LegacyAdmissionCurrent || !IsLoaded || !IsVisible || attachment != _attachmentGeneration || changes is null || Current?.Id != current.Id ||
+        if (!CurrentProjection() || selection != _shipmentSelectionGeneration || changes is null || !Equals(Current, current) ||
             (changes.Shipment with { Lines = current.Lines }) != current) return false;
 
         // Full readback/clear invalidates the index. Delta readback only
@@ -438,26 +445,33 @@ public partial class ShipmentsPane : UserControl
             return false;
 
         var state = CaptureGridState();
+        if (!CurrentProjection() || selection != _shipmentSelectionGeneration || !Equals(Current, current)) return false;
         _building = true;
         try
         {
-            foreach (var (index, row) in replacements) _rows[index] = row;
+            foreach (var (index, row) in replacements)
+            {
+                if (!CurrentProjection()) return false;
+                _rows[index] = row;
+            }
             _shipments[cardIndex] = changes.Shipment;
             ShipmentCombo.Items[cardIndex] = new ShipmentItem(current.Id, changes.Shipment);
+            if (!CurrentProjection()) return false;
             ShipmentCombo.SelectedIndex = cardIndex;
+            if (!CurrentProjection() || !Equals(Current, changes.Shipment)) return false;
             ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = changes.Shipment.Lines > 0;
             FixedCheck.IsEnabled = _snapshotCanWrite && !IsEditingFixed && (current.Fixed || changes.Shipment.Lines > 0);
             UpdateSummary(changes.Shipment.Lines);
             UpdateShipmentSteps(changes.Shipment);
-            RestoreGridState(state);
-            if (!LegacyAdmissionCurrent || !IsLoaded || !IsVisible || attachment != _attachmentGeneration)
-                return false;
+            if (!CurrentProjection() || !Equals(Current, changes.Shipment)) return false;
+            RestoreGridState(state, view, () => CurrentProjection() && Equals(Current, changes.Shipment));
+            if (!CurrentProjection() || !Equals(Current, changes.Shipment)) return false;
             _objectSnapshot = null; // incremental writes invalidate object-wide stock/header cache
             _shipmentSnapshotMayReuse = false;
             _revision = changes.Revision;
             return true;
         }
-        finally { _building = false; }
+        finally { if (generation == _loadGeneration && attachment == _attachmentGeneration) _building = false; }
     }
 
     private static string Num(decimal v) =>
@@ -465,7 +479,7 @@ public partial class ShipmentsPane : UserControl
 
     private async void Refresh_Click(object sender, RoutedEventArgs e)
     {
-        if (_quantityBusy || _building || GridEditInteraction.HasPendingEdit(LinesGrid)) return;
+        if (_quantityBusy || _building || HasShipmentGridEdit()) return;
         if (HeaderDirty() && !Ask("Обновление", "Отбросить несохранённые реквизиты?")) return;
         var readback = _shipmentReadback;
         var attachment = _attachmentGeneration;
@@ -474,7 +488,7 @@ public partial class ShipmentsPane : UserControl
         bool CanConfirmReadback() => readback is { Committed: false } &&
             ReferenceEquals(_shipmentReadback, readback) && IsLoaded && IsVisible && LegacyAdmissionCurrent &&
             attachment == _attachmentGeneration && load == _loadGeneration &&
-            !_building && !_needsReloadAfterAttach && !string.IsNullOrEmpty(_revision);
+            !_building && !_needsReloadAfterAttach && !HasShipmentGridEdit() && !string.IsNullOrEmpty(_revision);
         if (CanConfirmReadback() &&
             Ask("Сверка ведомости", "Исход записи неизвестен. Вы проверили данные и хотите разблокировать запись?") &&
             CanConfirmReadback())
@@ -489,7 +503,7 @@ public partial class ShipmentsPane : UserControl
         ++_shipmentSelectionGeneration;
         if (!IsLoaded || _building) return;
         if (_quantityBusy || HeaderDirty() ||
-            GridEditInteraction.HasPendingEdit(LinesGrid))
+            HasShipmentGridEdit())
         {
             // A pending cell commit reserves the operation before Dispatcher.Yield.
             // WPF may still raise selection events in that interval.
@@ -687,10 +701,12 @@ public partial class ShipmentsPane : UserControl
 
     private void RefreshRowFilter()
     {
-        if (!_building && !_quantityBusy && LinesGrid?.ItemsSource is ListCollectionView { IsEditingItem: false } view)
+        if (!_building && !_quantityBusy && !HasShipmentGridEdit() &&
+            LinesGrid?.ItemsSource is ListCollectionView { IsEditingItem: false } view)
         {
             var state = CaptureGridState();
             view.Refresh();
+            if (HasShipmentGridEdit() || !ReferenceEquals(LinesGrid.ItemsSource, view)) return;
             RestoreGridState(state, view);
         }
     }
@@ -804,6 +820,7 @@ public partial class ShipmentsPane : UserControl
 
     private void LinesGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        if (_building || _quantityBusy) { e.Cancel = true; return; }
         _quantityEditSnapshot = null;
         if (!CanStartWrite || !IsEditable || !RequireSavedHeader() ||
             !ReferenceEquals(e.Column, QtyColumn) || e.Row.Item is not ShipmentPreviewRow { CanChange: true } row ||
@@ -923,7 +940,8 @@ public partial class ShipmentsPane : UserControl
             {
                 await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
                 if (!LegacyAdmissionCurrent || !IsLoaded || !IsVisible || attachment != _attachmentGeneration) return;
-                if (!LinesGrid.CommitEdit(DataGridEditingUnit.Row, true))
+                if (GridEditInteraction.EditingCellContent(LinesGrid) is not null ||
+                    !LinesGrid.CommitEdit(DataGridEditingUnit.Row, true) || HasShipmentGridEdit())
                 {
                     reload = false;
                     SetStatus("Завершите редактирование строки. В SQL ничего не записано.");
