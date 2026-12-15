@@ -1200,6 +1200,15 @@ public partial class MainWindow : Window
             AddObjectCommand("Переименовать", RenameObject, "Edit", !selected.Archived, "F2", ownedHeader:true);
             AddObjectCommand("Свойства объекта…", obj => EditObjectProperties(obj.Id), "Edit", !selected.Archived,
                 ownedHeader:menuMode==NavigationMode.Kp);
+            if (menuNonce is { } historyNonce)
+            {
+                if (GetOwnedObjectHeaderHistory(selected,historyNonce,undo:true) is { } undoHeader)
+                    AddObjectCommand("Отменить изменение объекта", obj =>
+                        _=RunOwnedObjectHeaderHistoryAsync(obj,historyNonce,undoHeader,undo:true), "Undo", ownedHeader:true);
+                if (GetOwnedObjectHeaderHistory(selected,historyNonce,undo:false) is { } redoHeader)
+                    AddObjectCommand("Вернуть изменение объекта", obj =>
+                        _=RunOwnedObjectHeaderHistoryAsync(obj,historyNonce,redoHeader,undo:false), "Redo", ownedHeader:true);
+            }
             if (menuMode == NavigationMode.Contracts)
             {
                 AddObjectCommand("Список людей на допуск…", obj =>
