@@ -137,6 +137,7 @@ public sealed class SqlObjectHeaderCommandTests
             { EmptyModeOriginalKnown=true,EmptyModeOriginal=previous };
         var cmd=Header.CreateEmptyMode(nonce,cursor,row,NavigationMode.Contracts,Guid.NewGuid(),owner);
         Assert.Equal(Header.EmptyModeFixtureKind,cmd.Kind);
+        Assert.Throws<InvalidOperationException>(()=>cmd.Apply(null!,null!,cmd.Intent));
         Assert.Equal(nonce,SqlWriteProtocolAdmission.RequireFixtureNonce(cmd.Kind,cmd));
         Assert.Throws<ArgumentException>(()=>SqlWriteProtocolAdmission.RequireFixtureNonce(Header.FixtureKind,cmd));
         var change=Assert.Single(cmd.Intent.Changes);
@@ -156,6 +157,31 @@ public sealed class SqlObjectHeaderCommandTests
             row with {Archived=true},NavigationMode.Contracts,Guid.NewGuid(),owner));
     }
 
+
+    [Fact]
+    public void EmptyFolderTerminalProofFollowsJournalWithoutSecondDmlOrRecord()
+    {
+        const string relativePath="src/GmcSmeta.Core/Db/SqlServerWorkspace.EmptyFolder.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relativePath))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relativePath));
+        var apply=source.IndexOf("internal SqlWriteReceipt ApplyAndRecordEmptyMode(",StringComparison.Ordinal);
+        Assert.True(apply>=0);
+        var before=source.IndexOf("var before=ReadEmptyMode",apply,StringComparison.Ordinal);
+        var dml=source.IndexOf("SqlDmlCount.Execute(cmd)",apply,StringComparison.Ordinal);
+        var audit=source.IndexOf("Log(conn,tx,",apply,StringComparison.Ordinal);
+        var record=source.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",apply,StringComparison.Ordinal);
+        var proof=source.IndexOf("var after=ReadEmptyMode",apply,StringComparison.Ordinal);
+        var exact=source.IndexOf("!change.Desired.Equals(SqlWriteValue.From(after))",apply,StringComparison.Ordinal);
+        var result=source.IndexOf("return receipt;",apply,StringComparison.Ordinal);
+        Assert.True(before>apply && dml>before && audit>dml && record>audit && proof>record && exact>proof && result>exact);
+        var executor=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.Core/Db/SqlWriteExecutor.cs"));
+        var route=executor.IndexOf("adapter is SqlServerWorkspace.SqlObjectHeaderCommand { IsEmptyMode: true }",StringComparison.Ordinal);
+        var fallback=executor.IndexOf("var receipt = adapter.Apply",StringComparison.Ordinal);
+        Assert.True(route>=0 && fallback>route);
+        Assert.Contains("emptyMode.ApplyAndRecordEmptyMode(conn, tx, intent)",executor[route..fallback]);
+    }
 
     [Fact]
     public void EmptyFolderDeletionChecksMetadataAbsenceAfterAllDml()
