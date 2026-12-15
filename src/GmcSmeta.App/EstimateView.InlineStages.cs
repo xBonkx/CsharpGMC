@@ -472,7 +472,7 @@ public partial class EstimateView
             !stage.Rest && !stage.Locked && stage.StageSum is null;
         bool CanOpen() => IsEnabled && _inlineStagesOn && !_detached && !_serverConflict &&
             (_scopedReadNonce is null || snapshot.ScopedCursor is { } stageCursor &&
-                stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
+                stageCursor.IsCompletedContinuationOf(_scopedCursor) &&
                 _estimate is { } estimate && ScopedEstimateReady(estimate)) &&
             !_inlineStagesLoading && !_inlineStageCommandBusy &&
             ReferenceEquals(snapshot, _inlineStagesData) && snapshot.Revision == _serverRevision &&
@@ -485,7 +485,7 @@ public partial class EstimateView
         {
             if (CanOpen() && Window.GetWindow(this) is MainWindow main)
                 main.NavigateToStageEstimate(this, checked((int)stage.Id), _objectId,
-                    _contractId, stage.Rest, snapshot.Revision, CanOpen);
+                    _contractId, stage.Rest, snapshot.Revision, snapshot.ScopedCursor, CanOpen);
         };
         menu.Items.Add(open);
         void Add(string label, string glyph, string action, bool danger = false)

@@ -640,14 +640,15 @@ public partial class MainWindow
     private long _stageNavigationRequest;
 
     internal async void NavigateToStageEstimate(EstimateView source, int stageId, int objectId,
-        int fullId, bool isRest, string expectedRevision, Func<bool> sourceCurrent)
+        int fullId, bool isRest, string expectedRevision, SqlWriteFeedCursor? stageCursor, Func<bool> sourceCurrent)
     {
         if (_serverConn is null || _sqlConnectionString is not { } connection ||
             string.IsNullOrWhiteSpace(expectedRevision) || !sourceCurrent() ||
             !ReferenceEquals(PageHost.Content, source)) return;
         var nonce = source.ScopedNonce;
         var sourceCursor = source.ScopedCursor;
-        if (nonce is not null && (sourceCursor is null || !source.CanOpenOwnedFiles(connection, nonce))) return;
+        if (nonce is not null && (stageCursor?.IsCompletedContinuationOf(sourceCursor) != true ||
+            !source.CanOpenOwnedFiles(connection, nonce))) return;
         var request = ++_stageNavigationRequest;
         var navigation = _estimateOpenGeneration;
         var dataGeneration = _navigationDataGeneration;
@@ -664,9 +665,9 @@ public partial class MainWindow
                 // avoids a database-wide navigation read or meta.rev.
                 var owned = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
-                    if (sourceCursor is null)
-                        throw new SqlWriteDependencyException("Нет исходного снимка S-01.");
-                    var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, sourceCursor);
+                    if (stageCursor?.IsCompletedContinuationOf(sourceCursor) != true)
+                        throw new SqlWriteDependencyException("Нет согласованного снимка этапов S-01.");
+                    var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, stageCursor);
                     return Workspace.ReadScopedObjectNavigation(conn, tx, objectId, stageId, cursor, ct);
                 }, default);
                 if (!Current()) return;
