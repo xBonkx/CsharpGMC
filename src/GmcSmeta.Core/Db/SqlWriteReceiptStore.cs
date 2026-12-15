@@ -37,14 +37,22 @@ public static class SqlWriteReceiptStore
         return result;
     }
 
+    internal const int LegacyHashMaxBytes = 8000;
+
     internal static string LookupSql => RequireOperationLock +
         "SELECT client_session_id,request_hash,receipt_version,outcome,DATALENGTH(receipt) AS receipt_length," +
         // Retain the native length for strict validation, but never transfer an oversized LOB.
         "CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND @maxReceiptBytes THEN receipt END AS receipt_payload," +
-        // Only a bounded digest crosses the connection, and only for an existing row.
+        // SQL Server 2012/2014 HASHBYTES cannot accept more than 8000
+        // bytes. Keep the compact digest for small rows and stream the exact
+        // bounded binary evidence for larger terminal rows. The explicit
+        // conversion also bounds the hash expression itself, even if SQL
+        // evaluates it before choosing the CASE branch.
         "DATALENGTH(notification) AS notification_length," +
-        "CASE WHEN DATALENGTH(notification) BETWEEN 1 AND @maxReceiptBytes " +
-        "THEN HASHBYTES('SHA2_256',notification) END AS notification_hash " +
+        "CASE WHEN DATALENGTH(notification) BETWEEN 1 AND 8000 " +
+        "THEN CONVERT(varbinary(max),HASHBYTES('SHA2_256',CONVERT(varbinary(8000),notification))) " +
+        "WHEN DATALENGTH(notification) BETWEEN 8001 AND @maxReceiptBytes " +
+        "THEN notification END AS notification_evidence " +
         "FROM dbo.gmc_write_operations WHERE operation_id=@operation; ";
 
     internal static void AppendLookup(SqlCommand command, SqlWriteIntent intent)
@@ -71,7 +79,7 @@ public static class SqlWriteReceiptStore
             reader.GetName(1) != "request_hash" || reader.GetName(2) != "receipt_version" ||
             reader.GetName(3) != "outcome" || reader.GetName(4) != "receipt_length" ||
             reader.GetName(5) != "receipt_payload" || reader.GetName(6) != "notification_length" ||
-            reader.GetName(7) != "notification_hash" || reader.GetFieldType(0) != typeof(Guid) ||
+            reader.GetName(7) != "notification_evidence" || reader.GetFieldType(0) != typeof(Guid) ||
             reader.GetFieldType(1) != typeof(byte[]) || reader.GetFieldType(2) != typeof(int) ||
             reader.GetFieldType(3) != typeof(byte) || reader.GetFieldType(4) != typeof(long) ||
             reader.GetFieldType(5) != typeof(byte[]) || reader.GetFieldType(6) != typeof(long) ||
@@ -119,17 +127,40 @@ public static class SqlWriteReceiptStore
         var notificationLength = reader.GetInt64(6);
         if (notificationLength is < 1 or > SqlWriteReceiptCodec.MaxPayloadBytes || reader.IsDBNull(7))
             throw new InvalidDataException("Invalid terminal notification budget.");
-        var notificationHash = (byte[])reader.GetValue(7);
-        if (notificationHash.Length != 32)
-            throw new InvalidDataException("Invalid terminal notification hash.");
-        if (reader.Read()) throw new InvalidDataException("Duplicate terminal operation evidence.");
         var receipt = SqlWriteReceiptCodec.Decode(payload, intent);
         // Verify the canonical invalidation of this exact receipt and epoch.
         // No repair/replay of a matching terminal row on evidence failure.
         var expectedNotification = SqlWriteNotificationCodec.Encode(receipt, intent.ProtocolEpoch);
-        if (notificationLength != expectedNotification.Length ||
-            !CryptographicOperations.FixedTimeEquals(notificationHash, SHA256.HashData(expectedNotification)))
+        if (notificationLength != expectedNotification.Length)
             throw new InvalidDataException("Terminal notification differs from the recorded receipt.");
+        if (notificationLength <= LegacyHashMaxBytes)
+        {
+            var notificationHash = (byte[])reader.GetValue(7);
+            if (notificationHash.Length != 32)
+                throw new InvalidDataException("Invalid terminal notification hash.");
+            if (!CryptographicOperations.FixedTimeEquals(notificationHash, SHA256.HashData(expectedNotification)))
+                throw new InvalidDataException("Terminal notification differs from the recorded receipt.");
+        }
+        else
+        {
+            // SequentialAccess: no second full-size notification allocation,
+            // no extra query, no new journal format or retry. Read in order
+            // and require the complete exact bytes before confirming outcome.
+            var buffer = new byte[8192];
+            var offset = 0;
+            while (offset < expectedNotification.Length)
+            {
+                var wanted = Math.Min(buffer.Length, expectedNotification.Length - offset);
+                var count = reader.GetBytes(7, offset, buffer, 0, wanted);
+                if (count < 1 || count > wanted ||
+                    !buffer.AsSpan(0, (int)count).SequenceEqual(expectedNotification.AsSpan(offset, (int)count)))
+                    throw new InvalidDataException("Terminal notification differs from the recorded receipt.");
+                offset += (int)count;
+            }
+            if (reader.GetBytes(7, offset, buffer, 0, 1) != 0)
+                throw new InvalidDataException("Terminal notification differs from the recorded receipt.");
+        }
+        if (reader.Read()) throw new InvalidDataException("Duplicate terminal operation evidence.");
         return SqlWriteJournalResult.Recorded(receipt);
     }
 

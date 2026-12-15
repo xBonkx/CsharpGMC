@@ -114,7 +114,7 @@ public sealed class SqlWriteReceiptTests
         rows.Columns.Add("receipt_length", typeof(long));
         rows.Columns.Add("receipt_payload", typeof(byte[]));
         rows.Columns.Add("notification_length", typeof(long));
-        rows.Columns.Add("notification_hash", typeof(byte[]));
+        rows.Columns.Add("notification_evidence", typeof(byte[]));
         var hash = Convert.FromHexString(intent.RequestFingerprint);
         var noMatchProven = false;
         void Observe() => noMatchProven = true;
@@ -246,9 +246,44 @@ public sealed class SqlWriteReceiptTests
         rows.Rows.Add(noOp.ClientSessionId, Convert.FromHexString(noOp.RequestFingerprint), 1, (byte)1,
             (long)noOpReceipt.Length, noOpReceipt, (long)noOpNotification.Length,
             System.Security.Cryptography.SHA256.HashData(noOpNotification));
-        using var validNoOp = rows.CreateDataReader();
-        Assert.Equal(SqlWriteJournalState.Recorded, SqlWriteReceiptStore.ReadLookup(validNoOp, noOp, Observe).State);
+        using (var validNoOp = rows.CreateDataReader())
+            Assert.Equal(SqlWriteJournalState.Recorded, SqlWriteReceiptStore.ReadLookup(validNoOp, noOp, Observe).State);
         Assert.False(noMatchProven);
+
+        // A maximum-size KP palette exceeds the SQL Server 2012 HASHBYTES
+        // input cap. The same journal reader verifies native evidence in
+        // bounded chunks, including a corruption after the first chunk.
+        var palette = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "fixture32_position_note",
+            Enumerable.Range(1, 2500).Select(i => new SqlWriteChange(
+                new(SqlWriteEntity.Position, i, "cost_color"), SqlWriteValue.From(""), SqlWriteValue.From("#E8F0FE"))),
+            atomicGroupId: Guid.NewGuid(), protocolEpoch: Guid.NewGuid());
+        var paletteReceipt = SqlWriteReceiptCodec.Encode(Actual(palette));
+        var paletteNotification = SqlWriteNotificationCodec.Encode(Actual(palette), palette.ProtocolEpoch);
+        Assert.True(paletteNotification.Length > 8192);
+        Assert.Contains("CONVERT(varbinary(8000),notification)", SqlWriteReceiptStore.LookupSql);
+        Assert.Contains("BETWEEN 8001 AND @maxReceiptBytes", SqlWriteReceiptStore.LookupSql);
+        void AddPalette(byte[] evidence)
+        {
+            rows.Clear();
+            rows.Rows.Add(palette.ClientSessionId, Convert.FromHexString(palette.RequestFingerprint), 1, (byte)1,
+                (long)paletteReceipt.Length, paletteReceipt, (long)paletteNotification.Length, evidence);
+        }
+        AddPalette(paletteNotification);
+        using (var large = rows.CreateDataReader())
+        {
+            var result = SqlWriteReceiptStore.ReadLookup(large, palette, Observe);
+            Assert.Equal(SqlWriteJournalState.Recorded, result.State);
+            Assert.Equal(2500, result.Receipt!.Changes.Count);
+        }
+        var corruptLarge = (byte[])paletteNotification.Clone();
+        corruptLarge[^1] ^= 1;
+        foreach (var evidence in new[] { corruptLarge, paletteNotification[..^1], paletteNotification.Append((byte)0).ToArray() })
+        {
+            AddPalette(evidence);
+            using var invalidLarge = rows.CreateDataReader();
+            Assert.Throws<InvalidDataException>(() => SqlWriteReceiptStore.ReadLookup(invalidLarge, palette, Observe));
+            Assert.False(noMatchProven);
+        }
     }
 
     [Fact]

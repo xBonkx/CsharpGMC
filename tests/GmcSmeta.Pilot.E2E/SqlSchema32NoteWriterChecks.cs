@@ -1159,18 +1159,28 @@ internal static class SqlSchema32NoteWriterChecks
             Colors().Select(o=>o.OriginalNote).SequenceEqual(originalColors.Select(o=>o.OriginalNote)) &&
             Equals(Capture(row).OriginalNote.Value,"schema32 left") && SqlServerDatabase.Revision(conn)==rev,
             "Color inverse did not preserve original SQL values, note or revision.");
-        // One explicit palette operation above 32: no transaction split.
-        // Capture every native value in the same Snapshot used for the selection.
-        // 300 rows cross both the inline DML threshold and 256-row
-        // native validation boundary without introducing a second commit.
-        var largeColorIds = Enumerable.Range(0, 301).Where(i => i != 210).Select(i => row+i).ToArray();
+        // Exercise the real supported 2500-row limit using the existing
+        // independent percent fixture (including procurement-linked rows),
+        // rather than adding a second fixture or another suite. Capture
+        // the complete native selector in one owned Snapshot.
         SqlNoteWriteBaseline[] LargeColors() => SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
             (connection,transaction,token) =>
             {
+                using var command = new SqlCommand("""
+                    SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id=@doc AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0 ORDER BY p.id;
+                    """,connection,transaction);
+                command.Parameters.Add("@doc",SqlDbType.BigInt).Value=percentContract;
+                var ids=new List<long>();
+                using (var reader=command.ExecuteReader())
+                    while(reader.Read()) ids.Add(SqlInteger.ReadInt64(reader,0));
+                Check(ids.Count==SqlNoteWriteBatchAdapter.MaxEstimateColorPositions,
+                    "Missing exact 2500-row palette fixture.");
                 var budget = new SqlFeedProjectionBudget();
-                return largeColorIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)
-                    .SelectMany(ids => SqlPlainPositionRead.ReadSchema32Notes(connection,transaction,
-                        ids.Select(id => ((long)contract,id)).ToArray(),token,budget,field:"cost_color")).ToArray();
+                return ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)
+                    .SelectMany(batch => SqlPlainPositionRead.ReadSchema32EstimateColors(connection,transaction,
+                        batch.Select(id => ((long)percentContract,id)).ToArray(),new HashSet<long>(),budget,token)
+                        .Select(pair=>pair.Color)).ToArray();
             },
             default).GetAwaiter().GetResult();
         // A narrow material color capture may legitimately describe a signed
@@ -1187,8 +1197,12 @@ internal static class SqlSchema32NoteWriterChecks
                 .Single().OriginalNote.Equals(signedMaterialColor.OriginalNote),
             "Signed material color original authorized the estimate palette.");
         var largeColorOriginals=LargeColors();
+        Check(largeColorOriginals.Length==SqlNoteWriteBatchAdapter.MaxEstimateColorPositions &&
+            largeColorOriginals.Select(o=>o.SystemId).Distinct().Count()==1,"Incomplete full-system palette fixture.");
+        var largeColorIds=largeColorOriginals.Select(o=>o.PositionId).ToArray();
         SqlSchema32NoteCommand LargePalette(SqlNoteWriteBaseline[] selected,string color) =>
-            SqlSchema32NoteCommand.CreateEstimateColor(nonce,selected,Guid.NewGuid(),session,color,Guid.NewGuid(),[],[]);
+            SqlSchema32NoteCommand.CreateEstimateColor(nonce,selected,Guid.NewGuid(),session,color,Guid.NewGuid(),[],
+                [largeColorOriginals[0].SystemId]);
         var largePaint=LargePalette(largeColorOriginals,"#E8F0FE");
         var largePrepared=SqlWriteExecutor.Prepare(largePaint.Intent,largePaint);
         Check(largePrepared.DomainScope.Requests.Count>SqlWriteScopeLocks.MaxDomainRequests &&
@@ -1198,6 +1212,14 @@ internal static class SqlSchema32NoteWriterChecks
             largePaintAck.Receipt!.Changes.Count==largeColorIds.Length &&
             LargeColors().All(o=>Equals(o.OriginalNote.Value,"#E8F0FE")),
             "large estimate palette lost atomic members.");
+        // Journal-only recovery must also work above the legacy 8000-byte
+        // HASHBYTES limit. Never dispatch the mutation again to recover it.
+        Check(SqlWriteNotificationCodec.Encode(largePaintAck.Receipt!,largePaint.Intent.ProtocolEpoch).Length >
+            SqlWriteReceiptStore.LegacyHashMaxBytes,"Large palette did not cross the legacy notification hash limit.");
+        var largeRecovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,largePaint.Intent);
+        Check(SqlWriteReceipt.IsConfirmed(session,largePaint.Intent,largeRecovered) &&
+            largeRecovered.Receipt!.Changes.SequenceEqual(largePaintAck.Receipt!.Changes),
+            "Large palette journal recovery lost its exact receipt.");
         var largeClear=LargePalette(LargeColors(),"");
         var largePeer=Make(LargeColors()[^1],peer,"#ABCDEF");
         var largePeerAck=Execute(largePeer);
