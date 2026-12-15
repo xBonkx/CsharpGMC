@@ -131,23 +131,32 @@ public partial class EstimateView
         if (!MatchesScopedStageMembers(snapshot, original.Group) ||
             !(selected ?? snapshot.Rows.Keys.Select(id => (long)id).OrderBy(id => id).ToArray())
                 .OrderBy(id => id).SequenceEqual(original.Rows.Select(r => r.Id).OrderBy(id => id))) return false;
+        var targetStages = original.TargetStages.ToHashSet();
         foreach (var row in original.Rows)
         {
             var shown = predecessor is not null && predecessor.SrcId == row.Id
                 ? predecessor : snapshot.Rows.GetValueOrDefault(checked((int)row.Id));
             if (shown is null || row.Source[0].SystemId != shown.SystemId ||
-                row.Source[0].DisplayQuantity != shown.Qty) return false;
+                row.Source[0].DisplayQuantity != shown.Qty ||
+                shown.PerStage.Length != snapshot.Stages.Count ||
+                shown.StageFormulas.Count != snapshot.Stages.Count) return false;
             var amounts = row.Allocations.ToDictionary(q => q.Stage,
                 q => q.Quantity.Value is double value ? Money.FromDouble(value) : 0m);
+            var remaining = shown.Qty;
             for (var i = 0; i < snapshot.Stages.Count; i++)
             {
                 var stage = snapshot.Stages[i].Id;
-                if (shown.PerStage[i] != amounts.GetValueOrDefault(stage)) return false;
-                if (!original.TargetStages.Contains(stage)) continue;
+                var quantity = amounts.GetValueOrDefault(stage);
+                if (shown.PerStage[i] != quantity) return false;
+                remaining -= quantity;
+                if (!targetStages.Contains(stage)) continue;
                 var root = row.Destination(stage).FirstOrDefault();
                 var formula = EstimateCellFormula.Read(root?.RawFormulas ?? "", "qty");
-                if (formula != (shown.StageFormulas.ElementAtOrDefault(i) ?? "")) return false;
+                if (formula != shown.StageFormulas[i]) return false;
             }
+            // Compare the exact displayed signed remainder used by the same
+            // StageBatchPlanner; do not silently clamp over-allocation.
+            if (remaining != shown.Rest) return false;
         }
         return true;
     }
