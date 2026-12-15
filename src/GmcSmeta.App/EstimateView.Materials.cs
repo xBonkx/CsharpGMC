@@ -1626,11 +1626,14 @@ public partial class EstimateView
             _materialsBusy = false;
             await QueueMaterialsChange(ProjectMaterialsRows(ids, p =>
             {
-                if (!fromCost)
-                    return p.Price != 0m && (!onlyEmpty || p.Plan is null)
-                        ? p with { Plan = SqlServerCostOperations.CostFromRetail(p.Price, factor) } : p;
-                return !p.Work && p.UnitCost is decimal cost && (!onlyEmpty || p.Price == 0m)
-                    ? p with { Price = SqlServerCostOperations.PriceFromFactor(cost, factor, wholeRubles) } : p;
+                var target = SqlServerCostOperations.MaterialMarkupTarget(p.Price, p.Plan, p.Fact,
+                    factor, fromCost, onlyEmpty, wholeRubles);
+                if (target is not decimal price) return p;
+                // The preview mirrors the selected SQL targets, including
+                // rows classified as work by their display name.
+                return fromCost
+                    ? p.Price == price ? p : p with { Price = price }
+                    : p.Plan == price ? p : p with { Plan = price };
             }), (connection, contract, expected) => SqlServerCostOperations.MarkupMaterials(
                 connection, contract, ids, factor, fromCost, onlyEmpty, wholeRubles, expected).Revision,
                 _cellRecovery.Begin(ids, fromCost ? "price" : "purchase_price",
