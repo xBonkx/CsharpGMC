@@ -79,15 +79,24 @@ public sealed class AttachmentReadLifecycleTests
         var addBody = source[add..register];
         var copied = addBody.IndexOf("copiedSize = output.Length;", StringComparison.Ordinal);
         var moved = addBody.IndexOf("File.Move(temp, dst);", StringComparison.Ordinal);
-        var held = addBody.IndexOf("publishedGuards.Add(guard);", StringComparison.Ordinal);
+        var held = addBody.IndexOf("publishedGuards.Add((dst, guard));", StringComparison.Ordinal);
         var checkedSize = addBody.IndexOf("guard.Length != copiedSize", StringComparison.Ordinal);
         var dispatched = addBody.IndexOf("await RegisterScopedAsync(original!, files);", StringComparison.Ordinal);
-        var released = addBody.IndexOf("ReleaseGuards();", dispatched, StringComparison.Ordinal);
-        var cleaned = addBody.IndexOf("File.Delete(", released, StringComparison.Ordinal);
+        var retained = addBody.IndexOf("retainCopies = true;", dispatched, StringComparison.Ordinal);
+        var finished = addBody.IndexOf("AttachmentFileRecovery.FinishCopies(", retained, StringComparison.Ordinal);
+        var cleaned = addBody.IndexOf("File.Delete(", finished, StringComparison.Ordinal);
         Assert.True(copied >= 0 && moved > copied && held > moved && checkedSize > held &&
-            dispatched > checkedSize && released > dispatched && cleaned > released);
-        Assert.Contains("finally { ReleaseGuards(); }", addBody);
-        Assert.Contains("error is not (SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException)", addBody);
+            dispatched > checkedSize && retained > dispatched && finished > retained && cleaned > finished);
+        var create = addBody.IndexOf("FileMode.CreateNew", StringComparison.Ordinal);
+        var temporaryCandidate = addBody.IndexOf("unconfirmedPath = temp;", StringComparison.Ordinal);
+        var temporaryOwned = addBody.IndexOf("ownedPaths.Add(temp);", StringComparison.Ordinal);
+        var destinationCandidate = addBody.IndexOf("unconfirmedPath = dst;", StringComparison.Ordinal);
+        var destinationOwned = addBody.IndexOf("ownedPaths.Add(dst);", StringComparison.Ordinal);
+        Assert.True(temporaryCandidate >= 0 && create > temporaryCandidate && temporaryOwned > create &&
+            destinationCandidate > temporaryOwned && moved > destinationCandidate && destinationOwned > moved);
+        Assert.Contains("retainCopies = error is SqlServerAttachments.RegistrationUnconfirmedException or AttachmentFencedCopiesRetainedException", addBody);
+        Assert.Contains("unconfirmedPath + \"\\n\" + error.Message", addBody);
+        Assert.Contains("ExceptionDispatchInfo.Capture(failure).Throw()", addBody);
         Assert.Equal(1, source.Split("new ContractCellSaveQueue").Length - 1);
     }
     [Fact]
