@@ -195,8 +195,7 @@ internal static class SqlWriteFeedChecks
             new SqlWriteFeedCursor(Guid.NewGuid(), cursor.Version, cursor.TrackingStartVersion, cursor.JournalTableObjectId),
             new SqlWriteFeedCursor(epoch, cursor.Version, cursor.TrackingStartVersion + 1, cursor.JournalTableObjectId),
             new SqlWriteFeedCursor(epoch, cursor.Version, cursor.TrackingStartVersion, cursor.JournalTableObjectId == 1 ? 2 : 1),
-            new SqlWriteFeedCursor(epoch, long.MaxValue, cursor.TrackingStartVersion, cursor.JournalTableObjectId),
-            new SqlWriteFeedCursor(epoch, 0, cursor.TrackingStartVersion, cursor.JournalTableObjectId)
+            new SqlWriteFeedCursor(epoch, long.MaxValue, cursor.TrackingStartVersion, cursor.JournalTableObjectId)
         })
         {
             var refused = Poll(invalid, reconnect: true);
@@ -210,7 +209,28 @@ internal static class SqlWriteFeedChecks
             catch (InvalidOperationException) { }
             wrongTx.Rollback();
         }
-        Pass("journal_feed_rejects_expired_future_epoch_and_wrong_isolation_instead_of_silent_gap");
+        Pass("journal_feed_rejects_invalid_generation_future_epoch_and_wrong_isolation_instead_of_silent_gap");
+        // A cursor before its own tracking generation is now rejected by the
+        // constructor. Exercise retention only if this actual Pilot has a
+        // representable expired cursor; do not report an unexecuted expiry case.
+        using (var expiryTx = conn.BeginTransaction(IsolationLevel.Snapshot))
+        {
+            var current = SqlWriteNotificationFeed.CaptureCursor(conn, expiryTx, out var minimum,
+                CancellationToken.None, requireCompleteGuardCoverage: false);
+            if (minimum > current.TrackingStartVersion)
+            {
+                var expired = new SqlWriteFeedCursor(current.ProtocolEpoch, minimum - 1,
+                    current.TrackingStartVersion, current.JournalTableObjectId);
+                var refused = SqlWriteNotificationFeed.Read(conn, expiryTx, expired);
+                if (!refused.RequiresResync || refused.Reason != "CursorExpired" ||
+                    refused.MoreInWindow || refused.Notifications.Count != 0 ||
+                    !ReferenceEquals(refused.Cursor, expired))
+                    throw new Exception("Expired cursor advanced instead of requiring a bootstrap.");
+                Pass("journal_feed_rejects_expired_cursor");
+            }
+            else Console.WriteLine("SKIP journal_feed_rejects_expired_cursor: no retained-generation expiry boundary");
+            expiryTx.Commit();
+        }
 
         foreach (var mutation in new[] { "UPDATE dbo.gmc_write_operations SET created_at=created_at WHERE operation_id=@id", "DELETE dbo.gmc_write_operations WHERE operation_id=@id" })
         {
@@ -326,6 +346,46 @@ internal static class SqlWriteFeedChecks
                 throw new Exception("Owner continued polling corrupt evidence or advanced its watermark.");
         }
         Pass("journal_feed_malformed_payload_preserves_cursor_and_requires_bootstrap");
+
+        // A fence has no notification body, so header corruption must be
+        // detected before its change key can advance the resume cursor.
+        foreach (var corruption in new[] { "operation", "session", "receipt-version" })
+        {
+            var start = Capture();
+            var valid = Save(row + 150, "before corrupt fence " + corruption);
+            using (var insert = new SqlCommand("""
+                INSERT dbo.gmc_write_operations
+                  (operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification)
+                VALUES(@id,@session,@hash,@version,2,NULL,NULL);
+                """, conn))
+            {
+                insert.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value =
+                    corruption == "operation" ? Guid.Empty : Guid.NewGuid();
+                insert.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value =
+                    corruption == "session" ? Guid.Empty : session;
+                insert.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = new byte[32];
+                insert.Parameters.Add("@version", SqlDbType.Int).Value =
+                    corruption == "receipt-version" ? SqlWriteReceiptCodec.Version + 1 : SqlWriteReceiptCodec.Version;
+                insert.ExecuteNonQuery();
+            }
+            var first = Poll(start, 1);
+            if (first.RequiresResync || !first.MoreInWindow || !first.Cursor.IsPartial ||
+                first.Notifications.Single().OperationId != valid.OperationId)
+                throw new Exception("Malformed fence lookahead hid a valid page prefix.");
+            void RequireRejectedFence(SqlWriteFeedPage page, SqlWriteFeedCursor basis)
+            {
+                if (!page.RequiresResync || page.Reason != "InvalidTerminalEvidence" ||
+                    page.MoreInWindow || page.Notifications.Count != 0 || !ReferenceEquals(page.Cursor, basis))
+                    throw new Exception("Malformed terminal header advanced the feed cursor.");
+            }
+            var restored = SqlWriteFeedCheckpointCodec.Decode(SqlWriteFeedCheckpointCodec.Encode(first.Cursor));
+            RequireRejectedFence(Poll(restored, 1, reconnect: true), restored);
+            RequireRejectedFence(Poll(start, 2), start);
+            using var snapshot = conn.BeginTransaction(IsolationLevel.Snapshot);
+            RequireRejectedFence(SqlWriteNotificationFeed.ReadCompleteWindow(conn, snapshot, start, 2), start);
+            snapshot.Commit();
+        }
+        Pass("journal_feed_malformed_terminal_header_preserves_cursor_after_reconnect");
 
         var beforeReset = Capture();
         using (var disableTracking = new SqlCommand("ALTER TABLE dbo.gmc_write_operations DISABLE CHANGE_TRACKING", conn)) disableTracking.ExecuteNonQuery();
