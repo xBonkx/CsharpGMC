@@ -100,6 +100,33 @@ public sealed class ProcurementReadLifecycleTests
     }
 
     [Fact]
+    public void RealizedBuyEditorBlocksPublicationWithoutDiscardingReceipt()
+    {
+        var loader = AppResourceSource.ReadSource("ProcurementPane.Loading.cs");
+        var reload = loader[loader.IndexOf("private async Task<bool> ReloadAsync", StringComparison.Ordinal)..];
+        var editor = reload.IndexOf("if (GridEditInteraction.EditingCellContent(BuyGrid) is not null ||", StringComparison.Ordinal);
+        var settle = reload.IndexOf("!GridEditInteraction.FinishIdleRowEdit(BuyGrid)", StringComparison.Ordinal);
+        var invalidate = reload.IndexOf("_revision = \"\";", StringComparison.Ordinal);
+        Assert.True(editor >= 0 && settle > editor && invalidate > settle);
+        Assert.Contains("if (requiredReadback && GridEditInteraction.HasLayoutBlockingEdit(BuyGrid))", reload[editor..settle]);
+        Assert.Contains("!ReferenceEquals(pendingBefore, _pendingScopedBuy)) return false;", reload[settle..invalidate]);
+        Assert.Contains("bool ScopedReloadVisitCurrent() => !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)", reload);
+        Assert.DoesNotContain("ClearScopedBuyPending()", reload[..invalidate]);
+        var queue = AppResourceSource.ReadSource("ProcurementPane.CellQueue.cs");
+        var wait = queue.IndexOf("if (_buyEditSnapshot is not null || GridEditInteraction.EditingCellContent(BuyGrid) is not null)", StringComparison.Ordinal);
+        var rowCommit = queue.IndexOf("!BuyGrid.CommitEdit(DataGridEditingUnit.Row, true)", StringComparison.Ordinal);
+        Assert.True(wait >= 0 && rowCommit > wait);
+        Assert.Contains("continue;", queue[wait..rowCommit]);
+        Assert.Contains("_buyEditSnapshot is null && !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)", queue);
+        var pane = AppResourceSource.ReadSource("ProcurementPane.xaml.cs");
+        var begin = pane[pane.IndexOf("private void BuyGrid_BeginningEdit", StringComparison.Ordinal)..];
+        var block = begin.IndexOf("if (_applyingBuySnapshot || _restoringBuySelection)", StringComparison.Ordinal);
+        var reset = begin.IndexOf("_buyEditSnapshot = null;", StringComparison.Ordinal);
+        Assert.True(block >= 0 && reset > block);
+        Assert.Contains("e.Cancel = true;", begin[block..reset]);
+    }
+
+    [Fact]
     public void OnlyOrdinaryReloadsAreCancellableAndHistoryUsesOneConnection()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -132,7 +159,7 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("_scopedBuyPollTimer?.Stop();", loader);
         Assert.Contains("_scopedBuyPollCancellation?.Cancel();", loader);
         Assert.Contains("if (_scopedBuyPollCancellation is not null || !CanPollScopedBuy()) return;", loader);
-        Assert.Contains("!GridEditInteraction.HasPendingEdit(BuyGrid) && !HasUnsubmittedBuyDetails()", loader);
+        Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) && !HasUnsubmittedBuyDetails()", loader);
         Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot)", loader);
         Assert.Contains("if (!CanPublish()) return;", loader);
         Assert.Contains("if (refresh.Delta is { Rows.Count: 0 })", loader);
@@ -186,7 +213,7 @@ public sealed class ProcurementReadLifecycleTests
         var scopedPatch = incremental[incremental.IndexOf("private async Task<bool> TryPatchScopedBuyRowsAsync", StringComparison.Ordinal)..];
         Assert.Contains("bool Superseded() => attachment != _attachmentGeneration || generation != _reloadGeneration", scopedPatch);
         var rebind = scopedPatch.IndexOf("PublishBuyReplacements(replacements);", StringComparison.Ordinal);
-        var guardAfterRebind = scopedPatch.IndexOf("if (!IsLoaded || Superseded() || _snapshotDay != DateTime.Today) return false;", StringComparison.Ordinal);
+        var guardAfterRebind = scopedPatch.IndexOf("if (!IsLoaded || Superseded() || _snapshotDay != DateTime.Today ||\n                GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return false;", StringComparison.Ordinal);
         var cursorPublication = scopedPatch.IndexOf("_scopedBuyHistoryCursor = delta.ObservedCursor;", StringComparison.Ordinal);
         Assert.True(rebind >= 0 && guardAfterRebind > rebind && cursorPublication > guardAfterRebind);
         Assert.Contains("if (!published && !Superseded())", scopedPatch);
