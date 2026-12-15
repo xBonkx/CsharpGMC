@@ -174,7 +174,8 @@ public partial class ActsEditorView
     private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync(string cs,string nonce,int contractId,
         long requestedId,bool exactRequested,bool editable,CancellationToken token,SqlWriteFeedCursor? displayed=null,
         SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null,OwnedLinkedAct? linked=null,
-        SqlWriteFeedCursor? ownerCursor=null)
+        SqlWriteFeedCursor? ownerCursor=null,SqlWriteFeedCursor? requiredDisplayed=null,
+        SqlWriteFeedCursor? launchCursor=null)
     {
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
@@ -182,7 +183,9 @@ public partial class ActsEditorView
             var cursor=checkpoint.Cursor;
             // A full reread may recover expired feed history, but must not
             // silently attach an existing editor to a different generation.
-            if (cursor.IsPartial || ownerCursor is not null && !cursor.IsCompletedContinuationOf(ownerCursor))
+            if (cursor.IsPartial || ownerCursor is not null && !cursor.IsCompletedContinuationOf(ownerCursor) ||
+                requiredDisplayed is not null && !cursor.IsCompletedContinuationOf(requiredDisplayed) ||
+                launchCursor is not null && !cursor.IsCompletedContinuationOf(launchCursor))
                 throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
             if (linked is { } target)
             {
@@ -325,6 +328,10 @@ public partial class ActsEditorView
         var scopedNonce = _scopedReadNonce;
         var scopedEditable = _scopedEditable;
         var ownerCursor = _scopedActFeedCursor ?? ScopedReadCursor ?? _scopedActLaunchCursor;
+        var observedCursor = _scopedActFeedCursor;
+        var publishedCursor = ScopedReadCursor;
+        var launchCursor = _scopedActLaunchCursor;
+        SqlWriteFeedCursor? acceptedCursor = null;
         var linked = _ownedLinkedAct;
         ScopedReadCursor = null;
         _scopedInputs = null;
@@ -344,13 +351,20 @@ public partial class ActsEditorView
             var loaded = prefetched ?? (scopedNonce is null
                 ? await Task.Run(() => ReadActSnapshot(connectionString, contractId,
                     requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
-                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,displayed:ownerCursor,linked:linked));
+                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,displayed:ownerCursor,linked:linked,
+                    requiredDisplayed:publishedCursor,launchCursor:launchCursor));
             if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
                 connectionString != _connectionString || scopedNonce != _scopedReadNonce ||
                 scopedEditable != _scopedEditable || !ReferenceEquals(linked, _ownedLinkedAct)) return;
             if (scopedNonce is not null && (loaded.ScopedCursor is not { IsPartial:false } next ||
-                ownerCursor is not null && !next.IsCompletedContinuationOf(ownerCursor)))
+                ownerCursor is not null && !next.IsCompletedContinuationOf(ownerCursor) ||
+                publishedCursor is not null && !next.IsCompletedContinuationOf(publishedCursor) ||
+                launchCursor is not null && !next.IsCompletedContinuationOf(launchCursor) ||
+                !ReferenceEquals(observedCursor, _scopedActFeedCursor) ||
+                !ReferenceEquals(launchCursor, _scopedActLaunchCursor)))
                 throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
+            // Keep the accepted SQL observation even if clearing history or binding the UI fails.
+            acceptedCursor = loaded.ScopedCursor;
             _building = true;
             ClearActSheetState();
             _acts = loaded.Acts;
@@ -392,6 +406,8 @@ public partial class ActsEditorView
             _contractLocked = true;
             _actReadContext = null;
             ScopedReadCursor = null;
+            if (scopedNonce is not null)
+                _scopedActFeedCursor = acceptedCursor ?? observedCursor;
             _scopedInputs = null;
             _scopedCreationEnabled = false;
             _actId = requested; // Retry the requested act, not the retained old one.
