@@ -14,14 +14,16 @@ public partial class ShipmentsPane
     {
         _exportedShipments.Add(shipmentId);
         // An export can finish after navigating to a different shipment.
-        if (IsLoaded && !_building && ReadAdmissionCurrent && HasPublishedShipment &&
+        if (CanStartRead &&
             Current is { } current && current.Id == shipmentId && current.Id == _shipmentId)
             UpdateShipmentSteps(current);
     }
 
-    private void UpdateShipmentSteps(SqlServerShipments.ShipmentInfo? current)
+    private void UpdateShipmentSteps(SqlServerShipments.ShipmentInfo? current, Func<bool>? scopedBindCurrent = null)
     {
+        bool CurrentBind() => scopedBindCurrent?.Invoke() ?? true;
         ShipmentStepsBar.Visibility = current is null ? Visibility.Collapsed : Visibility.Visible;
+        if (!CurrentBind()) return;
         if (current is null)
         {
             ExportExcelButton.Tag = ExportPdfButton.Tag = "";
@@ -31,9 +33,13 @@ public partial class ShipmentsPane
         var step = ShipmentStepPolicy.Current(current.Fixed, current.Lines,
             current.Recipient, _exportedShipments.Contains(current.Id));
         ExportExcelButton.Tag = ExportPdfButton.Tag = step == 2 ? "now" : "";
+        if (!CurrentBind()) return;
         SetShipmentStep(ShipmentStepPositions, 0, step, "Отметьте, что выдаёте");
+        if (!CurrentBind()) return;
         SetShipmentStep(ShipmentStepRecipient, 1, step, "Укажите, кому");
+        if (!CurrentBind()) return;
         SetShipmentStep(ShipmentStepExport, 2, step, "Распечатайте");
+        if (!CurrentBind()) return;
         SetShipmentStep(ShipmentStepIssue, 3, step, "Выдайте на объект");
     }
 

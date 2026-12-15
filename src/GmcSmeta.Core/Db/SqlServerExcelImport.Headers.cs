@@ -5,11 +5,25 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerExcelImport
 {
-    private sealed record ImportedHeader(ExcelImportChoice Choice, long ObjectId, string SourceFile,
+    internal sealed record ImportedHeader(ExcelImportChoice Choice, long ObjectId, string SourceFile,
         long? CompanyId, decimal CompanyVat, string SmrMode, int Order)
     {
         internal long Id { get; init; }
         internal long? AgreementId { get; init; }
+    }
+
+    // The caller must run this after its final DML (including revision/marker)
+    // so an AFTER trigger cannot invalidate a previously verified postimage.
+    internal static void VerifyApplied(SqlConnection conn, SqlTransaction tx, Applied applied,
+        CancellationToken cancellationToken)
+    {
+        foreach (var header in applied.Headers)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            VerifyContract(conn, tx, header, applied.LegalSchema);
+        }
+        VerifyObject(conn, tx, applied.ObjectId, applied.NewObjectName,
+            applied.NewObjectName is null ? null : applied.ContractIds.Count);
     }
 
     private static long ReadCreatedIdentity(SqlCommand command)
@@ -112,10 +126,20 @@ public static partial class SqlServerExcelImport
                        CONVERT(varbinary(max),@finalMode),DATALENGTH(@finalMode)
                   )
             ) THROW 51007,'Excel document header differs from the submitted values',1;
+            IF @base IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM dbo.contracts p WHERE p.id=@base AND p.object_id=@obj
+                  AND p.kind IN(N'main',N'kp') AND p.stage_of IS NULL AND p.company_id=@company)
+                THROW 51007,'Excel base document lost its expected membership',1;
             """ + (legalSchema ? """
             IF NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@id
                 AND (agreement_id=@agreement OR (agreement_id IS NULL AND @agreement IS NULL)))
                 THROW 51007,'Excel legal document link differs from its selected identity',1;
+            IF @agreement IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM dbo.agreements a WHERE a.id=@agreement AND a.object_id=@obj AND a.archived=0)
+                THROW 51007,'Excel legal agreement lost its expected membership',1;
+            IF @base IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM dbo.contracts p WHERE p.id=@base AND p.agreement_id=@agreement)
+                THROW 51007,'Excel base document lost its expected legal link',1;
             """ : ""), conn, tx);
         BindHeader(command, header);
         command.Parameters.Add("@id", SqlDbType.BigInt).Value = header.Id;

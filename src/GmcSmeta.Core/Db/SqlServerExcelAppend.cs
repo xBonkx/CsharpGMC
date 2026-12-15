@@ -28,7 +28,7 @@ public static class SqlServerExcelAppend
             return SqlServerDatabase.SaveResult.Fail("Отсутствует meta.rev.", expectedRevision);
         var before = SqlServerDatabase.RequireDocumentBaseline(conn, tx, (int)contractId,
             expectedRevision, revision, documentBaseline);
-        ApplyInTransaction(conn, tx, contractId, blocks, keys, cancellationToken);
+        var objectId = ApplyInTransaction(conn, tx, contractId, blocks, keys, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, (int)contractId,
@@ -36,8 +36,13 @@ public static class SqlServerExcelAppend
         // A trailing revision trigger must not invalidate the imported
         // graph after its only verification.
         SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken);
+        VerifyAppendOwner(conn, tx, contractId, objectId);
         cancellationToken.ThrowIfCancellationRequested(); // still before COMMIT
-        tx.Commit();
+        try { tx.Commit(); }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException("COMMIT импорта не подтверждён. Перед повтором обновите КП и проверьте добавленные разделы.", ex);
+        }
         return receipt;
     }
 
@@ -59,27 +64,13 @@ public static class SqlServerExcelAppend
     // The same DML can be called by the existing revision wrapper or a future
     // admitted scoped adapter. The caller verifies the staged graph once
     // after its last write (revision or scoped operation marker) before COMMIT.
-    internal static void ApplyInTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
+    internal static long ApplyInTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
         IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken)
     {
         if (!ReferenceEquals(tx.Connection, conn) || blocks.Count != keys.Count || blocks.Count == 0)
             throw new InvalidOperationException("Exact append payload and active caller transaction required.");
         cancellationToken.ThrowIfCancellationRequested();
-        SqlServerWorkspace.RequireKpActive(conn, tx, contractId);
-        long objectId;
-        using (var document = new SqlCommand(
-            @"SELECT c.object_id,c.locked,o.archived FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
-              JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id WHERE c.id=@contract AND ISNULL(c.stage_rest,0)=0", conn, tx))
-        {
-            document.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            using var reader = document.ExecuteReader();
-            if (!reader.Read()) throw new ArgumentException("Документ отсутствует.");
-            objectId = SqlInteger.ReadInt64(reader, 0);
-            if (SqlFlag.Read(reader, 1))
-                throw new InvalidOperationException("Подписанное КП заблокировано для импорта.");
-            if (SqlFlag.Read(reader, 2))
-                throw new InvalidOperationException("Нельзя импортировать в архивный объект.");
-        }
+        var objectId = ReadAppendOwner(conn, tx, contractId);
         using (var already = new SqlCommand(
             @"SELECT details FROM dbo.change_log WITH (UPDLOCK,HOLDLOCK)
               WHERE contract_id=@contract AND entity=N'contract' AND action=N'excel_append'", conn, tx))
@@ -133,6 +124,32 @@ public static class SqlServerExcelAppend
                 throw new DBConcurrencyException("Не записано подтверждение добавления Excel.");
         }
         cancellationToken.ThrowIfCancellationRequested();
+        return objectId;
+    }
+
+    private static void VerifyAppendOwner(SqlConnection conn, SqlTransaction tx, long contractId, long objectId)
+    {
+        if (ReadAppendOwner(conn, tx, contractId) != objectId)
+            throw new DBConcurrencyException("КП перемещено в другой объект во время импорта.");
+    }
+
+    private static long ReadAppendOwner(SqlConnection conn, SqlTransaction tx, long contractId)
+    {
+        SqlServerWorkspace.RequireKpActive(conn, tx, contractId);
+        using (var document = new SqlCommand(
+            @"SELECT c.object_id,c.locked,o.archived FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
+              JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id WHERE c.id=@contract AND ISNULL(c.stage_rest,0)=0", conn, tx))
+        {
+            document.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            using var reader = document.ExecuteReader();
+            if (!reader.Read()) throw new ArgumentException("Документ отсутствует.");
+            var objectId = SqlInteger.ReadInt64(reader, 0);
+            if (SqlFlag.Read(reader, 1))
+                throw new InvalidOperationException("Подписанное КП заблокировано для импорта.");
+            if (SqlFlag.Read(reader, 2))
+                throw new InvalidOperationException("Нельзя импортировать в архивный объект.");
+            return objectId;
+        }
     }
 
     private static string Fingerprint(string path, ExcelImportBlock b) =>

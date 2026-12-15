@@ -41,7 +41,14 @@ public partial class ShipmentsPane
     private void StopScopedShipmentTimer()
     {
         _scopedShipmentTimer?.Stop();
-        _scopedShipmentPoll?.Cancel();
+        CancelScopedShipmentPoll();
+    }
+
+    private void CancelScopedShipmentPoll()
+    {
+        var cancellation = _scopedShipmentPoll;
+        _scopedShipmentPoll = null;
+        cancellation?.Cancel();
     }
 
     private async Task PollScopedShipmentAsync()
@@ -53,6 +60,7 @@ public partial class ShipmentsPane
         var basis = _objectSnapshot;
         var displayed = _scopedShipmentCursor;
         var selected = Current?.Id ?? 0;
+        var selectionGeneration = _shipmentSelectionGeneration;
         var target = _resumeShipmentId ?? _shipmentId;
         using var cancellation = new CancellationTokenSource();
         _scopedShipmentPoll = cancellation;
@@ -61,7 +69,7 @@ public partial class ShipmentsPane
             attachment == _attachmentGeneration && IsLoaded && IsVisible && ReadAdmissionCurrent &&
             ReferenceEquals(basis, _objectSnapshot) && ReferenceEquals(displayed, _scopedShipmentCursor);
         bool CurrentPoll() => SameVisit() &&
-            selected == (Current?.Id ?? 0) &&
+            selectionGeneration == _shipmentSelectionGeneration && selected == (Current?.Id ?? 0) &&
             CanPublishShipmentPoll();
         var publishing = false;
         try
@@ -97,6 +105,10 @@ public partial class ShipmentsPane
         finally
         {
             if (ReferenceEquals(_scopedShipmentPoll, cancellation)) _scopedShipmentPoll = null;
+            // A hide/show during synchronous binding can encounter _building
+            // on return. Retry once that bind has unwound; the SQL gate still
+            // serializes the readers, even if cancellation was only cooperative.
+            if (publishing && token.IsCancellationRequested) ResumeShipmentReadIfNeeded();
         }
     }
 
@@ -114,7 +126,7 @@ public partial class ShipmentsPane
 
     private void ResumeShipmentReadIfNeeded()
     {
-        if (!IsLoaded || !IsVisible || _quantityBusy || _building || !_needsReloadAfterAttach) return;
+        if (!IsLoaded || !IsVisible || !ReadAdmissionCurrent || _quantityBusy || _building || !_needsReloadAfterAttach) return;
         _ = ReloadAsync(requestedId: _resumeShipmentId, reuseObject: true, requiredReadback: false);
     }
 
@@ -278,7 +290,7 @@ public partial class ShipmentsPane
         if (!IsLoaded || _building) return;
         if (_scopedNonce is not null && !requiredReadback &&
             (HasHeaderDraft() || GridEditInteraction.HasPendingEdit(LinesGrid))) return;
-        _scopedShipmentPoll?.Cancel();
+        CancelScopedShipmentPoll();
         if (!ReadAdmissionCurrent)
         {
             _objectSnapshot = null;
@@ -432,17 +444,24 @@ public partial class ShipmentsPane
             if (!CurrentVisit()) return false;
             ShipmentCombo.SelectedIndex = _shipments.FindIndex(s => s.Id == snapshot.ShipmentId);
             if (!CurrentVisit()) return false;
+        }
+        var selectionGeneration = _shipmentSelectionGeneration;
+        bool CurrentBind() => CurrentVisit() && (_scopedNonce is null ||
+            (selectionGeneration == _shipmentSelectionGeneration && (Current?.Id ?? 0) == snapshot.ShipmentId));
+        if (!CurrentBind()) return false;
+        if (!snapshot.ReusePublished)
+        {
             if (Current is not null)
-                ApplyShipment(snapshot, snapshot.ShipmentId == targetId ? gridState : null);
+                ApplyShipment(snapshot, snapshot.ShipmentId == targetId ? gridState : null, scopedVisitCurrent is null ? null : CurrentBind);
             else
                 ClearShipment(_scopedNonce is null ? "Ведомостей пока нет — создайте «+ Ведомость»." :
-                    "Ведомостей пока нет. Создание в S-01 ещё не подключено.");
+                    "Ведомостей пока нет. Создание в S-01 ещё не подключено.", scopedVisitCurrent is null ? null : CurrentBind);
         }
         // WPF selection and binding can synchronously retire this visit.
         // Never admit the old projection or advance its journal in that case.
-        if (!CurrentVisit()) return false;
+        if (!CurrentBind()) return false;
         NewShipmentButton.IsEnabled = _snapshotCanWrite;
-        if (!CurrentVisit()) return false;
+        if (!CurrentBind()) return false;
         _objectSnapshot = snapshot.Object;
         if (snapshot.Object.Cursor is { } cursor) _scopedShipmentCursor = cursor;
         _revision = snapshot.Object.Revision;

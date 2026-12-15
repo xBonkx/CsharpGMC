@@ -15,6 +15,9 @@ public partial class EstimateView
     private SqlWriteFeedCursor? _materialsFeedObserved;
     private IReadOnlySet<string>? _materialsFeedKinds;
 
+    private sealed record MaterialsSupplierPublication(SqlProcurementFieldCommand Command, SqlWriteReceipt Receipt);
+    private MaterialsSupplierPublication? _materialsSupplierPublication;
+
     private SqlTotalsArticleOriginal? _scopedMaterialsArticles;
     private ScopedMaterialsSupplierBasis? _scopedMaterialsSupplier;
     private sealed record ScopedMaterialsSnapshot(SqlWriteFeedCursor Cursor, CostMaterialsData Data, ScopedCells? Cells,
@@ -37,7 +40,8 @@ public partial class EstimateView
     }
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
-        string localRevision)
+        string localRevision, MaterialsSupplierPublication? supplierPublication = null,
+        bool supplierMatches = false)
     {
         var visit = _materialsFeedVisit;
         var load = _materialsLoadVersion;
@@ -50,7 +54,8 @@ public partial class EstimateView
             localRevision == _serverRevision &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
             ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
-            ReferenceEquals(scoped.Data, _materialsData);
+            ReferenceEquals(scoped.Data, _materialsData) &&
+            ReferenceEquals(supplierPublication, _materialsSupplierPublication);
 
         // A refresh may raise synchronous WPF presentation/selection events.
         // Neither the old nor the new SQL originals may authorize edits until
@@ -65,7 +70,17 @@ public partial class EstimateView
             if (!PublicationCurrent()) return;
             PublishScopedMaterialsEvidence(scoped);
             _materialsRevision = localRevision;
-            if (scoped.HistoryLost) UpdateUndoButtons();
+            if (supplierPublication is not null)
+            {
+                _materialsSupplierPublication = null;
+                if (!supplierMatches || scoped.HistoryLost)
+                {
+                    ClearScopedEstimateHistory();
+                    SetStatus("Поставщик записан, но актуальные группы или история изменились. Показаны данные SQL; отмена недоступна.", true);
+                }
+                else SetStatus("Поставщик сохранён; группы сверены с SQL Server.", false);
+            }
+            if (supplierPublication is not null || scoped.HistoryLost) UpdateUndoButtons();
         }
         catch (Exception ex)
         {
@@ -103,6 +118,7 @@ public partial class EstimateView
         !_reloadTimer.IsEnabled && CanTransferDocument && !_serverConflict &&
         !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
         !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
+        _materialsSupplierPublication is null &&
         _costTabSavingMode is null && _materialsData is not null && _materialsRevision.Length != 0 &&
         _materialsRevision == _serverRevision && !HasGridEdit(MaterialsGrid) &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
@@ -110,6 +126,21 @@ public partial class EstimateView
 
     private async Task PollScopedMaterialsAsync()
     {
+        if (_materialsSupplierPublication is { } pending)
+        {
+            // Foreground read may have escaped its finally after the estimate
+            // was settled. Let the existing idle owner retry a full snapshot
+            // only after it can actually publish it. Never replay the write.
+            if (!_materialsLoading && !_materialsBusy && _costTabSavingMode is null &&
+                _scopedConfirmedReadback is null && !_saveAwaitingReadback &&
+                IsLoaded && IsVisible && IsEnabled && !_detached &&
+                Window.GetWindow(this) is { IsActive: true } && MaterialsPanel.IsVisible &&
+                !_reloadTimer.IsEnabled && CanTransferDocument && !_serverConflict &&
+                !HasGridEdit(MaterialsGrid) && !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
+                Mouse.LeftButton == MouseButtonState.Released)
+                await LoadMaterialsAsync(force: true, supplierRetry: pending);
+            return;
+        }
         if (!CanPollScopedMaterials() || _scopedMaterialsCursor is not { IsPartial: false } displayed ||
             _scopedCursor is not { IsPartial: false } owner || _scopedReadNonce is not { } nonce ||
             !displayed.IsCompletedContinuationOf(owner) || _materialsData is not { } previous)

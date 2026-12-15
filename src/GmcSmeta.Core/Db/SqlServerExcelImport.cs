@@ -56,6 +56,8 @@ public static partial class SqlServerExcelImport
         if (string.IsNullOrWhiteSpace(revision))
             throw new DBConcurrencyException("Нет ревизии после импорта Excel.");
         SqlServerExcelPositionBatch.Verify(conn, tx, cancellationToken, completeContracts: true);
+        VerifyApplied(conn, tx, applied, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         try { tx.Commit(); }
         catch (Exception ex)
         {
@@ -86,7 +88,8 @@ public static partial class SqlServerExcelImport
         cancellationToken.ThrowIfCancellationRequested();
     }
 
-    internal sealed record Applied(long ObjectId, IReadOnlyList<long> ContractIds);
+    internal sealed record Applied(long ObjectId, IReadOnlyList<long> ContractIds,
+        IReadOnlyList<ImportedHeader> Headers, string? NewObjectName, bool LegalSchema);
 
     // Caller owns admission, original comparison, transaction, operation journal
     // and COMMIT. The existing public writer is one caller, not a second DML path.
@@ -150,6 +153,7 @@ public static partial class SqlServerExcelImport
                 ExcelImportAgreementPolicy.ValidateNewDraftBatch(annexes);
         }
         // Validate every parent and every duplicate before inserting any document.
+        var baseAgreementIds = new Dictionary<long, long>();
         foreach (var choice in choices.Where(c => c.Kind == "dop"))
         {
             using var check = new SqlCommand(
@@ -165,6 +169,7 @@ public static partial class SqlServerExcelImport
                 var parentLegal = SqlServerAgreements.DocumentAgreementId(conn, choice.BaseContractId.Value, tx);
                 if (parentLegal is null || !targetCards.Any(a => a.Id == parentLegal && !a.Archived))
                     throw new InvalidOperationException("У основания ДС нет действующего юридического договора. Сначала проверьте его реквизиты.");
+                baseAgreementIds[choice.BaseContractId.Value] = parentLegal.Value;
             }
         }
         var companies = new Dictionary<long, decimal>();
@@ -210,9 +215,13 @@ public static partial class SqlServerExcelImport
                 companyId, companyVat, smrMode, nextOrder);
             nextOrder = checked(nextOrder + 1);
             var contractId = InsertContract(conn, tx, header);
-            var attached = SqlServerAgreements.AttachNewDocument(conn, tx, contractId,
-                choice.AgreementId ?? (choice.Kind == "main" ? createdDraftAgreementId : null),
+            var preferredAgreement = choice.BaseContractId is long baseId && baseAgreementIds.TryGetValue(baseId, out var baseAgreement)
+                ? baseAgreement
+                : choice.AgreementId ?? (choice.Kind == "main" ? createdDraftAgreementId : null);
+            var attached = SqlServerAgreements.AttachNewDocument(conn, tx, contractId, preferredAgreement,
                 validateNewAnnex: true);
+            if (preferredAgreement is long expectedAgreement && attached != expectedAgreement)
+                throw new DBConcurrencyException("Юридическое основание изменилось во время импорта Excel.");
             if (choice.Kind == "main" && targetCards is { Count: 0 })
                 createdDraftAgreementId = attached;
             created.Add(contractId);
@@ -240,17 +249,9 @@ public static partial class SqlServerExcelImport
             if (!collapsed.Saved) throw new InvalidOperationException(collapsed.Error);
         }
         areaWitness?.Flush(conn, tx, cancellationToken);
-        // All area transformations and business audit DML have run. Compare
-        // actual document metadata with the original requested native values.
-        foreach (var header in expectedHeaders)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            VerifyContract(conn, tx, header, targetCards is not null);
-        }
-        VerifyObject(conn, tx, objectId, existingObjectId is null ? newObjectName.Trim() : null,
-            existingObjectId is null ? created.Count : null);
         cancellationToken.ThrowIfCancellationRequested();
-        return new Applied(objectId, created.AsReadOnly());
+        return new Applied(objectId, created.AsReadOnly(), expectedHeaders.AsReadOnly(),
+            existingObjectId is null ? newObjectName.Trim() : null, targetCards is not null);
     }
 
     // null = legacy schema; empty = legal schema with no cards.

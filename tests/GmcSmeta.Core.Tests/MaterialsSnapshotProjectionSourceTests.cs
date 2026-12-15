@@ -53,7 +53,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token)",feed);
         Assert.Contains("!ReferenceEquals(owner, _scopedCursor)",branch);
         Assert.Contains("HasGridEdit(MaterialsGrid)",branch);
-        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected)",branch);
+        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches)",branch);
         Assert.Contains("_scopedReadNonce != nonce || visit != _materialsFeedVisit",branch);
         Assert.Contains("owner is not { IsPartial: false }",branch);
         Assert.Contains("if (_scopedReadNonce is not null) return;",branch);
@@ -182,8 +182,13 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("originals.Numbers[(ids[0], \"price\")].Identity.WithProjectedIdentityText(field)",scoped);
         Assert.Contains("SqlSchema32NoteCommand.Create(nonce, original, operation, _scopedSession, value)",scoped);
         Assert.Contains("target.Field is \"cost_color\" or \"basis\" or \"cost_note\"",shared);
-        Assert.Contains("includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field is \"cost_note\" or \"cost_color\")",
-            Read("EstimateView.ScopedDiscount.cs","GmcSmeta.App"));
+        var history=Read("EstimateView.ScopedDiscount.cs","GmcSmeta.App");
+        var includeCostNote=history.IndexOf("includeCostNote:",StringComparison.Ordinal);
+        var expectedEpoch=history.IndexOf("expectedEpoch:",includeCostNote,StringComparison.Ordinal);
+        var receiptNotes=history[includeCostNote..expectedEpoch];
+        Assert.Equal("includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == \"cost_note\" || " +
+            "c.Target.Field == \"cost_color\" && pending.Adapter is not SqlSchema32NoteCommand { IsEstimateColorSelection: true }) == true,",
+            string.Join(" ",receiptNotes.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)));
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical",scoped);
         Assert.Contains("SubmitScopedCellAsync",scoped);
         Assert.DoesNotContain("QueueMaterialsCells",scoped);
@@ -278,8 +283,11 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("catch (SqlWriteDependencyException) { /* component area remains read-only */ }",app);
         Assert.True(app.IndexOf("var areaBudget = budget.Fork();", StringComparison.Ordinal) >
             app.IndexOf("// The combined plain projection already carries root colors.", StringComparison.Ordinal));
-        Assert.Contains("row.IsSub && field is not (\"note\" or \"area_manual\")",app);
-        Assert.Contains("row.IsAreaSummary && field != \"note\"",app);
+        var edit=app[app.IndexOf("private bool CanEditScopedCell",StringComparison.Ordinal)..
+            app.IndexOf("private bool CanPasteScopedNumber",StringComparison.Ordinal)];
+        Assert.Contains("(row.IsSub && field is not (\"note\" or \"area_manual\" or \"basis\"))",edit);
+        Assert.Contains("(row.IsAreaSummary && field is not (\"note\" or \"basis\")) || row.OutOfKp",edit);
+        Assert.Contains("originals.Numbers.ContainsKey((row.Id, field))",edit);
         Assert.Contains("tx.IsolationLevel != IsolationLevel.Snapshot",read);
         Assert.Contains("includeComponents: true, token: token, allowIneligible: true",original);
         Assert.Contains("!IsPlainManualArea(reader, 14, budget)",original);

@@ -181,7 +181,7 @@ public partial class EstimateView
             }
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
             long? createdPosition = null;
-            var structural = pending is null ? null :
+            var structural = pending is null or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
                 ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity,out createdPosition);
             Workspace.ScopedObjectNavigation? trashNavigation = null;
             string? trashNavigationError = null;
@@ -305,6 +305,8 @@ public partial class EstimateView
         // Do not start it while any local editor owns unsubmitted input or
         // while a stage readback/command still owns the displayed snapshot.
         var adapter = steps[^1].Command.Adapter;
+        if (_materialsSupplierPublication is not null &&
+            adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null }) return false;
         if (_scopedFeedKinds?.Contains(adapter.Kind) != true) return false;
         if (adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true } && !ScopedInlineNoteReady) return false;
         if (IsScopedStageCommand(adapter) &&
@@ -435,7 +437,12 @@ public partial class EstimateView
             var cell = ((SqlStageAllocationCommand)prepared.Adapter).DescribeSingleCellReadback(receipt);
             _scopedStageReadbacks[(cell.StageId, cell.SourceId)] = cell;
         }
-        else _scopedConfirmedReadback = (prepared, receipt);
+        else
+        {
+            _scopedConfirmedReadback = (prepared, receipt);
+            if (prepared.Adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null } procurement)
+                _materialsSupplierPublication = new(procurement, receipt);
+        }
         // A separate trash snapshot cannot invalidate the live document history.
         if (IsScopedHistoryNeutral(prepared.Adapter) ||
             !receipt.Changes.Any(c => !c.Before.Equals(c.After))) return;
@@ -748,6 +755,19 @@ public partial class EstimateView
                 change.After.Equals(articles.Value(article));
         }
         _scopedConfirmedReadback = null;
+        if (pending.Command.Adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null })
+        {
+            if (scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch)
+            {
+                _saveAwaitingReadback = false;
+                SetStatus("Запись подтверждена SQL; состав групп будет сверён во вкладке «Материалы».", false);
+                // SetDocument normally starts the Materials read. The
+                // existing idle owner handles an abandoned/superseded load.
+                return true;
+            }
+            _materialsSupplierPublication = null;
+            return RejectScopedHistoryReadback("Не подтверждено поколение данных после записи поставщика.");
+        }
         if (scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch &&
             (pending.Command.Adapter is SqlContractDiscountCommand discountCommand
                 ? loaded.DiscountOriginal is { } discount && discount.ContractId == _contractId &&

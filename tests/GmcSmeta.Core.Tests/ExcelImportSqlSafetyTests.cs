@@ -184,7 +184,7 @@ public sealed class ExcelImportSqlSafetyTests
         foreach (var name in new[] { "SqlServerExcelImport.cs", "SqlServerExcelAppend.cs" })
         {
             var source = File.ReadAllText(Path.Combine(db, name));
-            var start = source.IndexOf(name.Contains("Append") ? "internal static void ApplyInTransaction(" :
+            var start = source.IndexOf(name.Contains("Append") ? "internal static long ApplyInTransaction(" :
                 "internal static Applied ApplyInTransaction(", StringComparison.Ordinal);
             Assert.True(start > 0);
             var core = source[start..];
@@ -230,7 +230,22 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("RequireKpActive(conn, tx, plan.ContractId)", update);
         Assert.DoesNotContain("DocumentWriteReceipt(", update);
         var plan = File.ReadAllText(Path.Combine(db, "ExcelExistingUpdatePlan.cs"));
-        Assert.Contains("token, _additionBlocker, DocumentBaseline);", plan);
+        Assert.Contains("_originalScope, mappings, token, _additionBlocker, DocumentBaseline, _composition);", plan);
+        Assert.Contains("_composition = composition", plan);
+        Assert.Contains("Composition = new ExcelExistingComposition(contractId, objectId, areaMode, projection.NativeSections)", update);
+        Assert.Contains("composition: snapshot.Composition", update);
+        var compatibility = update.IndexOf("if (plan.DocumentBaseline is null)", StringComparison.Ordinal);
+        var compare = update.IndexOf("plan.MatchesSourceComposition(compatibilityProjection.Rows", StringComparison.Ordinal);
+        var stage = update.IndexOf("CREATE TABLE #excel_changes", StringComparison.Ordinal);
+        Assert.True(compatibility >= 0 && compare > compatibility && stage > compare);
+        Assert.Contains("compatibilityProjection.InsertionSystems, cancellationToken, composition)", update[compare..stage]);
+        var receipt = update.IndexOf("var snapshot = new ExcelExistingUndoSnapshot(", StringComparison.Ordinal);
+        var commit = update.IndexOf("try { tx.Commit(); }", receipt, StringComparison.Ordinal);
+        Assert.True(receipt >= 0 && commit > receipt);
+        var undoBoundary = update[receipt..commit];
+        Assert.Contains("if (snapshot.CanUndoQuantities)", undoBoundary);
+        Assert.Contains("AfterDocumentFingerprintV1 = after.DocumentFingerprintV1()", undoBoundary);
+        Assert.Contains("N'excel_snapshot_v1'", undoBoundary);
         Assert.Contains("DocumentBaseline = documentBaseline", plan);
         var legacy = File.ReadAllText(Path.Combine(db, "SqlServerSpecUpdate.cs"));
         Assert.Contains("return new SpecSqlApplyResult(appliedRevision", legacy);

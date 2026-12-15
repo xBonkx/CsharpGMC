@@ -46,9 +46,35 @@ public sealed class ProcurementShipmentFinalTargetSourceTests
     public void ShipmentSelectedRowMustBelongToActualFilteredView()
     {
         var ui = Source("ShipmentsPane.xaml.cs");
-        Assert.Contains("RowVisible(row) && _rows.Contains(row) && LinesGrid.Items.Contains(row)", ui);
-        Assert.Contains("LinesGrid.Items.OfType<ShipmentPreviewRow>().ToHashSet(ReferenceEqualityComparer.Instance)", ui);
-        Assert.Contains("rows.Contains(row) && visible.Contains(row) && RowVisible(row)", ui);
+        // A live filter hit is insufficient by itself: both the source slot and
+        // attached DataGrid view must still contain the exact row instance.
+        Assert.Contains("RowVisible(row) && GridRowSequence.ContainsIndexedReference(_rows,", ui);
+        Assert.Contains("GridRowSequence.UniqueIndices(_rows, item => item.PositionId)", ui);
+        Assert.Contains("CurrentShipmentSourceRow(row) && GridSelectionScope.IsCurrentRow(LinesGrid, row)", ui);
+        Assert.Contains("selected.Count > 0 && GridSelectionScope.MatchesRows(LinesGrid, selected)", ui);
+        Assert.Contains("selected.All(CurrentShipmentSourceRow)", ui);
+
+        var selection = Source("GridSelectionScope.cs");
+        Assert.Contains("int index = grid.Items.IndexOf(item);", selection);
+        Assert.Contains("index >= 0 && ReferenceEquals(grid.Items[index], item)", selection);
+        Assert.Contains("return AllCurrentRows(grid, selected) ? selected : [];", selection);
+        Assert.Contains("return AllCurrentRows(grid, rows) ? rows.ToArray() : [];", selection);
+        Assert.Contains("rows.All(row => IsCurrentRow(grid, row))", selection);
+        Assert.Contains("GridRowSequence.MissingReferences(grid.Items.Cast<object>(), rows) is null", selection);
+        Assert.Contains("var current = Rows(grid);", selection);
+        Assert.Contains("current.Length == expected.Count &&", selection);
+        Assert.Contains("current.SequenceEqual(expected, ReferenceEqualityComparer.Instance)", selection);
+
+        var sequence = Source("GridRowSequence.cs");
+        Assert.Contains("new HashSet<object>(wanted, ReferenceEqualityComparer.Instance)", sequence);
+        Assert.Contains("if (missing.Remove(row) && missing.Count == 0) return null;", sequence);
+        Assert.Contains("index is not null && index.Count == rows.Count &&", sequence);
+        Assert.Contains("index.TryGetValue(identity(row), out var slot) &&", sequence);
+        Assert.Contains("(uint)slot < (uint)rows.Count && ReferenceEquals(rows[slot], row)", sequence);
+
+        Assert.Contains("targetCurrent: () => CurrentShipmentSelection(selected)", ui);
+        Assert.Contains("targetCurrent: () => selected.Length > 0 ? CurrentShipmentSelection(selected)", ui);
+        Assert.Contains("targetCurrent: () => CurrentShipmentRow(row)", ui);
     }
 
     [Fact]

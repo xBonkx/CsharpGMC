@@ -26,6 +26,20 @@ public sealed class ExcelLargeImportTerminalSourceTests
     }
 
     [Theory]
+    [InlineData("SqlServerExcelImport.cs", "VerifyApplied(conn, tx, applied")]
+    [InlineData("SqlServerExcelAppend.cs", "VerifyAppendOwner(conn, tx, contractId, objectId")]
+    public void NativeOwnerProofCannotBeInvalidatedByTheRevisionWrite(string file, string ownerProof)
+    {
+        var route = Source(file).Split("internal static ", 2, StringSplitOptions.None)[0];
+        var graph = route.IndexOf("SqlServerExcelPositionBatch.Verify(conn, tx", StringComparison.Ordinal);
+        var owner = route.IndexOf(ownerProof, StringComparison.Ordinal);
+        var commit = route.IndexOf("tx.Commit()", StringComparison.Ordinal);
+        Assert.True(graph >= 0 && owner > graph && commit > owner);
+        Assert.Contains("cancellationToken.ThrowIfCancellationRequested()", route[owner..commit]);
+        Assert.Contains("COMMIT импорта не подтверждён", route[commit..]);
+    }
+
+    [Theory]
     [InlineData("#excel_ids")]
     [InlineData("#excel_child_ids")]
     public void TerminalProofUsesTheCatalogIdentityChosenByEachInsert(string map)
@@ -47,7 +61,7 @@ public sealed class ExcelLargeImportTerminalSourceTests
     {
         var core=Source("SqlServerExcelAppend.cs");
         Assert.DoesNotContain("SqlServerExcelPositionBatch.Verify(",
-            core[core.IndexOf("internal static void ApplyInTransaction",StringComparison.Ordinal)..]);
+            core[core.IndexOf("internal static long ApplyInTransaction",StringComparison.Ordinal)..]);
         var owner=Source("SqlExcelAppendCommand.cs");
         var at=owner.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal);
         var until=owner.IndexOf("private long[] ReadAddedIds",at,StringComparison.Ordinal);
@@ -74,6 +88,11 @@ public sealed class ExcelLargeImportTerminalSourceTests
         section.Positions[SqlServerExcelPositionBatch.StagingBufferRows-1].Children.Add(
             new ExcelImportPosition { Name="Граничное комплектующее",Unit="шт",SourceRow=5002,Quantity=1 });
         Assert.Single(SqlServerExcelAppend.ValidateInput("estimate.xlsx",[block],default));
+        var oversized = Assert.Throws<ArgumentException>(() =>
+            SqlServerExcelAppend.ValidateInput("estimate.xlsx", Enumerable.Repeat(block, 17).ToArray(), default));
+        Assert.Contains("Слишком много позиций", oversized.Message);
+        var choice = new ExcelImportChoice(block, "kp", "", "", "Новая смета");
+        SqlServerExcelImport.ValidateInput(null, "Новый объект", "estimate.xlsx", [choice], default);
         using var rows=SqlServerExcelPositionBatch.NewTable();
         var nextIndex=0;
         var staged=0;
@@ -105,6 +124,7 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.Equal(43L,rows.Rows[^1]["system_id"]);
         child.Quantity=-1;
         Assert.Throws<ArgumentException>(()=>SqlServerExcelAppend.ValidateInput("estimate.xlsx",[block],default));
+        Assert.Throws<ArgumentException>(()=>SqlServerExcelImport.ValidateInput(null, "Новый объект", "estimate.xlsx", [choice], default));
     }
 
     private static string Source(string file)

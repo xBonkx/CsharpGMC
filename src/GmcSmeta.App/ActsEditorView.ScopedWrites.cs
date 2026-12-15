@@ -686,6 +686,8 @@ public partial class ActsEditorView
                 unknown=!SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession,pending.Command.Intent,result,journalOnly:true) &&
                     !SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,result);
             }
+            // The async terminal result may retire only its own pending intent.
+            if(!ReferenceEquals(_scopedPending,pending)) return;
             if(result is not null && SqlWriteReceipt.IsConfirmed(_scopedSession,pending.Command.Intent,result))
             {
                 // Retire the exact intent before local history/selection work.
@@ -695,6 +697,9 @@ public partial class ActsEditorView
                 unknown=false;
                 confirmedReceipt=result.Receipt!;
                 _scopedPending=null;
+                // A detached editor must not publish the terminal result into
+                // another act's history. The completed intent stays retired.
+                if(!ScopedPendingOwnerCurrent(pending)) return;
                 failure=null;
                 // Signing is an explicit lifecycle barrier, not a cell undo.
                 // Reopen only through the confirmed checkbox, with fresh evidence.
@@ -771,13 +776,16 @@ public partial class ActsEditorView
             if(applied)
             {
                 unknown=false;
-                _scopedPending=null;
-                _scopedUndo.Clear(); _scopedRedo.Clear();
-                failure="SQL подтвердил запись; требуется обновление данных, не повторяйте ввод: "+ex.Message;
+                if(ReferenceEquals(_scopedPending,pending)) _scopedPending=null;
+                if(ScopedPendingOwnerCurrent(pending))
+                {
+                    _scopedUndo.Clear(); _scopedRedo.Clear();
+                    failure="SQL подтвердил запись; требуется обновление данных, не повторяйте ввод: "+ex.Message;
+                }
             }
             else
             {
-                if(!unknown) _scopedPending=null;
+                if(!unknown && ReferenceEquals(_scopedPending,pending)) _scopedPending=null;
                 failure=ex.Message;
             }
             if(queue is not null) await queue.SealScopedAndDrainAsync();

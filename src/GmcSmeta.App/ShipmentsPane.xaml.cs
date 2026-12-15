@@ -69,6 +69,7 @@ public partial class ShipmentsPane : UserControl
     private bool _building;
     private long _loadGeneration;
     private long _attachmentGeneration;
+    private long _shipmentSelectionGeneration;
     private bool _needsReloadAfterAttach = true;
     private ObjectSnapshot? _objectSnapshot;
     private bool _shipmentSnapshotMayReuse;
@@ -98,7 +99,7 @@ public partial class ShipmentsPane : UserControl
         GridSelectionScope.CaptureState<ShipmentPreviewRow>(LinesGrid, row => row.PositionId),
         GridViewportOffsets.Capture(LinesGrid) ?? new GridViewportOffsets(0, 0));
 
-    private void RestoreGridState(GridState state, ListCollectionView? expectedView = null)
+    private void RestoreGridState(GridState state, ListCollectionView? expectedView = null, Func<bool>? scopedBindCurrent = null)
     {
         if (LinesGrid.ItemsSource is not ListCollectionView view ||
             expectedView is not null && !ReferenceEquals(expectedView, view)) return;
@@ -115,8 +116,8 @@ public partial class ShipmentsPane : UserControl
         GridSelectionScope.RestoreKeyedCellsAndCurrent(LinesGrid, view.OfType<ShipmentPreviewRow>(),
             selection.Cells, row => row.PositionId,
             selection.CurrentId is { } id && selection.Column is { } column ? (id, column) : null,
-            isCurrent: CurrentView);
-        if (!CurrentView()) return;
+            isCurrent: () => (scopedBindCurrent?.Invoke() ?? true) && CurrentView());
+        if (!(scopedBindCurrent?.Invoke() ?? true) || !CurrentView()) return;
         state.Viewport.RestoreDeferred(LinesGrid, CurrentView);
     }
 
@@ -184,6 +185,7 @@ public partial class ShipmentsPane : UserControl
             }
             else
             {
+                if (_scopedNonce is not null) ++_viewportGeneration;
                 StopScopedShipmentTimer();
                 CancelOrdinaryShipmentRead();
             }
@@ -238,21 +240,26 @@ public partial class ShipmentsPane : UserControl
 
     private List<SqlServerShipments.ShipmentInfo> _shipments = new();
 
-    private void ClearShipment(string message)
+    private void ClearShipment(string message, Func<bool>? scopedBindCurrent = null)
     {
+        bool CurrentBind() => scopedBindCurrent?.Invoke() ?? true;
         _shipmentId = _editingFixedId = 0;
         ++_viewportGeneration;
         LinesGrid.ItemsSource = null;
+        if (!CurrentBind()) return;
         _rows.Clear();
+        if (!CurrentBind()) return;
         _shipmentRowIndex = null;
         FixedCheck.IsChecked = false;
         FixedCheck.IsEnabled = RecipientBox.IsEnabled = IssuedByBox.IsEnabled = false;
         AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = RemoveRowsButton.IsEnabled = DeleteShipmentButton.IsEnabled = false;
         DocumentFilter.Visibility = Visibility.Collapsed;
         SyncShipmentFilter(hasShipment: false, editable: false);
+        if (!CurrentBind()) return;
         QtyColumn.IsReadOnly = true;
         NumberBox.Text = RecipientBox.Text = IssuedByBox.Text = "";
         DateBox.SelectedDate = null;
+        if (!CurrentBind()) return;
         NumberBox.IsEnabled = DateBox.IsEnabled = SaveHeaderButton.IsEnabled = false;
         EditFixedButton.Visibility = FinishFixedButton.Visibility = Visibility.Collapsed;
         ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = false;
@@ -260,7 +267,8 @@ public partial class ShipmentsPane : UserControl
         StockWarningText.Text = "";
         StockWarningText.Visibility = ShipmentHelpText.Visibility = Visibility.Collapsed;
         TotalTile.ToolTip = null;
-        UpdateShipmentSteps(null);
+        UpdateShipmentSteps(null, scopedBindCurrent);
+        if (!CurrentBind()) return;
         SetStatus(message);
     }
 
@@ -278,8 +286,9 @@ public partial class ShipmentsPane : UserControl
     private SqlServerShipments.ShipmentInfo? Current =>
         ShipmentCombo.SelectedItem is ShipmentItem item ? item.Info : null;
 
-    private void ApplyShipment(ShipmentSnapshot snapshot, GridState? gridState)
+    private void ApplyShipment(ShipmentSnapshot snapshot, GridState? gridState, Func<bool>? scopedBindCurrent = null)
     {
+        bool CurrentBind() => scopedBindCurrent?.Invoke() ?? true;
         var current = Current;
         if (current is null || current.Id != snapshot.ShipmentId)
             throw new InvalidOperationException("Выбранная ведомость изменилась.");
@@ -288,6 +297,7 @@ public partial class ShipmentsPane : UserControl
         FixedCheck.IsChecked = current.Fixed;
         NumberBox.Text = current.Number;
         DateBox.SelectedDate = current.Date.Date;
+        if (!CurrentBind()) return;
         RecipientBox.Text = current.Recipient;
         IssuedByBox.Text = current.IssuedBy;
         var editable = IsEditable;
@@ -303,6 +313,7 @@ public partial class ShipmentsPane : UserControl
         DeleteShipmentButton.IsEnabled = _snapshotCanWrite;
         FixedCheck.IsEnabled = _snapshotCanWrite && !IsEditingFixed && (current.Fixed || current.Lines > 0);
         SyncShipmentFilter(hasShipment: true, editable: editable);
+        if (!CurrentBind()) return;
         StockRowsButton.IsEnabled = RemoveRowsButton.IsEnabled = editable;
         var documents = snapshot.Object.Documents;
         var documentId = (DocumentFilter.SelectedItem as SqlServerShipments.ShipmentDocument)?.Id ?? 0;
@@ -312,8 +323,10 @@ public partial class ShipmentsPane : UserControl
             !existingDocuments.SequenceEqual(documentOptions) || DocumentFilter.SelectedItem is null)
         {
             DocumentFilter.ItemsSource = documentOptions;
+            if (!CurrentBind()) return;
             DocumentFilter.SelectedItem = documentOptions.FirstOrDefault(d => d.Id == documentId) ?? documentOptions[0];
         }
+        if (!CurrentBind()) return;
         DocumentFilter.Visibility = editable && documents.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         _rows = new ObservableCollection<ShipmentPreviewRow>(snapshot.Rows);
         _shipmentRowIndex = null;
@@ -321,9 +334,13 @@ public partial class ShipmentsPane : UserControl
         view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(ShipmentPreviewRow.SystemGroup)));
         view.Filter = RowVisible;
         LinesGrid.ItemsSource = view;
-        if (gridState is not null) RestoreGridState(gridState, view);
+        if (!CurrentBind()) return;
+        if (gridState is not null) RestoreGridState(gridState, view, scopedBindCurrent);
+        if (!CurrentBind()) return;
         UpdateSummary(snapshot.LineCount, snapshot.Counts);
-        UpdateShipmentSteps(current);
+        if (!CurrentBind()) return;
+        UpdateShipmentSteps(current, scopedBindCurrent);
+        if (!CurrentBind()) return;
         FooterText.Text = _scopedNonce is not null ? "Просмотр ведомости S-01. Изменение выдачи ещё не подключено." :
             !_snapshotCanWrite ? "Объект или база доступны только для чтения." : IsEditingFixed
             ? "Изменяете выданную ведомость — правки сразу проводятся в закупках."
@@ -450,6 +467,7 @@ public partial class ShipmentsPane : UserControl
 
     private async void Shipment_Changed(object sender, SelectionChangedEventArgs e)
     {
+        ++_shipmentSelectionGeneration;
         if (!IsLoaded || _building) return;
         if (_quantityBusy || HeaderDirty() ||
             GridEditInteraction.HasPendingEdit(LinesGrid))

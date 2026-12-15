@@ -26,9 +26,11 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.True(revoke>=0);
         Assert.DoesNotContain("_materialsFeedObserved = null",route);
         Assert.Equal(1, route.Split("RunOwnedSchema32Async", StringSplitOptions.None).Length - 1);
-        Assert.DoesNotContain("LoadMaterialsAsync", route);
+        var normalPoll = route[route.IndexOf("if (!CanPollScopedMaterials()", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("LoadMaterialsAsync", normalPoll);
+        Assert.Equal(1, route.Split("await LoadMaterialsAsync(force: true, supplierRetry: pending)", StringSplitOptions.None).Length - 1);
         Assert.Contains("if (!Current() || _materialsMode != options.Mode || _materialsSort != options.Sort || options.OrderVersion != _materialsOrderVersion) return;", route);
-        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected);", Source("EstimateView.Materials.cs"));
+        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches);", Source("EstimateView.Materials.cs"));
         Assert.Contains("!_materialsProjection.IsPending && !_materialsSearchProjection.IsPending", route);
         Assert.Contains("ReferenceEquals(previous, _materialsData)", route);
         Assert.Contains("ReferenceEquals(observed, _materialsFeedObserved)", route);
@@ -61,7 +63,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         var evidence = publication.IndexOf("PublishScopedMaterialsEvidence(scoped);", StringComparison.Ordinal);
         var admit = publication.IndexOf("_materialsRevision = localRevision;", StringComparison.Ordinal);
         Assert.True(fence >= 0 && cache > fence && rebuild > cache && evidence > rebuild && admit > evidence);
-        Assert.Contains("if (scoped.HistoryLost) UpdateUndoButtons();", publication[admit..]);
+        Assert.Contains("if (supplierPublication is not null || scoped.HistoryLost) UpdateUndoButtons();", publication[admit..]);
         var publishEvidence = route[publishEnd..route.IndexOf("private bool CanPollScopedMaterials()", publishEnd, StringComparison.Ordinal)];
         var historyFence = publishEvidence.IndexOf("if (scoped.HistoryLost) ClearScopedEstimateHistory();", StringComparison.Ordinal);
         Assert.True(historyFence >= 0 && historyFence < publishEvidence.IndexOf("_scopedMaterialsCursor = scoped.Cursor;", StringComparison.Ordinal));
@@ -135,7 +137,12 @@ public sealed class ScopedMaterialsFeedSourceTests
         var legacy=click.IndexOf("SqlServerProcurement.SetProc(",StringComparison.Ordinal);
         Assert.True(scoped>=0 && legacy>scoped);
         Assert.Contains("return;",click[scoped..legacy]);
-        Assert.Contains("else if (scopedRequest)",materials);
+        var menuStart=materials.IndexOf("private void MaterialsGrid_ContextMenuOpening",StringComparison.Ordinal);
+        var groupedMenu=materials.IndexOf("else if (scopedRequest || scopedSupplier)",menuStart,StringComparison.Ordinal);
+        var nextMenu=materials.IndexOf("if (colorIds.Length > 0)",groupedMenu,StringComparison.Ordinal);
+        Assert.True(menuStart>=0 && groupedMenu>menuStart && nextMenu>groupedMenu);
+        Assert.Contains("var scopedRequest = scoped && ids.Count > 0 && ScopedMaterialsRequestReady;",materials[menuStart..groupedMenu]);
+        Assert.Contains("if (scopedRequest) Add(\"Заявка поставщику…\", MaterialsRequest_Click, \"File\");",materials[groupedMenu..nextMenu]);
         var route=Source("EstimateView.MaterialsRequest.cs");
         Assert.Contains("captureRequestOriginals: true",route);
         Assert.Contains("visit == _materialsFeedVisit",route);

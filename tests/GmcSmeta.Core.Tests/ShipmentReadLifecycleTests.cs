@@ -25,6 +25,28 @@ public sealed class ShipmentReadLifecycleTests
     }
 
     [Fact]
+    public void RetiredScopedBindCannotContinueAcrossSynchronousWpfCallbacks()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ShipmentsPane.Loading.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var pane = File.ReadAllText(Path.Combine(app, "ShipmentsPane.xaml.cs"));
+        var apply = pane[pane.IndexOf("private void ApplyShipment", StringComparison.Ordinal)..
+            pane.IndexOf("private static ShipmentPreviewRow BuildPreviewRow", StringComparison.Ordinal)];
+        Assert.Contains("LinesGrid.ItemsSource = view;\n        if (!CurrentBind()) return;", apply);
+        Assert.Contains("RestoreGridState(gridState, view, scopedBindCurrent)", apply);
+        Assert.Contains("UpdateShipmentSteps(current, scopedBindCurrent)", apply);
+        Assert.Contains("++_shipmentSelectionGeneration;\n        if (!IsLoaded || _building) return;", pane);
+        var loader = File.ReadAllText(Path.Combine(app, "ShipmentsPane.Loading.cs"));
+        Assert.Contains("selectionGeneration == _shipmentSelectionGeneration", loader);
+        Assert.Contains("if (!CurrentBind()) return false;", loader);
+        Assert.Contains("_scopedShipmentPoll = null;\n        cancellation?.Cancel();", loader);
+        Assert.Contains("if (publishing && token.IsCancellationRequested) ResumeShipmentReadIfNeeded();", loader);
+    }
+
+    [Fact]
     public void NavigationCancelsOnlyOrdinaryReadsAndRetainsRequestedId()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -129,11 +151,11 @@ public sealed class ShipmentReadLifecycleTests
         var admit = publication.IndexOf("_needsReloadAfterAttach = false;", StringComparison.Ordinal);
         Assert.True(revoke >= 0 && revoke < bind && bind < admit);
         var selected = publication.IndexOf("ShipmentCombo.SelectedIndex =", StringComparison.Ordinal);
-        var ownerFence = publication.IndexOf("if (!CurrentVisit()) return false;", bind, StringComparison.Ordinal);
+        var ownerFence = publication.IndexOf("if (!CurrentBind()) return false;", bind, StringComparison.Ordinal);
         var publish = publication.IndexOf("_objectSnapshot = snapshot.Object;", StringComparison.Ordinal);
         Assert.True(selected > revoke && bind > selected && ownerFence > bind && publish > ownerFence && admit > publish);
         var enable = publication.IndexOf("NewShipmentButton.IsEnabled = _snapshotCanWrite;", ownerFence, StringComparison.Ordinal);
-        var finalFence = publication.IndexOf("if (!CurrentVisit()) return false;", enable, StringComparison.Ordinal);
+        var finalFence = publication.IndexOf("if (!CurrentBind()) return false;", enable, StringComparison.Ordinal);
         Assert.True(enable > ownerFence && finalFence > enable && publish > finalFence);
         Assert.Contains("if (!CurrentVisit()) return false;", publication[selected..bind]);
         Assert.Contains("if (generation == _loadGeneration && attachment == _attachmentGeneration)", poll);
@@ -143,7 +165,7 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("CaptureGridState()", poll);
         Assert.Contains("PublishShipmentSnapshot(snapshot, state, target, SameVisit)", poll);
         Assert.Contains("_needsReloadAfterAttach = true;", poll);
-        Assert.Contains("_scopedShipmentPoll?.Cancel();", pane);
+        Assert.Contains("CancelScopedShipmentPoll();", loader);
         Assert.Contains("StartScopedShipmentTimer();", pane);
         Assert.Contains("var (documents, candidates) = shipments.Count == 0", loader);
         Assert.DoesNotContain("DocumentsOf(conn, _objectId, token, transaction)", loader);

@@ -324,9 +324,9 @@ public partial class EstimateView
         string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups)
     {
         var operation = Guid.NewGuid();
-        var groupKeys = groups.Select(group => (group.Name, group.Unit)).ToArray();
         var value = input.Trim();
-        if (field == "supplier") return PrepareScopedMaterialSupplier(nonce, ids, value, groupKeys);
+        if (field == "supplier") return PrepareScopedMaterialSupplier(nonce, ids, value, groups);
+        var groupKeys = groups.Select(group => (group.Name, group.Unit)).ToArray();
         ArgumentNullException.ThrowIfNull(originals);
         if (field is "name" or "unit")
         {
@@ -451,7 +451,7 @@ public partial class EstimateView
         _materialsLoadRequest.Cancel();
     }
 
-    private async Task LoadMaterialsAsync(bool force = false)
+    private async Task LoadMaterialsAsync(bool force = false, MaterialsSupplierPublication? supplierRetry = null)
     {
         if (_estimate is null || MaterialsPanel is null || (_detached && !_materialsBusy)) return;
         if (_materialsLoading || _costTabSavingMode == "materials") return;
@@ -461,6 +461,8 @@ public partial class EstimateView
         var contract = _contractId;
         var connection = _sqlConnectionString;
         var readNonce = _scopedReadNonce;
+        var retryOwner = supplierRetry is null ? null : _scopedCursor;
+        var retryVisit = _materialsFeedVisit;
         if (readNonce is not null && (_visibleEstimateMode != "materials" ||
             _scopedCursor is not { IsPartial: false })) return;
         // A foreground request supersedes a pending idle Materials observation.
@@ -491,6 +493,7 @@ public partial class EstimateView
             {
                 var owner = _scopedCursor;
                 var observed = _materialsFeedObserved;
+                var supplierPublication = _materialsSupplierPublication;
                 var displayed = _estimate;
                 var kind = _doc.Kind;
                 var visit = _materialsFeedVisit;
@@ -506,15 +509,20 @@ public partial class EstimateView
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint);
                 }, token);
                 // Release the SQL Snapshot before CPU-heavy UI projection.
-                var prepared = await Task.Run(() =>
-                    PrepareMaterialsProjection(scoped.Data, options, token, initialFilter), token);
+                var (prepared, supplierMatches) = await Task.Run(() =>
+                    (PrepareMaterialsProjection(scoped.Data, options, token, initialFilter),
+                        supplierPublication is not null && scoped.Suppliers is { } suppliers &&
+                        supplierPublication.Command.MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals,
+                            scoped.Cursor.ProtocolEpoch, supplierPublication.Receipt, token)), token);
                 if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                     _detached || _visibleEstimateMode != "materials" || expected != _serverRevision ||
                     _scopedReadNonce != nonce || visit != _materialsFeedVisit ||
                     !ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor) ||
                     !ReferenceEquals(observed, _materialsFeedObserved) ||
+                    !ReferenceEquals(supplierPublication, _materialsSupplierPublication) ||
+                    (supplierPublication is not null && _scopedConfirmedReadback?.Receipt.OperationId == supplierPublication.Receipt.OperationId) ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)) return;
-                PublishScopedMaterialsSnapshot(scoped, prepared, expected);
+                PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches);
                 return;
             }
             if (_scopedReadNonce is not null) return;
@@ -568,8 +576,22 @@ public partial class EstimateView
         {
             if (request.IsCurrent)
             {
+                var retrySettled = supplierRetry is not null &&
+                    ReferenceEquals(supplierRetry, _materialsSupplierPublication) &&
+                    CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) &&
+                    !_detached && _visibleEstimateMode == "materials" && retryVisit == _materialsFeedVisit &&
+                    _scopedReadNonce == readNonce && expected == _serverRevision &&
+                    ReferenceEquals(retryOwner, _scopedCursor) && _scopedConfirmedReadback is null &&
+                    Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(MaterialsGrid);
                 request.Dispose(); // release ownership before updating UI state
                 _materialsLoading = false;
+                if (retrySettled)
+                {
+                    _materialsSupplierPublication = null;
+                    ClearScopedEstimateHistory();
+                    UpdateUndoButtons();
+                    SetStatus("Поставщик записан, но данные групп не опубликованы. Обновите «Материалы»; отмена недоступна.", true);
+                }
             }
         }
     }

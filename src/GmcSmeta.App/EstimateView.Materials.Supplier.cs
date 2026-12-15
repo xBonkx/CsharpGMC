@@ -68,14 +68,17 @@ public partial class EstimateView
                 string.Equals(row.Supplier, _materialsById[row.PositionId].Supplier, StringComparison.Ordinal)
                 ? new[] { row.PositionId } : null;
 
-        // A same-name/unit group is invariant under supplier assignment.
-        // Supplier-dependent or system headers require a different proof of
-        // pre/post membership; never write just their visible subset.
-        if (_materialsMode != "same" || row.MemberIds.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+        // A supplier-keyed merged row may move, but its entire shown group
+        // must agree with the unfiltered snapshot. Supplier/system headers
+        // remain non-editable; they never become implicit write targets.
+        var dependent = _materialsMode == "sup_same";
+        if (_materialsMode != "same" && !dependent || row.IsSystemHeader ||
+            row.MemberIds.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
             !row.MemberIds.All(id => Eligible(id) && _materialsById[id].ParentId is null)) return null;
         var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);
         var ids = row.MemberIds.Order().ToArray();
-        if (!_materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key)
+        if (!_materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key &&
+                (!dependent || string.Equals(p.Supplier, row.Supplier, StringComparison.Ordinal)))
             .Select(p => p.Id).Order().SequenceEqual(ids)) return null;
         var suppliers = ids.Select(id => _materialsById[id].Supplier).Distinct(StringComparer.Ordinal).ToArray();
         return string.Equals(row.Supplier, suppliers.Length == 1 ? suppliers[0] : "разные", StringComparison.Ordinal)
@@ -83,14 +86,48 @@ public partial class EstimateView
     }
 
     private SqlWritePreparedCommand PrepareScopedMaterialSupplier(string nonce, long[] ids, string input,
-        IEnumerable<(string Name, string Unit)> groups)
+        IReadOnlyList<MaterialsRow> groups)
     {
         if (_scopedMaterialsSupplier is not { } basis || !ReferenceEquals(basis.Cursor, _scopedMaterialsCursor))
             throw new SqlWriteDependencyException("Недоступны исходные значения поставщика.");
         if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input, out var choice))
             throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
+        SqlCostGroupOriginal.SupplierTransition? transition = null;
+        if (_materialsMode == "sup_same" && groups.Count != 0)
+        {
+            if (_materialsSupplierPublication is not null)
+                throw new SqlWriteDependencyException("Дождитесь сверки предыдущей смены группы.");
+            // Start with a single complete displayed merged row; mixed
+            // group/explicit selection needs its own transition evidence.
+            if (groups.Count != 1 || ScopedMaterialsSupplierTargets(groups[0], basis.Cursor) is not { } selected ||
+                !selected.SequenceEqual(ids))
+                throw new SqlWriteDependencyException("Требуется одна полная группа поставщика.");
+            var group = groups[0];
+            var source = group.Supplier;
+            if (source.Length != 0 && (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, source, out var from) ||
+                from is null || !string.Equals(from.Name, source, StringComparison.Ordinal) ||
+                ids.Any(id => !Equals(basis.Originals[id].Value.Value, from.Id))))
+                throw new SqlWriteDependencyException("Не подтверждён исходный поставщик группы.");
+            var key = MaterialsMerge.IdentityKey(group.Name, group.Unit);
+            var target = choice?.Name ?? "";
+            var peers = _materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key &&
+                (string.Equals(p.Supplier, source, StringComparison.Ordinal) ||
+                 string.Equals(p.Supplier, target, StringComparison.Ordinal)))
+                .Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).Select(p =>
+                {
+                    if (p.NativeProcurementId is not > 0 || p.Work || p.IsAreaSummary || p.ParentId is not null ||
+                        !basis.Originals.TryGetValue(p.Id, out var original) || original.ProcurementId != p.NativeProcurementId ||
+                        original.Identity.SystemId != p.SystemId || original.Identity.Name.Value is not string name ||
+                        original.Identity.Unit.Value is not string unit || name != p.Name || unit != p.Unit ||
+                        !string.Equals(original.SupplierName ?? "", p.Supplier, StringComparison.Ordinal))
+                        throw new SqlWriteDependencyException("Не подтверждены точные исходные строки обеих групп.");
+                    return original;
+                }).ToArray();
+            transition = SqlCostGroupOriginal.SupplierTransition.Create(peers, ids.ToHashSet(), source, choice);
+        }
+        IEnumerable<(string Name, string Unit)> keys = transition is null ? groups.Select(group => (group.Name, group.Unit)) : [];
         var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
-            ids.Select(id => basis.Originals[id]), Guid.NewGuid(), _scopedSession, choice, Guid.NewGuid(), groups);
+            ids.Select(id => basis.Originals[id]), Guid.NewGuid(), _scopedSession, choice, Guid.NewGuid(), keys, transition);
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 

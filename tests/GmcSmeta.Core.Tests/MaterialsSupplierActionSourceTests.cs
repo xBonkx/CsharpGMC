@@ -78,4 +78,108 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", owned);
         Assert.Contains("await SubmitScopedMaterialsSelectionAsync(\"supplier\"", owned);
     }
+    [Fact]
+    public void SupplierSameTransitionCarriesDistinctProofsIntoApplyReadbackAndInverse()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var writer = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var owned = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs"));
+        Assert.Contains("supplierTransition?.RequireCurrent(connection, transaction, after: false", writer);
+        Assert.Contains("supplierTransition?.RequireCurrent(connection, transaction, after: true", writer);
+        Assert.Contains("supplierTransition?.Reverse()", writer);
+        Assert.Contains("_materialsTop.Where", owned);
+        Assert.Contains("SqlCostGroupOriginal.SupplierTransition.Create(", owned);
+    }
+    [Fact]
+    public void SupplierSameTransitionUsesThePublishedMaterialsSnapshotNotAnEstimateSideRead()
+    {
+        const string app = "src/GmcSmeta.App";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, app))) root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string file) => File.ReadAllText(Path.Combine(root!.FullName, app, file));
+        var load = Read("EstimateView.Materials.cs");
+        var feed = Read("EstimateView.ScopedMaterialsFeed.cs");
+        var history = Read("EstimateView.ScopedDiscount.cs");
+
+        Assert.Contains("MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals", load);
+        Assert.Contains("ReferenceEquals(supplierPublication, _materialsSupplierPublication)", load);
+        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches)", load);
+        Assert.Contains("MaterialSupplierTransition: not null } } ? null", history);
+        Assert.Contains("_materialsSupplierPublication = new(procurement, receipt)", history);
+        Assert.Contains("_materialsSupplierPublication is not null &&\n            adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null }", history);
+        var idle = feed[feed.IndexOf("if (_materialsSupplierPublication is { } pending)", StringComparison.Ordinal)..
+            feed.IndexOf("if (!CanPollScopedMaterials()", StringComparison.Ordinal)];
+        Assert.Contains("!_materialsLoading && !_materialsBusy && _costTabSavingMode is null", idle);
+        Assert.Contains("_scopedConfirmedReadback is null && !_saveAwaitingReadback", idle);
+        Assert.Contains("await LoadMaterialsAsync(force: true, supplierRetry: pending)", idle);
+        var settle = load[load.IndexOf("var retrySettled", StringComparison.Ordinal)..];
+        Assert.Contains("ReferenceEquals(supplierRetry, _materialsSupplierPublication)", settle);
+        Assert.Contains("retryVisit == _materialsFeedVisit", settle);
+        Assert.Contains("ReferenceEquals(retryOwner, _scopedCursor)", settle);
+        Assert.True(settle.IndexOf("request.Dispose();", StringComparison.Ordinal) <
+            settle.IndexOf("if (retrySettled)", StringComparison.Ordinal));
+        var retry = settle[settle.IndexOf("if (retrySettled)", StringComparison.Ordinal)..];
+        Assert.Contains("_materialsSupplierPublication = null;", retry);
+        Assert.Contains("ClearScopedEstimateHistory();", retry);
+        var apply = feed.IndexOf("MaterialsRebuild(preserveRows: true)", StringComparison.Ordinal);
+        var recheck = feed.IndexOf("if (!PublicationCurrent()) return;", apply, StringComparison.Ordinal);
+        var unlock = feed.IndexOf("_materialsSupplierPublication = null", recheck, StringComparison.Ordinal);
+        Assert.True(apply >= 0 && apply < recheck && recheck < unlock);
+        Assert.Contains("if (!supplierMatches || scoped.HistoryLost)", feed);
+    }
+
+    [Theory]
+    [InlineData("ordinary")]
+    [InlineData("foreign-switch")]
+    [InlineData("replaced-pk")]
+    [InlineData("missing-row")]
+    [InlineData("unexpected-row")]
+    public void SupplierSameTransitionProvesBothGroupsAndReversesOnlyItsMembers(string shape)
+    {
+        var epoch = Guid.NewGuid();
+        var members = new[]
+        {
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(1, 10, 21, "Material", "ea", 31, "A"),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(2, 20, 22, "Material", "ea", 31, "A"),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(3, 10, 23, "Material", "ea", 32, "B")
+        };
+        var transition = GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Create(5, 6, epoch, members,
+            new HashSet<long> { 1, 2 }, "A", new GmcSmeta.Core.Db.SqlSupplierChoice(32, "B", epoch));
+        var after = members.Select(m => m.Id < 3 ? m with { Supplier = "B", SupplierId = 32 } : m).ToList();
+        if (shape == "foreign-switch") after[2] = after[2] with { Supplier = "A", SupplierId = 31 };
+        if (shape == "replaced-pk") after[2] = after[2] with { Procurement = 24 };
+        if (shape == "missing-row") after.RemoveAt(2);
+        if (shape == "unexpected-row") after.Add(after[2] with { Id = 4, Procurement = 24 });
+        System.Data.DataTable Table(IEnumerable<GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member> source)
+        {
+            var data = new System.Data.DataTable();
+            foreach (var type in new[] { typeof(long), typeof(long), typeof(long), typeof(string), typeof(string),
+                         typeof(long), typeof(string), typeof(Guid), typeof(long), typeof(bool) })
+                data.Columns.Add(null, type);
+            foreach (var row in source)
+                data.Rows.Add(row.Id, row.System, row.Procurement, row.Name, row.Unit, row.SupplierId, row.Supplier, epoch, 6L, false);
+            return data;
+        }
+        using var old = Table(members);
+        using var oldReader = old.CreateDataReader();
+        transition.RequireMembers(oldReader, after: false);
+        using var current = Table(after);
+        using var currentReader = current.CreateDataReader();
+        if (shape != "ordinary")
+        {
+            Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() => transition.RequireMembers(currentReader, after: true));
+            return;
+        }
+        transition.RequireMembers(currentReader, after: true);
+        Assert.NotEqual(transition.Evidence.Expected, transition.Reverse().Evidence.Expected);
+        Assert.Equal(transition.Evidence.Expected, transition.Reverse().Reverse().Evidence.Expected);
+        using var undoBefore = current.CreateDataReader();
+        transition.Reverse().RequireMembers(undoBefore, after: false);
+        using var undoAfter = old.CreateDataReader();
+        transition.Reverse().RequireMembers(undoAfter, after: true);
+    }
 }

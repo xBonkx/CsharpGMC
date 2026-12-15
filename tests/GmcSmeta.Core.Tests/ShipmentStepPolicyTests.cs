@@ -30,10 +30,10 @@ public sealed class ShipmentStepPolicyTests
         Assert.Contains("await ExportShipmentAsync(pdf: false)", code);
         Assert.Contains("await ExportShipmentAsync(pdf: true)", code);
         Assert.Equal(1, code.Split("MarkShipmentExported(current.Id);").Length - 1);
-        Assert.Contains("if (saved && ReadAdmissionCurrent && IsLoaded && IsVisible", code);
+        Assert.Contains("if (saved && CurrentExport())", code);
         Assert.Contains("UpdateShipmentSteps(changes.Shipment);", code);
-        Assert.Contains("UpdateShipmentSteps(current);", code);
-        Assert.Contains("UpdateShipmentSteps(null);", code);
+        Assert.Contains("UpdateShipmentSteps(current, scopedBindCurrent);", code);
+        Assert.Contains("UpdateShipmentSteps(null, scopedBindCurrent);", code);
         var steps = File.ReadAllText(Path.Combine(app, "ShipmentsPane.Steps.cs"));
         Assert.Contains("current.Id == shipmentId && current.Id == _shipmentId", steps);
         Assert.Contains("_exportedShipments.Contains(current.Id)", steps);

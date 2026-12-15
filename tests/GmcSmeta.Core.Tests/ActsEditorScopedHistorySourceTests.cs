@@ -12,6 +12,8 @@ public sealed class ActsEditorScopedHistorySourceTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
 
+        ConfirmedHistoryChecksOriginalOwner(source);
+
         // The ordinary award of history eligibility must use the receipt's own
         // before/after evidence: a confirmed no-op (all targets equal) is not a
         // new step and must not repopulate the opposite stack.
@@ -33,5 +35,17 @@ public sealed class ActsEditorScopedHistorySourceTests
         // unusable history instead of letting redo resurrect the removed step.
         var unavailable = block.IndexOf("historyUnavailable=true;", clearBoth, StringComparison.Ordinal);
         Assert.True(unavailable > clearBoth && unavailable < pop);
+    }
+
+    private static void ConfirmedHistoryChecksOriginalOwner(string source)
+    {
+        var core = source[source.IndexOf("private async Task RunScopedActWriteCoreAsync(", StringComparison.Ordinal)..];
+        var reconcile = core.IndexOf("result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32", StringComparison.Ordinal);
+        var pendingGate = core.IndexOf("if(!ReferenceEquals(_scopedPending,pending)) return;", reconcile, StringComparison.Ordinal);
+        var retire = core.IndexOf("_scopedPending=null;", reconcile, StringComparison.Ordinal);
+        var ownerGate = core.IndexOf("if(!ScopedPendingOwnerCurrent(pending)) return;", retire, StringComparison.Ordinal);
+        var firstHistoryMutation = core.IndexOf("_scopedUndo.Clear(); _scopedRedo.Clear();", retire, StringComparison.Ordinal);
+        Assert.True(pendingGate > reconcile && retire > pendingGate);
+        Assert.True(ownerGate > retire && ownerGate < firstHistoryMutation);
     }
 }
