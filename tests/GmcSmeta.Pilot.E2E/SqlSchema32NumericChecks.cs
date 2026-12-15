@@ -170,6 +170,55 @@ internal static class SqlSchema32NumericChecks
         Refuse<InvalidOperationException>(()=>logicalCommand.AdvanceOwnedLogical(peer,logicalAck));
         Pass("s1_schema32_logical_numeric_ack_reuses_only_own_key_and_preserves_peer");
 
+        // Clear an actual formula through the same displayed logical route
+        // used by the KP editor. Restore the fixture afterwards.
+        foreach (var field in new[] { SqlPositionNumericField.Quantity, SqlPositionNumericField.PurchasePrice,
+            SqlPositionNumericField.SalePrice, SqlPositionNumericField.WorkPrice })
+        {
+            var before=SqlScopedNumericCell.From(Read(logicalId,field));
+            var setFormula=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,before,Guid.NewGuid(),session,
+                "13*17",requireInEstimate:true);
+            var setAck=Applied(setFormula);
+            var displayed=setFormula.AdvanceOwnedLogical(session,setAck);
+            var peerField=field==SqlPositionNumericField.Quantity
+                ? SqlPositionNumericField.PurchasePrice : SqlPositionNumericField.Quantity;
+            var peerOriginal=Read(logicalId,peerField);
+            var peerChange=Make(peerOriginal,Equals(peerOriginal.Price.Value,72d) ? "8*11" : "8*9",peer);
+            var peerAck=Applied(peerChange);
+            var peerAfter=Read(logicalId,peerField);
+            var clearInput=field==SqlPositionNumericField.PurchasePrice ? "" : "221";
+            var clearFormula=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,displayed,Guid.NewGuid(),session,
+                clearInput,requireInEstimate:true);
+            var clearAck=Applied(clearFormula);
+            var cleared=Read(logicalId,field);
+            Check(cleared.FormulaEvidence.Value is null &&
+                cleared.Price.Equals(SqlWriteValue.From(clearInput.Length==0 ? null : (object)221d)),
+                "Formula clear lost the required scalar or left a formula key: "+field);
+            Check(clearFormula.MatchesOwnedReadback(clearAck.Receipt!,
+                new Dictionary<(long,string),SqlScopedNumericCell>
+                { [(logicalId,SqlPositionNumericPolicy.Column(field))]=SqlScopedNumericCell.From(cleared) }),
+                "Formula clear did not match authoritative readback.");
+            var staleClear=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,displayed,Guid.NewGuid(),peer,
+                "0",requireInEstimate:true);
+            Check(Execute(staleClear).State==SqlWriteExecutionState.Rejected,
+                "Formula clear accepted a stale same-key original.");
+            var undoClear=clearFormula.CreateInverse(session,clearAck,Guid.NewGuid());
+            var undoAck=Applied(undoClear);
+            Value(logicalId,field,221d,"13*17");
+            var redoClear=undoClear.CreateInverse(session,undoAck,Guid.NewGuid());
+            var redoAck=Applied(redoClear);
+            Check(Read(logicalId,field).FormulaEvidence.Value is null,"Redo did not remove the formula.");
+            Applied(redoClear.CreateInverse(session,redoAck,Guid.NewGuid()));
+            Applied(setFormula.CreateInverse(session,setAck,Guid.NewGuid()));
+            var restored=Read(logicalId,field);
+            var peerStill=Read(logicalId,peerField);
+            Check(restored.Price.Equals(before.Value) && restored.FormulaEvidence.Equals(before.FormulaEvidence) &&
+                peerStill.Price.Equals(peerAfter.Price) && peerStill.FormulaEvidence.Equals(peerAfter.FormulaEvidence),
+                "Formula history lost the original or changed the peer key.");
+            Applied(peerChange.CreateInverse(peer,peerAck,Guid.NewGuid()));
+        }
+        Pass("s1_schema32_kp_formula_clear_four_fields_peer_key_and_exact_history");
+
         // The embedded Summary submits the same single-position logical
         // adapter for all five editable numeric columns. Exercise the exact
         // original and inverse, not a second capture just before dispatch.
