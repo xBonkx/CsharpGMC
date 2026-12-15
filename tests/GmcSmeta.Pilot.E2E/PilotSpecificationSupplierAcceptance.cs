@@ -1,6 +1,7 @@
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using System.Data;
+using System.Globalization;
 
 internal static class PilotSpecificationSupplierAcceptance
 {
@@ -57,6 +58,21 @@ internal static class PilotSpecificationSupplierAcceptance
             var independentSection = SqlServerDatabase.AddSection(cs, independent, "Rows", false, null, p.Revision());
             PilotRunner.Check(independentSection.Saved && p.Revision() != plan.Revision,
                 "F61 unrelated write advances global revision");
+            // The final journal trigger runs after the UPDATE. A supplier-only
+            // plan is eligible, but its physical supplier and every untouched
+            // native field must survive both the business DML and audit.
+            foreach (var mutation in new[] {
+                "UPDATE dbo.procurement SET supplier_id=NULL WHERE position_id=" + id.ToString(CultureInfo.InvariantCulture),
+                "UPDATE dbo.positions SET cost_note=CONCAT(cost_note,N' ') WHERE id=" + id.ToString(CultureInfo.InvariantCulture),
+                "UPDATE dbo.positions SET work_cost=123.25 WHERE id=" + id.ToString(CultureInfo.InvariantCulture)
+            })
+            {
+                RejectCollateralFault(p, contract, "excel_snapshot_v1", mutation,
+                    () => SqlServerExcelExistingUpdate.Apply(cs, file, plan));
+                Verify(2, "plan");
+                PilotRunner.Check(!SqlServerExcelExistingUpdate.WasCommitted(cs, contract, plan.OperationId()),
+                    "Rejected collateral Apply must not leave a receipt");
+            }
             var saved = SqlServerExcelExistingUpdate.Apply(cs, file, plan);
             PilotRunner.Check(saved.Saved && saved.MergedConcurrentChanges && saved.Revision == p.Revision(),
                 "Quantity update with supplier and unrelated revision: " + saved.Error);
@@ -77,6 +93,12 @@ internal static class PilotSpecificationSupplierAcceptance
             PilotRunner.Check(refusedUndo, "F61 Excel Undo refuses colleague change");
             using (var c = p.Conn())
                 PilotRunner.Execute(c, "UPDATE dbo.positions SET note=N'Ручное примечание' WHERE id=@id", ("@id", id));
+            RejectCollateralFault(p, contract, "excel_undo_v1",
+                "UPDATE dbo.procurement SET supplier_id=NULL WHERE position_id=" + id.ToString(CultureInfo.InvariantCulture),
+                () => SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), saved.Revision));
+            Verify(3, "plan");
+            PilotRunner.Check(!SqlServerExcelExistingUpdate.WasUndone(cs, contract, plan.OperationId()),
+                "Rejected collateral Undo must not leave an undo receipt");
             // No replay of an already committed Undo is allowed.
             var undone = SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), saved.Revision);
             PilotRunner.Check(undone.Saved && undone.MergedConcurrentChanges, "Quantity undo with supplier and unrelated revision: " + undone.Error);
@@ -142,6 +164,33 @@ internal static class PilotSpecificationSupplierAcceptance
                 CheckCollapsed(p, whole, supplier);
         }
         finally { File.Delete(file); }
+    }
+
+    // Only the synthetic pilot runs this fault injection. No production DDL.
+    // The trigger is installed after preview and removed even when the assertion fails.
+    private static void RejectCollateralFault(PilotRunner p, long contract, string action,
+        string mutation, Action write)
+    {
+        const string trigger = "dbo.tr_pilot_excel_preservation";
+        var revision = p.Revision();
+        using (var c = p.Conn())
+            PilotRunner.Execute(c, "CREATE TRIGGER " + trigger + " ON dbo.change_log AFTER INSERT AS " +
+                "BEGIN SET NOCOUNT ON; IF EXISTS(SELECT 1 FROM inserted WHERE contract_id=" +
+                contract.ToString(CultureInfo.InvariantCulture) + " AND action=N'" + action +
+                "') BEGIN " + mutation + "; END END");
+        var rejected = false;
+        try
+        {
+            try { write(); }
+            catch (DBConcurrencyException) { rejected = true; }
+        }
+        finally
+        {
+            using var c = p.Conn();
+            PilotRunner.Execute(c, "DROP TRIGGER " + trigger);
+        }
+        PilotRunner.Check(rejected && p.Revision() == revision,
+            "Collateral native-field change after audit must roll back the entire Excel transaction");
     }
 
     private static void CheckCollapsed(PilotRunner p, bool whole, long supplier)
@@ -233,6 +282,18 @@ internal static class PilotSpecificationSupplierAcceptance
 
             using (var c = p.Conn())
                 PilotRunner.Execute(c, "UPDATE dbo.procurement SET order_ref=N'' WHERE position_id=@id", ("@id", parent));
+            // Add-only still changes the pre-existing summary; there is no
+            // #excel_changes row for it before the addition. Protect it too.
+            File.WriteAllText(file, "Area add-only collateral specification " + whole);
+            var addOnly = Plan(5);
+            addOnly.Differences.Single(d => d.Source?.Ordinal == 2).Apply = true;
+            RejectCollateralFault(p, contract, "excel_snapshot_v1",
+                "UPDATE dbo.procurement SET supplier_id=NULL WHERE position_id=" + parent.ToString(CultureInfo.InvariantCulture),
+                () => SqlServerExcelExistingUpdate.Apply(cs, file, addOnly));
+            Verify(5, 5.8);
+            PilotRunner.Check(!SqlServerExcelExistingUpdate.WasCommitted(cs, contract, addOnly.OperationId()),
+                "Rejected add-only summary change must not leave new rows or a receipt");
+
             File.WriteAllText(file, "Third area specification " + whole);
             var adding = Plan(10);
             foreach (var d in adding.Differences.Where(d => d.Source is not null))
