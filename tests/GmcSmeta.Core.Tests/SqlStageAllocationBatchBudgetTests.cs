@@ -97,6 +97,26 @@ public sealed class SqlStageAllocationBatchBudgetTests
         Assert.Empty(SqlStageAllocationCommand.PlanOwnedSectionUndo(
             afterPath, afterPath with { Sections = changed }, [pathInput]));
 
+        var noAllocation = row with
+        {
+            Destinations = new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>(),
+            Allocations = []
+        };
+        string CreationFingerprint(SqlStageAllocationCommand.Section ancestorCopy)
+        {
+            var graph = retainedAncestor with
+            {
+                Rows = [noAllocation],
+                Sections = new Dictionary<(long, long), SqlStageAllocationCommand.Section>(retainedAncestor.Sections)
+                    { [(stage, ancestor)] = ancestorCopy }
+            };
+            return SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, graph,
+                StageBatchPlanner.Action.PutRemaining, stage, operation, session)!.Intent.RequestFingerprint;
+        }
+        var creation = CreationFingerprint(targetRoot);
+        Assert.NotEqual(creation, CreationFingerprint(targetRoot with { Id = 99 }));
+        Assert.Equal(creation, CreationFingerprint(targetRoot with { Smr = 8d, Digest = "derived money" }));
+
         var baseline = Fingerprint(20, 21, "before", "before");
         Assert.NotEqual(baseline, Fingerprint(22, 21, "before", "before"));
         Assert.NotEqual(baseline, Fingerprint(20, 22, "before", "before"));
