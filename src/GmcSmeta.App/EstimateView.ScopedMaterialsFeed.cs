@@ -80,6 +80,7 @@ public partial class EstimateView
         !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
         _costTabSavingMode is null && _materialsData is not null && _materialsRevision.Length != 0 &&
         _materialsRevision == _serverRevision && !HasGridEdit(MaterialsGrid) &&
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
         !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
 
     private async Task PollScopedMaterialsAsync()
@@ -106,14 +107,15 @@ public partial class EstimateView
                 ordered.Mode == options.Mode && ordered.Sort == options.Sort &&
                 ordered.OrderVersion == options.OrderVersion && ReferenceEquals(ordered.Data, previous) &&
                 ReferenceEquals(ordered.Rows, _materialsBuilt);
+        var observed = _materialsFeedObserved;
         var sameBasis = ReferenceEquals(displayed, _materialsFeedBasis);
-        var probeCursor = sameBasis ? _materialsFeedObserved ?? displayed : displayed;
+        var probeCursor = sameBasis ? observed ?? displayed : displayed;
         var probeKinds = sameBasis ? _materialsFeedKinds : null;
         bool Current() => !token.IsCancellationRequested && CanPollScopedMaterials() &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             _materialsLoadVersion == version && _materialsFeedVisit == visit && _materialsRevision == revision &&
             ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(owner, _scopedCursor) &&
-            ReferenceEquals(previous, _materialsData);
+            ReferenceEquals(previous, _materialsData) && ReferenceEquals(observed, _materialsFeedObserved);
         try
         {
             var result = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
@@ -158,7 +160,15 @@ public partial class EstimateView
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (Current()) SetStatus("Материалы: не удалось проверить изменения — " + ex.Message, true);
+            if (!Current()) return;
+            // Do not keep an editable baseline after a failed verification.
+            // F5 or the next explicit tab load performs the admitted full read.
+            _materialsRevision = "";
+            _scopedMaterialsCells = null;
+            _scopedMaterialsArticles = null;
+            _scopedMaterialsCursor = null;
+            SetStatus("Материалы: не удалось проверить изменения. Обновите документ — " + ex.Message, true);
+            UpdateUndoButtons();
         }
         finally
         {
