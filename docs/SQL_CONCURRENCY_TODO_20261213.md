@@ -1,3 +1,5 @@
+16.12.2026, 07:00-HOLD — S-01 PARTIAL: R07.04, R11.06. Подтверждённая граница допуска исторических цен и связанных итогов. [Проверки](S1_REMAINING_STEPS_20261214.md#s01-check-1612-07-00-hold).
+
 15.12.2026 — R49.02 PARTIAL: [PR #185](https://github.com/xBonkx/CsharpGMC/pull/185) — exact native metadata proof after journal INSERT, same transaction and SQL command count, direct bypass rejected. 15/15 source checks, 5/5 main blobs; build/xUnit/live SQL/WPF unavailable. [Критерии и остаток](S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026, 06:30-D — S-01 PARTIAL: R53.07, R58.06. Закупочная сверка имени и единицы, точные регрессии очереди КП. [Результаты и остаток](S1_REMAINING_STEPS_20261214.md#s01-check-1612-06-30-d).
