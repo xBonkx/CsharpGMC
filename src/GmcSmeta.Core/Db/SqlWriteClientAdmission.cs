@@ -135,6 +135,9 @@ public static class SqlWriteClientAdmission
         // A mirrored partner can redirect the connection away from the reviewed Pilot.
         if (!string.IsNullOrEmpty(builder.FailoverPartner))
             throw new InvalidOperationException("S-1 does not admit a failover partner.");
+        // User instances and read-only routing may select a different server.
+        if (builder.UserInstance || builder.ApplicationIntent != ApplicationIntent.ReadWrite)
+            throw new InvalidOperationException("S-1 requires direct read-write Pilot admission.");
         if (!SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource))
             throw new InvalidOperationException("S-1 requires a separate writable Pilot database.");
     }

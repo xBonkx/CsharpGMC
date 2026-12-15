@@ -154,7 +154,8 @@ public sealed class SqlWriteClientAdmissionTests
             DataSource = "localhost", InitialCatalog = "GmcSmetaPilot_Synthetic", IntegratedSecurity = true
         };
         SqlWriteClientAdmission.RequireScopedPilot(b.ConnectionString);
-        foreach (var option in new[] { "Failover Partner=other;", "fAiLoVeR pArTnEr=other;" })
+        foreach (var option in new[] { "Failover Partner=other;", "fAiLoVeR pArTnEr=other;",
+            "User Instance=True;", "uSeR iNsTaNcE=true;", "Application Intent=ReadOnly;", "ApplicationIntent=ReadOnly;" })
             Assert.Throws<InvalidOperationException>(() =>
                 SqlWriteClientAdmission.RequireScopedPilot(b.ConnectionString + ";" + option));
         using var closed = new SqlConnection(b.ConnectionString);
@@ -293,6 +294,10 @@ public sealed class SqlWriteClientAdmissionTests
     [Theory]
     [InlineData("Failover Partner=other;")]
     [InlineData("fAiLoVeR pArTnEr=other;")]
+    [InlineData("User Instance=True;")]
+    [InlineData("uSeR iNsTaNcE=true;")]
+    [InlineData("Application Intent=ReadOnly;")]
+    [InlineData("ApplicationIntent=ReadOnly;")]
     public void OwnedSnapshotReconnectRejectsAlternateServerBeforeTransport(string option)
     {
         const string nonce = "90abcdef1234567890abcdef12345678";
