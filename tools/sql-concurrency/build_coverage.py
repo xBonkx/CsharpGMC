@@ -35,16 +35,103 @@ FALSE_POSITIVE_EVIDENCE = {
 }
 # file pattern, owner names (None = whole file), family, owner, extra cross tags of write paths,
 # assignment of every row (exclusions and shared mechanism are not write operations).
+# Owner-deferred inventory reviewed against the retained 842-row registry.
+# Exact signatures, SQL table tokens and evidence (without source line numbers).
+# New or changed candidates require review; never exclude by filename prefix.
+DEFERRED_EVIDENCE = {
+    "src/GmcSmeta.App/PtoSqlSource.cs": {
+        "PtoSqlSource/ReadObjects(SqlConnection conn,long? objectId)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "PtoSqlSource/SnapshotWithRevision(ObjectChoice obj,PtoContractContext? contract,IReadOnlyDictionary<string,string>? defaults)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "PtoSqlSource/Ks(long contractId)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "PtoSqlSource/KsWorks(SqlConnection conn,long contractId,long actId)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+    },
+    "src/GmcSmeta.Core/Db/SqlServerMetalLegacyImport.cs": {
+        "SqlServerMetalLegacyImport/Scalar(SqlConnection conn,SqlTransaction? tx,string sql)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalLegacyImport/Revision(SqlConnection conn,SqlTransaction? tx)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalLegacyImport/ReadHistory(SqlConnection conn,SqlTransaction? tx)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerMetalLegacyImport/Preview()": ("", "BeginTransaction:BeginTransaction"),
+        "SqlServerMetalLegacyImport/Lock(SqlConnection conn,SqlTransaction tx)": ("", "CommandConstruction:SqlCommand;SqlExecutionCandidate:EXEC/permissions;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalLegacyImport/field:ImportSchema": ("", "SchemaLiteralCandidate:DDL"),
+        "SqlServerMetalLegacyImport/ValidateObjectReferences(SqlConnection conn,SqlTransaction tx,IReadOnlyList<MetalLegacyEntry> rows)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerMetalLegacyImport/InsertMaterial(SqlConnection conn,SqlTransaction tx,string category,string material)": ("dbo.gmc_metal_materials", "CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalLegacyImport/InsertLot(SqlConnection conn,SqlTransaction tx,long materialId,MetalLegacyEntry row,DateTime createdUtc)": ("dbo.gmc_metal_lots", "CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalLegacyImport/InsertMovement(SqlConnection conn,SqlTransaction tx,long materialId,long? lotId,MetalLegacyEntry row,DateTime createdUtc)": ("dbo.gmc_metal_movements", "CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalLegacyImport/InsertProvenance(SqlConnection conn,SqlTransaction tx,MetalLegacyEntry row,long movementId,long? targetLotId,string hash)": ("dbo.gmc_metal_legacy_events", "CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerMetalLegacyImport/Import(string expectedServer,string expectedDatabase,string expectedRevision,string expectedSourceSha256,TimeSpan legacyUtcOffset,bool confirmedByOperator)": ("dbo.gmc_metal_legacy_import", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteNonQuery:ExecuteNonQuery;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery;RevisionHelper:BumpRevision"),
+        "SqlServerMetalLegacyImport/ReadbackOnConnection(SqlConnection conn,SqlTransaction? tx)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+    },
+    "src/GmcSmeta.Core/Db/SqlServerMetalWarehouse.Reads.cs": {
+        "SqlServerMetalWarehouse/ReadSnapshot(CancellationToken token)": ("", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;CommandConstruction:SqlCommand;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerMetalWarehouse/ReadJournalCore(int page,int pageSize,string search,string category,bool lookAhead,long? beforeId,CancellationToken cancellationToken)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+    },
+    "src/GmcSmeta.Core/Db/SqlServerMetalWarehouse.Writes.cs": {
+        "SqlServerMetalWarehouse/ReadMaterialEntries(SqlConnection conn,SqlTransaction tx,long materialId)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerMetalWarehouse/Post(MetalOperation operation,string expectedRevision)": ("", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalWarehouse/ImportOpening(IReadOnlyList<MetalOpening> records,string sourceName,byte[] originalFile,string expectedRevision)": ("dbo.gmc_metal_opening", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerMetalWarehouse/AddLot(string category,string material,string supplier,string invoice,decimal area,decimal pieces,string expectedRevision)": ("dbo.gmc_metal_lots", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalWarehouse/UpdateLot(long lotId,string expectedRevision,decimal? receiveArea,decimal? receivePieces,string destination)": ("", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerMetalWarehouse/ReadRegister(CancellationToken token)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerMetalWarehouse/SaveRegister(byte[] workbook,long? expectedRevision,string expectedMainRevision)": ("dbo.gmc_metal_register;dbo.gmc_metal_register_history", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+    },
+    "src/GmcSmeta.Core/Db/SqlServerMetalWarehouse.cs": {
+        "SqlServerMetalWarehouse/field:Schema": ("", "SchemaLiteralCandidate:DDL"),
+        "SqlServerMetalWarehouse/EnsureSchema()": ("", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerMetalWarehouse/Lock(SqlConnection conn,SqlTransaction tx,string resource)": ("", "CommandConstruction:SqlCommand;SqlExecutionCandidate:EXEC/permissions;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalWarehouse/FindMaterial(SqlConnection conn,SqlTransaction? tx,string category,string material,bool create)": ("dbo.gmc_metal_materials", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalWarehouse/Append(SqlConnection conn,SqlTransaction tx,long materialId,string kind,long area,int pieces,long reservation,string source,string destination,long? objectId,string objectName,string note,long? lotId,string supplier,string invoice,Guid? operationId)": ("dbo.gmc_metal_movements", "CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalWarehouse/Finish(SqlConnection conn,SqlTransaction tx)": ("", "RevisionHelper:BumpRevision"),
+        "SqlServerMetalWarehouse/IsInitialized()": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerMetalWarehouse/Objects()": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerMetalWarehouse/Materials()": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+    },
+    "src/GmcSmeta.Core/Db/SqlServerPassports.cs": {
+        "SqlServerPassports/Lock(SqlConnection conn,SqlTransaction tx,string resource)": ("", "CommandConstruction:SqlCommand;SqlExecutionCandidate:EXEC/permissions;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerPassports/field:Schema": ("", "SchemaLiteralCandidate:DDL"),
+        "SqlServerPassports/EnsureSchema()": ("", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerPassports/CheckObject(SqlConnection conn,SqlTransaction tx,long id)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerPassports/List(long objectId,CancellationToken token)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerPassports/Get(long objectId,Guid passportId)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerPassports/Catalogue(CancellationToken token)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerPassports/SaveBatch(long objectId,IReadOnlyList<VentPassport> batch)": ("dbo.gmc_passport_equipment_catalog;dbo.gmc_passport_history;dbo.gmc_passports", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerPassports/Delete(long objectId,Guid passportId,long expectedRevision)": ("dbo.gmc_passport_history;dbo.gmc_passports", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerPassports/RegisterExport(long objectId,ExportInfo export,long expectedRevision)": ("dbo.gmc_passport_exports", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerPassports/HasAnyExports()": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerPassports/Exports(long objectId,Guid passportId)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+    },
+    "src/GmcSmeta.Core/Db/SqlServerPto.cs": {
+        "SqlServerPto/Lock(SqlConnection conn,SqlTransaction tx,string resource)": ("", "CommandConstruction:SqlCommand;SqlExecutionCandidate:EXEC/permissions;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerPto/field:Schema": ("", "SchemaLiteralCandidate:DDL"),
+        "SqlServerPto/EnsureSchema()": ("", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerPto/CheckObject(SqlConnection conn,SqlTransaction tx,long objectId)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerPto/Packages(long? objectId,long? contractId,CancellationToken token)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerPto/Get(Guid id,long? objectId)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerPto/SaveCore(PtoPackage p,string? expectedSourceRevision,PtoPackage? copySource)": ("dbo.gmc_pto_history;dbo.gmc_pto_packages", "BeginTransaction:BeginTransaction;RevisionHelper:LockRevision;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerPto/Delete(PtoPackage p)": ("dbo.gmc_pto_history;dbo.gmc_pto_packages", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerPto/History(Guid id)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerPto/Certificates(string query,CancellationToken token)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerPto/SaveCertificate(PtoCertificate c)": ("dbo.gmc_pto_certificates", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerPto/ReadObjectProfile(long id)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerPto/SaveObjectProfile(long id,Dictionary<string,string> profile,long expectedRevision)": ("dbo.gmc_pto_object_profiles", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerPto/RegisterRelease(PtoReleaseRecord release,long expectedRevision)": ("dbo.gmc_pto_releases", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+        "SqlServerPto/Releases(Guid packageId)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+    },
+    "src/GmcSmeta.Core/Db/SqlServerPtoBackup.cs": {
+        "SqlServerPtoBackup/Export(string connection)": ("", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+        "SqlServerPtoBackup/CheckEmpty(SqlConnection conn,SqlTransaction tx)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar"),
+        "SqlServerPtoBackup/Import(string connection,PtoSqlSnapshot snapshot)": ("dbo.gmc_pto_certificates;dbo.gmc_pto_history;dbo.gmc_pto_object_profiles;dbo.gmc_pto_packages;dbo.gmc_pto_releases", "BeginTransaction:BeginTransaction;CommandConstruction:SqlCommand;SqlExecutionCandidate:EXEC/permissions;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteScalar;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery;CommandConstruction:SqlCommand;SqlWriteLiteralCandidate:DML;ExecuteNonQuery:ExecuteNonQuery"),
+    },
+    "src/GmcSmeta.Core/Db/SqlServerPtoContractContext.cs": {
+        "SqlServerPtoContractContext/Read(SqlConnection conn,long? objectId,long? contractId,CancellationToken token)": ("", "CommandConstruction:SqlCommand;ExecuteScalarOrReader:ExecuteReader"),
+    },
+}
+
 RULES = [
     # Justified exclusions.
     ("tools/sql-migrations/*", None, "schema-migration", "X-SCHEMA", "", "X-SCHEMA"),
     ("tools/*", None, "tooling", "X-TOOL", "", "X-TOOL"),
     ("src/GmcSmeta.App/UpdateRestartCoordinator.cs", {"Tick"}, "no-sql", "X-FALSEPOSITIVE", "", "X-FALSEPOSITIVE"),
     ("src/GmcSmeta.App/EstimateView.BulkInsertPreview.cs", {"RestoreRejectedBulkInsert"}, "no-sql", "X-FALSEPOSITIVE", "", "X-FALSEPOSITIVE"),
-    ("src/GmcSmeta.Core/Db/SqlServerMetal*", None, "deferred", "X-DEFERRED", "", "X-DEFERRED"),
-    ("src/GmcSmeta.Core/Db/SqlServerPassports*", None, "deferred", "X-DEFERRED", "", "X-DEFERRED"),
-    ("src/GmcSmeta.Core/Db/SqlServerPto*", None, "deferred", "X-DEFERRED", "", "X-DEFERRED"),
-    ("src/GmcSmeta.App/PtoSqlSource.cs", None, "deferred", "X-DEFERRED", "", "X-DEFERRED"),
+
     # Shared protocol mechanism, owned by S-1.07-.22 rather than by one write family.
     ("src/GmcSmeta.Core/Db/SqlWriteExecutor.cs", None, "protocol", "X-MECHANISM", "", "X-MECHANISM"),
     ("src/GmcSmeta.Core/Db/SqlWritePreparation.cs", None, "protocol", "X-MECHANISM", "", "X-MECHANISM"),
@@ -252,11 +339,21 @@ def write_paths(methods):
 
 
 def rule_for(method):
+    if method["File"] in DEFERRED_EVIDENCE:
+        if method["Owner"] in DEFERRED_EVIDENCE[method["File"]]:
+            return "deferred", "X-DEFERRED", "", "X-DEFERRED"
+        return None  # a new method in a retained file is not reviewed
     for pattern, owners, family, owner, cross, every in RULES:
         if fnmatch.fnmatchcase(method["File"], pattern) and (
                 owners is None or owner_name(method["Owner"]) in owners):
             return family, owner, cross, every
     return None
+
+
+def matches_deferred(method):
+    expected = DEFERRED_EVIDENCE.get(method["File"], {}).get(method["Owner"])
+    return expected == (";".join(method["DirectTables"]),
+                        ";".join("%s:%s" % (e["Kind"], e["Name"]) for e in method["Evidence"]))
 
 
 def matches_false_positive(method):
@@ -290,6 +387,13 @@ def main(inventory_path, registry_path, output_path):
         for path, owner in unassigned:
             print("UNASSIGNED %s :: %s" % (path, owner))
         print("Coverage refused: %d inventory owners have no rule." % len(unassigned))
+        return 1
+    changed_deferred = [method for method, rule in zip(methods, rules)
+                        if rule[3] == "X-DEFERRED" and not matches_deferred(method)]
+    if changed_deferred:
+        for method in changed_deferred:
+            print("REVIEW DEFERRED %s :: %s" % (method["File"], method["Owner"]))
+        print("Coverage refused: reviewed deferred SQL evidence changed.")
         return 1
     changed_exclusions = [method for method, rule in zip(methods, rules)
                           if rule[3] == "X-FALSEPOSITIVE" and not matches_false_positive(method)]

@@ -104,7 +104,34 @@ class CoverageChecks(unittest.TestCase):
         self.assertEqual(coverage.rule_for(method("Db/SyncActWork"))[1], "32")
 
     def test_deferred_has_explicit_exclusion(self):
-        self.assertEqual(coverage.rule_for(method("Db/Store", file="src/GmcSmeta.Core/Db/SqlServerPto.cs"))[3], "X-DEFERRED")
+        reviewed = []
+        for file, owners in coverage.DEFERRED_EVIDENCE.items():
+            for owner, (tables, evidence) in owners.items():
+                item = method(owner, file=file)
+                item["DirectTables"] = tables.split(";") if tables else []
+                item["Evidence"] = [
+                    {"Line": 999, "Kind": entry.split(":", 1)[0], "Name": entry.split(":", 1)[1]}
+                    for entry in evidence.split(";") if entry
+                ]
+                reviewed.append(item)
+                with self.subTest(file=file, owner=owner):
+                    self.assertEqual(coverage.rule_for(item)[3], "X-DEFERRED")
+                    self.assertTrue(coverage.matches_deferred(item))
+                    changed = dict(item, Evidence=item["Evidence"] +
+                                   [{"Line": 1000, "Kind": "ExecuteNonQuery", "Name": "ExecuteNonQuery"}])
+                    self.assertEqual(self.generate([changed], existing="previous report"), (1, "previous report"))
+                    changed = dict(item, DirectTables=item["DirectTables"] + ["dbo.positions"])
+                    self.assertEqual(self.generate([changed], existing="previous report"), (1, "previous report"))
+            unknown = method("Future/Writer()", "ExecuteNonQuery", file=file)
+            self.assertEqual(self.generate([unknown], existing="previous report"), (1, "previous report"))
+        self.assertEqual(len(reviewed), 66)
+        code, result = self.generate(reviewed)
+        self.assertEqual(code, 0)
+        self.assertEqual([row["Assignment"] for row in csv.DictReader(io.StringIO(result))],
+                         ["X-DEFERRED"] * 66)
+        unknown_file = method("Future/Writer()", "ExecuteNonQuery",
+                              file="src/GmcSmeta.Core/Db/SqlServerPtoFuture.cs")
+        self.assertEqual(self.generate([unknown_file], existing="previous report"), (1, "previous report"))
 
     def test_false_positive_exceptions_are_exact_and_fail_closed(self):
         for (file, owner), tables in coverage.FALSE_POSITIVE_EVIDENCE.items():
