@@ -214,7 +214,23 @@ public sealed class SummaryViewSourceTests
     public void SummaryMarkupRechecksLockedAndRevisionAndUsesSetEquality()
     {
         var source = SummarySource("EstimateView.CostSummary.cs");
-        Assert.Contains("new MenuItem { Header = \"Наценка на СМР…\", IsEnabled = _estimate?.Locked == false }", source);
+        var menu = source[source.IndexOf("internal void SummaryGrid_ContextMenuOpening", StringComparison.Ordinal)..
+            source.IndexOf("private long[] SummarySupplierIds", StringComparison.Ordinal)];
+        Assert.Contains("new MenuItem { Header = \"Наценка на СМР…\", IsEnabled = _estimate?.Locked == false &&", menu);
+        Assert.Contains("nonce is null || ScopedSummaryMarkupReady(ids, allRows: false)", menu);
+        var guard = menu[menu.IndexOf("bool MenuCurrent()", StringComparison.Ordinal)..
+            menu.IndexOf("var menu = new ContextMenu()", StringComparison.Ordinal)];
+        Assert.Contains("_scopedReadNonce == nonce", guard);
+        Assert.Contains("ReferenceEquals(estimateAtMenu, _estimate)", guard);
+        Assert.Contains("ReferenceEquals(data, _costSummaryData)", guard);
+        Assert.Contains("mode == _summaryMode && visit == _summaryFeedVisit && load == _summaryLoadVersion", guard);
+        Assert.Contains("session == _scopedSession && ReferenceEquals(owner, _scopedCursor)", guard);
+        Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(originals, _scopedSummaryNumbers)", guard);
+        Assert.Contains("ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit)", guard);
+        var click = menu[menu.IndexOf("item.Click +=", StringComparison.Ordinal)..];
+        Assert.Contains("MenuCurrent() && new HashSet<long>(ids).SetEquals(SummarySelectedIds())", click);
+        Assert.True(click.IndexOf("MenuCurrent()", StringComparison.Ordinal) <
+            click.IndexOf("SummaryMarkupAsync(ids, allRows: false)", StringComparison.Ordinal));
         Assert.Contains("new HashSet<long>(ids).SetEquals(SummarySelectedIds())", source);
         Assert.Contains("!SummarySnapshotReady || _estimate?.Locked != false || revision != _summaryRevision", source);
         Assert.Contains("IsCancel = true", source);
