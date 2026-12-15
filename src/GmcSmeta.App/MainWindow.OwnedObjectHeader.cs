@@ -299,8 +299,10 @@ public partial class MainWindow
         bool SamePage()=>SameShell() && pending.NavigationGeneration==_estimateOpenGeneration && !_objectCardTransitionPending &&
             ReferenceEquals(PageHost.Content,ObjectPage) && _selectedObject?.Id==pending.ObjectId &&
             _openDocumentId is null && CurrentMode!=NavigationMode.Archive;
-        bool current;
-        if(SamePage())
+        var samePage=SamePage();
+        var current=false;
+        SqlWriteFeedCursor? proofCursor=null;
+        if(samePage)
         {
             // Prove the receipt and read the card in one Snapshot, not in two
             // independently changing database views.
@@ -327,16 +329,31 @@ public partial class MainWindow
                 return;
             }
         }
-        else
-            current=await command.IsConfirmedCurrentAsync(pending.Connection,pending.Cursor,_objectHeaderSession,result);
         if(!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось при чтении результата.");
 
         // Includes confirmed writes followed by peer deletion/archive or
         // navigation to another document. Publish current navigation only.
         await ReloadNavigationDataAsync(SameShell);
         if(!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось при чтении результата.");
+        if(!samePage)
+        {
+            // The navigation refresh and receipt proof are different Snapshots.
+            // Verify after refresh and retain the actual proof cursor, never
+            // attach an older proof to a newer navigation generation. If the
+            // proof is ahead of the displayed cursor, history waits for refresh.
+            var displayed=RequireScopedShellCursor();
+            var proof=await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection,pending.Nonce,(conn,tx,ct)=>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+                return (Cursor:cursor,Current:command.IsConfirmedCurrent(conn,tx,pending.Cursor,cursor,_objectHeaderSession,result,ct));
+            },default);
+            if(!SameShell() || ScopedShellCursor?.IsCompletedContinuationOf(displayed)!=true)
+                throw new SqlWriteDependencyException("Контекст истории объекта изменился при сверке.");
+            current=proof.Current;
+            proofCursor=proof.Cursor;
+        }
         RefreshNavigation();
-        SettleOwnedObjectHeaderHistory(pending,result,ScopedShellCursor,current);
+        SettleOwnedObjectHeaderHistory(pending,result,proofCursor,current);
         _objectHeaderPending=null;
         if(SamePage())
         {
