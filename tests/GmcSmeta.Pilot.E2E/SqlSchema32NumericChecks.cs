@@ -167,6 +167,23 @@ internal static class SqlSchema32NumericChecks
         var nextAck=Applied(nextCommand);
         Check(nextCommand.AdvanceOwnedLogical(session,nextAck).InputText=="3*4","Next logical edit lost exact formula.");
         Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        IReadOnlyDictionary<(long,string),SqlScopedNumericCell> LatestLogicalReadback() =>
+            new Dictionary<(long,string),SqlScopedNumericCell>
+            { [(logicalId,"qty")]=SqlScopedNumericCell.From(Read(logicalId,SqlPositionNumericField.Quantity)) };
+        Check(nextCommand.MatchesOwnedReadback(nextAck.Receipt!,LatestLogicalReadback()) &&
+            !logicalCommand.MatchesOwnedReadback(logicalAck.Receipt!,LatestLogicalReadback()),
+            "Only the latest logical receipt may prove a repeated same-cell burst.");
+        var committedIdentity=Read(logicalId,SqlPositionNumericField.Quantity).Identity;
+        try
+        {
+            SetIdentity(logicalId,committedIdentity.Name.Value,"S1 peer unit after ACK");
+            Value(logicalId,SqlPositionNumericField.Quantity,12d,"3*4");
+            Check(!nextCommand.MatchesOwnedReadback(nextAck.Receipt!,LatestLogicalReadback()),
+                "Unchanged numeric value and formula concealed a changed row identity after ACK.");
+        }
+        finally { SetIdentity(logicalId,committedIdentity.Name.Value,committedIdentity.Unit.Value); }
+        Check(nextCommand.MatchesOwnedReadback(nextAck.Receipt!,LatestLogicalReadback()),
+            "Exact restored identity did not match the latest logical receipt.");
         Refuse<InvalidOperationException>(()=>logicalCommand.AdvanceOwnedLogical(peer,logicalAck));
         Pass("s1_schema32_logical_numeric_ack_reuses_only_own_key_and_preserves_peer");
 
