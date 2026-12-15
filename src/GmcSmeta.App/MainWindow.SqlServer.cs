@@ -340,7 +340,9 @@ public partial class MainWindow
                 return;
             }
             if (!CanOpenContractWorkspace(doc)) return;
-            new ProcurementWindow(connection, doc.Id, doc.Title) { Owner = this }.Show();
+            new ProcurementWindow(connection, doc.Id, doc.Title, null, legacyAdmission:
+                () => ScopedShellNonce is null && connection == _sqlConnectionString && !_startupClosed)
+                { Owner = this }.Show();
         }
         catch (Exception ex)
         {
