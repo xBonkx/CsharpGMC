@@ -470,11 +470,9 @@ public partial class EstimateView
         if (pending.Adapter is SqlStageTargetCommand money) return money.ReadReceiptValues(conn, tx, token);
         if (pending.Adapter is SqlStageDeleteCommand deletion) return deletion.ReadReceiptValues(conn, tx, token);
         var change = pending.Intent.Changes.Single();
-        if (pending.Adapter is SqlStageRenameCommand)
-        {
-            var original = SqlStageRenameCommand.Read(conn, tx, fullId, change.Target.Id, token);
-            return new Dictionary<SqlWriteTarget, SqlWriteValue> { [change.Target] = SqlWriteValue.From(original.Name) };
-        }
+        if (pending.Adapter is SqlStageRenameCommand rename)
+            return new Dictionary<SqlWriteTarget, SqlWriteValue>
+                { [change.Target] = SqlWriteValue.From(rename.ReadReceiptName(conn, tx, fullId, token)) };
         if (pending.Adapter is SqlStageCreationCommand creation)
         {
             _ = creation.ReadCreatedId(conn, tx, fullId, pending.Intent.OperationId, token);

@@ -785,7 +785,15 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return new(nonce,original,Action.Quantity,positionId,"","",qty,0m,operation,session,quantityFormula:formula);
     }
 
-    private long CreatedId(SqlConnection conn,SqlTransaction tx)
+    internal IEnumerable<(long LineId,long PositionId)> ReceiptLineOwners =>
+        original.Lines.Select(l=>(l.Id,l.PositionId))
+            .Concat(formulaDeletion?.Edits.Select(e=>(e.Before.Id,e.Before.PositionId)) ?? Enumerable.Empty<(long,long)>());
+    internal IEnumerable<(long PositionId,long SystemId)> ReceiptPositionOwners =>
+        original.Positions.Select(p=>(p.Id,p.SystemId))
+            .Concat(formulaDeletion?.Edits.Select(e=>(e.Position.Id,e.Position.SystemId)) ?? Enumerable.Empty<(long,long)>());
+    internal long ReceiptSystemId => original.SystemId;
+
+    internal long CreatedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
     {
         var h=original.Header;
         using var cmd=new SqlCommand("""
@@ -799,7 +807,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=h.ActId;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=original.SystemId;
         cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
-        using var r=cmd.ExecuteReader();
+        using var registration=SqlReadCancellation.Register(cmd,token);
+        using var r=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!r.Read()) throw new SqlWriteDependencyException("Нет подтверждённой созданной доппозиции.");
         var id=SqlInteger.ReadInt64(r,0);
         if(id<=0 || r.Read() || r.NextResult()) throw new InvalidDataException("Неоднозначный ID доппозиции.");
@@ -814,7 +823,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         {
             if(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола.");
-            return CreatedId(conn,tx);
+            return CreatedId(conn,tx,ct);
         },default);
     }
 

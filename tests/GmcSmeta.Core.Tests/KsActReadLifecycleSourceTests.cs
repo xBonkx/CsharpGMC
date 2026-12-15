@@ -3,6 +3,31 @@ namespace GmcSmeta.Core.Tests;
 // Source guard; visibility and SQL cancellation still need WPF/Pilot acceptance.
 public sealed class KsActReadLifecycleSourceTests
 {
+    [Theory]
+    [InlineData("position_42_qty",42L,"logical_qty")]
+    [InlineData("position_42_formula",42L,"logical_formula")]
+    [InlineData("position_42_historical_price",42L,"logical_historical_price")]
+    [InlineData("position_42_historical_work_price",42L,"logical_historical_work_price")]
+    [InlineData("position_9223372036854775807_qty",long.MaxValue,"logical_qty")]
+    public void LogicalReceiptTargetUsesExactInvariantPositionId(string field,long expected,string native)
+    {
+        Assert.True(GmcSmeta.Core.Db.SqlActReceiptReadback.TryLogicalField(field,out var id,out var mapped));
+        Assert.Equal(expected,id);
+        Assert.Equal(native,mapped);
+    }
+
+    [Theory]
+    [InlineData("position_042_qty")]
+    [InlineData("position_0_qty")]
+    [InlineData("position_-42_qty")]
+    [InlineData("position_+42_qty")]
+    [InlineData("position_9223372036854775808_qty")]
+    [InlineData("position_42_QTY")]
+    [InlineData("position_42_extra")]
+    [InlineData("position_42")]
+    public void MalformedLogicalReceiptTargetIsNotAccepted(string field) =>
+        Assert.False(GmcSmeta.Core.Db.SqlActReceiptReadback.TryLogicalField(field,out _,out _));
+
     [Fact]
     public void NavigationCancelsOnlyOrdinaryReadsAndResumesRequestedAct()
     {
@@ -22,7 +47,8 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("ReloadAsync(id, reuseList: true, requiredReadback: false)", loader);
         Assert.Contains("bool requiredReadback = true", loader);
         Assert.Contains("requiredReadback ? CancellationToken.None : cancellation.Token", loader);
-        Assert.Contains("if (_contractId == 0 || ActWritePending || _actLoadRequired) return;", loader);
+        Assert.Contains("if (_contractId == 0 || ActWritePending || _actLoadRequired ||", loader);
+        Assert.Contains("(!requiredReadback && ScopedActReadBlocked)) return null;", loader);
         Assert.Contains("token.IsCancellationRequested || generation != _actLoadGeneration", loader);
         Assert.Contains("token.IsCancellationRequested || generation != _actLoadGeneration", editor);
         Assert.Contains("SqlWriteClientAdmission.ReadLegacyRevision(conn, token)", editor);
@@ -190,7 +216,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if(ReferenceEquals(_scopedQueue,queue)) _scopedQueue=null;",write);
         var publication=write.LastIndexOf("if(!ScopedPendingOwnerCurrent(pending)) return;",StringComparison.Ordinal);
         var unresolved=write.IndexOf("if(unknown)",publication,StringComparison.Ordinal);
-        var readback=write.IndexOf("else await ReloadAsync(reloadId,reuseList:false,requiredReadback:true);",unresolved,StringComparison.Ordinal);
+        var readback=write.IndexOf("var matches=await ReloadAsync(reloadId,reuseList:false,requiredReadback:true,confirmedReadback:confirmed);",unresolved,StringComparison.Ordinal);
         Assert.True(publication>reconcile && unresolved>publication && readback>unresolved);
         Assert.Contains("ShowActUnavailable(",write[unresolved..readback]);
         Assert.Contains("ScopedReadCursor=null;",write[unresolved..readback]);
@@ -206,5 +232,13 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if(applied)", write);
         Assert.Contains("if(!unknown) _scopedPending=null;", write);
         Assert.Contains("Запись подтверждена SQL. Не повторяйте ввод", write);
+        Assert.Contains("SqlActReceiptReadback.Matches(conn,tx,contractId,own.Pending.ActId,",loader);
+        Assert.Contains("confirmedReadback:confirmedReadback",loader);
+        Assert.Contains("publishedTargetsMatch = loaded.ConfirmedTargetsMatch;",loader);
+        Assert.Contains("if(_actLoadGeneration!=readbackGeneration",write[readback..]);
+        Assert.Contains("if(applied && matches!=true)",write[readback..]);
+        Assert.Contains("_scopedUndo.Clear(); _scopedRedo.Clear();",write[readback..]);
+        Assert.Contains("selectPosition=0;",write[readback..]);
+        Assert.DoesNotContain("EnqueueScoped",write[readback..]);
     }
 }
