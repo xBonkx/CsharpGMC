@@ -317,6 +317,8 @@ public sealed class SqlCostGroupOriginal
         internal static SupplierTransition CreateMultiple(long contract, long owner, Guid epoch, Member[] rows,
             IReadOnlySet<long> changed, SqlSupplierChoice? desired)
         {
+            if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions || changed.Count == 0)
+                throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
             var target = desired?.Name ?? "";
             var groups = rows.Where(r => changed.Contains(r.Id))
                 .GroupBy(r => MaterialsMerge.IdentityKey(r.Name, r.Unit))
