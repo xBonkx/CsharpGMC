@@ -129,7 +129,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof ||",quantity);
         Assert.Contains("internal bool AllowExtraFinancialMetadata { get; init; }",quantity);
         Assert.Contains("allowExtraFinancialMetadata:displayedGraph.AllowExtraFinancialMetadata",quantity);
-        Assert.Contains("catch(SqlWriteDependencyException) when(tryExtraFinancialMetadata && !allowExtraFinancialMetadata)",quantity);
+        Assert.Contains("catch(SqlWriteDependencyException) when(tryExtraFinancialMetadata && !allowExtraFinancialMetadata && !allowChildStage)",quantity);
         Assert.Contains("if(header.ExtraFinancialStorageDigest is null) throw;",quantity);
         Assert.Contains("graph.AllowExtraFinancialMetadata ||",quantity);
         Assert.Contains("if((original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata ||",quantity);
@@ -137,7 +137,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.True(apply.IndexOf("afterHeader.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest",StringComparison.Ordinal)>journal);
         Assert.DoesNotContain("ExtraFinancialStorageDigest",quantity[quantity.IndexOf("internal static void RequireDisplayedGraph",StringComparison.Ordinal)..quantity.IndexOf("private static Original CaptureExtraEvidence",StringComparison.Ordinal)]);
         Assert.Contains("tryExtraFinancialMetadata:hasExistingExtra && enabled.Contains(SqlActExtraCommand.FixtureKind)",scoped);
-        Assert.Contains("graph?.AllowExtraFinancialMetadata!=true;",scoped);
+        Assert.Contains("graph?.AllowExtraFinancialMetadata!=true && graph?.AllowChildStage!=true;",scoped);
         Assert.Contains("_scopedInputs?.FormulaGraph is {AllowExtraFinancialMetadata:true}",scoped);
         Assert.Contains("!after.Header.Identity.SameNative(header.Identity)",apply);
         Assert.Contains("!afterHeader.UnselectedAmounts.SequenceEqual",apply);
@@ -147,6 +147,30 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         var executor=Read("GmcSmeta.Core/Db/SqlWriteExecutor.cs");
         Assert.Contains("SqlActQuantityCommand { RequiresTerminalGraph: true } quantity",executor);
         Assert.Contains("quantity.ApplyAndRecord(conn, tx, intent)",executor);
+    }
+
+    [Fact]
+    public void ExistingExtraChildStageUsesOnlyTheCompleteNonStructuralGraph()
+    {
+        var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("header=ReadHeader(true,false);",quantity);
+        Assert.Contains("header=ReadHeader(true,true);",quantity);
+        Assert.Contains("requireUnstaged:!childStage",quantity);
+        Assert.Contains("allowChildStage:displayedGraph.AllowChildStage",quantity);
+        Assert.Contains("displayed.AllowChildStage!=current.AllowChildStage",quantity);
+        Assert.Contains("allowChildStage:original.AllowChildStage",quantity);
+        Assert.Contains("requireUnstaged:!original.AllowChildStage,currentInTransaction:current.Header",quantity);
+        Assert.Contains("fullRest is not null || extraPlan?.Edits.Any(edit=>edit.AfterLine is null || edit.Position.Unsafe)==true",quantity);
+        Assert.Contains("original.AllowExtraFinancialMetadata || original.AllowChildStage;",quantity);
+        Assert.Contains("AND p.out_of_kp=0 AND p.stage_src IS NULL",quantity);
+        Assert.Contains("requireUnstaged:true,allowExtras:true,allowSpecialForms:true);",quantity);
+        var header=Read("GmcSmeta.Core/Db/SqlActChargeCommand.cs");
+        Assert.Contains("AND c.stage_of IS NULL AND c.stage_rest=0",header);
+        Assert.Contains("OR p.stage_src IS NOT NULL))",header);
+        var scoped=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        Assert.Contains("graph?.AllowExtraFinancialMetadata!=true && graph?.AllowChildStage!=true;",scoped);
+        Assert.Contains("_scopedInputs?.FormulaGraph is {AllowChildStage:true}",scoped);
+        Assert.Contains("graphOnly && formulaCommand.IsStructural",scoped);
     }
 
     [Fact]

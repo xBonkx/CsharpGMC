@@ -71,7 +71,7 @@ public partial class ActsEditorView
         ScopedExtraEditCanSubmit && row.OutOfKp && row.InAct && !row.IsSection &&
         _scopedInputs?.FormulaGraph is {FullFormulaScope:true} graph &&
         (graph.Header.Identity.SpecialForm is not null ? graph.SpecialWork is not null :
-            graph.HasManualFinancialSettings || graph.AllowExtraFinancialMetadata) &&
+            graph.HasManualFinancialSettings || graph.AllowExtraFinancialMetadata || graph.AllowChildStage) &&
         graph.FixedExtras.Any(line=>line.PositionId==row.PositionId);
 
     private bool ScopedExtraEditRowAvailable(KsRowVm row) => ScopedExtraEditCanSubmit &&
@@ -225,7 +225,7 @@ public partial class ActsEditorView
         var extraAdapter=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind);
         var extraDeletion=extraAdapter && sheet.Form.Length==0 && extraGrossAdjustment==0 &&
             !details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
-            graph?.AllowExtraFinancialMetadata!=true;
+            graph?.AllowExtraFinancialMetadata!=true && graph?.AllowChildStage!=true;
         // Keep the existing linked-formula graph admission for ordinary
         // extra operations. Metadata edit never grants Add/Delete/Quantity.
         var extraFormulas=graph is not null ||
@@ -427,6 +427,7 @@ public partial class ActsEditorView
         if(_details?.SmrMode=="pos" || _scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L} ||
             _scopedInputs?.FormulaGraph is {HasManualFinancialSettings:true,FixedExtras.Count:>0} ||
             _scopedInputs?.FormulaGraph is {AllowExtraFinancialMetadata:true} ||
+            _scopedInputs?.FormulaGraph is {AllowChildStage:true} ||
             edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
             edits.Any(edit=>edit.Formula.Length!=0) ||
             _sheet?.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula))==true)
