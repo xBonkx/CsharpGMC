@@ -25,6 +25,7 @@ internal static class GridEditingChecks
         RunPreviewRangePaste();
         RunPasteAfterOwnershipChange();
         RunTypingAfterOwnershipChange();
+        RunMouseEditAfterOwnershipChange();
         var row = new Row();
         var font = GmcSmeta.Core.Domain.EstimateVisualPolicy.TableFont(
             (double)Application.Current.FindResource("UiBodySize"), .95, 1.2);
@@ -264,6 +265,47 @@ internal static class GridEditingChecks
                     first.Value == "Первая" && next.Value == "Вторая" &&
                     ReferenceEquals(grid.CurrentCell.Item, next),
                 "A first character must not reach a departed editor or its replacement");
+        }
+        finally { host.Close(); }
+    }
+
+    private static void RunMouseEditAfterOwnershipChange()
+    {
+        var before = new Row { Value = "До" };
+        var target = new Row { Value = "Цель" };
+        var grid = new DataGrid { Name = "SummaryGrid", AutoGenerateColumns = false, CanUserAddRows = false,
+            ItemsSource = new[] { before, target } };
+        var column = new DataGridTextColumn
+        {
+            SortMemberPath = "price",
+            Binding = new Binding(nameof(Row.Value)) { Mode = BindingMode.TwoWay }
+        };
+        grid.Columns.Add(column);
+        var host = new Window { Content = grid, Width = 350, Height = 200, ShowInTaskbar = false };
+        host.Show();
+        host.Activate();
+        try
+        {
+            host.UpdateLayout();
+            grid.CurrentCell = new DataGridCellInfo(before, column);
+            var cells = Descendants<DataGridCell>(grid).ToArray();
+            Require(cells.Single(c => ReferenceEquals(c.DataContext, before)).Focus(), "Initial cell was not focused");
+            var targetCell = cells.Single(c => ReferenceEquals(c.DataContext, target));
+            var changed = false;
+            var attempts = 0;
+            grid.BeginningEdit += (_, e) => { attempts++; e.Cancel = true; };
+            grid.CurrentCellChanged += (_, _) =>
+            {
+                if (changed || !ReferenceEquals(grid.CurrentCell.Item, target)) return;
+                changed = true;
+                // Reuse the very same rows. The new list belongs to a different
+                // published projection even if containers have not been regenerated.
+                grid.ItemsSource = new[] { before, target };
+            };
+            var click = MouseClickArgs(1);
+            targetCell.RaiseEvent(click);
+            Require(changed && click.Handled && attempts == 0,
+                "A click must not request edit after selecting a recycled row under a new projection");
         }
         finally { host.Close(); }
     }

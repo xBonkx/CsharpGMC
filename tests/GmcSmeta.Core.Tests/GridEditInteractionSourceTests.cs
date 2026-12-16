@@ -28,6 +28,26 @@ public sealed class GridEditInteractionSourceTests
     }
 
     [Fact]
+    public void MouseEditDoesNotFollowReusedRowAcrossProjectionChange()
+    {
+        var shared = Source("GridEditInteraction.cs");
+        var from = shared.IndexOf("private static void BeginOnDoubleClick", StringComparison.Ordinal);
+        var to = shared.IndexOf("internal static void FocusTextEditor", from, StringComparison.Ordinal);
+        var route = shared[from..to];
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, itemsSource)", route);
+        Assert.Contains("Ancestor<DataGrid>(cell) == grid", route);
+        Assert.Contains("Ancestor<DataGridRow>(cell) == row", route);
+        var focus = route.IndexOf("cell.Focus()", StringComparison.Ordinal);
+        var select = route.IndexOf("grid.CurrentCell = ", StringComparison.Ordinal);
+        var edit = route.IndexOf("grid.BeginEdit(e)", StringComparison.Ordinal);
+        Assert.True(focus >= 0 && focus < select && select < edit);
+        Assert.Contains("if (!SameTarget())", route[focus..select]);
+        Assert.Contains("if (!SameTarget())", route[select..edit]);
+        Assert.Contains("e.Handled = true", route[focus..select]);
+        Assert.Contains("e.Handled = true", route[select..edit]);
+    }
+
+    [Fact]
     public void EstimateMaterialsAndSummaryShareDirectTypingWithoutLateReselection()
     {
         var shared = Source("GridEditInteraction.cs");

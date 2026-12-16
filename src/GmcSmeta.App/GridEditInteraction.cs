@@ -127,17 +127,29 @@ internal static class GridEditInteraction
         var singleClickPrice = grid.Name == "SummaryGrid" || (grid.Name == "MaterialsGrid"
             && column.Header?.ToString() is "Закуп за ед." or "Цена клиенту" or "Наценка, %" or "Ед." or "Кол-во");
         if (e.ClickCount == 1 && column.Header?.ToString() != "Поставщик" && column.SortMemberPath != "supplier" && !singleClickPrice) return;
-        // These cells enter edit on the first click; WPF still applies BeginningEdit guards.
-        // Focus may commit an earlier edit, so re-check identity after it.
+        // Focus and CurrentCell callbacks can republish the grid with reused
+        // row objects. A click belongs to its original projection and cell.
         var item = row.Item;
-        if (!cell.IsKeyboardFocusWithin && !cell.Focus()) return;
-        if (!ReferenceEquals(row.Item, item) || !ReferenceEquals(cell.DataContext, item)) return;
-        if (e.ClickCount == 1 || doubleClickOnly) grid.CurrentCell = new DataGridCellInfo(item, column);
-        if (!ReferenceEquals(row.Item, item) ||
-            !ReferenceEquals(row.Item, grid.CurrentCell.Item) || grid.CurrentCell.Column != column ||
-            !ReferenceEquals(row.Item, cell.DataContext) || cell.IsEditing) return;
-        // BeginEdit raises BeginningEdit and honors read-only/lock/revision guards.
-        if (grid.BeginEdit(e)) e.Handled = true;
+        var itemsSource = grid.ItemsSource;
+        bool SameTarget() => grid.IsEnabled && !grid.IsReadOnly &&
+            column is { IsReadOnly: false, Visibility: Visibility.Visible } &&
+            cell is { IsEnabled: true, IsReadOnly: false } && cell.Column == column &&
+            ReferenceEquals(grid.ItemsSource, itemsSource) &&
+            ReferenceEquals(row.Item, item) && ReferenceEquals(cell.DataContext, item) &&
+            Ancestor<DataGrid>(cell) == grid && Ancestor<DataGridRow>(cell) == row;
+        bool SameCurrent() => ReferenceEquals(row.Item, grid.CurrentCell.Item) && grid.CurrentCell.Column == column;
+        var focused = cell.IsKeyboardFocusWithin || cell.Focus();
+        if (!SameTarget()) { e.Handled = true; return; }
+        if (!focused) return;
+        if (e.ClickCount == 1 || doubleClickOnly)
+        {
+            grid.CurrentCell = new DataGridCellInfo(item, column);
+            if (!SameTarget()) { e.Handled = true; return; }
+            if (!SameCurrent()) { e.Handled = true; return; }
+        }
+        if (!SameCurrent() || cell.IsEditing) return;
+        // Native BeginningEdit still owns the readonly/lock/revision guards.
+        if (grid.BeginEdit(e) || !SameTarget() || !SameCurrent()) e.Handled = true;
     }
 
     internal static void FocusTextEditor(DataGrid grid, DataGridPreparingCellForEditEventArgs e)
