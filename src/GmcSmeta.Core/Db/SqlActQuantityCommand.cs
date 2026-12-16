@@ -610,7 +610,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             {
                 header=ReadHeader(true,true);
                 allowChildStage=true;
-                allowExtraFinancialMetadata=header.ExtraFinancialStorageDigest is not null;
+                // Keep the native metadata capability through inverse even
+                // if the keys were absent in the displayed child-stage graph.
+                allowExtraFinancialMetadata=true;
             }
         }
         // The complete graph binds the exact financial settings and gross,
