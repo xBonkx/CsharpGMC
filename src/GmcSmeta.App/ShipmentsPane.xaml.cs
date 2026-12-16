@@ -150,13 +150,14 @@ public partial class ShipmentsPane : UserControl
     private readonly Func<bool>? _legacyAdmission;
     private readonly string? _scopedNonce;
     private readonly Func<bool>? _scopedAdmission;
+    private readonly Func<SqlWriteFeedCursor?>? _scopedLiveCursor;
     private bool LegacyAdmissionCurrent => _scopedNonce is null && (_legacyAdmission?.Invoke() ?? true);
     private bool ReadAdmissionCurrent => _scopedNonce is null ? LegacyAdmissionCurrent : _scopedAdmission?.Invoke() == true;
     private bool HasPublishedShipment => _scopedNonce is null ? _revision.Length > 0 : _objectSnapshot?.Cursor is { IsPartial: false };
 
     public ShipmentsPane(string connectionString, int objectId, string objectName,
         Func<bool>? legacyAdmission = null, string? scopedNonce = null, Func<bool>? scopedAdmission = null,
-        SqlWriteFeedCursor? displayed = null)
+        SqlWriteFeedCursor? displayed = null, Func<SqlWriteFeedCursor?>? scopedLiveCursor = null)
     {
         _scopedShipmentCursor = displayed;
         if (scopedNonce is not null)
@@ -171,6 +172,7 @@ public partial class ShipmentsPane : UserControl
         _legacyAdmission = legacyAdmission;
         _scopedNonce = scopedNonce;
         _scopedAdmission = scopedAdmission;
+        _scopedLiveCursor = scopedLiveCursor;
         InitializeComponent();
         CaptionText.Text = $"Выдача на объект: {objectName}";
         Loaded += (_, _) =>

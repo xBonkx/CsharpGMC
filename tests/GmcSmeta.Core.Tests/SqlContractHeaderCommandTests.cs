@@ -36,6 +36,50 @@ public sealed class SqlContractHeaderCommandTests
     }
 
     [Theory]
+    [InlineData(null, "29.02.2028")]
+    [InlineData("", "29.02.2028")]
+    [InlineData(" 27.02.2028 ", "")]
+    [InlineData("27.02.2028", "1.3.2028")]
+    public void Direct_date_uses_one_exact_field_and_undo_restores_the_native_original(string? originalDate, string newDate)
+    {
+        var before = Original(" КП ");
+        before = before with { Identity = before.Identity with { Date = originalDate ?? "", NativeDate = originalDate } };
+        var command = Create(before, new(Name: "КП", Date: newDate))!;
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal("date", change.Target.Field);
+        Assert.Equal(SqlWriteValue.From(originalDate), change.Expected);
+        Assert.Equal(SqlWriteValue.From(newDate), change.Desired);
+        var writeScope = Assert.Single(command.PrepareScope(command.Intent).Requests,
+            request => request.Mode == SqlWriteLockMode.Exclusive);
+        Assert.Equal(new SqlWriteScopeKey(SqlWriteEntity.Contract, before.Id, SqlWriteScopeRole.Field, "date"), writeScope.Key);
+        var receipt = new SqlWriteReceipt(command.Intent, [new(change.Target, change.Expected, change.Desired)]);
+        var after = before with { Identity = before.Identity with { Date = newDate, NativeDate = newDate } };
+        Assert.True(command.MatchesReadback(after, receipt));
+        Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { NativeDate = null } }, receipt));
+        Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { NativeNumber = "stale" } }, receipt));
+        var undo = command.CreateInverse(command.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        var inverse = Assert.Single(undo.Intent.Changes);
+        Assert.Equal(change.Desired, inverse.Expected);
+        Assert.Equal(change.Expected, inverse.Desired);
+        var undoReceipt = new SqlWriteReceipt(undo.Intent, [new(inverse.Target, inverse.Expected, inverse.Desired)]);
+        Assert.True(undo.MatchesReadback(before, undoReceipt));
+    }
+
+    [Fact]
+    public void Direct_date_preserves_blank_and_unedited_native_values_and_rejects_compound_and_invalid_changes()
+    {
+        var before = Original();
+        Assert.Null(Create(before, new(Name: "КП", Date: "")));
+        var spaced = before with { Identity = before.Identity with { Date = " 27.02.2028 ", NativeDate = " 27.02.2028 " } };
+        Assert.Null(Create(spaced, new(Name: "КП", Date: "27.02.2028")));
+        Assert.Throws<ArgumentException>(() => Create(before, new(Name: "КП", Date: "29.02.2027")));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before, new(Name: "КП", Date: "29.02.2028", Number: "1")));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before, new(Name: "КП", Date: "29.02.2028", VatRate: 22m)));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before, new(Name: "КП", Date: "29.02.2028", Note: "другое")));
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(17.347125)]
     [InlineData(100)]
@@ -121,6 +165,10 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Contains("changedCompany || changedVat ? dialog.VatBox.Text : null", source);
         Assert.Contains("if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;", source);
         Assert.DoesNotContain("dialog.CompanyCombo.IsEnabled = ", source);
+        Assert.Contains("dialog.NumberBox.IsReadOnly = true;", source);
+        Assert.DoesNotContain("dialog.DateBox.IsReadOnly", source);
+        Assert.Contains("new(Number: info.Number, Date: value.Date,", source);
+        Assert.Contains("StringComparer.Ordinal.Equals(draft.BasisDate, basis.Identity.NativeDate)", source);
         Assert.Contains("dialog.VatBox.IsReadOnly = !sameCompany;", source);
         Assert.Contains("if (sameCompany) dialog.VatBox.Text = initialVatText;", source);
         Assert.Contains("draft.BasisCompany != info.CompanyId || draft.BasisVatBits != BitConverter.DoubleToInt64Bits(info.VatRate)", source);
@@ -220,7 +268,7 @@ public sealed class SqlContractHeaderCommandTests
         Assert.True(audit >= 0 && audit < journal && journal < proof && proof < publish);
         Assert.DoesNotContain("Read(conn, tx,", source[audit..journal]);
         Assert.Contains("!after.Identity.SameNative(desired) || after.Controls != before.Controls", source[proof..publish]);
-        Assert.Contains("!SameUnchangedDisplay(before.Row.Display with { CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display)", source[proof..publish]);
+        Assert.Contains("!SameUnchangedDisplay(before.Row.Display with { Date = desired.Date, CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display)", source[proof..publish]);
         Assert.Contains("ReadField(before, field)", source[proof..publish]);
         Assert.Contains("RequireSelectedCompany(conn, tx, desired);", source[proof..publish]);
         Assert.Contains("SELECT name,vat_rate FROM dbo.companies WITH (HOLDLOCK) WHERE id=@company", source);

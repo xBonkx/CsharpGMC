@@ -204,6 +204,10 @@ public partial class ShipmentsPane
         throw new InvalidOperationException("Данные выдачи изменились при чтении. Обновите ведомости.");
     }
 
+    private SqlWriteFeedCursor RequireShipmentLiveCursor() =>
+        _scopedLiveCursor?.Invoke() is { IsPartial: false } live ? live :
+            throw new SqlWriteDependencyException("Нет полного текущего снимка выдачи S-01.");
+
     private async Task<ShipmentSnapshot> ReadScopedShipmentAsync(string nonce, long requestedId,
         SqlWriteFeedCursor? displayed, ObjectSnapshot? cached, bool allowUnchanged, CancellationToken token)
     {
@@ -212,7 +216,11 @@ public partial class ShipmentsPane
         await _scopedShipmentReadGate.WaitAsync(token);
         try
         {
-            return await Task.Run(() => ReadScopedSnapshot(nonce, requestedId, displayed, cached, allowUnchanged, token), token);
+            // The modeless window has its own displayed cursor. The shell's
+            // newer observation only constrains the next snapshot.
+            var floor = _scopedLiveCursor is null ? displayed :
+                SqlFeedSnapshot.RequireRecoveryBasis(displayed, RequireShipmentLiveCursor());
+            return await Task.Run(() => ReadScopedSnapshot(nonce, requestedId, floor, cached, allowUnchanged, token), token);
         }
         finally { _scopedShipmentReadGate.Release(); }
     }
@@ -492,7 +500,19 @@ public partial class ShipmentsPane
         Func<bool>? scopedVisitCurrent)
     {
         bool CurrentVisit() => !HasShipmentGridEdit() && (scopedVisitCurrent?.Invoke() ?? true);
-        if (!CurrentVisit()) return false;
+        void RequireCurrentSnapshot()
+        {
+            if (_scopedLiveCursor is not null &&
+                snapshot.Object.Cursor?.IsCompletedContinuationOf(RequireShipmentLiveCursor()) != true)
+                throw new SqlWriteDependencyException("Снимок выдачи устарел. Требуется сверка S-01.");
+        }
+        bool CurrentSnapshot()
+        {
+            if (!CurrentVisit()) return false;
+            RequireCurrentSnapshot();
+            return true;
+        }
+        if (!CurrentSnapshot()) return false;
         if (_scopedNonce is not null &&
             (snapshot.Object.Cursor is not { IsPartial: false } incoming ||
              !incoming.IsCompletedContinuationOf(_scopedShipmentCursor) ||
@@ -506,7 +526,7 @@ public partial class ShipmentsPane
             _needsReloadAfterAttach = true;
             _shipmentSnapshotMayReuse = false;
             ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = false;
-            if (!CurrentVisit()) return false;
+            if (!CurrentSnapshot()) return false;
             _snapshotCanWrite = snapshot.Object.CanWrite;
             if (!_snapshotCanWrite) _editingFixedId = 0;
             _shipments = snapshot.Object.Shipments.ToList();
@@ -515,17 +535,22 @@ public partial class ShipmentsPane
                 ShipmentCombo.Items.Clear();
                 foreach (var sh in _shipments)
                 {
-                    if (!CurrentVisit()) return false;
+                    if (!CurrentSnapshot()) return false;
                     ShipmentCombo.Items.Add(new ShipmentItem(sh.Id, sh));
                 }
             }
-            if (!CurrentVisit()) return false;
+            if (!CurrentSnapshot()) return false;
             ShipmentCombo.SelectedIndex = _shipments.FindIndex(s => s.Id == snapshot.ShipmentId);
             if (!CurrentVisit()) return false;
         }
         var selectionGeneration = _shipmentSelectionGeneration;
-        bool CurrentBind() => CurrentVisit() && (scopedVisitCurrent is null ||
-            (selectionGeneration == _shipmentSelectionGeneration && (Current?.Id ?? 0) == snapshot.ShipmentId));
+        bool CurrentBind()
+        {
+            var current = CurrentVisit() && (scopedVisitCurrent is null ||
+                (selectionGeneration == _shipmentSelectionGeneration && (Current?.Id ?? 0) == snapshot.ShipmentId));
+            if (current) RequireCurrentSnapshot();
+            return current;
+        }
         if (!CurrentBind()) return false;
         if (!snapshot.ReusePublished)
         {

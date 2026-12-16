@@ -8,7 +8,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private bool _scopedContractHeaderOpening;
-    private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string? VatText, long? BasisCompany, long BasisVatBits)? _scopedContractHeaderDraft;
+    private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string? VatText, long? BasisCompany, long BasisVatBits, string? DateText, string? BasisDate)? _scopedContractHeaderDraft;
 
     private bool ScopedContractHeaderCurrent(EstimateDocument snapshot) =>
         _scopedReadNonce is not null && !snapshot.Locked &&
@@ -67,7 +67,7 @@ public partial class EstimateView
             // an implicit assignment by the dialog's new-document default.
             if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;
             dialog.KindCombo.IsEnabled = dialog.TagCombo.IsEnabled = false;
-            dialog.NumberBox.IsReadOnly = dialog.DateBox.IsReadOnly = true;
+            dialog.NumberBox.IsReadOnly = true;
             var initialVatText = dialog.VatBox.Text;
             var initialVatValue = dialog.VatValue();
             dialog.CompanyCombo.SelectionChanged += (_, _) =>
@@ -81,6 +81,13 @@ public partial class EstimateView
             {
                 dialog.NameBox.Text = draft.Name;
                 dialog.NoteBox.Text = draft.Note;
+                if (draft.DateText is { } dateText)
+                {
+                    if (StringComparer.Ordinal.Equals(draft.BasisDate, basis.Identity.NativeDate))
+                        dialog.DateBox.Text = dateText;
+                    else
+                        dialog.DateBox.ToolTip = $"Дата изменилась. Дата из черновика: «{dateText}». Проверьте и введите нужную дату.";
+                }
                 if (draft.VatText is { } vatText)
                 {
                     if (draft.BasisCompany != info.CompanyId || draft.BasisVatBits != BitConverter.DoubleToInt64Bits(info.VatRate))
@@ -90,14 +97,16 @@ public partial class EstimateView
                 }
             }
             if (dialog.ShowDialog() != true || dialog.Result is not { } value) return;
+            var changedDate = !StringComparer.Ordinal.Equals(value.Date, info.Date.Trim());
             var changedCompany = value.CompanyId != info.CompanyId;
             var changedVat = value.VatRate != initialVatValue;
             // Do not write the rounded display of an untouched native FLOAT, including a name/note retry.
             var submittedVat = changedCompany || changedVat ? value.VatRate : null;
             _scopedContractHeaderDraft = (connection, nonce, session, id, value.Name, value.Note, value.CompanyId,
-                changedCompany || changedVat ? dialog.VatBox.Text : null, info.CompanyId, BitConverter.DoubleToInt64Bits(info.VatRate));
+                changedCompany || changedVat ? dialog.VatBox.Text : null, info.CompanyId, BitConverter.DoubleToInt64Bits(info.VatRate),
+                changedDate ? dialog.DateBox.Text : null, basis.Identity.NativeDate);
             if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
-            var command = ContractHeaderCommand.Create(nonce, basis, new(Number: info.Number, Date: info.Date,
+            var command = ContractHeaderCommand.Create(nonce, basis, new(Number: info.Number, Date: value.Date,
                 Name: value.Name, CompanyId: value.CompanyId, VatRate: submittedVat,
                 Note: value.Note, Form: info.Form), Guid.NewGuid(), session);
             if (command is null) { _scopedContractHeaderDraft = null; return; }

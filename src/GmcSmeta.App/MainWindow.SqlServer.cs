@@ -505,7 +505,8 @@ public partial class MainWindow
             else if (workspace == "shipments")
                 new ShipmentsWindow(connection, doc.ObjectId, doc.Title,
                     () => false, nonce, () => nonce == ScopedShellNonce &&
-                        connection == _sqlConnectionString && !_startupClosed, snapshot.Cursor) { Owner = this }.Show();
+                        connection == _sqlConnectionString && !_startupClosed, snapshot.Cursor,
+                    scopedLiveCursor: () => ScopedShellCursor) { Owner = this }.Show();
             else
                 OpenEstimate(fullId ?? doc.Id, showStages: stages, showActs: !stages);
         }

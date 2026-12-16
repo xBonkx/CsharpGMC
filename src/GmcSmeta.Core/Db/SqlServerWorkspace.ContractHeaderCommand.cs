@@ -62,9 +62,8 @@ public static partial class SqlServerWorkspace
             // Do not normalize compound inputs into an apparently ordinary change.
             if (input.Kind != "kp" || input.BaseContractId.HasValue || input.AgreementId.HasValue ||
                 !string.IsNullOrEmpty(input.AnnexNumber) || input.Number != owner.Number ||
-                input.Date != owner.Date ||
                 input.Form != (owner.Form ?? ""))
-                throw new SqlWriteDependencyException("Для этого режима доступны название, организация, НДС и примечание КП.");
+                throw new SqlWriteDependencyException("Для этого режима доступны дата, название, организация, НДС и примечание КП.");
             var value = NormalizeContractProperties(basis.Id, input);
             var changes = new List<SqlWriteChange>(4);
             NativeCompany? selected = null;
@@ -96,6 +95,15 @@ public static partial class SqlServerWorkspace
                     changes.Add(new(Target(basis.Id, "vat_rate"), SqlWriteValue.From(owner.VatRate),
                         SqlWriteValue.From(nextVat)));
                 }
+            }
+            // Match the existing display/normalization without turning an untouched
+            // NULL, empty text, or legacy spacing into an explicit change.
+            if (!StringComparer.Ordinal.Equals(value.Date, owner.Date.Trim()))
+            {
+                if (changes.Count != 0)
+                    throw new SqlWriteDependencyException("Дата КП сохраняется отдельно от других реквизитов.");
+                changes.Add(new(Target(basis.Id, "date"), SqlWriteValue.From(owner.NativeDate),
+                    SqlWriteValue.From(value.Date)));
             }
             return changes.Count == 0 ? null : new(nonce, basis, operation, session, changes, selected);
         }
@@ -188,6 +196,7 @@ public static partial class SqlServerWorkspace
 
         private static SqlWriteValue ReadField(Basis basis, string field) => field switch
         {
+            "date" => SqlWriteValue.From(basis.Identity.NativeDate),
             "name" => SqlWriteValue.From(basis.Row.Name),
             "note" => SqlWriteValue.From(basis.Row.Note),
             "company_id" => SqlWriteValue.From(basis.Identity.CompanyId),
@@ -202,6 +211,7 @@ public static partial class SqlServerWorkspace
                 var value = (desired ? change.Desired : change.Expected).Value;
                 owner = change.Target.Field switch
                 {
+                    "date" => owner with { Date = (string?)value ?? "", NativeDate = (string?)value },
                     "company_id" => owner with { CompanyId = (long?)value },
                     "vat_rate" => owner with { VatRate = (double)value! },
                     _ => owner
@@ -297,7 +307,7 @@ public static partial class SqlServerWorkspace
             var after = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default);
             RequireSelectedCompany(conn, tx, desired);
             if (!after.Identity.SameNative(desired) || after.Controls != before.Controls ||
-                !SameUnchangedDisplay(before.Row.Display with { CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display) ||
+                !SameUnchangedDisplay(before.Row.Display with { Date = desired.Date, CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display) ||
                 new[] { "name", "note" }.Any(field =>
                 !ReadField(after, field).Equals(intent.Changes.SingleOrDefault(c => c.Target.Field == field)?.Desired ??
                     ReadField(before, field))))
