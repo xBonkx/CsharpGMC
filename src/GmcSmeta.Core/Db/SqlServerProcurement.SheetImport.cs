@@ -22,7 +22,12 @@ public static partial class SqlServerProcurement
     public sealed record SheetCandidate(
         long Id, string System, string Name, string Unit, decimal Quantity, bool Linked,
         long? SupplierId, string Supplier, string Stage, string OrderRef, string InvoiceRef,
-        decimal? CostPrice, DateTime? DueDate, string Replacement, string Note);
+        decimal? CostPrice, DateTime? DueDate, string Replacement, string Note)
+    {
+        // Only the owned snapshot needs this exact collateral value to
+        // distinguish an already-correct source from a legacy shop transition.
+        internal string? NativeSource { get; init; }
+    }
 
     public sealed record SheetDecision(int RowNumber, long? PositionId, string State, string Reason)
     {
@@ -54,6 +59,11 @@ public static partial class SqlServerProcurement
     // Keep exact existing spelling, whitespace and case when normalized values agree.
     public static string FillSheetText(string existing, string proposed) =>
         string.IsNullOrWhiteSpace(existing) ? proposed.Trim() : existing;
+
+    private static string SheetSource(string stage, string supplier) =>
+        stage is "shop_queued" or "shop_work" ||
+        (!string.IsNullOrWhiteSpace(supplier) && supplier.Trim().StartsWith("цех", StringComparison.OrdinalIgnoreCase))
+            ? "shop" : "buy";
 
     private static bool SheetConflicts(string proposed, string existing) =>
         !string.IsNullOrWhiteSpace(proposed) && !string.IsNullOrWhiteSpace(existing) &&
@@ -221,6 +231,7 @@ public static partial class SqlServerProcurement
                 "ISNULL(pr.stage,N''),ISNULL(pr.order_ref,N''),ISNULL(pr.invoice_ref,N'')," +
                 "COALESCE(pr.cost_price,p.purchase_price),pr.due_date,ISNULL(pr.replacement,N''),ISNULL(pr.note,N'')," +
                 "CASE WHEN "+SheetLinkedSql(protectUntilCommit:false)+" THEN 1 ELSE 0 END AS linked " +
+                (ownedSnapshot ? ",pr.source " : "") +
                 "FROM dbo.positions p" + (tx is null || ownedSnapshot ? "" : " WITH (UPDLOCK,HOLDLOCK)") +
                 " JOIN dbo.systems sy ON sy.id=p.system_id " +
                 "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
@@ -245,6 +256,7 @@ public static partial class SqlServerProcurement
                         budget.Charge(r, 1); budget.Charge(r, 2); budget.Charge(r, 3);
                         budget.Charge(r, 6); budget.Charge(r, 7); budget.Charge(r, 8);
                         budget.Charge(r, 9); budget.Charge(r, 12); budget.Charge(r, 13);
+                        budget.Charge(r, 15); // owned-only native source
                     }
                     result.Add(new SheetCandidate(
                         SqlInteger.ReadInt64(r, 0),
@@ -255,7 +267,10 @@ public static partial class SqlServerProcurement
                         r.GetString(6), r.GetString(7), r.GetString(8), r.GetString(9),
                         r.IsDBNull(10) ? null : Convert.ToDecimal(r.GetValue(10), CultureInfo.InvariantCulture),
                         r.IsDBNull(11) ? null : r.GetDateTime(11),
-                        r.GetString(12), r.GetString(13)));
+                        r.GetString(12), r.GetString(13))
+                    {
+                        NativeSource = ownedSnapshot && !r.IsDBNull(15) ? r.GetString(15) : null
+                    });
                 }
             }
         }
@@ -517,9 +532,7 @@ public static partial class SqlServerProcurement
                 "SET @sheet_supplier=CONVERT(bigint,SCOPE_IDENTITY()); END; " : "");
             var stage = FillSheetText(current.Stage,
                 string.IsNullOrWhiteSpace(row.Stage) ? "" : NormalizeStage(row.Stage));
-            var source = stage is "shop_queued" or "shop_work" ||
-                (!string.IsNullOrWhiteSpace(row.Supplier) && row.Supplier.Trim().StartsWith("цех", StringComparison.OrdinalIgnoreCase))
-                ? "shop" : "buy";
+            var source = SheetSource(stage, row.Supplier);
             var sql = supplierSql + @"IF EXISTS(SELECT 1 FROM dbo.procurement WITH (UPDLOCK,HOLDLOCK) WHERE position_id=@id)
                 UPDATE dbo.procurement SET supplier_id=@sheet_supplier,stage=@stage,order_ref=@order,
                     invoice_ref=@invoice,cost_price=COALESCE(cost_price,(SELECT purchase_price FROM dbo.positions WHERE id=@id),@cost),due_date=@due,replacement=@replacement,
