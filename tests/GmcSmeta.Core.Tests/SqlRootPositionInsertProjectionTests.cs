@@ -31,6 +31,12 @@ public sealed class SqlRootPositionInsertProjectionTests
             SqlWriteGeneratedIds.Encode(command.Intent,nonce,[oversizedId]),null,oversizedId));
         var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
             { GeneratedIdentity=payload };
+        Assert.Throws<InvalidDataException>(()=>command.CreateUndo(owner,
+            new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid(),73));
+        var missingPayload=new SqlWriteReceipt(command.Intent,receipt.Changes);
+        // Common journal decoding intentionally omits the separate native-ID
+        // payload. ResolveConfirmedNativeIdAsync and the inverse SQL verify it.
+        _=command.CreateUndo(owner,new(SqlWriteExecutionState.ConfirmedApplied,missingPayload),Guid.NewGuid(),72);
         var undo=command.CreateUndo(owner,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid(),72);
         Assert.Contains(undo.Intent.Expectations,x=>x.Target.Field=="root_history_fingerprint" &&
             x.Expected.Equals(SqlWriteValue.From(command.Intent.RequestFingerprint)));
