@@ -104,7 +104,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(original.ProtectedEditTarget is long editTarget && (action is not (Action.Edit or Action.Move or Action.UndoClone) || editTarget!=positionId))
             throw new SqlWriteDependencyException("Оригинал связан с редактированием другой доппозиции.");
         if((original.Header.Identity.GrossAdjustmentCents!=0 || original.Header.Identity.SectionJson.Length!=0 ||
-            original.Header.Identity.SmrBySystem || original.Header.Identity.ManualTotalCents!=-1) &&
+            original.Header.Identity.SmrBySystem || original.Header.Identity.ManualTotalCents!=-1 ||
+            original.Header.ExtraFinancialStorageDigest is not null) &&
             (original.ProtectedEditTarget!=positionId || action is not (Action.Edit or Action.Move or Action.UndoClone)))
             throw new SqlWriteDependencyException("Финансовая форма требует точного оригинала редактирования доппозиции.");
         if(original.Header.Identity.Form.Length!=0 &&
@@ -698,7 +699,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             requireUnstaged:!protectedEditTarget.HasValue,
             allowExtras:true,allowSpecialForms:protectedEditTarget.HasValue,
             expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
-            allowAdjustedSpecialForms:protectedEditTarget.HasValue && expectedGrossAdjustmentCents!=0).Single();
+            allowAdjustedSpecialForms:protectedEditTarget.HasValue && expectedGrossAdjustmentCents!=0,
+            allowExtraFinancialMetadata:protectedEditTarget.HasValue).Single();
         if(expectedGrossAdjustmentCents!=0 && h.Identity.SpecialForm is null ||
             !protectedEditTarget.HasValue && (h.Identity.SectionJson.Length!=0 ||
                 h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1))
@@ -1160,6 +1162,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 .Select(l=>formulaDeletion is null?l:formulaDeletion.ExpectedLine(l)).OfType<Line>(),SameNative);
         if(!after.Header.Identity.SameNative(h.Identity) || !after.Header.Value.Equals(h.Value) ||
             after.SpecialRequisites!=current.SpecialRequisites ||
+            after.Header.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest ||
             after.SystemDigest!=current.SystemDigest || !SameFloat(after.Transport,current.Transport) || !SameFloat(after.Smr,expectedSmr) ||
             !samePositions || !sameLines || !SameNativeSequence(after.PeerLines,current.PeerLines,SameNative) ||
             after.ProtectedDeletion!=current.ProtectedDeletion ||
