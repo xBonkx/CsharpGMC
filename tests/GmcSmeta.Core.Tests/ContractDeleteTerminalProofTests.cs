@@ -40,6 +40,15 @@ public sealed class ContractDeleteTerminalProofTests
         foreach (var table in new[] {"systems","acts","smr_costs","attachments","spec_revisions","price_history"})
             Assert.Contains($"FROM dbo.{table} WHERE contract_id=@id",readback);
         Assert.Contains("PRIMARY KEY (kind,id)", readback);
+        var terminal = readback.Split("private static void VerifyContractDeletion(", StringSplitOptions.None)[1];
+        Assert.Contains("INSERT #contract_delete_price_history", readback);
+        Assert.Contains("FROM dbo.price_history WHERE contract_id=@id", readback);
+        Assert.Contains("FROM #contract_delete_price_history", terminal);
+        Assert.Contains("EXCEPT", terminal);
+        Assert.Contains("JOIN dbo.price_history h ON h.id=k.id", terminal);
+        Assert.Contains("h.contract_id IS NULL", terminal);
+        Assert.Contains("CONVERT(binary(8),h.price),CONVERT(binary(8),h.purchase_price)", terminal);
+        Assert.Contains("DATALENGTH(h.[date]),CONVERT(varbinary(max),h.[date]),h.created_at", terminal);
         Assert.Contains("p.system_id=k.id", readback);
         Assert.Contains("al.act_id=k.id", readback);
         foreach (var table in new[] {"systems","positions","acts","act_lines","shipment_lines",
