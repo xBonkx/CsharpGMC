@@ -169,6 +169,44 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Fact]
+    public void ReviewedSheetDmlCoreDoesNotOwnRevisionOrTransaction()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db",
+            "SqlServerProcurement.SheetImport.cs"));
+        var apply=source.IndexOf("public static SqlServerDatabase.SaveResult ApplySheet(",StringComparison.Ordinal);
+        var core=source.IndexOf("private static int ApplyReviewedSheetCore(",StringComparison.Ordinal);
+        Assert.True(apply>=0 && core>apply);
+        var legacy=source[apply..core];
+        var dml=source[core..];
+        var tx=legacy.IndexOf("BeginTransaction(IsolationLevel.Serializable)",StringComparison.Ordinal);
+        var revision=legacy.IndexOf("LockRevision(conn, tx)",StringComparison.Ordinal);
+        var snapshot=legacy.IndexOf("SheetSnapshot(conn, tx, contractId)",StringComparison.Ordinal);
+        var plan=legacy.IndexOf("PlanSheet(rows, snapshot.Candidates, snapshot.Locked)",StringComparison.Ordinal);
+        var blocked=legacy.IndexOf("if (blocked.Length > 0)",StringComparison.Ordinal);
+        var write=legacy.IndexOf("ApplyReviewedSheetCore(conn, tx, contractId, rows, snapshot.Candidates, decisions)",StringComparison.Ordinal);
+        var bump=legacy.IndexOf("BumpPositionRevision(conn, tx)",StringComparison.Ordinal);
+        var commit=legacy.IndexOf("tx.Commit()",StringComparison.Ordinal);
+        Assert.True(tx>=0 && revision>tx && snapshot>revision && plan>snapshot && blocked>plan &&
+            write>blocked && bump>write && commit>bump);
+        Assert.Contains("SqlDmlCount.ExecuteBatch(conn, tx, pending)",dml);
+        Assert.Contains("count => count != 1",dml);
+        Assert.Contains("decisions.Where(x => x.State == \"READY\")",dml);
+        Assert.Contains("SheetStage(current.Stage, row.Stage)",dml);
+        Assert.Contains("SheetSource(stage, row.Supplier)",dml);
+        Assert.Contains("COALESCE(cost_price,(SELECT purchase_price FROM dbo.positions WHERE id=@id),@cost)",dml);
+        Assert.Contains("INSERT dbo.change_log",dml);
+        Assert.Contains("if (pending.Count >= 128) FlushWrites()",dml);
+        Assert.DoesNotContain("BeginTransaction(",dml);
+        Assert.DoesNotContain("LockRevision(",dml);
+        Assert.DoesNotContain("BumpPositionRevision(",dml);
+        Assert.DoesNotContain("tx.Commit(",dml);
+        Assert.DoesNotContain("tx.Rollback(",dml);
+    }
+
+    [Fact]
     public void CompositeRevalidationReplansAllCandidatesBeforeAcceptingFrozenIds()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);

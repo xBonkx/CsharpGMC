@@ -512,7 +512,22 @@ public static partial class SqlServerProcurement
             return SqlServerDatabase.SaveResult.Fail(
                 "Импорт отменён целиком: " +
                 string.Join("; ", blocked.Select(x => $"строка {x.WorkbookRow(rows)}: {x.Reason}")), rev);
-        var byId = snapshot.Candidates.ToDictionary(x => x.Id);
+        var changed = ApplyReviewedSheetCore(conn, tx, contractId, rows, snapshot.Candidates, decisions);
+        var next = changed == 0 ? rev : SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return new SqlServerDatabase.SaveResult(true, null, next);
+    }
+
+    // Caller owns the transaction and the concurrency admission. The reviewed
+    // rows, candidate set and decisions must have been validated together in
+    // that transaction; do not invoke this core with an old UI preview.
+    // Keep supplier resolution, native cost fallback and audit in the same
+    // ordered bounded batch as before. No revision, journal or COMMIT here.
+    private static int ApplyReviewedSheetCore(SqlConnection conn, SqlTransaction tx, int contractId,
+        IReadOnlyList<SheetRow> rows, IReadOnlyList<SheetCandidate> candidates,
+        IReadOnlyList<SheetDecision> decisions)
+    {
+        var byId = candidates.ToDictionary(x => x.Id);
         var pending = new List<SqlBatchCommand>(128);
         void FlushWrites()
         {
@@ -575,9 +590,6 @@ public static partial class SqlServerProcurement
             if (pending.Count >= 128) FlushWrites();
         }
         FlushWrites();
-        var changed = decisions.Count(x => x.State == "READY");
-        var next = changed == 0 ? rev : SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, next);
+        return decisions.Count(x => x.State == "READY");
     }
 }
