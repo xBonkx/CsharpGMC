@@ -107,39 +107,42 @@ public partial class EstimateView
         if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input, out var choice))
             throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
         SqlCostGroupOriginal.SupplierTransition? transition = null;
-        var explicitRoot = _materialsMode == "sup_same" && groups.Count == 0 && ids.Length > 0 &&
-            ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null })
-                ? _materialsById[ids[0]] : null;
-        if (explicitRoot is { } first)
-        {
-            var explicitKey = MaterialsMerge.IdentityKey(first.Name, first.Unit);
-            // Expanded rows can select a subset of one source group. A
-            // different key or supplier is not the same two-group transition.
-            if (ids.Any(id => MaterialsMerge.IdentityKey(_materialsById[id].Name, _materialsById[id].Unit) != explicitKey ||
-                !string.Equals(_materialsById[id].Supplier, first.Supplier, StringComparison.Ordinal)))
-                explicitRoot = null;
-        }
-        if (_materialsMode == "sup_same" && (groups.Count != 0 || explicitRoot is not null))
+        var explicitRoots = _materialsMode == "sup_same" && groups.Count == 0 && ids.Length > 0 &&
+            ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null });
+        if (_materialsMode == "sup_same" && (groups.Count != 0 || explicitRoots))
         {
             if (_materialsSupplierPublication is not null)
                 throw new SqlWriteDependencyException("Дождитесь сверки предыдущей смены группы.");
-            // A merged selection still requires the entire group. Explicit
-            // roots from one source group may move without moving its peers.
-            if (explicitRoot is null && (groups.Count != 1 ||
-                ScopedMaterialsSupplierTargets(groups[0], basis.Cursor) is not { } selected ||
-                !selected.SequenceEqual(ids)))
-                throw new SqlWriteDependencyException("Требуется одна полная группа поставщика.");
-            var source = explicitRoot?.Supplier ?? groups[0].Supplier;
-            if (source.Length != 0 && (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, source, out var from) ||
-                from is null || !string.Equals(from.Name, source, StringComparison.Ordinal) ||
-                ids.Any(id => !Equals(basis.Originals[id].Value.Value, from.Id))))
-                throw new SqlWriteDependencyException("Не подтверждён исходный поставщик группы.");
-            var key = explicitRoot is null ? MaterialsMerge.IdentityKey(groups[0].Name, groups[0].Unit) :
-                MaterialsMerge.IdentityKey(explicitRoot.Name, explicitRoot.Unit);
+            var targets = ids.ToHashSet();
+            var groupIds = new HashSet<long>();
+            // Every selected merged row still requires its complete displayed
+            // group. Explicit independent roots may be a subset of any group.
+            foreach (var group in groups)
+            {
+                if (ScopedMaterialsSupplierTargets(group, basis.Cursor) is not { } selected ||
+                    !selected.All(targets.Contains))
+                    throw new SqlWriteDependencyException("Не подтверждён полный состав выбранной группы поставщика.");
+                groupIds.UnionWith(selected);
+            }
+            if (ids.Any(id => !groupIds.Contains(id) &&
+                basis.Originals[id] is not { NativeParentId: null, LegalOwner: null }))
+                throw new SqlWriteDependencyException("Не подтверждён владелец выбранных отдельных строк.");
+            var selectedRows = ids.Select(id => _materialsById[id]).ToArray();
+            foreach (var sourceGroup in selectedRows.GroupBy(row => row.Supplier, StringComparer.Ordinal))
+            {
+                var source = sourceGroup.Key;
+                if (source.Length != 0 && (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, source, out var from) ||
+                    from is null || !string.Equals(from.Name, source, StringComparison.Ordinal) ||
+                    sourceGroup.Any(row => !Equals(basis.Originals[row.Id].Value.Value, from.Id))))
+                    throw new SqlWriteDependencyException("Не подтверждён исходный поставщик группы.");
+            }
             var target = choice?.Name ?? "";
-            var peers = _materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key &&
-                (string.Equals(p.Supplier, source, StringComparison.Ordinal) ||
-                 string.Equals(p.Supplier, target, StringComparison.Ordinal)))
+            var affected = selectedRows.GroupBy(row => MaterialsMerge.IdentityKey(row.Name, row.Unit))
+                .ToDictionary(g => g.Key, g => g.Select(row => row.Supplier).Append(target).ToHashSet(StringComparer.Ordinal));
+            // One pass over the unfiltered snapshot, including untouched peers
+            // in every affected source and destination group.
+            var peers = _materialsTop.Where(p => affected.TryGetValue(MaterialsMerge.IdentityKey(p.Name, p.Unit), out var suppliers) &&
+                suppliers.Contains(p.Supplier))
                 .Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).Select(p =>
                 {
                     if (p.NativeProcurementId is not > 0 || p.Work || p.IsAreaSummary || p.ParentId is not null ||
@@ -147,11 +150,10 @@ public partial class EstimateView
                         original.Identity.SystemId != p.SystemId || original.Identity.Name.Value is not string name ||
                         original.Identity.Unit.Value is not string unit || name != p.Name || unit != p.Unit ||
                         !string.Equals(original.SupplierName ?? "", p.Supplier, StringComparison.Ordinal))
-                        throw new SqlWriteDependencyException("Не подтверждены точные исходные строки обеих групп.");
+                        throw new SqlWriteDependencyException("Не подтверждены точные исходные строки затронутых групп.");
                     return original;
                 }).ToArray();
-            transition = SqlCostGroupOriginal.SupplierTransition.Create(peers, ids.ToHashSet(), source, choice,
-                allowPartialSource: explicitRoot is not null);
+            transition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, targets, choice);
         }
         IEnumerable<(string Name, string Unit)> keys = transition is null ? groups.Select(group => (group.Name, group.Unit)) : [];
         var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
@@ -193,9 +195,8 @@ public partial class EstimateView
     {
         if (ScopedMaterialsSelection("supplier", ids) is not { } rows) return null;
         // Keep batches containing components on the existing column clear.
-        // Supplier-dependent merged groups need one exact transition proof.
-        if (rows.Length != 1 && (rows.Any(row => row.IsSub) ||
-            _materialsMode == "sup_same" && rows.Any(row => row.IsGroup)))
+        // Independent root groups share one exact transition proof.
+        if (rows.Length != 1 && rows.Any(row => row.IsSub))
             return null;
         return rows;
     }

@@ -250,20 +250,32 @@ public sealed class SqlCostGroupOriginal
             long? SupplierId, string Supplier);
         private readonly long contract, owner;
         private readonly Guid epoch;
-        private readonly (string Name, string Unit) key;
+        private readonly Dictionary<(string Name, string Unit), HashSet<string>> groups;
         private readonly HashSet<string> suppliers;
         private readonly Member[] before, after;
         private readonly HashSet<long> targets;
         internal SqlWriteExpectation Evidence { get; }
 
-        private SupplierTransition(long contract, long owner, Guid epoch, (string Name, string Unit) key,
-            HashSet<string> suppliers, Member[] before, Member[] after, HashSet<long> targets)
+        private SupplierTransition(long contract, long owner, Guid epoch,
+            Dictionary<(string Name, string Unit), HashSet<string>> groups,
+            Member[] before, Member[] after, HashSet<long> targets)
         {
-            this.contract = contract; this.owner = owner; this.epoch = epoch; this.key = key;
-            this.suppliers = suppliers; this.before = before; this.after = after; this.targets = targets;
-            Evidence = new(new(SqlWriteEntity.Contract, contract, "display_group"),
-                SqlWriteValue.From(JsonSerializer.Serialize(new { key.Name, key.Unit, Before = before, After = after })));
+            this.contract = contract; this.owner = owner; this.epoch = epoch; this.groups = groups;
+            suppliers = groups.Values.SelectMany(values => values).ToHashSet(StringComparer.Ordinal);
+            this.before = before; this.after = after; this.targets = targets;
+            // Keep the existing single-key journal evidence shape. The multi-key
+            // witness is canonical and includes all groups in one atomic intent.
+            var evidence = groups.Count == 1
+                ? JsonSerializer.Serialize(new { Name = groups.Keys.Single().Name, Unit = groups.Keys.Single().Unit, Before = before, After = after })
+                : JsonSerializer.Serialize(new { Groups = groups.OrderBy(g => g.Key.Name, StringComparer.Ordinal)
+                    .ThenBy(g => g.Key.Unit, StringComparer.Ordinal)
+                    .Select(g => new { g.Key.Name, g.Key.Unit, Suppliers = g.Value.Order(StringComparer.Ordinal).ToArray() }).ToArray(),
+                    Before = before, After = after });
+            Evidence = new(new(SqlWriteEntity.Contract, contract, "display_group"), SqlWriteValue.From(evidence));
         }
+
+        private bool Includes(string name, string unit, string supplier) =>
+            groups.TryGetValue(MaterialsMerge.IdentityKey(name, unit), out var names) && names.Contains(supplier);
 
         internal static SupplierTransition Create(IReadOnlyList<SqlProcurementFieldOriginal> rows,
             IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired, bool allowPartialSource = false)
@@ -272,7 +284,15 @@ public sealed class SqlCostGroupOriginal
                 changed.Count == 0 || rows.Select(r => r.PositionId).Distinct().Count() != rows.Count)
                 throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
             var first = rows[0];
-            var members = rows.Select(r =>
+            var members = ReadMembers(rows);
+            return Create(first.ContractId, first.Identity.ObjectId, first.ProtocolEpoch, members, changed, source, desired,
+                allowPartialSource);
+        }
+
+        private static Member[] ReadMembers(IReadOnlyList<SqlProcurementFieldOriginal> rows)
+        {
+            var first = rows[0];
+            return rows.Select(r =>
             {
                 if (r.Field != SqlProcurementField.Supplier || r.ContractId != first.ContractId ||
                     r.Identity.ObjectId != first.Identity.ObjectId || r.ProtocolEpoch != first.ProtocolEpoch ||
@@ -282,27 +302,60 @@ public sealed class SqlCostGroupOriginal
                 return new Member(r.PositionId, r.Identity.SystemId, r.ProcurementId, name, unit,
                     r.Value.Value is long id ? id : null, r.SupplierName ?? "");
             }).ToArray();
-            return Create(first.ContractId, first.Identity.ObjectId, first.ProtocolEpoch, members, changed, source, desired,
-                allowPartialSource);
+        }
+
+        internal static SupplierTransition CreateMultiple(IReadOnlyList<SqlProcurementFieldOriginal> rows,
+            IReadOnlySet<long> changed, SqlSupplierChoice? desired)
+        {
+            if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
+                throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
+            var first = rows[0];
+            return CreateMultiple(first.ContractId, first.Identity.ObjectId, first.ProtocolEpoch,
+                ReadMembers(rows), changed, desired);
+        }
+
+        internal static SupplierTransition CreateMultiple(long contract, long owner, Guid epoch, Member[] rows,
+            IReadOnlySet<long> changed, SqlSupplierChoice? desired)
+        {
+            if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions || changed.Count == 0)
+                throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
+            var target = desired?.Name ?? "";
+            var groups = rows.Where(r => changed.Contains(r.Id))
+                .GroupBy(r => MaterialsMerge.IdentityKey(r.Name, r.Unit))
+                .ToDictionary(g => g.Key, g => g.Select(r => r.Supplier).Append(target).ToHashSet(StringComparer.Ordinal));
+            return CreateCore(contract, owner, epoch, rows, changed, desired, groups);
         }
 
         internal static SupplierTransition Create(long contract, long owner, Guid epoch, Member[] rows,
             IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired, bool allowPartialSource = false)
         {
             if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
-                changed.Count == 0 || contract <= 0 || owner <= 0 || epoch == Guid.Empty ||
-                desired is not null && desired.ProtocolEpoch != epoch ||
-                rows.Select(r => r.Id).Distinct().Count() != rows.Length)
-                throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
+                rows.Any(r => changed.Contains(r.Id) ? r.Supplier != source :
+                    !allowPartialSource && changed.Count > 1 && r.Supplier == source))
+                throw new SqlWriteDependencyException("Неоднозначная исходная группа поставщика.");
             var key = MaterialsMerge.IdentityKey(rows[0].Name, rows[0].Unit);
+            var groups = new Dictionary<(string Name, string Unit), HashSet<string>>
+            {
+                [key] = new([source, desired?.Name ?? ""], StringComparer.Ordinal)
+            };
+            return CreateCore(contract, owner, epoch, rows, changed, desired, groups);
+        }
+
+        private static SupplierTransition CreateCore(long contract, long owner, Guid epoch, Member[] rows,
+            IReadOnlySet<long> changed, SqlSupplierChoice? desired,
+            Dictionary<(string Name, string Unit), HashSet<string>> groups)
+        {
             var target = desired?.Name ?? "";
-            var suppliers = new HashSet<string>([source, target], StringComparer.Ordinal);
-            if (rows.Any(r => r.Id <= 0 || r.System <= 0 || r.Procurement <= 0 ||
+            if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+                changed.Count == 0 || groups.Count == 0 || contract <= 0 || owner <= 0 || epoch == Guid.Empty ||
+                desired is not null && desired.ProtocolEpoch != epoch ||
+                rows.Select(r => r.Id).Distinct().Count() != rows.Length ||
+                rows.Select(r => r.Procurement).Distinct().Count() != rows.Length ||
+                rows.Any(r => r.Id <= 0 || r.System <= 0 || r.Procurement <= 0 ||
                     r.Name.Length > MaxKeyChars || r.Unit.Length > MaxKeyChars || r.Supplier.Length > MaxKeyChars ||
                     (r.Supplier.Length == 0 ? r.SupplierId.HasValue : r.SupplierId is not > 0) ||
-                    MaterialsMerge.IdentityKey(r.Name, r.Unit) != key || !suppliers.Contains(r.Supplier) ||
-                    (changed.Contains(r.Id) ? r.Supplier != source :
-                        !allowPartialSource && changed.Count > 1 && r.Supplier == source)) ||
+                    !groups.TryGetValue(MaterialsMerge.IdentityKey(r.Name, r.Unit), out var suppliers) ||
+                    !suppliers.Contains(r.Supplier)) ||
                 rows.Count(r => changed.Contains(r.Id)) != changed.Count ||
                 rows.GroupBy(r => r.Supplier).Any(g => g.Select(r => r.SupplierId).Distinct().Count() != 1) ||
                 rows.Any(r => r.Supplier == target && r.SupplierId != desired?.Id))
@@ -310,10 +363,10 @@ public sealed class SqlCostGroupOriginal
             var before = rows.OrderBy(r => r.Id).ToArray();
             var after = before.Select(r => changed.Contains(r.Id)
                 ? r with { SupplierId = desired?.Id, Supplier = target } : r).ToArray();
-            return new(contract, owner, epoch, key, suppliers, before, after, changed.ToHashSet());
+            return new(contract, owner, epoch, groups, before, after, changed.ToHashSet());
         }
 
-        internal SupplierTransition Reverse() => new(contract, owner, epoch, key, suppliers, after, before, targets);
+        internal SupplierTransition Reverse() => new(contract, owner, epoch, groups, after, before, targets);
 
         // The projection and originals must have been read inside the same
         // admitted Snapshot. No separate SQL read can certify published rows.
@@ -327,7 +380,7 @@ public sealed class SqlCostGroupOriginal
             foreach (var row in data.Positions)
             {
                 token.ThrowIfCancellationRequested();
-                if (row.ParentId is not null || !suppliers.Contains(row.Supplier) || MaterialsMerge.IdentityKey(row.Name, row.Unit) != key)
+                if (row.ParentId is not null || !Includes(row.Name, row.Unit, row.Supplier))
                     continue;
                 if (row.Work || row.IsAreaSummary || !expected.TryGetValue(row.Id, out var member) ||
                     !originals.TryGetValue(row.Id, out var original) ||
@@ -362,7 +415,10 @@ public sealed class SqlCostGroupOriginal
             if (!ReferenceEquals(tx.Connection, conn) ||
                 tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
                 throw new InvalidOperationException("Active supplier transition transaction required.");
-            using var cmd = new SqlCommand("""
+            var candidates = suppliers.Order(StringComparer.Ordinal).ToArray();
+            var parameters = candidates.Select((_, index) => "@supplier" + index).ToArray();
+            // SQL text contains only generated parameter identifiers, never names.
+            using var cmd = new SqlCommand($"""
                 SELECT TOP (@scanLimit) p.id,p.system_id,pr.id,
                     CASE WHEN DATALENGTH(p.name)<=@maxBytes THEN p.name END,
                     CASE WHEN DATALENGTH(p.unit)<=@maxBytes THEN p.unit END,
@@ -377,15 +433,14 @@ public sealed class SqlCostGroupOriginal
                 CROSS JOIN dbo.gmc_write_protocol pm
                 WHERE pm.id=1 AND pm.protocol_version=2 AND c.id=@contract AND c.locked=0
                   AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0
-                  AND (sup.name IN (@supplier1,@supplier2) OR (@includeUnassigned=1 AND sup.name IS NULL))
+                  AND (sup.name IN ({string.Join(",", parameters)}) OR (@includeUnassigned=1 AND sup.name IS NULL))
                 ORDER BY p.id;
                 """, conn, tx);
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
             cmd.Parameters.Add("@maxBytes", SqlDbType.Int).Value = MaxKeyChars * 2;
-            var candidates = suppliers.ToArray();
             cmd.Parameters.Add("@scanLimit", SqlDbType.Int).Value = MaxScannedRows + 1;
-            cmd.Parameters.Add("@supplier1", SqlDbType.NVarChar, MaxKeyChars).Value = candidates[0];
-            cmd.Parameters.Add("@supplier2", SqlDbType.NVarChar, MaxKeyChars).Value = candidates[^1];
+            for (var index = 0; index < candidates.Length; index++)
+                cmd.Parameters.Add(parameters[index], SqlDbType.NVarChar, MaxKeyChars).Value = candidates[index];
             cmd.Parameters.Add("@includeUnassigned", SqlDbType.Bit).Value = suppliers.Contains("");
             using var cancellation = SqlReadCancellation.Register(cmd, token);
             using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -413,7 +468,7 @@ public sealed class SqlCostGroupOriginal
                 if (!suppliers.Contains(supplier)) continue;
                 var name = Text(3);
                 var unit = Text(4);
-                if (MaterialsMerge.IdentityKey(name, unit) != key) continue;
+                if (!Includes(name, unit, supplier)) continue;
                 if (reader.IsDBNull(2) || reader.IsDBNull(3) || reader.IsDBNull(4) ||
                     index >= expected.Length || expected[index++] != new Member(id, SqlInteger.ReadInt64(reader, 1),
                         SqlInteger.ReadInt64(reader, 2), name, unit, reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5), supplier))
