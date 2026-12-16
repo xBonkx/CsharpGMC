@@ -60,6 +60,9 @@ public static partial class SqlServerProcurement
     public static string FillSheetText(string existing, string proposed) =>
         string.IsNullOrWhiteSpace(existing) ? proposed.Trim() : existing;
 
+    private static string SheetStage(string existing, string proposed) =>
+        FillSheetText(existing, string.IsNullOrWhiteSpace(proposed) ? "" : NormalizeStage(proposed));
+
     private static string SheetSource(string stage, string supplier) =>
         stage is "shop_queued" or "shop_work" ||
         (!string.IsNullOrWhiteSpace(supplier) && supplier.Trim().StartsWith("цех", StringComparison.OrdinalIgnoreCase))
@@ -530,8 +533,7 @@ public static partial class SqlServerProcurement
                 "SET @sheet_supplier=(SELECT id FROM dbo.suppliers WITH (UPDLOCK,HOLDLOCK) WHERE name=@supplier_name); " +
                 "IF @sheet_supplier IS NULL BEGIN INSERT dbo.suppliers(name) VALUES(@supplier_name); " +
                 "SET @sheet_supplier=CONVERT(bigint,SCOPE_IDENTITY()); END; " : "");
-            var stage = FillSheetText(current.Stage,
-                string.IsNullOrWhiteSpace(row.Stage) ? "" : NormalizeStage(row.Stage));
+            var stage = SheetStage(current.Stage, row.Stage);
             var source = SheetSource(stage, row.Supplier);
             var sql = supplierSql + @"IF EXISTS(SELECT 1 FROM dbo.procurement WITH (UPDLOCK,HOLDLOCK) WHERE position_id=@id)
                 UPDATE dbo.procurement SET supplier_id=@sheet_supplier,stage=@stage,order_ref=@order,
