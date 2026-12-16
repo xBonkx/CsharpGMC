@@ -41,7 +41,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("if(!ScopedExtraEditCanSubmit) return;",method);
         Assert.Contains("SqlActExtraCommand { IsDeletion:true }=>ScopedExtraDeleteCanSubmit",scoped);
         Assert.Contains("var extras=extraDeletion && extraFormulas && sheet.Form.Length==0;",scoped);
-        Assert.Contains("var extraDeletion=extraAdapter && extraGrossAdjustment==0",scoped);
+        Assert.Contains("var extraDeletion=extraAdapter && (extraGrossAdjustment==0 ||",scoped);
         Assert.Contains("sheet.Form.Length==0 || graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null}",scoped);
         Assert.Contains("!details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson)",scoped);
         Assert.Contains("var header=graph is { } captured",scoped);

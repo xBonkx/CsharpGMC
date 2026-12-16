@@ -231,7 +231,8 @@ public partial class ActsEditorView
         // gross/tag/DS and work witness. Keep other adjusted forms excluded.
         var extraDeletion=extraAdapter && (extraGrossAdjustment==0 ||
             graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null,
-                Header.Identity.SmrMode:"pos",Header.Identity.GrossAdjustmentCents:not 0L}) &&
+                Header.Identity.SmrMode:"pos",Header.Identity.GrossAdjustmentCents:not 0L,
+                HasManualFinancialSettings:false}) &&
             (sheet.Form.Length==0 || graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null}) &&
             !details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
             graph?.AllowExtraFinancialMetadata!=true && graph?.AllowChildStage!=true;
@@ -398,8 +399,10 @@ public partial class ActsEditorView
                     throw new InvalidOperationException("Появился новый ввод или изменился контекст; объём доппозиции не отправлен.");
                 var formulaCommand=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
                     Guid.NewGuid(),_scopedSession,[new(row.PositionId,parsed.Quantity,parsed.Formula,false)],Guid.NewGuid());
-                // The exact deletion gate is shared with the context menu.
-                if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))
+                // The exact deletion gate is shared with the context menu. Do not
+                // widen adjusted-form admission to collateral deletion on positive input.
+                if(graphOnly && formulaCommand.IsStructural && (!ScopedExtraRowAvailable(row) ||
+                    displayedGraph.Header.Identity.GrossAdjustmentCents!=0 && parsed.Quantity>0.000001m))
                     throw new InvalidOperationException("Удаление доппозиции в этой финансовой форме пока недоступно.");
                 await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),row.Name+": "+input);
                 return;
