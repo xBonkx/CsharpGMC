@@ -774,7 +774,7 @@ public partial class ActsEditorView : UserControl
         {
             e.Cancel = !ScopedCanSubmit || e.Row.Item is not KsRowVm scopedRow || scopedRow.IsSection ||
                 e.Column.Header?.ToString()!="В этом акте" ||
-                (_scopedInputs?.Quantities.ContainsKey(scopedRow.PositionId)!=true && !ScopedExtraRowAvailable(scopedRow));
+                (_scopedInputs?.Quantities.ContainsKey(scopedRow.PositionId)!=true && !ScopedExtraQuantityRowAvailable(scopedRow));
             return;
         }
         if (_building || _loadingAct || _loadFailed || string.IsNullOrEmpty(_revision) ||

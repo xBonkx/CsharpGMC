@@ -123,8 +123,23 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.True(start >= 0 && end > start);
         var method = scoped[start..end];
         Assert.Contains("var linked=parsed.Formula.Contains('@') ||", method);
+        Assert.Contains("var graphOnly=!ScopedExtraRowAvailable(row);",method);
+        Assert.Contains("if(graphOnly && formulaCommand.IsStructural)",method);
+        Assert.True(method.IndexOf("if(graphOnly && formulaCommand.IsStructural)",StringComparison.Ordinal) <
+            method.IndexOf("await BeginScopedActWrite(",StringComparison.Ordinal));
+        Assert.Contains("if(graphOnly)\n                throw",method);
+        Assert.Contains("if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target)",method);
+        Assert.Contains("ScopedExtraQuantityRowAvailable(scopedRow)",Read("GmcSmeta.App/ActsEditorView.xaml.cs"));
+        Assert.Contains("if(!ScopedExtraQuantityRowAvailable(row) || CaptureScopedReadTarget()",scoped);
+        Assert.Contains("ScopedExtraQuantityRowAvailable(KsRowVm row) => ScopedExtraRowAvailable(row) ||",scoped);
+        Assert.Contains("FormulaGraph is {FullFormulaScope:true,SpecialWork:not null} graph",scoped);
+        Assert.Contains("graph.Header.Identity.SpecialForm is not null && graph.Header.Identity.SmrMode==\"pos\"",scoped);
+        Assert.Contains("graph.Header.Identity.SectionJson.Length==0 && !graph.Header.Identity.SmrBySystem",scoped);
+        Assert.Contains("graph.Header.Identity.ManualTotalCents==-1",scoped);
+        Assert.Contains("graph.FixedExtras.Any(line=>line.PositionId==row.PositionId)",scoped);
+        Assert.Contains("ScopedExtraRowAvailable(KsRowVm row) => ScopedExtraDeleteCanSubmit &&",scoped);
         Assert.Contains("sheet.Positions.Any(p=>p.LineFormula?.Contains('@')==true);", method);
-        Assert.Contains("if(linked && displayedGraph is not null)", method);
+        Assert.Contains("if((linked || graphOnly) && displayedGraph is not null)", method);
         Assert.Contains("target.ActId,sheet,displayedGraph,target.ScopedCursor!.ProtocolEpoch,[row.PositionId]);", method);
         Assert.Contains("SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,", method);
         Assert.Contains("var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId,", method);

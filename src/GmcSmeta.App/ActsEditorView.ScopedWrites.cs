@@ -64,6 +64,17 @@ public partial class ActsEditorView
     private bool ScopedExtraRowAvailable(KsRowVm row) => ScopedExtraDeleteCanSubmit &&
         row.OutOfKp && row.InAct && !row.IsSection;
 
+    // The full positional graph already owns exact extra quantities, peer lines,
+    // the special-form financial header and terminal DS/SMR proof. Do not
+    // grant the narrow extra add/delete writer merely to edit a quantity.
+    private bool ScopedExtraQuantityRowAvailable(KsRowVm row) => ScopedExtraRowAvailable(row) ||
+        ScopedExtraEditCanSubmit && row.OutOfKp && row.InAct && !row.IsSection &&
+        _scopedInputs?.FormulaGraph is {FullFormulaScope:true,SpecialWork:not null} graph &&
+        graph.Header.Identity.SpecialForm is not null && graph.Header.Identity.SmrMode=="pos" &&
+        graph.Header.Identity.SectionJson.Length==0 && !graph.Header.Identity.SmrBySystem &&
+        graph.Header.Identity.ManualTotalCents==-1 &&
+        graph.FixedExtras.Any(line=>line.PositionId==row.PositionId);
+
     private bool ScopedExtraEditRowAvailable(KsRowVm row) => ScopedExtraEditCanSubmit &&
         row.OutOfKp && row.InAct && !row.IsSection;
 
@@ -309,7 +320,7 @@ public partial class ActsEditorView
         { e.Cancel=true; return; }
         if(row.OutOfKp)
         {
-            if(!ScopedExtraRowAvailable(row) || CaptureScopedReadTarget() is not { } target || _sheet is not { } sheet)
+            if(!ScopedExtraQuantityRowAvailable(row) || CaptureScopedReadTarget() is not { } target || _sheet is not { } sheet)
             { e.Cancel=true; return; }
             var input=box.Text;
             box.Text=row.Now;
@@ -354,28 +365,35 @@ public partial class ActsEditorView
             // Finish WPF's current edit before the asynchronous capture. Do
             // not retain an editor that may belong to a newer cell afterward.
             var displayedGraph=_scopedInputs?.FormulaGraph;
+            var graphOnly=!ScopedExtraRowAvailable(row);
             await Task.Yield();
             // A linked input (or any existing linked extra) needs the same
             // complete graph as an ordinary source edit. Capture only the
             // explicit extra witness not already present in the ordinary load.
             var linked=parsed.Formula.Contains('@') ||
                 sheet.Positions.Any(p=>p.LineFormula?.Contains('@')==true);
-            if(linked && displayedGraph is not null)
+            if((linked || graphOnly) && displayedGraph is not null)
             {
-                if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
+                if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
                     !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph))
                     throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
                 var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,target.ScopedNonce!,
                     target.ContractId,target.ActId,sheet,displayedGraph,target.ScopedCursor!.ProtocolEpoch,[row.PositionId]);
-                if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
+                if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
                     !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
                     GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput())
                     throw new InvalidOperationException("Появился новый ввод или изменился контекст; объём доппозиции не отправлен.");
                 var formulaCommand=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
                     Guid.NewGuid(),_scopedSession,[new(row.PositionId,parsed.Quantity,parsed.Formula,false)],Guid.NewGuid());
+                // The new capability is for reversible quantity/formula edits,
+                // not the separately admitted structural deletion route.
+                if(graphOnly && formulaCommand.IsStructural)
+                    throw new InvalidOperationException("Удаление доппозиции в особой форме пока недоступно.");
                 await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),row.Name+": "+input);
                 return;
             }
+            if(graphOnly)
+                throw new InvalidOperationException("Точный граф доппозиции недоступен. Обновите КС.");
             // Keep the existing protected zero route for larger graphs until
             // their ordinary complete graph is admitted (R05.06).
             var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId,
