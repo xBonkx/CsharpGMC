@@ -76,14 +76,8 @@ public static partial class SqlServerDatabase
         if (contract is null) return SaveResult.Fail("Документ не найден.", rev);
         if (contract.Value.Locked) return SaveResult.Fail("Подписанная смета недоступна для вставки.", rev);
         var ordered = TreeOrder(LoadOrderedPositions(conn, tx, contractId, sectionId));
-        var insertAt = ordered.Count;
-        if (afterPositionId is long after)
-        {
-            var idx = ordered.FindIndex(p => p.Id == after);
-            if (idx < 0) return SaveResult.Fail("Выбранная позиция вставки отсутствует в разделе.", rev);
-            var rootId = ordered[idx].ParentId ?? after;
-            insertAt = ordered.FindLastIndex(p => p.Id == rootId || p.ParentId == rootId) + 1;
-        }
+        var insertAt = FindBulkPasteIndex(ordered, afterPositionId);
+        if (insertAt < 0) return SaveResult.Fail("Выбранная позиция вставки отсутствует в разделе.", rev);
 
         WritePositionOrder(conn, tx, sectionId, ordered, insertAt, rows.Sum(r => 1 + (r.Children?.Count ?? 0)));
         var insertedCount = WriteCopiedRowsAt(conn, tx, sectionId, insertAt, rows);
@@ -707,17 +701,36 @@ public static partial class SqlServerDatabase
         if (contract is null) return SaveResult.Fail("Документ не найден.", rev);
         if (contract.Value.Locked) return SaveResult.Fail("Подписанная смета недоступна для вставки.", rev);
         var ordered = TreeOrder(LoadOrderedPositions(conn, tx, contractId, sectionId));
-        var insertAt = ordered.Count;
-        if (afterPositionId is long after)
-        {
-            var idx = ordered.FindIndex(p => p.Id == after);
-            if (idx < 0) return SaveResult.Fail("Выбранная позиция вставки отсутствует в разделе.", rev);
-            var rootId = ordered[idx].ParentId ?? after;
-            insertAt = ordered.FindLastIndex(p => p.Id == rootId || p.ParentId == rootId) + 1;
-        }
+        var insertAt = FindBulkPasteIndex(ordered, afterPositionId);
+        if (insertAt < 0) return SaveResult.Fail("Выбранная позиция вставки отсутствует в разделе.", rev);
 
         // Repack and reserve the insertion gap in the same order update.
         WritePositionOrder(conn, tx, sectionId, ordered, insertAt, rows.Count);
+        ApplyPastedPositionsAt(conn, tx, contractId, sectionId, insertAt, rows,
+            contract.Value.ObjectId, contract.Value.DocumentName);
+        var updated = BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, updated, before)
+            with { InsertedPositionIds = ReadPastedRowsAtBoundary(conn, tx, contractId, sectionId, insertAt, rows.Count) };
+        tx.Commit();
+        return receipt;
+    }
+
+    private static int FindBulkPasteIndex(List<OrderedPosition> ordered, long? afterPositionId)
+    {
+        if (afterPositionId is not long after) return ordered.Count;
+        var index = ordered.FindIndex(p => p.Id == after);
+        if (index < 0) return -1;
+        var rootId = ordered[index].ParentId ?? after;
+        return ordered.FindLastIndex(p => p.Id == rootId || p.ParentId == rootId) + 1;
+    }
+
+    // Like WriteCopiedRowsAt, bulk staging, native catalog-key resolution and
+    // the existing business audit belong to the caller's transaction. Keep
+    // the temporary map alive for its terminal proof, after outer writes.
+    private static void ApplyPastedPositionsAt(SqlConnection conn, SqlTransaction tx,
+        long contractId, long sectionId, int insertAt, IReadOnlyList<PastedPosition> rows,
+        long objectId, string documentName)
+    {
         using (var create = new SqlCommand(
             "CREATE TABLE #paste_rows (idx INT PRIMARY KEY, [key] NVARCHAR(600) COLLATE DATABASE_DEFAULT NOT NULL, " +
             "name NVARCHAR(MAX) NOT NULL, unit NVARCHAR(32) NOT NULL, " +
@@ -773,16 +786,11 @@ public static partial class SqlServerDatabase
             if (SqlDmlCount.Execute(insert) != rows.Count)
                 throw new DBConcurrencyException("Импорт позиций неполный. Транзакция отменена.");
         }
-        LogSectionChange(conn, tx, sectionId, contractId, contract.Value.ObjectId, "paste",
-            $"{contract.Value.DocumentName}: вставлено из Excel {rows.Count} позиций в раздел {sectionId}");
-        var updated = BumpPositionRevision(conn, tx);
-        var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, updated, before)
-            with { InsertedPositionIds = ReadPastedRowsAtBoundary(conn, tx, contractId, sectionId, insertAt, rows.Count) };
-        tx.Commit();
-        return receipt;
+        LogSectionChange(conn, tx, sectionId, contractId, objectId, "paste",
+            $"{documentName}: вставлено из Excel {rows.Count} позиций в раздел {sectionId}");
     }
 
-    private static IReadOnlyList<long> ReadPastedRowsAtBoundary(SqlConnection conn, SqlTransaction tx,
+    internal static IReadOnlyList<long> ReadPastedRowsAtBoundary(SqlConnection conn, SqlTransaction tx,
         long contractId, long sectionId, int insertAt, int total)
     {
         // OUTPUT names the allocated rows; it cannot prove the section or
