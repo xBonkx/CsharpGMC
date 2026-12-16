@@ -736,7 +736,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             AND (ds_date IS NULL OR DATALENGTH(ds_date)<=@specialTextBytes)
             AND (ds_extra IS NULL OR DATALENGTH(ds_extra)<=@specialTextBytes)
             """;
-        using var cmd=new SqlCommand($"""
+        using var cmd=new SqlCommand($$"""
             {{UnknownLinksSql}}
             SELECT sy.* FROM dbo.systems sy WHERE sy.id=@system AND sy.contract_id=@cid;
             SELECT smr_amount,transport_amount{{specialFields}}
