@@ -2539,20 +2539,27 @@ internal static class SqlSchema32ActChargeChecks
                     // Adjusted special full-rest must reuse the exact same
                     // quantity/charge transaction even if its linked extra
                     // reaches zero while closing an ordinary source.
-                    foreach(var restMode in new[]{"sum","percent","systems"})
+                    foreach(var rest in new[]{(Mode:"sum",BySystem:false,Manual:-1L),
+                        (Mode:"percent",BySystem:false,Manual:-1L),(Mode:"systems",BySystem:false,Manual:-1L),
+                        (Mode:"sum",BySystem:true,Manual:-1L),(Mode:"percent",BySystem:false,Manual:1500L),
+                        (Mode:"systems",BySystem:true,Manual:1500L)})
                     {
                         tx.Save("r04_adjusted_rest");
                         using(var seedRest=new SqlCommand("""
                             UPDATE dbo.contracts SET smr_mode=@mode,smr_amount=12,smr_percent=10,
                                 transport_amount=5,pnr_amount=7 WHERE id=@doc;
-                            UPDATE dbo.acts SET gross_adjustment_cents=137 WHERE id=@act;
+                            UPDATE dbo.acts SET gross_adjustment_cents=137,smr_by_system=@bySystem,
+                                discount_override=CASE WHEN @manual>=0 THEN 1 ELSE 0 END,
+                                manual_total_cents=@manual,section_amounts_json=N'' WHERE id=@act;
                             INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
                                 VALUES(@act,@root,0.5,N'',1,0);
                             UPDATE dbo.positions SET qty=2 WHERE id=@extra;
                             UPDATE dbo.act_lines SET qty=2,qty_formula=@formula WHERE act_id=@act AND position_id=@extra;
                             """,conn,tx))
                         {
-                            seedRest.Parameters.Add("@mode",SqlDbType.NVarChar,16).Value=restMode;
+                            seedRest.Parameters.Add("@mode",SqlDbType.NVarChar,16).Value=rest.Mode;
+                            seedRest.Parameters.Add("@bySystem",SqlDbType.Bit).Value=rest.BySystem;
+                            seedRest.Parameters.Add("@manual",SqlDbType.BigInt).Value=rest.Manual;
                             seedRest.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
                             seedRest.Parameters.Add("@act",SqlDbType.BigInt).Value=historyIds[1];
                             seedRest.Parameters.Add("@root",SqlDbType.BigInt).Value=anchor.Id;
@@ -2566,6 +2573,11 @@ internal static class SqlSchema32ActChargeChecks
                         var restActs=SqlServerActs.ActsOfVersion(conn,historyIds[0],tx,32);
                         var restCharges=SqlActChargeOriginal.ReadEditable(conn,tx,historyIds[0],historyIds[1],
                             Enum.GetValues<SqlActChargeField>(),expectedGrossAdjustmentCents:137);
+                        Check(restGraph.Header.Identity.SmrBySystem==rest.BySystem &&
+                            restGraph.Header.Identity.DiscountOverride==(rest.Manual>=0) &&
+                            restGraph.Header.Identity.ManualTotalCents==rest.Manual &&
+                            restGraph.Header.Identity.SectionJson.Length==0,
+                            "Full-rest fixture lost its exact allocation flags.");
                         var restBalance=SqlActQuantityCommand.CaptureFullRest(restGraph,restTotals!,restActs,restCharges);
                         var adjustedRest=SqlActQuantityCommand.CreateFullRestOwnedSchema32(nonce,restGraph,restBalance,
                             Guid.NewGuid(),session,Guid.NewGuid());
@@ -2574,6 +2586,19 @@ internal static class SqlSchema32ActChargeChecks
                             SqlWritePreparation.Read(conn,tx,restPrepared.ExecutionScope,restPrepared.Intent,
                                 admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
                             "Adjusted special full-rest did not admit its exact structural graph.");
+                        if(rest.BySystem || rest.Manual>=0)
+                        {
+                            tx.Save("r04_rest_stale_flags");
+                            using(var driftRest=new SqlCommand(rest.BySystem
+                                ? "UPDATE dbo.acts SET smr_by_system=0 WHERE id=@act"
+                                : "UPDATE dbo.acts SET manual_total_cents=manual_total_cents+1 WHERE id=@act",conn,tx))
+                            {
+                                driftRest.Parameters.Add("@act",SqlDbType.BigInt).Value=historyIds[1];
+                                driftRest.ExecuteNonQuery();
+                            }
+                            Refuse(()=>adjustedRest.ApplyAndRecord(conn,tx,adjustedRest.Intent));
+                            tx.Rollback("r04_rest_stale_flags");
+                        }
                         var restResult=adjustedRest.ApplyAndRecord(conn,tx,adjustedRest.Intent);
                         var restAfter=SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
                             [anchor.Id],fullFormulaScope:true,expectedGrossAdjustmentCents:137);
