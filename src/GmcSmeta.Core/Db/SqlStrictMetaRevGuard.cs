@@ -23,12 +23,14 @@ internal sealed class SqlStrictMetaRevGuard : IObserver<DiagnosticListener>,
     private readonly ConcurrentBag<IDisposable> subscriptions = new();
     private readonly IDisposable all;
     private readonly object reportGate = new();
+    private readonly Action<BlockReport>? notifyBlocked;
     internal string ReportPath { get; }
 
-    private SqlStrictMetaRevGuard(string connection, string nonce)
+    private SqlStrictMetaRevGuard(string connection, string nonce, Action<BlockReport>? notifyBlocked)
     {
         this.connection = connection;
         this.nonce = nonce;
+        this.notifyBlocked = notifyBlocked;
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "GMC-Smeta-Demo", "CSharp", "owned-s01-reports", nonce);
         Directory.CreateDirectory(root);
@@ -36,10 +38,10 @@ internal sealed class SqlStrictMetaRevGuard : IObserver<DiagnosticListener>,
         all = DiagnosticListener.AllListeners.Subscribe(this);
     }
 
-    internal static SqlStrictMetaRevGuard BeginOwned(string connection, string nonce)
+    internal static SqlStrictMetaRevGuard BeginOwned(string connection, string nonce, Action<BlockReport>? notifyBlocked = null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, nonce);
-        return new SqlStrictMetaRevGuard(connection, nonce);
+        return new SqlStrictMetaRevGuard(connection, nonce, notifyBlocked);
     }
 
     public void OnNext(DiagnosticListener listener)
@@ -72,6 +74,9 @@ internal sealed class SqlStrictMetaRevGuard : IObserver<DiagnosticListener>,
         {
             var report = CaptureReport(ex.Data["S01Reason"] as string ?? "unclassified-sql");
             lock (reportGate) File.AppendAllText(ReportPath, JsonSerializer.Serialize(report) + Environment.NewLine);
+            // UI notification is best effort; never turn a blocked SQL command into an allowed one.
+            try { notifyBlocked?.Invoke(report); }
+            catch (Exception) { }
             throw new InvalidOperationException(Error + " ID=" + report.Id + "; " + report.Site + "; отчёт: " + ReportPath);
         }
     }
