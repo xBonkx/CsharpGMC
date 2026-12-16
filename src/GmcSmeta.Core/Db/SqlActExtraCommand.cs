@@ -109,11 +109,13 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             (action!=Action.Quantity || quantityTarget!=positionId || original.ProtectedDeletion is null ||
                 original.LinkedDeletionTarget.HasValue || original.ProtectedEditTarget.HasValue))
             throw new SqlWriteDependencyException("Оригинал связан с положительным объёмом другой доппозиции.");
-        // A selected deletion in an adjusted positional special form uses the
-        // same exact gross/tag witness and positional work recalculation.
-        var adjustedPositionalDeletion=action==Action.Delete && original.LinkedDeletionTarget==positionId &&
-            original.Header.Identity.SpecialForm is not null && original.Header.Identity.SmrMode=="pos";
-        if((original.Header.Identity.GrossAdjustmentCents!=0 && !adjustedPositionalDeletion || original.Header.Identity.SectionJson.Length!=0 ||
+        // Selected deletion reuses the exact gross/tag witness. Only pos
+        // recalculates stored SMR; supported manual modes keep native amounts.
+        var adjustedDeletion=action==Action.Delete && original.LinkedDeletionTarget==positionId &&
+            original.Header.Identity.SpecialForm is not null &&
+            (original.Header.Identity.SmrMode=="pos" ||
+                SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,original.Header.Identity.SmrMode));
+        if((original.Header.Identity.GrossAdjustmentCents!=0 && !adjustedDeletion || original.Header.Identity.SectionJson.Length!=0 ||
             original.Header.Identity.SmrBySystem || original.Header.Identity.ManualTotalCents!=-1 ||
             original.Header.ExtraFinancialStorageDigest is not null) &&
             (original.ProtectedEditTarget!=positionId || action is not (Action.Edit or Action.Move or Action.UndoClone)))
@@ -719,7 +721,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             allowAdjustedSpecialForms:(protectedEditTarget.HasValue || linkedDeletionTarget.HasValue) && expectedGrossAdjustmentCents!=0,
             allowExtraFinancialMetadata:protectedEditTarget.HasValue).Single();
         if(expectedGrossAdjustmentCents!=0 && (h.Identity.SpecialForm is null ||
-                !protectedEditTarget.HasValue && h.Identity.SmrMode!="pos") ||
+                !protectedEditTarget.HasValue && h.Identity.SmrMode!="pos" &&
+                    !SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,h.Identity.SmrMode)) ||
             !protectedEditTarget.HasValue && (h.Identity.SectionJson.Length!=0 ||
                 h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1))
             throw new SqlWriteDependencyException("Доппозиции с ручным итогом, корректировкой или разбивкой требуют оригинала редактирования.");

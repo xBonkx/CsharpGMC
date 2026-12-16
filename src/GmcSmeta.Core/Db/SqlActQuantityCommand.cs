@@ -1100,10 +1100,14 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var plannedExtras=extraUpdates.Length==0 ? null : SqlActExtraCommand.BuildFormulaPlan(
             original.EvidenceExtras.Select(l=>l.NativeLine).ToArray(),sources,extraUpdates,
             original.LinkedExtraEvidence??throw new SqlWriteDependencyException("Missing linked extra evidence."));
-        // Preserve the structural boundary of the previously admitted scopes:
-        // a source edit deleting an extra would need R04's ID restoration.
+        // Allow the selected zero in the reviewed adjusted special graph,
+        // not structural collateral from a positive or ordinary-source edit.
+        // Manual allocations, metadata and stage remain separate scopes.
+        var selectedAdjustedDeletion=original.Header.Identity.SpecialForm is not null &&
+            original.SpecialWork is not null && edits.Count==1 && edits[0].Qty<=0.000001m &&
+            plannedExtras?.Edits.Any(edit=>edit.Position.Id==edits[0].PositionId && edit.AfterLine is null)==true;
         if((original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage ||
-                original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!="pos") &&
+                original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!="pos" && !selectedAdjustedDeletion) &&
             plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
             throw new SqlWriteDependencyException("Удаление доппозиции при корректировке требует отдельного структурного маршрута.");
         if(plannedExtras is not null) changes.AddRange(plannedExtras.Changes());

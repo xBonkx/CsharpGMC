@@ -227,11 +227,12 @@ public partial class ActsEditorView
         // section only when the corresponding modal command is requested.
         var extraAdapter=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind);
         // A special form already owns its complete native line, tag and DS graph.
-        // An adjusted positional special form has the same exact native
-        // gross/tag/DS and work witness. Keep other adjusted forms excluded.
+        // Reviewed adjusted special forms use the same exact native
+        // gross/tag/DS and work witness for positional and stored SMR modes.
         var extraDeletion=extraAdapter && (extraGrossAdjustment==0 ||
             graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null,
-                Header.Identity.SmrMode:"pos",Header.Identity.GrossAdjustmentCents:not 0L,
+                Header.Identity.SmrMode:"pos" or "sum" or "percent" or "systems",
+                Header.Identity.GrossAdjustmentCents:not 0L,
                 HasManualFinancialSettings:false}) &&
             (sheet.Form.Length==0 || graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null}) &&
             !details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
