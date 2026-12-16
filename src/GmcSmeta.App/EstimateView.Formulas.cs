@@ -73,17 +73,30 @@ public partial class EstimateView
                 if (!TryGetDisplayedFormulaNumber(ids[i], field, out var original)) return;
                 originals[i] = original;
             }
+            var generation = _formulaEditGeneration;
+            var connection = _sqlConnectionString;
+            var contract = _contractId;
+            var session = _scopedSession;
+            bool ScopedActivationCurrent() =>
+                generation == _formulaEditGeneration && _formulaWasScoped &&
+                nonce == _scopedReadNonce && connection == _sqlConnectionString &&
+                contract == _contractId && session == _scopedSession &&
+                ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(row, e.Row.Item) &&
+                ReferenceEquals(editor, FindTextBox(e.EditingElement)) && CanEditScopedCell(row, field);
             // Typed activation already contains the user's replacement input.
             // Otherwise a single cell starts from native formula/NULL/FLOAT evidence.
             var preserveUntouched = e.EditingEventArgs is not TextCompositionEventArgs;
             var displayInput = editor.Text;
             if (preserveUntouched && !row.IsGroup)
             {
+                // Text and selection callbacks can close or replace this edit.
                 editor.SetCurrentValue(TextBox.TextProperty, originals[0].InputText);
+                if (!ScopedActivationCurrent()) return;
                 editor.SelectAll();
+                if (!ScopedActivationCurrent()) return;
             }
-            _scopedFormulaEdit = new(row, e.Column, editor, nonce, _sqlConnectionString, _contractId,
-                _scopedSession, cursor, ids, originals, editor.Text, displayInput, preserveUntouched);
+            _scopedFormulaEdit = new(row, e.Column, editor, nonce, connection, contract,
+                session, cursor, ids, originals, editor.Text, displayInput, preserveUntouched);
             editor.Unloaded += EstimateFormula_Unloaded;
         }
         // Group editors already accept ordinary arithmetic through the shared

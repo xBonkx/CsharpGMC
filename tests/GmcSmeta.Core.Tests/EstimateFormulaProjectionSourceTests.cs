@@ -66,6 +66,27 @@ public sealed class EstimateFormulaProjectionSourceTests
     }
 
     [Fact]
+    public void ScopedNativeEditorActivationDoesNotPublishAfterSynchronousInvalidation()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Formulas.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Formulas.cs"));
+        var activation = code[code.IndexOf("private void BeginEstimateFormulaEdit(", StringComparison.Ordinal)..
+            code.IndexOf("private void EstimateFormula_PreviewTextInput(", StringComparison.Ordinal)];
+        var text = activation.IndexOf("editor.SetCurrentValue(TextBox.TextProperty, originals[0].InputText);", StringComparison.Ordinal);
+        var select = activation.IndexOf("editor.SelectAll();", StringComparison.Ordinal);
+        var publish = activation.IndexOf("_scopedFormulaEdit = new(", StringComparison.Ordinal);
+        const string guard = "if (!ScopedActivationCurrent()) return;";
+        Assert.True(text >= 0 && select > text && publish > select);
+        Assert.Contains(guard, activation[text..select]);
+        Assert.Contains(guard, activation[select..publish]);
+        Assert.Contains("generation == _formulaEditGeneration", activation[..text]);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", activation[..text]);
+    }
+
+    [Fact]
     public void FormulaAdornerReusesFrozenPaletteAndSkipsUnchangedReferences()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
