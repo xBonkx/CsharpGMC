@@ -40,7 +40,14 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("CanRead() && ScopedExtraEditRowAvailable(hit)",code);
         Assert.Contains("if(!ScopedExtraEditCanSubmit) return;",method);
         Assert.Contains("SqlActExtraCommand { IsDeletion:true }=>ScopedExtraDeleteCanSubmit",scoped);
-        Assert.Contains("var extras=extraDeletion && (graph is not null",scoped);
+        Assert.Contains("var extras=extraDeletion && extraFormulas",scoped);
+        Assert.Contains("var extraDeletion=extraAdapter && sheet.Form.Length==0 && extraGrossAdjustment==0",scoped);
+        Assert.Contains("!details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson)",scoped);
+        Assert.Contains("extraEditHeader=graph is { } captured",scoped);
+        Assert.Contains("expectedGrossAdjustmentCents:displayedExtraHeader?.Identity.GrossAdjustmentCents??0L",scoped);
+        Assert.Contains("!ReferenceEquals(_scopedInputs?.ExtraEditHeader,displayedExtraHeader)",scoped);
+        Assert.Contains("!displayedExtraHeader.Identity.SameNative(basis.Header.Identity)",scoped);
+        Assert.Contains("!displayedExtraHeader.Value.Equals(basis.Header.Value)",scoped);
         Assert.Contains("SelectedPositionStates(rows).Where(row=>row.LineQty!=0m)",scoped);
         Assert.Contains("KsBatchQuantities.Clear(SelectedPositionStates(selection)).SequenceEqual(edits)",scoped);
         Assert.Contains("var scopedStates=SelectedPositionStates(scopedSelection)",code);
