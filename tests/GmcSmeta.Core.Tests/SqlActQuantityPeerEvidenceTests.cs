@@ -243,12 +243,13 @@ public sealed class SqlActQuantityPeerEvidenceTests
         var apply=source.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal);
         Assert.True(apply>=0);
         var route=source[apply..];
-        var charges=route.IndexOf("SqlActChargeCommand.ApplySelected(conn,tx,fullRest.Charges,intent)",StringComparison.Ordinal);
-        var chargeOnly=route.IndexOf("if(!wroteQuantity && !chargeChanges.Any",StringComparison.Ordinal);
+        var charges=route.IndexOf("SqlActChargeCommand.ApplySelected(conn,tx,fullRest.Charges,intent,",StringComparison.Ordinal);
+        var chargeOnly=route.IndexOf("if(!wroteQuantity && !chargeChanges.Any(change=>!change.Before.Equals(change.After)) && !recordReceipt)",StringComparison.Ordinal);
         var audit=route.IndexOf("SqlServerActs.LogQuantityBatch(conn,tx",StringComparison.Ordinal);
+        var journal=route.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent",StringComparison.Ordinal);
         var proof=route.IndexOf("RequireFullRestMoney(current.RestMoneyDigest,after.RestMoneyDigest)",StringComparison.Ordinal);
         var receipt=route.IndexOf("return Receipt(intent,current,after",StringComparison.Ordinal);
-        Assert.True(charges>=0 && chargeOnly>charges && audit>chargeOnly && proof>audit && receipt>proof);
+        Assert.True(charges>=0 && chargeOnly>charges && audit>chargeOnly && journal>audit && proof>journal && receipt>proof);
         Assert.Contains("if(wroteQuantity)\n            SqlServerActs.LogQuantityBatch",route);
     }
 
