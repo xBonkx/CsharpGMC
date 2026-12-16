@@ -107,15 +107,24 @@ public partial class EstimateView
         if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input, out var choice))
             throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
         SqlCostGroupOriginal.SupplierTransition? transition = null;
-        var explicitRoot = _materialsMode == "sup_same" && groups.Count == 0 && ids.Length == 1 &&
-            basis.Originals[ids[0]] is { NativeParentId: null, LegalOwner: null }
+        var explicitRoot = _materialsMode == "sup_same" && groups.Count == 0 && ids.Length > 0 &&
+            ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null })
                 ? _materialsById[ids[0]] : null;
+        if (explicitRoot is { } first)
+        {
+            var explicitKey = MaterialsMerge.IdentityKey(first.Name, first.Unit);
+            // Expanded rows can select a subset of one source group. A
+            // different key or supplier is not the same two-group transition.
+            if (ids.Any(id => MaterialsMerge.IdentityKey(_materialsById[id].Name, _materialsById[id].Unit) != explicitKey ||
+                !string.Equals(_materialsById[id].Supplier, first.Supplier, StringComparison.Ordinal)))
+                explicitRoot = null;
+        }
         if (_materialsMode == "sup_same" && (groups.Count != 0 || explicitRoot is not null))
         {
             if (_materialsSupplierPublication is not null)
                 throw new SqlWriteDependencyException("Дождитесь сверки предыдущей смены группы.");
-            // A merged selection still requires the entire group. A single
-            // explicit root may move without moving its old or new peers.
+            // A merged selection still requires the entire group. Explicit
+            // roots from one source group may move without moving its peers.
             if (explicitRoot is null && (groups.Count != 1 ||
                 ScopedMaterialsSupplierTargets(groups[0], basis.Cursor) is not { } selected ||
                 !selected.SequenceEqual(ids)))
@@ -141,7 +150,8 @@ public partial class EstimateView
                         throw new SqlWriteDependencyException("Не подтверждены точные исходные строки обеих групп.");
                     return original;
                 }).ToArray();
-            transition = SqlCostGroupOriginal.SupplierTransition.Create(peers, ids.ToHashSet(), source, choice);
+            transition = SqlCostGroupOriginal.SupplierTransition.Create(peers, ids.ToHashSet(), source, choice,
+                allowPartialSource: explicitRoot is not null);
         }
         IEnumerable<(string Name, string Unit)> keys = transition is null ? groups.Select(group => (group.Name, group.Unit)) : [];
         var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,

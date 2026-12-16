@@ -266,7 +266,7 @@ public sealed class SqlCostGroupOriginal
         }
 
         internal static SupplierTransition Create(IReadOnlyList<SqlProcurementFieldOriginal> rows,
-            IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired)
+            IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired, bool allowPartialSource = false)
         {
             if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
                 changed.Count == 0 || rows.Select(r => r.PositionId).Distinct().Count() != rows.Count)
@@ -282,11 +282,12 @@ public sealed class SqlCostGroupOriginal
                 return new Member(r.PositionId, r.Identity.SystemId, r.ProcurementId, name, unit,
                     r.Value.Value is long id ? id : null, r.SupplierName ?? "");
             }).ToArray();
-            return Create(first.ContractId, first.Identity.ObjectId, first.ProtocolEpoch, members, changed, source, desired);
+            return Create(first.ContractId, first.Identity.ObjectId, first.ProtocolEpoch, members, changed, source, desired,
+                allowPartialSource);
         }
 
         internal static SupplierTransition Create(long contract, long owner, Guid epoch, Member[] rows,
-            IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired)
+            IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired, bool allowPartialSource = false)
         {
             if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
                 changed.Count == 0 || contract <= 0 || owner <= 0 || epoch == Guid.Empty ||
@@ -300,7 +301,8 @@ public sealed class SqlCostGroupOriginal
                     r.Name.Length > MaxKeyChars || r.Unit.Length > MaxKeyChars || r.Supplier.Length > MaxKeyChars ||
                     (r.Supplier.Length == 0 ? r.SupplierId.HasValue : r.SupplierId is not > 0) ||
                     MaterialsMerge.IdentityKey(r.Name, r.Unit) != key || !suppliers.Contains(r.Supplier) ||
-                    (changed.Contains(r.Id) ? r.Supplier != source : changed.Count > 1 && r.Supplier == source)) ||
+                    (changed.Contains(r.Id) ? r.Supplier != source :
+                        !allowPartialSource && changed.Count > 1 && r.Supplier == source)) ||
                 rows.Count(r => changed.Contains(r.Id)) != changed.Count ||
                 rows.GroupBy(r => r.Supplier).Any(g => g.Select(r => r.SupplierId).Distinct().Count() != 1) ||
                 rows.Any(r => r.Supplier == target && r.SupplierId != desired?.Id))
