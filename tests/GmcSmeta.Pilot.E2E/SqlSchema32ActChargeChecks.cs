@@ -3061,13 +3061,13 @@ internal static class SqlSchema32ActChargeChecks
         ExtraApplied(sharedPrice.CreateInverse(session,sharedPriceAck,Guid.NewGuid()));
         ExtraApplied(SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),sharedId,4.125000123456m,
             Guid.NewGuid(),session,"=4.125000123456"));
-        void SharedCloneDependency(string sql)
+        void SharedCloneDependency(string sql,long? positionId=null)
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
             using var cmd=new SqlCommand(sql,conn,tx);
-            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
+            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=positionId??sharedId;
             cmd.ExecuteNonQuery();
             tx.Commit();
         }
@@ -3108,8 +3108,21 @@ internal static class SqlSchema32ActChargeChecks
                 c.After.Equals(SqlWriteValue.From(cloneLine.Qty))) &&
             ExtraWrite(staleClone).State==SqlWriteExecutionState.Rejected,
             "Copy-on-write damaged historic extra, rounded its native quantity or accepted a stale clone.");
-        Refuse(()=>sharedClone.CreateInverse(peer,sharedCloneAck,Guid.NewGuid()));
+        var foreignCloneUndoRefused=false;
+        try { _=sharedClone.CreateInverse(peer,sharedCloneAck,Guid.NewGuid()); }
+        catch(InvalidOperationException) { foreignCloneUndoRefused=true; }
+        Check(foreignCloneUndoRefused,"Another session could undo the shared clone.");
         var undoClone=sharedClone.CreateInverse(session,sharedCloneAck,Guid.NewGuid());
+        SharedCloneDependency("INSERT dbo.procurement(position_id,note) VALUES(@pos,N'keep new clone link');",privateId);
+        var withNewLink=ProtectedEditBasis(sharedId);
+        Check(ExtraWrite(undoClone).State==SqlWriteExecutionState.Rejected &&
+            ProtectedEditBasis(sharedId).Digest==withNewLink.Digest,
+            "Shared clone inverse deleted a new protected link.");
+        SharedCloneDependency("DELETE FROM dbo.procurement WHERE position_id=@pos AND note=N'keep new clone link';",privateId);
+        Check(ProtectedEditBasis(sharedId).Digest==privateAfter.Digest,"Clone fixture did not restore the postimage.");
+        // A rejected operation is fenced; construct a new own inverse from
+        // the unchanged confirmed original, not from a new external snapshot.
+        undoClone=sharedClone.CreateInverse(session,sharedCloneAck,Guid.NewGuid());
         var undoCloneAck=ExtraApplied(undoClone);
         Check(ProtectedEditBasis(sharedId).Digest==cloneBasis.Digest &&
             MatchesActReceipt(undoClone,undoClone.Intent,undoCloneAck,linked[1],extraActId) &&
