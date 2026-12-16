@@ -252,7 +252,6 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             : new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport,SqlActChargeField.Smr};
         var selected=charges.Take(expected.Length+1).OrderBy(c=>c.Field).ToArray();
         if(!graph.FullFormulaScope || h.Identity.SectionJson.Length!=0 || totals.Id!=h.Identity.ContractId ||
-            (graph.HasManualFinancialSettings && graph.LinkedExtraEvidence is not null) ||
             graph.AllowExtraFinancialMetadata || graph.AllowChildStage ||
             acts.Count>MaxFullRestActRates || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
             acts.Select(a=>a.Id).Distinct().Count()!=acts.Count || acts.Count(a=>a.Id==h.ActId)!=1 ||
@@ -1104,10 +1103,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // The legacy formula plan also deletes dependent extras when a
         // positive or ordinary-source edit computes zero. The same native
         // evidence, terminal readback and history barrier cover that result.
-        // Adjusted special non-pos full-rest uses the same exact charge CAS,
-        // native gross/tag/DS and terminal graph proof. Manual allocation,
-        // financial metadata and child-stage full-rest remain separate.
-        if(allowEmpty && (original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage) &&
+        // As in SaveQuantityBatchCore, only nonempty manual section allocation
+        // blocks the charge batch. The stored manual total and automatic
+        // SMR-by-system flag are exact header dependencies, not batch outputs.
+        // Financial metadata and child-stage full-rest remain separate.
+        if(allowEmpty && (original.Header.Identity.SectionJson.Length!=0 || original.AllowExtraFinancialMetadata || original.AllowChildStage) &&
             plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
             throw new SqlWriteDependencyException("Удаление доппозиции при полном закрытии требует отдельного финансового маршрута.");
         if(plannedExtras is not null) changes.AddRange(plannedExtras.Changes());
