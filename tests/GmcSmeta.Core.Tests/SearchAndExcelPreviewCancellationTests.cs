@@ -65,9 +65,22 @@ public sealed class SearchAndExcelPreviewCancellationTests
         var ui = Source("GmcSmeta.App/WorkspaceQueryWindows.cs");
         Assert.Contains("if (_closed || !request.IsCurrent) return;\n            if (!CheckContext()) return;", ui);
         Assert.Contains("if (!CheckContext() || _searchRequest.IsPending", ui);
+        var search = ui[ui.IndexOf("private async Task SearchAsync()", StringComparison.Ordinal)..
+            ui.IndexOf("private void OpenSelected()", StringComparison.Ordinal)];
+        var gate = search.IndexOf("await _searchGate.WaitAsync(ct)", StringComparison.Ordinal);
+        var capture = search.IndexOf("var live = _liveSearchCursor?.Invoke();", StringComparison.Ordinal);
+        var dispatch = search.IndexOf("await SqlServerWorkspaceNavigation.SearchOwnedAsync(", StringComparison.Ordinal);
+        var latest = search.IndexOf("_liveSearchCursor?.Invoke() is not { IsPartial: false } latest", StringComparison.Ordinal);
+        var proof = search.IndexOf("!cursor.IsCompletedContinuationOf(latest)", StringComparison.Ordinal);
+        var publish = search.IndexOf("SearchCursor = cursor;", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && gate < capture && capture < dispatch && dispatch < latest && latest < proof && proof < publish);
+        Assert.Contains("if (live.IsCompletedContinuationOf(cursor)) cursor = live;", search);
+        Assert.Contains("else if (!cursor.IsCompletedContinuationOf(live))", search);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(previous)", search);
         var shell = Source("GmcSmeta.App/MainWindow.Navigation.cs");
         Assert.Contains("DocumentFileRouteCurrent(route) &&", shell);
         Assert.Contains("ReferenceEquals(PageHost.Content, host) &&", shell);
+        Assert.Contains("Current, () => Current() ? ScopedShellCursor : null)", shell);
         Assert.Contains("ReloadNavigationDataAsync(Current, dialog.SearchCursor)", shell);
         Assert.Contains("Workspace.ReadOwnedNavigationAsync(connection, nonce, token, displayed)", shell);
         Assert.Contains("contextCurrent?.Invoke() == false || nonce != ScopedShellNonce", shell);
