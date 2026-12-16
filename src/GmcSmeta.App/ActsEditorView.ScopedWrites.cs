@@ -64,13 +64,13 @@ public partial class ActsEditorView
     private bool ScopedExtraRowAvailable(KsRowVm row) => ScopedExtraDeleteCanSubmit &&
         row.OutOfKp && row.InAct && !row.IsSection;
 
-    // The full positional graph already owns exact extra quantities, peer lines,
-    // the special-form financial header and terminal DS/SMR proof. Do not
+    // The full special-form graph owns exact extra quantities, peer lines,
+    // the financial header and terminal DS/charge proof. Do not
     // grant the narrow extra add/delete writer merely to edit a quantity.
     private bool ScopedExtraQuantityRowAvailable(KsRowVm row) => ScopedExtraRowAvailable(row) ||
         ScopedExtraEditCanSubmit && row.OutOfKp && row.InAct && !row.IsSection &&
         _scopedInputs?.FormulaGraph is {FullFormulaScope:true,SpecialWork:not null} graph &&
-        graph.Header.Identity.SpecialForm is not null && graph.Header.Identity.SmrMode=="pos" &&
+        graph.Header.Identity.SpecialForm is not null &&
         graph.Header.Identity.SectionJson.Length==0 && !graph.Header.Identity.SmrBySystem &&
         graph.Header.Identity.ManualTotalCents==-1 &&
         graph.FixedExtras.Any(line=>line.PositionId==row.PositionId);
