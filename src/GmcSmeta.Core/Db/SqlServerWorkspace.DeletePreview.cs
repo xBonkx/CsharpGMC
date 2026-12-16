@@ -213,10 +213,22 @@ public static partial class SqlServerWorkspace
         // sp_executesql scope of Execute; later commands must see the table.
         using (var create = new SqlCommand("""
             CREATE TABLE #contract_delete_keys (kind tinyint NOT NULL, id bigint NOT NULL, PRIMARY KEY (kind,id));
+            SELECT TOP (0) id+CONVERT(bigint,0) AS id,item_id,
+                CONVERT(binary(8),price) AS price_bits,CONVERT(binary(8),purchase_price) AS purchase_bits,
+                DATALENGTH([date]) AS date_length,CONVERT(varbinary(max),[date]) AS date_bytes,created_at
+            INTO #contract_delete_price_history FROM dbo.price_history;
+            CREATE UNIQUE CLUSTERED INDEX ix_contract_delete_price_history ON #contract_delete_price_history(id);
             """, conn, tx))
             create.ExecuteNonQuery();
 
         Execute(conn, tx, """
+            -- Legacy detaches these rows; preserve their original payload even
+            -- if the trash or audit trigger runs before the UPDATE.
+            INSERT #contract_delete_price_history
+              SELECT id,item_id,CONVERT(binary(8),price),CONVERT(binary(8),purchase_price),
+                     DATALENGTH([date]),CONVERT(varbinary(max),[date]),created_at
+              FROM dbo.price_history WHERE contract_id=@id;
+
             INSERT #contract_delete_keys (kind,id)
               SELECT 1,id FROM dbo.systems WHERE contract_id=@id
               UNION ALL SELECT 3,id FROM dbo.acts WHERE contract_id=@id
@@ -255,6 +267,14 @@ public static partial class SqlServerWorkspace
                   AND NOT EXISTS(SELECT 1 FROM dbo.attachments WHERE contract_id=@id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.spec_revisions WHERE contract_id=@id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.price_history WHERE contract_id=@id)
+                  AND NOT EXISTS(
+                    SELECT id,item_id,price_bits,purchase_bits,date_length,date_bytes,created_at
+                    FROM #contract_delete_price_history
+                    EXCEPT
+                    SELECT h.id,h.item_id,CONVERT(binary(8),h.price),CONVERT(binary(8),h.purchase_price),
+                           DATALENGTH(h.[date]),CONVERT(varbinary(max),h.[date]),h.created_at
+                    FROM #contract_delete_price_history k JOIN dbo.price_history h ON h.id=k.id
+                    WHERE h.contract_id IS NULL)
                   AND NOT EXISTS(
                     SELECT 1 FROM #contract_delete_keys k JOIN dbo.systems r ON r.id=k.id WHERE k.kind=1
                     UNION ALL SELECT 1 FROM #contract_delete_keys k JOIN dbo.positions r ON r.id=k.id WHERE k.kind=2

@@ -407,33 +407,39 @@ public static partial class SqlServerProcurement
         public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
         public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
-            ApplyWithSurvivorProof(conn, tx, intent, out _);
+            throw new InvalidOperationException("Extra deletion requires terminal journal proof.");
 
-        internal SqlWriteReceipt ApplyWithSurvivorProof(SqlConnection conn, SqlTransaction tx,
-            SqlWriteIntent intent, out string? survivorAmounts)
+        internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
         {
             RequireIntent(intent);
             var contract = checked((int)identity.ContractId);
             RequireExtraDeleteNoCascades(conn, tx);
+            // Accept earlier disjoint amount changes; compare this transaction's
+            // locked, pre-DML survivors, not the previously displayed amounts.
+            var excluded = ids.ToHashSet();
             if (ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner ||
                 !InspectExtras(conn, tx, contract, plan.Select(p => p.Decision.PositionId).ToArray()).SequenceEqual(plan) ||
                 ReadExtraDeleteProof(conn, tx, contract, plan, default, procurementIds).Digest != proof ||
-                !ReadExtraOrders(conn, tx, contract, systems, default, ids.ToHashSet(), out survivorAmounts)
+                !ReadExtraOrders(conn, tx, contract, systems, default, excluded, out var survivorAmounts)
                     .SequenceEqual(originalOrders) ||
-                !MatchesSignedHistory(conn, tx, contract))
+                survivorAmounts is null || !MatchesSignedHistory(conn, tx, contract))
                 throw new SqlWriteDependencyException("Исходные строки, связи или порядок изменились. Удаление отменено целиком.");
             ApplyExtraDeletion(conn, tx, contract, plan, procurementIds);
-            return new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+            var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+            SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            VerifyTerminalDeletion(conn, tx, excluded, survivorAmounts);
+            return receipt;
         }
 
         // Only on a new operation, after journal INSERT and under the same
         // transaction/scope. Reconciling an already applied operation must not
         // depend on later mutations of the procurement list.
-        internal void VerifyTerminalDeletion(SqlConnection conn, SqlTransaction tx, string? survivorAmounts = null)
+        private void VerifyTerminalDeletion(SqlConnection conn, SqlTransaction tx, HashSet<long> excluded,
+            string survivorAmounts)
         {
             var contract = checked((int)identity.ContractId);
             if (ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner ||
-                !ReadExtraOrders(conn, tx, contract, systems, default, survivorAmounts is null ? null : ids.ToHashSet(),
+                !ReadExtraOrders(conn, tx, contract, systems, default, excluded,
                     out var actualSurvivorAmounts).SequenceEqual(expectedOrders) ||
                 !string.Equals(survivorAmounts, actualSurvivorAmounts, StringComparison.Ordinal) ||
                 !ExtraDeletionAbsent(conn, tx, ids, default, procurementIds) ||

@@ -1731,9 +1731,37 @@ internal static class SqlSchema32ActChargeChecks
             !staleLegalGroup.PrepareScope(staleLegalGroup.Intent).ConflictsWith(delayedCharge.PrepareScope(delayedCharge.Intent)) &&
             GroupWrite(staleLegalGroup).State==SqlWriteExecutionState.Rejected,"Stale KS-3 confirmation overwrote a peer.");
         Applied(groupPeer.CreateInverse(peer,groupPeerAck,Guid.NewGuid()));
-        var orderGroup=GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Order,"1",
+        var orderOriginal=GroupBasis(linked[0]);
+        var orderGroup=GroupEdit(orderOriginal,SqlServerKsExplicitGroups.GroupOperation.Order,"1",
             members.Reverse().ToArray(),session);
+        using(var groupConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var groupTx=groupConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(groupConn,groupTx,nonce);
+            var prepared=SqlWriteExecutor.Prepare(orderGroup.Intent,orderGroup);
+            var prior=SqlWritePreparation.Read(groupConn,groupTx,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Group order fault requires exact admission.");
+            var key=SqlServerKsExplicitGroups.OrderKey(orderOriginal.AgreementId);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_ks_group_order_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.meta SET [value]=[value]+N' ' WHERE [key]=N'{key}';
+                END;
+                """,groupConn,groupTx);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=orderGroup.ApplyAndRecord(groupConn,groupTx,orderGroup.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Запись КС-3 не совпала с подтверждённым изменением.")
+            { refused=true; }
+            finally { groupTx.Rollback(); }
+            Check(refused,"Group order accepted changed raw order after its journal.");
+        }
+        Check(SqlServerKsContractScope.MatchesGroupWrite(orderOriginal.Scope,GroupBasis(linked[0]).Scope),
+            "Rejected journal-trigger group order changed the legal scope.");
         var orderAck=GroupApplied(orderGroup);
+        Check(!orderAck.AlreadyRecorded,"Rejected group order left a committed receipt.");
         var orderedBasis=GroupBasis(linked[0]);
         Check(orderGroup.MatchesReadback(session,orderAck,orderedBasis) &&
             GroupWrite(orderGroup).AlreadyRecorded &&
