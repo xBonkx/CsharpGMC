@@ -451,6 +451,63 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                     throw new InvalidOperationException("Child-stage graph quantity was not confirmed.");
                 return result;
             }
+            // Reuse the owned rollback-only Pilot transaction and terminal graph
+            // dispatch. A positive source edit can compute an extra's quantity
+            // to zero; known purchase references retain the position at zero.
+            void VerifyClear(bool retained,bool source)
+            {
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+                using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                SqlActQuantityCommand.Original Graph()=>SqlActQuantityCommand.Read(conn,tx,annex,act,[position],
+                    fullFormulaScope:true,extraTargets:[extra],tryExtraFinancialMetadata:true);
+                SqlWriteReceipt ExecuteGraph(SqlActQuantityCommand command)
+                {
+                    var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                    if(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                        admitMissing:true,schema32FixtureNonce:nonce).State!=SqlWriteJournalState.NotRecorded ||
+                        !command.RequiresTerminalGraph)
+                        throw new InvalidOperationException("Expected exact terminal child-stage graph admission.");
+                    return command.ApplyAndRecord(conn,tx,command.Intent);
+                }
+                try
+                {
+                    if(source)
+                    {
+                        var linked=SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,Graph(),Guid.NewGuid(),session,
+                            [new SqlServerActs.ActQuantityEdit(extra,2m,$"3-@{position}",false)],Guid.NewGuid());
+                        _=ExecuteGraph(linked);
+                    }
+                    var clear=SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,Graph(),Guid.NewGuid(),session,
+                        [new SqlServerActs.ActQuantityEdit(source?position:extra,source?3m:0m,"",false)],Guid.NewGuid());
+                    if(!clear.IsStructural)
+                        throw new InvalidOperationException("Dependent zero lost structural history barrier.");
+                    var receipt=ExecuteGraph(clear);
+                    if(!receipt.Changes.Any(change=>change.Target.Entity==SqlWriteEntity.ActLine &&
+                        change.Target.Id==line && change.Target.Field=="line_exists" &&
+                        change.After.Equals(SqlWriteValue.From(false))))
+                        throw new InvalidOperationException("Child-stage clear omitted the deleted line.");
+                    using var read=new SqlCommand("""
+                        SELECT (SELECT COUNT_BIG(*) FROM dbo.act_lines WHERE id=@line),
+                               (SELECT COUNT_BIG(*) FROM dbo.positions WHERE id=@extra),
+                               (SELECT COUNT_BIG(*) FROM dbo.positions WHERE id=@extra AND qty=0),
+                               (SELECT COUNT_BIG(*) FROM dbo.procurement WHERE position_id=@extra),
+                               (SELECT qty FROM dbo.act_lines WHERE act_id=@act AND position_id=@source);
+                        """,conn,tx);
+                    read.Parameters.Add("@line",SqlDbType.BigInt).Value=line;
+                    read.Parameters.Add("@extra",SqlDbType.BigInt).Value=extra;
+                    read.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+                    read.Parameters.Add("@source",SqlDbType.BigInt).Value=position;
+                    using var reader=read.ExecuteReader();
+                    var expected=retained?1L:0L;
+                    if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=0L ||
+                        SqlInteger.ReadInt64(reader,1)!=expected || SqlInteger.ReadInt64(reader,2)!=expected ||
+                        SqlInteger.ReadInt64(reader,3)!=expected || reader.GetDouble(4)!=(source?3d:1d) ||
+                        reader.Read() || reader.NextResult())
+                        throw new InvalidOperationException("Child-stage clear diverged from native cascade.");
+                }
+                finally { tx.Rollback(); }
+            }
             void Refuse(Action attempt)
             {
                 try { attempt(); }
@@ -562,7 +619,10 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                     if(Basis().Digest!=basis.Digest || !stageBefore.SequenceEqual(StageNative()))
                         throw new InvalidOperationException("Child-stage extra quantity redo inverse diverged.");
                 }
-                Refuse(()=>QuantityCommand(0m));
+                VerifyClear(retained:false,source:false);
+                VerifyClear(retained:false,source:true);
+                if(Basis().Digest!=basis.Digest || !stageBefore.SequenceEqual(StageNative()))
+                    throw new InvalidOperationException("Child-stage clear rehearsal escaped rollback.");
 
                 // A retained purchase is not a stage allocation. Reuse the
                 // exact native witness and require its survival through undo.
@@ -599,12 +659,16 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                     _=ApplyQuantity(retainedRedo.CreateInverse(session,retainedRedoAck,Guid.NewGuid()));
                     if(Basis().Digest!=retained.Digest)
                         throw new InvalidOperationException("Retained purchase quantity redo inverse diverged.");
-                    Refuse(()=>QuantityCommand(0m));
+                    VerifyClear(retained:true,source:false);
+                    VerifyClear(retained:true,source:true);
+                    if(Basis().Digest!=retained.Digest || !stageBefore.SequenceEqual(StageNative()))
+                        throw new InvalidOperationException("Retained child-stage clear rehearsal escaped rollback.");
                     // A true stage reference remains unsafe even with a purchase.
                     try
                     {
                         SetStageSource(extra);
                         Refuse(()=>QuantityCommand(3m));
+                        Refuse(()=>QuantityCommand(0m));
                     }
                     finally { SetStageSource(position); }
                 }

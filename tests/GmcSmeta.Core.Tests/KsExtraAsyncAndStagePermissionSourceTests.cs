@@ -126,8 +126,8 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         var method = scoped[start..end];
         Assert.Contains("var linked=parsed.Formula.Contains('@') ||", method);
         Assert.Contains("var graphOnly=!ScopedExtraRowAvailable(row) || sheet.Form.Length!=0 ||",method);
-        Assert.Contains("if(graphOnly && formulaCommand.IsStructural && (!ScopedExtraRowAvailable(row) ||",method);
-        Assert.True(method.IndexOf("if(graphOnly && formulaCommand.IsStructural && (!ScopedExtraRowAvailable(row) ||",StringComparison.Ordinal) <
+        Assert.Contains("if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))",method);
+        Assert.True(method.IndexOf("if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))",StringComparison.Ordinal) <
             method.IndexOf("await BeginScopedActWrite(",StringComparison.Ordinal));
         Assert.Contains("if(graphOnly)\n                throw",method);
         Assert.Contains("if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target)",method);

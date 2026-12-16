@@ -1101,19 +1101,14 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var plannedExtras=extraUpdates.Length==0 ? null : SqlActExtraCommand.BuildFormulaPlan(
             original.EvidenceExtras.Select(l=>l.NativeLine).ToArray(),sources,extraUpdates,
             original.LinkedExtraEvidence??throw new SqlWriteDependencyException("Missing linked extra evidence."));
-        // Extended financial and stage scopes may use the same atomic
-        // clear graph, including mixed selection. Require an actual deleted
-        // explicitly selected extra, not collateral deletion from positive
-        // input, a source-only edit or full-rest.
-        if((original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage ||
+        // The legacy formula plan also deletes dependent extras when a
+        // positive or ordinary-source edit computes zero. The same native
+        // evidence, terminal readback and history barrier cover that result.
+        // Do not widen the separate extended-financial full-rest operation.
+        if(allowEmpty && (original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage ||
                 original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!="pos") &&
             plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
-        {
-            var selectedClears=edits.Where(edit=>edit.Qty<=0.000001m).Select(edit=>edit.PositionId).ToHashSet();
-            if(allowEmpty || selectedClears.Count!=edits.Count ||
-                !plannedExtras.Edits.Any(edit=>edit.AfterLine is null && selectedClears.Contains(edit.Position.Id)))
-                throw new SqlWriteDependencyException("Удаление доппозиции требует явной нулевой правки в этом финансовом графе.");
-        }
+            throw new SqlWriteDependencyException("Удаление доппозиции при полном закрытии требует отдельного финансового маршрута.");
         if(plannedExtras is not null) changes.AddRange(plannedExtras.Changes());
         if(original.Header.Identity.SmrMode=="pos")
         {

@@ -2378,9 +2378,16 @@ internal static class SqlSchema32ActChargeChecks
                     [historyIds[3]],fullFormulaScope:true,expectedGrossAdjustmentCents:scenario.Gross));
             }
             Refuse(()=>SqlActExtraCommand.Delete(nonce,specialBefore,historyIds[3],Guid.NewGuid(),session));
-            if(scenario.Allocated || scenario.Gross!=0 || scenario.Staged)
+            if(scenario.Gross!=0 || scenario.Staged)
                 Refuse(()=>SqlActExtraCommand.Read(conn,tx,historyIds[0],historyIds[1],historyIds[2],
                     linkedDeletionTarget:historyIds[3]));
+            else if(scenario.Allocated)
+            {
+                var allocatedDelete=SqlActExtraCommand.Read(conn,tx,historyIds[0],historyIds[1],historyIds[2],
+                    linkedDeletionTarget:historyIds[3]);
+                Check(SqlActExtraCommand.Delete(nonce,allocatedDelete,historyIds[3],Guid.NewGuid(),session).IsDeletion,
+                    "Exact manual allocation deletion was not admitted.");
+            }
             Refuse(()=>SqlActExtraCommand.Add(nonce,specialBefore,"Forbidden add","шт",1m,1m,Guid.NewGuid(),session));
             Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,specialBefore,historyIds[3],2m,Guid.NewGuid(),session));
             var editSpecial=SqlActExtraCommand.Edit(nonce,specialBefore,historyIds[3],"S1 special edit","шт",24.5m,

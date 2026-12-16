@@ -100,7 +100,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("Header.Identity.SmrBySystem || Header.Identity.ManualTotalCents!=-1",quantity);
         Assert.Contains("original.FixedExtras.Count!=0 && original.HasManualFinancialSettings",quantity);
         Assert.Contains("(graph.HasManualFinancialSettings && graph.LinkedExtraEvidence is not null)",quantity);
-        Assert.Contains("if((original.HasManualFinancialSettings ||",quantity);
+        Assert.Contains("if(allowEmpty && (original.HasManualFinancialSettings ||",quantity);
         Assert.DoesNotContain("Linked extra graph requires ordinary legal financial scope.",quantity);
         Assert.Contains("plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true",quantity);
         var scoped=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
@@ -132,7 +132,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("catch(SqlWriteDependencyException) when(tryExtraFinancialMetadata && !allowExtraFinancialMetadata && !allowChildStage)",quantity);
         Assert.Contains("if(header.ExtraFinancialStorageDigest is null) throw;",quantity);
         Assert.Contains("graph.AllowExtraFinancialMetadata ||",quantity);
-        Assert.Contains("if((original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata ||",quantity);
+        Assert.Contains("if(allowEmpty && (original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata ||",quantity);
         Assert.Contains("allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata",apply);
         Assert.True(apply.IndexOf("afterHeader.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest",StringComparison.Ordinal)>journal);
         Assert.DoesNotContain("ExtraFinancialStorageDigest",quantity[quantity.IndexOf("internal static void RequireDisplayedGraph",StringComparison.Ordinal)..quantity.IndexOf("private static Original CaptureExtraEvidence",StringComparison.Ordinal)]);
@@ -166,19 +166,18 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("graph?.AllowExtraFinancialMetadata!=true && graph?.AllowChildStage!=true",predicate);
         var capture=scoped.IndexOf("SqlActQuantityCommand.CaptureForExtraSheetAsync",add,StringComparison.Ordinal);
         var plan=scoped.IndexOf("SqlActQuantityCommand.CreateFormulaOwnedSchema32",capture,StringComparison.Ordinal);
-        var refusal=scoped.IndexOf("if(graphOnly && formulaCommand.IsStructural && (!ScopedExtraRowAvailable(row) ||",plan,StringComparison.Ordinal);
+        var refusal=scoped.IndexOf("if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))",plan,StringComparison.Ordinal);
         var submit=scoped.IndexOf("await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand)",refusal,StringComparison.Ordinal);
         Assert.True(capture>add && plan>capture && refusal>plan && submit>refusal);
-        Assert.Contains("displayedGraph.Header.Identity.GrossAdjustmentCents!=0 || displayedGraph.HasManualFinancialSettings",scoped[refusal..submit]);
-        Assert.Contains("displayedGraph.AllowExtraFinancialMetadata || displayedGraph.AllowChildStage) && parsed.Quantity>0.000001m",scoped[refusal..submit]);
+        Assert.DoesNotContain("parsed.Quantity>0.000001m",scoped[refusal..submit]);
         Assert.Contains("linkedDeletionTarget.HasValue && displayedGraph is {Header.Identity.GrossAdjustmentCents:not 0L}",scoped);
         Assert.Contains("expectedGrossAdjustmentCents:displayedExtraHeader?.Identity.GrossAdjustmentCents??0L",scoped);
         var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
         Assert.Contains("original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!=\"pos\"",quantity);
-        Assert.Contains("var selectedClears=edits.Where(edit=>edit.Qty<=0.000001m)",quantity);
-        Assert.Contains("if(allowEmpty || selectedClears.Count!=edits.Count ||",quantity);
-        Assert.Contains("edit.AfterLine is null && selectedClears.Contains(edit.Position.Id)",quantity);
-        Assert.Contains("if((original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage ||",quantity);
+        Assert.DoesNotContain("selectedClears",quantity);
+        Assert.Contains("ActCommandPolicy.PlanFormulaUpdates(",quantity);
+        Assert.Contains("SqlActExtraCommand.BuildFormulaPlan(",quantity);
+        Assert.Contains("if(allowEmpty && (original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage ||",quantity);
         Assert.Contains("plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true",quantity);
         Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof",quantity);
     }
@@ -196,7 +195,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("requireUnstaged:!original.AllowChildStage,currentInTransaction:current.Header",quantity);
         Assert.Contains("fullRest is not null || extraPlan is { } stagePlan && stagePlan.Edits.Any(edit=>",quantity);
         Assert.Contains("edit.Position.Unsafe &&",quantity);
-        Assert.Contains("selectedClears.Count!=edits.Count",quantity);
+        Assert.DoesNotContain("selectedClears",quantity);
         Assert.Contains("!edit.Position.RetainOnDelete || stagePlan.Evidence.ProtectedLinks is not {Count:>0}",quantity);
         var extra=Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
         Assert.Contains("r.GetInt32(retainedExtra)==1 && r.GetInt32(unsafeExtra)==0",extra);

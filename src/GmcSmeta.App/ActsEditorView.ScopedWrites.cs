@@ -408,11 +408,9 @@ public partial class ActsEditorView
                     throw new InvalidOperationException("Появился новый ввод или изменился контекст; объём доппозиции не отправлен.");
                 var formulaCommand=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
                     Guid.NewGuid(),_scopedSession,[new(row.PositionId,parsed.Quantity,parsed.Formula,false)],Guid.NewGuid());
-                // The exact deletion gate is shared with the context menu. Do not
-                // widen adjusted-form admission to collateral deletion on positive input.
-                if(graphOnly && formulaCommand.IsStructural && (!ScopedExtraRowAvailable(row) ||
-                    (displayedGraph.Header.Identity.GrossAdjustmentCents!=0 || displayedGraph.HasManualFinancialSettings ||
-                        displayedGraph.AllowExtraFinancialMetadata || displayedGraph.AllowChildStage) && parsed.Quantity>0.000001m))
+                // A zero computed by the existing formula graph is a structural
+                // change even when the edited cell has a positive input.
+                if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))
                     throw new InvalidOperationException("Удаление доппозиции в этой финансовой форме пока недоступно.");
                 await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),row.Name+": "+input);
                 return;
