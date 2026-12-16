@@ -115,7 +115,9 @@ public static partial class SqlServerWorkspace
                 : ",0")
             + @",c.number,c.[date],c.company_id,c.[order],c.stage_no,c.kp_phase,c.note,c.form,
                  c.vat_rate,c.smr_mode,c.smr_percent,c.smr_amount,c.transport_amount,c.pnr_amount,
-                 c.transport_cost,c.transport_note,c.m2_mode,c.ks_site_part"
+                 c.transport_cost,c.transport_note,c.m2_mode,c.ks_site_part,
+                 c.declared_material,c.declared_total,c.stage_sum,c.pnr_cost,c.consumables_cost,c.other_cost,c.reserve_cost,
+                 c.source_file,c.source_sheet,c.created_at,c.locked_by,c.locked_at"
             + (legalEnabled ? ",c.agreement_id,c.annex_number" : "")
             + @" FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
                  JOIN dbo.objects o WITH (UPDLOCK,HOLDLOCK) ON o.id=c.object_id
@@ -155,7 +157,7 @@ public static partial class SqlServerWorkspace
     internal static SqlWriteValue[] DecodeKpArchiveHeader(IDataRecord row, bool legalEnabled)
     {
         const int offset = 11;
-        var count = legalEnabled ? 20 : 18;
+        var count = legalEnabled ? 32 : 30;
         if (row.FieldCount != offset + count)
             throw new DBConcurrencyException("Не подтверждён состав реквизитов архива КП.");
         var header = new SqlWriteValue[count];
