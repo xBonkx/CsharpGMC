@@ -124,7 +124,9 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("_summarySearchDebounce.Schedule(SummarySearch.Text)", summary);
         Assert.Contains("GridSearchDebounce.ClearAndFocus(search)", ReadApp("GridSearchChrome.cs"));
         var helper = ReadApp("GridSearchDebounce.cs");
-        Assert.Contains("TimeSpan.FromMilliseconds(150)", helper);
+        Assert.Contains("int delayMs = 150", helper);
+        Assert.Contains("new(apply, active, blocked, delayMs)", helper);
+        Assert.Contains("TimeSpan.FromMilliseconds(delayMs)", helper);
         Assert.Contains("if (_blocked?.Invoke() == true) return;", helper);
         Assert.Contains("if (_active?.Invoke() == false)", helper);
     }
