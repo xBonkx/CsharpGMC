@@ -714,7 +714,8 @@ public partial class ActsEditorView
                 // Signing is an explicit lifecycle barrier, not a cell undo.
                 // Reopen only through the confirmed checkbox, with fresh evidence.
                 if(pending.Command.Adapter is SqlActSignatureCommand or SqlActLifecycleCommand or
-                    SqlActPropertiesCommand { IsStructural:true } or SqlActAdjustmentCommand or SqlActExtraCommand { IsStructural:true } or
+                    SqlActPropertiesCommand { IsStructural:true } or SqlActAdjustmentCommand or
+                    SqlActExtraCommand { IsStructural:true, SupportsStructuralHistory:false } or
                     SqlActQuantityCommand { IsStructural:true })
                 {
                     _scopedUndo.Clear(); _scopedRedo.Clear();
