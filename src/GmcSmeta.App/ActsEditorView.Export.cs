@@ -26,7 +26,7 @@ public partial class ActsEditorView
             _scopedActFeedCursor is not { IsPartial:false } observed || !observed.IsCompletedContinuationOf(cursor) ||
             Current is not { } act || !IsLoaded || _building || _loadingAct || _loadFailed ||
             ActWritePending || _scopedPending is not null || _actId<=0 ||
-            GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput()) return null;
+            GridEditInteraction.HasLayoutBlockingEdit(ActGrid) || ScopedChargeHasPendingInput()) return null;
         return new(_connectionString,_contractId,_actId,"",_actLoadGeneration,
             _exportAttachmentGeneration,ScopedNonce:nonce,ScopedCursor:cursor,
             ActNumber:act.Number,ActDate:act.Date);

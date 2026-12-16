@@ -20,6 +20,13 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("IsCurrentReadCommand(target)", export);
         Assert.Contains("ScopedReadCursor is not { IsPartial:false } cursor", code);
         Assert.Contains("!observed.IsCompletedContinuationOf(cursor)", code);
+        var captureStart = code.IndexOf("private ActCommandTarget? CaptureScopedReadTarget()", StringComparison.Ordinal);
+        var captureEnd = code.IndexOf("private ActCommandTarget? CaptureReadCommand(", StringComparison.Ordinal);
+        Assert.True(captureStart >= 0 && captureEnd > captureStart);
+        var capture = code[captureStart..captureEnd];
+        Assert.Contains("GridEditInteraction.HasLayoutBlockingEdit(ActGrid) || ScopedChargeHasPendingInput()", capture);
+        Assert.DoesNotContain("GridEditInteraction.HasPendingEdit(ActGrid)", capture);
+        Assert.Contains("CaptureScopedReadTarget()==target", capture);
         Assert.Contains("!observed.IsCompletedContinuationOf(target.ScopedCursor)", export);
         Assert.Contains("exportCursor is not null && !exportCursor.IsCompletedContinuationOf(observed)", export);
         Assert.Contains("many.All(p => ReferenceEquals(p.ReadCursor, batchCursor) &&", export);
