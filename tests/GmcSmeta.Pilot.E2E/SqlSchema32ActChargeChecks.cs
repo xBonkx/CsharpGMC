@@ -3108,6 +3108,27 @@ internal static class SqlSchema32ActChargeChecks
                 c.After.Equals(SqlWriteValue.From(cloneLine.Qty))) &&
             ExtraWrite(staleClone).State==SqlWriteExecutionState.Rejected,
             "Copy-on-write damaged historic extra, rounded its native quantity or accepted a stale clone.");
+        Refuse(()=>sharedClone.CreateInverse(peer,sharedCloneAck,Guid.NewGuid()));
+        var undoClone=sharedClone.CreateInverse(session,sharedCloneAck,Guid.NewGuid());
+        var undoCloneAck=ExtraApplied(undoClone);
+        Check(ProtectedEditBasis(sharedId).Digest==cloneBasis.Digest &&
+            MatchesActReceipt(undoClone,undoClone.Intent,undoCloneAck,linked[1],extraActId) &&
+            undoCloneAck.Receipt!.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.ActLine &&
+                c.Target.Id==cloneLine.Id && c.Target.Field=="position_id" &&
+                c.Before.Equals(SqlWriteValue.From(privateId)) && c.After.Equals(SqlWriteValue.From(sharedId))),
+            "Shared clone inverse failed to restore exact native original or receipt.");
+        var redoClone=undoClone.CreateInverse(session,undoCloneAck,Guid.NewGuid());
+        var redoCloneAck=ExtraApplied(redoClone);
+        var redoId=Await(redoClone.ReadConfirmedCreatedIdAsync(cs,session,redoCloneAck));
+        var redoAfter=ProtectedEditBasis(sharedId);
+        Check(redoId!=privateId && redoId!=sharedId &&
+            redoAfter.Lines.Single(l=>l.PositionId==redoId)==(cloneLine with {PositionId=redoId,Price=14d}) &&
+            redoAfter.PeerLines.SequenceEqual(cloneBasis.PeerLines) &&
+            redoAfter.ProtectedDeletion==cloneBasis.ProtectedDeletion &&
+            MatchesActReceipt(redoClone,redoClone.Intent,redoCloneAck,linked[1],extraActId,createdPosition:redoId) &&
+            ExtraWrite(sharedClone.CreateInverse(session,sharedCloneAck,Guid.NewGuid())).State==SqlWriteExecutionState.Rejected,
+            "Shared clone redo reused a deleted ID or accepted a stale inverse.");
+        privateId=redoId;
         ExtraApplied(SqlActExtraCommand.Delete(nonce,LinkedDeleteBasis(privateId),privateId,Guid.NewGuid(),session));
         SharedCloneDependency("DELETE FROM dbo.procurement WHERE position_id=@pos; DELETE FROM dbo.positions WHERE parent_id=@pos AND name=N'R03 shared clone child';");
         // Recreate this draft's shared reference to exercise detach without cascade.
