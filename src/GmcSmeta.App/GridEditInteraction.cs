@@ -157,11 +157,24 @@ internal static class GridEditInteraction
     /// </summary>
     internal static bool TryPasteInEditingCell(DataGrid grid)
     {
+        var current = grid.CurrentCell;
+        var source = grid.ItemsSource;
         if (ActiveEditorContent(grid) is not { } element) return false;
 
         if (element is ContentPresenter presenter) presenter.ApplyTemplate();
-        if (FindTextEditor(element) is { } editor && editor.Focus() &&
-            ApplicationCommands.Paste.CanExecute(null, editor))
+        if (FindTextEditor(element) is not { } editor) return true;
+        bool SameEditor() => grid.IsEnabled && !grid.IsReadOnly &&
+            current.Column is { IsReadOnly: false, Visibility: Visibility.Visible } &&
+            editor is { IsLoaded: true, IsVisible: true, IsEnabled: true, IsReadOnly: false } &&
+            ReferenceEquals(grid.ItemsSource, source) &&
+            ReferenceEquals(grid.CurrentCell.Item, current.Item) &&
+            ReferenceEquals(grid.CurrentCell.Column, current.Column) &&
+            ReferenceEquals(EditingCellContent(grid), element) &&
+            ReferenceEquals(FindTextEditor(element), editor);
+        // Focusing and CanExecute raise routed events that can replace the cell.
+        // Consume the shortcut even then; never fall back to inserting grid rows.
+        if (SameEditor() && editor.Focus() && editor.IsKeyboardFocusWithin && SameEditor() &&
+            ApplicationCommands.Paste.CanExecute(null, editor) && editor.IsKeyboardFocusWithin && SameEditor())
             ApplicationCommands.Paste.Execute(null, editor);
         return true;
     }

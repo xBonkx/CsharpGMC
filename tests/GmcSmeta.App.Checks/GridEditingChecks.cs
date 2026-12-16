@@ -23,6 +23,7 @@ internal static class GridEditingChecks
         RunSummaryKeyboardEditing();
         RunSelectionAndSort();
         RunPreviewRangePaste();
+        RunPasteAfterOwnershipChange();
         var row = new Row();
         var font = GmcSmeta.Core.Domain.EstimateVisualPolicy.TableFont(
             (double)Application.Current.FindResource("UiBodySize"), .95, 1.2);
@@ -176,6 +177,52 @@ internal static class GridEditingChecks
                 rows[1].Name == "ZZ" && rows[1].Quantity == 5 && rows[0].Name == "Z" &&
                 grid.SelectedCells.Contains(new DataGridCellInfo(rows[1], name)),
                 "Paste must select affected identity after resort: " + error);
+        }
+        finally { host.Close(); }
+    }
+
+    private static void RunPasteAfterOwnershipChange()
+    {
+        var rows = new[] { new Row(), new Row() };
+        var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, ItemsSource = rows };
+        var column = new DataGridTextColumn { Binding = new Binding(nameof(Row.Value)) };
+        grid.Columns.Add(column);
+        var host = new Window { Content = grid, Width = 350, Height = 200, ShowInTaskbar = false };
+        host.Show();
+        host.Activate();
+        try
+        {
+            host.UpdateLayout();
+            grid.CurrentCell = new DataGridCellInfo(rows[0], column);
+            var cell = Descendants<DataGridCell>(grid).Single(x => ReferenceEquals(x.DataContext, rows[0]));
+            Require(cell.Focus() && grid.BeginEdit(), "Paste target did not enter edit");
+            var editor = GridEditInteraction.FindTextEditor(cell)!;
+            Require(editor is not null && editor.Focus(), "Paste editor did not get focus");
+            var redirected = false;
+            var executed = 0;
+            CommandManager.AddPreviewCanExecuteHandler(editor!, (_, e) =>
+            {
+                if (e.Command != ApplicationCommands.Paste) return;
+                e.CanExecute = true;
+                e.Handled = true;
+                if (redirected)
+                {
+                    redirected = false;
+                    grid.CurrentCell = new DataGridCellInfo(rows[1], column);
+                }
+            });
+            CommandManager.AddPreviewExecutedHandler(editor!, (_, e) =>
+            {
+                if (e.Command != ApplicationCommands.Paste) return;
+                executed++;
+                e.Handled = true;
+            });
+            Require(GridEditInteraction.TryPasteInEditingCell(grid) && executed == 1,
+                "Unchanged target did not receive paste");
+            redirected = true;
+            Require(GridEditInteraction.TryPasteInEditingCell(grid) && executed == 1 &&
+                    ReferenceEquals(grid.CurrentCell.Item, rows[1]),
+                "A paste whose target changed in CanExecute must be consumed without writing");
         }
         finally { host.Close(); }
     }
