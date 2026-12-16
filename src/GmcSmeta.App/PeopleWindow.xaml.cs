@@ -604,14 +604,17 @@ public partial class PeopleView : UserControl
             $"существующих {resultImport.ExistingPeople} чел., {resultImport.ExistingCars} авто.";
         if (IsAccess)
         {
-            // Matching on normalized keys selects the rows from the imported workbook.
-            var pkeys = preview.People.Select(p => PeopleRules.PersonKey(p.Fio)).ToHashSet();
-            var ckeys = preview.Cars.Select(c => PeopleRules.PlateKey(c.Plate)).ToHashSet();
+            // The refreshed directory can already contain a peer's edits.
+            // Select only the confirmed physical IDs, not matching names.
+            var importedPeople = resultImport.PeopleIds.ToHashSet();
+            var importedCars = resultImport.CarIds.ToHashSet();
             _checkedPeople.Clear(); _checkedCars.Clear();
-            foreach (var p in _people.Where(p => pkeys.Contains(PeopleRules.PersonKey(p.Fio))))
+            foreach (var p in _people.Where(p => p.Active && importedPeople.Contains(p.Id)))
                 _checkedPeople.Add(p.Id);
-            foreach (var c in _cars.Where(c => ckeys.Contains(PeopleRules.PlateKey(c.Plate))))
+            foreach (var c in _cars.Where(c => c.Active && importedCars.Contains(c.Id)))
                 _checkedCars.Add(c.Id);
+            if (_checkedPeople.Count != importedPeople.Count || _checkedCars.Count != importedCars.Count)
+                HintText.Text += " Часть импортированных записей уже недоступна для отметки.";
             foreach (var p in _people) p.Selected = _checkedPeople.Contains(p.Id);
             foreach (var c in _cars) c.Selected = _checkedCars.Contains(c.Id);
             PeopleGrid.Items.Refresh();

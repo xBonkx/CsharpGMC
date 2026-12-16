@@ -347,18 +347,28 @@ public sealed partial class SqlServerPeopleAccess
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
         CheckRevision(conn, tx, expectedRevision);
-        var keys = new Dictionary<string, long?>(StringComparer.Ordinal);
+        var keys = new Dictionary<string, (long? Id, string? NativeText)>(StringComparer.Ordinal);
+        var peopleBefore = new HashSet<long>();
         using (var cmd = Command(conn, tx, "SELECT id,fio FROM dbo.people WITH (UPDLOCK,HOLDLOCK)"))
         using (var r = cmd.ExecuteReader())
             while (r.Read())
-                TrackImportTarget(keys, PeopleRules.PersonKey(r.GetString(1)), Convert.ToInt64(r.GetValue(0)));
-        var plates = new Dictionary<string, long?>(StringComparer.Ordinal);
+            {
+                var id = SqlInteger.ReadInt64(r, 0);
+                var native = r.GetString(1);
+                peopleBefore.Add(id);
+                TrackImportTarget(keys, PeopleRules.PersonKey(native), id, native);
+            }
+        var plates = new Dictionary<string, (long? Id, string? NativeText)>(StringComparer.Ordinal);
+        var carsBefore = new HashSet<long>();
         using (var cmd = Command(conn, tx, "SELECT id,plate FROM dbo.cars WITH (UPDLOCK,HOLDLOCK)"))
         using (var r = cmd.ExecuteReader())
             while (r.Read())
             {
-                var k = PeopleRules.PlateKey(r.GetString(1));
-                if (k.Length > 0) TrackImportTarget(plates, k, Convert.ToInt64(r.GetValue(0)));
+                var id = SqlInteger.ReadInt64(r, 0);
+                var native = r.GetString(1);
+                carsBefore.Add(id);
+                var k = PeopleRules.PlateKey(native);
+                if (k.Length > 0) TrackImportTarget(plates, k, id, native);
             }
 
         var addPeople = new DataTable();
@@ -374,20 +384,20 @@ public sealed partial class SqlServerPeopleAccess
             addCars.Columns.Add(name, type);
         var existingP = 0;
         var existingC = 0;
-        var uniquePeople = new HashSet<string>();
+        var reviewedPeople = new Dictionary<string, (long? Id, string? NativeText)>(StringComparer.Ordinal);
         foreach (var row in preview.People)
         {
             var fio = PeopleRules.Clean(row.Fio);
             if (fio.Length == 0 || fio.Length > 255) continue;
             var key = PeopleRules.PersonKey(fio);
-            if (!uniquePeople.Add(key)) continue;
+            if (reviewedPeople.ContainsKey(key)) continue;
             var post = PeopleRules.Clean(row.Post);
             var birth = PeopleRules.BirthNorm(row.Birth);
             if (post.Length > 128 || birth.Length > 32)
                 throw new ArgumentException("Слишком длинное поле в Excel.");
             if (keys.TryGetValue(key, out var found))
             {
-                if (found is not long id)
+                if (found.Id is not long id)
                     throw new InvalidOperationException("Импорт отменён: в справочнике несколько сотрудников с совпадающим ФИО. Проверьте записи в справочнике.");
                 // Never overwrite an existing manual value.
                 using var update = Command(conn, tx, """
@@ -398,11 +408,15 @@ public sealed partial class SqlServerPeopleAccess
                 if (SqlDmlCount.Execute(update) != 1)
                     throw new DBConcurrencyException("Сотрудник больше не существует.");
                 existingP++;
+                reviewedPeople.Add(key, found);
             }
             else
+            {
                 addPeople.Rows.Add(fio, "", post, "", birth, "", true, DateTime.UtcNow, 0);
+                reviewedPeople.Add(key, (null, fio));
+            }
         }
-        var uniqueCars = new HashSet<string>();
+        var reviewedCars = new Dictionary<string, (long? Id, string? NativeText)>(StringComparer.Ordinal);
         foreach (var row in preview.Cars)
         {
             var model = PeopleRules.Clean(row.Model);
@@ -412,31 +426,43 @@ public sealed partial class SqlServerPeopleAccess
             var key = PeopleRules.PlateKey(plate);
             // Empty plates cannot be reliably matched by identity; don't create duplicates
             // from repeated inputs with no unique identifier.
-            if (key.Length == 0 || !uniqueCars.Add(key)) continue;
+            if (key.Length == 0 || reviewedCars.ContainsKey(key)) continue;
             if (plates.TryGetValue(key, out var found))
             {
-                if (found is not long id)
+                if (found.Id is not long id)
                     throw new InvalidOperationException("Импорт отменён: в справочнике несколько автомобилей с совпадающим госномером. Проверьте записи в справочнике.");
                 using var update = Command(conn, tx, "UPDATE dbo.cars SET active=1 WHERE id=@id", ("@id", id));
                 if (SqlDmlCount.Execute(update) != 1)
                     throw new DBConcurrencyException("Автомобиль больше не существует.");
                 existingC++;
+                reviewedCars.Add(key, found);
             }
             else
+            {
                 addCars.Rows.Add(model, plate, "", true, DateTime.UtcNow, 0);
+                reviewedCars.Add(key, (null, plate));
+            }
         }
         Bulk(conn, tx, "dbo.people", addPeople);
         Bulk(conn, tx, "dbo.cars", addCars);
         if (addPeople.Rows.Count + addCars.Rows.Count + existingP + existingC > 0)
             Bump(conn, tx);
+        // Direct bulk copy does not return the generated identities. Resolve
+        // the actual imported rows while the original directory locks still
+        // protect the key space, after DML/revision triggers and before COMMIT.
+        var (personIds, carIds) = ConfirmImportIdentities(conn, tx,
+            reviewedPeople, peopleBefore, reviewedCars, carsBefore);
+        var result = new PeopleImportResult(addPeople.Rows.Count, existingP, addCars.Rows.Count, existingC)
+        { PeopleIds = personIds, CarIds = carIds };
         tx.Commit();
-        return new PeopleImportResult(addPeople.Rows.Count, existingP, addCars.Rows.Count, existingC);
+        return result;
     }
 
-    private static void TrackImportTarget(Dictionary<string, long?> targets, string key, long id)
+    private static void TrackImportTarget(Dictionary<string, (long? Id, string? NativeText)> targets,
+        string key, long id, string nativeText)
     {
         // Keep ambiguous keys in the index, but reject only when the workbook references one.
-        if (!targets.TryAdd(key, id)) targets[key] = null;
+        if (!targets.TryAdd(key, (id, nativeText))) targets[key] = (null, null);
     }
 
     private static void Bulk(SqlConnection conn, SqlTransaction tx, string table, DataTable data)

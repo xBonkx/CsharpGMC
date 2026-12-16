@@ -64,6 +64,55 @@ public sealed partial class SqlServerPeopleAccess
             throw new DBConcurrencyException("Справочник изменился при сохранении; операция отменена.");
     }
 
+    // The existing import owns a serializable directory transaction. A single
+    // terminal key projection is necessary for generated identities because
+    // SqlBulkCopy cannot return them. Use the same .NET key normalization as
+    // the original import; SQL collation is not an equivalent identity rule.
+    private static (IReadOnlyList<long> People, IReadOnlyList<long> Cars) ConfirmImportIdentities(
+        SqlConnection conn, SqlTransaction tx,
+        IReadOnlyDictionary<string, (long? Id, string? NativeText)> people, IReadOnlySet<long> peopleBefore,
+        IReadOnlyDictionary<string, (long? Id, string? NativeText)> cars, IReadOnlySet<long> carsBefore)
+    {
+        if (people.Count == 0 && cars.Count == 0) return ([], []);
+        using var cmd = Command(conn, tx,
+            (people.Count == 0 ? "" : "SELECT id,fio,active FROM dbo.people;") +
+            (cars.Count == 0 ? "" : "SELECT id,plate,active FROM dbo.cars;"));
+        using var reader = cmd.ExecuteReader();
+        IReadOnlyList<long> personIds = people.Count == 0 ? [] : ReadConfirmedImportIds(reader, people, peopleBefore, PeopleRules.PersonKey);
+        if (people.Count != 0 && cars.Count != 0 && !reader.NextResult())
+            throw new DBConcurrencyException("Не подтверждён состав импортированных автомобилей.");
+        IReadOnlyList<long> carIds = cars.Count == 0 ? [] : ReadConfirmedImportIds(reader, cars, carsBefore, PeopleRules.PlateKey);
+        if (reader.NextResult())
+            throw new DBConcurrencyException("Лишний результат подтверждения импорта.");
+        return (personIds, carIds);
+    }
+
+    internal static IReadOnlyList<long> ReadConfirmedImportIds(IDataReader reader,
+        IReadOnlyDictionary<string, (long? Id, string? NativeText)> expected,
+        IReadOnlySet<long> beforeIds, Func<string, string> normalize)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var ids = new HashSet<long>();
+        while (reader.Read())
+        {
+            var native = reader.GetString(1);
+            var key = normalize(native);
+            if (!expected.TryGetValue(key, out var target)) continue;
+            var id = SqlInteger.ReadInt64(reader, 0);
+            // Existing rows retain their exact native key and physical ID.
+            // New rows must have the exact inserted key and a previously
+            // absent ID. A trigger-side duplicate or retarget is not a receipt.
+            if (id <= 0 || !string.Equals(native, target.NativeText, StringComparison.Ordinal) ||
+                !SqlFlag.Read(reader, 2) ||
+                (target.Id is long existing ? existing != id || !beforeIds.Contains(id) : beforeIds.Contains(id)) ||
+                !seen.Add(key) || !ids.Add(id))
+                throw new DBConcurrencyException("Не подтверждён точный состав импортированных записей.");
+        }
+        if (seen.Count != expected.Count)
+            throw new DBConcurrencyException("Часть импортированных записей отсутствует.");
+        return Array.AsReadOnly(ids.Order().ToArray());
+    }
+
     private static (IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars) ReadDirectory(
         SqlConnection conn, bool showInactive, CancellationToken token)
     {
