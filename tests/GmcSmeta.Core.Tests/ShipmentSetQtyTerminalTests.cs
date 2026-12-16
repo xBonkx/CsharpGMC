@@ -20,7 +20,12 @@ public sealed class ShipmentSetQtyTerminalTests
         var proof = method.IndexOf("RequireSetQtyTerminal(conn, tx,", StringComparison.Ordinal);
         Assert.True(audit >= 0 && revision > audit && proof > revision && method.IndexOf("tx.Commit()", StringComparison.Ordinal) > proof);
         Assert.Contains("OUTPUT INSERTED.id INTO @created", method);
+        Assert.Contains("ReadSetQtyBalanceSource(conn, tx, positionId, movementId)", method);
+        Assert.True(method.IndexOf("ReadSetQtyBalanceSource(conn, tx,", StringComparison.Ordinal) <
+            method.IndexOf("IssuedOf(conn, positionId, tx)", StringComparison.Ordinal));
         var terminal = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlServerShipments.WholeScope.cs"));
+        Assert.Contains("WHERE position_id=@pid AND kind IN (N'out',N'back') AND (@movement=0 OR id<>@movement)", terminal);
+        Assert.Contains(") AS movements;\n        \"\"\" + SetQtyResidualSql;", terminal.Replace("\r\n", "\n"));
         Assert.Contains("WHERE id=@line AND (shipment_id<>@sid OR position_id<>@pid)", terminal);
         Assert.Contains("WHERE id=@movement AND (shipment_id IS NULL OR shipment_id<>@sid OR position_id<>@pid)", terminal);
     }
@@ -49,6 +54,13 @@ public sealed class ShipmentSetQtyTerminalTests
     [InlineData("deleted-escaped-movement")]
     [InlineData("deleted-escaped-line")]
     [InlineData("extra-result")]
+    [InlineData("missing-residual-result")]
+    [InlineData("replaced-sibling-same-amount")]
+    [InlineData("changed-return-qty")]
+    [InlineData("changed-return-kind")]
+    [InlineData("changed-return-shipment")]
+    [InlineData("inserted-return")]
+    [InlineData("deleted-return")]
     public void TerminalProofRejectsChangedSourceOrNonExactPhysicalPair(string scenario)
     {
         const double quantity = 0.1d, sourceQuantity = 4d;
@@ -84,11 +96,21 @@ public sealed class ShipmentSetQtyTerminalTests
                 scenario == "changed-movement-qty" ? Math.BitIncrement(quantity) : quantity,
                 scenario == "wrong-movement-kind" ? "OUT" : "out");
 
-        var tables = new[] { source, line, movement };
+        var residual = Columns(typeof(long), typeof(string), typeof(long), typeof(double));
+        residual.Rows.Add(scenario == "replaced-sibling-same-amount" ? 401L : 400L, "out", 31L, 2d);
+        if (scenario != "deleted-return")
+            residual.Rows.Add(500L, scenario == "changed-return-kind" ? "BACK" : "back",
+                scenario == "changed-return-shipment" ? 31L : DBNull.Value,
+                scenario == "changed-return-qty" ? Math.BitIncrement(0.5d) : 0.5d);
+        if (scenario == "inserted-return") residual.Rows.Add(501L, "back", DBNull.Value, 0.25d);
+
+        var tables = scenario == "missing-residual-result" ? [source, line, movement] : new[] { source, line, movement, residual };
         using var reader = new DataTableReader(scenario == "extra-result" ? [.. tables, Columns(typeof(long))] : tables);
         void Verify() => SqlServerShipments.RequireSetQtyTerminal(reader, 30L, 40L, fixedList,
             new(10L, 20L, null, scenario == "native-null-source" ? null : BitConverter.DoubleToInt64Bits(sourceQuantity)),
-            deleted ? null : BitConverter.DoubleToInt64Bits(quantity), 200L, fixedList ? 300L : 0L);
+            deleted ? null : BitConverter.DoubleToInt64Bits(quantity), 200L, fixedList ? 300L : 0L,
+            [new(400L, "out", 31L, BitConverter.DoubleToInt64Bits(2d)),
+             new(500L, "back", null, BitConverter.DoubleToInt64Bits(0.5d))]);
         if (scenario is "fixed" or "draft" or "deleted" or "native-null-source") Verify();
         else Assert.Throws<DBConcurrencyException>(Verify);
     }

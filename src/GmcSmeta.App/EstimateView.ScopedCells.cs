@@ -294,7 +294,10 @@ public partial class EstimateView
         bool includeEstimateColor = false, bool noteAdapterEnabled = true,
         IReadOnlyCollection<long>? materialNoteReadbackIds = null)
     {
-        if (document is null || noteOnly && document.Locked) return null;
+        // Locked linked documents may read back only the exact pending
+        // internal note targets; customer notes remain unavailable.
+        if (document is null || noteOnly && document.Locked &&
+            (!includeCostNote || materialNoteReadbackIds is not { Count: > 0 })) return null;
         var ordinaryIds = document.Rows
             .Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id);
         if (!noteAdapterEnabled)
@@ -338,7 +341,7 @@ public partial class EstimateView
             estimateColorIds: !includeEstimateColor || document.Locked ? null : document.Rows
                 .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
             includeEstimateBasis: document.BasisAllowed && !document.Locked,
-            materialNoteIds: !noteOnly && includeCostNote ? materialNoteReadbackIds : null);
+            materialNoteIds: includeCostNote ? materialNoteReadbackIds : null);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,

@@ -549,7 +549,7 @@ public static partial class SqlServerShipments
 
         var lineNow = LineQty(conn, tx, shipmentId, positionId, out var lineId);
         var movementId = CheckLinkedLine(conn, tx, shipmentId, positionId, fixedList, lineNow);
-        var source = ReadSetQtyBalanceSource(conn, tx, positionId);
+        var (source, residual) = ReadSetQtyBalanceSource(conn, tx, positionId, movementId);
         var leftToIssue = ShipmentQuantityPolicy.AvailableForChange(source.Quantity,
             IssuedOf(conn, positionId, tx), fixedList ? lineNow : 0m);
         if (ShipmentQuantityPolicy.ExceedsRemaining(leftToIssue, qty) && !allowOver)
@@ -600,7 +600,7 @@ public static partial class SqlServerShipments
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         RequireSetQtyTerminal(conn, tx, shipmentId, positionId, objectId, fixedList, source,
-            qty <= Eps ? null : BitConverter.DoubleToInt64Bits((double)qty), lineId, movementId);
+            qty <= Eps ? null : BitConverter.DoubleToInt64Bits((double)qty), lineId, movementId, residual);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };

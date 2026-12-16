@@ -111,6 +111,17 @@ internal static class SqlPlainPositionRead
           AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
               WHERE al.position_id=p.id AND a.contract_id<>c.id)
         """;
+    // Internal material annotations are not customer notes or financial
+    // inputs. Match the canonical legal owner even for locked documents;
+    // a physical stage needs its own source-edge and copy proof.
+    private const string LegalMaterialNotePositionEligibility = """
+          AND c.kind IN (N'main',N'dop') AND c.stage_of IS NULL AND p.stage_src IS NULL
+          AND ISNULL(p.out_of_kp,0)=0
+          AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions cp
+              WHERE cp.id=p.parent_id AND cp.system_id=p.system_id AND cp.parent_id IS NULL
+                AND cp.stage_src IS NULL AND ISNULL(cp.out_of_kp,0)=0))
+        """;
+
     private static readonly string EstimateScalarFrom = SqlSectionOrderOriginal.OwnedIdentityFrom
         .Replace("FROM dbo.contracts c", """
             FROM {{noteFrom}} JOIN dbo.contracts c ON c.id=requested.contract_id
@@ -132,7 +143,7 @@ internal static class SqlPlainPositionRead
             "],c.name,sy.name,c.form,requested.ordinal,p.parent_id,p.stage_src," +
             SqlSectionOrderOriginal.OwnedIdentityColumns + evidence + basisRule +
             " " + EstimateScalarFrom.Replace("{{noteFrom}}", targets, StringComparison.Ordinal) +
-            " " + EstimateScalarPositionEligibility +
+            " " + (field == "cost_note" ? LegalMaterialNotePositionEligibility : EstimateScalarPositionEligibility) +
             (field == "cost_color" ? " AND c.stage_of IS NULL AND p.stage_src IS NULL" : "") +
             " AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ") ORDER BY requested.ordinal;";
     }
@@ -230,9 +241,20 @@ internal static class SqlPlainPositionRead
         // Snapshot reads must keep their nonblocking versioned semantics.
         var tagHint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
         if (costText)
-            return ReadCore(conn, tx, targets, CostTextSql(field, requireUnsignedColor: requireUnsignedColor),
+        {
+            var ordinary = ReadCore(conn, tx, targets, CostTextSql(field, requireUnsignedColor: requireUnsignedColor),
                 (reader, contractId, positionId) => ReadCostTextOriginal(reader, contractId, positionId, field, textBudget),
                 null, token, allowIneligible: allowIneligible);
+            // Only the optional exact displayed Snapshot can discover a
+            // linked original; writes and inverses select their captured route.
+            if (!(allowIneligible && field == "cost_note") || ordinary.Count == targets.Count)
+                return ordinary;
+            var admitted = ordinary.Select(o => o.PositionId).ToHashSet();
+            var remaining = targets.Where(t => !admitted.Contains(t.PositionId)).ToArray();
+            var linked = ReadSchema32Notes(conn, tx, remaining, token, textBudget, field,
+                estimateScalarOnly: true, allowIneligible: true);
+            return ordinary.Concat(linked).ToArray();
+        }
         var template = WithSchema32Eligibility(CandidateSql).Replace("{{value}}", "p.[" + field + "]")
             .Replace("{{extra}}", field == "basis" ? $",(SELECT t.rules FROM dbo.tags t{tagHint} WHERE t.[key]=c.form)" : "")
             .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0 AND c.locked=0");
