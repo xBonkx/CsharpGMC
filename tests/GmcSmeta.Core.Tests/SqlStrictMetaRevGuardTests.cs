@@ -3,6 +3,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Tests;
 
+[Collection("S01 process-wide diagnostic guard")]
 public sealed class SqlStrictMetaRevGuardTests
 {
     [Theory]
@@ -48,6 +49,25 @@ public sealed class SqlStrictMetaRevGuardTests
     }
 
     [Fact]
+    public async Task ForeignConnectionIsRejectedBeforeSyncAndAsyncOpen()
+    {
+        const string nonce = "0123456789abcdef0123456789abcdef";
+        const string owned = @"Data Source=(localdb)\GmcSqlConcur_01234567;Initial Catalog=GmcSmetaPilot_SqlConcur_0123456789ab;Integrated Security=true;Pooling=false";
+        // Loopback port 1 is deliberately NOT a working database. A regression
+        // must never exercise a real office server, even in this negative test.
+        const string foreign = "Data Source=tcp:127.0.0.1,1;Initial Catalog=NotAnOwnedFixture;Integrated Security=true;Connect Timeout=1;ConnectRetryCount=0;Pooling=false";
+        using var guard = SqlStrictMetaRevGuard.BeginOwned(owned, nonce);
+        using var sync = new SqlConnection(foreign);
+        var syncError = Assert.Throws<InvalidOperationException>(() => sync.Open());
+        Assert.Equal(SqlStrictMetaRevGuard.TargetError, syncError.Message);
+        Assert.Equal(System.Data.ConnectionState.Closed, sync.State);
+        using var asyncConnection = new SqlConnection(foreign);
+        var asyncError = await Assert.ThrowsAsync<InvalidOperationException>(async () => await asyncConnection.OpenAsync());
+        Assert.Equal(SqlStrictMetaRevGuard.TargetError, asyncError.Message);
+        Assert.Equal(System.Data.ConnectionState.Closed, asyncConnection.State);
+    }
+
+    [Fact]
     public void ReportContainsCallerButNoSqlOrValues()
     {
         var report = SqlStrictMetaRevGuard.CaptureReport();
@@ -57,3 +77,6 @@ public sealed class SqlStrictMetaRevGuardTests
         Assert.DoesNotContain("SELECT", System.Text.Json.JsonSerializer.Serialize(report));
     }
 }
+
+[CollectionDefinition("S01 process-wide diagnostic guard", DisableParallelization = true)]
+public sealed class S01ProcessWideDiagnosticGuardCollection { }

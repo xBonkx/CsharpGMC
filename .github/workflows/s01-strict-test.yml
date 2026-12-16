@@ -76,6 +76,7 @@ jobs:
             'Close other test clients before automatic checks. See auto-tests.csv, per-case logs/evidence and REPORT-META-REV.cmd for blocked calls (JSONL -> CSV/Markdown).'
             'Automatic checks do not cover writers, KS, Undo, all other tabs or arbitrary fixture shapes.'
             'Direct/legacy startup is refused even when GMC_S01_STRICT_META_REV=0.'
+            'Only the exact pinned local synthetic fixture is allowed; foreign SQL opens are refused before opening.'
             'No fixture data or credentials are distributed. No updater, release or production install.'
             'Runtime report covers exercised commands only. Source candidates are not confirmed runtime errors.'
           ) | Set-Content -LiteralPath (Join-Path $root 'README.txt') -Encoding utf8
@@ -111,6 +112,9 @@ jobs:
           powershell.exe -NoProfile -Command '$t=$null; $e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:S01_LAUNCHER_PARSE,[ref]$t,[ref]$e); if($e.Count){$e;exit 1}'
           if ($LASTEXITCODE -ne 0) { throw 'PS5 launcher parser failed' }
 
+      - name: Run only existing strict SQL guard unit tests (no database)
+        run: dotnet test tests/GmcSmeta.Core.Tests/GmcSmeta.Core.Tests.csproj -c Release --nologo --filter FullyQualifiedName~SqlStrictMetaRevGuardTests
+
       - name: Upload test build (not a GitHub Release)
         uses: actions/upload-artifact@v4
         with:
@@ -119,5 +123,3 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Run only existing strict SQL guard unit tests (no database)
-        run: dotnet test tests/GmcSmeta.Core.Tests/GmcSmeta.Core.Tests.csproj -c Release --nologo --filter FullyQualifiedName~SqlStrictMetaRevGuardTests

@@ -1,3 +1,5 @@
+16.12.2026 — S01-STRICT-ISOLATION: дополнительный guard перед SQL Open/OpenAsync, pin exact owned LocalDB и каталог; отрицательная sync/async проверка на loopback:1 до выдачи артефакта. CI/owned приёмка новой сборки ожидается. [Документация](docs/S01_STRICT_META_REV_20261216.md).
+
 16.12.2026 — S01-STRICT-AUTOCHECK: первая CI-сборка PASS (run 49742467503); в новый тестовый архив добавлены отдельные строгие read-only WPF проверки четырёх вкладок на двух synthetic КП, отчёт auto-tests.csv + существующий meta.rev отчёт, CMD. Новая CI/owned приёмка ожидается, полноценные writers/КС/Undo не покрыты. [Инструкция](docs/S01_STRICT_META_REV_20261216.md).
 
 16.12.2026 — S01-STRICT-CI: отдельный ручной Actions artifact с принудительным compile-time strict режимом, существующим owned launcher и отчётом meta.rev; без релиза, рабочей БД и повышения версии. Код подготовлен; CI/owned приёмка не выполнены. TODO R65 №303, [инструкция](docs/S01_STRICT_META_REV_20261216.md).

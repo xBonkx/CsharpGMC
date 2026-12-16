@@ -14,6 +14,9 @@ internal sealed class SqlStrictMetaRevGuard : IObserver<DiagnosticListener>,
     IObserver<KeyValuePair<string, object?>>, IDisposable
 {
     internal const string Switch = "GMC_S01_STRICT_META_REV";
+    internal const string TargetError = "S01: only the pinned local synthetic SQL fixture is allowed.";
+    private const string OpenBefore = "Microsoft.Data.SqlClient.WriteConnectionOpenBefore";
+    private const string CommandBefore = "Microsoft.Data.SqlClient.WriteCommandBefore";
     internal const string Error = "S01_STRICT_META_REV: обращение к meta.rev или недоказанно безопасный SQL запрещён в тестовом режиме.";
     private readonly string connection;
     private readonly string nonce;
@@ -42,27 +45,52 @@ internal sealed class SqlStrictMetaRevGuard : IObserver<DiagnosticListener>,
     public void OnNext(DiagnosticListener listener)
     {
         if (listener.Name == "SqlClientDiagnosticListener")
-            subscriptions.Add(listener.Subscribe(this, name => name == "Microsoft.Data.SqlClient.WriteCommandBefore"));
+            subscriptions.Add(listener.Subscribe(this, name => name is OpenBefore or CommandBefore));
     }
 
     public void OnNext(KeyValuePair<string, object?> item)
     {
-        if (item.Key != "Microsoft.Data.SqlClient.WriteCommandBefore") return;
+        if (item.Key == OpenBefore)
+        {
+            if (item.Value?.GetType().GetProperty("Connection")?.GetValue(item.Value) is not SqlConnection opening)
+                throw new InvalidOperationException(TargetError);
+            RequirePinnedTarget(opening);
+            return;
+        }
+        if (item.Key != CommandBefore) return;
         if (item.Value?.GetType().GetProperty("Command")?.GetValue(item.Value) is not SqlCommand command)
             throw new InvalidOperationException(Error);
         // Never allow an inherited/secondary office connection in this process.
         var target = command.Connection ?? throw new InvalidOperationException(Error);
-        SqlWriteClientAdmission.RequireOwnedFixtureTarget(target.ConnectionString, nonce);
-        var expected = new SqlConnectionStringBuilder(connection);
-        var actual = new SqlConnectionStringBuilder(target.ConnectionString);
-        if (actual.DataSource != expected.DataSource || actual.InitialCatalog != expected.InitialCatalog)
-            throw new InvalidOperationException(Error);
+        RequirePinnedTarget(target);
+        // Also refuse a connection switched after opening.
+        if (target.State != ConnectionState.Open ||
+            !string.Equals(target.Database, new SqlConnectionStringBuilder(connection).InitialCatalog, StringComparison.Ordinal))
+            throw new InvalidOperationException(TargetError);
         try { RequireAllowed(command); }
         catch (InvalidOperationException ex) when (ex.Message == Error)
         {
             var report = CaptureReport(ex.Data["S01Reason"] as string ?? "unclassified-sql");
             lock (reportGate) File.AppendAllText(ReportPath, JsonSerializer.Serialize(report) + Environment.NewLine);
             throw new InvalidOperationException(Error + " ID=" + report.Id + "; " + report.Site + "; отчёт: " + ReportPath);
+        }
+    }
+
+    private void RequirePinnedTarget(SqlConnection target)
+    {
+        try
+        {
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(target.ConnectionString, nonce);
+            var expected = new SqlConnectionStringBuilder(connection);
+            var actual = new SqlConnectionStringBuilder(target.ConnectionString);
+            if (!string.Equals(actual.DataSource, expected.DataSource, StringComparison.Ordinal) ||
+                !string.Equals(actual.InitialCatalog, expected.InitialCatalog, StringComparison.Ordinal))
+                throw new InvalidOperationException(TargetError);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            // Do not leak credentials, endpoints or connection strings in diagnostics.
+            throw new InvalidOperationException(TargetError);
         }
     }
 
