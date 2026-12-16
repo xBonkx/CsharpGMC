@@ -226,9 +226,25 @@ internal static class GridEditInteraction
     // Commit the cell first, then its row, exactly as WPF command handlers
     // previously did. A failed cell validation must never commit the row.
     // The caller still owns document/revision/selection guards and SQL writes.
-    internal static bool TryCommitEditor(DataGrid grid) =>
-        grid.CommitEdit(DataGridEditingUnit.Cell, true) &&
-        grid.CommitEdit(DataGridEditingUnit.Row, true);
+    internal static bool TryCommitEditor(DataGrid grid)
+    {
+        var itemsSource = grid.ItemsSource;
+        var cell = grid.CurrentCell;
+        var editView = grid.Items as System.ComponentModel.IEditableCollectionView;
+        object? PendingItem() => editView?.CurrentAddItem ?? editView?.CurrentEditItem;
+        var owner = PendingItem();
+
+        // Both commits raise synchronous handlers. Never commit a replacement
+        // row or let a command continue on a different projection.
+        bool SameTarget() =>
+            ReferenceEquals(grid.ItemsSource, itemsSource) &&
+            ReferenceEquals(grid.CurrentCell.Item, cell.Item) &&
+            ReferenceEquals(grid.CurrentCell.Column, cell.Column) &&
+            (PendingItem() is not { } pending || ReferenceEquals(pending, owner));
+
+        return grid.CommitEdit(DataGridEditingUnit.Cell, true) && SameTarget() &&
+            grid.CommitEdit(DataGridEditingUnit.Row, true) && SameTarget();
+    }
 
     // The collection transaction can outlive keyboard focus. Layout and
     // column commands must not mutate the grid while either operation is open.
