@@ -39,6 +39,30 @@ public sealed class LettersWindowLifecycleTests
     }
 
     [Fact]
+    public void ArchiveRestoreCoreDoesNotOwnAdmissionOrCommit()
+    {
+        var source = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLettersBackup.cs"));
+        var wrapper = source[source.IndexOf("public static void Restore(", StringComparison.Ordinal)..
+            source.IndexOf("internal static void ValidateRestoreInputs(", StringComparison.Ordinal)];
+        AssertBefore(wrapper, "public static void Restore(", "ValidateRestoreInputs(letters, releases);", "SqlServerDatabase.Open(connectionString)");
+        AssertBefore(wrapper, "public static void Restore(", "BeginTransaction(IsolationLevel.Serializable)", "RequireLegacyWriteAdmission(conn, tx);");
+        AssertBefore(wrapper, "public static void Restore(", "RequireLegacyWriteAdmission(conn, tx);", "RestoreCore(conn, tx, letters, history, releases);");
+        AssertBefore(wrapper, "public static void Restore(", "RestoreCore(conn, tx, letters, history, releases);", "CommitPreservingArchive(tx);");
+
+        var core = source[source.IndexOf("internal static void RestoreCore(", StringComparison.Ordinal)..];
+        AssertBefore(core, "internal static void RestoreCore(", "TABLOCKX,HOLDLOCK", "INSERT dbo.gmc_letters");
+        Assert.Contains("INSERT dbo.gmc_letter_files", core);
+        Assert.Contains("INSERT dbo.gmc_letter_sending", core);
+        Assert.Contains("INSERT dbo.gmc_letter_history", core);
+        Assert.Contains("INSERT dbo.gmc_letter_releases", core);
+        Assert.DoesNotContain("BeginTransaction", core);
+        Assert.DoesNotContain("SqlServerDatabase.Open", core);
+        Assert.DoesNotContain("RequireLegacyWriteAdmission", core);
+        Assert.DoesNotContain("CommitPreservingArchive", core);
+        Assert.DoesNotContain("tx.Commit(", core);
+    }
+
+    [Fact]
     public void LetterSavePublishesPreparedMetadataOnlyAfterCommit()
     {
         var original = new GmcSmeta.Core.Domain.LetterDocument { Number = "draft", Revision = 3 };
