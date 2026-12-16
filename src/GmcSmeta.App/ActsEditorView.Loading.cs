@@ -389,6 +389,10 @@ public partial class ActsEditorView
         SqlWriteFeedCursor? acceptedCursor = null;
         bool? publishedTargetsMatch = null;
         var linked = _ownedLinkedAct;
+        bool SameLoadOwner() => contractId == _contractId &&
+            connectionString == _connectionString && scopedNonce == _scopedReadNonce &&
+            scopedEditable == _scopedEditable && ReferenceEquals(linked, _ownedLinkedAct);
+        bool LoadOwnerCurrent() => !(token.IsCancellationRequested || generation != _actLoadGeneration) && SameLoadOwner();
         ScopedReadCursor = null;
         _scopedInputs = null;
         _scopedCreationEnabled=false;
@@ -403,7 +407,7 @@ public partial class ActsEditorView
 
         try
         {
-
+            if (!LoadOwnerCurrent()) return null;
             var loaded = prefetched ?? (scopedNonce is null
                 ? await Task.Run(() => ReadActSnapshot(connectionString, contractId,
                     requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
@@ -411,9 +415,7 @@ public partial class ActsEditorView
                     requiredDisplayed:publishedCursor,launchCursor:launchCursor,
                     requireLinkedReportProof:linked?.ExpectedReportLines is not null && _publishedActId == 0,
                     confirmedReadback:confirmedReadback));
-            if (token.IsCancellationRequested || generation != _actLoadGeneration || contractId != _contractId ||
-                connectionString != _connectionString || scopedNonce != _scopedReadNonce ||
-                scopedEditable != _scopedEditable || !ReferenceEquals(linked, _ownedLinkedAct)) return null;
+            if (!LoadOwnerCurrent()) return null;
             if (scopedNonce is not null && (loaded.ScopedCursor is not { IsPartial:false } next ||
                 ownerCursor is not null && !next.IsCompletedContinuationOf(ownerCursor) ||
                 publishedCursor is not null && !next.IsCompletedContinuationOf(publishedCursor) ||
@@ -436,6 +438,7 @@ public partial class ActsEditorView
             acceptedCursor = loaded.ScopedCursor;
             _building = true;
             ClearActSheetState();
+            if (!LoadOwnerCurrent()) return null;
             _acts = loaded.Acts;
 
             if(scopedNonce is not null && (loaded.FeedHistoryLost || _scopedHistoryActId!=loaded.ActId ||
@@ -447,6 +450,7 @@ public partial class ActsEditorView
             _actsRevision = loaded.Revision;
             _revision = loaded.Revision;
             ApplyActSnapshot(loaded);
+            if (!LoadOwnerCurrent()) return null;
             ScopedReadCursor = loaded.ScopedCursor;
             _scopedHistoryCursor = loaded.ScopedCursor;
             _scopedActFeedCursor = loaded.ScopedCursor;
@@ -459,11 +463,14 @@ public partial class ActsEditorView
                 _scopedUndo.Clear(); _scopedRedo.Clear();
             }
             ApplyScopedInputAccess();
+            if (!LoadOwnerCurrent()) return null;
             RememberReadContext(loaded);
             _publishedActId = loaded.ActId;
             _publishedActRevision = loaded.Revision;
             EndActLoadingPresentation();
+            if (!LoadOwnerCurrent()) return null;
             RestoreActViewport(generation);
+            if (!LoadOwnerCurrent()) return null;
             publishedTargetsMatch = loaded.ConfirmedTargetsMatch;
         }
         catch (Exception) when (token.IsCancellationRequested)
@@ -472,7 +479,7 @@ public partial class ActsEditorView
         }
         catch (Exception ex)
         {
-            if (generation != _actLoadGeneration) return null;
+            if (!LoadOwnerCurrent()) return null;
             _building = true;
             _revision = "";
             _actsRevision = "";
@@ -486,7 +493,9 @@ public partial class ActsEditorView
             _scopedCreationEnabled = false;
             _actId = requested; // Retry the requested act, not the retained old one.
             ShowActUnavailable(ex.Message);
+            if (!LoadOwnerCurrent()) return null;
             EndActLoadingPresentation();
+            if (!LoadOwnerCurrent()) return null;
             SetStatus("Ошибка чтения акта: " + ex.Message, true);
         }
         finally
@@ -500,12 +509,12 @@ public partial class ActsEditorView
             {
                 _loadingAct = false;
                 _building = false;
-                if (!token.IsCancellationRequested)
+                if (LoadOwnerCurrent())
                 {
                     UpdateSelectionQty();
-                    ActsChanged?.Invoke(this, EventArgs.Empty);
+                    if (LoadOwnerCurrent()) ActsChanged?.Invoke(this, EventArgs.Empty);
                 }
-                ResumeActReadIfNeeded();
+                if (generation == _actLoadGeneration && SameLoadOwner()) ResumeActReadIfNeeded();
             }
         }
         return publishedTargetsMatch;

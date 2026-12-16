@@ -2,6 +2,23 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class ActsEditorScopedHistorySourceTests
 {
+    [Fact]
+    public void ActLoadRechecksOwnerAfterSynchronousBindingBeforePublishingCursor()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/ActsEditorView.Loading.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        const string check = "if (!LoadOwnerCurrent()) return null;";
+        var bind = source.IndexOf("ApplyActSnapshot(loaded);", StringComparison.Ordinal);
+        var publish = source.IndexOf("ScopedReadCursor = loaded.ScopedCursor;", bind, StringComparison.Ordinal);
+        var access = source.IndexOf("ApplyScopedInputAccess();", publish, StringComparison.Ordinal);
+        var remember = source.IndexOf("RememberReadContext(loaded);", access, StringComparison.Ordinal);
+        Assert.Contains(check, source[bind..publish]);
+        Assert.Contains(check, source[access..remember]);
+    }
+
     [Theory]
     [InlineData(true, "ScopedPendingOwnerCurrent(pending)")]
     [InlineData(true, "ScopedHistorySourceCurrent(pending.Direction,pending.HistorySource)")]
