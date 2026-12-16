@@ -76,6 +76,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private Original? confirmedReadback;
     private readonly SqlActExtraCommand? cloneSource;
     private readonly long cloneId;
+    private readonly byte[]? cloneReceiptIdentity;
 
     private static bool ValidNativePrice(double value) =>
         double.IsFinite(value) && value>=0d && value<=(double)NumberText.MaxNumber;
@@ -84,7 +85,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         string name,string unit,decimal qty,decimal price,Guid operation,Guid session,
         int direction=0,long? anchorId=null,bool before=false,IReadOnlyDictionary<long,int>? inverseOrder=null,
         string quantityFormula="",(double Price,double? LinePrice)? nativeInverse=null,bool recalculateDeletion=false,
-        double? nativeInverseAggregate=null,SqlActExtraCommand? reverseClone=null)
+        double? nativeInverseAggregate=null,SqlActExtraCommand? reverseClone=null,byte[]? reverseCloneIdentity=null)
     {
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Exact owned fixture nonce required.");
         if(original.LinkedDeletionTarget is long deletionTarget &&
@@ -120,6 +121,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 !ReferenceEquals(reverseClone.confirmedReadback,original))
                 throw new SqlWriteDependencyException("Нет точного подтверждённого оригинала копирования.");
             cloneSource=reverseClone;
+            cloneReceiptIdentity=reverseCloneIdentity?.ToArray();
             var old=reverseClone.original.Positions.Single(p=>p.Id==positionId);
             var source=original.Positions.Single(p=>p.Id==positionId);
             var oldLine=reverseClone.original.Lines.Single(l=>l.PositionId==positionId);
@@ -1083,6 +1085,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         {
             var oldLine=cloneSource!.original.Lines.Single(l=>l.PositionId==positionId);
             _=RequirePosition(current,cloneId);
+            if(cloneSource.ReadExactCloneId(conn,tx,emitted:cloneReceiptIdentity)!=cloneId)
+                throw new SqlWriteDependencyException("ID отменяемой копии не совпадает с журналом собственной операции.");
             SqlServerActs.UndoExtraCloneCore(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId,
                 positionId,cloneId,oldLine.Id,oldLine.Price,order!.Select(p=>(p.Key,p.Value)));
         }
@@ -1238,10 +1242,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         {
             // A generated-id marker is not a native scalar to swap. Bind the
             // inverse to the confirmed own receipt and transaction postimage.
-            _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+            var confirmed=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
             if(operation==Intent.OperationId) throw new ArgumentException("Нужен новый ID операции.");
             if(clone)
-                return new(FixtureNonce,after,Action.UndoClone,positionId,"","",0m,0m,operation,owner,reverseClone:this);
+                return new(FixtureNonce,after,Action.UndoClone,positionId,"","",0m,0m,operation,owner,
+                    reverseClone:this,reverseCloneIdentity:confirmed.GeneratedIdentity);
             var forward=cloneSource!;
             var redo=new SqlActExtraCommand(FixtureNonce,after,Action.Edit,positionId,forward.name,forward.unit,
                 0m,forward.requestedPrice,operation,owner);
