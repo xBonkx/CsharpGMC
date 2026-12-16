@@ -210,7 +210,7 @@ public static partial class SqlServerProcurement
         var targets=plan.Targets.ToDictionary(x=>x.Id);
         var inputs=new Dictionary<long,string>(plan.Rows.Count);
         var reviewed=new HashSet<long>();
-        IReadOnlyList<SheetDecision>? unchangedReview=null;
+        IReadOnlyList<SheetDecision>? otherFieldReview=null;
         for(var i=0;i<plan.Rows.Count;i++)
         {
             var row=plan.Rows[i];
@@ -236,15 +236,21 @@ public static partial class SqlServerProcurement
                 !string.IsNullOrWhiteSpace(row.Note);
             if(hasOtherInputs)
             {
-                if(ready)
-                    throw new SqlWriteDependencyException("Изменяемые строки должны заполнять только счета.");
-                // Legacy skips an UNCHANGED row entirely, even when it contains
-                // other already-matching fields. Reuse its planner, not a second
-                // set of field comparisons. Prepare/Validate still replan the
-                // full SQL candidate set to establish actual uniqueness.
-                unchangedReview ??= PlanSheet(plan.Rows,plan.Targets,contractLocked:false);
-                if(unchangedReview[i].State!="UNCHANGED" || unchangedReview[i].PositionId!=id)
-                    throw new SqlWriteDependencyException("Неизменяемая строка содержит новые или конфликтующие реквизиты.");
+                // A full exported row can repeat already-matching fields.
+                // Ask the legacy planner whether anything OTHER than invoice
+                // would change. Do not copy its normalization/conflict rules.
+                // Prepare/Validate still replan the full SQL candidate set.
+                otherFieldReview ??= PlanSheet(plan.Rows.Select(r=>r with { InvoiceRef="" }).ToArray(),
+                    plan.Targets,contractLocked:false);
+                if(otherFieldReview[i].State!="UNCHANGED" || otherFieldReview[i].PositionId!=id)
+                    throw new SqlWriteDependencyException("Строка содержит новые или конфликтующие реквизиты кроме счёта.");
+                // Legacy ApplySheet also derives source from the retained
+                // stage and supplied supplier name. Do not silently drop a
+                // real shop transition when admitting this fuller row.
+                // UNCHANGED rows perform no legacy DML at all.
+                if(ready && SheetSource(target.Stage,row.Supplier)=="shop" &&
+                    !string.Equals(target.NativeSource,"shop",StringComparison.Ordinal))
+                    throw new SqlWriteDependencyException("Строка требует изменения источника закупки; доступен только предпросмотр.");
             }
             if(ready) inputs.Add(id,FillSheetText(target.InvoiceRef,row.InvoiceRef));
         }
