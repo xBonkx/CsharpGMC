@@ -517,6 +517,6 @@ public partial class ActsEditorView
                 if (generation == _actLoadGeneration && SameLoadOwner()) ResumeActReadIfNeeded();
             }
         }
-        return publishedTargetsMatch;
+        return LoadOwnerCurrent() ? publishedTargetsMatch : null;
     }
 }
