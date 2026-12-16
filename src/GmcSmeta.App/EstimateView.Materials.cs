@@ -331,7 +331,7 @@ public partial class EstimateView
     }
 
     private SqlWritePreparedCommand PrepareScopedMaterialsEdit(ScopedCells? originals, string nonce,
-        string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups)
+        string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups, bool clearSalePrice = false)
     {
         var operation = Guid.NewGuid();
         var value = input.Trim();
@@ -377,8 +377,10 @@ public partial class EstimateView
             var command = rows.Length > 1
                 ? SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
                     ids.ToDictionary(id => id, _ => value), Guid.NewGuid(),
-                    groupKeys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, groupKeys), requireInEstimate: true)
-                : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value, requireInEstimate: true);
+                    groupKeys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, groupKeys),
+                    requireInEstimate: true, clearMaterialsSalePrice: clearSalePrice)
+                : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value,
+                    requireInEstimate: true, clearMaterialsSalePrice: clearSalePrice);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
     }
@@ -403,7 +405,7 @@ public partial class EstimateView
     }
 
     private async Task SubmitScopedMaterialsSelectionAsync(string field, long[] ids, string input,
-        MaterialsRow[] selection, string caption)
+        MaterialsRow[] selection, string caption, bool clearSalePrice = false)
     {
         try
         {
@@ -418,7 +420,7 @@ public partial class EstimateView
                 return;
             }
             var prepared = PrepareScopedMaterialsEdit(_scopedMaterialsCells, nonce, field, ids, input,
-                selection.Where(row => row.IsGroup).ToArray());
+                selection.Where(row => row.IsGroup).ToArray(), clearSalePrice);
             await SubmitScopedCellAsync(prepared, ids, caption, field, input);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
@@ -1680,7 +1682,8 @@ public partial class EstimateView
                 SetStatus("Выбор или данные изменились. Повторите действие.", true);
                 return;
             }
-            await SubmitScopedMaterialsSelectionAsync(field, ids, field == "price" ? "0" : "", current, "Очистка материалов");
+            await SubmitScopedMaterialsSelectionAsync(field, ids, field == "price" ? "0" : "", current, "Очистка материалов",
+                clearSalePrice: field == "price");
             return;
         }
         if (!MaterialsSnapshotReady || revision != _materialsRevision || ids.Length == 0 ||

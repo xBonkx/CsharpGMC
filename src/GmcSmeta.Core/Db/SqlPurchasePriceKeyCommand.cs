@@ -27,11 +27,13 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private readonly string[] details;
     private readonly SqlCostGroupOriginal? displayGroup;
     private readonly bool markup;
+    private readonly bool materialsSaleClear;
 
     private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
-        SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null)
+        SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null, bool materialsSaleClear = false)
     {
         FixtureNonce = fixtureNonce;
+        this.materialsSaleClear = materialsSaleClear;
         this.displayGroup = displayGroup;
         markup = originals[0].MarkupCost is not null;
         Field = field;
@@ -141,21 +143,23 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // Only the captured logical scalar/key survives publication; no raw map
     // reconstruction or fresh SQL rebase on a second edit.
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogical(string nonce, SqlScopedNumericCell original,
-        Guid operation, Guid session, string input, bool requireInEstimate = false)
+        Guid operation, Guid session, string input, bool requireInEstimate = false, bool clearMaterialsSalePrice = false)
     {
         ArgumentNullException.ThrowIfNull(original);
         return BuildOwnedLogical(nonce, [original], operation, session,
-            new Dictionary<long, string> { [original.PositionId] = input }, null, requireInEstimate: requireInEstimate);
+            new Dictionary<long, string> { [original.PositionId] = input }, null, requireInEstimate: requireInEstimate,
+            clearMaterialsSalePrice: clearMaterialsSalePrice);
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalGroup(string nonce,
         IEnumerable<SqlScopedNumericCell> originals, Guid operation, Guid session,
         IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId, SqlCostGroupOriginal? displayGroup = null,
-        bool requireInEstimate = false)
+        bool requireInEstimate = false, bool clearMaterialsSalePrice = false)
     {
         ArgumentNullException.ThrowIfNull(originals);
         return BuildOwnedLogical(nonce, originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray(),
-            operation, session, inputs, atomicGroupId, displayGroup: displayGroup, requireInEstimate: requireInEstimate);
+            operation, session, inputs, atomicGroupId, displayGroup: displayGroup, requireInEstimate: requireInEstimate,
+            clearMaterialsSalePrice: clearMaterialsSalePrice);
     }
 
     // The displayed owner already holds both native planning values from
@@ -297,7 +301,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     private static SqlPurchasePriceKeyCommand BuildOwnedLogical(string nonce, SqlScopedNumericCell[] rows,
         Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group, bool mixedPart = false,
-        SqlCostGroupOriginal? displayGroup = null, bool keepUnspecified = false, bool requireInEstimate = false)
+        SqlCostGroupOriginal? displayGroup = null, bool keepUnspecified = false, bool requireInEstimate = false,
+        bool clearMaterialsSalePrice = false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
             throw new InvalidOperationException("Exact owned logical original and group identity required.");
@@ -319,9 +324,14 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             if (group is null || mixedPart) throw new ArgumentException("Explicit displayed group required.");
             displayGroup.RequireOwnedTargets(rows);
         }
+        if (clearMaterialsSalePrice && (rows[0].Field != SqlPositionNumericField.SalePrice ||
+            !requireInEstimate || mixedPart || keepUnspecified || displayGroup is { IsOwnedMaterials: false } ||
+            inputs.Values.Any(value => value != "0")))
+            throw new ArgumentException("Exact owned Materials sale-price clear required.");
         var basis = rows.OrderBy(o => o.PositionId)
             .Select(o => new Basis(o.Identity, o.Value, o.FormulaEvidence, null)).ToArray();
-        return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce, keepUnspecified, requireInEstimate);
+        return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce, keepUnspecified, requireInEstimate,
+            clearMaterialsSalePrice: clearMaterialsSalePrice);
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
@@ -402,7 +412,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private static SqlPurchasePriceKeyCommand Build(Basis[] originals, SqlPositionNumericField field,
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
         SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false, bool requireInEstimate = false,
-        SqlProcurementFieldOriginal? materialFact = null)
+        SqlProcurementFieldOriginal? materialFact = null, bool clearMaterialsSalePrice = false)
     {
         if (originals.Any(o => o.Identity.ComponentNumeric) &&
             (fixtureNonce is null || displayGroup is not null && field != SqlPositionNumericField.PurchasePrice))
@@ -419,7 +429,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             foreach (var original in originals)
             {
                 var formula = original.Formula;
-                var desired = markupPercent is decimal percent
+                var desired = clearMaterialsSalePrice ? PrepareMaterialsSaleClear(original.Price, formula) :
+                    markupPercent is decimal percent
                     ? (Value: SqlPositionNumericPolicy.PrepareMarkup(original.Price, original.MarkupCost!, percent), Formula: formula)
                     : keepUnspecified && !inputs!.ContainsKey(original.Identity.PositionId)
                         ? (Value: original.Price, Formula: formula)
@@ -443,8 +454,14 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var intent = new SqlWriteIntent(operationId, session,
             fixtureNonce is not null ? FixtureKind : markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, PreparedChanges(),
             dependencies, group, originals[0].Identity.ProtocolEpoch);
-        return new(originals, intent, field, displayGroup, fixtureNonce);
+        return new(originals, intent, field, displayGroup, fixtureNonce, clearMaterialsSalePrice);
     }
+
+    // ClearMaterialCells only alters an empty price when the formula key exists.
+    internal static (SqlWriteValue Value, SqlWriteValue Formula) PrepareMaterialsSaleClear(
+        SqlWriteValue price, SqlWriteValue formula) =>
+        (formula.Value is null && (price.Value is null || Equals(price.Value, 0d)) ? price : SqlWriteValue.From(0d),
+            SqlWriteValue.From(null));
 
     /// <summary>
     /// Prepare a NEW single direct edit after the owner has published this exact
@@ -486,7 +503,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var advanced = AdvanceBasis(result.Receipt!);
         return new(advanced, step.CreateInverse(operationId,
             FixtureNonce is not null ? FixtureKind : markup ? MarkupHistoryKind : SqlPositionNumericPolicy.Kind(Field, history: true)),
-            Field, displayGroup, FixtureNonce);
+            Field, displayGroup, FixtureNonce, materialsSaleClear);
     }
 
     private Basis[] AdvanceBasis(SqlWriteReceipt receipt)
@@ -533,7 +550,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         e.Target.Field == "out_of_kp" && Equals(e.Expected.Value, false));
 
     internal bool RequiresOwnedMaterialsJournalProof =>
-        Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true;
+        materialsSaleClear || Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true;
 
     internal bool RequiresOwnedEstimatePriceLikeJournalProof =>
         FixtureNonce is not null && (Field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&
@@ -544,7 +561,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             ? throw new InvalidOperationException("Exact scoped supplier work scalar requires terminal journal proof.")
             : RequiresOwnedEstimatePriceLikeJournalProof
                 ? throw new InvalidOperationException("Exact scoped estimate price transfer requires terminal journal proof.")
-                : ApplyCore(connection, transaction, intent, record: false);
+                : materialsSaleClear
+                    ? throw new InvalidOperationException("Exact Materials sale-price clear requires terminal journal proof.")
+                    : ApplyCore(connection, transaction, intent, record: false);
 
     internal SqlWriteReceipt ApplyAndRecordOwnedSummarySupplier(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
@@ -611,6 +630,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             throw new SqlWriteConflictException(firstConflict with { Isolated = conflicts == 1 });
         return SqlPurchasePriceWriteSql.ApplyPhysical(connection, transaction, Intent, edits, logicalKey: true,
             terminalGroup: markup || RequiresOwnedEstimatePriceLikeJournalProof ||
-                RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record);
+                RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record,
+            materialsSaleClear: materialsSaleClear);
     }
 }

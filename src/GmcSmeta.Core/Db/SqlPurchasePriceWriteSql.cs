@@ -34,7 +34,7 @@ internal static class SqlPurchasePriceWriteSql
 
     internal static SqlWriteReceipt ApplyPhysical(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey,
-        SqlCostGroupOriginal? terminalGroup = null, bool recordTerminalGroup = false)
+        SqlCostGroupOriginal? terminalGroup = null, bool recordTerminalGroup = false, bool materialsSaleClear = false)
     {
         if (edits.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
             throw new ArgumentException("Exact bounded numeric group required.");
@@ -54,11 +54,15 @@ internal static class SqlPurchasePriceWriteSql
             throw new ArgumentException("Exact homogeneous markup cost evidence required.");
         var estimatePriceLike = (field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&
             terminalGroup?.Mode == SqlCostGroupMode.EstimateCatalog && edits[0].Original.Identity.Schema32Fixture;
+        if (materialsSaleClear && (!recordTerminalGroup || !logicalKey || field != SqlPositionNumericField.SalePrice ||
+            markup || componentNumeric || !edits[0].Original.Identity.Schema32Fixture ||
+            terminalGroup is { IsOwnedMaterials: false }))
+            throw new ArgumentException("Exact owned Materials sale-price clear required.");
         if (terminalGroup is not null && (!logicalKey ||
-            !markup && !estimatePriceLike && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
+            !markup && !estimatePriceLike && !materialsSaleClear && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
-        if (recordTerminalGroup && !estimatePriceLike && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
+        if (recordTerminalGroup && !estimatePriceLike && !materialsSaleClear && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
             throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
@@ -144,7 +148,7 @@ internal static class SqlPurchasePriceWriteSql
         // parameters in a later batch; the original OUTPUT proof stays in place.
         var verifyUnchangedSummary = recordTerminalGroup && terminalGroup?.IsOwnedSummarySupplierWorkCost == true;
         var verifyUnchangedEstimatePrice = recordTerminalGroup && estimatePriceLike;
-        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice)
+        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice || materialsSaleClear)
             ? sql.ToString() : null;
         if (changedCount > 0)
         {
@@ -229,10 +233,12 @@ internal static class SqlPurchasePriceWriteSql
                 // Receipt construction needs OUTPUT evidence before recording.
                 // One later batch rechecks actual price/map/owner and moves the
                 // existing membership scan behind the journal, not duplicating it.
-                cmd.CommandText = terminalInput +
-                    "INSERT @actual SELECT id,bp,bf FROM @requested;" + finalRead + terminalGroup!.BindCurrent(cmd);
+                var replay = terminalInput + "INSERT @actual SELECT id,bp,bf FROM @requested;";
+                cmd.CommandText = terminalGroup is null ? replay + finalRead :
+                    replay + finalRead + terminalGroup!.BindCurrent(cmd);
                 using var reader = cmd.ExecuteReader();
-                foreach (var _ in Actual(reader, verifyGroup: true)) { }
+                var terminal = terminalGroup is null ? Actual(reader, verifyGroup: false) : Actual(reader, verifyGroup: true);
+                foreach (var _ in terminal) { }
             }
         }
         return receipt;

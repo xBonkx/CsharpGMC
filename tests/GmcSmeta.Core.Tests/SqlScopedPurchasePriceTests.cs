@@ -8,6 +8,56 @@ public sealed class SqlScopedPurchasePriceTests
     private static (SqlWriteValue Price, SqlWriteValue Formulas) Prepare(object? price, string? map, string input) =>
         SqlServerDatabase.PrepareScopedPurchasePrice(SqlWriteValue.From(price), SqlWriteValue.From(map), input);
 
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData(null, " { } ", null)]
+    [InlineData(0d, "{\"qty\":\"=1+2\"}", 0d)]
+    [InlineData(null, "{\"price\":null,\"qty\":\"=1+2\"}", 0d)]
+    [InlineData(null, "{\"price\":\"\"}", 0d)]
+    [InlineData(1e-80, null, 0d)]
+    [InlineData(20d, "{\"price\":\"=10+10\"}", 0d)]
+    public void MaterialsSaleClearUsesNativeLegacyNoOp(double? price, string? map, double? expected)
+    {
+        var original = SqlWriteValue.From(price);
+        var formulaMap = SqlWriteValue.From(map);
+        var oldKey = SqlFormulaKeyEvidence.Read(formulaMap, "price");
+        var result = SqlPurchasePriceKeyCommand.PrepareMaterialsSaleClear(original, oldKey);
+        Assert.Equal(SqlWriteValue.From(expected), result.Value);
+        Assert.Null(result.Formula.Value);
+        var cleared = SqlFormulaKeyEvidence.Patch(formulaMap, "price", oldKey, result.Formula);
+        if (oldKey.Value is null) Assert.Equal(formulaMap, cleared);
+        else Assert.False(JsonNode.Parse((string)cleared.Value!)!.AsObject().ContainsKey("price"));
+        if (map?.Contains("qty") == true)
+            Assert.Equal("=1+2", JsonNode.Parse((string)cleared.Value!)!["qty"]!.GetValue<string>());
+        if (price is null)
+            Assert.Equal(0d, SqlPositionNumericPolicy.Prepare(
+                SqlPositionNumericField.SalePrice, original, oldKey, "0").Value.Value);
+    }
+
+    [Fact]
+    public void MaterialsSaleClearUsesTerminalProofEvenForStandaloneNoOpsAndInverse()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string path) => File.ReadAllText(Path.Combine(root!.FullName, "src", path));
+        var app = Read("GmcSmeta.App/EstimateView.Materials.cs");
+        Assert.Equal(1, app.Split("clearSalePrice: field == \"price\"", StringSplitOptions.None).Length - 1);
+        Assert.Contains("ClearMaterialsAsync", app);
+        Assert.Contains("clearMaterialsSalePrice: clearSalePrice", app);
+        var command = Read("GmcSmeta.Core/Db/SqlPurchasePriceKeyCommand.cs");
+        Assert.Contains("materialsSaleClear || Field == SqlPositionNumericField.PurchasePrice", command);
+        Assert.Contains("Field, displayGroup, FixtureNonce, materialsSaleClear);", command);
+        Assert.Contains("materialsSaleClear: materialsSaleClear);", command);
+        var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs");
+        Assert.Contains("verifyUnchangedEstimatePrice || materialsSaleClear", writer);
+        var journal = writer.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
+        Assert.True(journal >= 0);
+        Assert.Contains("terminalGroup is null ? replay + finalRead", writer[journal..]);
+        Assert.Contains("replay + finalRead + terminalGroup!.BindCurrent(cmd)", writer[journal..]);
+    }
+
     [Fact]
     public void EstimatePurchaseAndSalePriceTransferAndInverseUseTerminalJournalProof()
     {
@@ -20,7 +70,7 @@ public sealed class SqlScopedPurchasePriceTests
         var command = Read("SqlPurchasePriceKeyCommand.cs");
         Assert.Contains("FixtureNonce is not null && (Field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&", command);
         Assert.Contains("displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog", command);
-        Assert.Contains("Field, displayGroup, FixtureNonce);", command);
+        Assert.Contains("Field, displayGroup, FixtureNonce, materialsSaleClear);", command);
         Assert.Contains("SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true }", Read("SqlWriteExecutor.cs"));
         var writer = Read("SqlPurchasePriceWriteSql.cs");
         Assert.Contains("var estimatePriceLike = (field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&", writer);
