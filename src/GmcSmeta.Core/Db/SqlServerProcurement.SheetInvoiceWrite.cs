@@ -210,6 +210,7 @@ public static partial class SqlServerProcurement
         var targets=plan.Targets.ToDictionary(x=>x.Id);
         var inputs=new Dictionary<long,string>(plan.Rows.Count);
         var reviewed=new HashSet<long>();
+        IReadOnlyList<SheetDecision>? unchangedReview=null;
         for(var i=0;i<plan.Rows.Count;i++)
         {
             var row=plan.Rows[i];
@@ -222,16 +223,29 @@ public static partial class SqlServerProcurement
                 (row.PositionId is long suppliedId && suppliedId!=id) ||
                 !targets.TryGetValue(id,out var target) || target.Linked || !reviewed.Add(id) ||
                 SheetKey(row.System,row.Name,row.Unit,row.Quantity)!=SheetKey(target.System,target.Name,target.Unit,target.Quantity) ||
-                row.InvoiceRef.Length>128 || !string.IsNullOrWhiteSpace(row.Supplier) ||
-                !string.IsNullOrWhiteSpace(row.Stage) || !string.IsNullOrWhiteSpace(row.OrderRef) ||
-                row.CostPrice.HasValue || row.DueDate.HasValue || !string.IsNullOrWhiteSpace(row.Replacement) ||
-                !string.IsNullOrWhiteSpace(row.Note) || SheetConflicts(row.InvoiceRef,target.InvoiceRef))
+                row.InvoiceRef.Length>128 || SheetConflicts(row.InvoiceRef,target.InvoiceRef))
                 throw new SqlWriteDependencyException("Разрешено только заполнение пустых счетов по точным ID всех строк.");
             // PlanSheet marks rows with no missing invoice as UNCHANGED.
             // Retain their full reviewed evidence, not a no-op write or Undo.
             var ready=invoice.Length!=0 && string.IsNullOrWhiteSpace(target.InvoiceRef);
             if(preview.State!=(ready ? "READY" : "UNCHANGED"))
                 throw new SqlWriteDependencyException("Изменился исходный состав счетов импорта.");
+            var hasOtherInputs=!string.IsNullOrWhiteSpace(row.Supplier) ||
+                !string.IsNullOrWhiteSpace(row.Stage) || !string.IsNullOrWhiteSpace(row.OrderRef) ||
+                row.CostPrice.HasValue || row.DueDate.HasValue || !string.IsNullOrWhiteSpace(row.Replacement) ||
+                !string.IsNullOrWhiteSpace(row.Note);
+            if(hasOtherInputs)
+            {
+                if(ready)
+                    throw new SqlWriteDependencyException("Изменяемые строки должны заполнять только счета.");
+                // Legacy skips an UNCHANGED row entirely, even when it contains
+                // other already-matching fields. Reuse its planner, not a second
+                // set of field comparisons. Prepare/Validate still replan the
+                // full SQL candidate set to establish actual uniqueness.
+                unchangedReview ??= PlanSheet(plan.Rows,plan.Targets,contractLocked:false);
+                if(unchangedReview[i].State!="UNCHANGED" || unchangedReview[i].PositionId!=id)
+                    throw new SqlWriteDependencyException("Неизменяемая строка содержит новые или конфликтующие реквизиты.");
+            }
             if(ready) inputs.Add(id,FillSheetText(target.InvoiceRef,row.InvoiceRef));
         }
         if(inputs.Count==0)
