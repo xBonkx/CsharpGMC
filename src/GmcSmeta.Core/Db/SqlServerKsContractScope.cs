@@ -266,12 +266,17 @@ public static class SqlServerKsContractScope
     // Shared exact raw reader. No parsing/re-serialization of stored group,
     // correction or opening data during an unrelated contract article write.
     internal static Dictionary<string,string?> ReadStorageValues(System.Data.Common.DbDataReader reader,
-        CancellationToken token)
+        CancellationToken token,int? maxValueBytes=null)
     {
         var values=new Dictionary<string,string?>(StringComparer.OrdinalIgnoreCase);
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
+            // The opt-in projection carries DATALENGTH in column 2 and
+            // suppresses oversized LOBs in column 1. Never mistake one for NULL.
+            if(maxValueBytes is int limit && !reader.IsDBNull(2) &&
+                SqlInteger.ReadInt64(reader,2)>limit)
+                throw new SqlWriteDependencyException("Данные КС-3 превышают допустимый размер.");
             if(!values.TryAdd(reader.GetString(0),reader.IsDBNull(1)?null:reader.GetString(1)))
                 throw new InvalidDataException("Неоднозначная запись данных КС-3.");
         }
