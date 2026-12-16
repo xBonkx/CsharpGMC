@@ -605,9 +605,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var contractId=header.Identity.ContractId;
         var actId=header.ActId;
         var positional=header.Identity.SmrMode=="pos";
-        // Special positional work uses the same complete native line graph
-        // and calculator. No narrow batch may admit a positional edit.
-        var specialPositional=positional && header.Identity.SpecialForm is not null;
+        // A complete special-form graph uses the same native line/DS witness
+        // for extras regardless of the contract SMR mode. Narrow batches keep
+        // their existing shape; only positional mode recalculates stored SMR.
+        var specialGraph=fullFormulaScope && header.Identity.SpecialForm is not null;
         if(!SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,header.Identity.SmrMode) &&
             !(positional && fullFormulaScope))
             throw new SqlWriteDependencyException("Unsupported SMR mode or incomplete positional quantity graph.");
@@ -617,7 +618,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@full",SqlDbType.Bit).Value=fullFormulaScope;
         cmd.Parameters.Add("@count",SqlDbType.Int).Value=ids.Length;
         cmd.Parameters.Add("@formulaBytes",SqlDbType.Int).Value=MaxFormulaCharacters*sizeof(char);
-        if(specialPositional)
+        if(specialGraph)
             cmd.Parameters.Add("@specialTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength*sizeof(char);
         // A complete graph is selected by contract membership itself.
         // Exact count and ID-set comparison below reject extra/missing roots;
@@ -661,13 +662,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 "CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END"+
                 " FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id"+
                 " WHERE al.act_id=@act AND p.out_of_kp=1"+
-                (specialPositional ? " AND p.parent_id IS NULL AND p.stage_src IS NULL AND EXISTS("+
+                (specialGraph ? " AND p.parent_id IS NULL AND p.stage_src IS NULL AND EXISTS("+
                     "SELECT 1 FROM dbo.systems es WHERE es.id=p.system_id AND es.contract_id=@cid)" : "")+
                 " ORDER BY al.position_id,al.id;" : "") +
-            (positional ? " SELECT a.smr_amount"+
-                (specialPositional ? ",a.ds_no,a.ds_date,a.ds_extra,(SELECT COUNT_BIG(*) FROM dbo.act_lines nl WHERE nl.act_id=a.id)" : "")+
+            (positional || specialGraph ? " SELECT a.smr_amount"+
+                (specialGraph ? ",a.ds_no,a.ds_date,a.ds_extra,(SELECT COUNT_BIG(*) FROM dbo.act_lines nl WHERE nl.act_id=a.id)" : "")+
                 " FROM dbo.acts a WHERE a.id=@act AND a.contract_id=@cid AND a.signed=0"+
-                (specialPositional ? " AND (a.ds_no IS NULL OR DATALENGTH(a.ds_no)<=@specialTextBytes)"+
+                (specialGraph ? " AND (a.ds_no IS NULL OR DATALENGTH(a.ds_no)<=@specialTextBytes)"+
                     " AND (a.ds_date IS NULL OR DATALENGTH(a.ds_date)<=@specialTextBytes)"+
                     " AND (a.ds_extra IS NULL OR DATALENGTH(a.ds_extra)<=@specialTextBytes)" : "")+";" : "");
         // Full-rest already owns the selected contract's exclusive State fence.
@@ -765,17 +766,17 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 extras.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
                     SqlWriteValue.From(qty),SqlWriteValue.From(price),SqlWriteValue.From(work),formula));
             }
-            if(reader.NextResult()!=(positional||captureRestMoney))
+            if(reader.NextResult()!=(positional||specialGraph||captureRestMoney))
                 throw new InvalidDataException("Unexpected fixed-extra result shape.");
         }
         SqlWriteValue? smr=null;
         SpecialWorkWitness? specialWork=null;
-        if(positional)
+        if(positional || specialGraph)
         {
-            if(!reader.Read() || reader.IsDBNull(0) || reader.FieldCount!=(specialPositional?5:1))
-                throw new SqlWriteDependencyException("Missing native positional SMR.");
-            var stored=reader.GetDouble(0);
-            if(specialPositional)
+            if(!reader.Read() || (positional && reader.IsDBNull(0)) || reader.FieldCount!=(specialGraph?5:1))
+                throw new SqlWriteDependencyException("Missing native special-form graph or positional SMR.");
+            double? stored=positional ? reader.GetDouble(0) : null;
+            if(specialGraph)
             {
                 // A zero-value orphan/child/foreign line could otherwise
                 // hide behind an unchanged rounded aggregate. Every native
@@ -786,13 +787,17 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 SqlWriteValue Ds(int ordinal)=>SqlWriteValue.From(reader.IsDBNull(ordinal)?null:reader.GetString(ordinal));
                 specialWork=new(Ds(1),Ds(2),Ds(3));
             }
-            if(!double.IsFinite(stored) || Math.Abs(stored)>1_000_000_000_000d ||
-                reader.Read() || reader.NextResult()!=captureRestMoney)
-                throw new SqlWriteDependencyException("Ambiguous or unsupported positional SMR.");
-            smr=SqlWriteValue.From(stored);
-            var expected=CalculatedSmr(rows.Select(row=>(row,row.Quantity)),extras);
-            if(!smr.Equals(expected))
-                throw new SqlWriteDependencyException("Stored positional SMR does not match the ordinary line calculation.");
+            if(reader.Read() || reader.NextResult()!=captureRestMoney)
+                throw new SqlWriteDependencyException("Ambiguous native special-form graph or positional SMR.");
+            if(stored is double nativeSmr)
+            {
+                if(!double.IsFinite(nativeSmr) || Math.Abs(nativeSmr)>1_000_000_000_000d)
+                    throw new SqlWriteDependencyException("Unsupported positional SMR.");
+                smr=SqlWriteValue.From(nativeSmr);
+                var expected=CalculatedSmr(rows.Select(row=>(row,row.Quantity)),extras);
+                if(!smr.Equals(expected))
+                    throw new SqlWriteDependencyException("Stored positional SMR does not match the ordinary line calculation.");
+            }
         }
         var original=new Original(header,rows.ToArray(),otherLines.ToArray(),fullFormulaScope,smr,
             fullFormulaScope?extras.ToArray():null)
@@ -1113,7 +1118,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
     private bool RequiresSpecialWorkProof=>original.Header.Identity.SpecialForm is not null &&
-        original.Header.Identity.SmrMode=="pos";
+        (original.Header.Identity.SmrMode=="pos" || original.LinkedExtraEvidence is not null);
     internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof;
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
@@ -1122,7 +1127,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         if(!RequiresTerminalGraph)
-            throw new InvalidOperationException("The terminal graph requires extra deletion or special-form positional work.");
+            throw new InvalidOperationException("The terminal graph requires extra deletion or special-form quantity evidence.");
         return ApplyCore(conn,tx,intent,recordReceipt:true);
     }
 
