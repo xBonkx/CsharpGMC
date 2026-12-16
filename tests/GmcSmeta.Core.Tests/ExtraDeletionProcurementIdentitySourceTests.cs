@@ -94,7 +94,12 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
             "src", "GmcSmeta.Core", "Db", "SqlServerProcurement.OwnedExtraDelete.cs");
         var source = File.ReadAllText(path);
         Assert.Contains("p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost", source);
-        Assert.Contains("extra-delete-survivor-amounts-v1", source);
+        Assert.Contains("pr.id,pr.cost_price", source);
+        Assert.Contains("LEFT JOIN dbo.procurement pr", source);
+        Assert.Contains("ON pr.position_id=p.id", source);
+        Assert.Contains("witness.Write(SqlInteger.ReadInt64(reader, 9));", source);
+        Assert.Contains("field < 11", source);
+        Assert.Contains("extra-delete-survivor-amounts-v2", source);
         Assert.Contains("BitConverter.DoubleToInt64Bits(reader.GetDouble(field))", source);
         var apply = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
         var terminal = source.IndexOf("private void VerifyTerminalDeletion(", StringComparison.Ordinal);

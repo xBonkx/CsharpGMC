@@ -242,9 +242,16 @@ public static partial class SqlServerProcurement
     {
         var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH(UPDLOCK,HOLDLOCK)";
         // Start from systems: an empty system must still exist under the same owner.
-        var money = excluded is null ? "" : ",p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost";
+        // Position order alone misses a replaced or repriced procurement
+        // row. The schema's unique position_id keeps this join one-to-one.
+        // Include it only for the transaction-local survivor witness.
+        var money = excluded is null ? "" : ",p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,pr.id,pr.cost_price";
+        var procurementHold = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH(HOLDLOCK)";
+        var procurement = excluded is null ? "" :
+            " LEFT JOIN dbo.procurement pr" + procurementHold + " ON pr.position_id=p.id";
         using var cmd = new SqlCommand("SELECT sy.id,p.id,p.[order]" + money + " FROM dbo.systems sy" + hint +
-            " LEFT JOIN dbo.positions p" + hint + " ON p.system_id=sy.id WHERE sy.contract_id=@id AND sy.id IN (" +
+            " LEFT JOIN dbo.positions p" + hint + " ON p.system_id=sy.id" + procurement +
+            " WHERE sy.contract_id=@id AND sy.id IN (" +
             ExtraIdList(systems) + ") ORDER BY sy.id,p.[order],p.id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
@@ -265,8 +272,12 @@ public static partial class SqlServerProcurement
                 rows.Add(new(systemId, positionId, reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader, 2)));
                 if (witness is null || excluded!.Contains(positionId)) continue;
                 witness.Write(positionId);
-                for (var field = 3; field < 9; field++)
+                var hasProcurement = !reader.IsDBNull(9);
+                witness.Write(hasProcurement);
+                if (hasProcurement) witness.Write(SqlInteger.ReadInt64(reader, 9));
+                for (var field = 3; field < 11; field++)
                 {
+                    if (field == 9) continue; // Physical procurement PK encoded above.
                     var hasValue = !reader.IsDBNull(field);
                     witness.Write(hasValue);
                     if (hasValue) witness.Write(BitConverter.DoubleToInt64Bits(reader.GetDouble(field)));
@@ -277,7 +288,7 @@ public static partial class SqlServerProcurement
         if (excluded is null) Read(null);
         else survivorAmounts = SqlWriteFingerprint.ComputeEvidence(writer =>
         {
-            SqlWriteBinaryCodec.Text(writer, "extra-delete-survivor-amounts-v1");
+            SqlWriteBinaryCodec.Text(writer, "extra-delete-survivor-amounts-v2");
             Read(writer);
         });
         if (reader.NextResult()) throw new InvalidDataException("Неоднозначный порядок закупок.");
