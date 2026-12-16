@@ -219,6 +219,33 @@ public sealed class ScopedExportSourceTests
     }
 
     [Fact]
+    public void MaterialsExportUsesPublishedSnapshotAndSharedFileProof()
+    {
+        var source = Source("EstimateView.Materials.cs");
+        var export = source[source.IndexOf("private async void MaterialsExport_Click", StringComparison.Ordinal)..
+            source.IndexOf("private async void MatTileTrans_Click", StringComparison.Ordinal)];
+        Assert.Contains("ScopedEstimateReady(document) && CanTransferDocument", export);
+        Assert.Contains("ReferenceEquals(cursor, _materialsFeedBasis)", export);
+        Assert.Contains("observed.IsCompletedContinuationOf(cursor)", export);
+        Assert.Contains("ReferenceEquals(observed, _materialsFeedObserved)", export);
+        Assert.Contains("ReferenceEquals(kinds, _materialsFeedKinds)", export);
+        Assert.Contains("ReferenceEquals(displayedRows, MaterialsGrid?.ItemsSource) && filter == ExportFilter()", export);
+        Assert.Contains("visit == _materialsFeedVisit && load == _materialsLoadVersion", export);
+        Assert.Contains("order == _materialsOrderVersion && mode == _materialsMode && sort == _materialsSort", export);
+        Assert.Contains("!_materialsSearchProjection.IsPending && !HasGridEdit(MaterialsGrid)", export);
+        Assert.Contains("visibleRows.Filter(filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, export: true)", export);
+        Assert.Contains("probeCursor: observed, probeKinds: kinds", export);
+        Assert.Contains("if (!checkpoint.Unchanged || checkpoint.HistoryLost)", export);
+        Assert.Contains("isCurrent: nonce is null ? null : CurrentExport", export);
+        Assert.Contains("requireFresh: nonce is null ? null : RequireFresh", export);
+        Assert.Contains("ReferenceEquals(_scopedEstimatePollOwner, MaterialsPanel)", export);
+        Assert.Contains("_materialsExcelCancellation?.Cancel();", source);
+        Assert.Contains("_materialsExcelCancellation is null && !_materialsLoading", Source("EstimateView.ScopedMaterialsFeed.cs"));
+        Assert.DoesNotContain("SqlServerDatabase.Revision", export);
+        Assert.DoesNotContain("SqlServerCostSummary.MaterialsDataInSnapshot", export);
+    }
+
+    [Fact]
     public void ContractKsSummaryMustProveRenderedSnapshotAgainstFreshSqlBeforePublishing()
     {
         var source = Source("ContractActsWorkspace.Export.cs");
