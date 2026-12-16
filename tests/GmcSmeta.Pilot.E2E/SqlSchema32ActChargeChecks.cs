@@ -2269,8 +2269,18 @@ internal static class SqlSchema32ActChargeChecks
         Check(History().Digest==afterHistory.Digest,"Own redo lost the exact confirmed extra edit.");
         // Rehearse the same native extra edit/move on a real tag, without
         // widening add/delete/quantity or changing the ordinary fixture.
-        foreach(var fault in new[]{"","ds","tag"})
+        foreach(var scenario in new[]{
+            (Special:true,Allocated:false,Gross:0L,Fault:""),
+            (Special:true,Allocated:false,Gross:0L,Fault:"ds"),
+            (Special:true,Allocated:false,Gross:0L,Fault:"tag"),
+            (Special:false,Allocated:true,Gross:0L,Fault:""),
+            (Special:true,Allocated:true,Gross:137L,Fault:""),
+            (Special:true,Allocated:true,Gross:137L,Fault:"gross"),
+            (Special:true,Allocated:true,Gross:137L,Fault:"sections"),
+            (Special:true,Allocated:true,Gross:137L,Fault:"manual"),
+            (Special:true,Allocated:true,Gross:137L,Fault:"system")})
         {
+            var fault=scenario.Fault;
             var setup=SqlActExtraCommand.Edit(nonce,History(),historyIds[3],"S1 special setup","шт",23.75m,
                 Guid.NewGuid(),session);
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -2286,9 +2296,15 @@ internal static class SqlSchema32ActChargeChecks
             EnterExtra(setup);
             var custom="qa_extra_"+Guid.NewGuid().ToString("N")[..16];
             using(var seed=new SqlCommand("""
-                INSERT dbo.tags([key],name,rules,note) VALUES(@key,@key,N'{"round_rows":true}',N'');
-                UPDATE dbo.contracts SET form=@key WHERE id=@doc;
-                UPDATE dbo.acts SET ds_no=N'QA ',ds_date=N'',ds_extra=N'QA extra'
+                IF @special=1 BEGIN
+                    INSERT dbo.tags([key],name,rules,note) VALUES(@key,@key,N'{"round_rows":true}',N'');
+                    UPDATE dbo.contracts SET form=@key WHERE id=@doc;
+                END;
+                UPDATE dbo.acts SET ds_no=N'QA ',ds_date=N'',ds_extra=N'QA extra',
+                    gross_adjustment_cents=@gross,
+                    manual_total_cents=CASE WHEN @allocated=1 THEN 1500 ELSE -1 END,
+                    discount_override=CASE WHEN @allocated=1 THEN 1 ELSE 0 END,
+                    smr_by_system=@allocated,section_amounts_json=@sections
                     WHERE id=@act AND contract_id=@doc;
                 INSERT dbo.positions(system_id,parent_id,name,unit,qty,price,out_of_kp,[order])
                     SELECT system_id,NULL,N'R03 special anchor',N'шт',1,1,0,[order]+1
@@ -2296,27 +2312,47 @@ internal static class SqlSchema32ActChargeChecks
                 """,conn,tx))
             {
                 seed.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=custom;
+                seed.Parameters.Add("@special",SqlDbType.Bit).Value=scenario.Special;
+                seed.Parameters.Add("@allocated",SqlDbType.Bit).Value=scenario.Allocated;
+                seed.Parameters.Add("@gross",SqlDbType.BigInt).Value=scenario.Gross;
+                seed.Parameters.Add("@sections",SqlDbType.NVarChar,-1).Value=scenario.Allocated?
+                    System.Text.Json.JsonSerializer.Serialize(new {
+                        smr=new Dictionary<long,decimal>{{historyIds[2],1m}},
+                        transport=new Dictionary<long,decimal>{{historyIds[2],2m}} }):"";
                 seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
                 seed.Parameters.Add("@act",SqlDbType.BigInt).Value=historyIds[1];
                 seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=historyIds[3];
                 seed.ExecuteNonQuery();
             }
             SqlActExtraCommand.Original SpecialExtra()=>SqlActExtraCommand.Read(conn,tx,
-                historyIds[0],historyIds[1],historyIds[2],protectedEditTarget:historyIds[3]);
+                historyIds[0],historyIds[1],historyIds[2],protectedEditTarget:historyIds[3],
+                expectedGrossAdjustmentCents:scenario.Gross);
             Refuse(()=>SqlActExtraCommand.Read(conn,tx,historyIds[0],historyIds[1],historyIds[2]));
             var specialBefore=SpecialExtra();
-            Check(specialBefore.Header.Identity.SpecialForm is {Rules:"{\"round_rows\":true}"} &&
-                specialBefore.SpecialRequisites?.DsNo.Equals(SqlWriteValue.From("QA "))==true,
-                "Special extra lost native tag or DS witness.");
+            var financialBefore=specialBefore.Header.Identity;
+            Check((scenario.Special?financialBefore.SpecialForm is {Rules:"{\"round_rows\":true}"} &&
+                    specialBefore.SpecialRequisites?.DsNo.Equals(SqlWriteValue.From("QA "))==true:
+                    financialBefore.SpecialForm is null) &&
+                financialBefore.GrossAdjustmentCents==scenario.Gross &&
+                financialBefore.ManualTotalCents==(scenario.Allocated?1500L:-1L) &&
+                financialBefore.SmrBySystem==scenario.Allocated &&
+                (financialBefore.SectionJson.Length!=0)==scenario.Allocated,
+                "Special or allocated extra lost native form or financial witness.");
+            if(scenario.Gross!=0)
+                Refuse(()=>SqlActExtraCommand.Read(conn,tx,historyIds[0],historyIds[1],historyIds[2],
+                    protectedEditTarget:historyIds[3]));
             Refuse(()=>SqlActExtraCommand.Add(nonce,specialBefore,"Forbidden add","шт",1m,1m,Guid.NewGuid(),session));
             Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,specialBefore,historyIds[3],2m,Guid.NewGuid(),session));
             var editSpecial=SqlActExtraCommand.Edit(nonce,specialBefore,historyIds[3],"S1 special edit","шт",24.5m,
                 Guid.NewGuid(),session);
             EnterExtra(editSpecial);
             Check(editSpecial.RequiresTerminalEditMove &&
-                editSpecial.PrepareScope(editSpecial.Intent).TryGetMode(new(SqlWriteEntity.Tag,
+                (!scenario.Special || editSpecial.PrepareScope(editSpecial.Intent).TryGetMode(new(SqlWriteEntity.Tag,
                     specialBefore.Header.Identity.SpecialForm!.Id,SqlWriteScopeRole.Identity),out var tagMode) &&
-                tagMode==SqlWriteLockMode.Shared,"Special extra edit omitted terminal proof or tag fence.");
+                    tagMode==SqlWriteLockMode.Shared) &&
+                (scenario.Gross==0 || editSpecial.Intent.Expectations.Any(e=>
+                    e.Target.Field=="gross_adjustment_cents" && e.Expected.Equals(SqlWriteValue.From(scenario.Gross)))),
+                "Special extra edit omitted terminal proof, tag fence or gross expectation.");
             if(fault.Length==0)
             {
                 // A pre-existing independent DS write is not the extra editor's
@@ -2330,6 +2366,7 @@ internal static class SqlSchema32ActChargeChecks
                 var receipt=editSpecial.ApplyAndRecordEditMove(conn,tx,editSpecial.Intent);
                 var edited=SpecialExtra();
                 Check(edited.SpecialRequisites==current.SpecialRequisites &&
+                    edited.Header.Identity.SameNative(financialBefore) &&
                     edited.Positions.Single(p=>p.Id==historyIds[3]).Price==24.5d &&
                     edited.Lines.Single(l=>l.PositionId==historyIds[3]).Price==24.5d,
                     "Special extra edit lost an independent DS or native price.");
@@ -2347,8 +2384,9 @@ internal static class SqlSchema32ActChargeChecks
                 var moved=SpecialExtra();
                 Check(moved.Positions.Single(p=>p.Id==historyIds[3]).Order>
                     moved.Positions.Single(p=>p.Id==anchor.Id).Order &&
-                    moved.SpecialRequisites==current.SpecialRequisites,
-                    "Special extra move lost exact root order or DS.");
+                    moved.SpecialRequisites==current.SpecialRequisites &&
+                    moved.Header.Identity.SameNative(financialBefore),
+                    "Special extra move lost exact root order, DS or financial settings.");
                 var moveInverse=move.CreateInverse(session,
                     new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,moveReceipt),Guid.NewGuid());
                 EnterExtra(moveInverse);
@@ -2357,9 +2395,17 @@ internal static class SqlSchema32ActChargeChecks
             }
             else
             {
-                var id=fault=="ds"?historyIds[1]:specialBefore.Header.Identity.SpecialForm!.Id;
-                var mutation=fault=="ds"?"UPDATE dbo.acts SET ds_extra=N'changed by journal' WHERE id=":
-                    "UPDATE dbo.tags SET rules=N'{}' WHERE id=";
+                var id=fault=="tag"?specialBefore.Header.Identity.SpecialForm!.Id:historyIds[1];
+                var mutation=fault switch
+                {
+                    "ds"=>"UPDATE dbo.acts SET ds_extra=N'changed by journal' WHERE id=",
+                    "tag"=>"UPDATE dbo.tags SET rules=N'{}' WHERE id=",
+                    "gross"=>"UPDATE dbo.acts SET gross_adjustment_cents=138 WHERE id=",
+                    "sections"=>"UPDATE dbo.acts SET section_amounts_json=N'{}' WHERE id=",
+                    "manual"=>"UPDATE dbo.acts SET manual_total_cents=1501 WHERE id=",
+                    "system"=>"UPDATE dbo.acts SET smr_by_system=0 WHERE id=",
+                    _=>throw new InvalidOperationException("Unknown extra financial fault.")
+                };
                 using var trigger=new SqlCommand(
                     "CREATE TRIGGER dbo.s1_fixture_special_extra_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
                     "BEGIN SET NOCOUNT ON; "+mutation+id.ToString(System.Globalization.CultureInfo.InvariantCulture)+"; END;",conn,tx);
@@ -2367,6 +2413,7 @@ internal static class SqlSchema32ActChargeChecks
                 var rejected=false;
                 try { _=editSpecial.ApplyAndRecordEditMove(conn,tx,editSpecial.Intent); }
                 catch(InvalidDataException) { rejected=true; }
+                catch(SqlWriteDependencyException) when(fault=="gross") { rejected=true; }
                 Check(rejected,"Special extra journal collateral mutation accepted: "+fault);
             }
             tx.Rollback();
