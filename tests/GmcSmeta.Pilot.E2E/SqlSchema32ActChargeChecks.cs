@@ -2549,6 +2549,7 @@ internal static class SqlSchema32ActChargeChecks
                             UPDATE dbo.contracts SET smr_mode=@mode,smr_amount=12,smr_percent=10,
                                 transport_amount=5,pnr_amount=7 WHERE id=@doc;
                             UPDATE dbo.acts SET gross_adjustment_cents=137,smr_by_system=@bySystem,
+                                discount_override=CASE WHEN @manual>=0 THEN 1 ELSE 0 END,
                                 manual_total_cents=@manual,section_amounts_json=N'' WHERE id=@act;
                             INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
                                 VALUES(@act,@root,0.5,N'',1,0);
@@ -2573,6 +2574,7 @@ internal static class SqlSchema32ActChargeChecks
                         var restCharges=SqlActChargeOriginal.ReadEditable(conn,tx,historyIds[0],historyIds[1],
                             Enum.GetValues<SqlActChargeField>(),expectedGrossAdjustmentCents:137);
                         Check(restGraph.Header.Identity.SmrBySystem==rest.BySystem &&
+                            restGraph.Header.Identity.DiscountOverride==(rest.Manual>=0) &&
                             restGraph.Header.Identity.ManualTotalCents==rest.Manual &&
                             restGraph.Header.Identity.SectionJson.Length==0,
                             "Full-rest fixture lost its exact allocation flags.");
