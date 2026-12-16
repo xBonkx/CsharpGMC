@@ -2302,6 +2302,48 @@ internal static class SqlSchema32ActChargeChecks
                 freshAct.LineCount==0 && !freshAct.Header.Identity.Signed &&
                 freshReceipt.Changes.Single().Target.Field=="act_creation",
                 "Special creation did not preserve the exact form and empty draft identity.");
+            var openingScope=SqlServerKsContractScope.Read(conn,linked[1],32,transaction:tx,requireOverview:true);
+            var openingDoc=openingScope.Documents.Single(d=>d.Id==linked[1]);
+            var openingKey=SqlServerKsContractScope.OpeningKey(openingDoc.ObjectId,openingScope.AgreementNumber);
+            const string rawOpening="""{"gross_cents":123456, "through":"2026-01-31"} """;
+            SqlServerKsExplicitGroups.WriteMeta(conn,tx,openingKey,rawOpening);
+            var withOpening=SqlActLifecycleCommand.ReadCreation(conn,tx,linked[1]);
+            Check(withOpening.RequiresProtectedIdentity && withOpening.Scope.Storage?.Opening==rawOpening &&
+                withOpening.Scope.Opening is { Gross:1234.56m } &&
+                withOpening.Scope.InitialCosts is null && withOpening.Scope.OptionalDeductionsActIds.Count==0,
+                "Creation did not bind the exact imported opening from the legal owner.");
+            tx.Save("with_opening");
+            var openingCreate=Create(withOpening,session);
+            Enter(openingCreate.Intent,openingCreate);
+            var openingReceipt=openingCreate.ApplyAndRecordCreation(conn,tx,openingCreate.Intent);
+            var openingActId=openingCreate.ReadReceiptCreatedId(conn,tx,default,openingReceipt.GeneratedIdentity);
+            var openingAfter=SqlActLifecycleCommand.ReadCreation(conn,tx,linked[1]);
+            Check(openingAfter.Scope.Storage?.Opening==rawOpening && openingAfter.Scope.Opening==withOpening.Scope.Opening &&
+                openingAfter.Scope.Acts.Single(a=>a.Id==openingActId) is { Lines:0, Total:0m },
+                "Created act changed the exact imported opening or was not empty.");
+            tx.Rollback("with_opening");
+            tx.Save("opening_journal_fault");
+            var openingFault=Create(SqlActLifecycleCommand.ReadCreation(conn,tx,linked[1]),session);
+            Enter(openingFault.Intent,openingFault);
+            var quotedKey=openingKey.Replace("'","''",StringComparison.Ordinal);
+            using(var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_act_opening_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.meta SET [value]=[value]+N' ' WHERE [key]=N'{quotedKey}';
+                END;
+                """,conn,tx))
+                trigger.ExecuteNonQuery();
+            var openingRefused=false;
+            try { _=openingFault.ApplyAndRecordCreation(conn,tx,openingFault.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Создание КС изменило предыдущий состав или суммы КС-3.")
+            { openingRefused=true; }
+            finally { tx.Rollback("opening_journal_fault"); }
+            Check(openingRefused,"Creation accepted journal drift in the native opening marker.");
+            var openingRestored=SqlActLifecycleCommand.ReadCreation(conn,tx,linked[1]);
+            Check(SqlServerKsContractScope.MatchesGroupWrite(withOpening.Scope,openingRestored.Scope),
+                "Rejected creation changed the opening or act list.");
+            Enter(openingFault.Intent,openingFault);
             tx.Rollback();
         }
         Check(AdjustmentBasis().GrossAdjustmentCents==0 && AdjustmentBasis().Identity.Form=="",
