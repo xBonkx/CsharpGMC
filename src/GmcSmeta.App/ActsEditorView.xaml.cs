@@ -1115,7 +1115,7 @@ public partial class ActsEditorView : UserControl
             GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(menuRows);
         bool CanExecute() => menuTarget.ScopedNonce is null && CanRead() && !_signed && !_contractLocked;
         bool CanExtra() => menuTarget.ScopedNonce is null ? CanExecute() :
-            CanRead() && ScopedExtraCanSubmit && ScopedExtraRowAvailable(hit);
+            CanRead() && ScopedExtraEditRowAvailable(hit);
         bool CanExtraDelete() => menuTarget.ScopedNonce is not null && CanRead() && ScopedExtraRowAvailable(hit);
         var rest = ContextMenuIcons.Create("Закрыть выделенное", "Check");
         rest.Click += (_, _) => { if (CanExecute()) FillRest_Click(sender, new RoutedEventArgs()); };
@@ -1827,13 +1827,13 @@ public partial class ActsEditorView : UserControl
         SqlActExtraCommand.Original? scopedBasis=null;
         if(target.ScopedNonce is not null)
         {
-            if(!ScopedExtraCanSubmit) return;
+            if(!ScopedExtraEditCanSubmit) return;
             try { scopedBasis=await ReadScopedExtraAsync(target,displayed,line.SystemId,protectedEditTarget:positionId); }
             catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); return; }
             if(menuCurrent?.Invoke()==false) return;
         }
         bool CurrentExtra()=>IsCurrentReadCommand(target) && ReferenceEquals(displayed,_sheet) &&
-            (target.ScopedNonce is null || ScopedExtraCanSubmit) && !_signed && !_contractLocked &&
+            (target.ScopedNonce is null || ScopedExtraEditCanSubmit) && !_signed && !_contractLocked &&
             menuCurrent?.Invoke()!=false;
         var dialog = new Window
         {
