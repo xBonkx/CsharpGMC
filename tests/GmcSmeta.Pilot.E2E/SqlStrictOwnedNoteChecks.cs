@@ -36,10 +36,13 @@ internal static class SqlStrictOwnedNoteChecks
             ?? throw new InvalidOperationException("Explicit evidence path required.");
         var failure = "";
         try { run(); }
-        catch (Exception ex) { failure = ex.GetType().Name; Console.Error.WriteLine(failure); }
+        catch (Exception ex) { failure = ex.GetType().Name + ": " + ex.Message; Console.Error.WriteLine(failure); }
         var blocked = File.Exists(guard.ReportPath) ? File.ReadLines(guard.ReportPath).Count() : 0;
         var pass = failure.Length == 0 && blocked == 0;
-        File.WriteAllText(output, JsonSerializer.Serialize(new { Status = pass ? "PASS" : "FAIL",
+        var status = blocked > 0 ? "META_REV_BLOCKED" : pass ? "PASS" :
+            failure.StartsWith(nameof(StrictFunctionUnavailableException) + ":", StringComparison.Ordinal)
+                ? "FUNCTION_UNAVAILABLE" : "OTHER_FAILURE";
+        File.WriteAllText(output, JsonSerializer.Serialize(new { Status = status,
             Failure = failure, Blocked = blocked, StrictReportPath = guard.ReportPath }));
         return pass ? 0 : 1;
     }
@@ -94,3 +97,6 @@ internal static class SqlStrictOwnedNoteChecks
         AssertNote(oldNote, "restore");
     }
 }
+
+// Explicitly observed unavailable capability; not a generic SQL or data failure.
+internal sealed class StrictFunctionUnavailableException(string message) : InvalidOperationException(message) { }
