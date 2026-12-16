@@ -377,21 +377,41 @@ public partial class DirectorView : UserControl
         var generation = _loadGeneration;
         var displayed = _ownedCursor;
         var source = DirectorGrid.ItemsSource;
+        var mode = (ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "contracts";
+        var basis = _snapshots.GetValueOrDefault(mode);
+        if (OwnedNonce is not null)
+        {
+            if (basis is null || !ReferenceEquals(basis.Rows, source) ||
+                displayed is not { IsPartial: false } || !ReferenceEquals(basis.Cursor, displayed) ||
+                basis.EnabledKinds is null) return;
+            if (basis.Day != DateTime.Today)
+            {
+                RequestRefresh();
+                return;
+            }
+        }
         var rows = DirectorGrid.Items.OfType<DirectorPreviewRow>().ToArray();
         var title = HeadingText.Text;
         using var cancellation = new CancellationTokenSource();
         _exportCancellation = cancellation;
         var token = cancellation.Token;
+        Task RequireFresh(CancellationToken ct) =>
+            SqlServerDirector.RequireOwnedExportCurrentAsync(_connectionString, OwnedNonce!,
+                basis!.Cursor, basis.EnabledKinds, basis.Day, ct);
         bool CurrentExport() => !token.IsCancellationRequested && IsLoaded && IsVisible &&
             _snapshotReady && generation == _loadGeneration &&
             ReferenceEquals(source, DirectorGrid.ItemsSource) &&
             displayed is { IsPartial: false } && ReferenceEquals(displayed, _ownedCursor) &&
+            ReferenceEquals(basis, _snapshots.GetValueOrDefault(mode)) &&
+            basis?.Day == DateTime.Today &&
+            mode == ((ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "contracts") &&
             OwnsCurrentProjection(displayed);
         try
         {
             ExportButton.IsEnabled = false;
             await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), title,
-                () => CreateWorkbook(rows, token), token, OwnedNonce is null ? null : CurrentExport);
+                () => CreateWorkbook(rows, token), token, OwnedNonce is null ? null : CurrentExport,
+                requireFresh: OwnedNonce is null ? null : RequireFresh);
         }
         finally
         {
