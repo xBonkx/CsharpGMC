@@ -2201,6 +2201,36 @@ internal static class SqlSchema32ActChargeChecks
                 c.After.Equals(SqlWriteValue.From(false))) &&
                 !SqlServerActs.ActsOfVersion(conn,linked[1],tx,32).Any(a=>a.Id==linked[3]),
                 "Reviewed special draft deletion was not proved by its native lifecycle receipt.");
+
+            // Creation after removing the previous special act uses the same
+            // real owner, exact tag, period, native ID and receipt path.
+            Check(SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,linked[1],default),
+                "Creation capability refused a reviewed special form.");
+            var specialCreation=SqlActLifecycleCommand.ReadCreation(conn,tx,linked[1]);
+            Check(specialCreation.SelectedForm is { Rules:"{\"round_rows\":true}",RowsExact:false },
+                "Creation original omitted the native tag or initial rounding bit.");
+            var staleCreation=Create(specialCreation,session);
+            Enter(staleCreation.Intent,staleCreation);
+            void ChangeCreationRules(string rules)
+            {
+                using var changeTag=new SqlCommand("UPDATE dbo.tags SET rules=@rules WHERE [key]=@key",conn,tx);
+                changeTag.Parameters.Add("@rules",SqlDbType.NVarChar,-1).Value=rules;
+                changeTag.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=custom;
+                Check(SqlDmlCount.Execute(changeTag)==1,"Special creation tag drift setup failed.");
+            }
+            ChangeCreationRules("{\"round_rows\":false}");
+            Refuse(()=>staleCreation.ApplyAndRecordCreation(conn,tx,staleCreation.Intent));
+            ChangeCreationRules("{\"round_rows\":true}");
+            var freshCreation=Create(SqlActLifecycleCommand.ReadCreation(conn,tx,linked[1]),session);
+            Enter(freshCreation.Intent,freshCreation);
+            freshCreation.Validate(conn,tx,freshCreation.Intent);
+            var freshReceipt=freshCreation.ApplyAndRecordCreation(conn,tx,freshCreation.Intent);
+            var freshId=freshCreation.ReadReceiptCreatedId(conn,tx,default,freshReceipt.GeneratedIdentity);
+            var freshAct=SqlActSignatureCommand.Read(conn,tx,linked[1],freshId);
+            Check(freshAct.Header.Identity.SpecialForm==specialCreation.SelectedForm &&
+                freshAct.LineCount==0 && !freshAct.Header.Identity.Signed &&
+                freshReceipt.Changes.Single().Target.Field=="act_creation",
+                "Special creation did not preserve the exact form and empty draft identity.");
             tx.Rollback();
         }
         Check(AdjustmentBasis().GrossAdjustmentCents==0 && AdjustmentBasis().Identity.Form=="",
