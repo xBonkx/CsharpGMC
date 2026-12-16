@@ -76,7 +76,7 @@
 ## 000–099. Обязательные механизмы — до переноса на стенд
 
 - 2026-12-16 20:42 UTC — В РАБОТЕ / CLAIM: R41.21, агент contract_company_2042, ветка codex/dot-contract-company-2042. Штатный выбор компании договора, точный owner/directory/native VAT и прежние правила. SqlServerWorkspace.ContractHeaderCommand.cs, SqlServerWorkspace.cs (только legacy UpdateContract company core), EstimateView.ScopedContractHeader.cs, профильные ContractHeader tests/Pilot checks. Не менять номер/дату, отдельный НДС или shared registry без отдельного claim.
-- 2026-12-16 20:42 UTC — В РАБОТЕ / CLAIM: R57.20, агент totals_own_inverse_2042, ветка codex/dot-totals-own-inverse-2042. Один фактически оставшийся штатный reversible Totals/KP article/finance path, не повторять СМР/факт. SqlTotalsArticleCommand.cs и ParentGroup.cs, EstimateView.Undo.cs/ScopedDiscount.cs (только собственная запись/чтение history именно выбранной статьи), профильный тест, не менять R39.03/общий FIFO/admission.
+- 2026-12-16 20:42 UTC — В РАБОТЕ / CLAIM: R57.20, агент totals_own_inverse_2042, ветка codex/dot-totals-own-inverse-2042. Один фактически оставшийся штатный reversible Totals/KP article/finance path, не повторять СМР/факт. SqlTotalsArticleCommand.cs и ParentGroup.cs, EstimateView.Undo.cs/ScopedDiscount.cs (только собственная запись/чтение history именно выбранной статьи), профильный тест, не менять R39.03/общий FIFO/admission. Дополнительно SqlStageTargetCommand.ParentArticle.cs (только exact own parent PNR inverse при journal-only ACK), SqlStageTargetCommand.cs только вызов этого inverse при необходимости передать exact receipt, и один профильный Core/Pilot тест. Никаких fresh-Snapshot rebase, новых режимов, общего barrier или registry.
 
 
 
