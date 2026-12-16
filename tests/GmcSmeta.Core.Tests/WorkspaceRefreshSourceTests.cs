@@ -34,6 +34,27 @@ public sealed class WorkspaceRefreshSourceTests
     }
 
     [Fact]
+    public void ScopedGlobalSearchRevalidatesTheAcceptedDocumentAfterTreeCallbacks()
+    {
+        var code = Source("MainWindow.Navigation.cs");
+        var search = code[code.IndexOf("private async void OpenGlobalSearch()", StringComparison.Ordinal)
+            ..code.IndexOf("private async void RefreshWorkspaceNavigation()", StringComparison.Ordinal)];
+        Assert.Contains("acceptedGeneration == _navigationDataGeneration", search);
+        Assert.Contains("current.Version == acceptedCursor.Version", search);
+        Assert.Contains("current.IsCompletedContinuationOf(acceptedCursor)", search);
+        Assert.Contains("ReferenceEquals(row, doc)", search);
+        Assert.Contains("ReferenceEquals(row, targetObject)", search);
+        Assert.Contains("""
+            if (!AcceptedHitCurrent(mode)) return;
+            ObjectSearch.Clear();
+            if (!AcceptedHitCurrent(mode)) return;
+            SynchronizeNavigation(doc, rebuildTree: true);
+            if (!AcceptedHitCurrent(targetMode)) return;
+            OpenEstimate(doc.Id, position);
+            """, search.Replace("\r", "").Replace("\n        ", "\n"));
+    }
+
+    [Fact]
     public void RefreshRetainsSearchAndDoesNotRebuildUnchangedTree()
     {
         var code = Source("MainWindow.Navigation.cs");

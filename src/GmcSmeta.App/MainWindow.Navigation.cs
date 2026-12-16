@@ -317,7 +317,8 @@ public partial class MainWindow
         }
         if (hit.ContractId is < 1 or > int.MaxValue ||
             _docs.FirstOrDefault(d => d.Id == hit.ContractId) is not { } doc ||
-            doc.ObjectId != hit.ObjectId || !_objects.Any(o => o.Id == doc.ObjectId))
+            doc.ObjectId != hit.ObjectId ||
+            _objects.FirstOrDefault(o => o.Id == doc.ObjectId) is not { } targetObject)
         {
             StatusText.Text = "Документ больше недоступен";
             return;
@@ -333,8 +334,24 @@ public partial class MainWindow
             StatusText.Text = "Документ изменился. Обновите список и повторите поиск.";
             return;
         }
+        var acceptedGeneration = _navigationDataGeneration;
+        var acceptedCursor = route.Nonce is null ? null : ScopedShellCursor;
+        var targetMode = WorkspaceNavigationPolicy.ForDocument(targetObject.Archived || doc.IsKpArchived, doc.Kind);
+        // Tree selection/expansion can invoke synchronous callbacks. An equal
+        // document ID or a newer cursor is not the snapshot accepted above.
+        bool AcceptedHitCurrent(NavigationMode expectedMode) => route.Nonce is null ||
+            DocumentFileRouteCurrent(route) && _ready && expectedMode == CurrentMode &&
+            ReferenceEquals(PageHost.Content, host) && acceptedGeneration == _navigationDataGeneration &&
+            acceptedCursor is not null && ScopedShellCursor is { } current &&
+            current.Version == acceptedCursor.Version && current.IsCompletedContinuationOf(acceptedCursor) &&
+            _docs.Any(row => ReferenceEquals(row, doc)) &&
+            _objects.Any(row => ReferenceEquals(row, targetObject));
+
+        if (!AcceptedHitCurrent(mode)) return;
         ObjectSearch.Clear();
+        if (!AcceptedHitCurrent(mode)) return;
         SynchronizeNavigation(doc, rebuildTree: true);
+        if (!AcceptedHitCurrent(targetMode)) return;
         OpenEstimate(doc.Id, position);
     }
 
