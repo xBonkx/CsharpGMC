@@ -229,8 +229,11 @@ public partial class ProcurementPane
                 "\\u"+((int)ch).ToString("X4",CultureInfo.InvariantCulture),
             _=>ch.ToString()
         }));
+        var targets=preview.Targets.ToDictionary(row=>row.Id);
         return string.Join(Environment.NewLine,preview.Decisions.Select(d=>
-            $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: \"{Visible(inputs[d.PositionId!.Value])}\""));
+            inputs.TryGetValue(d.PositionId!.Value,out var invoice)
+                ? $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: \"{Visible(invoice)}\""
+                : $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: без изменений (\"{Visible(targets[d.PositionId.Value].InvoiceRef)}\")"));
     }
 
     private static string? PickSheet(IReadOnlyList<string> sheets)

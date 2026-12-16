@@ -164,7 +164,7 @@ internal static class SqlSchema32InvoiceImportChecks
             Check(Journal(op.Intent.OperationId)==0 && Snapshot()==before,
                 "Linked inverse fault retained business data, audit or receipt.");
         }
-        void FaultRejected(SqlServerProcurement.OwnedSheetInvoiceWrite op,bool journalFault=false)
+        void FaultRejected(SqlServerProcurement.OwnedSheetInvoiceWrite op,bool journalFault=false,string? unchangedInvoice=null)
         {
             var before=Snapshot();
             var prepared=SqlWriteExecutor.Prepare(op.Intent,op);
@@ -233,9 +233,12 @@ internal static class SqlSchema32InvoiceImportChecks
                     while(read.Read())
                     {
                         var id=SqlInteger.ReadInt64(read,0);
-                        Check(expected.TryGetValue(id,out var desired) &&
-                            desired.Equals(SqlWriteValue.From(read.GetString(2))),
-                            "Missing actual invoice DML before the rollback.");
+                        var position=SqlInteger.ReadInt64(read,1);
+                        Check(expected.TryGetValue(id,out var desired)
+                            ? desired.Equals(SqlWriteValue.From(read.GetString(2)))
+                            : journalFault && unchangedInvoice is not null && position==second &&
+                                read.GetString(2)==unchangedInvoice,
+                            "Missing actual invoice DML or unchanged invoice before the rollback.");
                         if(SqlInteger.ReadInt64(read,1)==second)
                             Check(read.GetString(3)=="fixture injected collateral" &&
                                 !read.IsDBNull(4) && read.GetDateTime(4)==new DateTime(2030,1,2),
@@ -316,6 +319,85 @@ internal static class SqlSchema32InvoiceImportChecks
                 var restore=note.CreateInverse(peer,noteSaved,Guid.NewGuid());
                 var result=SqlWriteExecutor.Execute(cs,restore.Intent,restore);
                 Check(SqlWriteReceipt.IsConfirmed(peer,restore.Intent,result),"Peer note fixture cleanup failed.");
+            }
+            Enable(true);
+            // Existing invoice on the second row is a reviewed no-op, not an
+            // operation target. Reuse the same actual executor and own inverse.
+            const string retainedInvoice="R46 retained invoice";
+            var keep=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,
+                Original(second,SqlProcurementField.InvoiceRef),Guid.NewGuid(),peer,retainedInvoice,DateTime.Today);
+            var kept=SqlWriteExecutor.Execute(cs,keep.Intent,keep);
+            Check(SqlWriteReceipt.IsConfirmed(peer,keep.Intent,kept),"Retained invoice seed failed.");
+            try
+            {
+                var retainedRows=new[]{seed.Rows[0],seed.Rows[1] with { InvoiceRef=retainedInvoice }};
+                SqlServerProcurement.OwnedSheetPlan ReviewRetained()=>Await(
+                    SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,retainedRows,seed.Cursor,default));
+                var reviewed=ReviewRetained();
+                Check(reviewed.Decisions[0].State=="READY" && reviewed.Decisions[1].State=="UNCHANGED",
+                    "Expected the original READY/UNCHANGED sheet decisions.");
+                var mixed=Prepare(reviewed);
+                Check(mixed.Intent.Changes.Count==1 && mixed.PositionIds.SequenceEqual(new[]{first}),
+                    "Unchanged workbook row entered the mutation or receipt.");
+                // The journal trigger mutates the non-written reviewed row.
+                // Its complete native hash must still reject the whole operation.
+                FaultRejected(mixed,journalFault:true,unchangedInvoice:retainedInvoice);
+                var peerNote=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,
+                    Original(second,SqlProcurementField.Note),Guid.NewGuid(),peer,"R46 retained peer note",DateTime.Today);
+                var peerNoteSaved=SqlWriteExecutor.Execute(cs,peerNote.Intent,peerNote);
+                Check(SqlWriteReceipt.IsConfirmed(peer,peerNote.Intent,peerNoteSaved),"Retained peer note failed.");
+                try
+                {
+                    Rejected(mixed);
+                    var current=Prepare(ReviewRetained());
+                    var before=Snapshot();
+                    var result=Run(current);
+                    Check(SqlWriteReceipt.IsConfirmed(session,current.Intent,result) &&
+                        result.Receipt?.Changes.Count==1 &&
+                        Equals(Original(first,SqlProcurementField.InvoiceRef).Value.Value,seed.Rows[0].InvoiceRef),
+                        "Mixed READY/UNCHANGED import failed.");
+                    string RetainedRow(string json)
+                    {
+                        using var data=System.Text.Json.JsonDocument.Parse(json);
+                        return data.RootElement.EnumerateArray().Single(row=>
+                            row.GetProperty("position_id").GetInt64()==second).GetRawText();
+                    }
+                    var after=Snapshot();
+                    Check(after.Audits==before.Audits+1 && RetainedRow(after.Business)==RetainedRow(before.Business),
+                        "Unchanged invoice row or its audit metadata was written.");
+                    var later=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,
+                        Original(second,SqlProcurementField.InvoiceRef),Guid.NewGuid(),peer,"R46 later peer invoice",DateTime.Today);
+                    var laterSaved=SqlWriteExecutor.Execute(cs,later.Intent,later);
+                    Check(SqlWriteReceipt.IsConfirmed(peer,later.Intent,laterSaved),"Later peer invoice failed.");
+                    try
+                    {
+                        var ownUndo=current.CreateInverse(session,result,Guid.NewGuid());
+                        var ownUndone=Run(ownUndo);
+                        Check(SqlWriteReceipt.IsConfirmed(session,ownUndo.Intent,ownUndone) &&
+                            ownUndone.Receipt?.Changes.Count==1 &&
+                            Equals(Original(first,SqlProcurementField.InvoiceRef).Value.Value,"") &&
+                            Equals(Original(second,SqlProcurementField.InvoiceRef).Value.Value,"R46 later peer invoice"),
+                            "Own invoice inverse touched or depended on the unchanged row.");
+                    }
+                    finally
+                    {
+                        var restore=later.CreateInverse(peer,laterSaved,Guid.NewGuid());
+                        Check(SqlWriteReceipt.IsConfirmed(peer,restore.Intent,
+                            SqlWriteExecutor.Execute(cs,restore.Intent,restore)),"Later peer invoice cleanup failed.");
+                    }
+                }
+                finally
+                {
+                    var restore=peerNote.CreateInverse(peer,peerNoteSaved,Guid.NewGuid());
+                    Check(SqlWriteReceipt.IsConfirmed(peer,restore.Intent,
+                        SqlWriteExecutor.Execute(cs,restore.Intent,restore)),"Retained peer note cleanup failed.");
+                }
+            }
+            finally
+            {
+                var restore=keep.CreateInverse(peer,kept,Guid.NewGuid());
+                Check(SqlWriteReceipt.IsConfirmed(peer,restore.Intent,
+                    SqlWriteExecutor.Execute(cs,restore.Intent,restore)),"Retained invoice cleanup failed.");
             }
         }
         finally { Enable(false); }

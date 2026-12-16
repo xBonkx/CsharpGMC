@@ -348,10 +348,11 @@ public static partial class SqlServerProcurement
         var decisions = PlanSheet(rows, snapshot.Candidates, snapshot.Locked);
         var ids = decisions.Where(d => d.PositionId.HasValue)
             .Select(d => d.PositionId!.Value).ToHashSet();
-        // Revalidation may not retarget a unique match or accept a now
-        // ambiguous/unchanged row, even if every original physical ID exists.
+        // Revalidation may not retarget a unique match or accept a blocked
+        // row. RequireSameInvoiceSheet also checks the exact READY/UNCHANGED
+        // decision of each reviewed row before any DML.
         if(expectedInvoiceTargets is not null &&
-            (!expectedInvoiceTargets.SetEquals(ids) || decisions.Any(d=>d.State!="READY")))
+            (!expectedInvoiceTargets.SetEquals(ids) || decisions.Any(d=>d.State is not ("READY" or "UNCHANGED"))))
             throw new SqlWriteDependencyException("Изменился исходный состав счетов импорта.");
         var targets = snapshot.Candidates.Where(c => ids.Contains(c.Id)).OrderBy(c => c.Id).ToArray();
         // A blocked sheet is diagnostic only. Its rejected explicit IDs
@@ -406,7 +407,8 @@ public static partial class SqlServerProcurement
     // Shared owned preview and invoice preservation proof. Hash exact
     // values, including the nullable name behind the existing supplier FK.
     private static string ReadOwnedSheetNativeProof(SqlConnection conn, SqlTransaction tx,
-        int contractId, IReadOnlySet<long> ids, CancellationToken token, bool preserveOthersOnly = false)
+        int contractId, IReadOnlySet<long> ids, CancellationToken token, bool preserveOthersOnly = false,
+        IReadOnlySet<long>? invoiceWrites = null)
     {
         if (ids.Count == 0) return "";
         if (ids.Count > MaxOwnedSheetRows || ids.Any(id => id <= 0))
@@ -414,10 +416,22 @@ public static partial class SqlServerProcurement
         // Exact native positive integers only; no external text in SQL.
         var idList = string.Join(",",ids.OrderBy(id => id).Select(id =>
             id.ToString(CultureInfo.InvariantCulture)));
-        // Invoice writes legitimately change their text and the row's audit metadata.
+        // Mask only the actual DML targets. Unchanged workbook rows keep
+        // their exact invoice and audit metadata in the same native hash.
+        if(invoiceWrites is not null && (!preserveOthersOnly || invoiceWrites.Count==0 ||
+            !invoiceWrites.IsSubsetOf(ids)))
+            throw new SqlWriteDependencyException("Недопустимый состав изменений счетов.");
         var invoice = preserveOthersOnly ? "NULL AS invoice_ref" : "pr.invoice_ref";
         var modified = preserveOthersOnly
             ? "NULL AS updated_at,NULL AS updated_by" : "pr.updated_at,pr.updated_by";
+        if(invoiceWrites is not null && invoiceWrites.Count!=ids.Count)
+        {
+            var written=string.Join(",",invoiceWrites.OrderBy(id=>id).Select(id=>
+                id.ToString(CultureInfo.InvariantCulture)));
+            var mask="CASE WHEN p.id IN ("+written+") THEN NULL ELSE pr.";
+            invoice=mask+"invoice_ref END AS invoice_ref";
+            modified=mask+"updated_at END AS updated_at,"+mask+"updated_by END AS updated_by";
+        }
         using var cmd = new SqlCommand("""
             SELECT COUNT_BIG(*),HASHBYTES('SHA2_256',CONVERT(varbinary(max),(
                 SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,sy.name AS system_name,
