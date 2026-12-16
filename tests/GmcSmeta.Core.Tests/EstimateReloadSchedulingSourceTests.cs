@@ -211,9 +211,22 @@ public sealed class EstimateReloadSchedulingSourceTests
         var stages = ReadApp("EstimateView.InlineStages.cs");
         Assert.Equal(2, stages.Split("ReferenceEquals(_scopedEstimatePollOwner, EstimateTablePanel)").Length - 1);
         var scopedStages = ReadApp("EstimateView.ScopedStages.cs");
-        Assert.Contains("await _inlineStagesReadGate.WaitAsync(token)", scopedStages);
-        Assert.Contains("finally { _inlineStagesReadGate.Release(); }", scopedStages);
-        Assert.Contains("!ReferenceEquals(cursor, _scopedCursor)", scopedStages);
+        var stageRead = scopedStages[scopedStages.IndexOf("private async Task<InlineStagesSnapshot> ReadScopedInlineStagesAsync(", StringComparison.Ordinal)..
+            scopedStages.IndexOf("private bool ScopedStageReady(", StringComparison.Ordinal)];
+        var current = stageRead.IndexOf("bool Current() => !token.IsCancellationRequested", StringComparison.Ordinal);
+        var acquire = stageRead.IndexOf("await _inlineStagesReadGate.WaitAsync(token)", StringComparison.Ordinal);
+        Assert.True(current >= 0 && acquire > current);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(observed, _scopedStageObservedCursor) &&", stageRead[current..acquire]);
+        Assert.Contains("ReferenceEquals(feed, _scopedFeedCursor)", stageRead[current..acquire]);
+        var beforeRead = stageRead.IndexOf("if (!Current()) throw", acquire, StringComparison.Ordinal);
+        var query = stageRead.IndexOf("CaptureOwnedStageDistributionAsync(", StringComparison.Ordinal);
+        var release = stageRead.IndexOf("finally { _inlineStagesReadGate.Release(); }", StringComparison.Ordinal);
+        var project = stageRead.IndexOf("var snapshot = await Task.Run(", StringComparison.Ordinal);
+        Assert.True(beforeRead > acquire && query > beforeRead && release > query && project > release);
+        var beforeReturn = stageRead.LastIndexOf("if (!Current())", StringComparison.Ordinal);
+        var stagePublish = stageRead.IndexOf("return snapshot;", StringComparison.Ordinal);
+        Assert.True(beforeReturn > project && stagePublish > beforeReturn);
+        Assert.Contains("throw new SqlWriteDependencyException", stageRead[beforeReturn..stagePublish]);
     }
 
     [Fact]
