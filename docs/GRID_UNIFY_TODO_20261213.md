@@ -20,6 +20,11 @@
 | GRID-UNIFY-01.12 | P1 | Точечные обновления и предварительные итоги, no-op/identity, SQL receipt/readback, замеры | PARTIAL |
 
 
+## 17.12, 06:15 — меньше временных выделений при сверке строк (.12)
+
+- [75680c0b](https://github.com/xBonkx/CsharpGMC/commit/75680c0bad0fd57f9300c25257d31e702fb6a0f8): общий `GridPresentationPatch.Apply` больше не создаёт новый массив исходных значений на каждую строку Материалов, Сводной и Итогов. Берёт буфер только на вызов, возвращает с очисткой ссылок даже при ошибке; вложенный callback получает отдельный буфер. Сравнение точного порядка member ID, порядок setters/parent/computed notifications, входные guards, SQL/FIFO/Undo неизменны. [Контракт ArrayPool.Return](https://learn.microsoft.com/en-us/dotnet/api/system.buffers.arraypool-1.return?view=net-10.0).
+- RED: тот же исполняемый helper на 2500 прогретых сравнений со ссылочными полями выделял 120 000 байт (1/3 ожидаемо не прошёл). GREEN: 0 байт на этой модели; 3/3 отдельные (включая nested patch и callback exception), 62/62 совмещённые адресные тесты, App.Checks cross-target 93 предупреждения/0 ошибок. Код +25/−14, tests +67/−0. Это не измерение общей памяти/скорости WPF. Живые WPF/DPI/SQL и рабочий диапазон не запускались; 12 PARTIAL/0 DONE.
+
 ## 17.12, 05:15 — отложенный возврат прокрутки после смены viewport (.04)
 
 - В общем `GridViewportOffsets.RestoreDeferred` закреплены исходные ItemsSource, шаблон и создавшийся внешний ScrollViewer. Если за время до Loaded заменили шаблон или внешний просмотрщик, старый callback не задаёт смещения новому. Первая реализация без шаблона/просмотрщика по-прежнему допускается; прежние проверки владельца и редактора, повторная сверка после вертикальной команды, общая геометрия и предметные правила сохранены. Потребители: Закупки, Выдача, КС‑2 через общий метод; немедленный restore в материалах/КП и pixel anchor Сводной не менялись. [Где WPF ставит команды прокрутки в очередь](https://source.dot.net/PresentationFramework/System/Windows/Controls/ScrollViewer.cs.html).
