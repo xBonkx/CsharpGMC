@@ -68,6 +68,9 @@ internal sealed class SqlActChargeOriginal
     internal IReadOnlyList<SqlWriteValue> UnselectedAmounts { get; }
     // Transaction-local witness count, never a displayed CAS or Undo dependency.
     internal int? NativeLineCount { get; }
+    // Like the DS witness, this describes only collateral storage. Do not
+    // bind another editor's KS-3 correction into the extra's CAS or Undo.
+    internal string? ExtraFinancialStorageDigest { get; private set; }
 
     private static readonly SqlActChargeField[] ChargeFields = Enum.GetValues<SqlActChargeField>();
 
@@ -221,21 +224,25 @@ internal sealed class SqlActChargeOriginal
         IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
         SqlActChargeOriginal? currentInTransaction=null,bool allowExtras=false,bool captureUnselected=false,
         bool allowSpecialForms=false,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
-        bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false) =>
+        bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged,expectedSigned,currentInTransaction,
             allowExtras,captureUnselected,independentEditors:false,allowSpecialForms:allowSpecialForms,
             captureNativeLineCount:captureNativeLineCount,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
-            allowAdjustedSpecialForms:allowAdjustedSpecialForms,allowLinkedInitialNet:allowLinkedInitialNet);
+            allowAdjustedSpecialForms:allowAdjustedSpecialForms,allowLinkedInitialNet:allowLinkedInitialNet,
+            allowExtraFinancialMetadata:allowExtraFinancialMetadata);
 
     private static SqlActChargeOriginal[] ReadGroupCore(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token,bool requireUnstaged,
         bool expectedSigned,SqlActChargeOriginal? currentInTransaction,bool allowExtras,bool captureUnselected,
         bool independentEditors,bool allowSpecialForms,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
-        bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false)
+        bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
         var selection=RequireFields(fields);
+        if(allowExtraFinancialMetadata && (!allowExtras || !allowSpecialForms || allowLinkedInitialNet ||
+            expectedSigned || independentEditors || selection.Length!=1 || selection[0]!=SqlActChargeField.Pnr))
+            throw new ArgumentException("Exact extra metadata header required.");
         var linkedInitialNet=allowLinkedInitialNet && expectedGrossAdjustmentCents==0 &&
             selection.Contains(SqlActChargeField.Pnr) && (independentEditors || selection.Length==1);
         // Witness unchanged native amounts in the same row read, without
@@ -257,7 +264,11 @@ internal sealed class SqlActChargeOriginal
         // transaction header read. Do not count lines on every editor load.
         if(captureNativeLineCount)
             formProjection+=", (SELECT COUNT_BIG(*) FROM dbo.act_lines l WHERE l.act_id=a.id)";
-        var eligibility=linkedInitialNet
+        // Only edit/move of an existing extra needs to read through these
+        // KS-3 markers. They are not inputs to the legacy KS-2 row DML.
+        var eligibility=allowExtraFinancialMetadata
+            ? DocumentOwnerEligibility + " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) "
+            : linkedInitialNet
             ? DocumentOwnerEligibility + (allowSpecialForms ? " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) " :
                 " AND DATALENGTH(c.form)=0 ") + LinkedInitialNetEligibility
             : allowSpecialForms ? DirectChargeEligibility : DocumentEligibility;
@@ -410,9 +421,45 @@ internal sealed class SqlActChargeOriginal
         }
         if(currentInTransaction is not null && !result[0].Identity.SameNative(currentInTransaction.Identity))
             throw new SqlWriteDependencyException("Состав КС-3 изменился во время записи.");
+        if(allowExtraFinancialMetadata)
+            result[0].ExtraFinancialStorageDigest=ReadExtraFinancialStorage(conn,tx,result[0].Identity,token);
         token.ThrowIfCancellationRequested();
         return resultCount==result.Length? result : result[..resultCount];
     }
+
+    // Same exact persisted keys as the KS-3 report, including .NET Trim
+    // of the legal number (SQL Server 2012 LTRIM/RTRIM trims only spaces).
+    // Only the extra editor opts in; one bounded three-key read, no KS tree.
+    private static string? ReadExtraFinancialStorage(SqlConnection conn,SqlTransaction tx,Scope s,CancellationToken token)
+    {
+        using var cmd=new SqlCommand("""
+            SELECT [key],CASE WHEN DATALENGTH([value])<=@maxBytes THEN [value] END,DATALENGTH([value])
+            FROM dbo.meta WHERE [key] IN (@initial,@deductions,@opening);
+            """,conn,tx);
+        var maxBytes=SqlWriteBinaryCodec.MaxTextLength*sizeof(char);
+        cmd.Parameters.Add("@maxBytes",SqlDbType.Int).Value=maxBytes;
+        void Add(string parameter,string key)=>cmd.Parameters.Add(parameter,SqlDbType.NVarChar,512).Value=key;
+        Add("@initial",SqlServerKsInitialCosts.Key(s.AgreementId));
+        Add("@deductions",SqlServerKsExplicitGroups.OptionalDeductionsKey(s.AgreementId));
+        Add("@opening",SqlServerKsContractScope.OpeningKey(s.ObjectId,(s.BaseNumber??s.DocumentNumber).Trim()));
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        var values=SqlServerKsContractScope.ReadStorageValues(reader,token,maxBytes);
+        if(values.Count>3 || reader.NextResult())
+            throw new SqlWriteDependencyException("Неоднозначные финансовые данные КС-3.");
+        return ExtraFinancialStorageFingerprint(values);
+    }
+
+    internal static string? ExtraFinancialStorageFingerprint(IReadOnlyDictionary<string,string?> values) =>
+        values.Count==0 ? null : SqlWriteFingerprint.ComputeEvidence(writer=>
+        {
+            writer.Write(values.Count);
+            foreach(var pair in values.OrderBy(x=>x.Key,StringComparer.Ordinal))
+            {
+                SqlWriteBinaryCodec.Text(writer,pair.Key);
+                SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(pair.Value));
+            }
+        });
 
     internal static string RequireLinkedInitialNet(string value)
     {
