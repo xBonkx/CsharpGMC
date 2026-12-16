@@ -28,7 +28,9 @@ public sealed class SqlActInitialCostsDeletionTests
     [InlineData("wrong owner",false)]
     [InlineData("signed peer",true)]
     [InlineData("signed target",false)]
-    [InlineData("second signed peer",false)]
+    [InlineData("second signed peer",true)]
+    [InlineData("signed aggregate overflow",false)]
+    [InlineData("signed header overflow",false)]
     [InlineData("adjusted signed peer",false)]
     [InlineData("annex",false)]
     [InlineData("saved order",false)]
@@ -57,6 +59,14 @@ public sealed class SqlActInitialCostsDeletionTests
             case "signed peer": scope=scope with { Acts=[selected,selected with { Id=52,Signed=true }] }; break;
             case "signed target": scope=scope with { Acts=[selected with { Signed=true }] }; break;
             case "second signed peer": scope=scope with { Acts=[selected,selected with { Id=52,Signed=true },selected with { Id=53,Signed=true }] }; break;
+            case "signed aggregate overflow":
+                scope=scope with { Acts=[selected,selected with { Id=52,Signed=true,Lines=4096 },
+                    selected with { Id=53,Signed=true,Lines=1 }] };
+                break;
+            case "signed header overflow":
+                scope=scope with { Acts=[selected,..Enumerable.Range(52,129)
+                    .Select(id=>selected with { Id=id,Signed=true,Lines=0 })] };
+                break;
             case "adjusted signed peer": scope=scope with { Acts=[selected,selected with { Id=52,Signed=true,GrossAdjustmentCents=1 }] }; break;
             case "annex": scope=scope with { Documents=[documents[0],documents[0] with { Id=42,Kind="dop" }] }; break;
             case "saved order": scope=scope with { Storage=new(null,"{}",raw) }; break;

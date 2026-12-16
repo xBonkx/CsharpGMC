@@ -246,7 +246,7 @@ public sealed class SqlCostGroupOriginal
     // phases and the unchanged peers under the existing Membership fence.
     internal sealed class SupplierTransition
     {
-        internal sealed record Member(long Id, long System, long Procurement, string Name, string Unit,
+        internal sealed record Member(long Id, long System, long? Procurement, string Name, string Unit,
             long? SupplierId, string Supplier);
         private readonly long contract, owner;
         private readonly Guid epoch;
@@ -306,16 +306,25 @@ public sealed class SqlCostGroupOriginal
         }
 
         internal static SupplierTransition CreateMultiple(IReadOnlyList<SqlProcurementFieldOriginal> rows,
-            IReadOnlySet<long> changed, SqlSupplierChoice? desired)
+            IReadOnlySet<long> changed, SqlSupplierChoice? desired, IReadOnlyList<SqlMaterialSupplierAbsence>? absent = null)
         {
-            if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
+            absent ??= [];
+            if (rows.Count < 1 || (long)rows.Count + absent.Count > SqlPurchasePriceWriteCommand.MaxPositions)
                 throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
             var first = rows[0];
             if (rows.Any(r => r.DocumentLocked != first.DocumentLocked))
                 throw new SqlWriteDependencyException("Неоднозначное состояние подписи группы поставщиков.");
+            if (absent.Count != 0 && (desired is not null || first.DocumentLocked || rows.Any(r => r.LegalOwner is not null) ||
+                absent.Any(p => !ExactAbsentPeer(p, first.ContractId, first.Identity.ObjectId, first.ProtocolEpoch))))
+                throw new SqlWriteDependencyException("Изменился владелец строк без закупки.");
             return CreateMultiple(first.ContractId, first.Identity.ObjectId, first.ProtocolEpoch,
-                ReadMembers(rows), changed, desired, first.DocumentLocked);
+                [.. ReadMembers(rows), .. absent.Select(p => new Member(p.PositionId, p.SystemId, null, p.Name, p.Unit, null, ""))],
+                changed, desired, first.DocumentLocked);
         }
+
+        private static bool ExactAbsentPeer(SqlMaterialSupplierAbsence peer, long contract, long owner, Guid epoch) =>
+            peer.ContractId == contract && peer.ObjectId == owner && peer.ProtocolEpoch == epoch &&
+            peer.ParentId is null && !peer.Locked;
 
         internal static SupplierTransition CreateMultiple(long contract, long owner, Guid epoch, Member[] rows,
             IReadOnlySet<long> changed, SqlSupplierChoice? desired, bool locked = false)
@@ -353,8 +362,10 @@ public sealed class SqlCostGroupOriginal
                 changed.Count == 0 || groups.Count == 0 || contract <= 0 || owner <= 0 || epoch == Guid.Empty ||
                 desired is not null && desired.ProtocolEpoch != epoch ||
                 rows.Select(r => r.Id).Distinct().Count() != rows.Length ||
-                rows.Select(r => r.Procurement).Distinct().Count() != rows.Length ||
-                rows.Any(r => r.Id <= 0 || r.System <= 0 || r.Procurement <= 0 ||
+                rows.Where(r => r.Procurement.HasValue).Select(r => r.Procurement).Distinct().Count() !=
+                    rows.Count(r => r.Procurement.HasValue) ||
+                rows.Any(r => r.Id <= 0 || r.System <= 0 || r.Procurement is <= 0 ||
+                    (r.Procurement is null && (locked || changed.Contains(r.Id) || r.Supplier.Length != 0)) ||
                     r.Name.Length > MaxKeyChars || r.Unit.Length > MaxKeyChars || r.Supplier.Length > MaxKeyChars ||
                     (r.Supplier.Length == 0 ? r.SupplierId.HasValue : r.SupplierId is not > 0) ||
                     !groups.TryGetValue(MaterialsMerge.IdentityKey(r.Name, r.Unit), out var suppliers) ||
@@ -374,7 +385,8 @@ public sealed class SqlCostGroupOriginal
         // The projection and originals must have been read inside the same
         // admitted Snapshot. No separate SQL read can certify published rows.
         internal bool MatchesPublished(CostMaterialsData data,
-            IReadOnlyDictionary<long, SqlProcurementFieldOriginal> originals, Guid protocolEpoch,
+            IReadOnlyDictionary<long, SqlProcurementFieldOriginal> originals,
+            IReadOnlyDictionary<long, SqlMaterialSupplierAbsence> absent, Guid protocolEpoch,
             CancellationToken token)
         {
             if (data.Locked != locked || protocolEpoch != epoch) return false;
@@ -385,8 +397,18 @@ public sealed class SqlCostGroupOriginal
                 token.ThrowIfCancellationRequested();
                 if (row.ParentId is not null || !Includes(row.Name, row.Unit, row.Supplier))
                     continue;
-                if (row.Work || row.IsAreaSummary || !expected.TryGetValue(row.Id, out var member) ||
-                    !originals.TryGetValue(row.Id, out var original) ||
+                if (row.Work || row.IsAreaSummary || !expected.TryGetValue(row.Id, out var member) || !seen.Add(row.Id))
+                    return false;
+                if (member.Procurement is null)
+                {
+                    if (row.NativeProcurementId is not null || row.Supplier.Length != 0 || originals.ContainsKey(row.Id) ||
+                        !absent.TryGetValue(row.Id, out var peer) || !ExactAbsentPeer(peer, contract, owner, epoch) ||
+                        peer.PositionId != row.Id || peer.SystemId != row.SystemId || peer.Name != row.Name || peer.Unit != row.Unit ||
+                        member != new Member(row.Id, row.SystemId, null, row.Name, row.Unit, null, ""))
+                        return false;
+                    continue;
+                }
+                if (!originals.TryGetValue(row.Id, out var original) ||
                     original.ContractId != contract || original.Identity.ObjectId != owner ||
                     original.ProtocolEpoch != epoch || original.LegalOutOfKp == true ||
                     original.NativeParentId is not null || original.ProcurementId != row.NativeProcurementId ||
@@ -394,8 +416,7 @@ public sealed class SqlCostGroupOriginal
                     original.Identity.Unit.Value is not string unit || name != row.Name || unit != row.Unit ||
                     (original.SupplierName ?? "") != row.Supplier ||
                     member != new Member(row.Id, row.SystemId, original.ProcurementId, name, unit,
-                        original.Value.Value is long id ? id : null, row.Supplier) ||
-                    !seen.Add(row.Id))
+                        original.Value.Value is long id ? id : null, row.Supplier))
                     return false;
             }
             return seen.Count == expected.Count;
@@ -475,9 +496,10 @@ public sealed class SqlCostGroupOriginal
                 var name = Text(3);
                 var unit = Text(4);
                 if (!Includes(name, unit, supplier)) continue;
-                if (reader.IsDBNull(2) || reader.IsDBNull(3) || reader.IsDBNull(4) ||
+                if (reader.IsDBNull(3) || reader.IsDBNull(4) ||
                     index >= expected.Length || expected[index++] != new Member(id, SqlInteger.ReadInt64(reader, 1),
-                        SqlInteger.ReadInt64(reader, 2), name, unit, reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5), supplier))
+                        reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader, 2),
+                        name, unit, reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5), supplier))
                     throw new SqlWriteDependencyException("Изменился точный состав групп поставщиков.");
             }
             if (index != expected.Length || reader.NextResult())

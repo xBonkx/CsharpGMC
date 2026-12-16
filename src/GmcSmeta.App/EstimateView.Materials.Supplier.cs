@@ -193,10 +193,22 @@ public partial class EstimateView
                 .ToDictionary(g => g.Key, g => g.Select(row => row.Supplier).Append(target).ToHashSet(StringComparer.Ordinal));
             // One pass over the unfiltered snapshot, including untouched peers
             // in every affected source and destination group.
+            var absentPeers = new List<SqlMaterialSupplierAbsence>();
             var peers = _materialsTop.Where(p => affected.TryGetValue(MaterialsMerge.IdentityKey(p.Name, p.Unit), out var suppliers) &&
                 suppliers.Contains(p.Supplier))
                 .Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).Select(p =>
                 {
+                    if (choice is null && !basis.Locked && !targets.Contains(p.Id) && p.NativeProcurementId is null &&
+                        p.Supplier.Length == 0 && !p.Work && !p.IsAreaSummary && p.ParentId is null &&
+                        basis.Absent.TryGetValue(p.Id, out var absent) &&
+                        absent.PositionId == p.Id && absent.SystemId == p.SystemId &&
+                        absent.Name == p.Name && absent.Unit == p.Unit)
+                    {
+                        // This root participates in membership only. A NULL
+                        // supplier on an existing row is different evidence.
+                        absentPeers.Add(absent);
+                        return null;
+                    }
                     if (p.NativeProcurementId is not > 0 || p.Work || p.IsAreaSummary || p.ParentId is not null ||
                         !basis.Originals.TryGetValue(p.Id, out var original) || original.ProcurementId != p.NativeProcurementId ||
                         original.Identity.SystemId != p.SystemId || original.Identity.Name.Value is not string name ||
@@ -204,8 +216,8 @@ public partial class EstimateView
                         !string.Equals(original.SupplierName ?? "", p.Supplier, StringComparison.Ordinal))
                         throw new SqlWriteDependencyException("Не подтверждены точные исходные строки затронутых групп.");
                     return original;
-                }).ToArray();
-            transition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, rootTargets, choice);
+                }).OfType<SqlProcurementFieldOriginal>().ToArray();
+            transition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, rootTargets, choice, absentPeers);
         }
         IEnumerable<(string Name, string Unit)> keys = transition is null ? groups.Select(group => (group.Name, group.Unit)) : [];
         var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,

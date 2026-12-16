@@ -1823,27 +1823,36 @@ internal static class SqlSchema32ActChargeChecks
             EnterInitial(correct,correct.Intent);
             _=correct.ApplyAndRecord(conn,tx,correct.Intent);
 
-            var historicalBasis=SqlActSignatureCommand.Read(conn,tx,contract,earlierSigned,captureDeletion:false,
-                captureSignatureLinkedFinancial:true);
-            var resignPeer=Signature(historicalBasis,true);
-            EnterInitial(resignPeer,resignPeer.Intent);
-            _=resignPeer.ApplyAndRecord(conn,tx,resignPeer.Intent);
+            // Both native rows existed before the correction. Re-sign the earlier
+            // act and sign its ordinary peer via the real signature writer.
+            foreach(var historicalId in new[]{earlierSigned,peerAct})
+            {
+                var historicalBasis=SqlActSignatureCommand.Read(conn,tx,contract,historicalId,captureDeletion:false,
+                    captureSignatureLinkedFinancial:true);
+                var signPeer=Signature(historicalBasis,true);
+                EnterInitial(signPeer,signPeer.Intent);
+                _=signPeer.ApplyAndRecord(conn,tx,signPeer.Intent);
+            }
 
             var createBasis=SqlActLifecycleCommand.ReadCreation(conn,tx,contract);
-            var historical=createBasis.Scope.Acts.Single(a=>a.Id==earlierSigned);
+            // Compare actual relative order; the derived display ranks may
+            // shift when a new draft appears in a natural group.
+            static SqlServerActs.ActInfo NativeOrder(SqlServerActs.ActInfo a)=>
+                a with { Ks3OrderGroup=null,Ks3OrderIndex=null };
+            var history=createBasis.Scope.Acts.Where(a=>a.Signed).Select(NativeOrder).ToArray();
             var historicalNative=SqlActLifecycleCommand.ReadOrdinaryInitialSignedPeer(
                 conn,tx,contract,createBasis.AgreementId,default);
-            Check(historical is { Signed:true, Lines:>0, Total:>0m } && historicalNative is not null,
-                "This workflow must keep a real signed historical quantity and amount, not an empty act.");
+            Check(history.Length==2 && history.Select(a=>a.Id).ToHashSet().SetEquals([earlierSigned,peerAct]) &&
+                history.All(a=>a.Lines>0 && a.Total>0m) && historicalNative is not null,
+                "This workflow must keep both signed historical quantities and amounts, not empty acts.");
             void HistoricalPreserved()
             {
-                var history=SqlServerKsContractScope.Read(conn,contract,32,transaction:tx,requireOverview:true)
-                    .Acts.Single(a=>a.Id==earlierSigned);
-                Check(history.Signed && history.Lines==historical.Lines && history.Total==historical.Total &&
-                    history.Vat==historical.Vat && history.Ks3Net==historical.Ks3Net &&
+                var remainingHistory=SqlServerKsContractScope.Read(conn,contract,32,transaction:tx,requireOverview:true)
+                    .Acts.Where(a=>a.Signed).Select(NativeOrder);
+                Check(remainingHistory.SequenceEqual(history) &&
                     SqlActLifecycleCommand.ReadOrdinaryInitialSignedPeer(
                         conn,tx,contract,createBasis.AgreementId,default)==historicalNative,
-                    "A new draft operation changed the exact native signed peer or its amounts.");
+                    "A draft operation changed native signed history, its order or its amounts.");
             }
             var raw=SqlServerKsExplicitGroups.ReadMeta(conn,tx,SqlServerKsInitialCosts.Key(createBasis.AgreementId));
             Check(createBasis.RequiresProtectedIdentity && raw is not null &&
@@ -1865,6 +1874,8 @@ internal static class SqlSchema32ActChargeChecks
             var remaining=Convert.ToDecimal(row.Limit.Value)-initialQty.ClosedElsewhere(row.PositionId);
             Check(remaining>=0.1m && row.Quantity.Value is null &&
                 initialQty.OtherLines.Single(l=>l.ActId==earlierSigned).Quantity.MatchesNative(3d) &&
+                initialQty.OtherLines.Single(l=>l.ActId==peerAct).Quantity.MatchesNative(2.5d) &&
+                initialQty.ClosedElsewhere(row.PositionId)>=5.5m &&
                 initialQty.Header.OrdinaryInitialSignedPeer==historicalNative,
                 "The draft must be editable and include the actual signed historical quantity in the remaining balance.");
             var plain=new SqlActQuantityCommand.Original(initialQty.Header,[row],initialQty.OtherLines);

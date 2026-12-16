@@ -208,24 +208,35 @@ internal sealed class SqlActChargeOriginal
 
     // Separate admission used only by the ordinary initial-cost lifecycle.
     // The exact marker set is subsequently checked using native names/values.
-    internal const string OrdinaryInitialOnlyOwner = """
+    internal const int MaxNativePeerActs=128, MaxNativeActLines=4096;
+    internal static readonly string OrdinaryInitialSignedActCountSql = $$"""
+        (SELECT COUNT(*) FROM (SELECT TOP ({{MaxNativePeerActs+1}}) history.id
+            FROM dbo.acts history WHERE history.contract_id=c.id AND history.signed=1) bounded_acts)
+        """;
+    private static readonly string OrdinaryInitialSignedBoundedLinesSql = $$"""
+        SELECT TOP ({{MaxNativeActLines+1}}) l.position_id
+        FROM dbo.act_lines l JOIN dbo.acts history ON history.id=l.act_id
+        WHERE history.contract_id=c.id AND history.signed=1
+        """;
+    internal static readonly string OrdinaryInitialSignedLineCountSql =
+        $"(SELECT COUNT(*) FROM ({OrdinaryInitialSignedBoundedLinesSql}) bounded_lines)";
+    internal static readonly string OrdinaryInitialSignedPeerEligibility = $$"""
+        AND {{OrdinaryInitialSignedActCountSql}}<={{MaxNativePeerActs}}
+        AND {{OrdinaryInitialSignedLineCountSql}}<={{MaxNativeActLines}}
+        AND NOT EXISTS(SELECT 1 FROM dbo.acts history
+            WHERE history.contract_id=c.id AND history.signed=1 AND c.smr_mode<>N'sum')
+        AND NOT EXISTS(SELECT 1 FROM ({{OrdinaryInitialSignedBoundedLinesSql}}) l
+            LEFT JOIN dbo.positions p ON p.id=l.position_id LEFT JOIN dbo.systems sy ON sy.id=p.system_id
+            WHERE sy.contract_id IS NULL OR sy.contract_id<>c.id
+                OR p.parent_id IS NOT NULL OR p.stage_src IS NOT NULL OR p.out_of_kp IS NULL OR p.out_of_kp<>0)
+        """;
+    internal static readonly string OrdinaryInitialOnlyOwner = """
         AND c.kind=N'main' AND DATALENGTH(c.form)=0 AND c.smr_mode=N'sum'
         AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
             AND d.kind IN (N'main',N'dop') AND d.id<>c.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.acts peer WHERE peer.contract_id=c.id
             AND (peer.signed IS NULL OR peer.gross_adjustment_cents<>0))
         """ + OrdinaryInitialSignedPeerEligibility;
-    internal const string OrdinaryInitialSignedPeerEligibility = """
-        AND NOT EXISTS(SELECT 1 FROM dbo.acts history WHERE history.contract_id=c.id AND history.signed=1
-            AND (c.smr_mode<>N'sum' OR (SELECT COUNT(*) FROM (SELECT TOP (4097) id
-                    FROM dbo.act_lines WHERE act_id=history.id) bounded_history)>4096
-              OR EXISTS(SELECT 1 FROM dbo.acts other
-                WHERE other.contract_id=c.id AND other.signed=1 AND other.id<>history.id)
-              OR EXISTS(SELECT 1 FROM dbo.act_lines l
-                  LEFT JOIN dbo.positions p ON p.id=l.position_id LEFT JOIN dbo.systems sy ON sy.id=p.system_id
-                  WHERE l.act_id=history.id AND (sy.contract_id IS NULL OR sy.contract_id<>c.id
-                      OR p.parent_id IS NOT NULL OR p.stage_src IS NOT NULL OR p.out_of_kp IS NULL OR p.out_of_kp<>0))))
-        """;
     internal const string OrdinaryInitialValue = """
         initial_net.[value] IS NOT NULL AND DATALENGTH(initial_net.[value]) BETWEEN 2 AND @maxTextBytes
         """;
@@ -1075,7 +1086,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     internal static LinkedInitialNativeGraph ReadLinkedInitialNativeGraph(SqlConnection conn,SqlTransaction tx,
         SqlActChargeOriginal original,CancellationToken token=default)
     {
-        const int maxLines=4096, maxPeerActs=128;
+        const int maxLines=SqlActChargeOriginal.MaxNativeActLines, maxPeerActs=SqlActChargeOriginal.MaxNativePeerActs;
         using var count=new SqlCommand("""
             SELECT (SELECT COUNT(*) FROM (SELECT TOP (@lineLimit+1) id FROM dbo.act_lines WHERE act_id=@act) own_lines),
                 (SELECT COUNT(*) FROM (SELECT TOP (@lineLimit+1) l.id FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id

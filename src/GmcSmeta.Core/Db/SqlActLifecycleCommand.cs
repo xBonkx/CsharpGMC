@@ -259,7 +259,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         if(scope.InitialCosts is not null)
         {
             if(scope.Documents.Count!=1 || scope.Documents[0].Id!=contractId || scope.Documents[0].Kind!="main" ||
-                scope.Documents[0].Form.Length!=0 || scope.Acts.Count(a=>a.Signed)>1 || scope.Acts.Any(a=>a.GrossAdjustmentCents!=0) ||
+                scope.Documents[0].Form.Length!=0 || !OrdinaryInitialSignedHistoryWithinBounds(scope.Acts) || scope.Acts.Any(a=>a.GrossAdjustmentCents!=0) ||
                 scope.Storage is not { Initial: { } raw, Opening:null, OptionalDeductions:null, Ledger:null, Order:null })
                 throw new SqlWriteDependencyException("Создание КС-2 требует обычного состава только с начальными стоимостями.");
             SqlActChargeOriginal.RequireOrdinaryInitialStorage(conn,tx,identity.Agreement,scope.Documents[0].ObjectId,
@@ -417,31 +417,28 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     internal static string? ReadOrdinaryInitialSignedPeer(SqlConnection conn,SqlTransaction tx,
         long contractId,long agreementId,CancellationToken token)
     {
-        const int maxLines=4096;
-        using var count=new SqlCommand("""
-            SELECT (SELECT COUNT(*) FROM (SELECT TOP (2) a.id FROM dbo.acts a
-                    WHERE a.contract_id=@cid AND a.signed=1) historical),
-                (SELECT COUNT(*) FROM (SELECT TOP (@lineLimit+1) l.id FROM dbo.act_lines l
-                    JOIN dbo.acts a ON a.id=l.act_id WHERE a.contract_id=@cid AND a.signed=1) historical_lines),
+        using var count=new SqlCommand($"""
+            SELECT {SqlActChargeOriginal.OrdinaryInitialSignedActCountSql},
+                {SqlActChargeOriginal.OrdinaryInitialSignedLineCountSql},
                 c.vat_rate FROM dbo.contracts c WHERE c.id=@cid AND c.agreement_id=@agreement
             """,conn,tx);
-        count.Parameters.Add("@lineLimit",SqlDbType.Int).Value=maxLines;
         count.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         count.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreementId;
-        int lines;
+        int acts,lines;
         long? vatRateBits;
         using var cancellation=SqlReadCancellation.Register(count,token);
         using(var reader=SqlReadCancellation.ExecuteReader(count,token))
         {
             if(!reader.Read()) throw new SqlWriteDependencyException("Нет точного состава подписанной КС-2.");
-            var acts=reader.GetInt32(0);
+            acts=reader.GetInt32(0);
             lines=reader.GetInt32(1);
             vatRateBits=NativeVatRateBits(reader,2);
-            if(acts==0 && lines==0) return null;
-            if(acts!=1 || lines>maxLines || reader.Read())
-                throw new SqlWriteDependencyException("Состав подписанной КС-2 превышает допустимый объём.");
+            if(acts>SqlActChargeOriginal.MaxNativePeerActs || lines>SqlActChargeOriginal.MaxNativeActLines ||
+                acts==0 && lines!=0 || reader.Read())
+                throw new SqlWriteDependencyException("Состав подписанных КС-2 превышает допустимый объём.");
+            if(acts==0) return null;
         }
-        var native=ReadNativeDeletionLines(conn,tx,0,lines,token,agreementId,1,signedPeersOnly:true);
+        var native=ReadNativeDeletionLines(conn,tx,0,lines,token,agreementId,acts,signedPeersOnly:true);
         return SqlActSignatureCommand.Digest(new { VatRateBits=vatRateBits,Native=native });
     }
 
@@ -466,13 +463,27 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         CaptureDeletionEvidence(conn,tx,SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
             act,details,sheet,token,includeAudit:false,captureDeletion:false,captureSignatureLinkedFinancial:true),token);
 
+    internal static bool OrdinaryInitialSignedHistoryWithinBounds(IEnumerable<SqlServerActs.ActInfo> acts)
+    {
+        var count=0;
+        var lines=0L;
+        foreach(var act in acts)
+        {
+            if(!act.Signed) continue;
+            if(++count>SqlActChargeOriginal.MaxNativePeerActs || act.Lines<0 ||
+                (lines+=act.Lines)>SqlActChargeOriginal.MaxNativeActLines)
+                return false;
+        }
+        return true;
+    }
+
     internal static void RequireInitialCostsDeletionScope(SqlServerKsContractScope.Scope scope,
         long agreementId,long contractId,long actId,string? exactStorage)
     {
         if(scope.LegalAgreementId!=agreementId || scope.SelectedDocumentId!=contractId ||
             scope.Documents.Count!=1 || scope.Documents[0].Id!=contractId ||
             scope.Documents[0].Kind!="main" || scope.Documents[0].Form.Length!=0 ||
-            scope.Acts.Count(a=>a.Id==actId && !a.Signed)!=1 || scope.Acts.Count(a=>a.Signed)>1 ||
+            scope.Acts.Count(a=>a.Id==actId && !a.Signed)!=1 || !OrdinaryInitialSignedHistoryWithinBounds(scope.Acts) ||
             scope.Acts.Any(a=>a.ContractId!=contractId || a.GrossAdjustmentCents!=0) ||
             scope.Opening is not null || scope.OptionalDeductionsActIds.Count!=0 ||
             scope.Storage is not { Initial: { } raw, Ledger:null, Order:null, Opening:null, OptionalDeductions:null } ||

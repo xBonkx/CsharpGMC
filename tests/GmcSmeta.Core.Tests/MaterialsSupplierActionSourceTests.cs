@@ -121,7 +121,7 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("supplierTransition?.RequireCurrent(connection, transaction, after: true", writer);
         Assert.Contains("supplierTransition?.Reverse()", writer);
         Assert.Contains("_materialsTop.Where", owned);
-        Assert.Contains("SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, rootTargets, choice)", owned);
+        Assert.Contains("SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, rootTargets, choice, absentPeers)", owned);
         Assert.Contains("var rootTargets = targets.Where(id => _materialsById[id].ParentId is null).ToHashSet()", owned);
         Assert.Contains("explicitRoots", owned);
         Assert.Contains("NativeParentId: null, LegalOwner: null", owned);
@@ -150,7 +150,7 @@ public sealed class MaterialsSupplierActionSourceTests
         var feed = Read("EstimateView.ScopedMaterialsFeed.cs");
         var history = Read("EstimateView.ScopedDiscount.cs");
 
-        Assert.Contains("MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals", load);
+        Assert.Contains("MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals, suppliers.Absent", load);
         Assert.Contains("ReferenceEquals(supplierPublication, _materialsSupplierPublication)", load);
         Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches)", load);
         Assert.Contains("MaterialSupplierTransition: not null } } ? null", history);
@@ -182,6 +182,9 @@ public sealed class MaterialsSupplierActionSourceTests
     [InlineData("clear-no-op")]
     [InlineData("clear-peer-moved")]
     [InlineData("clear-peer-missing-procurement")]
+    [InlineData("clear-with-absent-peer")]
+    [InlineData("clear-absent-peer-created")]
+    [InlineData("clear-absent-target")]
     [InlineData("ordinary")]
     [InlineData("explicit-root")]
     [InlineData("explicit-alone")]
@@ -204,6 +207,8 @@ public sealed class MaterialsSupplierActionSourceTests
         };
         var clear = shape.StartsWith("clear", StringComparison.Ordinal);
         if (clear) members[2] = members[2] with { Supplier = "", SupplierId = null };
+        if (shape is "clear-with-absent-peer" or "clear-absent-peer-created" or "clear-absent-target")
+            members[2] = members[2] with { Procurement = null };
         if (shape == "clear-no-op")
             members = members.Select(m => m with { Supplier = "", SupplierId = null }).Take(2).ToArray();
         if (shape == "explicit-alone") members = members.Take(1).ToArray();
@@ -218,11 +223,21 @@ public sealed class MaterialsSupplierActionSourceTests
             Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() =>
                 GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Create(5, 6, epoch, members,
                     targets, sourceSupplier, desired));
-        var transition = GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Create(5, 6, epoch, members,
-            targets, sourceSupplier, desired, allowPartialSource: explicitSubset);
+        if (shape == "clear-absent-target")
+        {
+            Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() =>
+                GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.CreateMultiple(5, 6, epoch,
+                    members, new HashSet<long> { 1, 2, 3 }, desired));
+            return;
+        }
+        var transition = shape is "clear-with-absent-peer" or "clear-absent-peer-created"
+            ? GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.CreateMultiple(5, 6, epoch, members, targets, desired)
+            : GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Create(5, 6, epoch, members,
+                targets, sourceSupplier, desired, allowPartialSource: explicitSubset);
         var after = members.Select(m => targets.Contains(m.Id) ? m with { Supplier = clear ? "" : "B", SupplierId = clear ? null : 32 } : m).ToList();
         if (shape == "explicit-peer-moved") after[1] = after[1] with { Supplier = "B", SupplierId = 32 };
         if (shape == "explicit-subset-peer-moved") after[3] = after[3] with { Supplier = "B", SupplierId = 32 };
+        if (shape == "clear-absent-peer-created") after[2] = after[2] with { Procurement = 23 };
         if (shape == "clear-peer-moved") after[2] = after[2] with { Supplier = "A", SupplierId = 31 };
         if (shape == "foreign-switch") after[2] = after[2] with { Supplier = "A", SupplierId = 31 };
         if (shape == "replaced-pk") after[2] = after[2] with { Procurement = 24 };
@@ -245,7 +260,7 @@ public sealed class MaterialsSupplierActionSourceTests
         using var current = Table(after, shape == "clear-peer-missing-procurement");
         using var currentReader = current.CreateDataReader();
         if (shape is not ("ordinary" or "explicit-root" or "explicit-alone" or "clear" or "clear-no-op" or
-            "explicit-subset" or "clear-explicit-subset"))
+            "explicit-subset" or "clear-explicit-subset" or "clear-with-absent-peer"))
         {
             Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() => transition.RequireMembers(currentReader, after: true));
             return;

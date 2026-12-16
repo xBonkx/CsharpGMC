@@ -443,12 +443,12 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     internal SqlCostGroupOriginal.SupplierTransition? MaterialSupplierTransition => supplierTransition;
 
     internal bool MatchesMaterialSupplierPublication(CostMaterialsData data,
-        IReadOnlyDictionary<long, SqlProcurementFieldOriginal> current, Guid epoch,
-        SqlWriteReceipt receipt, CancellationToken token)
+        IReadOnlyDictionary<long, SqlProcurementFieldOriginal> current,
+        IReadOnlyDictionary<long, SqlMaterialSupplierAbsence> absent, Guid epoch, SqlWriteReceipt receipt, CancellationToken token)
     {
         if (supplierTransition is null || receipt.OperationId != Intent.OperationId ||
             receipt.RequestFingerprint != Intent.RequestFingerprint ||
-            !supplierTransition.MatchesPublished(data, current, epoch, token)) return false;
+            !supplierTransition.MatchesPublished(data, current, absent, epoch, token)) return false;
         foreach (var before in originals)
         {
             token.ThrowIfCancellationRequested();

@@ -561,7 +561,7 @@ public partial class EstimateView
                 var (prepared, supplierMatches) = await Task.Run(() =>
                     (PrepareMaterialsProjection(scoped.Data, options, token, initialFilter),
                         supplierPublication is not null && scoped.Suppliers is { } suppliers &&
-                        supplierPublication.Command.MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals,
+                        supplierPublication.Command.MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals, suppliers.Absent,
                             scoped.Cursor.ProtocolEpoch, supplierPublication.Receipt, token)), token);
                 if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                     _detached || _visibleEstimateMode != "materials" || expected != _serverRevision ||

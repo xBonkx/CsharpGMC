@@ -55,6 +55,21 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("current.Scope.Storage?.Initial,StringComparison.Ordinal",source);
     }
 
+    [Theory]
+    [InlineData(2, 4096, true)]
+    [InlineData(2, 4097, false)]
+    [InlineData(128, 4096, true)]
+    [InlineData(129, 128, false)]
+    public void OrdinaryInitialSignedHistoryCountsWholeSet(int signedCount,int totalLines,bool admitted)
+    {
+        static Db.SqlServerActs.ActInfo Act(int id,bool signed,int lines) =>
+            new(id,id.ToString(),new DateTime(2026,1,1),null,null,signed,lines,0m,ContractId:4);
+        var history=Enumerable.Range(1,signedCount)
+            .Select(i=>Act(i,true,i==1?totalLines-1:i==2?1:0))
+            .Append(Act(signedCount+1,false,10));
+        Assert.Equal(admitted,Db.SqlActLifecycleCommand.OrdinaryInitialSignedHistoryWithinBounds(history));
+    }
+
     [Fact]
     public void OrdinaryInitialSignedPeerHasNativeCasAndPostJournalProof()
     {
@@ -69,6 +84,13 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("AND a.signed=@signed",charge);
         Assert.Contains("p.stage_src IS NOT NULL OR p.out_of_kp IS NULL OR p.out_of_kp<>0",charge);
         Assert.Contains("if(allowOrdinaryInitialOnly)",charge);
+        Assert.Contains("OrdinaryInitialSignedActCountSql",charge);
+        Assert.Contains("OrdinaryInitialSignedLineCountSql",charge);
+        Assert.Contains("SqlActChargeOriginal.OrdinaryInitialSignedActCountSql",lifecycle);
+        Assert.Contains("SqlActChargeOriginal.OrdinaryInitialSignedLineCountSql",lifecycle);
+        Assert.Contains("agreementId,acts,signedPeersOnly:true",lifecycle);
+        Assert.Contains("ORDER BY l.id",lifecycle);
+        Assert.Contains("ORDER BY a.id",lifecycle);
         Assert.Contains("signedPeersOnly:true",lifecycle);
         Assert.Contains("ordinary_initial_signed_peer",quantity);
         var baseline=quantity.IndexOf("current.Header.OrdinaryInitialSignedPeer!=header.OrdinaryInitialSignedPeer",StringComparison.Ordinal);
