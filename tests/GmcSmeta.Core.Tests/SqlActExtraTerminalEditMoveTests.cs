@@ -38,6 +38,14 @@ public sealed class SqlActExtraTerminalEditMoveTests
         Assert.NotNull(root);
         var code=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActExtraCommand.cs"));
         Assert.Contains("allowSpecialForms:protectedEditTarget.HasValue",code);
+        Assert.Contains("h.Dependencies(bindGrossAdjustment:true)",code);
+        Assert.Contains("allowAdjustedSpecialForms:protectedEditTarget.HasValue && expectedGrossAdjustmentCents!=0",code);
+        Assert.Contains("!protectedEditTarget.HasValue && (h.Identity.SectionJson.Length!=0",code);
+        Assert.Contains("original.Header.Identity.GrossAdjustmentCents!=0 || original.Header.Identity.SectionJson.Length!=0",code);
+        Assert.Contains("original.Header.Identity.SmrBySystem || original.Header.Identity.ManualTotalCents!=-1",code);
+        Assert.Equal(2,code.Split("expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents",StringSplitOptions.None).Length-1);
+        var readback=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActReceiptReadback.cs"));
+        Assert.Contains("SqlActExtraCommand extraCommand=>extraCommand.ReceiptGrossAdjustmentCents",readback);
         Assert.Contains("original.Header.Identity.SpecialForm is null || original.ProtectedEditTarget!=positionId",code);
         Assert.Contains("action is not (Action.Edit or Action.Move or Action.UndoClone)",code);
         Assert.Contains("DATALENGTH(ds_extra)<=@specialTextBytes",code);
