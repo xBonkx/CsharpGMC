@@ -730,16 +730,18 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             allowSpecialForms:protectedEditTarget.HasValue);
         if(h.Identity.SectionJson.Length!=0 || h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1)
             throw new SqlWriteDependencyException("Доппозиции с ручным итогом или разбивкой требуют отдельной проверки.");
-        using var cmd=new SqlCommand($$"""
+        var specialFields=h.Identity.SpecialForm is null ? "" : ",ds_no,ds_date,ds_extra";
+        var specialGuard=h.Identity.SpecialForm is null ? "" : """
+            AND (ds_no IS NULL OR DATALENGTH(ds_no)<=@specialTextBytes)
+            AND (ds_date IS NULL OR DATALENGTH(ds_date)<=@specialTextBytes)
+            AND (ds_extra IS NULL OR DATALENGTH(ds_extra)<=@specialTextBytes)
+            """;
+        using var cmd=new SqlCommand($"""
             {{UnknownLinksSql}}
             SELECT sy.* FROM dbo.systems sy WHERE sy.id=@system AND sy.contract_id=@cid;
-            SELECT smr_amount,transport_amount{{h.Identity.SpecialForm is null ? "" : ",ds_no,ds_date,ds_extra"}}
+            SELECT smr_amount,transport_amount{{specialFields}}
             FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0
-            {{h.Identity.SpecialForm is null ? "" : """
-                AND (ds_no IS NULL OR DATALENGTH(ds_no)<=@specialTextBytes)
-                AND (ds_date IS NULL OR DATALENGTH(ds_date)<=@specialTextBytes)
-                AND (ds_extra IS NULL OR DATALENGTH(ds_extra)<=@specialTextBytes)
-                """}};
+            {{specialGuard}};
             WITH peerAmounts AS (
                 SELECT l.position_id,ROUND(SUM(l.qty),6) AS qty,COUNT_BIG(*) AS count
                 FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
