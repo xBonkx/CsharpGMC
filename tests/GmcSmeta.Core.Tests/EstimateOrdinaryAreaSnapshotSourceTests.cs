@@ -3,6 +3,23 @@ namespace GmcSmeta.Core.Tests;
 public sealed class EstimateOrdinaryAreaSnapshotSourceTests
 {
     [Fact]
+    public void NumericOnlyEstimateReusesOwnedComponentAreaProjectionWithoutNoteOrPalette()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var app = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedCells.cs"));
+        var start = app.IndexOf("if (!noteAdapterEnabled)", StringComparison.Ordinal);
+        var end = app.IndexOf("var materialParentIds", start, StringComparison.Ordinal);
+        var numericOnly = app[start..end];
+        Assert.Contains("componentAreaIds: ordinaryAreaChildren", numericOnly);
+        Assert.DoesNotContain("includeEstimateFields:", numericOnly);
+        Assert.DoesNotContain("includeCostNote:", numericOnly);
+        Assert.Contains("componentAreaIds is not null && expectedEpoch is null", app);
+        Assert.Contains("require the displayed unsigned Snapshot", app);
+    }
+
+    [Fact]
     public void NumericOnlyEstimateReadsManualAreaInTheSameBoundedSnapshotWithoutNoteFields()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -10,7 +27,7 @@ public sealed class EstimateOrdinaryAreaSnapshotSourceTests
         Assert.NotNull(root);
         var app = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedCells.cs"));
         var start = app.IndexOf("if (!noteAdapterEnabled)", StringComparison.Ordinal);
-        var end = app.IndexOf("var ordinaryAreaParents", start, StringComparison.Ordinal);
+        var end = app.IndexOf("var materialParentIds", start, StringComparison.Ordinal);
         Assert.Contains("var manualAreaIds = document.Locked ? null", app[start..end]);
         Assert.Contains("!r.IsSub && !r.OutOfKp && r.Id > 0 && !r.IsAreaSummary", app[start..end]);
         Assert.Contains("manualAreaIds: manualAreaIds", app);

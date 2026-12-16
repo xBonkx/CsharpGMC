@@ -300,6 +300,14 @@ public partial class EstimateView
             (!includeCostNote || materialNoteReadbackIds is not { Count: > 0 })) return null;
         var ordinaryIds = document.Rows
             .Where(r => !r.IsSystem && !r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id);
+        // The displayed parent role is a cheap prefilter; the native reader
+        // still checks both exact roles in the same SQL Snapshot.
+        var ordinaryAreaParents = noteOnly || document.Locked ? null : document.PositionsInOrder
+            .Where(r => !r.IsSystem && !r.IsSub && !r.IsAreaSummary && !r.OutOfKp)
+            .Select(r => r.Id).ToHashSet();
+        var ordinaryAreaChildren = ordinaryAreaParents is null ? null : document.Rows
+            .Where(r => !r.IsSystem && r.IsSub && !r.IsAreaSummary && !r.OutOfKp && r.Id > 0 &&
+                r.ParentPositionId is int parent && ordinaryAreaParents.Contains(parent)).Select(r => (long)r.Id);
         if (!noteAdapterEnabled)
         {
             if (noteOnly) return null;
@@ -312,13 +320,8 @@ public partial class EstimateView
             return ReadScopedCellsForIds(conn, tx, nonce, contractId, ordinaryIds,
                 document.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedFields.FormulaNumeric,
                 token, expectedEpoch: expectedEpoch, maxRows: EstimateDragPlan.MaxPositions,
-                manualAreaIds: manualAreaIds);
+                componentAreaIds: ordinaryAreaChildren, manualAreaIds: manualAreaIds);
         }
-        // The displayed parent role is a cheap prefilter; the native reader
-        // still checks both exact roles in the same SQL Snapshot.
-        var ordinaryAreaParents = noteOnly || document.Locked ? null : document.PositionsInOrder
-            .Where(r => !r.IsSystem && !r.IsSub && !r.IsAreaSummary && !r.OutOfKp)
-            .Select(r => r.Id).ToHashSet();
         var materialParentIds = includeCostNote && !noteOnly
             ? document.Rows.Where(r => r.IsSub && r.ParentPositionId is > 0)
                 .Select(r => (long)r.ParentPositionId!.Value).Intersect(ordinaryIds)
@@ -335,9 +338,7 @@ public partial class EstimateView
                 .Where(r => !r.IsSystem && r.IsSub && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id)
                 .Concat(materialParentIds) : null,
             componentNumericIds: noteOnly ? null : componentNumericIds,
-            componentAreaIds: ordinaryAreaParents is null ? null : document.Rows
-                .Where(r => !r.IsSystem && r.IsSub && !r.IsAreaSummary && !r.OutOfKp && r.Id > 0 &&
-                    r.ParentPositionId is int parent && ordinaryAreaParents.Contains(parent)).Select(r => (long)r.Id),
+            componentAreaIds: ordinaryAreaChildren,
             estimateColorIds: !includeEstimateColor || document.Locked ? null : document.Rows
                 .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
             includeEstimateBasis: document.BasisAllowed && !document.Locked,
@@ -359,8 +360,12 @@ public partial class EstimateView
         if ((costTextIds is not null || materialNoteIds is not null) && (!includeCostNote || expectedEpoch is null) ||
             componentNumericIds is not null && expectedEpoch is null)
             throw new ArgumentException("Component originals require the displayed owned Snapshot.");
-        if ((estimateColorIds is not null || componentAreaIds is not null) && (!includeEstimateFields || expectedEpoch is null))
-            throw new ArgumentException("Estimate color and component area originals require the displayed unsigned Snapshot.");
+        if (estimateColorIds is not null && (!includeEstimateFields || expectedEpoch is null))
+            throw new ArgumentException("Estimate colors require the displayed unsigned Snapshot.");
+        // Component area is numeric-only; its existing reader independently
+        // requires Snapshot isolation and an unsigned native owner.
+        if (componentAreaIds is not null && expectedEpoch is null)
+            throw new ArgumentException("Component area originals require the displayed unsigned Snapshot.");
         var ids = candidates.Distinct().Take(maxRows + 1).ToArray();
         var colorIds = estimateColorIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         var noteIds = estimateNoteIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();

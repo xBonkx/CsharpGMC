@@ -286,7 +286,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var original=Read("Db/SqlPurchasePriceOriginal.cs","GmcSmeta.Core");
         var write=Read("Db/SqlPurchasePriceWriteSql.cs","GmcSmeta.Core");
         Assert.Contains("ordinaryAreaParents = noteOnly || document.Locked ? null",app);
-        Assert.Contains("componentAreaIds: ordinaryAreaParents is null ? null",app);
+        Assert.Contains("componentAreaIds: ordinaryAreaChildren",app);
         Assert.Contains("r.ParentPositionId is int parent && ordinaryAreaParents.Contains(parent)",app);
         Assert.Contains("SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn, tx,",app);
         Assert.Contains("numbers.Add((area.PositionId, \"area_manual\"), SqlScopedNumericCell.From(area))",app);
