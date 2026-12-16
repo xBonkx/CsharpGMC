@@ -65,6 +65,66 @@ public sealed class SqlActExtraDeleteQuantityTests
         Assert.Equal(expected,SqlActExtraCommand.CopyableMetadata(extra,formulas,purchase,work));
     }
 
+    [Theory]
+    [InlineData("{\"A\":\"40x20\",\"basis\":\"ГЭСН 01\",\"kind\":\"material\"}", true)]
+    [InlineData("{\"B\":\"ГЭСН 01\"}", true)]
+    [InlineData("{\"note\":{\"nested\":[1,2]},\"kind\":\"work\"}", true)]
+    [InlineData("{\"A\":\"1\",\"B\":\"2\"}", true)]
+    [InlineData("{\"src\":\"Имя\"}", false)]
+    [InlineData("{\"excel_source_name\":\"Имя\"}", false)]
+    [InlineData("{\"excel_imported_qty\":\"2\"}", false)]
+    [InlineData("{\"excel_source_sha256\":\"abc\"}", false)]
+    [InlineData("{\"m2\":\"steel:1\"}", false)]
+    [InlineData("{\"m2_sys\":1,\"m2_order\":2}", false)]
+    [InlineData("{\"Src\":\"Имя\"}", false)]
+    [InlineData("{\"M2\":\"steel:1\"}", false)]
+    [InlineData("{\"A\":\"1\",\"a\":\"2\"}", false)]
+    [InlineData("{\"A\":\"1\",\"A\":\"2\"}", false)]
+    public void SharedCloneAdmitsOnlyOpaqueNonStructuralMetadata(string extra,bool expected)
+    {
+        Assert.Equal(expected,SqlActExtraCommand.CopyableMetadata(extra,"{}",6d,5d));
+    }
+
+    [Fact]
+    public void SharedCloneAdmitsOpaqueMetadataTogetherWithExactFormulas()
+    {
+        Assert.True(SqlActExtraCommand.CopyableMetadata(
+            "{\"note\":{\"nested\":[1,2]},\"kind\":\"material\"}",
+            "{\"purchase_price\":\"=3*2\",\"qty\":\"=2+2\",\"price\":\"=10+5\"}",6d,5d,4d,15d));
+    }
+
+    [Theory]
+    [InlineData("{\"qty\":\"=2+2\"}", 4d, 15d, true)]
+    [InlineData("{\"price\":\"=10+5\"}", 4d, 15d, true)]
+    [InlineData("{\"qty\":\"=2+2\",\"price\":\"=10+5\"}", 4d, 15d, true)]
+    [InlineData("{\"qty\":\"=2+2\"}", 5d, 15d, false)]
+    [InlineData("{\"price\":\"=10+5\"}", 4d, 16d, false)]
+    [InlineData("{\"qty\":\"=2+@7\"}", 4d, 15d, false)]
+    [InlineData("{\"price\":\"=10/0\"}", 4d, 15d, false)]
+    [InlineData("{\"qty\":\"=2+2\"}", null, 15d, false)]
+    public void SharedCloneAdmitsActiveQtyPriceFormulasOnlyAgainstExactNativeOperands(string formulas,
+        double? qty,double? price,bool expected)
+    {
+        Assert.Equal(expected,SqlActExtraCommand.CopyableMetadata("{}",formulas,6d,5d,qty,price));
+    }
+
+    [Fact]
+    public void SharedCloneActiveFormulasMustAlsoMatchBothResultingPositions()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        var command=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActExtraCommand.cs"));
+        Assert.Contains("if(original.CopyableFormulaValues.TryGetValue(positionId,out var formulaValues))",command);
+        Assert.Contains("if(formulaValues.Qty is double qtyFormula",command);
+        Assert.Contains("!SameFloat(qtyFormula,line.Qty) || !SameFloat(qtyFormula,p.RemainingQty)",command);
+        Assert.Contains("if(formulaValues.Price is double priceFormula",command);
+        Assert.Contains("!SameFloat(priceFormula,p.Price) || !SameFloat(priceFormula,this.price)",command);
+        Assert.Contains("nativeQty,nativePrice,out qtyFormula,out priceFormula",command);
+        Assert.Contains("ReadPositions(r,token,copyableFormulaValues)",command);
+    }
+
     [Fact]
     public void ExactSharedDeleteAllowsSignedPeerWithoutChangingItsLine()
     {

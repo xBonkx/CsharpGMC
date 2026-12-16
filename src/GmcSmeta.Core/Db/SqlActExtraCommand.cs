@@ -51,6 +51,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         long? ProtectedEditTarget=null)
     {
         internal bool HasLinkedExtras {get;init;}
+        internal IReadOnlyDictionary<long,(double? Qty,double? Price)> CopyableFormulaValues {get;init;} =
+            new Dictionary<long,(double? Qty,double? Price)>();
         internal string Digest => SqlActSignatureCommand.Digest(new
         { Header.Identity,Header.Value,SystemId,SystemDigest,Smr,Transport,Positions,Lines,PeerLines,ProtectedDeletion,FormulaDeletion,DeletionInputFormula });
     }
@@ -129,6 +131,17 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 {
                     if(!p.Copyable)
                         throw new SqlWriteDependencyException("Копирование изменённых реквизитов общей доппозиции не подтверждено.");
+                    // Active qty/price formulas stay verbatim on both positions;
+                    // admit only when both resulting native values still match.
+                    if(original.CopyableFormulaValues.TryGetValue(positionId,out var formulaValues))
+                    {
+                        if(formulaValues.Qty is double qtyFormula &&
+                            (!SameFloat(qtyFormula,line.Qty) || !SameFloat(qtyFormula,p.RemainingQty)))
+                            throw new SqlWriteDependencyException("Формула количества общей доппозиции не совпадает с точным результатом копирования.");
+                        if(formulaValues.Price is double priceFormula &&
+                            (!SameFloat(priceFormula,p.Price) || !SameFloat(priceFormula,this.price)))
+                            throw new SqlWriteDependencyException("Формула цены общей доппозиции не совпадает с точным результатом копирования.");
+                    }
                     // Detaching this line changes the old aggregate, just as a shared deletion does.
                     RequireExactDeletionQuantity(p,line,original.PeerLines,linkedReferencesVerified:true,
                         retainProtectedReferences:p.RetainOnDelete);
@@ -357,10 +370,24 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     }
 
     // Clone changes qty/price, but copies purchase/work price and both raw
-    // metadata maps verbatim. Admit only maps with no hidden references and
-    // formulas proven against the unchanged native operands.
-    internal static bool CopyableMetadata(string? extraJson,string? formulas,double? purchasePrice,double? workPrice)
+    // metadata maps verbatim. Opaque extra_json is admitted only as a unique-key
+    // object without structural area or import-provenance keys; formulas are
+    // proven against their native operands (qty/price also rechecked against
+    // the resulting clone and surviving source before DML).
+    private static readonly HashSet<string> StructuralMetadataKeys=new(StringComparer.OrdinalIgnoreCase)
+        {"m2","m2_sys","m2_order","src","excel_source_name","excel_imported_qty","excel_source_sha256"};
+
+    internal static bool CopyableMetadata(string? extraJson,string? formulas,double? purchasePrice,double? workPrice) =>
+        CopyableMetadata(extraJson,formulas,purchasePrice,workPrice,null,null,out _,out _);
+
+    internal static bool CopyableMetadata(string? extraJson,string? formulas,double? purchasePrice,double? workPrice,
+        double? positionQty,double? positionPrice) =>
+        CopyableMetadata(extraJson,formulas,purchasePrice,workPrice,positionQty,positionPrice,out _,out _);
+
+    private static bool CopyableMetadata(string? extraJson,string? formulas,double? purchasePrice,double? workPrice,
+        double? positionQty,double? positionPrice,out double? qtyFormula,out double? priceFormula)
     {
+        qtyFormula=null; priceFormula=null;
         if(extraJson is null || formulas is null ||
             extraJson.Length>SqlWriteBinaryCodec.MaxTextLength || formulas.Length>SqlWriteBinaryCodec.MaxTextLength)
             return false;
@@ -369,8 +396,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             if(!string.IsNullOrWhiteSpace(extraJson))
             {
                 using var extra=JsonDocument.Parse(extraJson);
-                if(extra.RootElement.ValueKind!=JsonValueKind.Object || extra.RootElement.EnumerateObject().MoveNext())
-                    return false;
+                if(extra.RootElement.ValueKind!=JsonValueKind.Object) return false;
+                var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach(var property in extra.RootElement.EnumerateObject())
+                    if(!names.Add(property.Name) || StructuralMetadataKeys.Contains(property.Name))
+                        return false;
             }
             if(string.IsNullOrWhiteSpace(formulas)) return true;
             using var map=JsonDocument.Parse(formulas);
@@ -384,16 +414,23 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 if(field.Value.ValueKind!=JsonValueKind.String) return false;
                 var text=field.Value.GetString();
                 if(string.IsNullOrEmpty(text)) continue;
-                var native=field.Name switch { "purchase_price"=>purchasePrice,"work_price"=>workPrice,_=>null };
+                var native=field.Name switch
+                {
+                    "purchase_price"=>purchasePrice,"work_price"=>workPrice,
+                    "qty"=>positionQty,"price"=>positionPrice,_=>null
+                };
                 if(native is not double value || NumberText.Parse(text) is not decimal parsed ||
                     !SameFloat(value,(double)parsed)) return false;
+                if(field.Name=="qty") qtyFormula=(double)parsed;
+                else if(field.Name=="price") priceFormula=(double)parsed;
             }
             return true;
         }
         catch(JsonException) { return false; }
     }
 
-    private static IReadOnlyList<Position> ReadPositions(DbDataReader r,CancellationToken token)
+    private static IReadOnlyList<Position> ReadPositions(DbDataReader r,CancellationToken token,
+        IDictionary<long,(double? Qty,double? Price)>? formulaValues=null)
     {
         var positions=new List<Position>();
         // Resolve native column ordinals and digest membership once per result,
@@ -416,11 +453,19 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             token.ThrowIfCancellationRequested();
             if(positions.Count>=MaxOriginalRows) throw new SqlWriteDependencyException("Состав раздела превышает проверенный пакет.");
             var isExtra=SqlFlag.Read(r,extra);
-            var canCopy=r.GetInt32(copyable)==1 || isExtra && CopyableMetadata(
+            var nativeQty=r.GetDouble(qty); var nativePrice=r.GetDouble(price);
+            var canCopy=r.GetInt32(copyable)==1;
+            double? qtyFormula=null,priceFormula=null;
+            if(!canCopy && isExtra && CopyableMetadata(
                 r.IsDBNull(metadata)?null:r.GetString(metadata),r.IsDBNull(formulas)?null:r.GetString(formulas),
-                r.IsDBNull(purchase)?null:r.GetDouble(purchase),r.IsDBNull(work)?null:r.GetDouble(work));
-            positions.Add(new(SqlInteger.ReadInt64(r,id),SqlInteger.ReadInt32(r,order),
-                r.GetString(name),r.GetString(unit),r.GetDouble(qty),r.GetDouble(price),
+                r.IsDBNull(purchase)?null:r.GetDouble(purchase),r.IsDBNull(work)?null:r.GetDouble(work),
+                nativeQty,nativePrice,out qtyFormula,out priceFormula))
+                canCopy=true;
+            var positionId=SqlInteger.ReadInt64(r,id);
+            if((qtyFormula.HasValue || priceFormula.HasValue) && formulaValues is not null)
+                formulaValues[positionId]=(qtyFormula,priceFormula);
+            positions.Add(new(positionId,SqlInteger.ReadInt32(r,order),
+                r.GetString(name),r.GetString(unit),nativeQty,nativePrice,
                 isExtra,r.IsDBNull(parent),r.GetInt32(unsafeExtra)!=0 || r.GetInt32(retainedExtra)!=0,
                 r.GetInt32(canonical)==1 && !r.IsDBNull(number) && r.GetString(number).Length==0,
                 canCopy,
@@ -700,7 +745,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(r.Read() || !r.NextResult() || !r.Read()) throw new InvalidDataException("Нет финансового оригинала КС.");
         var smr=r.GetDouble(0); var transport=r.GetDouble(1);
         if(r.Read() || !r.NextResult()) throw new InvalidDataException("Нет состава раздела КС.");
-        var positions=ReadPositions(r,token);
+        var copyableFormulaValues=new Dictionary<long,(double? Qty,double? Price)>();
+        var positions=ReadPositions(r,token,copyableFormulaValues);
         if(!r.NextResult()) throw new InvalidDataException("Нет состава строк КС.");
         var lines=new List<Line>();
         while(r.Read())
@@ -781,7 +827,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             ? CaptureFormulaDeletion(conn,tx,h,lines,sources,dependentUpdates,token):null;
         return new(h,systemId,systemDigest,smr,transport,positions,lines.AsReadOnly(),peerLines,linkedDeletionTarget,
             stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula,protectedEditTarget)
-            {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId))};
+            {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId)),
+                CopyableFormulaValues=copyableFormulaValues};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
