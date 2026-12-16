@@ -65,7 +65,8 @@ public partial class MainWindow
                 if(_sqlConnectionString is not { } connection || (nonce is null && !SqlWritesEnabled)) return;
                 bool Current()=>!_startupClosed && connection==_sqlConnectionString &&
                     nonce==ScopedShellNonce && (nonce is not null || SqlWritesEnabled);
-                new CatalogWindow(connection,nonce,Current,nonce is null ? null : RequireScopedShellCursor()) { Owner=this }.ShowDialog();
+                new CatalogWindow(connection,nonce,Current,nonce is null ? null : RequireScopedShellCursor(),
+                    () => Current() ? ScopedShellCursor : null) { Owner=this }.ShowDialog();
             },"Book",local: true);
             catalog.IsEnabled=SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(catalog);
