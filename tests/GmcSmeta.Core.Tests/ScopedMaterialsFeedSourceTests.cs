@@ -91,6 +91,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("original.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount)", scoped);
         Assert.Contains("_scopedFeedKinds?.Contains(SqlStageTargetCommand.FixtureKind) == true", scoped);
         Assert.Contains("stageTransport && dialog.CustomerAmount != current.Customer", scoped);
+        Assert.Contains("SqlTotalsArticlePolicy.Prepare(SqlTotalsArticle.TransportAmount, dialog.CustomerAmount)", scoped);
         Assert.Contains("SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,", scoped);
         Assert.Contains("SqlStageTargetCommand.CreateTransportOwnedSchema32(nonce, stage, original,", scoped);
         Assert.True(scoped.IndexOf("Контекст транспорта этапа изменился.", StringComparison.Ordinal) <

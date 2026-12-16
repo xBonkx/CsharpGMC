@@ -910,18 +910,24 @@ internal static class SqlSchema32StructuralChecks
         // One calculator action owns cost, sale, note and the parent
         // transport, with exact native undo/redo.
         SqlTotalsArticleOriginal StageTransportBasis()=>StageArticles(stages[1].Stage);
+        const string combinedNote="{\"percent\":5,\"total\":19.25}";
+        var combinedSuppliers=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlServerCostOperations.ReadSupplierCosts(conn,tx,stages[1].Stage,false,ct),default));
         SqlStageTargetCommand CombinedTransport()=>SqlStageTargetCommand.CreateTransportOwnedSchema32(nonce,StageMoneyBasis(),
-            StageTransportBasis(),19.25m,17.5m,"",Array.Empty<SqlServerCostOperations.SupplierCost>(),
+            StageTransportBasis(),19.25m,17.5m,combinedNote,combinedSuppliers,
             Guid.NewGuid(),session,Guid.NewGuid(),false);
         var transportOriginal=StageTransportBasis();
         var combined=CombinedTransport();
+        var staleCombined=CombinedTransport();
         var combinedAck=Applied(combined.Intent,combined);
+        Check(Execute(staleCombined.Intent,staleCombined).State==SqlWriteExecutionState.Rejected,
+            "Stale combined stage transport applied.");
         var combinedAfter=StageTransportBasis();
         var combinedParent=StageMoneyBasis();
         Check(combinedAck.Receipt!.Changes.Count==8 &&
             combinedAfter.Value(SqlTotalsArticle.TransportCost).Equals(SqlWriteValue.From(19.25d)) &&
             combinedAfter.Value(SqlTotalsArticle.TransportAmount).Equals(SqlWriteValue.From(17.5d)) &&
-            combinedAfter.TransportNote!.Equals(SqlWriteValue.From("")) &&
+            combinedAfter.TransportNote!.Equals(SqlWriteValue.From(combinedNote)) &&
             combinedParent.Money.Transport.Equals(SqlWriteValue.From((double)combinedParent.ParentTransport)),
             "Combined stage transport or canonical parent not confirmed.");
         var combinedReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
@@ -939,6 +945,16 @@ internal static class SqlSchema32StructuralChecks
         Applied(combinedReset.Intent,combinedReset);
         Check(StageTransportBasis().SameTransportEvidence(transportOriginal) &&
             StageMoneyBasis().Digest==dialogBasis.Original.Digest,"Combined transport reset did not restore native evidence.");
+        // A part is never independently dispatchable, even with a valid
+        // stage original: the parent total and single journal are mandatory.
+        var detachedPart=SqlTotalsArticleCommand.CreateStageTransportPart(nonce,StageTransportBasis(),
+            Guid.NewGuid(),session,19.25m,17.5m,combinedNote,combinedSuppliers,Guid.NewGuid(),false);
+        try
+        {
+            _=detachedPart.Apply(null!,null!,detachedPart.Intent);
+            throw new Exception("Stage transport part escaped its group.");
+        }
+        catch(InvalidOperationException ex) when(ex.Message=="Транспорт этапа требует атомарного пересчёта полного КП.") { }
         var combinedFault=CombinedTransport();
         var combinedPrepared=SqlWriteExecutor.Prepare(combinedFault.Intent,combinedFault);
         using(var combinedConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))

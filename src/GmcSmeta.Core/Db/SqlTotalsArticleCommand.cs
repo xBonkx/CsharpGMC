@@ -921,8 +921,10 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         // OUTPUT is pre-trigger. Recheck the calculation basis after audit
         // as well, while holding the same transaction-owned source locks.
         reader.Close();
-        RequireSupplierBasis();
+        // The group route performs the same second supplier verification
+        // after its parent UPDATE and journal, not once here and again later.
         if (stageTransportPart) postimage = new(final, discountAfter);
+        else RequireSupplierBasis();
         return new(intent, actualNote is null ? actual : actual.Append(actualNote));
 
         void RequireSupplierBasis() => VerifyTransportSupplierBasis(conn, tx);

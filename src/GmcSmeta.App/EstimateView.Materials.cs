@@ -2153,7 +2153,9 @@ public partial class EstimateView
             input = $"Себестоимость: {dialog.OurCost}; клиенту: {dialog.CustomerAmount}; расчёт: {dialog.CalculationNote}";
             if (!Current()) throw new SqlWriteDependencyException("Контекст транспорта изменился.");
             SqlWritePreparedCommand prepared;
-            if (stageTransport && dialog.CustomerAmount != current.Customer)
+            if (stageTransport && dialog.CustomerAmount != current.Customer &&
+                !original.Value(SqlTotalsArticle.TransportAmount).Equals(
+                    SqlTotalsArticlePolicy.Prepare(SqlTotalsArticle.TransportAmount, dialog.CustomerAmount)))
             {
                 var stage = await SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,
                     original.LegalOwner!.StageOf!.Value, contract);
