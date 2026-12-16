@@ -271,17 +271,22 @@ public static partial class SqlServerProcurement
         CellWriteBaseline? documentBefore;
         try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
         catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
-        var problem = ApplyIndependentMovementEdit(conn, tx, contractId, positionId, movementId, qty, when, doc, note);
+        var problem = ApplyIndependentMovementEdit(conn, tx, contractId, positionId, movementId, qty, when, doc, note, out var expected);
         if (problem is not null) return SqlServerDatabase.SaveResult.Fail(problem, rev);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
+        // The revision write may run triggers too. Prove the same target and
+        // position after all writes, while rollback still remains possible.
+        VerifyIndependentMovementEdit(conn, tx, contractId, positionId, movementId, expected!);
         tx.Commit();
         return receipt;
     }
 
     private static string? ApplyIndependentMovementEdit(SqlConnection conn, SqlTransaction tx,
-        int contractId, long positionId, long movementId, decimal qty, DateTime? when, string doc, string note)
+        int contractId, long positionId, long movementId, decimal qty, DateTime? when, string doc, string note,
+        out MovementMutationOriginal? expected)
     {
+        expected = null;
         var before = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId);
         if (before is null || IndependentMovementError(before.Id, before.PositionId, before.Kind, before.ShipmentId, positionId) is not null)
             return "Движение не найдено или связано с ведомостью. Редактирование отменено.";
@@ -318,13 +323,18 @@ public static partial class SqlServerProcurement
             if (SqlDmlCount.Execute(log) != 1)
                 throw new DBConcurrencyException("Не удалось записать аудит изменения движения.");
         }
-        var expected = before with { Quantity = (double)qty, Date = when?.Date,
+        expected = before with { Quantity = (double)qty, Date = when?.Date,
             Document = doc ?? "", Note = note ?? "" };
+        return null;
+    }
+
+    private static void VerifyIndependentMovementEdit(SqlConnection conn, SqlTransaction tx,
+        int contractId, long positionId, long movementId, MovementMutationOriginal expected)
+    {
         var actual = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId);
         if (actual is null || actual != expected ||
             BitConverter.DoubleToInt64Bits(actual.Quantity) != BitConverter.DoubleToInt64Bits(expected.Quantity))
             throw new DBConcurrencyException("SQL не подтвердил точное изменение движения.");
-        return null;
     }
 
     // SQL-native originals are separate from the rounded/null-normalized

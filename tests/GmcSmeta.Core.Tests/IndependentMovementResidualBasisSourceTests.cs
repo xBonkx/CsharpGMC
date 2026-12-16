@@ -35,12 +35,17 @@ public sealed class IndependentMovementResidualBasisSourceTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relativePath));
-        var edit = source[source.IndexOf("private static string? ApplyIndependentMovementEdit(", StringComparison.Ordinal)..
+        var edit = source[source.IndexOf("public static SqlServerDatabase.SaveResult EditMovement(", StringComparison.Ordinal)..
             source.IndexOf("/// Multi-line issue", StringComparison.Ordinal)];
+        var commit = edit.IndexOf("tx.Commit()", StringComparison.Ordinal);
+        var receipt = edit.IndexOf("DocumentWriteReceipt(", StringComparison.Ordinal);
+        var verify = edit.IndexOf("VerifyIndependentMovementEdit(conn, tx,", StringComparison.Ordinal);
         var audit = edit.IndexOf("SqlDmlCount.Execute(log)", StringComparison.Ordinal);
+        var expected = edit.IndexOf("expected = before with", StringComparison.Ordinal);
         var reread = edit.IndexOf("var actual = ReadMovementMutationOriginal(", StringComparison.Ordinal);
         var compare = edit.IndexOf("actual != expected", StringComparison.Ordinal);
-        Assert.True(audit >= 0 && reread > audit && compare > reread);
+        Assert.True(receipt >= 0 && verify > receipt && commit > verify);
+        Assert.True(audit >= 0 && expected > audit && reread > expected && compare > reread);
         Assert.Contains("p.parent_id,p.stage_src,CONVERT(bigint,p.out_of_kp),CONVERT(binary(8),p.qty)", edit);
         Assert.Contains("ReadIndependentMovementBasis(reader, 13)", edit);
         Assert.Contains("basis.QuantityBytes is { } bytes ? BitConverter.ToInt64(bytes) : null", edit);
