@@ -213,8 +213,18 @@ public partial class ActsEditorView
                 catch(SqlWriteDependencyException) { /* unsupported header stays read-only */ }
         }
         SqlActQuantityCommand.FullRestOriginal? fullRest=null;
-        if(graph is {Rows.Length:>0} && charges.Count>0)
-            try { fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values); }
+        if(graph is {Rows.Length:>0} && enabled.Contains(SqlActChargeCommand.FixtureKind))
+            try
+            {
+                // The grouped metadata originals never enable individual charge inputs.
+                if(graph.AllowExtraFinancialMetadata && !graph.AllowChildStage && graph.Header.Identity.SectionJson.Length==0)
+                    fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,
+                        SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,SqlActQuantityCommand.FullRestFields(graph),token,
+                            requireUnstaged:true,allowExtras:true,allowSpecialForms:true,
+                            expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,fullRestGraph:graph));
+                else if(charges.Count>0)
+                    fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values);
+            }
             catch(SqlWriteDependencyException) { /* incomplete balance: do not enable full-rest */ }
         SqlActPropertiesCommand.Native? properties=null;
         if(!details.Signed && enabled.Contains(SqlActPropertiesCommand.FixtureKind))

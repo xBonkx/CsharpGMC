@@ -107,9 +107,18 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         var scoped=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
         Assert.Contains("var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!=\"pos\" && hasExistingExtra",scoped);
         Assert.Contains("expectedGrossAdjustmentCents:details.SmrMode==\"pos\" || adjustedExtraGraph ? grossAdjustment : 0L",scoped);
-        Assert.Contains("if(graph is {Rows.Length:>0} && charges.Count>0)",scoped);
+        Assert.Contains("if(graph is {Rows.Length:>0} && enabled.Contains(SqlActChargeCommand.FixtureKind))",scoped);
         Assert.DoesNotContain("charges.Count>0 && !adjustedExtraGraph",scoped);
         Assert.Contains("SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values)",scoped);
+        Assert.Contains("if(graph.AllowExtraFinancialMetadata && !graph.AllowChildStage && graph.Header.Identity.SectionJson.Length==0)",scoped);
+        Assert.Contains("fullRestGraph:graph",scoped);
+        Assert.Contains("fullRestGraph:original.AllowExtraFinancialMetadata ? current : null",quantity);
+        var charge=Read("GmcSmeta.Core/Db/SqlActChargeCommand.cs");
+        Assert.Contains("!fullRestGraph.FullFormulaScope || !fullRestGraph.AllowExtraFinancialMetadata || fullRestGraph.AllowChildStage",charge);
+        Assert.Contains("!selection.Order().SequenceEqual(SqlActQuantityCommand.FullRestFields(fullRestGraph))",charge);
+        Assert.Contains("e.Original.FullRestOnly || e.Original.Identity.Signed",charge);
+        Assert.Contains("o.FullRestOnly!=(fullRestGraph is not null)",charge);
+        Assert.Contains("{ FullRestOnly=FullRestOnly }",charge);
         Assert.Contains("_scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L}",scoped);
         Assert.Contains("_scopedInputs?.FormulaGraph is {HasManualFinancialSettings:true,FixedExtras.Count:>0}",scoped);
         Assert.Contains("!(positional && fullFormulaScope)",quantity);
@@ -134,8 +143,8 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("allowExtraFinancialMetadata:displayedGraph.AllowExtraFinancialMetadata",quantity);
         Assert.Contains("catch(SqlWriteDependencyException) when(tryExtraFinancialMetadata && !allowExtraFinancialMetadata && !allowChildStage)",quantity);
         Assert.Contains("if(header.ExtraFinancialStorageDigest is null) throw;",quantity);
-        Assert.Contains("graph.AllowExtraFinancialMetadata ||",quantity);
-        Assert.Contains("if(allowEmpty && (original.Header.Identity.SectionJson.Length!=0 || original.AllowExtraFinancialMetadata ||",quantity);
+        Assert.Contains("c.FullRestOnly!=graph.AllowExtraFinancialMetadata",quantity);
+        Assert.Contains("if(allowEmpty && (original.Header.Identity.SectionJson.Length!=0 || original.AllowChildStage) &&",quantity);
         Assert.Contains("allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata",apply);
         Assert.True(apply.IndexOf("afterHeader.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest",StringComparison.Ordinal)>journal);
         Assert.DoesNotContain("ExtraFinancialStorageDigest",quantity[quantity.IndexOf("internal static void RequireDisplayedGraph",StringComparison.Ordinal)..quantity.IndexOf("private static Original CaptureExtraEvidence",StringComparison.Ordinal)]);
@@ -180,7 +189,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.DoesNotContain("selectedClears",quantity);
         Assert.Contains("ActCommandPolicy.PlanFormulaUpdates(",quantity);
         Assert.Contains("SqlActExtraCommand.BuildFormulaPlan(",quantity);
-        Assert.Contains("if(allowEmpty && (original.Header.Identity.SectionJson.Length!=0 || original.AllowExtraFinancialMetadata || original.AllowChildStage) &&",quantity);
+        Assert.Contains("if(allowEmpty && (original.Header.Identity.SectionJson.Length!=0 || original.AllowChildStage) &&",quantity);
         Assert.Contains("plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true",quantity);
         Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof",quantity);
     }

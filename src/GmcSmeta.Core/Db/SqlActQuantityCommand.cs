@@ -241,22 +241,25 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             Smr==other.Smr && Transport==other.Transport && Pnr==other.Pnr && OtherActs.SequenceEqual(other.OtherActs);
     }
 
+    internal static SqlActChargeField[] FullRestFields(Original graph)=>graph.Header.Identity.SmrMode=="pos"
+        ? [SqlActChargeField.Pnr,SqlActChargeField.Transport]
+        : [SqlActChargeField.Pnr,SqlActChargeField.Transport,SqlActChargeField.Smr];
+
     // Capture from the same authoritative Snapshot already used by the normal
     // editor. Compare only the financial inputs actually used by RemainingCharges.
     internal static FullRestOriginal CaptureFullRest(Original graph,ContractTotals totals,
         IReadOnlyList<SqlServerActs.ActInfo> acts,IEnumerable<SqlActChargeOriginal> charges)
     {
         var h=graph.Header;
-        var expected=h.Identity.SmrMode=="pos"
-            ? new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport}
-            : new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport,SqlActChargeField.Smr};
+        var expected=FullRestFields(graph);
         var selected=charges.Take(expected.Length+1).OrderBy(c=>c.Field).ToArray();
         if(!graph.FullFormulaScope || h.Identity.SectionJson.Length!=0 || totals.Id!=h.Identity.ContractId ||
-            graph.AllowExtraFinancialMetadata || graph.AllowChildStage ||
+            graph.AllowChildStage ||
             acts.Count>MaxFullRestActRates || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
             acts.Select(a=>a.Id).Distinct().Count()!=acts.Count || acts.Count(a=>a.Id==h.ActId)!=1 ||
             !selected.Select(c=>c.Field).SequenceEqual(expected) ||
-            selected.Any(c=>!c.Identity.SameNative(h.Identity) || c.ActId!=h.ActId))
+            selected.Any(c=>!c.Identity.SameNative(h.Identity) || c.ActId!=h.ActId ||
+                c.FullRestOnly!=graph.AllowExtraFinancialMetadata))
             throw new SqlWriteDependencyException("Complete reviewed full-rest balance required.");
         return new(totals.Smr,totals.Transport,totals.Pnr,
             acts.Where(a=>a.Id!=h.ActId).OrderBy(a=>a.Id)
@@ -1106,8 +1109,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // As in SaveQuantityBatchCore, only nonempty manual section allocation
         // blocks the charge batch. The stored manual total and automatic
         // SMR-by-system flag are exact header dependencies, not batch outputs.
-        // Financial metadata and child-stage full-rest remain separate.
-        if(allowEmpty && (original.Header.Identity.SectionJson.Length!=0 || original.AllowExtraFinancialMetadata || original.AllowChildStage) &&
+        // The metadata graph has its own exact outer terminal witness.
+        // Child-stage full-rest still requires a separate financial route.
+        if(allowEmpty && (original.Header.Identity.SectionJson.Length!=0 || original.AllowChildStage) &&
             plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
             throw new SqlWriteDependencyException("Удаление доппозиции при полном закрытии требует отдельного финансового маршрута.");
         if(plannedExtras is not null) changes.AddRange(plannedExtras.Changes());
@@ -1297,7 +1301,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // before any quantity DML; any later quantity/receipt failure rolls
         // back the charge changes and both audit entries as well.
         var chargeChanges=fullRest is null ? Array.Empty<SqlWriteAppliedChange>() :
-            SqlActChargeCommand.ApplySelected(conn,tx,fullRest.Charges,intent);
+            SqlActChargeCommand.ApplySelected(conn,tx,fullRest.Charges,intent,
+                fullRestGraph:original.AllowExtraFinancialMetadata ? current : null);
         var wroteQuantity=desired.Count!=0 || extraPlan is not null;
         if(!wroteQuantity && !chargeChanges.Any(change=>!change.Before.Equals(change.After)) && !recordReceipt)
             return Receipt(intent,current,current,chargeChanges);
