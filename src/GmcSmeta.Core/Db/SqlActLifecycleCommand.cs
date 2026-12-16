@@ -540,15 +540,21 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
-        ApplyCore(conn,tx,intent,recordCreation:false);
+        ApplyCore(conn,tx,intent,recordReceipt:false);
 
     internal SqlWriteReceipt ApplyAndRecordCreation(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         if(!IsCreation) throw new InvalidOperationException("Not a creation command.");
-        return ApplyCore(conn,tx,intent,recordCreation:true);
+        return ApplyCore(conn,tx,intent,recordReceipt:true);
     }
 
-    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool recordCreation)
+    internal SqlWriteReceipt ApplyAndRecordDeletion(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        if(IsCreation) throw new InvalidOperationException("Not a deletion command.");
+        return ApplyCore(conn,tx,intent,recordReceipt:true);
+    }
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool recordReceipt)
     {
         RequireIntent(intent);
         if(creation is not null)
@@ -583,7 +589,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                     ? SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[id])
                     : null
             };
-            if(recordCreation) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+            if(recordReceipt) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
             // The final legal projection follows creation, business audit and
             // (on the executor route) protected journal insertion.
             var after=SqlServerKsContractScope.Read(conn,creation.ContractId,32,transaction:tx,requireOverview:true);
@@ -629,7 +635,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 throw new InvalidDataException("Создание КС изменило предыдущий состав или суммы КС-3.");
             if(!current.Forms.SequenceEqual(ReadCreationForms(conn,tx,current.AgreementId,after)))
                 throw new SqlWriteDependencyException("Создание КС-2 изменило исходный тег или НДС особой формы.");
-            if(recordCreation && creation.RequiresProtectedIdentity)
+            if(recordReceipt && creation.RequiresProtectedIdentity)
                 _=VerifyProtectedCreatedId(SqlWriteGeneratedIds.Read(conn,tx,intent,count:1,token:default),receipt.GeneratedIdentity,id);
             return receipt;
         }
@@ -660,6 +666,11 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 expectedPeerActs:peerActs);
             SqlServerActs.ApplyDelete(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
                 deletion:plan,expectedLines:deletion.LineCount,rehearsalSchema:32);
+            // The planned cascade receipt stays provisional until the same
+            // native deletion readback proves it after both audit and journal.
+            if(recordReceipt)
+                SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt(intent,
+                    intent.Changes.Select(item=>new SqlWriteAppliedChange(item.Target,item.Expected,item.Desired))));
             using(var gone=new SqlCommand("SELECT (SELECT COUNT_BIG(*) FROM dbo.acts WHERE id=@id)+"+
                 "(SELECT COUNT_BIG(*) FROM dbo.act_lines WHERE act_id=@id)",conn,tx))
             {
@@ -689,7 +700,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 after.Opening!=before.Opening || after.InitialCosts!=before.InitialCosts)
                 throw new SqlWriteDependencyException("Удаление КС-2 изменило соседние акты или юридические связи.");
             // The legal overview omits peer notes and normalizes some header
-            // fields. Verify native preservation after the business audit.
+            // fields. Verify native preservation after the audit and journal.
             if(peerLines!=ReadNativeDeletionLines(conn,tx,h.ActId,peerLineCount,agreementId:h.Identity.AgreementId,
                 expectedPeerActs:peerActs))
                 throw new SqlWriteDependencyException("Удаление КС-2 изменило точные строки или реквизиты соседних актов.");
@@ -702,6 +713,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                             : SqlWriteValue.From(extrasAfter!.Positions.Single(p=>p.Id==item.Target.Id).Qty)
                     : SqlWriteValue.From(item.Target.Field=="ks3_explicit"
                         ? after.Storage!.Ledger : after.Storage!.Order);
+                if(!actual.Equals(item.Desired))
+                    throw new InvalidDataException("Удаление КС-2 не соответствует точной квитанции.");
                 applied.Add(new(item.Target,item.Expected,actual));
             }
             return new(intent,applied);

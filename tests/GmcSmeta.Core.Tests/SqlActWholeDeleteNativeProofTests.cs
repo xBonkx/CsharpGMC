@@ -33,8 +33,18 @@ public sealed class SqlActWholeDeleteNativeProofTests
         Assert.True(legacy>entry && delete>legacy && scoped>delete);
         var adapter=Source("SqlActLifecycleCommand.cs");
         var dml=adapter.IndexOf("SqlServerActs.ApplyDelete(",StringComparison.Ordinal);
+        var journal=adapter.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt",dml,StringComparison.Ordinal);
+        var gone=adapter.IndexOf("using(var gone=",dml,StringComparison.Ordinal);
         var reread=adapter.IndexOf("extraCascade.VerifyAfter(extrasAfter)",dml,StringComparison.Ordinal);
-        Assert.True(dml>=0 && reread>dml);
+        var legal=adapter.IndexOf("var after=SqlServerKsContractScope.Read",dml,StringComparison.Ordinal);
+        var exact=adapter.IndexOf("if(!actual.Equals(item.Desired))",dml,StringComparison.Ordinal);
+        Assert.True(dml>=0 && journal>dml && gone>journal && reread>gone && legal>reread && exact>legal);
+        Assert.Contains("if(IsCreation) throw new InvalidOperationException",adapter);
+        var executor=Source("SqlWriteExecutor.cs");
+        var dispatch=executor.IndexOf("SqlActLifecycleCommand { IsCreation: false } actDeletion",StringComparison.Ordinal);
+        var terminal=executor.IndexOf("actDeletion.ApplyAndRecordDeletion(conn, tx, intent)",StringComparison.Ordinal);
+        var fallback=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        Assert.True(dispatch>=0 && terminal>dispatch && fallback>terminal);
     }
     private static string Source(string file)
     {

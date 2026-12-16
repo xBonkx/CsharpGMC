@@ -1104,9 +1104,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // The legacy formula plan also deletes dependent extras when a
         // positive or ordinary-source edit computes zero. The same native
         // evidence, terminal readback and history barrier cover that result.
-        // Do not widen the separate extended-financial full-rest operation.
-        if(allowEmpty && (original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage ||
-                original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!="pos") &&
+        // Adjusted special non-pos full-rest uses the same exact charge CAS,
+        // native gross/tag/DS and terminal graph proof. Manual allocation,
+        // financial metadata and child-stage full-rest remain separate.
+        if(allowEmpty && (original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage) &&
             plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
             throw new SqlWriteDependencyException("Удаление доппозиции при полном закрытии требует отдельного финансового маршрута.");
         if(plannedExtras is not null) changes.AddRange(plannedExtras.Changes());
