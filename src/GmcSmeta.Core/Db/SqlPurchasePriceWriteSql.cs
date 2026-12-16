@@ -34,7 +34,8 @@ internal static class SqlPurchasePriceWriteSql
 
     internal static SqlWriteReceipt ApplyPhysical(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey,
-        SqlCostGroupOriginal? terminalGroup = null, bool recordTerminalGroup = false, bool materialsSaleClear = false)
+        SqlCostGroupOriginal? terminalGroup = null, bool recordTerminalGroup = false, bool materialsSaleClear = false,
+        bool directFormulaJournalProof = false)
     {
         if (edits.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
             throw new ArgumentException("Exact bounded numeric group required.");
@@ -62,7 +63,12 @@ internal static class SqlPurchasePriceWriteSql
             !markup && !estimatePriceLike && !materialsSaleClear && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
-        if (recordTerminalGroup && !estimatePriceLike && !materialsSaleClear && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
+        if (directFormulaJournalProof && (!recordTerminalGroup || !logicalKey || !hasFormula ||
+            edits.Count != 1 || terminalGroup is not null || markup || componentNumeric || materialsSaleClear ||
+            intent.AtomicGroupId is not null ||
+            edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))
+            throw new ArgumentException("Exact direct owned estimate formula required.");
+        if (recordTerminalGroup && !directFormulaJournalProof && !estimatePriceLike && !materialsSaleClear && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
             throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
@@ -148,7 +154,7 @@ internal static class SqlPurchasePriceWriteSql
         // parameters in a later batch; the original OUTPUT proof stays in place.
         var verifyUnchangedSummary = recordTerminalGroup && terminalGroup?.IsOwnedSummarySupplierWorkCost == true;
         var verifyUnchangedEstimatePrice = recordTerminalGroup && estimatePriceLike;
-        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice || materialsSaleClear)
+        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice || materialsSaleClear || directFormulaJournalProof)
             ? sql.ToString() : null;
         if (changedCount > 0)
         {

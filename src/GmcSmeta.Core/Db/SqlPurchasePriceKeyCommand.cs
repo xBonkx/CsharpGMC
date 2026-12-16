@@ -30,7 +30,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private readonly bool materialsSaleClear;
 
     private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
-        SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null, bool materialsSaleClear = false)
+        SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null, bool materialsSaleClear = false,
+        bool formulaCreationHistory = false, bool formulaCreationFromEstimateEditor = false)
     {
         FixtureNonce = fixtureNonce;
         this.materialsSaleClear = materialsSaleClear;
@@ -39,6 +40,15 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Field = field;
         this.originals = originals;
         Intent = intent;
+        // Only a new formula on a direct owned estimate row and that exact
+        // command's inverse/redo use the extra post-journal native proof.
+        RequiresOwnedFormulaCreationJournalProof = fixtureNonce is not null &&
+            originals.Length == 1 && originals[0].Identity is { ParentId: null, ComponentNumeric: false } &&
+            intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsSaleClear &&
+            SqlPositionNumericPolicy.HasFormula(field) && RequiresInEstimate &&
+            (formulaCreationHistory || formulaCreationFromEstimateEditor && Changes(0).Formula is { } formula &&
+                formula.Expected.Value is null or "null" &&
+                formula.Desired.Value is string and not "null");
         // The entire physical JSON column still serializes its short read/patch/write.
         // This is a physical lock, NOT an expected whole-map value in the intent.
         scope = new(originals.SelectMany(o => SqlPlainPositionRead.IdentityScopes(o.Identity))
@@ -143,12 +153,13 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // Only the captured logical scalar/key survives publication; no raw map
     // reconstruction or fresh SQL rebase on a second edit.
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogical(string nonce, SqlScopedNumericCell original,
-        Guid operation, Guid session, string input, bool requireInEstimate = false, bool clearMaterialsSalePrice = false)
+        Guid operation, Guid session, string input, bool requireInEstimate = false, bool clearMaterialsSalePrice = false,
+        bool formulaCreationFromEstimateEditor = false)
     {
         ArgumentNullException.ThrowIfNull(original);
         return BuildOwnedLogical(nonce, [original], operation, session,
             new Dictionary<long, string> { [original.PositionId] = input }, null, requireInEstimate: requireInEstimate,
-            clearMaterialsSalePrice: clearMaterialsSalePrice);
+            clearMaterialsSalePrice: clearMaterialsSalePrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalGroup(string nonce,
@@ -302,7 +313,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private static SqlPurchasePriceKeyCommand BuildOwnedLogical(string nonce, SqlScopedNumericCell[] rows,
         Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group, bool mixedPart = false,
         SqlCostGroupOriginal? displayGroup = null, bool keepUnspecified = false, bool requireInEstimate = false,
-        bool clearMaterialsSalePrice = false)
+        bool clearMaterialsSalePrice = false, bool formulaCreationFromEstimateEditor = false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
             throw new InvalidOperationException("Exact owned logical original and group identity required.");
@@ -331,7 +342,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var basis = rows.OrderBy(o => o.PositionId)
             .Select(o => new Basis(o.Identity, o.Value, o.FormulaEvidence, null)).ToArray();
         return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce, keepUnspecified, requireInEstimate,
-            clearMaterialsSalePrice: clearMaterialsSalePrice);
+            clearMaterialsSalePrice: clearMaterialsSalePrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
@@ -412,7 +423,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private static SqlPurchasePriceKeyCommand Build(Basis[] originals, SqlPositionNumericField field,
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
         SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false, bool requireInEstimate = false,
-        SqlProcurementFieldOriginal? materialFact = null, bool clearMaterialsSalePrice = false)
+        SqlProcurementFieldOriginal? materialFact = null, bool clearMaterialsSalePrice = false,
+        bool formulaCreationFromEstimateEditor = false)
     {
         if (originals.Any(o => o.Identity.ComponentNumeric) &&
             (fixtureNonce is null || displayGroup is not null && field != SqlPositionNumericField.PurchasePrice))
@@ -454,7 +466,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var intent = new SqlWriteIntent(operationId, session,
             fixtureNonce is not null ? FixtureKind : markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, PreparedChanges(),
             dependencies, group, originals[0].Identity.ProtocolEpoch);
-        return new(originals, intent, field, displayGroup, fixtureNonce, clearMaterialsSalePrice);
+        return new(originals, intent, field, displayGroup, fixtureNonce, clearMaterialsSalePrice,
+            formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
     }
 
     // ClearMaterialCells only alters an empty price when the formula key exists.
@@ -501,9 +514,11 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     {
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result, allowUnchanged);
         var advanced = AdvanceBasis(result.Receipt!);
-        return new(advanced, step.CreateInverse(operationId,
-            FixtureNonce is not null ? FixtureKind : markup ? MarkupHistoryKind : SqlPositionNumericPolicy.Kind(Field, history: true)),
-            Field, displayGroup, FixtureNonce, materialsSaleClear);
+        var inverse = step.CreateInverse(operationId,
+            FixtureNonce is not null ? FixtureKind : markup ? MarkupHistoryKind : SqlPositionNumericPolicy.Kind(Field, history: true));
+        if (RequiresOwnedFormulaCreationJournalProof)
+            return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsSaleClear, formulaCreationHistory: true);
+        return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsSaleClear);
     }
 
     private Basis[] AdvanceBasis(SqlWriteReceipt receipt)
@@ -556,14 +571,18 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         FixtureNonce is not null && (Field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&
         displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog;
 
+    internal bool RequiresOwnedFormulaCreationJournalProof { get; }
+
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) =>
         IsOwnedSummarySupplierWorkCost
             ? throw new InvalidOperationException("Exact scoped supplier work scalar requires terminal journal proof.")
             : RequiresOwnedEstimatePriceLikeJournalProof
                 ? throw new InvalidOperationException("Exact scoped estimate price transfer requires terminal journal proof.")
-                : materialsSaleClear
-                    ? throw new InvalidOperationException("Exact Materials sale-price clear requires terminal journal proof.")
-                    : ApplyCore(connection, transaction, intent, record: false);
+                : RequiresOwnedFormulaCreationJournalProof
+                    ? throw new InvalidOperationException("Exact scoped formula creation requires terminal journal proof.")
+                    : materialsSaleClear
+                        ? throw new InvalidOperationException("Exact Materials sale-price clear requires terminal journal proof.")
+                        : ApplyCore(connection, transaction, intent, record: false);
 
     internal SqlWriteReceipt ApplyAndRecordOwnedSummarySupplier(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
@@ -574,8 +593,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     internal SqlWriteReceipt ApplyAndRecordOwnedPurchaseGroup(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
-        if (!RequiresOwnedMaterialsJournalProof && !RequiresOwnedEstimatePriceLikeJournalProof)
-            throw new InvalidOperationException("Exact owned price group required.");
+        if (!RequiresOwnedMaterialsJournalProof && !RequiresOwnedEstimatePriceLikeJournalProof &&
+            !RequiresOwnedFormulaCreationJournalProof)
+            throw new InvalidOperationException("Exact owned numeric journal route required.");
         return ApplyCore(connection, transaction, intent, record: true);
     }
 
@@ -631,6 +651,6 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         return SqlPurchasePriceWriteSql.ApplyPhysical(connection, transaction, Intent, edits, logicalKey: true,
             terminalGroup: markup || RequiresOwnedEstimatePriceLikeJournalProof ||
                 RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record,
-            materialsSaleClear: materialsSaleClear);
+            directFormulaJournalProof: RequiresOwnedFormulaCreationJournalProof, materialsSaleClear: materialsSaleClear);
     }
 }

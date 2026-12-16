@@ -75,7 +75,7 @@ internal static class SqlSchema32NumericChecks
         // rollback-only transaction. This exercises the writer, not a
         // manifest rejection caused by adding a trigger to the fixture.
         void RejectPostTrigger(SqlWriteIntent intent, ISqlWriteAdapter adapter, string triggerSql,
-            Func<Exception,bool> expected)
+            Func<Exception,bool> expected, bool formulaJournalFault = false)
         {
             var prepared=SqlWriteExecutor.Prepare(intent,adapter);
             using var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -85,16 +85,37 @@ internal static class SqlSchema32NumericChecks
                 admitMissing:true,schema32FixtureNonce:nonce);
             Check(journal.State==SqlWriteJournalState.NotRecorded,"Fault test required a new exact cell operation.");
             adapter.Validate(faultConn,fault,intent);
+            if (formulaJournalFault)
+            {
+                // Normal journal guards prohibit this injected collateral write.
+                // Disarm exactly the reviewed positions guard after admission,
+                // only inside this rollback-only transaction.
+                using var disarm = new SqlCommand("""
+                    DECLARE @id int=OBJECT_ID(N'dbo.positions',N'U');
+                    IF @id IS NULL THROW 51007,'Missing formula fault target',1;
+                    DECLARE @ddl nvarchar(max)=N'DISABLE TRIGGER dbo.'+
+                      QUOTENAME(N'gmc_v2_guard_'+CONVERT(nvarchar(16),@id))+N' ON dbo.positions';
+                    EXEC sys.sp_executesql @ddl;
+                    """,faultConn,fault);
+                disarm.ExecuteNonQuery();
+            }
             using var trigger=new SqlCommand(triggerSql,faultConn,fault);
             trigger.ExecuteNonQuery();
             var refused=false;
             try
             {
-                _=adapter is SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true } purchase
+                _=adapter is SqlPurchasePriceKeyCommand purchase &&
+                    (purchase.RequiresOwnedEstimatePriceLikeJournalProof || purchase.RequiresOwnedFormulaCreationJournalProof)
                     ? purchase.ApplyAndRecordOwnedPurchaseGroup(faultConn,fault,intent)
                     : adapter.Apply(faultConn,fault,intent);
             }
-            catch(Exception ex) when(expected(ex)) { refused=true; }
+            catch(Exception ex) when(expected(ex))
+            {
+                if (formulaJournalFault)
+                    Check(SqlWriteReceiptStore.Lookup(faultConn,fault,intent).State==SqlWriteJournalState.Recorded,
+                        "Formula fault was rejected before the provisional journal rather than at terminal proof.");
+                refused=true;
+            }
             finally { fault.Rollback(); }
             Check(refused,"Cell adapter accepted post-trigger values.");
         }
@@ -161,9 +182,43 @@ internal static class SqlSchema32NumericChecks
         // exact own receipt, even when a peer changes a different formula key.
         var logicalId=row+230;
         var logical=SqlScopedNumericCell.From(Read(logicalId,SqlPositionNumericField.Quantity));
-        var logicalCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,logical,Guid.NewGuid(),session,"2*3",requireInEstimate:true);
+        var logicalCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,logical,Guid.NewGuid(),session,"2*3",requireInEstimate:true,
+            formulaCreationFromEstimateEditor:true);
+        Check(logicalCommand.RequiresOwnedFormulaCreationJournalProof,"New direct estimate formula skipped journal proof.");
+        void RejectFormulaJournal(SqlPurchasePriceKeyCommand edit, string setClause)
+        {
+            RejectPostTrigger(edit.Intent,edit,FormattableString.Invariant($"""
+                CREATE TRIGGER dbo.s1_fixture_direct_formula_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.positions SET {setClause} WHERE id={logicalId}
+                        AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{edit.Intent.OperationId:D}');
+                END;
+                """),ex=>ex is InvalidDataException && ex.Message=="Physical numeric evidence mismatch.", formulaJournalFault:true);
+        }
+        RejectFormulaJournal(logicalCommand,"""formulas=N'{"qty":"1*6"}'""");
+        var restoredCreatedFormula=Read(logicalId,SqlPositionNumericField.Quantity);
+        Check(restoredCreatedFormula.Price.Equals(logical.Value) && restoredCreatedFormula.FormulaEvidence.Equals(logical.FormulaEvidence),
+            "Rollback retained a faulted formula creation.");
         var logicalAck=Applied(logicalCommand);
-        var next=logicalCommand.AdvanceOwnedLogical(session,logicalAck);
+        Check(!logicalAck.AlreadyRecorded,"Formula fault left a durable creation receipt.");
+        var undoLogical=logicalCommand.CreateInverse(session,logicalAck,Guid.NewGuid());
+        Check(undoLogical.RequiresOwnedFormulaCreationJournalProof,"Formula Undo skipped journal proof.");
+        RejectFormulaJournal(undoLogical,"qty=999");
+        Value(logicalId,SqlPositionNumericField.Quantity,6d,"2*3");
+        var undoLogicalAck=Applied(undoLogical);
+        Check(!undoLogicalAck.AlreadyRecorded,"Formula fault left a durable Undo receipt.");
+        var undoneLogical=Read(logicalId,SqlPositionNumericField.Quantity);
+        Check(undoneLogical.Price.Equals(logical.Value) && undoneLogical.FormulaEvidence.Equals(logical.FormulaEvidence),
+            "Formula Undo did not restore the exact original.");
+        var redoLogical=undoLogical.CreateInverse(session,undoLogicalAck,Guid.NewGuid());
+        Check(redoLogical.RequiresOwnedFormulaCreationJournalProof,"Formula Redo skipped journal proof.");
+        RejectFormulaJournal(redoLogical,"qty=999");
+        var redoLogicalAck=Applied(redoLogical);
+        Check(!redoLogicalAck.AlreadyRecorded,"Formula fault left a durable Redo receipt.");
+        Value(logicalId,SqlPositionNumericField.Quantity,6d,"2*3");
+        Pass("s1_schema32_direct_formula_create_undo_redo_verify_after_journal");
+        var next=redoLogical.AdvanceOwnedLogical(session,redoLogicalAck);
         Check(Equals(next.Value.Value,6d) && next.InputText=="2*3","Logical ACK did not preserve formula.");
         Applied(Make(Read(logicalId,SqlPositionNumericField.SalePrice),"7*8",peer));
         var nextCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,next,Guid.NewGuid(),session,"3*4",requireInEstimate:true);

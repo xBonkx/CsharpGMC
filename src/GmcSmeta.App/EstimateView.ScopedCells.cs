@@ -646,7 +646,7 @@ public partial class EstimateView
         _scopedCellBurst is null && !row.IsGroup && field is ("qty" or "price" or "purchase_price" or "work_price") && CanEditScopedCell(row, field);
 
     private SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,
-        string? groupKey = null)
+        string? groupKey = null, bool formulaCreationFromEstimateEditor = false)
     {
         if (_scopedCells is not { } originals || _scopedReadNonce is not { } nonce ||
             inputs.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
@@ -655,7 +655,7 @@ public partial class EstimateView
         var operation = Guid.NewGuid();
         var command = rows.Length == 1 && groupKey is null
             ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, inputs[rows[0].PositionId],
-                requireInEstimate: true)
+                requireInEstimate: true, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor)
             : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
                 inputs, Guid.NewGuid(), groupKey is null ? null : SqlCostGroupOriginal.FromOwnedEstimate(rows, groupKey),
                 requireInEstimate: true);
@@ -705,13 +705,13 @@ public partial class EstimateView
             else if (!row.IsGroup && TryGetConfirmedBurstNumber(row.Id, field, out var latest))
             {
                 var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, latest, Guid.NewGuid(), _scopedSession, input,
-                    requireInEstimate: true);
+                    requireInEstimate: true, formulaCreationFromEstimateEditor: true);
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
             else
             {
                 prepared = PrepareScopedNumeric(field, ids.ToDictionary(id => id, _ => input),
-                    row.IsGroup ? row.GroupKey : null);
+                    row.IsGroup ? row.GroupKey : null, formulaCreationFromEstimateEditor: !row.IsGroup);
             }
             if (!row.IsGroup && IsScopedBurstField(field))
                 return AcceptScopedCellBurst(row, field, input, prepared);
