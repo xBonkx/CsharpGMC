@@ -9,6 +9,29 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlObjectHeaderCommandTests
 {
     [Fact]
+    public void NormalHeaderArchiveFenceRunsAfterProvisionalJournalEvenForNoOpAndInverse()
+    {
+        const string relativePath = "src/GmcSmeta.Core/Db/SqlServerWorkspace.ObjectHeaderCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, relativePath));
+        var start = source.IndexOf("internal SqlWriteReceipt ApplyAndRecordHeader(", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = source.IndexOf("public SqlWriteReceipt Apply(", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var path = source[start..end];
+        var apply = path.IndexOf("Apply(conn,tx,intent,out var archivedOn)", StringComparison.Ordinal);
+        var record = path.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)", StringComparison.Ordinal);
+        var read = path.IndexOf("SELECT archived_on FROM dbo.objects WHERE id=@id AND archived=0", StringComparison.Ordinal);
+        var proof = path.IndexOf("after!=archivedOn", StringComparison.Ordinal);
+        Assert.True(apply >= 0 && record > apply && read > record && proof > read);
+        Assert.Contains("DBNull => (DateTime?)null", path);
+        Assert.Contains("DateTime date => date", path);
+        Assert.DoesNotContain("Expected.Equals", path);
+    }
+
+    [Fact]
     public void HeaderReceiptPreservesNativeArchiveDateInItsExistingPreAndPostReads()
     {
         const string relativePath = "src/GmcSmeta.Core/Db/SqlServerWorkspace.ObjectHeaderCommand.cs";
@@ -17,7 +40,7 @@ public sealed class SqlObjectHeaderCommandTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root.FullName, relativePath));
         var apply = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
-        var locked = source.IndexOf("Read(conn,tx,ObjectId,true,out var archivedOn)", apply, StringComparison.Ordinal);
+        var locked = source.IndexOf("Read(conn,tx,ObjectId,true,out archivedOn)", apply, StringComparison.Ordinal);
         var audit = source.IndexOf("Log(conn,tx,", apply, StringComparison.Ordinal);
         var persisted = source.IndexOf("Read(conn,tx,ObjectId,true,out var actualArchivedOn)", apply, StringComparison.Ordinal);
         var proof = source.IndexOf("archivedOn!=actualArchivedOn", apply, StringComparison.Ordinal);
