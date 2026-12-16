@@ -2270,15 +2270,18 @@ internal static class SqlSchema32ActChargeChecks
         // Rehearse the same native extra edit/move on a real tag, without
         // widening add/delete/quantity or changing the ordinary fixture.
         foreach(var scenario in new[]{
-            (Special:true,Allocated:false,Gross:0L,Fault:""),
-            (Special:true,Allocated:false,Gross:0L,Fault:"ds"),
-            (Special:true,Allocated:false,Gross:0L,Fault:"tag"),
-            (Special:false,Allocated:true,Gross:0L,Fault:""),
-            (Special:true,Allocated:true,Gross:137L,Fault:""),
-            (Special:true,Allocated:true,Gross:137L,Fault:"gross"),
-            (Special:true,Allocated:true,Gross:137L,Fault:"sections"),
-            (Special:true,Allocated:true,Gross:137L,Fault:"manual"),
-            (Special:true,Allocated:true,Gross:137L,Fault:"system")})
+            (Special:true,Allocated:false,Gross:0L,Staged:false,Fault:""),
+            (Special:true,Allocated:false,Gross:0L,Staged:false,Fault:"ds"),
+            (Special:true,Allocated:false,Gross:0L,Staged:false,Fault:"tag"),
+            (Special:false,Allocated:true,Gross:0L,Staged:false,Fault:""),
+            (Special:true,Allocated:true,Gross:137L,Staged:false,Fault:""),
+            (Special:true,Allocated:true,Gross:137L,Staged:false,Fault:"gross"),
+            (Special:true,Allocated:true,Gross:137L,Staged:false,Fault:"sections"),
+            (Special:true,Allocated:true,Gross:137L,Staged:false,Fault:"manual"),
+            (Special:true,Allocated:true,Gross:137L,Staged:false,Fault:"system"),
+            (Special:true,Allocated:true,Gross:137L,Staged:true,Fault:""),
+            (Special:true,Allocated:true,Gross:137L,Staged:true,Fault:"gross"),
+            (Special:true,Allocated:true,Gross:137L,Staged:true,Fault:"sections")})
         {
             var fault=scenario.Fault;
             var setup=SqlActExtraCommand.Edit(nonce,History(),historyIds[3],"S1 special setup","шт",23.75m,
@@ -2324,6 +2327,24 @@ internal static class SqlSchema32ActChargeChecks
                 seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=historyIds[3];
                 seed.ExecuteNonQuery();
             }
+            long? stageId=null;
+            if(scenario.Staged)
+            {
+                // Use the existing linked-stage fixture shape. The extra is
+                // independent, but the legal document owns a child stage.
+                using var stageSeed=new SqlCommand("""
+                    INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                        source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                        pnr_amount,transport_note,locked,locked_by,stage_of,stage_no)
+                    SELECT object_id,N'kp',N'R03 special child stage',N'',N'',N'',22,0,0,N'',N'',2,
+                        SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',id,1
+                    FROM dbo.contracts WHERE id=@doc;
+                    IF @@ROWCOUNT<>1 THROW 51007,'Missing special stage parent',1;
+                    SELECT CONVERT(bigint,SCOPE_IDENTITY());
+                    """,conn,tx);
+                stageSeed.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
+                stageId=SqlInteger.RequireInt64(stageSeed.ExecuteScalar());
+            }
             SqlActExtraCommand.Original SpecialExtra()=>SqlActExtraCommand.Read(conn,tx,
                 historyIds[0],historyIds[1],historyIds[2],protectedEditTarget:historyIds[3],
                 expectedGrossAdjustmentCents:scenario.Gross);
@@ -2341,6 +2362,22 @@ internal static class SqlSchema32ActChargeChecks
             if(scenario.Gross!=0)
                 Refuse(()=>SqlActExtraCommand.Read(conn,tx,historyIds[0],historyIds[1],historyIds[2],
                     protectedEditTarget:historyIds[3]));
+            if(scenario.Staged)
+            {
+                // The exact special/gross opt-in and stage boundary remain
+                // distinct. A charge or quantity reader cannot inherit it.
+                Refuse(()=>SqlActChargeOriginal.ReadGroup(conn,tx,historyIds[0],historyIds[1],
+                    [SqlActChargeField.Pnr],requireUnstaged:true,allowExtras:true,allowSpecialForms:true,
+                    expectedGrossAdjustmentCents:scenario.Gross,allowAdjustedSpecialForms:true));
+                Refuse(()=>SqlActChargeOriginal.ReadGroup(conn,tx,historyIds[0],historyIds[1],
+                    [SqlActChargeField.Pnr],requireUnstaged:false,allowExtras:true,allowSpecialForms:true,
+                    expectedGrossAdjustmentCents:scenario.Gross));
+                Refuse(()=>SqlActChargeOriginal.ReadEditable(conn,tx,historyIds[0],historyIds[1],
+                    [SqlActChargeField.Pnr],expectedGrossAdjustmentCents:scenario.Gross));
+                Refuse(()=>SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
+                    [historyIds[3]],fullFormulaScope:true,expectedGrossAdjustmentCents:scenario.Gross));
+            }
+            Refuse(()=>SqlActExtraCommand.Delete(nonce,specialBefore,historyIds[3],Guid.NewGuid(),session));
             Refuse(()=>SqlActExtraCommand.Add(nonce,specialBefore,"Forbidden add","шт",1m,1m,Guid.NewGuid(),session));
             Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,specialBefore,historyIds[3],2m,Guid.NewGuid(),session));
             var editSpecial=SqlActExtraCommand.Edit(nonce,specialBefore,historyIds[3],"S1 special edit","шт",24.5m,
@@ -2392,6 +2429,17 @@ internal static class SqlSchema32ActChargeChecks
                 EnterExtra(moveInverse);
                 _=moveInverse.ApplyAndRecordEditMove(conn,tx,moveInverse.Intent);
                 Check(SpecialExtra().Digest==current.Digest,"Special extra move inverse lost original order.");
+                if(stageId is long child)
+                {
+                    using var stageCheck=new SqlCommand("""
+                        SELECT COUNT_BIG(*) FROM dbo.contracts WHERE id=@stage AND stage_of=@doc
+                            AND kind=N'kp' AND stage_rest=0 AND smr_amount=0 AND transport_amount=0 AND pnr_amount=0;
+                        """,conn,tx);
+                    stageCheck.Parameters.Add("@stage",SqlDbType.BigInt).Value=child;
+                    stageCheck.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
+                    Check(SqlInteger.RequireInt64(stageCheck.ExecuteScalar())==1,
+                        "Adjusted extra edit/move or inverse changed its independent child stage.");
+                }
             }
             else
             {
