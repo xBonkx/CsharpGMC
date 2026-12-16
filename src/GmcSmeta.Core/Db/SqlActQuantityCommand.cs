@@ -340,10 +340,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
         // Unsafe also includes retained, non-stage native links. ReadFormulaEvidence
         // proves those links; RetainOnDelete is false for stage_src/unknown references.
-        // Keep the existing terminal witness and prohibit structural edits here.
+        // The same protected-link witness is required for structural clears.
+        // Actual stage_src and unknown FK links remain unsafe, not retained.
         if(original.AllowChildStage && (!original.FullFormulaScope || original.FixedExtras.Count==0 ||
             fullRest is not null || extraPlan is { } stagePlan && stagePlan.Edits.Any(edit=>
-                edit.AfterLine is null || edit.Position.Unsafe &&
+                edit.Position.Unsafe &&
                     (!edit.Position.RetainOnDelete || stagePlan.Evidence.ProtectedLinks is not {Count:>0}))))
             throw new SqlWriteDependencyException("Stage-linked or structural quantity changes require a separate reviewed scope.");
 
@@ -1100,16 +1101,19 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var plannedExtras=extraUpdates.Length==0 ? null : SqlActExtraCommand.BuildFormulaPlan(
             original.EvidenceExtras.Select(l=>l.NativeLine).ToArray(),sources,extraUpdates,
             original.LinkedExtraEvidence??throw new SqlWriteDependencyException("Missing linked extra evidence."));
-        // Allow the selected zero in the reviewed adjusted special graph,
-        // not structural collateral from a positive or ordinary-source edit.
-        // Manual allocations, metadata and stage remain separate scopes.
-        var selectedAdjustedDeletion=original.Header.Identity.SpecialForm is not null &&
-            original.SpecialWork is not null && edits.Count==1 && edits[0].Qty<=0.000001m &&
-            plannedExtras?.Edits.Any(edit=>edit.Position.Id==edits[0].PositionId && edit.AfterLine is null)==true;
+        // Extended financial and stage scopes may use the same atomic
+        // clear graph, including mixed selection. Require an actual deleted
+        // explicitly selected extra, not collateral deletion from positive
+        // input, a source-only edit or full-rest.
         if((original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage ||
-                original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!="pos" && !selectedAdjustedDeletion) &&
+                original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!="pos") &&
             plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
-            throw new SqlWriteDependencyException("Удаление доппозиции при корректировке требует отдельного структурного маршрута.");
+        {
+            var selectedClears=edits.Where(edit=>edit.Qty<=0.000001m).Select(edit=>edit.PositionId).ToHashSet();
+            if(allowEmpty || selectedClears.Count!=edits.Count ||
+                !plannedExtras.Edits.Any(edit=>edit.AfterLine is null && selectedClears.Contains(edit.Position.Id)))
+                throw new SqlWriteDependencyException("Удаление доппозиции требует явной нулевой правки в этом финансовом графе.");
+        }
         if(plannedExtras is not null) changes.AddRange(plannedExtras.Changes());
         if(original.Header.Identity.SmrMode=="pos")
         {

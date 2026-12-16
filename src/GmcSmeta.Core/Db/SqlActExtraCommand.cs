@@ -50,6 +50,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         long? ProtectedEditTarget=null,long? PositiveQuantityTarget=null)
     {
         internal bool HasLinkedExtras {get;init;}
+        internal bool AllowDeletionFinancialMetadata {get;init;}
+        internal bool AllowDeletionChildStage {get;init;}
         // Same native DS witness as special positional work. It protects the
         // transaction's real predecessor, not another user's earlier DS edit.
         internal SqlActQuantityCommand.SpecialWorkWitness? SpecialRequisites {get;init;}
@@ -111,13 +113,16 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Оригинал связан с положительным объёмом другой доппозиции.");
         // Selected deletion reuses the exact gross/tag witness. Only pos
         // recalculates stored SMR; supported manual modes keep native amounts.
-        var adjustedDeletion=action==Action.Delete && original.LinkedDeletionTarget==positionId &&
-            original.Header.Identity.SpecialForm is not null &&
+        var reviewedDeletion=action==Action.Delete && original.LinkedDeletionTarget==positionId &&
+            (original.Header.Identity.GrossAdjustmentCents==0 || original.Header.Identity.SpecialForm is not null) &&
             (original.Header.Identity.SmrMode=="pos" ||
-                SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,original.Header.Identity.SmrMode));
-        if((original.Header.Identity.GrossAdjustmentCents!=0 && !adjustedDeletion || original.Header.Identity.SectionJson.Length!=0 ||
+                SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,original.Header.Identity.SmrMode)) &&
+            (original.Header.ExtraFinancialStorageDigest is null || original.AllowDeletionFinancialMetadata);
+        if((original.AllowDeletionFinancialMetadata || original.AllowDeletionChildStage) && !reviewedDeletion)
+            throw new SqlWriteDependencyException("Расширенный оригинал допустим только для выбранного удаления.");
+        if((original.Header.Identity.GrossAdjustmentCents!=0 || original.Header.Identity.SectionJson.Length!=0 ||
             original.Header.Identity.SmrBySystem || original.Header.Identity.ManualTotalCents!=-1 ||
-            original.Header.ExtraFinancialStorageDigest is not null) &&
+            original.Header.ExtraFinancialStorageDigest is not null) && !reviewedDeletion &&
             (original.ProtectedEditTarget!=positionId || action is not (Action.Edit or Action.Move or Action.UndoClone)))
             throw new SqlWriteDependencyException("Финансовая форма требует точного оригинала редактирования доппозиции.");
         if(original.Header.Identity.Form.Length!=0 &&
@@ -695,9 +700,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,long systemId,
         CancellationToken token=default,DeletionProof? deletionProof=null,long? linkedDeletionTarget=null,
         bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null,
-        long expectedGrossAdjustmentCents=0,long? positiveQuantityTarget=null)
+        long expectedGrossAdjustmentCents=0,long? positiveQuantityTarget=null,
+        bool allowDeletionFinancialMetadata=false,bool allowDeletionChildStage=false)
     {
-        if(linkedDeletionTarget.HasValue && protectedEditTarget.HasValue ||
+        if((allowDeletionFinancialMetadata || allowDeletionChildStage) && !linkedDeletionTarget.HasValue ||
+            linkedDeletionTarget.HasValue && protectedEditTarget.HasValue ||
             positiveQuantityTarget.HasValue && (linkedDeletionTarget.HasValue || protectedEditTarget.HasValue || captureFormulaEffects))
             throw new SqlWriteDependencyException("Неоднозначный владелец защищённых ссылок доппозиции.");
         // The narrow positive route keeps the original unstaged header and
@@ -712,18 +719,19 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         // metadata DML never assigns saved manual amounts or gross.
         // A child stage alone does not make an unlinked extra unsafe.
         // Keep physical stage/stage_src, exact dependency and protected-link
-        // guards; quantity-changing commands remain narrow. Adjusted forms
+        // guards; only an explicitly selected deletion may use the reviewed
+        // child-stage and financial-metadata capabilities. Adjusted forms
         // already bind the exact gross, tag and financial header separately.
         var h=SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
-            requireUnstaged:!protectedEditTarget.HasValue,
+            requireUnstaged:!protectedEditTarget.HasValue && !allowDeletionChildStage,
             allowExtras:true,allowSpecialForms:protectedEditTarget.HasValue || linkedDeletionTarget.HasValue,
             expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:(protectedEditTarget.HasValue || linkedDeletionTarget.HasValue) && expectedGrossAdjustmentCents!=0,
-            allowExtraFinancialMetadata:protectedEditTarget.HasValue).Single();
+            allowExtraFinancialMetadata:protectedEditTarget.HasValue || allowDeletionFinancialMetadata).Single();
         if(expectedGrossAdjustmentCents!=0 && (h.Identity.SpecialForm is null ||
                 !protectedEditTarget.HasValue && h.Identity.SmrMode!="pos" &&
                     !SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,h.Identity.SmrMode)) ||
-            !protectedEditTarget.HasValue && (h.Identity.SectionJson.Length!=0 ||
+            !protectedEditTarget.HasValue && !linkedDeletionTarget.HasValue && (h.Identity.SectionJson.Length!=0 ||
                 h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1))
             throw new SqlWriteDependencyException("Доппозиции с ручным итогом, корректировкой или разбивкой требуют оригинала редактирования.");
         var specialFields=h.Identity.SpecialForm is null ? "" : ",ds_no,ds_date,ds_extra";
@@ -883,12 +891,14 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return new(h,systemId,systemDigest,smr,transport,positions,lines.AsReadOnly(),peerLines,linkedDeletionTarget,
             stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula,protectedEditTarget,positiveQuantityTarget)
             {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId)),
-                SpecialRequisites=specialRequisites};
+                SpecialRequisites=specialRequisites,AllowDeletionFinancialMetadata=allowDeletionFinancialMetadata,
+                AllowDeletionChildStage=allowDeletionChildStage};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
         CancellationToken token=default,long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null,
-        long expectedGrossAdjustmentCents=0,long? positiveQuantityTarget=null)
+        long expectedGrossAdjustmentCents=0,long? positiveQuantityTarget=null,
+        bool allowDeletionFinancialMetadata=false,bool allowDeletionChildStage=false)
         =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
         (conn,tx,ct)=>
         {
@@ -896,7 +906,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             return Read(conn,tx,contractId,actId,systemId,ct,linkedDeletionTarget:linkedDeletionTarget,
                 captureFormulaEffects:captureFormulaEffects,deletionInputFormula:deletionInputFormula,
                 protectedEditTarget:protectedEditTarget,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
-                positiveQuantityTarget:positiveQuantityTarget);
+                positiveQuantityTarget:positiveQuantityTarget,allowDeletionFinancialMetadata:allowDeletionFinancialMetadata,
+                allowDeletionChildStage:allowDeletionChildStage);
         },token);
 
     // Capture only the section the user is about to edit. The already
@@ -905,7 +916,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal static Task<Original> CaptureForSheetAsync(string cs,string nonce,long contractId,long actId,
         long systemId,SqlServerActs.ActSheetData displayed,Guid epoch,CancellationToken token=default,
         long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null,
-        long expectedGrossAdjustmentCents=0,long? positiveQuantityTarget=null)
+        long expectedGrossAdjustmentCents=0,long? positiveQuantityTarget=null,
+        bool allowDeletionFinancialMetadata=false,bool allowDeletionChildStage=false)
         =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             if(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=epoch)
@@ -916,7 +928,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             return Read(conn,tx,contractId,actId,systemId,ct,linkedDeletionTarget:linkedDeletionTarget,
                 captureFormulaEffects:captureFormulaEffects,deletionInputFormula:deletionInputFormula,
                 protectedEditTarget:protectedEditTarget,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
-                positiveQuantityTarget:positiveQuantityTarget);
+                positiveQuantityTarget:positiveQuantityTarget,allowDeletionFinancialMetadata:allowDeletionFinancialMetadata,
+                allowDeletionChildStage:allowDeletionChildStage);
         },token);
 
     internal static SqlActExtraCommand Add(string nonce,Original original,string name,string unit,decimal qty,decimal price,Guid operation,Guid session)
@@ -1094,7 +1107,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             linkedDeletionTarget:original.LinkedDeletionTarget,
             captureFormulaEffects:original.FormulaDeletion is not null || original.DeletionInputFormula.Length!=0,
             deletionInputFormula:original.DeletionInputFormula,protectedEditTarget:original.ProtectedEditTarget,
-            expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents,positiveQuantityTarget:original.PositiveQuantityTarget);
+            expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents,positiveQuantityTarget:original.PositiveQuantityTarget,
+            allowDeletionFinancialMetadata:original.AllowDeletionFinancialMetadata,allowDeletionChildStage:original.AllowDeletionChildStage);
         if(current.Digest!=original.Digest || !current.Header.Identity.SameNative(h.Identity) ||
             h.Identity.SpecialForm is not null && current.SpecialRequisites is null ||
             !SameNativeSequence(current.Positions,original.Positions,SameNative) ||
@@ -1169,7 +1183,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             throw new InvalidDataException("Не подтверждён ID созданной копии после журнала.");
         var after=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId,deletionProof:deletionProof,
             linkedDeletionTarget:original.LinkedDeletionTarget,protectedEditTarget:original.ProtectedEditTarget,
-            expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents,positiveQuantityTarget:original.PositiveQuantityTarget);
+            expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents,positiveQuantityTarget:original.PositiveQuantityTarget,
+            allowDeletionFinancialMetadata:original.AllowDeletionFinancialMetadata,allowDeletionChildStage:original.AllowDeletionChildStage);
         var formulaAfter=formulaDeletion?.VerifyAfter(conn,tx,h);
         var samePositions=IsCloneUndo ? SameNativeSequence(after.Positions,cloneSource!.original.Positions,SameNative) :
             action==Action.Move || clone

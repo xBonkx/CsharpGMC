@@ -94,7 +94,9 @@ public partial class ActsEditorView
             linkedDeletionTarget:linkedDeletionTarget,captureFormulaEffects:captureFormulaEffects,
             deletionInputFormula:deletionInputFormula,protectedEditTarget:protectedEditTarget,
             expectedGrossAdjustmentCents:displayedExtraHeader?.Identity.GrossAdjustmentCents??0L,
-            positiveQuantityTarget:positiveQuantityTarget);
+            positiveQuantityTarget:positiveQuantityTarget,
+            allowDeletionFinancialMetadata:linkedDeletionTarget.HasValue && displayedGraph?.AllowExtraFinancialMetadata==true,
+            allowDeletionChildStage:linkedDeletionTarget.HasValue && displayedGraph?.AllowChildStage==true);
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
             !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
             protectedEditTarget.HasValue && !ReferenceEquals(_scopedInputs?.ExtraEditHeader,displayedExtraHeader))
@@ -226,22 +228,24 @@ public partial class ActsEditorView
         // No per-section SQL reads in the ordinary load. Capture the selected
         // section only when the corresponding modal command is requested.
         var extraAdapter=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind);
-        // A special form already owns its complete native line, tag and DS graph.
-        // Reviewed adjusted special forms use the same exact native
-        // gross/tag/DS and work witness for positional and stored SMR modes.
-        var extraDeletion=extraAdapter && (extraGrossAdjustment==0 ||
-            graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null,
-                Header.Identity.SmrMode:"pos" or "sum" or "percent" or "systems",
-                Header.Identity.GrossAdjustmentCents:not 0L,
-                HasManualFinancialSettings:false}) &&
-            (sheet.Form.Length==0 || graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null}) &&
-            !details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
+        // Extended deletion needs the exact displayed financial and line
+        // graph, not the header-only metadata edit capability. Add keeps
+        // the original ordinary admission independently of deletion.
+        var ordinaryExtraScope=!details.SmrBySystem && details.ManualTotalCents==-1 &&
+            string.IsNullOrEmpty(details.SectionAmountsJson) &&
             graph?.AllowExtraFinancialMetadata!=true && graph?.AllowChildStage!=true;
+        var completeExtraGraph=graph is {FullFormulaScope:true,FixedExtras.Count:>0,
+            Header.Identity.SmrMode:"pos" or "sum" or "percent" or "systems"} &&
+            graph.Header.Identity.GrossAdjustmentCents==extraGrossAdjustment &&
+            (sheet.Form.Length==0 ? extraGrossAdjustment==0 :
+                graph is {SpecialWork:not null,Header.Identity.SpecialForm:not null});
+        var extraDeletion=extraAdapter && (extraGrossAdjustment==0 && sheet.Form.Length==0 && ordinaryExtraScope ||
+            completeExtraGraph);
         // Keep the existing linked-formula graph admission for ordinary
-        // extra operations. Metadata edit never grants Add/Delete/Quantity.
+        // extra operations. Metadata-only edit never grants Add or Delete.
         var extraFormulas=graph is not null ||
             !sheet.Positions.Any(row=>row.OutOfKp && row.LineFormula?.Contains('@')==true);
-        var extras=extraDeletion && extraFormulas && sheet.Form.Length==0;
+        var extras=extraDeletion && extraFormulas && sheet.Form.Length==0 && ordinaryExtraScope;
         SqlActChargeOriginal? extraEditHeader=null;
         // Name/price/order never rewrite the quantity graph. The selected
         // section reader validates stored references and every native act
@@ -261,7 +265,10 @@ public partial class ActsEditorView
                         allowAdjustedSpecialForms:extraGrossAdjustment!=0,
                         allowExtraFinancialMetadata:true).Single();
                 if(header.ExtraFinancialStorageDigest is not null)
-                    extras=extraDeletion=false;
+                {
+                    extras=false;
+                    if(!completeExtraGraph || graph?.AllowExtraFinancialMetadata!=true) extraDeletion=false;
+                }
                 if(hasExistingExtra) extraEditHeader=header;
             }
             catch(SqlWriteDependencyException)
@@ -380,7 +387,8 @@ public partial class ActsEditorView
             // Finish WPF's current edit before the asynchronous capture. Do
             // not retain an editor that may belong to a newer cell afterward.
             var displayedGraph=_scopedInputs?.FormulaGraph;
-            var graphOnly=!ScopedExtraRowAvailable(row) || sheet.Form.Length!=0;
+            var graphOnly=!ScopedExtraRowAvailable(row) || sheet.Form.Length!=0 ||
+                displayedGraph is {HasManualFinancialSettings:true} or {AllowExtraFinancialMetadata:true} or {AllowChildStage:true};
             await Task.Yield();
             // A linked input (or any existing linked extra) needs the same
             // complete graph as an ordinary source edit. Capture only the
@@ -403,7 +411,8 @@ public partial class ActsEditorView
                 // The exact deletion gate is shared with the context menu. Do not
                 // widen adjusted-form admission to collateral deletion on positive input.
                 if(graphOnly && formulaCommand.IsStructural && (!ScopedExtraRowAvailable(row) ||
-                    displayedGraph.Header.Identity.GrossAdjustmentCents!=0 && parsed.Quantity>0.000001m))
+                    (displayedGraph.Header.Identity.GrossAdjustmentCents!=0 || displayedGraph.HasManualFinancialSettings ||
+                        displayedGraph.AllowExtraFinancialMetadata || displayedGraph.AllowChildStage) && parsed.Quantity>0.000001m))
                     throw new InvalidOperationException("Удаление доппозиции в этой финансовой форме пока недоступно.");
                 await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),row.Name+": "+input);
                 return;

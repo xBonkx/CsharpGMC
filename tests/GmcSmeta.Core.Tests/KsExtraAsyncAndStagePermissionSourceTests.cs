@@ -40,10 +40,10 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("CanRead() && ScopedExtraEditRowAvailable(hit)",code);
         Assert.Contains("if(!ScopedExtraEditCanSubmit) return;",method);
         Assert.Contains("SqlActExtraCommand { IsDeletion:true }=>ScopedExtraDeleteCanSubmit",scoped);
-        Assert.Contains("var extras=extraDeletion && extraFormulas && sheet.Form.Length==0;",scoped);
-        Assert.Contains("var extraDeletion=extraAdapter && (extraGrossAdjustment==0 ||",scoped);
-        Assert.Contains("sheet.Form.Length==0 || graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null}",scoped);
-        Assert.Contains("!details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson)",scoped);
+        Assert.Contains("var extras=extraDeletion && extraFormulas && sheet.Form.Length==0 && ordinaryExtraScope;",scoped);
+        Assert.Contains("var extraDeletion=extraAdapter && (extraGrossAdjustment==0 && sheet.Form.Length==0 && ordinaryExtraScope ||",scoped);
+        Assert.Contains("graph is {SpecialWork:not null,Header.Identity.SpecialForm:not null}",scoped);
+        Assert.Contains("var ordinaryExtraScope=!details.SmrBySystem && details.ManualTotalCents==-1 &&",scoped);
         Assert.Contains("var header=graph is { } captured",scoped);
         Assert.Contains("if(hasExistingExtra) extraEditHeader=header;",scoped);
         Assert.Contains("expectedGrossAdjustmentCents:displayedExtraHeader?.Identity.GrossAdjustmentCents??0L",scoped);
@@ -125,9 +125,9 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.True(start >= 0 && end > start);
         var method = scoped[start..end];
         Assert.Contains("var linked=parsed.Formula.Contains('@') ||", method);
-        Assert.Contains("var graphOnly=!ScopedExtraRowAvailable(row) || sheet.Form.Length!=0;",method);
-        Assert.Contains("if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))",method);
-        Assert.True(method.IndexOf("if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))",StringComparison.Ordinal) <
+        Assert.Contains("var graphOnly=!ScopedExtraRowAvailable(row) || sheet.Form.Length!=0 ||",method);
+        Assert.Contains("if(graphOnly && formulaCommand.IsStructural && (!ScopedExtraRowAvailable(row) ||",method);
+        Assert.True(method.IndexOf("if(graphOnly && formulaCommand.IsStructural && (!ScopedExtraRowAvailable(row) ||",StringComparison.Ordinal) <
             method.IndexOf("await BeginScopedActWrite(",StringComparison.Ordinal));
         Assert.Contains("if(graphOnly)\n                throw",method);
         Assert.Contains("if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target)",method);
