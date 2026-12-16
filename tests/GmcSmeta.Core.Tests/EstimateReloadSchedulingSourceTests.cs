@@ -242,9 +242,21 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("(prefetchedScoped is null || visit == _scopedEstimateVisit)", reload[guard..bind]);
         Assert.Contains("if (_reloadGate.IsLatest(request)) RequestRefresh();", reload[guard..bind]);
 
-        var document = source[source.IndexOf("private void SetDocument(", StringComparison.Ordinal)..
+        var document = source[source.IndexOf("private bool SetDocument(", StringComparison.Ordinal)..
             source.IndexOf("private void PublishEstimateMoney(", StringComparison.Ordinal)];
         Assert.Contains("var focusCursor = _scopedCursor;", document);
+        Assert.Contains("if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback)) return false;", document);
+        var publicationBlocked = reload.IndexOf("if (!rowsPublished)", bind, StringComparison.Ordinal);
+        Assert.True(publicationBlocked > bind && publicationBlocked < bindCheck);
+        Assert.Contains("RequestRefresh();", reload[publicationBlocked..bindCheck]);
+        Assert.Contains("return;", reload[publicationBlocked..bindCheck]);
+        var readbackFence = reload.IndexOf("_estimateReadbackPublicationPending = true;", StringComparison.Ordinal);
+        Assert.True(readbackFence >= 0 && readbackFence < bind);
+        Assert.Contains("_publishedEstimateRevision = \"\";", reload[readbackFence..bind]);
+        Assert.DoesNotContain("_estimateReadbackPublicationPending = false;", reload[readbackFence..bindCheck]);
+        Assert.DoesNotContain("_cellCommittedImage = null;", reload[readbackFence..bindCheck]);
+        Assert.Contains("_estimateReadbackPublicationPending = false;", reload[bindCheck..stage]);
+        Assert.Contains("_cellCommittedImage = null;", reload[bindCheck..stage]);
         Assert.Contains("bool FocusOwnerCurrent() => _scopedReadNonce is null || (_reloadGate.IsLatest(request)", document);
         Assert.Contains("!token.IsCancellationRequested && visit == _scopedEstimateVisit", document);
         Assert.Contains("ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor)", document);
