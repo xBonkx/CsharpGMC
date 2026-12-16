@@ -152,6 +152,31 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
             proof>scope && compare>proof && publish>compare);
     }
 
+    [Fact]
+    public void InvoiceExecutorRecordsOuterReceiptBeforeExistingNativeProof()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var db=Path.Combine(root.FullName,"src","GmcSmeta.Core","Db");
+        var source=File.ReadAllText(Path.Combine(db,"SqlServerProcurement.SheetInvoiceWrite.cs"));
+        Assert.Contains("ApplyCore(conn,tx,intent,recordReceipt:true)",source);
+        var apply=source[source.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..
+            source.IndexOf("private SqlWriteExecutionResult ConfirmInner(",StringComparison.Ordinal)];
+        var before=apply.IndexOf("var protectedBefore=ReadOwnedSheetNativeProof(",StringComparison.Ordinal);
+        var write=apply.IndexOf("writer.Apply(conn,tx,writer.Intent)",StringComparison.Ordinal);
+        var record=apply.IndexOf("SqlWriteReceiptStore.Record(conn,tx,Intent,receipt)",StringComparison.Ordinal);
+        var values=apply.IndexOf("var values=ReadInvoiceOriginals(",StringComparison.Ordinal);
+        var proof=apply.IndexOf("MatchesInvoiceAfterImage(writer.Intent",StringComparison.Ordinal);
+        var other=apply.IndexOf("ReadOwnedSheetNativeProof(",before+1,StringComparison.Ordinal);
+        Assert.True(before>=0 && write>before && record>write && values>record && proof>values && other>proof);
+        var executor=File.ReadAllText(Path.Combine(db,"SqlWriteExecutor.cs"));
+        var route=executor.IndexOf("if (adapter is SqlServerProcurement.OwnedSheetInvoiceWrite invoice)",StringComparison.Ordinal);
+        var dispatch=executor.IndexOf("invoice.ApplyAndRecord(conn, tx, intent)",StringComparison.Ordinal);
+        var generic=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        Assert.True(route>=0 && dispatch>route && generic>dispatch);
+    }
+
     [Theory]
     [InlineData("exact", true)]
     [InlineData("unselected-peer", true)]

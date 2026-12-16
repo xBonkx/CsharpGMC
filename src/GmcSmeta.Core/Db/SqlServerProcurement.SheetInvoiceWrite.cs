@@ -76,14 +76,24 @@ public static partial class SqlServerProcurement
             writer.Validate(conn,tx,writer.Intent);
         }
 
-        public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+        public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+            ApplyCore(conn,tx,intent,recordReceipt:false);
+
+        // Only the executor's fresh-operation branch records this outer receipt.
+        internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+            ApplyCore(conn,tx,intent,recordReceipt:true);
+
+        private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool recordReceipt)
         {
             RequireIntent(intent);
             CancellationToken token=default;
             var protectedBefore=ReadOwnedSheetNativeProof(conn,tx,contractId,ids,token,preserveOthersOnly:true);
             var applied=writer.Apply(conn,tx,writer.Intent);
-            // Existing SQL uses OUTPUT before triggers. Authoritative reads
-            // in the SAME transaction must equal all requested native values.
+            var receipt=new SqlWriteReceipt(Intent,applied.Changes);
+            if(recordReceipt) SqlWriteReceiptStore.Record(conn,tx,Intent,receipt);
+            // OUTPUT precedes triggers. In the executor the SAME existing proof
+            // runs after business audit AND journal INSERT, before the sole COMMIT.
+            // A journal-side mutation therefore rolls back with the receipt.
             var values=ReadInvoiceOriginals(conn,tx,contractId,ids);
             if(values.Count!=Intent.Changes.Count || values.Any(row=>row.ProtocolEpoch!=Intent.ProtocolEpoch) ||
                 !MatchesInvoiceAfterImage(writer.Intent,values.SelectMany(row=>row.Dependencies().Append(
@@ -91,7 +101,7 @@ public static partial class SqlServerProcurement
                 !string.Equals(protectedBefore,ReadOwnedSheetNativeProof(conn,tx,contractId,ids,token,
                     preserveOthersOnly:true),StringComparison.Ordinal))
                 throw new InvalidDataException("Сохранённые реквизиты или соседние поля отличаются от операции импорта.");
-            return new SqlWriteReceipt(Intent,applied.Changes);
+            return receipt;
         }
 
         private SqlWriteExecutionResult ConfirmInner(Guid owner,SqlWriteExecutionResult result)
