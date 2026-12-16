@@ -55,20 +55,42 @@ internal static class SqlStrictOwnedNoteChecks
         using (var row = target.ExecuteReader())
         { if (!row.Read()) throw new Exception("Missing note target"); document = row.GetInt64(0); position = row.GetInt64(1); }
         var baseline = SqlSchema32NoteCommand.CaptureOwned(cs, nonce, [(document, position)]).Single();
-        var oldNote = (string)baseline.OriginalNote.Value!;
+        var oldNote = baseline.OriginalNote.Value;
         var session = Guid.NewGuid();
-        void SaveNote(SqlNoteWriteBaseline basis, string text)
+        var peerSession = Guid.NewGuid();
+        var newNote = "S01 strict " + Guid.NewGuid().ToString("N");
+        SqlWriteExecutionResult ExecuteConfirmed(SqlSchema32NoteCommand command)
         {
-            var command = SqlSchema32NoteCommand.Create(nonce, basis, Guid.NewGuid(), session, text);
             var result = SqlWriteExecutor.Execute(cs, command.Intent, command);
             if (!SqlWriteReceipt.IsConfirmed(session, command.Intent, result))
                 throw new Exception("Scoped note not confirmed; inspect fixture, no retry");
+            return result;
         }
-        SaveNote(baseline, "S01 strict smoke");
-        var saved = SqlSchema32NoteCommand.CaptureOwned(cs, nonce, [(document, position)]).Single();
-        if (!Equals(saved.OriginalNote.Value, "S01 strict smoke")) throw new Exception("Scoped readback changed");
-        SaveNote(saved, oldNote);
-        if (!Equals(SqlSchema32NoteCommand.CaptureOwned(cs, nonce, [(document, position)]).Single().OriginalNote.Value, oldNote))
-            throw new Exception("Scoped original not restored");
+        void AssertNote(object? expected, string step)
+        {
+            var actual = SqlSchema32NoteCommand.CaptureOwned(cs, nonce, [(document, position)]).Single().OriginalNote.Value;
+            if (!Equals(actual, expected)) throw new InvalidOperationException("Note readback mismatch: " + step);
+        }
+        // Both sessions capture the same original; a later stale edit must not
+        // overwrite the first confirmed save. No intentional meta.rev access.
+        var save = SqlSchema32NoteCommand.Create(nonce, baseline, Guid.NewGuid(), session, newNote);
+        var stale = SqlSchema32NoteCommand.Create(nonce, baseline, Guid.NewGuid(), peerSession, newNote + "-peer");
+        var saved = ExecuteConfirmed(save);
+        AssertNote(newNote, "save");
+        var rejected = SqlWriteExecutor.Execute(cs, stale.Intent, stale);
+        if (!SqlWriteReceipt.IsConfirmedNonApplication(peerSession, stale.Intent, rejected, journalOnly: false) ||
+            rejected.State != SqlWriteExecutionState.Rejected || rejected.Conflict is null)
+            throw new InvalidOperationException("Stale peer edit was not conclusively rejected; inspect fixture");
+        AssertNote(newNote, "conflict");
+        // Use the real receipt-derived own history, not a new edit with the old text.
+        var undo = save.CreateInverse(session, saved, Guid.NewGuid());
+        var undone = ExecuteConfirmed(undo);
+        AssertNote(oldNote, "undo");
+        var redo = undo.CreateInverse(session, undone, Guid.NewGuid());
+        var redone = ExecuteConfirmed(redo);
+        AssertNote(newNote, "redo");
+        var restore = redo.CreateInverse(session, redone, Guid.NewGuid());
+        ExecuteConfirmed(restore);
+        AssertNote(oldNote, "restore");
     }
 }
