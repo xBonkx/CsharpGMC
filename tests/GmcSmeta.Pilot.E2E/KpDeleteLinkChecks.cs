@@ -53,9 +53,34 @@ internal static class KpDeleteLinkChecks
                 Console.WriteLine("REPRODUCED: deleting a KP source is wrongly blocked solely by a draft derived document's base_contract_id; 2501 rows, no writes by preflight.");
                 return 0;
             }
+            Execute($"INSERT dbo.catalog_items([key],name,unit) VALUES(N'price-proof',N'Цена',N'шт'); INSERT dbo.price_history(item_id,contract_id,price,purchase_price,[date]) SELECT id,{source},17.5,NULL,N'04.12.2026' FROM dbo.catalog_items WHERE [key]=N'price-proof';");
+            var priceHistoryId = Scalar($"SELECT id FROM dbo.price_history WHERE contract_id={source}");
             var preview = SqlServerWorkspace.PrepareContractDeleteWithDiscard(cs, source, obj, Rev());
             Require(Rev() == originalRev && Scalar("SELECT COUNT(*) FROM dbo.trash") == 0, "Preflight wrote data.");
+            // Simulate post-DML collateral drift: the old terminal predicate
+            // already sees no link to the deleted contract in each case.
+            foreach (var drift in new[]
+            {
+                $"DELETE dbo.price_history WHERE id={priceHistoryId}",
+                $"UPDATE dbo.price_history SET contract_id={derived} WHERE id={priceHistoryId}",
+                $"UPDATE dbo.price_history SET purchase_price=0 WHERE id={priceHistoryId}",
+                $"UPDATE dbo.price_history SET [date]=[date]+N' ' WHERE id={priceHistoryId}"
+            })
+            {
+                Execute($"CREATE TRIGGER dbo.qa_contract_delete_price_drift ON dbo.meta AFTER UPDATE AS BEGIN SET NOCOUNT ON; IF EXISTS(SELECT 1 FROM inserted WHERE [key]=N'rev') {drift}; END;");
+                try
+                {
+                    Reject(() => SqlServerWorkspace.DeleteContract(cs, source, Rev(), obj, preview.DiscardToken),
+                        "Удаление документа или его запись в корзине не подтверждены");
+                }
+                finally { Execute("DROP TRIGGER dbo.qa_contract_delete_price_drift"); }
+                Require(Rev() == originalRev && Scalar("SELECT COUNT(*) FROM dbo.trash") == 0 &&
+                    Scalar($"SELECT COUNT(*) FROM dbo.price_history WHERE id={priceHistoryId} AND contract_id={source} AND purchase_price IS NULL AND DATALENGTH([date])=20") == 1,
+                    "Rejected deletion did not roll back its own price, trash or revision changes.");
+            }
             SqlServerWorkspace.DeleteContract(cs, source, Rev(), obj, preview.DiscardToken);
+            Require(Scalar($"SELECT COUNT(*) FROM dbo.price_history WHERE id={priceHistoryId} AND contract_id IS NULL AND price=17.5 AND purchase_price IS NULL AND DATALENGTH([date])=20") == 1,
+                "Deleting a contract lost its exact detached price history.");
             Require(Scalar($"SELECT COUNT(*) FROM dbo.contracts WHERE id={source}") == 0 &&
                 Scalar($"SELECT COUNT(*) FROM dbo.contracts WHERE id={derived} AND base_contract_id IS NULL") == 1,
                 "Source was not removed or derived provenance not detached.");

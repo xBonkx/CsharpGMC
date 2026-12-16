@@ -5,6 +5,25 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class KsSelectedGroupPreviewTests
 {
+    [Fact]
+    public void ScopedGroupMutationProvesLegalStateAfterJournal()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var executor = File.ReadAllText(Path.Combine(db, "SqlWriteExecutor.cs"));
+        var group = File.ReadAllText(Path.Combine(db, "SqlKsGroupCommand.cs"));
+        Assert.Contains("ksGroup.ApplyAndRecord(conn, tx, intent)", executor);
+        var mutation = group.IndexOf("SqlServerKsInitialCosts.ApplyCorrection(conn", StringComparison.Ordinal);
+        var journal = group.IndexOf("SqlWriteReceiptStore.Record(conn", StringComparison.Ordinal);
+        var proof = group.IndexOf("var after=SqlServerKsContractScope.Read", StringComparison.Ordinal);
+        Assert.True(mutation >= 0 && mutation < journal && journal < proof);
+        Assert.Contains("KsExplicitGroups.RequireSignedHistoryUnchanged(current.Scope,after)", group);
+        Assert.Contains("!change.Desired.Equals(actual)", group);
+    }
+
     private static SqlServerKsContractScope.Scope Scope()
     {
         var date = new DateTime(2026, 11, 24);
