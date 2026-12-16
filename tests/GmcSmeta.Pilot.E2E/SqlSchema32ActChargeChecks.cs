@@ -3006,7 +3006,8 @@ internal static class SqlSchema32ActChargeChecks
                 INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
                 VALUES(@signed,@pos,3,N'',8.5,0);
                 UPDATE dbo.positions SET qty=5,note=N'Historical note',basis=N'Historical basis',cost_note=N'Historic cost',
-                    purchase_price=6,extra_json=N' { } ',formulas=N'{ "purchase_price" : "=3*2" }' WHERE id=@pos;
+                    purchase_price=6,extra_json=N' { } ',
+                    formulas=N'{ "purchase_price" : "=3*2", "qty" : "=2+3", "price" : "=10+0.5" }' WHERE id=@pos;
                 """,conn,tx);
             seed.Parameters.Add("@signed",SqlDbType.BigInt).Value=linked[4];
             seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
@@ -3232,6 +3233,11 @@ internal static class SqlSchema32ActChargeChecks
                 SELECT system_id,id,N'R03 shared clone child',1,1,[order]+1 FROM dbo.positions WHERE id=@pos;
             """);
         var cloneBasis=ProtectedEditBasis(sharedId);
+        // The stored position qty expression still describes the original
+        // aggregate 5; the current native aggregate and both resulting
+        // positions differ. KS uses the separate native act_line operands.
+        Check(cloneBasis.Positions.Single(p=>p.Id==sharedId) is {Copyable:true,Qty:7.125d},
+            "Independent position formula must not block native shared split.");
         var cloneChild=cloneBasis.Positions.Single(p=>!p.Root && p.Name=="R03 shared clone child");
         Check(cloneBasis.ProtectedDeletion is {Count:2} &&
             cloneBasis.Positions.Single(p=>p.Id==sharedId) is {Unsafe:true,RetainOnDelete:true},
@@ -3256,6 +3262,9 @@ internal static class SqlSchema32ActChargeChecks
                 BitConverter.DoubleToInt64Bits(cloneLine.Qty) &&
             privateAfter.Lines.Single(l=>l.PositionId==privateId)==(cloneLine with {PositionId=privateId,Price=14d}) &&
             privateAfter.Positions.Single(p=>p.Id==privateId).Other==cloneBasis.Positions.Single(p=>p.Id==sharedId).Other &&
+            privateAfter.Positions.Single(p=>p.Id==sharedId).Other==cloneBasis.Positions.Single(p=>p.Id==sharedId).Other &&
+            privateAfter.Positions.Single(p=>p.Id==privateId).Copyable &&
+            privateAfter.Positions.Single(p=>p.Id==sharedId).Copyable &&
             privateAfter.PeerLines.SequenceEqual(cloneBasis.PeerLines) &&
             sharedCloneAck.Receipt!.Changes.Any(c=>c.Target.Field=="extra_qty" &&
                 c.After.Equals(SqlWriteValue.From(cloneLine.Qty))) &&
@@ -3290,6 +3299,8 @@ internal static class SqlSchema32ActChargeChecks
         Check(redoId!=privateId && redoId!=sharedId &&
             redoAfter.Lines.Single(l=>l.PositionId==redoId)==(cloneLine with {PositionId=redoId,Price=14d}) &&
             redoAfter.PeerLines.SequenceEqual(cloneBasis.PeerLines) &&
+            redoAfter.Positions.Single(p=>p.Id==redoId).Other==cloneBasis.Positions.Single(p=>p.Id==sharedId).Other &&
+            redoAfter.Positions.Single(p=>p.Id==sharedId).Other==cloneBasis.Positions.Single(p=>p.Id==sharedId).Other &&
             redoAfter.ProtectedDeletion==cloneBasis.ProtectedDeletion &&
             MatchesActReceipt(redoClone,redoClone.Intent,redoCloneAck,linked[1],extraActId,createdPosition:redoId) &&
             ExtraWrite(sharedClone.CreateInverse(session,sharedCloneAck,Guid.NewGuid())).State==SqlWriteExecutionState.Rejected,

@@ -22,7 +22,7 @@ public sealed class SqlActExtraTerminalCloneTests
         var edit=apply.IndexOf("SqlServerActs.UpdateExtraLineCore",StringComparison.Ordinal);
         var journal=apply.IndexOf("SqlWriteReceiptStore.Record",StringComparison.Ordinal);
         var native=apply.IndexOf("var after=Read(",StringComparison.Ordinal);
-        var createdId=apply.IndexOf("ReadExactCloneId(",StringComparison.Ordinal);
+        // UndoClone has its own pre-DML identity proof. Locate the forward\n        // terminal created-ID check after the journal instead.\n        var createdId=journal<0?-1:apply.IndexOf("ReadExactCloneId(",journal,StringComparison.Ordinal);
         Assert.True(edit>=0 && journal>edit && native>journal && createdId>journal);
         Assert.Contains("!SameNativeSequence(after.PeerLines,current.PeerLines,SameNative)",apply);
         Assert.Contains("original.Positions.Any",command);

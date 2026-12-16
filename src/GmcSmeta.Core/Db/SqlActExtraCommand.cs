@@ -51,8 +51,6 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         long? ProtectedEditTarget=null)
     {
         internal bool HasLinkedExtras {get;init;}
-        internal IReadOnlyDictionary<long,(double? Qty,double? Price)> CopyableFormulaValues {get;init;} =
-            new Dictionary<long,(double? Qty,double? Price)>();
         // Same native DS witness as special positional work. It protects the
         // transaction's real predecessor, not another user's earlier DS edit.
         internal SqlActQuantityCommand.SpecialWorkWitness? SpecialRequisites {get;init;}
@@ -176,17 +174,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 {
                     if(!p.Copyable)
                         throw new SqlWriteDependencyException("Копирование изменённых реквизитов общей доппозиции не подтверждено.");
-                    // Active qty/price formulas stay verbatim on both positions;
-                    // admit only when both resulting native values still match.
-                    if(original.CopyableFormulaValues.TryGetValue(positionId,out var formulaValues))
-                    {
-                        if(formulaValues.Qty is double qtyFormula &&
-                            (!SameFloat(qtyFormula,line.Qty) || !SameFloat(qtyFormula,p.RemainingQty)))
-                            throw new SqlWriteDependencyException("Формула количества общей доппозиции не совпадает с точным результатом копирования.");
-                        if(formulaValues.Price is double priceFormula &&
-                            (!SameFloat(priceFormula,p.Price) || !SameFloat(priceFormula,this.price)))
-                            throw new SqlWriteDependencyException("Формула цены общей доппозиции не совпадает с точным результатом копирования.");
-                    }
+                    // Position formulas are retained metadata on an out-of-KP
+                    // row. The act owns its historical qty/price and qty_formula;
+                    // legacy copy-on-write copies positions.formulas verbatim,
+                    // while splitting native qty and assigning the new price.
+                    // Never recalculate either act or rewrite formula text here.
                     // Detaching this line changes the old aggregate, just as a shared deletion does.
                     RequireExactDeletionQuantity(p,line,original.PeerLines,linkedReferencesVerified:true,
                         retainProtectedReferences:p.RetainOnDelete);
@@ -418,25 +410,19 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return SqlActSignatureCommand.Digest(fields);
     }
 
-    // Clone changes qty/price, but copies purchase/work price and both raw
-    // metadata maps verbatim. Opaque extra_json is admitted only as a unique-key
-    // object without structural area or import-provenance keys; formulas are
-    // proven against their native operands (qty/price also rechecked against
-    // the resulting clone and surviving source before DML).
+    // Clone changes native qty/price, but copies purchase/work price and
+    // both raw metadata maps verbatim. In KS the authoritative formula is
+    // act_lines.qty_formula, not positions.formulas. Keep a syntactically valid
+    // independent qty/price expression as retained metadata, even if its old
+    // result differs from the native split or newly entered historical price.
+    // The raw map is part of Position.Other, verified on both positions after
+    // the journal. Keep exact operand checks for untouched purchase/work price
+    // and reject structural/ambiguous metadata and unsupported expressions.
     private static readonly HashSet<string> StructuralMetadataKeys=new(StringComparer.OrdinalIgnoreCase)
         {"m2","m2_sys","m2_order","src","excel_source_name","excel_imported_qty","excel_source_sha256"};
 
-    internal static bool CopyableMetadata(string? extraJson,string? formulas,double? purchasePrice,double? workPrice) =>
-        CopyableMetadata(extraJson,formulas,purchasePrice,workPrice,null,null,out _,out _);
-
-    internal static bool CopyableMetadata(string? extraJson,string? formulas,double? purchasePrice,double? workPrice,
-        double? positionQty,double? positionPrice) =>
-        CopyableMetadata(extraJson,formulas,purchasePrice,workPrice,positionQty,positionPrice,out _,out _);
-
-    private static bool CopyableMetadata(string? extraJson,string? formulas,double? purchasePrice,double? workPrice,
-        double? positionQty,double? positionPrice,out double? qtyFormula,out double? priceFormula)
+    internal static bool CopyableMetadata(string? extraJson,string? formulas,double? purchasePrice,double? workPrice)
     {
-        qtyFormula=null; priceFormula=null;
         if(extraJson is null || formulas is null ||
             extraJson.Length>SqlWriteBinaryCodec.MaxTextLength || formulas.Length>SqlWriteBinaryCodec.MaxTextLength)
             return false;
@@ -463,23 +449,17 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 if(field.Value.ValueKind!=JsonValueKind.String) return false;
                 var text=field.Value.GetString();
                 if(string.IsNullOrEmpty(text)) continue;
-                var native=field.Name switch
-                {
-                    "purchase_price"=>purchasePrice,"work_price"=>workPrice,
-                    "qty"=>positionQty,"price"=>positionPrice,_=>null
-                };
-                if(native is not double value || NumberText.Parse(text) is not decimal parsed ||
-                    !SameFloat(value,(double)parsed)) return false;
-                if(field.Name=="qty") qtyFormula=(double)parsed;
-                else if(field.Name=="price") priceFormula=(double)parsed;
+                if(NumberText.Parse(text) is not decimal parsed) return false;
+                if(field.Name is "qty" or "price") continue;
+                var native=field.Name=="purchase_price"?purchasePrice:workPrice;
+                if(native is not double value || !SameFloat(value,(double)parsed)) return false;
             }
             return true;
         }
         catch(JsonException) { return false; }
     }
 
-    private static IReadOnlyList<Position> ReadPositions(DbDataReader r,CancellationToken token,
-        IDictionary<long,(double? Qty,double? Price)>? formulaValues=null)
+    private static IReadOnlyList<Position> ReadPositions(DbDataReader r,CancellationToken token)
     {
         var positions=new List<Position>();
         // Resolve native column ordinals and digest membership once per result,
@@ -504,15 +484,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             var isExtra=SqlFlag.Read(r,extra);
             var nativeQty=r.GetDouble(qty); var nativePrice=r.GetDouble(price);
             var canCopy=r.GetInt32(copyable)==1;
-            double? qtyFormula=null,priceFormula=null;
             if(!canCopy && isExtra && CopyableMetadata(
                 r.IsDBNull(metadata)?null:r.GetString(metadata),r.IsDBNull(formulas)?null:r.GetString(formulas),
-                r.IsDBNull(purchase)?null:r.GetDouble(purchase),r.IsDBNull(work)?null:r.GetDouble(work),
-                nativeQty,nativePrice,out qtyFormula,out priceFormula))
+                r.IsDBNull(purchase)?null:r.GetDouble(purchase),r.IsDBNull(work)?null:r.GetDouble(work)))
                 canCopy=true;
             var positionId=SqlInteger.ReadInt64(r,id);
-            if((qtyFormula.HasValue || priceFormula.HasValue) && formulaValues is not null)
-                formulaValues[positionId]=(qtyFormula,priceFormula);
             positions.Add(new(positionId,SqlInteger.ReadInt32(r,order),
                 r.GetString(name),r.GetString(unit),nativeQty,nativePrice,
                 isExtra,r.IsDBNull(parent),r.GetInt32(unsafeExtra)!=0 || r.GetInt32(retainedExtra)!=0,
@@ -820,8 +796,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         var specialRequisites=h.Identity.SpecialForm is null ? null :
             new SqlActQuantityCommand.SpecialWorkWitness(Ds(2),Ds(3),Ds(4));
         if(r.Read() || !r.NextResult()) throw new InvalidDataException("Нет состава раздела КС.");
-        var copyableFormulaValues=new Dictionary<long,(double? Qty,double? Price)>();
-        var positions=ReadPositions(r,token,copyableFormulaValues);
+        var positions=ReadPositions(r,token);
         if(!r.NextResult()) throw new InvalidDataException("Нет состава строк КС.");
         var lines=new List<Line>();
         while(r.Read())
@@ -903,7 +878,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return new(h,systemId,systemDigest,smr,transport,positions,lines.AsReadOnly(),peerLines,linkedDeletionTarget,
             stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula,protectedEditTarget)
             {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId)),
-                CopyableFormulaValues=copyableFormulaValues,SpecialRequisites=specialRequisites};
+                SpecialRequisites=specialRequisites};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,

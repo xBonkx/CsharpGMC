@@ -48,8 +48,8 @@ public sealed class SqlActExtraDeleteQuantityTests
     [InlineData("{}", "{\"purchase_price\":\"=3*2\",\"work_price\":\"=2+3\"}", 6d, 5d, true)]
     [InlineData("{}", "{\"purchase_price\":\"=3*2\"}", 7d, null, false)]
     [InlineData("{}", "{\"purchase_price\":\"=3*2\"}", null, null, false)]
-    [InlineData("{}", "{\"qty\":\"=2+3\"}", null, null, false)]
-    [InlineData("{}", "{\"price\":\"=2+3\"}", null, null, false)]
+    [InlineData("{}", "{\"qty\":\"=2+3\"}", null, null, true)]
+    [InlineData("{}", "{\"price\":\"=2+3\"}", null, null, true)]
     [InlineData("{}", "{\"work_price\":\"@10\"}", null, 10d, false)]
     [InlineData("{}", "{\"work_price\":\"5\",\"work_price\":\"5\"}", null, 5d, false)]
     [InlineData("{}", "{\"Work_price\":\"5\"}", null, 5d, false)]
@@ -90,39 +90,40 @@ public sealed class SqlActExtraDeleteQuantityTests
     {
         Assert.True(SqlActExtraCommand.CopyableMetadata(
             "{\"note\":{\"nested\":[1,2]},\"kind\":\"material\"}",
-            "{\"purchase_price\":\"=3*2\",\"qty\":\"=2+2\",\"price\":\"=10+5\"}",6d,5d,4d,15d));
+            "{\"purchase_price\":\"=3*2\",\"qty\":\"=2+2\",\"price\":\"=10+5\"}",6d,5d));
     }
 
     [Theory]
-    [InlineData("{\"qty\":\"=2+2\"}", 4d, 15d, true)]
-    [InlineData("{\"price\":\"=10+5\"}", 4d, 15d, true)]
-    [InlineData("{\"qty\":\"=2+2\",\"price\":\"=10+5\"}", 4d, 15d, true)]
-    [InlineData("{\"qty\":\"=2+2\"}", 5d, 15d, false)]
-    [InlineData("{\"price\":\"=10+5\"}", 4d, 16d, false)]
-    [InlineData("{\"qty\":\"=2+@7\"}", 4d, 15d, false)]
-    [InlineData("{\"price\":\"=10/0\"}", 4d, 15d, false)]
-    [InlineData("{\"qty\":\"=2+2\"}", null, 15d, false)]
-    public void SharedCloneAdmitsActiveQtyPriceFormulasOnlyAgainstExactNativeOperands(string formulas,
-        double? qty,double? price,bool expected)
+    [InlineData("{\"qty\":\"=2+2\"}", true)]
+    [InlineData("{\"price\":\"=10+5\"}", true)]
+    [InlineData("{\"qty\":\"=2+2\",\"price\":\"=10+5\"}", true)]
+    [InlineData("{\"qty\":\"=2+@7\"}", false)]
+    [InlineData("{\"price\":\"=10/0\"}", false)]
+    [InlineData("{\"qty\":4}", false)]
+    [InlineData("{\"price\":\"=10+5\",\"price\":\"=10+5\"}", false)]
+    public void SharedCloneRetainsIndependentPositionFormulasWithoutRecalculatingNativeSplit(
+        string formulas,bool expected)
     {
-        Assert.Equal(expected,SqlActExtraCommand.CopyableMetadata("{}",formulas,6d,5d,qty,price));
+        Assert.Equal(expected,SqlActExtraCommand.CopyableMetadata("{}",formulas,6d,5d));
     }
 
     [Fact]
-    public void SharedCloneActiveFormulasMustAlsoMatchBothResultingPositions()
+    public void SharedCloneSeparatesPositionFormulaMetadataFromNativeActLineOperands()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
         while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))
             root=root.Parent;
         Assert.NotNull(root);
         var command=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActExtraCommand.cs"));
-        Assert.Contains("if(original.CopyableFormulaValues.TryGetValue(positionId,out var formulaValues))",command);
-        Assert.Contains("if(formulaValues.Qty is double qtyFormula",command);
-        Assert.Contains("!SameFloat(qtyFormula,line.Qty) || !SameFloat(qtyFormula,p.RemainingQty)",command);
-        Assert.Contains("if(formulaValues.Price is double priceFormula",command);
-        Assert.Contains("!SameFloat(priceFormula,p.Price) || !SameFloat(priceFormula,this.price)",command);
-        Assert.Contains("nativeQty,nativePrice,out qtyFormula,out priceFormula",command);
-        Assert.Contains("ReadPositions(r,token,copyableFormulaValues)",command);
+        Assert.Contains("if(field.Name is \"qty\" or \"price\") continue;",command);
+        Assert.Contains("if(native is not double value || !SameFloat(value,(double)parsed)) return false;",command);
+        Assert.DoesNotContain("CopyableFormulaValues",command);
+        Assert.Contains("RequireExactDeletionQuantity(p,line,original.PeerLines,linkedReferencesVerified:true,",command);
+        Assert.Contains("DigestFields(r,digestOrdinals)",command);
+        Assert.Contains("RequireEditedPostimage(saved,expected,line,oldLine with {PositionId=id,Price=linePrice})",command);
+        var dml=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerActs.Extras.cs"));
+        Assert.Contains("purchase_price,note,extra_json,source_row,@order,1,formulas,stage_src,area_manual,",dml);
+        Assert.Contains("cloneOperation.HasValue?row.NativeQuantity:(double)row.Quantity",dml);
     }
 
     [Fact]
