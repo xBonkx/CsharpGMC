@@ -43,7 +43,8 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("var extras=extraDeletion && extraFormulas",scoped);
         Assert.Contains("var extraDeletion=extraAdapter && sheet.Form.Length==0 && extraGrossAdjustment==0",scoped);
         Assert.Contains("!details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson)",scoped);
-        Assert.Contains("extraEditHeader=graph is { } captured",scoped);
+        Assert.Contains("var header=graph is { } captured",scoped);
+        Assert.Contains("if(hasExistingExtra) extraEditHeader=header;",scoped);
         Assert.Contains("expectedGrossAdjustmentCents:displayedExtraHeader?.Identity.GrossAdjustmentCents??0L",scoped);
         Assert.Contains("!ReferenceEquals(_scopedInputs?.ExtraEditHeader,displayedExtraHeader)",scoped);
         Assert.Contains("!displayedExtraHeader.Identity.SameNative(basis.Header.Identity)",scoped);
