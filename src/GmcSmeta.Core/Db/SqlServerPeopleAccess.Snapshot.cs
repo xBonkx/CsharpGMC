@@ -78,10 +78,10 @@ public sealed partial class SqlServerPeopleAccess
             (people.Count == 0 ? "" : "SELECT id,fio,active FROM dbo.people;") +
             (cars.Count == 0 ? "" : "SELECT id,plate,active FROM dbo.cars;"));
         using var reader = cmd.ExecuteReader();
-        var personIds = people.Count == 0 ? [] : ReadConfirmedImportIds(reader, people, peopleBefore, PeopleRules.PersonKey);
+        IReadOnlyList<long> personIds = people.Count == 0 ? [] : ReadConfirmedImportIds(reader, people, peopleBefore, PeopleRules.PersonKey);
         if (people.Count != 0 && cars.Count != 0 && !reader.NextResult())
             throw new DBConcurrencyException("Не подтверждён состав импортированных автомобилей.");
-        var carIds = cars.Count == 0 ? [] : ReadConfirmedImportIds(reader, cars, carsBefore, PeopleRules.PlateKey);
+        IReadOnlyList<long> carIds = cars.Count == 0 ? [] : ReadConfirmedImportIds(reader, cars, carsBefore, PeopleRules.PlateKey);
         if (reader.NextResult())
             throw new DBConcurrencyException("Лишний результат подтверждения импорта.");
         return (personIds, carIds);
