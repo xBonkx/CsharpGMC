@@ -1666,6 +1666,51 @@ internal static class SqlSchema32ActChargeChecks
             decimal.Round(correctedReport.SinceStartNet,2)==initialStart+123m &&
             decimal.Round(correctedReport.YearNet,2)==initialYear+123m &&
             correctedReport.PeriodGross==initialReport.PeriodGross,"Initial correction changed the period.");
+        var openingSignBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4]));
+        Check(openingSignBasis is { SignatureLegalScope.Storage: not null, DeletionLinesDigest: null },
+            "An exact linked signing basis must not also admit deletion.");
+        var openingSign=Signature(openingSignBasis,true);
+        var openingInitialKey=SqlServerKsInitialCosts.Key(openingSignBasis.Header.Identity.AgreementId);
+        using(var openingConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var openingTx=openingConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(openingConn,openingTx,nonce);
+            var prepared=SqlWriteExecutor.Prepare(openingSign.Intent,openingSign);
+            var prior=SqlWritePreparation.Read(openingConn,openingTx,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Linked signature fault requires exact admission.");
+            var key=openingInitialKey.Replace("'","''",StringComparison.Ordinal);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_linked_signature_metadata ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.meta SET [value]=[value]+N' ' WHERE [key]=N'{key}';
+                END;
+                """,openingConn,openingTx);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=openingSign.ApplyAndRecord(openingConn,openingTx,openingSign.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="После подписи изменился связанный финансовый состав КС-3.")
+            { refused=true; }
+            finally { openingTx.Rollback(); }
+            Check(refused,"Linked signature accepted byte-different initial net after its journal.");
+        }
+        var openingAck=ExecuteSignature(openingSign);
+        var openingLegal=openingSignBasis.SignatureLegalScope!;
+        var openingDraft=openingLegal.Acts.Single(a=>a.Id==linked[4]);
+        Check(SqlWriteReceipt.IsConfirmed(session,openingSign.Intent,openingAck) &&
+            MatchesActReceipt(openingSign,openingSign.Intent,openingAck,linked[1],linked[4]) &&
+            SqlServerKsContractScope.MatchesGroupWrite(
+                SqlActSignatureCommand.ProjectLinkedSignature(openingLegal,linked[4],true,openingDraft.DiscountPercent),
+                GroupBasis(linked[1]).Scope),"Linked signature changed reviewed opening or peer totals.");
+        var openingUnsign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(
+            cs,nonce,linked[1],linked[4])),false);
+        var openingUnsignAck=ExecuteSignature(openingUnsign);
+        Check(SqlWriteReceipt.IsConfirmed(session,openingUnsign.Intent,openingUnsignAck) &&
+            MatchesActReceipt(openingUnsign,openingUnsign.Intent,openingUnsignAck,linked[1],linked[4]) &&
+            SqlServerKsContractScope.MatchesGroupWrite(openingLegal,GroupBasis(linked[1]).Scope),
+            "Reopening an inherited-rate linked act failed to restore the previous legal projection.");
+        Pass("s1_schema32_act_signature_linked_initial_net_and_terminal_journal_fault");
         GroupApplied(SqlKsGroupCommand.CorrectInitialOwnedSchema32(nonce,correctedBasis,firstKey,
             initialStart,initialYear,Guid.NewGuid(),session));
         var resetInitialBasis=GroupBasis(linked[0]);

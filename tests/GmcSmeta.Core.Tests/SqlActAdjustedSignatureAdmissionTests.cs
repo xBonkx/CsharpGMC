@@ -1,3 +1,6 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlActAdjustedSignatureAdmissionTests
@@ -9,6 +12,59 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
         Assert.NotNull(root);
         return File.ReadAllText(Path.Combine(root!.FullName, path));
+    }
+
+    [Fact]
+    public void LinkedReopenChangesOnlySelectedActAndKeepsOpeningDeductionsAndPeerTotals()
+    {
+        var date=new DateTime(2026,12,16);
+        var selected=new SqlServerActs.ActInfo(7,"1",date,date,date,true,1,900m,21,
+            Vat:150m,Ks3Net:750m,Materials:1000m,VatRate:20m,DiscountPercent:10m);
+        var peer=new SqlServerActs.ActInfo(8,"2",date,date,date,true,1,300m,22);
+        var before=new SqlServerKsContractScope.Scope(21,"42",[],[selected,peer],new(date,150m))
+        {
+            LegalAgreementId=3,InitialCosts=new(2026,300m,200m),OptionalDeductionsActIds=new HashSet<long>{8},
+            Storage=new(null,null,"initial") { Opening="exact imported opening" }
+        };
+
+        var after=SqlActSignatureCommand.ProjectLinkedSignature(before,7,false,15m);
+        Assert.Equal(selected with { Signed=false,DiscountPercent=15m,Total=850m,Vat=141.67m,Ks3Net=708.33m },after.Acts[0]);
+        Assert.Same(peer,after.Acts[1]);
+        Assert.Same(before.Opening,after.Opening);
+        Assert.Same(before.InitialCosts,after.InitialCosts);
+        Assert.Same(before.OptionalDeductionsActIds,after.OptionalDeductionsActIds);
+        Assert.Same(before.Storage,after.Storage);
+        Assert.False(SqlServerKsContractScope.MatchesGroupWrite(after,after with { Acts=[after.Acts[0],peer with { Total=301m }] }));
+        Assert.False(SqlServerKsContractScope.MatchesGroupWrite(after,after with { OptionalDeductionsActIds=new HashSet<long>() }));
+        Assert.False(SqlServerKsContractScope.MatchesGroupWrite(after,after with { Storage=before.Storage with { Opening="other" } }));
+        Assert.True(SqlServerKsContractScope.MatchesGroupWrite(after,after));
+    }
+
+    [Fact]
+    public void LinkedSignatureHasAnIndependentAdmissionAndProvesExactLegalAggregateAfterJournal()
+    {
+        var signature=Source("SqlActSignatureCommand");
+        var charge=Source("SqlActChargeCommand");
+        Assert.Contains("captureSignatureLinkedFinancial",signature);
+        Assert.Contains("captureSignatureLinkedFinancial",charge);
+        Assert.Contains("SqlServerKsContractScope.MatchesGroupWrite",signature);
+        Assert.Contains("KsFinancialPolicy.Calculate",signature);
+        var journal=signature.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
+        var after=signature.IndexOf("RequireLinkedSignatureAfter",journal,StringComparison.Ordinal);
+        Assert.True(journal>=0 && after>journal);
+        Assert.Contains("SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive",signature);
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        const string appPath="src/GmcSmeta.App/ActsEditorView.ScopedWrites.cs";
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,appPath))) root=root.Parent;
+        Assert.NotNull(root);
+        var app=File.ReadAllText(Path.Combine(root.FullName,appPath));
+        var alternate=app.IndexOf("captureSignatureLinkedFinancial:true",StringComparison.Ordinal);
+        var deletion=app.IndexOf("deletion=captured;",alternate,StringComparison.Ordinal);
+        var fallback=app.IndexOf("signature=ReadSignature(null);",deletion,StringComparison.Ordinal);
+        Assert.True(alternate>=0 && deletion>alternate && fallback>deletion);
+        Assert.Contains("token,captureDeletion:false,",app[..alternate]);
+        Assert.Contains("if(trimmed==number.Trim(' ')) return false;",signature);
+        Assert.Contains("SqlServerKsContractScope.OpeningKey(header.ObjectId,trimmed)",signature);
     }
 
     [Fact]
@@ -67,11 +123,12 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         var capture = signature.IndexOf("var header=ReadHeader(conn,tx,contractId,actId,", captureStart, StringComparison.Ordinal);
         var captureEnd = signature.IndexOf("private static SqlActChargeOriginal ReadHeader(", StringComparison.Ordinal);
         Assert.True(captureStart >= 0 && captureEnd > captureStart && capture > captureStart && capture < captureEnd);
-        Assert.Contains("captureSignatureFinancialSettings:true).Single()", signature[captureEnd..]);
+        Assert.Contains("captureSignatureFinancialSettings:true,captureSignatureLinkedFinancial:captureSignatureLinkedFinancial).Single()", signature[captureEnd..]);
         Assert.Contains("c.vat_rate,a.rows_exact", charge);
         Assert.Contains("? SqlActSignatureCommand.ReadNativeFinancialSettingsValues(reader,financial+6+unselected.Length+3) : null;", charge);
         Assert.Contains("result[i].NativeLineCount,result[i].SignatureFinancialSettings", charge);
-        Assert.Contains("SqlWriteValue.From(Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact }))", signature);
+        Assert.Contains("Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact })", signature);
+        Assert.Contains("Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact,Legal=LegalDigest(legal)", signature);
         var before = signature.IndexOf("var financialSettings=ReadNativeFinancialSettings(conn,tx,h.Identity.ContractId,h.ActId);", StringComparison.Ordinal);
         var compare = signature.IndexOf("financialSettings!=reviewedSettings", StringComparison.Ordinal);
         var dml = signature.IndexOf("SqlServerActs.ApplySignature(", StringComparison.Ordinal);

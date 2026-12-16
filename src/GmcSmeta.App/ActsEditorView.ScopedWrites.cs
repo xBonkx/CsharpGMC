@@ -136,6 +136,20 @@ public partial class ActsEditorView
         var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();
         var quantities=new Dictionary<long,SqlActQuantityCommand.Original>();
         SqlActSignatureCommand.Original? signature=null,deletion=null;
+        SqlActSignatureCommand.Original? ReadSignature(SqlActSignatureCommand.Original? strict)
+        {
+            try
+            {
+                if(strict is not null &&
+                    !SqlActSignatureCommand.HasHistoricalSignatureOpening(conn,tx,strict.Header.Identity,token))
+                    return strict;
+                return SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
+                    acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false,
+                    captureSignatureLinkedFinancial:true);
+            }
+            catch(Exception ex) when(ex is InvalidOperationException or System.IO.InvalidDataException or FormatException or OverflowException or System.Text.Json.JsonException)
+            { return null; }
+        }
         if(enabled.Contains(SqlActSignatureCommand.FixtureKind) ||
             !details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
             try
@@ -145,7 +159,7 @@ public partial class ActsEditorView
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind) &&
                     (!original.RequiresEditableSpecialDraft ||
                         enabled.Contains(SqlActAdjustmentCommand.FixtureKind)))
-                    signature=original;
+                    signature=ReadSignature(original);
                 if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
                     try
                     {
@@ -157,7 +171,11 @@ public partial class ActsEditorView
                     }
                     catch(InvalidOperationException) { /* unsupported deletion must not disable signing */ }
             }
-            catch(SqlWriteDependencyException) { /* unsupported lifecycle scope */ }
+            catch(SqlWriteDependencyException)
+            {
+                // Older lifecycle admission remains the only deletion path.
+                if(enabled.Contains(SqlActSignatureCommand.FixtureKind)) signature=ReadSignature(null);
+            }
         if(!details.Signed && enabled.Contains(SqlActChargeCommand.FixtureKind))
         {
             var fields=Enum.GetValues<SqlActChargeField>()
