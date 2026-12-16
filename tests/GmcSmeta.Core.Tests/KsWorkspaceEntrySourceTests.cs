@@ -31,8 +31,14 @@ public sealed class KsWorkspaceEntrySourceTests
         Assert.Contains("CaptureDocumentFileRoute(connection)", scoped);
         Assert.Contains("DocumentFileRouteCurrent(route)", scoped);
         Assert.Contains("ReferenceEquals(page, PageHost.Content)", scoped);
-        Assert.Contains("ReferenceEquals(cursor, route.ScopedOwner.ScopedCursor)", scoped);
-        Assert.Contains("Workspace.ReadOwnedDocumentLinkMetadataAsync", scoped);
+        Assert.Contains("var cursor = route.Cursor;", scoped);
+        Assert.Contains("var ownerCursor = route.ScopedOwner?.ScopedCursor;", scoped);
+        Assert.Contains("route.ScopedOwner is null || ReferenceEquals(ownerCursor, route.ScopedOwner.ScopedCursor)", scoped);
+        var initial = scoped.IndexOf("if (!Current()) return;", StringComparison.Ordinal);
+        var metadataRead = scoped.IndexOf("await Workspace.ReadOwnedDocumentLinkMetadataAsync", StringComparison.Ordinal);
+        var afterMetadata = scoped.IndexOf("if (!Current()) return;", initial + 1, StringComparison.Ordinal);
+        var workspaceOpen = scoped.IndexOf("OpenEstimate(fullId ?? doc.Id, showStages: stages, showActs: !stages)", StringComparison.Ordinal);
+        Assert.True(initial >= 0 && metadataRead > initial && afterMetadata > metadataRead && workspaceOpen > afterMetadata);
         Assert.Contains("doc.Id, cursor, fullId, token)", scoped);
         Assert.Contains("!token.IsCancellationRequested", scoped);
         Assert.Contains("ReferenceEquals(_ownedTreeWorkspaceRead, cancellation)", scoped);

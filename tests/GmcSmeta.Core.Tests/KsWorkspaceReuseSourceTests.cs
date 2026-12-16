@@ -16,7 +16,8 @@ public sealed class KsWorkspaceReuseSourceTests
     {
         var editor = Source("ActsEditorView.xaml.cs");
         var load = Source("ActsEditorView.Loading.cs");
-        Assert.Contains("var sameDocument = _contractId == contractId && _connectionString == connectionString;", editor);
+        Assert.Contains("var sameDocument = _contractId == contractId && _connectionString == connectionString &&\n" +
+            "            _scopedReadNonce == scopedReadNonce && _scopedEditable == scopedEditable;", editor.Replace("\r\n", "\n"));
         Assert.Contains("reuseList: sameDocument, requiredReadback: false", editor);
         Assert.Contains("KsReadRevisionPolicy.IsStable(cachedRevision, before)", load);
         Assert.Contains("ReadContractWriteAccess(conn, contractId, token)", load);

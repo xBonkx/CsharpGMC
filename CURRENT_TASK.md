@@ -1,3 +1,5 @@
+16.12.2026 — S-01 R08 (№ 005) PARTIAL: обновлены проверки повторного чтения КС и открытия выбранного документа, 43/43 адресных xUnit. Код приложения и статус не менялись. [Доказательства](docs/S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026 — S-01 R59.07 (№ 041) PARTIAL: обновлена проверка, что устаревшие этапы не публикуются; 98/98 адресных xUnit. Код приложения и статус не менялись. [Доказательства](docs/S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026 — R46.03 (№ 033) PARTIAL / RELEASED: [PR #239 / 96ceff17](https://github.com/xBonkx/CsharpGMC/pull/239) — прежний импорт людей/автомобилей сохраняет DML, manual fills и bulk transaction; exact physical IDs и native key подтверждаются после Bump перед COMMIT. UI отмечает только эти ID после прежнего readback. 22 статические сверки, 5/5 main blobs; xUnit/SQL/WPF не выполнены, SDK/Context7 недоступны. Scoped writer, полный native receipt/Undo и recovery ещё открыты; 000/041/015 не затронуты, claim снят. [Доказательства](docs/S1_REMAINING_STEPS_20261214.md).
