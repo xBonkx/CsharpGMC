@@ -1,5 +1,7 @@
 16.12.2026 — R09.05 (№ 006) PARTIAL / RELEASED: [d967d7df](https://github.com/xBonkx/CsharpGMC/commit/d967d7df8ec0cb8b6d52ca5eb08040924ac3ad71) — источник полного КП до первого target: СМР/процент/транспорт/ПНР и калькулятор Материалов, выбранные пропорциональные суммы в одной транзакции/receipt/Undo; чужая независимая статья сохраняется. 58/58 static, 9/9 main blobs; сборка/xUnit/SQL/WPF не выполнялись. Связанные/защищённые формы остаются кодовым остатком; claim снят. [Доказательства](S1_REMAINING_STEPS_20261214.md).
 
+16.12.2026 — S-01 R03 (№ 000) PARTIAL: [c26bf1b9](https://github.com/xBonkx/CsharpGMC/commit/c26bf1b9a071f22b3ae1fd7bf5253b65e60fb714) — native исходные строки листа при metadata-only edit/move без quantity graph; claim снят, статус/счётчики без изменения. [Доказательства](S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026 — S-01 R03 (№ 000) PARTIAL: [7a70ad25](https://github.com/xBonkx/CsharpGMC/commit/7a70ad25f9510060c11c6adb24603547a7c33503) — точная native цена при правке реквизитов доппозиции, claim снят; статус/счётчики без изменения. [Доказательства](S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026, 11:15 — GRID-UNIFY-01.10 PARTIAL: сброс порядка не продолжает перестановку и не очищает настройки нового профиля, если профиль сменился в синхронном событии. 26/26 адресных, кросс-сборка без ошибок. [Проверки](GRID_UNIFY_TODO_20261213.md#grid-check-1612-11-15).
