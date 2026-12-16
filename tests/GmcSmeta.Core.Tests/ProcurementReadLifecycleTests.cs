@@ -386,7 +386,12 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("_buyEditSnapshot is not null || _buyCellSession is not null || HasUnsubmittedBuyDetails()", loader);
         Assert.Contains("!requiredReadback && HasUnsubmittedBuyDetails()", loader);
         Assert.Contains("observed is null || !observed.IsCompletedContinuationOf(scoped.Cursor)", loader);
-        Assert.Contains("row.SnapshotRow ?? throw new InvalidOperationException(\"Нет исходной строки закупок.\"), observed!, token)", loader);
+        Assert.Contains("row.SnapshotRow ?? throw new InvalidOperationException(\"Нет исходной строки закупок.\"), floor, token)", loader);
+        Assert.Contains("RequireRecoveryBasis(observed, _movementHistoryObservedCursor)", loader);
+        Assert.Contains("if (!history.Cursor.IsCompletedContinuationOf(floor))", loader);
+        Assert.Contains("_movementHistoryObservedCursor = history.Cursor;", loader);
+        Assert.DoesNotContain("_scopedBuyHistoryCursor = history.Cursor", loader);
+        Assert.DoesNotContain("_scopedBuyFullCursor = history.Cursor", loader);
         Assert.Contains("HasPublishedBuySnapshot", Read("ProcurementPane.Filtering.cs"));
         var exports = Read("ProcurementPane.Exports.cs");
         Assert.Contains("ScopedBuyReportReady", exports);
@@ -408,12 +413,13 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("!_batchBusy && !_controlExportBusy", Read("ProcurementPane.Loading.cs"));
         Assert.Contains("enabled: !_controlExportBusy && (_scopedBuyNonce is null || ScopedBuyReportReady)", Read("ProcurementPane.Navigation.cs"));
         var sql = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerProcurement.cs"));
-        var history = sql[sql.IndexOf("internal static Task<IReadOnlyList<MovementHistoryRow>> ReadMovementHistoryOwnedSchema32Async", StringComparison.Ordinal)..
+        var history = sql[sql.IndexOf("internal static Task<(IReadOnlyList<MovementHistoryRow> Rows, SqlWriteFeedCursor Cursor)> ReadMovementHistoryOwnedSchema32Async", StringComparison.Ordinal)..
             sql.IndexOf("/// <summary>Python proc_view.py:delete_movement", StringComparison.Ordinal)];
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, cursor)", history);
         Assert.Contains("rows[0].Structure != displayed.Structure", history);
         Assert.Contains("BuyRowsQuery(1) + \";\\nIF @@ROWCOUNT = 1 \" + MovementHistoryQuery", history);
         Assert.Contains("ReadMovementHistory(reader, ct)", history);
+        Assert.Contains("return (Rows: movements, Cursor: snapshotCursor);", history);
         Assert.Contains("if (!reader.NextResult())", history);
         Assert.Contains("if (reader.NextResult())", history);
         Assert.Contains("new SqlCommand(MovementHistoryQuery, conn, tx)", sql);
