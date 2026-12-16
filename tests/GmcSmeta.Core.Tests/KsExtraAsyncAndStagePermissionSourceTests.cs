@@ -134,7 +134,8 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("if(!ScopedExtraQuantityRowAvailable(row) || CaptureScopedReadTarget()",scoped);
         Assert.Contains("ScopedExtraQuantityRowAvailable(KsRowVm row) => ScopedExtraRowAvailable(row) ||",scoped);
         Assert.Contains("FormulaGraph is {FullFormulaScope:true} graph",scoped);
-        Assert.Contains("graph.Header.Identity.SpecialForm is not null ? graph.SpecialWork is not null : graph.HasManualFinancialSettings",scoped);
+        Assert.Contains("graph.Header.Identity.SpecialForm is not null ? graph.SpecialWork is not null :",scoped);
+        Assert.Contains("graph.HasManualFinancialSettings || graph.AllowExtraFinancialMetadata",scoped);
         var quantityGate=scoped[scoped.IndexOf("private bool ScopedExtraQuantityRowAvailable",StringComparison.Ordinal)..
             scoped.IndexOf("private bool ScopedExtraEditRowAvailable",StringComparison.Ordinal)];
         Assert.DoesNotContain("SmrMode==\"pos\"",quantityGate);
