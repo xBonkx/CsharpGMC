@@ -2378,6 +2378,9 @@ internal static class SqlSchema32ActChargeChecks
                     [historyIds[3]],fullFormulaScope:true,expectedGrossAdjustmentCents:scenario.Gross));
             }
             Refuse(()=>SqlActExtraCommand.Delete(nonce,specialBefore,historyIds[3],Guid.NewGuid(),session));
+            if(scenario.Allocated || scenario.Gross!=0 || scenario.Staged)
+                Refuse(()=>SqlActExtraCommand.Read(conn,tx,historyIds[0],historyIds[1],historyIds[2],
+                    linkedDeletionTarget:historyIds[3]));
             Refuse(()=>SqlActExtraCommand.Add(nonce,specialBefore,"Forbidden add","шт",1m,1m,Guid.NewGuid(),session));
             Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,specialBefore,historyIds[3],2m,Guid.NewGuid(),session));
             var editSpecial=SqlActExtraCommand.Edit(nonce,specialBefore,historyIds[3],"S1 special edit","шт",24.5m,
@@ -2429,6 +2432,74 @@ internal static class SqlSchema32ActChargeChecks
                 EnterExtra(moveInverse);
                 _=moveInverse.ApplyAndRecordEditMove(conn,tx,moveInverse.Intent);
                 Check(SpecialExtra().Digest==current.Digest,"Special extra move inverse lost original order.");
+                if(scenario.Special && !scenario.Allocated && scenario.Gross==0 && !scenario.Staged)
+                {
+                    SqlActExtraCommand.Original DeleteBasis()=>SqlActExtraCommand.Read(conn,tx,
+                        historyIds[0],historyIds[1],historyIds[2],linkedDeletionTarget:historyIds[3]);
+                    var deleteBefore=DeleteBasis();
+                    var lineId=deleteBefore.Lines.Single(l=>l.PositionId==historyIds[3]).Id;
+                    tx.Save("r04_special_legacy");
+                    SqlServerActs.DeleteExtraLineCore(conn,tx,historyIds[1],historyIds[3],historyIds[0]);
+                    var legacyDeleted=DeleteBasis();
+                    tx.Rollback("r04_special_legacy");
+                    foreach(var deletionRoute in new[]{"menu","zero","journal"})
+                    {
+                        tx.Save("r04_special_delete");
+                        var basis=DeleteBasis();
+                        var remove=SqlActExtraCommand.Delete(nonce,basis,historyIds[3],Guid.NewGuid(),session);
+                        Refuse(()=>SqlActExtraCommand.Edit(nonce,basis,historyIds[3],"Wrong owner","шт",1m,Guid.NewGuid(),session));
+                        Check(remove.PrepareScope(remove.Intent).TryGetMode(new(SqlWriteEntity.Tag,
+                            basis.Header.Identity.SpecialForm!.Id,SqlWriteScopeRole.Identity),out var formMode) &&
+                            formMode==SqlWriteLockMode.Shared,"Special deletion lost the tag fence.");
+                        if(deletionRoute=="zero")
+                        {
+                            var graph=SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
+                                [anchor.Id],fullFormulaScope:true,extraTargets:[historyIds[3]]);
+                            var zero=Formula(graph,session,new SqlServerActs.ActQuantityEdit(historyIds[3],0m,"",false));
+                            var prepared=SqlWriteExecutor.Prepare(zero.Intent,zero);
+                            Check(zero.IsStructural && zero.RequiresTerminalGraph &&
+                                SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                                "Special zero requires exact terminal graph admission.");
+                            _=zero.ApplyAndRecord(conn,tx,zero.Intent);
+                        }
+                        else
+                        {
+                            EnterExtra(remove);
+                            if(deletionRoute=="journal")
+                            {
+                                using var trigger=new SqlCommand(
+                                    "CREATE TRIGGER dbo.s1_fixture_special_delete_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
+                                    "BEGIN SET NOCOUNT ON; UPDATE dbo.acts SET ds_extra=N'corrupt' WHERE id="+
+                                    historyIds[1].ToString(System.Globalization.CultureInfo.InvariantCulture)+"; END;",conn,tx);
+                                trigger.ExecuteNonQuery();
+                                var rejected=false;
+                                try { _=remove.ApplyAndRecord(conn,tx,remove.Intent); }
+                                catch(InvalidDataException) { rejected=true; }
+                                Check(rejected,"Special deletion accepted DS collateral after journal.");
+                            }
+                            else
+                            {
+                                var removed=remove.ApplyAndRecord(conn,tx,remove.Intent);
+                                Check(removed.Changes.Any(change=>change.Target.Id==lineId &&
+                                    change.Target.Entity==SqlWriteEntity.ActLine && change.After.Equals(SqlWriteValue.From(false))),
+                                    "Special deletion omitted native line removal from receipt.");
+                            }
+                        }
+                        if(deletionRoute!="journal")
+                        {
+                            var afterDelete=DeleteBasis();
+                            Check(afterDelete.Digest==legacyDeleted.Digest &&
+                                afterDelete.SpecialRequisites==deleteBefore.SpecialRequisites &&
+                                afterDelete.Header.Identity.SameNative(deleteBefore.Header.Identity),
+                                "Special extra deletion differs from the legacy core or changed financial requisites.");
+                        }
+                        tx.Rollback("r04_special_delete");
+                        Check(DeleteBasis().Digest==deleteBefore.Digest &&
+                            DeleteBasis().SpecialRequisites==deleteBefore.SpecialRequisites,
+                            "Special deletion rehearsal escaped rollback.");
+                    }
+                }
                 if(stageId is long child)
                 {
                     using var stageCheck=new SqlCommand("""
