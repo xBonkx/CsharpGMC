@@ -177,7 +177,7 @@ public partial class EstimateView
             return null;
         if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
         if (field == "cost_price") return ScopedMaterialsInvoiceFactTarget(row, cursor);
-        if (field == "material_fact_markup") return ScopedMaterialFactMarkupTarget(row, cursor);
+        if (field == "material_fact_markup") return ScopedMaterialFactMarkupTarget(row, cursor) ?? ScopedMaterialPlanMarkupTarget(row);
         if (_scopedMaterialsCells is not { } originals) return null;
 
         // Identity text is already captured in the same native sale-price original.
@@ -342,14 +342,24 @@ public partial class EstimateView
         var groupKeys = groups.Select(group => (group.Name, group.Unit)).ToArray();
         if (field == "material_fact_markup")
         {
-            if (ids.Length != 1 || groups.Count != 0 || _scopedMaterialsInvoiceFact is not { } factBasis ||
+            if (ids.Length != 1 || groups.Count != 0)
+                throw new SqlWriteDependencyException("Наценка требует одиночную позицию Материалов.");
+            var percent = NumberText.Parse(value) ?? throw new ArgumentException("Недопустимая наценка.");
+            if (_materialsById[ids[0]].Fact is null && originals is not null &&
+                originals.Numbers.TryGetValue((ids[0], "price"), out var plannedSale) &&
+                originals.Numbers.TryGetValue((ids[0], "purchase_price"), out var plan))
+            {
+                var plannedMarkup = SqlPurchasePriceKeyCommand.CreateOwnedMaterialPlanMarkup(nonce,
+                    plannedSale, plan, operation, _scopedSession, percent);
+                return SqlWriteExecutor.Prepare(plannedMarkup.Intent, plannedMarkup);
+            }
+            if (_scopedMaterialsInvoiceFact is not { } factBasis ||
                 !ReferenceEquals(factBasis.Cursor, _scopedMaterialsCursor) ||
                 !factBasis.Originals.TryGetValue(ids[0], out var fact) ||
                 factBasis.MarkupSales is not { } sales || !sales.TryGetValue(ids[0], out var sale))
                 throw new SqlWriteDependencyException("Недоступен исходный факт для наценки Материалов.");
             var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialFactMarkup(nonce,
-                sale, fact, operation, _scopedSession,
-                NumberText.Parse(value) ?? throw new ArgumentException("Недопустимая наценка."));
+                sale, fact, operation, _scopedSession, percent);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
         ArgumentNullException.ThrowIfNull(originals);

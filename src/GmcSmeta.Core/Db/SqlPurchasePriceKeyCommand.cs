@@ -246,6 +246,28 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray(),
             token, new SqlFeedProjectionBudget(), Field);
 
+    internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialPlanMarkup(string nonce,
+        SqlScopedNumericCell sale, SqlScopedNumericCell plan, Guid operation, Guid session, decimal percent)
+    {
+        SqlPositionNumericPolicy.RequireMarkupPercent(percent);
+        if (!Guid.TryParseExact(nonce, "N", out _) ||
+            sale.Field != SqlPositionNumericField.SalePrice || plan.Field != SqlPositionNumericField.PurchasePrice ||
+            sale.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false } ||
+            !SqlPlainPositionRead.SameIdentity(sale.Identity, plan.Identity) ||
+            plan.Value.Value is not double raw || !double.IsFinite(raw) || Money.FromDouble(raw) == 0m)
+            throw new SqlWriteDependencyException("Требуется исходный закуп одиночной позиции Материалов.");
+        var price = SqlServerCostOperations.PriceFromMarkup(Money.FromDouble(raw), percent);
+        return Build([new Basis(sale.Identity, sale.Value, sale.FormulaEvidence, null)],
+            SqlPositionNumericField.SalePrice, operation, session,
+            new Dictionary<long, string> { [sale.PositionId] = price.ToString("0.##", CultureInfo.InvariantCulture) },
+            null, null, null, nonce, requireInEstimate: true, materialPlan: plan);
+    }
+
+    private SqlWriteExpectation? MaterialPlan => Field == SqlPositionNumericField.SalePrice
+        ? Intent.Expectations.SingleOrDefault(e => e.Target == Target(originals[0], "purchase_price")) : null;
+    private SqlWriteExpectation MaterialPlanFormula => Intent.Expectations.Single(e =>
+        e.Target == Target(originals[0], "formula_purchase_price"));
+
     internal bool HasMaterialFactMarkupDependency => Intent.Expectations.Any(e =>
         e.Target.Entity == SqlWriteEntity.Procurement && e.Target.Field == "cost_price");
 
@@ -372,6 +394,13 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 !price.After.Equals(actual.Value) ||
                 hasFormula && !receipt.Changes[i * 2].After.Equals(actual.FormulaEvidence))
                 return false;
+            if (MaterialPlan is { } plan &&
+                (!numbers.TryGetValue((id, "purchase_price"), out var currentPlan) ||
+                 currentPlan.Field != SqlPositionNumericField.PurchasePrice ||
+                 !SqlPlainPositionRead.SameIdentity(original.Identity, currentPlan.Identity) ||
+                 !plan.Expected.Equals(currentPlan.Value) ||
+                 !MaterialPlanFormula.Expected.Equals(currentPlan.FormulaEvidence)))
+                return false;
             if (markup && (!numbers.TryGetValue((id, "work_cost"), out var cost) ||
                 cost.Field != SqlPositionNumericField.WorkCost ||
                 !SqlPlainPositionRead.SameIdentity(original.Identity, cost.Identity) ||
@@ -390,7 +419,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     internal SqlScopedNumericCell[] AdvanceOwnedLogicalCells(Guid ownerSession, SqlWriteExecutionResult result)
     {
-        if (FixtureNonce is null || displayGroup is not null || markup || HasMaterialFactMarkupDependency)
+        if (FixtureNonce is null || displayGroup is not null || markup || HasMaterialFactMarkupDependency || MaterialPlan is not null)
             throw new InvalidOperationException("Exact direct owned numeric command required.");
         return AdvanceBasis(SqlWriteReceipt.RequireConfirmed(ownerSession, Intent, result))
             .Select(next => new SqlScopedNumericCell(next.Identity, Field, next.Price, next.Formula)).ToArray();
@@ -424,7 +453,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
         SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false, bool requireInEstimate = false,
         SqlProcurementFieldOriginal? materialFact = null, bool clearMaterialsSalePrice = false,
-        bool formulaCreationFromEstimateEditor = false)
+        bool formulaCreationFromEstimateEditor = false, SqlScopedNumericCell? materialPlan = null)
     {
         if (originals.Any(o => o.Identity.ComponentNumeric) &&
             (fixtureNonce is null || displayGroup is not null && field != SqlPositionNumericField.PurchasePrice))
@@ -463,6 +492,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             dependencies = dependencies.Concat(originals.Select(o => new SqlWriteExpectation(Target(o, "work_cost"), o.MarkupCost!)));
         if (materialFact is not null)
             dependencies = dependencies.Append(new(materialFact.Target("cost_price"), materialFact.Value));
+        if (materialPlan is not null)
+            dependencies = dependencies.Append(new(Target(originals[0], "purchase_price"), materialPlan.Value))
+                .Append(new(Target(originals[0], "formula_purchase_price"), materialPlan.FormulaEvidence));
         var intent = new SqlWriteIntent(operationId, session,
             fixtureNonce is not null ? FixtureKind : markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, PreparedChanges(),
             dependencies, group, originals[0].Identity.ProtocolEpoch);
@@ -486,7 +518,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     public SqlPurchasePriceKeyCommand CreateNextConfirmed(Guid ownerSession,
         SqlWriteExecutionResult result, Guid operationId, string input)
     {
-        if (originals.Length != 1 || displayGroup is not null || markup || HasMaterialFactMarkupDependency || Intent.AtomicGroupId is not null)
+        if (originals.Length != 1 || displayGroup is not null || markup || HasMaterialFactMarkupDependency || MaterialPlan is not null || Intent.AtomicGroupId is not null)
             throw new InvalidOperationException("A fresh displayed group is required for grouped or markup input.");
         if (operationId == Intent.OperationId)
             throw new ArgumentException("New input requires a new operation identity.", nameof(operationId));
@@ -565,7 +597,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         e.Target.Field == "out_of_kp" && Equals(e.Expected.Value, false));
 
     internal bool RequiresOwnedMaterialsJournalProof =>
-        materialsSaleClear || Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true;
+        materialsSaleClear || Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true || MaterialPlan is not null;
 
     internal bool RequiresOwnedEstimatePriceLikeJournalProof =>
         FixtureNonce is not null && (Field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&
@@ -580,8 +612,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 ? throw new InvalidOperationException("Exact scoped estimate price transfer requires terminal journal proof.")
                 : RequiresOwnedFormulaCreationJournalProof
                     ? throw new InvalidOperationException("Exact scoped formula creation requires terminal journal proof.")
-                    : materialsSaleClear
-                        ? throw new InvalidOperationException("Exact Materials sale-price clear requires terminal journal proof.")
+                    : materialsSaleClear || MaterialPlan is not null
+                        ? throw new InvalidOperationException("Exact Materials sale price requires terminal journal proof.")
                         : ApplyCore(connection, transaction, intent, record: false);
 
     internal SqlWriteReceipt ApplyAndRecordOwnedSummarySupplier(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
@@ -615,6 +647,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 includeComponents: originals.Any(o => o.Identity.ComponentNumeric))
             : SqlPurchasePriceOriginal.ReadCurrentTargets(connection, transaction, targets, Field, includeMarkupCost: markup);
         var column = SqlPositionNumericPolicy.Column(Field);
+        var materialPlan = MaterialPlan;
         var edits = new SqlPurchasePricePhysicalEdit[originals.Length];
         long physicalBytes = 0;
         SqlWriteConflict? firstConflict = null;
@@ -627,6 +660,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Price identity, ownership or protocol changed.");
             if (markup && !old.MarkupCost!.Equals(now.MarkupCost))
                 throw new SqlWriteDependencyException("Displayed work cost changed; recalculate markup before saving.");
+            if (materialPlan is not null && !MaterialPlanFormula.Expected.Equals(
+                SqlFormulaKeyEvidence.Read(now.Formulas, "purchase_price")))
+                throw new SqlWriteDependencyException("Изменилась формула исходного закупа Материалов.");
             var (formula, price) = Changes(i);
             var actualFormula = now.FormulaEvidence;
             void Check(SqlWriteChange change, SqlWriteValue actual)

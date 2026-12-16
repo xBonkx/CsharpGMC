@@ -75,7 +75,7 @@ internal static class SqlSchema32NumericChecks
         // rollback-only transaction. This exercises the writer, not a
         // manifest rejection caused by adding a trigger to the fixture.
         void RejectPostTrigger(SqlWriteIntent intent, ISqlWriteAdapter adapter, string triggerSql,
-            Func<Exception,bool> expected, bool formulaJournalFault = false)
+            Func<Exception,bool> expected, bool formulaJournalFault = false, bool procurementJournalFault = false)
         {
             var prepared=SqlWriteExecutor.Prepare(intent,adapter);
             using var faultConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -85,18 +85,20 @@ internal static class SqlSchema32NumericChecks
                 admitMissing:true,schema32FixtureNonce:nonce);
             Check(journal.State==SqlWriteJournalState.NotRecorded,"Fault test required a new exact cell operation.");
             adapter.Validate(faultConn,fault,intent);
-            if (formulaJournalFault)
+            if (formulaJournalFault || procurementJournalFault)
             {
                 // Normal journal guards prohibit this injected collateral write.
-                // Disarm exactly the reviewed positions guard after admission,
+                // Disarm exactly the reviewed fault target's guard after admission,
                 // only inside this rollback-only transaction.
                 using var disarm = new SqlCommand("""
-                    DECLARE @id int=OBJECT_ID(N'dbo.positions',N'U');
-                    IF @id IS NULL THROW 51007,'Missing formula fault target',1;
+                    DECLARE @id int=OBJECT_ID(@table,N'U');
+                    IF @id IS NULL THROW 51007,'Missing journal fault target',1;
                     DECLARE @ddl nvarchar(max)=N'DISABLE TRIGGER dbo.'+
-                      QUOTENAME(N'gmc_v2_guard_'+CONVERT(nvarchar(16),@id))+N' ON dbo.positions';
+                      QUOTENAME(N'gmc_v2_guard_'+CONVERT(nvarchar(16),@id))+N' ON '+@table;
                     EXEC sys.sp_executesql @ddl;
                     """,faultConn,fault);
+                disarm.Parameters.Add("@table",SqlDbType.NVarChar,40).Value =
+                    procurementJournalFault ? "dbo.procurement" : "dbo.positions";
                 disarm.ExecuteNonQuery();
             }
             using var trigger=new SqlCommand(triggerSql,faultConn,fault);
@@ -105,15 +107,16 @@ internal static class SqlSchema32NumericChecks
             try
             {
                 _=adapter is SqlPurchasePriceKeyCommand purchase &&
-                    (purchase.RequiresOwnedEstimatePriceLikeJournalProof || purchase.RequiresOwnedFormulaCreationJournalProof)
+                    (purchase.RequiresOwnedEstimatePriceLikeJournalProof || purchase.RequiresOwnedFormulaCreationJournalProof ||
+                        purchase.RequiresOwnedMaterialsJournalProof)
                     ? purchase.ApplyAndRecordOwnedPurchaseGroup(faultConn,fault,intent)
                     : adapter.Apply(faultConn,fault,intent);
             }
             catch(Exception ex) when(expected(ex))
             {
-                if (formulaJournalFault)
+                if (formulaJournalFault || procurementJournalFault)
                     Check(SqlWriteReceiptStore.Lookup(faultConn,fault,intent).State==SqlWriteJournalState.Recorded,
-                        "Formula fault was rejected before the provisional journal rather than at terminal proof.");
+                        "Fault was rejected before the provisional journal rather than at terminal proof.");
                 refused=true;
             }
             finally { fault.Rollback(); }
@@ -227,6 +230,58 @@ internal static class SqlSchema32NumericChecks
         var nextAck=Applied(nextCommand);
         Check(nextCommand.AdvanceOwnedLogical(session,nextAck).InputText=="3*4","Next logical edit lost exact formula.");
         Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        var planSetup=Make(Read(logicalId,SqlPositionNumericField.PurchasePrice),"50*2");
+        var planSetupAck=Applied(planSetup);
+        SqlPurchasePriceKeyCommand PlannedMarkup() => SqlPurchasePriceKeyCommand.CreateOwnedMaterialPlanMarkup(nonce,
+            SqlScopedNumericCell.From(Read(logicalId,SqlPositionNumericField.SalePrice)),
+            SqlScopedNumericCell.From(Read(logicalId,SqlPositionNumericField.PurchasePrice)),
+            Guid.NewGuid(),session,20m);
+        void RejectPlanJournal(SqlPurchasePriceKeyCommand action, bool insertProcurement)
+        {
+            var mutation=insertProcurement
+                ? $"INSERT dbo.procurement(position_id,source) VALUES({logicalId},N'buy');"
+                : $"UPDATE dbo.positions SET purchase_price=101 WHERE id={logicalId};";
+            RejectPostTrigger(action.Intent,action,FormattableString.Invariant($"""
+                CREATE TRIGGER dbo.s1_fixture_material_plan_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{action.Intent.OperationId:D}')
+                    BEGIN
+                        {mutation}
+                    END;
+                END;
+                """),ex=>ex is InvalidDataException && ex.Message==(insertProcurement
+                    ? "Unexpected numeric evidence." : "Physical numeric evidence mismatch."),
+                formulaJournalFault:!insertProcurement,procurementJournalFault:insertProcurement);
+        }
+        var stalePlan=PlannedMarkup();
+        var peerPlan=Make(Read(logicalId,SqlPositionNumericField.PurchasePrice),"25*4",peer);
+        var peerPlanAck=Applied(peerPlan);
+        Check(!SqlWriteReceipt.IsConfirmed(session,stalePlan.Intent,Execute(stalePlan)),
+            "Planned markup accepted a different plan formula with the same displayed price.");
+        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        var markupPlan=PlannedMarkup();
+        RejectPlanJournal(markupPlan,false);
+        RejectPlanJournal(markupPlan,true); // NULL cost still means a physical procurement row.
+        Value(logicalId,SqlPositionNumericField.PurchasePrice,100d,"25*4");
+        var markupAck=Applied(markupPlan);
+        Check(!markupAck.AlreadyRecorded,"Planned markup fault left a durable receipt.");
+        Value(logicalId,SqlPositionNumericField.SalePrice,120d);
+        var undoPlan=markupPlan.CreateInverse(session,markupAck,Guid.NewGuid());
+        RejectPlanJournal(undoPlan,true);
+        var undonePlan=Applied(undoPlan);
+        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        var redoPlan=undoPlan.CreateInverse(session,undonePlan,Guid.NewGuid());
+        RejectPlanJournal(redoPlan,false);
+        Applied(redoPlan);
+        Value(logicalId,SqlPositionNumericField.SalePrice,120d);
+        Value(logicalId,SqlPositionNumericField.PurchasePrice,100d,"25*4");
+        // Preserve the established fixture state for later independent checks.
+        Applied(Make(Read(logicalId,SqlPositionNumericField.SalePrice),"7*8",peer));
+        Applied(peerPlan.CreateInverse(peer,peerPlanAck,Guid.NewGuid()));
+        Applied(planSetup.CreateInverse(session,planSetupAck,Guid.NewGuid()));
+        Pass("s1_schema32_single_material_planned_markup_verify_plan_and_absence_after_journal_through_history");
+
         IReadOnlyDictionary<(long,string),SqlScopedNumericCell> LatestLogicalReadback() =>
             new Dictionary<(long,string),SqlScopedNumericCell>
             { [(logicalId,"qty")]=SqlScopedNumericCell.From(Read(logicalId,SqlPositionNumericField.Quantity)) };

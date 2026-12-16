@@ -105,6 +105,69 @@ public sealed class SqlScopedPurchasePriceTests
     }
 
     [Fact]
+    public void PlannedMaterialsMarkupKeepsExactPlanThroughOwnedSaleAndItsHistory()
+    {
+        var identity = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers
+            .GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string property, object value) => typeof(SqlNoteWriteBaseline)
+            .GetField($"<{property}>k__BackingField", System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic)!.SetValue(identity, value);
+        Set(nameof(identity.Schema32Fixture), true);
+        Set(nameof(identity.ProtocolEpoch), Guid.NewGuid());
+        Set(nameof(identity.ContractId), 12L);
+        Set(nameof(identity.ObjectId), 13L);
+        Set(nameof(identity.SystemId), 14L);
+        Set(nameof(identity.PositionId), 15L);
+        Set(nameof(identity.Field), "note");
+        Set(nameof(identity.Name), SqlWriteValue.From("Фланец"));
+        Set(nameof(identity.Unit), SqlWriteValue.From("шт"));
+        Set(nameof(identity.CatalogId), SqlWriteValue.From(null));
+        Set(nameof(identity.Form), SqlWriteValue.From(null));
+
+        var sale = new SqlScopedNumericCell(identity, SqlPositionNumericField.SalePrice, SqlWriteValue.From(110d),
+            SqlWriteValue.From("\"55*2\""));
+        var plan = new SqlScopedNumericCell(identity, SqlPositionNumericField.PurchasePrice, SqlWriteValue.From(Math.BitIncrement(100d)),
+            SqlWriteValue.From("\"50*2\""));
+        var owner = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        SqlPurchasePriceKeyCommand PreparePlan(SqlScopedNumericCell cost) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedMaterialPlanMarkup(nonce, sale, cost, Guid.NewGuid(), owner, 20m);
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand command) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(change =>
+                new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired))));
+        var write = PreparePlan(plan);
+        var receipt = Confirm(write);
+        var inverse = write.CreateInverse(owner, receipt, Guid.NewGuid());
+        var redo = inverse.CreateInverse(owner, Confirm(inverse), Guid.NewGuid());
+        Assert.Equal(120d, write.Intent.Changes.Single(c => c.Target.Field == "price").Desired.Value);
+        Assert.Equal(sale.FormulaEvidence, inverse.Intent.Changes.Single(c => c.Target.Field == "formula_price").Desired);
+        Assert.Equal(write.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+        foreach (var command in new[] { write, inverse, redo })
+        {
+            Assert.True(command.RequiresOwnedMaterialsJournalProof);
+            Assert.All(command.Intent.Changes, change => Assert.Contains(change.Target.Field, new[] { "price", "formula_price" }));
+            Assert.Equal(plan.Value, command.Intent.Expectations.Single(e => e.Target.Field == "purchase_price").Expected);
+            Assert.Equal(plan.FormulaEvidence, command.Intent.Expectations.Single(e => e.Target.Field == "formula_purchase_price").Expected);
+        }
+
+        Assert.Throws<SqlWriteDependencyException>(() => PreparePlan(new(identity, plan.Field,
+            SqlWriteValue.From(null), plan.FormulaEvidence)));
+        Assert.Throws<SqlWriteDependencyException>(() => PreparePlan(new(identity, plan.Field,
+            SqlWriteValue.From(0d), plan.FormulaEvidence)));
+        Assert.Throws<InvalidOperationException>(() => write.CreateNextConfirmed(owner, receipt, Guid.NewGuid(), "17"));
+        Assert.Throws<InvalidOperationException>(() => write.AdvanceOwnedLogical(owner, receipt));
+        var confirmedSale = new SqlScopedNumericCell(identity, sale.Field, SqlWriteValue.From(120d), SqlWriteValue.From(null));
+        var numbers = new Dictionary<(long Id, string Field), SqlScopedNumericCell> { [(15, "price")] = confirmedSale };
+        Assert.False(write.MatchesOwnedReadback(receipt.Receipt!, numbers));
+        numbers[(15, "purchase_price")] = plan;
+        Assert.True(write.MatchesOwnedReadback(receipt.Receipt!, numbers));
+        numbers[(15, "purchase_price")] = new(identity, plan.Field, SqlWriteValue.From(100d), plan.FormulaEvidence);
+        Assert.False(write.MatchesOwnedReadback(receipt.Receipt!, numbers));
+        numbers[(15, "purchase_price")] = new(identity, plan.Field, plan.Value, SqlWriteValue.From("\"25*4\""));
+        Assert.False(write.MatchesOwnedReadback(receipt.Receipt!, numbers));
+    }
+
+    [Fact]
     public void MaterialSaleReceiptUsesTheExistingOwnershipExclusionsExceptTheProvedProcurementRow()
     {
         var scoped = SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility;

@@ -29,6 +29,16 @@ public partial class EstimateView
             string.Equals(row.PriceRaw, MaterialsSaleInput(displayed), StringComparison.Ordinal) &&
             string.Equals(row.PriceText, MatMoney(displayed.Price), StringComparison.Ordinal) ? target : null;
     }
+    private long[]? ScopedMaterialPlanMarkupTarget(MaterialsRow row)
+    {
+        if (row.IsGroup || row.IsSub || row.Source is not { Fact: null, Plan: decimal plan } ||
+            plan == 0m || row.HasFact || row.UnitCost != plan) return null;
+        // The ordinary native sale original already excludes any procurement
+        // row; a displayed NULL alone would not prove physical absence.
+        return ScopedMaterialsTargets(row, "price") is { Length: 1 } target &&
+            ScopedMaterialsTargets(row, "purchase_price") is { Length: 1 } ? target : null;
+    }
+
     private ScopedMaterialsInvoiceFactBasis? _scopedMaterialsInvoiceFact;
 
     private long[]? ScopedMaterialsInvoiceFactTarget(MaterialsRow row, SqlWriteFeedCursor cursor)

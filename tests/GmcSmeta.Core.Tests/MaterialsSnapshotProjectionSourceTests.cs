@@ -11,6 +11,25 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.NotNull(root);return File.ReadAllText(Path.Combine(root!.FullName,"src",project,name));
     }
     [Fact]
+    public void StandalonePlannedMarkupReusesDisplayedNumericCellsAndJournalWitness()
+    {
+        var grid=Read("EstimateView.Materials.cs","GmcSmeta.App");
+        var target=Read("EstimateView.Materials.InvoiceFact.cs","GmcSmeta.App");
+        Assert.Contains("ScopedMaterialFactMarkupTarget(row, cursor) ?? ScopedMaterialPlanMarkupTarget(row)",grid);
+        Assert.Contains("Fact: null, Plan: decimal plan",target);
+        Assert.Contains("ScopedMaterialsTargets(row, \"price\") is { Length: 1 }",target);
+        Assert.Contains("ScopedMaterialsTargets(row, \"purchase_price\") is { Length: 1 }",target);
+        Assert.Contains("CreateOwnedMaterialPlanMarkup(nonce",grid);
+        var writer=Read("Db/SqlPurchasePriceWriteSql.cs");
+        Assert.Contains("MaterialPlanMarkupProcurementAbsent",writer);
+        Assert.Contains("CONVERT(binary(8),p.purchase_price)=CONVERT(binary(8),@mp_cost)",writer);
+        Assert.Contains("MaterialPlanMarkupReceiptEligibility",writer);
+        Assert.Contains("HOLDLOCK, FORCESEEK",Read("Db/SqlPlainPositionRead.cs"));
+        var journal=writer.IndexOf("SqlWriteReceiptStore.Record(",StringComparison.Ordinal);
+        Assert.True(journal>=0 && writer.IndexOf("replay + finalRead",journal,StringComparison.Ordinal)>journal);
+    }
+
+    [Fact]
     public void SupplierOrdinalStaysBoundToSqlContextWireShape()
     {
         var code=Read("Db/SqlServerDatabase.CellConcurrency.cs");
@@ -216,7 +235,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var projectionSource=Read("Db/SqlPositionFeedProjection.cs");
         Assert.Contains("identity.WithProjectedText(reader, \"cost_color\", ordinal + 1)",projectionSource);
         Assert.Contains("@supplierDependent=1",Read("Db/SqlCostGroupOriginal.cs"));
-        Assert.Contains("estimate.Locked && field is not (\"purchase_price\" or \"cost_note\" or \"cost_color\")",scoped);
+        Assert.Contains("estimate.Locked && field is not (\"purchase_price\" or \"cost_note\" or \"cost_color\" or \"supplier\")",scoped);
         Assert.Contains("data.Locked ? SqlPositionFeedFields.PurchasePrice",scoped);
         Assert.Contains("token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch",scoped);
         Assert.Contains("costTextIds: data.Positions.Where(p => p.ParentId is not null",scoped);

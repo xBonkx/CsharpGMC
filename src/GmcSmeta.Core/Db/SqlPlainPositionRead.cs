@@ -44,6 +44,14 @@ internal static class SqlPlainPositionRead
         """ + " " + NoProcurement;
     private const string PlainEligibility = PlainOwnerEligibility + " " + PlainPositionEligibility;
 
+    // The reviewed schema has a unique procurement.position_id key. Hold
+    // its missing-key range through COMMIT without locking unrelated rows.
+    internal const string MaterialPlanMarkupProcurementAbsent =
+        "AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WITH (HOLDLOCK, FORCESEEK) WHERE pr.position_id=p.id)";
+    internal static readonly string MaterialPlanMarkupReceiptEligibility = PlainPositionEligibility
+        .Replace(NoProcurement, MaterialPlanMarkupProcurementAbsent, StringComparison.Ordinal) +
+        " " + ActiveKpArchive + " " + NoAgreementMapping;
+
     // Internal formatting is independent of root quantity/price calculations.
     // Admit only an exact direct child of an ordinary root in the same system;
     // all existing absence checks on the target and document remain in force.
