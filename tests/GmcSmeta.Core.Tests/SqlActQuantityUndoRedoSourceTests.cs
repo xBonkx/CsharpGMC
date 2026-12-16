@@ -89,7 +89,12 @@ public sealed class SqlActQuantityUndoRedoSourceTests
     public void SpecialPositionalWorkRequiresCompleteNativeGraphAndTerminalReceiptProof()
     {
         var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
-        Assert.Contains("var specialPositional=positional && header.Identity.SpecialForm is not null;",quantity);
+        Assert.Contains("var specialGraph=fullFormulaScope && header.Identity.SpecialForm is not null;",quantity);
+        Assert.Contains("(positional || specialGraph ? \" SELECT a.smr_amount\"+",quantity);
+        Assert.Contains("reader.NextResult()!=(positional||specialGraph||captureRestMoney)",quantity);
+        Assert.Contains("double? stored=positional ? reader.GetDouble(0) : null;",quantity);
+        Assert.Contains("if(stored is double nativeSmr)",quantity);
+        Assert.Contains("(original.Header.Identity.SmrMode==\"pos\" || original.LinkedExtraEvidence is not null)",quantity);
         Assert.Contains("!(positional && fullFormulaScope)",quantity);
         Assert.Contains("SELECT COUNT_BIG(*) FROM dbo.act_lines nl WHERE nl.act_id=a.id",quantity);
         Assert.Contains("SqlInteger.ReadInt64(reader,4)!=rows.Count(row=>row.Quantity.Value is not null)+extras.Count",quantity);
