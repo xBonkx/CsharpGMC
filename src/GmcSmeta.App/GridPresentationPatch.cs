@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Reflection;
 
 namespace GmcSmeta.App;
@@ -10,21 +11,31 @@ internal static class GridPresentationPatch
         Action<string> notify, Action? beforeSet = null) where T : class
     {
         if (ReferenceEquals(current, next)) return;
-        var before = new object?[properties.Length];
-        for (var i = 0; i < properties.Length; i++)
-            before[i] = properties[i].GetValue(current);
-        beforeSet?.Invoke();
-        for (var i = 0; i < properties.Length; i++)
+        // A refresh may patch thousands of rows. Borrow only for this call:
+        // a synchronous notification may re-enter, and boxed values must not
+        // survive in the shared buffer after success or a callback failure.
+        var before = ArrayPool<object?>.Shared.Rent(properties.Length);
+        try
         {
-            var property = properties[i];
-            if (property.SetMethod?.IsPublic != true) continue;
-            var value = property.GetValue(next);
-            // Equal member-ID order preserves both the binding and the write targets.
-            if (value is long[] ids && before[i] is long[] oldIds && oldIds.AsSpan().SequenceEqual(ids)) continue;
-            if (!Equals(before[i], value)) property.SetValue(current, value);
+            for (var i = 0; i < properties.Length; i++)
+                before[i] = properties[i].GetValue(current);
+            beforeSet?.Invoke();
+            for (var i = 0; i < properties.Length; i++)
+            {
+                var property = properties[i];
+                if (property.SetMethod?.IsPublic != true) continue;
+                var value = property.GetValue(next);
+                // Equal member-ID order preserves both the binding and the write targets.
+                if (value is long[] ids && before[i] is long[] oldIds && oldIds.AsSpan().SequenceEqual(ids)) continue;
+                if (!Equals(before[i], value)) property.SetValue(current, value);
+            }
+            // Derived properties are compared after every setter and parent update.
+            for (var i = 0; i < properties.Length; i++)
+                if (!Equals(before[i], properties[i].GetValue(current))) notify(properties[i].Name);
         }
-        // Derived properties are compared after every setter and parent update.
-        for (var i = 0; i < properties.Length; i++)
-            if (!Equals(before[i], properties[i].GetValue(current))) notify(properties[i].Name);
+        finally
+        {
+            ArrayPool<object?>.Shared.Return(before, clearArray: true);
+        }
     }
 }
