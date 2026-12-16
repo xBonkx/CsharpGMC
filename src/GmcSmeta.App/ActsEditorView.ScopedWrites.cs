@@ -86,7 +86,9 @@ public partial class ActsEditorView
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
         var displayedGraph=_scopedInputs?.FormulaGraph;
-        var displayedExtraHeader=protectedEditTarget.HasValue?_scopedInputs?.ExtraEditHeader:null;
+        var displayedExtraHeader=protectedEditTarget.HasValue?_scopedInputs?.ExtraEditHeader:
+            linkedDeletionTarget.HasValue && displayedGraph is {Header.Identity.GrossAdjustmentCents:not 0L}
+                ? displayedGraph.Header : null;
         var basis=await SqlActExtraCommand.CaptureForSheetAsync(target.ConnectionString,target.ScopedNonce!,
             target.ContractId,target.ActId,systemId,sheet,target.ScopedCursor!.ProtocolEpoch,
             linkedDeletionTarget:linkedDeletionTarget,captureFormulaEffects:captureFormulaEffects,
@@ -225,8 +227,11 @@ public partial class ActsEditorView
         // section only when the corresponding modal command is requested.
         var extraAdapter=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind);
         // A special form already owns its complete native line, tag and DS graph.
-        // Admit deletion only in the same unadjusted, unallocated scope.
-        var extraDeletion=extraAdapter && extraGrossAdjustment==0 &&
+        // An adjusted positional special form has the same exact native
+        // gross/tag/DS and work witness. Keep other adjusted forms excluded.
+        var extraDeletion=extraAdapter && (extraGrossAdjustment==0 ||
+            graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null,
+                Header.Identity.SmrMode:"pos",Header.Identity.GrossAdjustmentCents:not 0L}) &&
             (sheet.Form.Length==0 || graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null}) &&
             !details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
             graph?.AllowExtraFinancialMetadata!=true && graph?.AllowChildStage!=true;
@@ -393,14 +398,8 @@ public partial class ActsEditorView
                     throw new InvalidOperationException("Появился новый ввод или изменился контекст; объём доппозиции не отправлен.");
                 var formulaCommand=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
                     Guid.NewGuid(),_scopedSession,[new(row.PositionId,parsed.Quantity,parsed.Formula,false)],Guid.NewGuid());
-                // An adjusted positional special form already owns the exact
-                // terminal quantity/SMR/DS graph. Allow its zero-input plan,
-                // without granting the narrow menu/delete or add capability.
-                var adjustedPositionalZero=parsed.Quantity<=0.000001m &&
-                    graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null,
-                        Header.Identity.SmrMode:"pos",Header.Identity.GrossAdjustmentCents:not 0L,
-                        HasManualFinancialSettings:false,AllowExtraFinancialMetadata:false,AllowChildStage:false};
-                if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row) && !adjustedPositionalZero)
+                // The exact deletion gate is shared with the context menu.
+                if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))
                     throw new InvalidOperationException("Удаление доппозиции в этой финансовой форме пока недоступно.");
                 await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),row.Name+": "+input);
                 return;
