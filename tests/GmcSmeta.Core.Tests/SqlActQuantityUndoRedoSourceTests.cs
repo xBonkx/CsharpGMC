@@ -126,7 +126,19 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("wholeContractScope || RequiresTerminalGraph",apply);
         // R04 mixed deletion shares this terminal graph without requiring
         // special-form DS evidence for an ordinary act.
-        Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof;",quantity);
+        Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof ||",quantity);
+        Assert.Contains("internal bool AllowExtraFinancialMetadata { get; init; }",quantity);
+        Assert.Contains("allowExtraFinancialMetadata:displayedGraph.AllowExtraFinancialMetadata",quantity);
+        Assert.Contains("catch(SqlWriteDependencyException) when(tryExtraFinancialMetadata && !allowExtraFinancialMetadata)",quantity);
+        Assert.Contains("if(header.ExtraFinancialStorageDigest is null) throw;",quantity);
+        Assert.Contains("graph.AllowExtraFinancialMetadata ||",quantity);
+        Assert.Contains("if((original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata ||",quantity);
+        Assert.Contains("allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata",apply);
+        Assert.True(apply.IndexOf("afterHeader.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest",StringComparison.Ordinal)>journal);
+        Assert.DoesNotContain("ExtraFinancialStorageDigest",quantity[quantity.IndexOf("internal static void RequireDisplayedGraph",StringComparison.Ordinal)..quantity.IndexOf("private static Original CaptureExtraEvidence",StringComparison.Ordinal)]);
+        Assert.Contains("tryExtraFinancialMetadata:hasExistingExtra && enabled.Contains(SqlActExtraCommand.FixtureKind)",scoped);
+        Assert.Contains("graph?.AllowExtraFinancialMetadata!=true;",scoped);
+        Assert.Contains("_scopedInputs?.FormulaGraph is {AllowExtraFinancialMetadata:true}",scoped);
         Assert.Contains("!after.Header.Identity.SameNative(header.Identity)",apply);
         Assert.Contains("!afterHeader.UnselectedAmounts.SequenceEqual",apply);
         Assert.Contains("if(RequiresSpecialWorkProof && (current.SpecialWork is null",apply);

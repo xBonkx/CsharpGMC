@@ -70,7 +70,8 @@ public partial class ActsEditorView
     private bool ScopedExtraQuantityRowAvailable(KsRowVm row) => ScopedExtraRowAvailable(row) ||
         ScopedExtraEditCanSubmit && row.OutOfKp && row.InAct && !row.IsSection &&
         _scopedInputs?.FormulaGraph is {FullFormulaScope:true} graph &&
-        (graph.Header.Identity.SpecialForm is not null ? graph.SpecialWork is not null : graph.HasManualFinancialSettings) &&
+        (graph.Header.Identity.SpecialForm is not null ? graph.SpecialWork is not null :
+            graph.HasManualFinancialSettings || graph.AllowExtraFinancialMetadata) &&
         graph.FixedExtras.Any(line=>line.PositionId==row.PositionId);
 
     private bool ScopedExtraEditRowAvailable(KsRowVm row) => ScopedExtraEditCanSubmit &&
@@ -181,7 +182,8 @@ public partial class ActsEditorView
                 try
                 {
                     graph=SqlActQuantityCommand.Read(conn,tx,contractId,actId,ids,token,fullFormulaScope:true,
-                        expectedGrossAdjustmentCents:details.SmrMode=="pos" || adjustedExtraGraph ? grossAdjustment : 0L);
+                        expectedGrossAdjustmentCents:details.SmrMode=="pos" || adjustedExtraGraph ? grossAdjustment : 0L,
+                        tryExtraFinancialMetadata:hasExistingExtra && enabled.Contains(SqlActExtraCommand.FixtureKind));
                 }
                 catch(SqlWriteDependencyException) { /* incomplete graph stays unsupported */ }
 
@@ -222,7 +224,8 @@ public partial class ActsEditorView
         // section only when the corresponding modal command is requested.
         var extraAdapter=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind);
         var extraDeletion=extraAdapter && sheet.Form.Length==0 && extraGrossAdjustment==0 &&
-            !details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson);
+            !details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
+            graph?.AllowExtraFinancialMetadata!=true;
         // Keep the existing linked-formula graph admission for ordinary
         // extra operations. Metadata edit never grants Add/Delete/Quantity.
         var extraFormulas=graph is not null ||
@@ -423,6 +426,7 @@ public partial class ActsEditorView
             throw new InvalidOperationException("S-01: контекст изменился; ничего не сохранено.");
         if(_details?.SmrMode=="pos" || _scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L} ||
             _scopedInputs?.FormulaGraph is {HasManualFinancialSettings:true,FixedExtras.Count:>0} ||
+            _scopedInputs?.FormulaGraph is {AllowExtraFinancialMetadata:true} ||
             edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
             edits.Any(edit=>edit.Formula.Length!=0) ||
             _sheet?.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula))==true)
