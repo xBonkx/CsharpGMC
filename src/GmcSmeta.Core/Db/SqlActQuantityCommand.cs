@@ -254,7 +254,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var expected=FullRestFields(graph);
         var selected=charges.Take(expected.Length+1).OrderBy(c=>c.Field).ToArray();
         if(!graph.FullFormulaScope || h.Identity.SectionJson.Length!=0 || totals.Id!=h.Identity.ContractId ||
-            graph.AllowChildStage ||
+            graph.AllowChildStage && !graph.AllowExtraFinancialMetadata ||
             acts.Count>MaxFullRestActRates || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
             acts.Select(a=>a.Id).Distinct().Count()!=acts.Count || acts.Count(a=>a.Id==h.ActId)!=1 ||
             !selected.Select(c=>c.Field).SequenceEqual(expected) ||
@@ -345,7 +345,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // The same protected-link witness is required for structural clears.
         // Actual stage_src and unknown FK links remain unsafe, not retained.
         if(original.AllowChildStage && (!original.FullFormulaScope || original.FixedExtras.Count==0 ||
-            fullRest is not null || extraPlan is { } stagePlan && stagePlan.Edits.Any(edit=>
+            extraPlan is { } stagePlan && stagePlan.Edits.Any(edit=>
                 edit.Position.Unsafe &&
                     (!edit.Position.RetainOnDelete || stagePlan.Evidence.ProtectedLinks is not {Count:>0}))))
             throw new SqlWriteDependencyException("Stage-linked or structural quantity changes require a separate reviewed scope.");
@@ -594,9 +594,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // Material in a special form is derived from the same quantity graph.
         // Admit it only with exact native form/tag/rules/rounding evidence in
         // the header; the same evidence is fenced and compared before/after DML.
-        if((allowExtraFinancialMetadata || tryExtraFinancialMetadata || allowChildStage) && !fullFormulaScope ||
-            allowChildStage && captureRestMoney)
-            throw new SqlWriteDependencyException("Extra financial metadata or child stage requires a complete non-rest quantity graph.");
+        if((allowExtraFinancialMetadata || tryExtraFinancialMetadata || allowChildStage) && !fullFormulaScope)
+            throw new SqlWriteDependencyException("Extra financial metadata or child stage requires a complete quantity graph.");
         SqlActChargeOriginal ReadHeader(bool includeMetadata,bool childStage)=>SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,
             [SqlActChargeField.Pnr],token,requireUnstaged:!childStage,allowExtras:true,captureUnselected:captureUnselectedCharges,
             allowSpecialForms:true,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
@@ -1110,8 +1109,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // blocks the charge batch. The stored manual total and automatic
         // SMR-by-system flag are exact header dependencies, not batch outputs.
         // The metadata graph has its own exact outer terminal witness.
-        // Child-stage full-rest still requires a separate financial route.
-        if(allowEmpty && (original.Header.Identity.SectionJson.Length!=0 || original.AllowChildStage) &&
+        // A reviewed ordinary owner with child stages uses the same contract-local
+        // balance and protected-extra graph. Physical stages remain excluded.
+        if(allowEmpty && original.Header.Identity.SectionJson.Length!=0 &&
             plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
             throw new SqlWriteDependencyException("Удаление доппозиции при полном закрытии требует отдельного финансового маршрута.");
         if(plannedExtras is not null) changes.AddRange(plannedExtras.Changes());
