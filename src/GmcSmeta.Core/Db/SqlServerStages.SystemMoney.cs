@@ -8,9 +8,9 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerStages
 {
-    // The caller already holds the revision lock and owns the price transaction.
+    // The caller owns the transaction and protects dependencies before entering this method.
     internal static void RefreshLinkedPrices(SqlConnection conn, SqlTransaction tx, long fullId,
-        IReadOnlyCollection<long> sourceIds)
+        IReadOnlyCollection<long> sourceIds, List<StageMoneyRefresh>? deferredMoney = null)
     {
         if (sourceIds.Count == 0) return;
         using var sync = new SqlCommand("""
@@ -54,8 +54,15 @@ public static partial class SqlServerStages
         var stages = new List<long>();
         using (var reader = sync.ExecuteReader())
             while (reader.Read()) stages.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));
-        RefreshMoneyForStages(conn, tx, fullId, stages);
+        RefreshMoneyForStages(conn, tx, fullId, stages,
+            verify: deferredMoney is not null, deferred: deferredMoney);
     }
+
+    // This verifies the previously calculated proportional amounts and material
+    // basis only; the price caller must also prove stage/position/act ownership.
+    internal static void VerifyLinkedPriceMoney(SqlConnection conn, SqlTransaction tx, long fullId,
+        IReadOnlyList<StageMoneyRefresh> deferredMoney) =>
+        VerifyRefreshedStageMoney(conn, tx, fullId, deferredMoney);
 
     internal sealed record StageSystemMoneyWitness(long? SourceId, SqlWriteValue Amount);
 

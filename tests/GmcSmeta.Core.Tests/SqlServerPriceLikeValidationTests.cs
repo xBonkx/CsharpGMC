@@ -81,4 +81,29 @@ public sealed class SqlServerPriceLikeValidationTests
         Assert.Contains("PriceLikeBatchPlan.Build(RowsOf(conn, contractId, tx), positionId, field)", source);
         Assert.Contains("IF (SELECT COUNT(1) FROM @updated) <> @expected", source);
     }
+
+    [Fact]
+    public void LegacyPriceCopyUsesCallerTransactionCoreBeforeBumpingRevision()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPriceLike.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var source = File.ReadAllText(Path.Combine(db, "SqlServerPriceLike.cs"));
+        var start = source.IndexOf("internal static void ApplyPriceLikeCore(", StringComparison.Ordinal);
+        Assert.True(start > 0, "The same DML must be available to a caller-owned transaction.");
+        var legacy = source[..start];
+        var core = source[start..];
+        Assert.Matches(@"(?s)LockRevision.*ApplyPriceLikeCore.*BumpPositionRevision.*tx.Commit", legacy);
+        Assert.DoesNotContain("UPDATE p SET", legacy);
+        Assert.Matches(@"(?s)UPDATE p SET.*UPDATE al SET.*WHERE a.signed=0.*INSERT INTO dbo.change_log.*RefreshLinkedPrices", core);
+        Assert.Contains("deferredStageMoney", core);
+        Assert.DoesNotContain("LockRevision", core);
+        Assert.DoesNotContain("BumpPositionRevision", core);
+        Assert.DoesNotContain(".Commit(", core);
+
+        var stages = File.ReadAllText(Path.Combine(db, "SqlServerStages.SystemMoney.cs"));
+        Assert.Contains("verify: deferredMoney is not null, deferred: deferredMoney", stages);
+    }
 }

@@ -155,11 +155,26 @@ public static class SqlServerPriceLike
             return new PriceLikeResult(true, 0, null, revision);
         }
 
+        ApplyPriceLikeCore(conn, tx, contractId, objectId, contractName, field, plan);
+        var next = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return new PriceLikeResult(true, plan.TargetIds.Count, null, next);
+    }
+
+    // Requires an already admitted and protected plan, including all dependent
+    // stages and acts. This core neither acquires ownership nor commits.
+    internal static void ApplyPriceLikeCore(SqlConnection conn, SqlTransaction tx,
+        long contractId, long objectId, string contractName, string field, PriceLikeBatchPlan.Plan plan,
+        List<SqlServerStages.StageMoneyRefresh>? deferredStageMoney = null)
+    {
+        if (field is not ("price" or "purchase_price"))
+            throw new ArgumentOutOfRangeException(nameof(field));
+
         var amount = plan.Price is decimal value ? (object)(double)value : DBNull.Value;
         var priceText = plan.Price?.ToString(CultureInfo.InvariantCulture) ?? "";
         var idsJson = JsonSerializer.Serialize(plan.TargetIds);
 
-        // SQL field and JSON path are hard-coded by the whitelist above.
+        // SQL field and JSON path are hard-coded by this core's whitelist.
         // OPENJSON permits one UPDATE for thousands of rows and an exact count
         // check. A mismatch throws and rolls back *all* values/acts/change log.
         var sql = $@"
@@ -213,9 +228,6 @@ public static class SqlServerPriceLike
         }
 
         if (field == "price")
-            SqlServerStages.RefreshLinkedPrices(conn, tx, contractId, plan.TargetIds);
-        var next = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return new PriceLikeResult(true, plan.TargetIds.Count, null, next);
+            SqlServerStages.RefreshLinkedPrices(conn, tx, contractId, plan.TargetIds, deferredStageMoney);
     }
 }
