@@ -1186,7 +1186,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             original.FullFormulaScope && original.Header.Identity.GrossAdjustmentCents!=0 || RequiresManualExtraProof ||
             original.AllowExtraFinancialMetadata || original.AllowChildStage);
     internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof ||
-        original.AllowExtraFinancialMetadata || original.AllowChildStage;
+        original.AllowExtraFinancialMetadata || original.AllowChildStage ||
+        extraPlan?.Evidence.ProtectedLinks is {Count:>0};
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
         ApplyCore(conn,tx,intent,recordReceipt:false);

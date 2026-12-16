@@ -65,6 +65,7 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
         var quantityUndo=quantity.CreateInverse(session,quantityAck,Guid.NewGuid());
         if(!SqlWriteReceipt.IsConfirmed(session,quantityUndo.Intent,SqlWriteExecutor.Execute(cs,quantityUndo.Intent,quantityUndo)))
             throw new InvalidOperationException("Legal linked quantity control did not restore its own value.");
+        VerifyOrdinaryRetainedQuantity();
         var preStage=Quantity(3m);
         var stage=Fixture("""
             IF EXISTS (SELECT 1 FROM dbo.contracts WHERE stage_of=@annex OR stage_of=@base)
@@ -150,6 +151,150 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
             var unblocked=Read(true);
             if(unblocked.Identity!=original.Identity || !unblocked.Value.Equals(original.Value))
                 throw new InvalidOperationException("Removing only the stage edge did not restore admission.");
+        }
+
+        void VerifyOrdinaryRetainedQuantity()
+        {
+            foreach(var shared in new[]{false,true})
+            {
+                var ids=Fixture("""
+                    DECLARE @sys bigint=(SELECT system_id FROM dbo.positions WHERE id=@pos);
+                    INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order],out_of_kp)
+                        VALUES(@sys,N'R03 ordinary retained extra',N'шт',CASE WHEN @shared=1 THEN 5 ELSE 2 END,10,0,1,1);
+                    DECLARE @extra bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                    INSERT dbo.act_lines(act_id,position_id,qty,price,work_price) VALUES(@act,@extra,2,10,0);
+                    DECLARE @line bigint=CONVERT(bigint,SCOPE_IDENTITY()),@peer bigint=0;
+                    IF @shared=1
+                    BEGIN
+                        INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                            VALUES(@annex,N'R03 retained peer','20261214','20261201','20261214',1);
+                        SET @peer=CONVERT(bigint,SCOPE_IDENTITY());
+                        INSERT dbo.act_lines(act_id,position_id,qty,price,work_price) VALUES(@peer,@extra,3,11,0);
+                    END;
+                    INSERT dbo.procurement(position_id,note) VALUES(@extra,N'R03 ordinary retained purchase');
+                    SELECT @sys,@extra,@line,@peer,CONVERT(bigint,SCOPE_IDENTITY());
+                    """,cmd=>
+                    {
+                        cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
+                        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+                        cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
+                        cmd.Parameters.Add("@shared",SqlDbType.Bit).Value=shared;
+                    },5);
+                var (system,extra,line,peer,purchase)=(ids[0],ids[1],ids[2],ids[3],ids[4]);
+                SqlActExtraCommand.Original Basis(bool proof=true)=>SqlActExtraCommand.CaptureOwnedSchema32Async(
+                    cs,nonce,annex,act,system,positiveQuantityTarget:proof?extra:null).GetAwaiter().GetResult();
+                SqlActExtraCommand Command(SqlActExtraCommand.Original basis,decimal value,Guid owner,string formula="")=>
+                    SqlActExtraCommand.SetQuantity(nonce,basis,extra,value,Guid.NewGuid(),owner,formula);
+                SqlWriteExecutionResult Apply(SqlActExtraCommand command)
+                {
+                    var result=SqlWriteExecutor.Execute(cs,command.Intent,command);
+                    if(!SqlWriteReceipt.IsConfirmed(session,command.Intent,result))
+                        throw new InvalidOperationException("Ordinary retained extra quantity not confirmed.");
+                    return result;
+                }
+                void Refuse(Action attempt)
+                {
+                    try { attempt(); }
+                    catch(SqlWriteDependencyException) { return; }
+                    throw new InvalidOperationException("Unproved retained extra operation was admitted.");
+                }
+                void PurchaseNote(string note)=>_=Fixture("""
+                    UPDATE dbo.procurement SET note=@note WHERE id=@purchase AND position_id=@extra;
+                    IF @@ROWCOUNT<>1 THROW 51007,'Unexpected purchase update',1;
+                    SELECT @purchase;
+                    """,cmd=>
+                    {
+                        cmd.Parameters.Add("@purchase",SqlDbType.BigInt).Value=purchase;
+                        cmd.Parameters.Add("@extra",SqlDbType.BigInt).Value=extra;
+                        cmd.Parameters.Add("@note",SqlDbType.NVarChar,-1).Value=note;
+                    },1);
+                try
+                {
+                    var before=Basis();
+                    if(before.Positions.Single(p=>p.Id==extra) is not {Unsafe:true,RetainOnDelete:true} ||
+                        before.ProtectedDeletion is not {Count:1} || before.PeerLines.Count!= (shared?1:0))
+                        throw new InvalidOperationException("Missing retained quantity native links or peer.");
+                    Refuse(()=>Command(Basis(false),3m,session));
+                    Refuse(()=>Command(before with {ProtectedDeletion=null},3m,session));
+                    Refuse(()=>Command(before,0m,session));
+                    Refuse(()=>SqlActExtraCommand.Delete(nonce,before,extra,Guid.NewGuid(),session));
+                    Refuse(()=>SqlActExtraCommand.Edit(nonce,before,extra,"No edit","шт",10m,Guid.NewGuid(),session));
+                    var pending=Command(before,3m,session,"=1+2");
+                    PurchaseNote("R03 concurrent purchase");
+                    var linkConflict=SqlWriteExecutor.Execute(cs,pending.Intent,pending);
+                    if(linkConflict.State!=SqlWriteExecutionState.Rejected || linkConflict.Receipt is not null ||
+                        Basis().Lines.Single(l=>l.Id==line).Qty!=2d)
+                        throw new InvalidOperationException("A newer purchase link was overwritten.");
+                    PurchaseNote("R03 ordinary retained purchase");
+                    var edit=Command(Basis(),3m,session,"=1+2");
+                    var stale=Command(Basis(),4m,Guid.NewGuid());
+                    if(!edit.RequiresTerminalEditMove || edit.IsStructural)
+                        throw new InvalidOperationException("Positive retained proof lost reversible terminal dispatch.");
+                    var retainedAck=Apply(edit);
+                    var after=Basis();
+                    if(after.Lines.Single(l=>l.Id==line) is not {Qty:3d,Formula:"=1+2",Price:10d} ||
+                        after.Positions.Single(p=>p.Id==extra).Qty!=(shared?6d:3d) ||
+                        after.ProtectedDeletion!=before.ProtectedDeletion || !after.PeerLines.SequenceEqual(before.PeerLines))
+                        throw new InvalidOperationException("Ordinary retained aggregate, formula or peer diverged.");
+                    var conflict=SqlWriteExecutor.Execute(cs,stale.Intent,stale);
+                    if(conflict.State!=SqlWriteExecutionState.Rejected || conflict.Receipt is not null)
+                        throw new InvalidOperationException("Stale retained quantity was accepted.");
+                    var retainedUndo=edit.CreateInverse(session,retainedAck,Guid.NewGuid());
+                    var retainedUndoAck=Apply(retainedUndo);
+                    if(Basis().Digest!=before.Digest)
+                        throw new InvalidOperationException("Retained quantity inverse lost exact original.");
+                    var retainedRedo=retainedUndo.CreateInverse(session,retainedUndoAck,Guid.NewGuid());
+                    var retainedRedoAck=Apply(retainedRedo);
+                    if(Basis().Digest!=after.Digest)
+                        throw new InvalidOperationException("Retained quantity redo lost exact postimage.");
+                    _=Apply(retainedRedo.CreateInverse(session,retainedRedoAck,Guid.NewGuid()));
+                    if(Basis().Digest!=before.Digest)
+                        throw new InvalidOperationException("Retained quantity redo inverse lost original.");
+
+                    // The linked-formula path uses the same native evidence
+                    // and terminal dispatch, rather than the narrow writer.
+                    var graph=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                        SqlActQuantityCommand.Read(conn,tx,annex,act,[position],ct,fullFormulaScope:true,
+                            extraTargets:[extra]),default).GetAwaiter().GetResult();
+                    var formula=$"@{position}*3";
+                    var graphEdit=SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,graph,Guid.NewGuid(),session,
+                        [new SqlServerActs.ActQuantityEdit(extra,3m,formula,false)],Guid.NewGuid());
+                    if(!graphEdit.RequiresTerminalGraph || graphEdit.IsStructural)
+                        throw new InvalidOperationException("Retained linked formula lost terminal graph dispatch.");
+                    var graphAck=SqlWriteExecutor.Execute(cs,graphEdit.Intent,graphEdit);
+                    if(!SqlWriteReceipt.IsConfirmed(session,graphEdit.Intent,graphAck))
+                        throw new InvalidOperationException("Retained linked formula not confirmed.");
+                    var graphAfter=Basis();
+                    if(graphAfter.Lines.Single(l=>l.Id==line).Formula!=formula ||
+                        graphAfter.Lines.Single(l=>l.Id==line).Qty!=3d ||
+                        graphAfter.ProtectedDeletion!=before.ProtectedDeletion ||
+                        !graphAfter.PeerLines.SequenceEqual(before.PeerLines))
+                        throw new InvalidOperationException("Retained linked formula changed protected or peer rows.");
+                    var graphUndo=graphEdit.CreateInverse(session,graphAck,Guid.NewGuid());
+                    if(!SqlWriteReceipt.IsConfirmed(session,graphUndo.Intent,
+                            SqlWriteExecutor.Execute(cs,graphUndo.Intent,graphUndo)) ||
+                        Basis().Digest!=before.Digest)
+                        throw new InvalidOperationException("Retained linked formula inverse lost original.");
+                }
+                finally
+                {
+                    _=Fixture("""
+                        DELETE dbo.procurement WHERE id=@purchase AND position_id=@extra;
+                        DELETE dbo.act_lines WHERE position_id=@extra AND act_id IN(@act,@peer);
+                        DELETE dbo.acts WHERE id=@peer AND @peer<>0;
+                        DELETE dbo.positions WHERE id=@extra AND system_id=@sys;
+                        IF @@ROWCOUNT<>1 THROW 51007,'Unexpected retained quantity cleanup',1;
+                        SELECT @extra;
+                        """,cmd=>
+                        {
+                            cmd.Parameters.Add("@purchase",SqlDbType.BigInt).Value=purchase;
+                            cmd.Parameters.Add("@extra",SqlDbType.BigInt).Value=extra;
+                            cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+                            cmd.Parameters.Add("@peer",SqlDbType.BigInt).Value=peer;
+                            cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=system;
+                        },1);
+                }
+            }
         }
 
         void VerifyStageRead()

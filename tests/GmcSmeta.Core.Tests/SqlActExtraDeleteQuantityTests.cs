@@ -41,6 +41,32 @@ public sealed class SqlActExtraDeleteQuantityTests
         Assert.True(dispatch>=0 && terminal>dispatch && ordinary>terminal);
     }
 
+    [Fact]
+    public void OrdinaryPositiveQuantityReusesExactProtectedProofWithoutGrantingStructuralOrStageAccess()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        string Read(string path)=>File.ReadAllText(Path.Combine(root!.FullName,"src",path));
+        var command=Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
+        Assert.Contains("action!=Action.Quantity || quantityTarget!=positionId || original.ProtectedDeletion is null",command);
+        Assert.Contains("var protectedTarget=linkedDeletionTarget??protectedEditTarget??positiveQuantityTarget;",command);
+        Assert.Contains("requireUnstaged:!protectedEditTarget.HasValue",command);
+        Assert.Contains("retainProtectedReferences:p.RetainOnDelete",command);
+        Assert.Contains("action==Action.Quantity && original.PositiveQuantityTarget.HasValue;",command);
+        var apply=command[command.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..];
+        Assert.Equal(2,apply.Split("positiveQuantityTarget:original.PositiveQuantityTarget",StringSplitOptions.None).Length-1);
+        Assert.True(apply.IndexOf("SqlWriteReceiptStore.Record",StringComparison.Ordinal)<
+            apply.IndexOf("after.ProtectedDeletion!=current.ProtectedDeletion",StringComparison.Ordinal));
+        var scoped=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        Assert.Contains("positiveQuantityTarget:parsed.Quantity>0.000001m ? row.PositionId : null",scoped);
+        Assert.Contains("SqlActQuantityCommand.RequireDisplayedExtraLines(displayedGraph,sheet,basis);",scoped);
+        var graph=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("extraPlan?.Evidence.ProtectedLinks is {Count:>0};",graph);
+        Assert.Contains("extraPlan.RequireAfter(after.LinkedExtraEvidence",graph);
+    }
+
     [Theory]
     [InlineData("", "")]
     [InlineData(" { } ", "{ }")]
