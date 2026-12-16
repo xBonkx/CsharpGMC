@@ -271,7 +271,7 @@ public partial class MainWindow
                     current.IsCompletedContinuationOf(displayed)));
         if (!Current()) return;
         var dialog = new GlobalSearchWindow(connection, route.Nonce, displayed,
-            Current) { Owner = this };
+            Current, () => Current() ? ScopedShellCursor : null) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.SelectedResult is not { } hit || !Current()) return;
         if (route.Nonce is not null && dialog.SearchCursor is null) return;
         if (hit.ObjectId is < 1 or > int.MaxValue) return;
