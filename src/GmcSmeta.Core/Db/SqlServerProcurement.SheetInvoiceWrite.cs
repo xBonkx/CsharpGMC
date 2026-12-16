@@ -248,9 +248,19 @@ public static partial class SqlServerProcurement
                 // stage and supplied supplier name. Do not silently drop a
                 // real shop transition when admitting this fuller row.
                 // UNCHANGED rows perform no legacy DML at all.
-                if(ready && SheetSource(target.Stage,row.Supplier)=="shop" &&
-                    !string.Equals(target.NativeSource,"shop",StringComparison.Ordinal))
-                    throw new SqlWriteDependencyException("Строка требует изменения источника закупки; доступен только предпросмотр.");
+                if(ready)
+                {
+                    var stage=SheetStage(target.Stage,row.Stage);
+                    // The legacy planner counts an empty stage, but not a
+                    // whitespace-only stage, as a change. ApplySheet can still
+                    // fill that stage when another field makes the row READY.
+                    if(!string.IsNullOrWhiteSpace(row.Stage) &&
+                        !string.Equals(stage,target.Stage,StringComparison.Ordinal))
+                        throw new SqlWriteDependencyException("Строка требует изменения статуса закупки; доступен только предпросмотр.");
+                    if(SheetSource(stage,row.Supplier)=="shop" &&
+                        !string.Equals(target.NativeSource,"shop",StringComparison.Ordinal))
+                        throw new SqlWriteDependencyException("Строка требует изменения источника закупки; доступен только предпросмотр.");
+                }
             }
             if(ready) inputs.Add(id,FillSheetText(target.InvoiceRef,row.InvoiceRef));
         }
