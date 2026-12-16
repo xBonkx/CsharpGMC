@@ -495,6 +495,8 @@ public partial class ProcurementPane
         catch (Exception ex) { SetStatus("Ошибка загрузки закупок: " + ex.Message); }
     }
 
+    private SqlWriteFeedCursor? _movementHistoryObservedCursor;
+
     private async Task LoadSelectedMovementHistoryAsync()
     {
         if (!BuyReadAdmissionCurrent || _buyCellSession is not null || _pendingScopedBuy is not null || !IsLoaded || !IsVisible || MovementHistoryExpander?.IsExpanded != true ||
@@ -540,10 +542,20 @@ public partial class ProcurementPane
             await Task.Delay(150, token);
             if (!HistoryVisitCurrent()) return;
             using var historyTiming = StartupTrace.MeasureElapsed("procurement_history_read");
-            var rows = _scopedBuyNonce is { } readNonce
-                ? await SqlServerProcurement.ReadMovementHistoryOwnedSchema32Async(_connectionString, readNonce, _contractId,
-                    row.SnapshotRow ?? throw new InvalidOperationException("Нет исходной строки закупок."), observed!, token)
-                : await Task.Run(() =>
+            IReadOnlyList<SqlServerProcurement.MovementHistoryRow>? rows;
+            if (_scopedBuyNonce is { } readNonce)
+            {
+                var floor = SqlFeedSnapshot.RequireRecoveryBasis(observed, _movementHistoryObservedCursor)!;
+                var history = await SqlServerProcurement.ReadMovementHistoryOwnedSchema32Async(_connectionString, readNonce, _contractId,
+                    row.SnapshotRow ?? throw new InvalidOperationException("Нет исходной строки закупок."), floor, token);
+                if (!HistoryVisitCurrent()) return;
+                if (!history.Cursor.IsCompletedContinuationOf(floor))
+                    throw new SqlWriteDependencyException("История движений устарела. Обновите закупки.");
+                // A position history read cannot advance the complete procurement feed.
+                _movementHistoryObservedCursor = history.Cursor;
+                rows = history.Rows;
+            }
+            else rows = await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
                 var head = SqlServerDatabase.RevisionAsync(conn, token).GetAwaiter().GetResult();
