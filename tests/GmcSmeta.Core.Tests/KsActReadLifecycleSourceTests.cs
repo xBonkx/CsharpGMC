@@ -139,6 +139,25 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("StopScopedActPolling();", editor);
         var feed = File.ReadAllText(Path.Combine(app, "ActsEditorView.ScopedFeed.cs"));
         Assert.Contains("!HasCacheActivity", feed);
+        var activity = editor[editor.IndexOf("internal bool HasCacheActivity", StringComparison.Ordinal)..
+            editor.IndexOf("internal bool CanNavigateWorkspace", StringComparison.Ordinal)];
+        Assert.Contains("GridEditInteraction.HasLayoutBlockingEdit(ActGrid)", activity);
+        Assert.Contains("ScopedChargeHasPendingInput()", activity);
+        var tabReturn = editor[editor.IndexOf("internal async void RefreshOnTabReturn()", StringComparison.Ordinal)..
+            editor.IndexOf("public void ShowActSelector", StringComparison.Ordinal)];
+        var editorFence = tabReturn.IndexOf("if (GridEditInteraction.HasLayoutBlockingEdit(ActGrid)) return;", StringComparison.Ordinal);
+        Assert.True(editorFence >= 0 && editorFence < tabReturn.IndexOf("ResumeActReadIfNeeded();", StringComparison.Ordinal) &&
+            editorFence < tabReturn.IndexOf("ReloadAsync(null", StringComparison.Ordinal) &&
+            editorFence < tabReturn.IndexOf("await PollScopedActFromFeedAsync();", StringComparison.Ordinal) &&
+            editorFence < tabReturn.IndexOf("RefreshFromServer();", StringComparison.Ordinal));
+        var pollAdmission = feed.IndexOf("!HasCacheActivity", StringComparison.Ordinal);
+        Assert.True(pollAdmission >= 0 && pollAdmission < feed.IndexOf("private async Task PollScopedActFromFeedAsync", StringComparison.Ordinal));
+        Assert.Contains("bool Current() => !token.IsCancellationRequested && CanPollScopedAct()", feed);
+        var pollRead = feed.IndexOf("await ReadOwnedActSnapshotAsync", StringComparison.Ordinal);
+        var postReadFence = feed.IndexOf("if (!Current()) return;", pollRead, StringComparison.Ordinal);
+        Assert.True(pollRead >= 0 && postReadFence > pollRead &&
+            postReadFence < feed.IndexOf("_scopedActFeedCursor = next;", StringComparison.Ordinal) &&
+            postReadFence < feed.IndexOf("prefetched: loaded", StringComparison.Ordinal));
         Assert.Contains("generation == _actLoadGeneration", feed);
         Assert.Contains("attachment == _exportAttachmentGeneration", feed);
         Assert.Contains("ReferenceEquals(displayed, ScopedReadCursor)", feed);
