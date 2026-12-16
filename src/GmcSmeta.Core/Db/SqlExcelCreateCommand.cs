@@ -103,10 +103,10 @@ internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
             original.Cursor.IsPartial || choices.Count < 1 ||
             (long)original.Members.Count + choices.Count > 10_000 ||
             choices.Any(c => c.Kind != "kp" || c.BaseContractId.HasValue || c.AgreementId.HasValue ||
-                c.CompanyId.HasValue || c.M2Mode.Length != 0) ||
+                c.CompanyId.HasValue) ||
             choices.Sum(c => (long)c.Block.PositionCount) > SqlWriteGeneratedIds.MaxCount ||
             choices.Sum(c => (long)c.Block.Sections.Count) > 10_000)
-            throw new SqlWriteDependencyException("Требуется обычная смета КП без свёртки м² в существующем объекте.");
+            throw new SqlWriteDependencyException("Требуется обычная смета КП в существующем объекте.");
         SqlServerExcelImport.ValidateInput(original.ObjectId, "", fileName, choices, default);
         FixtureNonce = nonce;
         this.original = original with { Members = Array.AsReadOnly(original.Members.ToArray()) };
@@ -115,6 +115,12 @@ internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
         // consume the same frozen values, not the live preview controls.
         (this.choices, var payload) = Freeze(choices);
         SqlServerExcelImport.ValidateInput(original.ObjectId, "", this.fileName, this.choices, default);
+        // The shared importer proves source rows once before any collapse.
+        // Another document's collapse triggers can rewrite a later document's
+        // metadata before its preimage is read. Keep multi-document area imports
+        // fenced until each move can prove its original staged metadata.
+        if (this.choices.Length > 1 && this.choices.Any(c => c.M2Mode.Length != 0))
+            throw new SqlWriteDependencyException("В S-01 выберите одну смету для импорта со свёрткой м².");
         var target = new SqlWriteTarget(SqlWriteEntity.Object, original.ObjectId, "excel_create_operation");
         Intent = new(operation, owner, FixtureKind,
             [new(target, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],

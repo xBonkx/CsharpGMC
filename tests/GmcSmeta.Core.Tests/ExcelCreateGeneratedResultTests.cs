@@ -9,6 +9,42 @@ public sealed class ExcelCreateGeneratedResultTests
         [new(new(SqlWriteEntity.Object, 15, "excel_create_test"), SqlWriteValue.From(null), SqlWriteValue.From(true))],
         protocolEpoch: Guid.NewGuid());
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("sys")]
+    [InlineData("all")]
+    [InlineData("sys_rect")]
+    [InlineData("all_rect")]
+    public void ExistingObjectCreateAdmitsLegacyAreaModesAndBindsModeToIntent(string mode)
+    {
+        var block = new ExcelImportBlock { Sheet = "Лист" };
+        var section = new ExcelImportSection { Name = "Раздел" };
+        var row = new ExcelImportPosition { Name = "Воздуховод", Unit = "м", Quantity = 5m };
+        row.Extra["src"] = "Воздуховод ";
+        section.Positions.Add(row);
+        block.Sections.Add(section);
+        var choice = new ExcelImportChoice(block, "kp", "", "", "Смета") { M2Mode = mode };
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 1, 1, 2);
+        var basis = new SqlExcelCreateCommand.Basis(15, "Object", "hex", null, null, [], cursor);
+        var nonce = Guid.NewGuid().ToString("N");
+        var operation = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        SqlExcelCreateCommand Create(ExcelImportChoice c) => new(nonce, basis, "book.xlsx", [c], operation, owner);
+
+        var command = Create(choice);
+        var other = Create(choice with { M2Mode = mode == "" ? "sys" : "" });
+        Assert.NotEqual(command.Intent.RequestFingerprint, other.Intent.RequestFingerprint);
+        Assert.Throws<ArgumentException>(() => Create(choice with { M2Mode = "invalid" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(choice with { BaseContractId = 12 }));
+        var second = choice with { Block = SqlExcelCreateCommand.Freeze([choice]).Choices[0].Block };
+        second.Block.Sheet = "Лист 2";
+        if (mode.Length == 0)
+            Assert.NotNull(new SqlExcelCreateCommand(nonce, basis, "book.xlsx", [choice, second], operation, owner));
+        else
+            Assert.Throws<SqlWriteDependencyException>(() =>
+                new SqlExcelCreateCommand(nonce, basis, "book.xlsx", [choice, second], operation, owner));
+    }
+
     [Fact]
     public void LastWpfSetterIsFollowedByStableOwnerAndCursorFenceBeforeFifo()
     {
