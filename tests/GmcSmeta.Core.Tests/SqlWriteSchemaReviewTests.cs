@@ -10,7 +10,9 @@ public sealed class SqlWriteSchemaReviewTests
     {
         var report = new Report(Healthy(), Columns(), Composite(), Keys(), [], []);
         using var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new { Report = report }));
-        var ranges = json.RootElement.GetProperty("Report").GetProperty("PhysicalRanges");
+        var reported = json.RootElement.GetProperty("Report");
+        Assert.Empty(reported.GetProperty("MovementShape").GetProperty("PositionIdOrderCandidates").EnumerateArray());
+        var ranges = reported.GetProperty("PhysicalRanges");
         Assert.Equal(6, ranges.GetArrayLength());
         Assert.Equal(
             new[] { "positions.parent_id", "positions.stage_src", "act_lines.position_id", "shipment_lines.position_id",
@@ -47,6 +49,87 @@ public sealed class SqlWriteSchemaReviewTests
             Assert.Empty(range.CandidateIndexes);
         });
     }
+
+    [Theory]
+    [InlineData("bigint", 8)]
+    [InlineData("int", 4)]
+    public void MovementReviewSeparatesPilotLeadingSeekFromExplicitOrderedRange(string idType, int idLength)
+    {
+        var report = MovementReport(idType, idLength);
+        var evidence = report.MovementShape;
+        Assert.Empty(evidence.Blockers);
+        Assert.Equal(new[] { "IX_pilot_movements_position" }, evidence.PositionSeekCandidates);
+        Assert.Empty(evidence.PositionIdOrderCandidates);
+        var ordered = report with { Indexes = report.Indexes.Append(
+            MovementKey("IX_pilot_movements_position", "id", 2)).Where(
+                i => i.Column != "kind").ToArray() };
+        Assert.Equal(new[] { "IX_pilot_movements_position" }, ordered.MovementShape.PositionIdOrderCandidates);
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("filtered")]
+    [InlineData("hypothetical")]
+    [InlineData("included")]
+    [InlineData("non-rowstore")]
+    [InlineData("non-leading")]
+    public void MovementReviewRejectsUnusableRangeCandidates(string flaw)
+    {
+        var report = MovementReport();
+        var key = report.Indexes[1];
+        key = flaw switch
+        {
+            "disabled" => key with { Disabled = true },
+            "filtered" => key with { Filtered = true },
+            "hypothetical" => key with { Hypothetical = true },
+            "included" => key with { Included = true },
+            "non-rowstore" => key with { DiskBasedRowstore = false },
+            _ => key with { Ordinal = 3 }
+        };
+        report = report with { Indexes = [report.Indexes[0], key, report.Indexes[2]] };
+        Assert.Empty(report.MovementShape.PositionSeekCandidates);
+        Assert.Empty(report.MovementShape.PositionIdOrderCandidates);
+        Assert.Contains(report.MovementShape.Blockers, x => x.Contains("position_id seek"));
+    }
+
+    [Fact]
+    public void MovementReviewDoesNotCertifyHiddenMetadataOrAlterOtherAdapterAdmission()
+    {
+        var report = MovementReport();
+        var broken = report with
+        {
+            Environment = report.Environment with { MetadataVisible = false },
+            Columns = report.Columns.Select(c => c.Name == "qty" ? c with { Precision = 24 } : c).ToArray(),
+            ForeignKeys = [report.ForeignKeys[0] with { Untrusted = true }],
+            Indexes = report.Indexes.Select(i => i.Column == "id" ? i with { IgnoreDuplicateKey = true } : i).ToArray()
+        };
+        Assert.Contains(broken.MovementShape.Blockers, x => x.Contains("visibility"));
+        Assert.Empty(broken.MovementShape.PositionSeekCandidates);
+        var shape = (broken with { Environment = report.Environment }).MovementShape;
+        Assert.Contains(shape.Blockers, x => x.Contains("float(53)"));
+        Assert.Contains(shape.Blockers, x => x.Contains("ownership FK"));
+        Assert.Contains(shape.Blockers, x => x.Contains("unique movement identity"));
+        Assert.DoesNotContain(Assess(Healthy(), Columns(), Composite(), Keys(), []),
+            x => x.Contains("movement identity") || x.Contains("position_id seek") || x.Contains("movement position ownership"));
+    }
+
+    private static IndexColumn MovementKey(string name, string column, int ordinal, bool primary = false)
+        => new("movements", name, column, ordinal, primary, primary, false, false, false) { DiskBasedRowstore = true };
+
+    private static Report MovementReport(string idType = "bigint", int idLength = 8) =>
+        new(Healthy(), [
+            new("movements", "id", idType, idLength, idLength == 8 ? 19 : 10, 0, false, true, false, null, false),
+            new("movements", "position_id", "bigint", 8, 19, 0, false, false, false, null, false),
+            new("positions", "id", "bigint", 8, 19, 0, false, true, false, null, false),
+            new("movements", "qty", "float", 8, 53, 0, false, false, false, null, false)
+        ], [
+            new("movements", "FK_PilotMovementPosition", "position_id", "dbo", "positions", "id", 1,
+                "NO_ACTION", "NO_ACTION", false, false)
+        ], [
+            MovementKey("PK_movements", "id", 1, primary: true),
+            MovementKey("IX_pilot_movements_position", "position_id", 1),
+            MovementKey("IX_pilot_movements_position", "kind", 2)
+        ], [], []);
 
     private static Header Healthy() => new("16.0.1000.6", 160, 1, true, true, "32", "AGR10-expand-1", false)
         { RuntimeDatabasePrivilegesRestricted = true, RuntimeServerPrivilegeScreenPassed = true };

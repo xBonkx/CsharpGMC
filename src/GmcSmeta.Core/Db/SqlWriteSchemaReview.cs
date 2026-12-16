@@ -38,6 +38,11 @@ internal static class SqlWriteSchemaReview
     {
         // Serialized by the restored-copy review tool. Candidate access paths
         // are metadata evidence only, not a plan or proof of range locking.
+        // Optional evidence only. A leading key can seek a position, but a
+        // bounded TOP ordered by id also needs the right key order (no sort of
+        // an entire membership range). Neither candidate proves an actual plan.
+        public MovementSchemaEvidence MovementShape => AssessMovementShape(this);
+
         public IReadOnlyList<PhysicalRange> PhysicalRanges => RangeDependencies.Select(edge =>
         {
             var candidates = Indexes.Where(i => i.Table == edge.Table && i.Column == edge.Column &&
@@ -50,6 +55,51 @@ internal static class SqlWriteSchemaReview
     }
 
     internal sealed record PhysicalRange(string Table, string Column, string Status, IReadOnlyList<string> CandidateIndexes);
+
+    internal sealed record MovementSchemaEvidence(IReadOnlyList<string> Blockers,
+        IReadOnlyList<string> PositionSeekCandidates, IReadOnlyList<string> PositionIdOrderCandidates);
+
+    private static MovementSchemaEvidence AssessMovementShape(Report report)
+    {
+        if (!report.Environment.MetadataVisible)
+            return new(["Movement catalog visibility not established."], [], []);
+
+        var blockers = new List<string>();
+        Column? ColumnAt(string table, string name) =>
+            report.Columns.SingleOrDefault(c => c.Table == table && c.Name == name);
+        var id = ColumnAt("movements", "id");
+        var position = ColumnAt("movements", "position_id");
+        var positionId = ColumnAt("positions", "id");
+        var qty = ColumnAt("movements", "qty");
+        if (id is not ({ Type: "bigint", Length: 8 } or { Type: "int", Length: 4 }) ||
+            id.Nullable || id.Computed || !id.Identity)
+            blockers.Add("Expected generated native movement id (BIGINT or INT).");
+        if (position is not { Type: "bigint", Length: 8, Nullable: false, Computed: false } ||
+            positionId is not { Type: "bigint", Length: 8, Nullable: false, Computed: false })
+            blockers.Add("Expected matching native BIGINT movement and position keys (no conversion on seek).");
+        if (qty is not { Type: "float", Length: 8, Precision: 53, Nullable: false, Computed: false })
+            blockers.Add("Expected exact native movement qty float(53), 8 bytes.");
+        if (!report.ForeignKeys.Where(f => f.Table == "movements").GroupBy(f => f.Name).Any(g =>
+            g.Count() == 1 && g.Any(f => f is
+            {
+                Column: "position_id", Ordinal: 1, ReferencedSchema: "dbo", ReferencedTable: "positions",
+                ReferencedColumn: "id", Disabled: false, Untrusted: false
+            })))
+            blockers.Add("Missing trusted movement position ownership FK.");
+
+        var keys = report.Indexes.Where(i => i.Table == "movements" && !i.Included && i.Ordinal > 0)
+            .GroupBy(i => i.Index)
+            .Where(g => g.All(i => i.DiskBasedRowstore && !i.Disabled && !i.Filtered && !i.Hypothetical))
+            .OrderBy(g => g.Key, StringComparer.Ordinal).ToArray();
+        if (!keys.Any(g => g.Count() == 1 && g.Any(i =>
+            i is { Column: "id", Ordinal: 1, Unique: true, IgnoreDuplicateKey: false })))
+            blockers.Add("Missing enforced unfiltered unique movement identity.");
+        var seek = keys.Where(g => g.Any(i => i is { Column: "position_id", Ordinal: 1 })).ToArray();
+        if (seek.Length == 0)
+            blockers.Add("Missing physical movement position_id seek candidate.");
+        return new(blockers.AsReadOnly(), seek.Select(g => g.Key).ToArray(),
+            seek.Where(g => g.Any(i => i is { Column: "id", Ordinal: 2 })).Select(g => g.Key).ToArray());
+    }
 
     private static readonly (string Table, string Column)[] RangeDependencies =
     [
