@@ -46,7 +46,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("DeleteScopedExtraAsync(hit,menuTarget,CanExtraDelete)",code);
         Assert.Contains("captureFormulaEffects:true",code);
         Assert.Contains("SqlActExtraCommand.SetQuantity(scopedTarget.ScopedNonce!",code);
-        Assert.Contains("SqlActExtraCommand { IsStructural:true }", scoped);
+        Assert.Contains("SqlActExtraCommand { IsStructural:true, SupportsStructuralHistory:false }", scoped);
         Assert.Contains("SqlActQuantityCommand { IsStructural:true }", scoped);
         Assert.Contains("SqlActQuantityCommand.CaptureForExtraSheetAsync", scoped);
         Assert.Contains("!ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph)",scoped);
