@@ -14,7 +14,11 @@ internal static class StartupEntryPoint
     public static int Main()
     {
         var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
+#if S01_STRICT_TEST
+        const bool strict = true;
+#else
         var strict = Environment.GetEnvironmentVariable(SqlStrictMetaRevGuard.Switch) == "1";
+#endif
         IDisposable? strictGuard;
         try { strictGuard = CreateStrictGuard(args, strict); }
         catch
