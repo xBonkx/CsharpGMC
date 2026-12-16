@@ -28,6 +28,7 @@ public partial class HistoryWindow : Window
     private bool _contextRevoked;
     private long _filterGeneration;
     private Func<bool>? _initialPublicationCurrent;
+    private SqlWriteFeedCursor? _globalHistoryCursor;
     private CancellationTokenSource? _loadCancellation;
     private readonly Func<bool>? _scopedContextCurrent;
     private readonly Func<SqlWriteFeedCursor?>? _scopedCursor;
@@ -129,6 +130,9 @@ public partial class HistoryWindow : Window
             if (!PublicationCurrent()) return;
             TitleText.Text = Title;
             if (!PublicationCurrent()) return;
+            // The global log covers all documents. Keep the actual bound Snapshot
+            // floor after the initial bind, not just the shell cursor at dialog open.
+            _globalHistoryCursor = !contractId.HasValue ? snapshot.Cursor : null;
             _all = snapshot.Rows;
             _summaryText = scope is null
                 ? $"Все действия в базе — последние {SqlServerHistory.Limit}"
@@ -142,6 +146,7 @@ public partial class HistoryWindow : Window
             // SQL cancellation may surface as SqlException rather than OperationCanceledException.
             if (!RequestCurrent() || !CheckHistoryContext()) return;
             _historyLoaded = false;
+            _globalHistoryCursor = null;
             _all = Array.Empty<Row>();
             HistoryGrid.ItemsSource = null;
             if (!RequestCurrent() || !CheckHistoryContext()) return;
@@ -160,21 +165,28 @@ public partial class HistoryWindow : Window
     private bool CheckHistoryContext()
     {
         if (_closed || !IsLoaded || _contextRevoked) return false;
-        if (_scopedContextCurrent?.Invoke() != false) return true;
-        return RevokeHistoryContext();
+        if (_scopedContextCurrent?.Invoke() == false) return RevokeHistoryContext();
+        if (_globalHistoryCursor is { } accepted &&
+            !accepted.IsCompletedContinuationOf(_scopedCursor?.Invoke()))
+            return RevokeHistoryContext();
+        return true;
     }
 
     private bool RevokeHistoryContext()
     {
         if (_closed || _contextRevoked) return false;
         _contextRevoked = true; // never resurrect a superseded modal snapshot
+        var globalHistoryInvalidated = _globalHistoryCursor is not null;
+        _globalHistoryCursor = null;
         _historyLoaded = false;
         _all = Array.Empty<Row>();
         _searchTimer.Stop();
         HistoryGrid.ItemsSource = null;
         if (_closed) return false;
         EmptyText.Visibility = Visibility.Collapsed;
-        if (!_closed) SubtitleText.Text = "Контекст документа изменился. Откройте историю повторно.";
+        if (!_closed) SubtitleText.Text = globalHistoryInvalidated
+            ? "Снимок журнала устарел. Откройте историю повторно."
+            : "Контекст документа изменился. Откройте историю повторно.";
         return false;
     }
 

@@ -93,6 +93,27 @@ public sealed class HistoryReadLifecycleTests
     }
 
     [Fact]
+    public void OwnedGlobalHistoryChecksTheBoundCursorAfterTheInitialLoadEnds()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/HistoryWindow.xaml.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var assignment = source.IndexOf(
+            "_globalHistoryCursor = !contractId.HasValue ? snapshot.Cursor : null;", StringComparison.Ordinal);
+        var rows = source.IndexOf("_all = snapshot.Rows;", StringComparison.Ordinal);
+        Assert.True(assignment >= 0 && rows > assignment);
+        var context = source[source.IndexOf("private bool CheckHistoryContext()", StringComparison.Ordinal)..
+            source.IndexOf("private void SearchBox_TextChanged", StringComparison.Ordinal)];
+        Assert.Contains("!accepted.IsCompletedContinuationOf(_scopedCursor?.Invoke())", context);
+        Assert.Contains("_globalHistoryCursor = null;", context);
+        Assert.Contains("Activated += (_, _) => { if (_historyLoaded) CheckHistoryContext(); };", source);
+        Assert.Contains("ReferenceEquals(rows, _all) && CheckHistoryContext()", source);
+    }
+
+    [Fact]
     public void HistoryWindowLoadsOnWorkerAndDoesNotPublishAfterClose()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -105,7 +126,7 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("await Task.Run", source);
         Assert.Contains("SqlServerHistory.ReadSnapshot(connectionString, contractId, token: token)", source);
         Assert.Contains("SqlServerHistory.ReadOwnedSchema32OnWorker(connectionString, nonce, contractId, expectedObjectId, displayed, token: token)", source);
-        Assert.Contains("_scopedContextCurrent?.Invoke() != false", source);
+        Assert.Contains("if (_scopedContextCurrent?.Invoke() == false) return RevokeHistoryContext();", source);
         Assert.Contains("live?.IsCompletedContinuationOf(displayed) != true", source);
         Assert.Contains("!snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke())", source);
         Assert.Contains("Rows: rows, Cursor: cursor", source);
