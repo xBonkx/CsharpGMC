@@ -127,10 +127,11 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("ScopedCommandReady && _scopedCreationEnabled",Source("ActsEditorView.ScopedWrites.cs"));
 
         var lifecycle=Source("Db/SqlActLifecycleCommand.cs","GmcSmeta.Core");
-        Assert.Contains("scope.Documents.Any(d=>d.Form!=\"\")",lifecycle);
-        Assert.Contains("scope.Opening is not null || scope.InitialCosts is not null",lifecycle);
-        Assert.Contains("scope.OptionalDeductionsActIds.Count!=0",lifecycle);
-        Assert.Contains("SqlActChargeOriginal.DocumentEligibility",lifecycle);
+        Assert.Contains("SqlActChargeOriginal.RequireSpecialForm(form",lifecycle);
+        Assert.Contains("scope.Opening is not null && !protectedIdentity",lifecycle);
+        Assert.Contains("scope.InitialCosts is not null || scope.OptionalDeductionsActIds.Count!=0",lifecycle);
+        Assert.Contains("SqlActChargeOriginal.DirectChargeEligibility",lifecycle);
+        Assert.Contains("@unstaged",lifecycle);
         var owner=Source("Db/SqlActChargeCommand.cs","GmcSmeta.Core");
         Assert.Contains("c.stage_of IS NULL AND c.stage_rest=0",owner);
         Assert.Contains("DATALENGTH(c.form)=0",owner);
