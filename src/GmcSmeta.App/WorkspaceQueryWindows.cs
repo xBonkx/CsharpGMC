@@ -146,19 +146,23 @@ public sealed class GlobalSearchWindow : Window
     internal SqlWriteFeedCursor? SearchCursor { get; private set; }
     private bool _contextLost;
     private readonly Func<bool>? _contextCurrent;
+    private readonly Func<SqlWriteFeedCursor?>? _liveSearchCursor;
 
     public SqlServerWorkspaceNavigation.SearchHit? SelectedResult { get; private set; }
 
     public GlobalSearchWindow(string connectionString) : this(connectionString, null, null, null) { }
 
     internal GlobalSearchWindow(string connectionString, string? nonce, SqlWriteFeedCursor? displayed,
-        Func<bool>? contextCurrent)
+        Func<bool>? contextCurrent, Func<SqlWriteFeedCursor?>? liveSearchCursor = null)
     {
         if (nonce is not null && contextCurrent is null)
             throw new ArgumentNullException(nameof(contextCurrent));
+        if (nonce is not null && liveSearchCursor is null)
+            throw new ArgumentNullException(nameof(liveSearchCursor));
         _scopedNonce = nonce;
         SearchCursor = displayed;
         _contextCurrent = contextCurrent;
+        _liveSearchCursor = liveSearchCursor;
         _connectionString = connectionString;
         Title = "Найти везде"; Width = 720; Height = 520;
         MinWidth = 520; MinHeight = 360; WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -267,13 +271,29 @@ public sealed class GlobalSearchWindow : Window
                 ct.ThrowIfCancellationRequested();
                 if (!CheckContext()) return;
                 if (_scopedNonce is { } nonce)
+                {
+                    cursor = SearchCursor;
+                    var live = _liveSearchCursor?.Invoke();
+                    if (live is not { IsPartial: false } || cursor is not { IsPartial: false })
+                        throw new System.Data.DBConcurrencyException("Снимок поиска недоступен.");
+                    if (live.IsCompletedContinuationOf(cursor)) cursor = live;
+                    else if (!cursor.IsCompletedContinuationOf(live))
+                        throw new System.Data.DBConcurrencyException("Изменилось поколение протокола поиска.");
                     (hits, cursor) = await SqlServerWorkspaceNavigation.SearchOwnedAsync(_connectionString, nonce, cursor, query, ct);
+                }
                 else
                     hits = await SqlServerWorkspaceNavigation.SearchAsync(_connectionString, query, ct);
             }
             finally { _searchGate.Release(); }
             if (_closed || !request.IsCurrent) return;
             if (!CheckContext()) return;
+            if (_scopedNonce is not null &&
+                (cursor is not { IsPartial: false } ||
+                 SearchCursor is not { IsPartial: false } previous ||
+                 _liveSearchCursor?.Invoke() is not { IsPartial: false } latest ||
+                 !cursor.IsCompletedContinuationOf(previous) ||
+                 !cursor.IsCompletedContinuationOf(latest)))
+                throw new System.Data.DBConcurrencyException("Снимок поиска устарел. Повторите поиск.");
             SearchCursor = cursor;
             _results.ItemsSource = hits;
             var view = CollectionViewSource.GetDefaultView(_results.ItemsSource);
@@ -299,6 +319,17 @@ public sealed class GlobalSearchWindow : Window
     {
         if (!CheckContext() || _searchRequest.IsPending || _delay.IsEnabled ||
             _results.SelectedItem is not SqlServerWorkspaceNavigation.SearchHit hit) return;
+        // The shell can observe a newer commit while the user is choosing a hit.
+        // Refresh through the existing request slot instead of opening a stale result.
+        if (_scopedNonce is not null &&
+            (SearchCursor is not { IsPartial: false } shown ||
+             _liveSearchCursor?.Invoke() is not { IsPartial: false } latest ||
+             !shown.IsCompletedContinuationOf(latest)))
+        {
+            _results.ItemsSource = null;
+            _ = SearchAsync();
+            return;
+        }
         SelectedResult = hit;
         DialogResult = true;
     }
@@ -330,7 +361,10 @@ public sealed class CatalogWindow : Window
     private readonly bool _writablePilot;
     private readonly string? _catalogNonce;
     private SqlWriteFeedCursor? _catalogCursor;
+    // History may observe a newer snapshot without refreshing the displayed page.
+    private SqlWriteFeedCursor? _catalogObservedCursor;
     private readonly Func<bool> _catalogRouteCurrent;
+    private readonly Func<SqlWriteFeedCursor?>? _liveCatalogCursor;
 
     private void InvalidatePage()
     {
@@ -345,11 +379,15 @@ public sealed class CatalogWindow : Window
     public CatalogWindow(string connectionString) : this(connectionString,null,null) { }
 
     internal CatalogWindow(string connectionString,string? ownedNonce,Func<bool>? routeCurrent,
-        SqlWriteFeedCursor? displayed = null)
+        SqlWriteFeedCursor? displayed = null, Func<SqlWriteFeedCursor?>? liveCatalogCursor = null)
     {
+        if (ownedNonce is not null && liveCatalogCursor is null)
+            throw new ArgumentNullException(nameof(liveCatalogCursor));
         _connectionString = connectionString;
         _catalogNonce=ownedNonce;
+        _liveCatalogCursor=liveCatalogCursor;
         _catalogCursor=displayed;
+        _catalogObservedCursor=displayed;
         _catalogRouteCurrent=routeCurrent ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));
         if(ownedNonce is not null) SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString,ownedNonce);
         var builder = new SqlConnectionStringBuilder(connectionString);
@@ -458,6 +496,14 @@ public sealed class CatalogWindow : Window
     private SqlServerWorkspaceNavigation.CatalogEntry? Selected =>
         _items.SelectedItem as SqlServerWorkspaceNavigation.CatalogEntry;
 
+    private SqlWriteFeedCursor RequireCatalogReadFloor(SqlWriteFeedCursor? retained)
+    {
+        var live = _liveCatalogCursor?.Invoke();
+        if (retained is null || live is null)
+            throw new System.Data.DBConcurrencyException("Снимок справочника недоступен.");
+        return SqlFeedSnapshot.RequireRecoveryBasis(retained,live)!;
+    }
+
     private async Task ReloadAsync()
     {
         if (_closed || _writing || !_catalogRouteCurrent()) return;
@@ -475,10 +521,15 @@ public sealed class CatalogWindow : Window
             IReadOnlyList<SqlServerWorkspaceNavigation.CatalogEntry> rows;
             if(_catalogNonce is { } nonce)
             {
+                var floor=RequireCatalogReadFloor(_catalogObservedCursor ?? _catalogCursor);
                 var result=await SqlServerWorkspaceNavigation.CatalogOwnedPageAsync(
-                    _connectionString,nonce,search,skip,201,_catalogCursor,token);
+                    _connectionString,nonce,search,skip,201,floor,token);
                 if(_closed || !request.IsCurrent || !_catalogRouteCurrent()) return;
-                _catalogCursor=result.Cursor;
+                if(result.Cursor.IsPartial ||
+                    (_catalogObservedCursor is { } observed && !result.Cursor.IsCompletedContinuationOf(observed)) ||
+                    !result.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor)))
+                    throw new System.Data.DBConcurrencyException("Снимок справочника устарел.");
+                _catalogObservedCursor=_catalogCursor=result.Cursor;
                 rows=result.Rows;
             }
             else
@@ -512,19 +563,35 @@ public sealed class CatalogWindow : Window
         _history.ItemsSource = null;
         if(_closed || _writing || !_catalogRouteCurrent() || Selected is not { } entry) return;
         var cursor=_catalogCursor;
+        var observed=_catalogObservedCursor;
+        var floor=observed ?? cursor;
         if(_catalogNonce is null ? string.IsNullOrWhiteSpace(_revision) : cursor is null) return;
         var id = entry.Id;
         var revision = _revision;
         using var request = _historyRequest.Begin();
         var token = request.Token;
         bool IsCurrent() => !_closed && !_writing && request.IsCurrent &&
-            _catalogRouteCurrent() && revision == _revision && ReferenceEquals(cursor,_catalogCursor) && ReferenceEquals(Selected,entry);
+            _catalogRouteCurrent() && revision == _revision && ReferenceEquals(cursor,_catalogCursor) &&
+            ReferenceEquals(observed,_catalogObservedCursor) && ReferenceEquals(Selected,entry);
         try
         {
-            var rows=_catalogNonce is { } nonce
-                ? await SqlServerWorkspaceNavigation.CatalogOwnedHistoryAsync(_connectionString,nonce,entry,cursor!,token)
-                : await Task.Run(()=>SqlServerWorkspaceNavigation.PriceHistory(_connectionString, id, revision, token), token);
-            if (IsCurrent()) _history.ItemsSource = rows;
+            if (_catalogNonce is { } nonce)
+            {
+                floor=RequireCatalogReadFloor(floor);
+                var result=await SqlServerWorkspaceNavigation.CatalogOwnedHistoryAsync(
+                    _connectionString,nonce,entry,floor,token);
+                if (!IsCurrent()) return;
+                if (!result.Cursor.IsCompletedContinuationOf(cursor!) ||
+                    !result.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor)))
+                    throw new System.Data.DBConcurrencyException("Снимок истории цен устарел.");
+                _catalogObservedCursor=result.Cursor;
+                _history.ItemsSource=result.Rows;
+            }
+            else
+            {
+                var rows=await Task.Run(()=>SqlServerWorkspaceNavigation.PriceHistory(_connectionString, id, revision, token), token);
+                if (IsCurrent()) _history.ItemsSource = rows;
+            }
         }
         catch (System.Data.DBConcurrencyException)
         {

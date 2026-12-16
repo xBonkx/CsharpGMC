@@ -15,70 +15,8 @@ internal static class SqlR66OwnedPairedNote
         int LeftObservedWriteConnections,int RightObservedWriteConnections,long StopwatchFrequency,WriteTransport[] WriteTransports);
     internal static Evidence Run(string initialCs,string nonce,SqlConnection seed,bool scoped)
     {
-        SqlWriteClientAdmission.RequireOwnedFixtureTarget(initialCs,nonce);
+        var targets=PrepareTargets(initialCs,nonce,seed,scoped,out _);
         var cs=new SqlConnectionStringBuilder(initialCs){Pooling=false}.ConnectionString;
-        using(var tx=seed.BeginTransaction(IsolationLevel.ReadCommitted))
-        {
-            SqlWriteClientAdmission.RequireOwnedFixture(seed,tx,nonce);
-            tx.Rollback();
-        }
-        var targets=Enumerable.Range(0,2).Select(i=>
-        {
-            var obj=SqlServerWorkspace.CreateObject(cs,new ObjectProperties("R66 isolated client "+i),SqlServerDatabase.Revision(seed));
-            var doc=SqlServerWorkspace.CreateEmptyContract(cs,obj,
-                new("kp","R66 isolated draft "+i,"13.12.2026","R66 "+i,null,null),SqlServerDatabase.Revision(seed));
-            var section=SqlServerDatabase.AddSection(cs,doc,"R66 exact rows",false,null,SqlServerDatabase.Revision(seed)).SystemId!.Value;
-            using var seedRows=new SqlCommand("""
-                ;WITH n AS(SELECT TOP(2500) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i
-                    FROM sys.all_objects a CROSS JOIN sys.all_objects b)
-                INSERT dbo.positions(system_id,name,qty,price,[order])
-                SELECT @system,N'Row '+CONVERT(nvarchar(16),i),2,17.5,i FROM n;
-                IF @@ROWCOUNT<>2500 THROW 51007,'Unexpected R66 fixture row count',1;
-                SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-                WHERE sy.contract_id=@doc AND p.system_id=@system AND p.parent_id IS NULL
-                    AND p.[order]=2500 AND p.name=N'Row 2500' AND DATALENGTH(p.note)=0;
-                """,seed);
-            seedRows.Parameters.Add("@system",SqlDbType.BigInt).Value=section;
-            seedRows.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
-            using var reader=seedRows.ExecuteReader();
-            if(!reader.Read()) throw new InvalidOperationException("R66 exact target missing.");
-            var position=SqlInteger.ReadInt64(reader,0);
-            if(position<=0 || reader.Read() || reader.NextResult()) throw new InvalidOperationException("R66 target is ambiguous.");
-            return new SqlR66PairedController.Target(doc,position);
-        }).ToArray();
-
-        if(scoped)
-        {
-            // Exact catalog name comes from the already admitted fresh fixture.
-            var catalog=seed.Database;
-            using(var master=new SqlConnection(new SqlConnectionStringBuilder(cs){InitialCatalog="master"}.ConnectionString))
-            {
-                master.Open();
-                using var enable=new SqlCommand("ALTER DATABASE ["+catalog+"] SET ALLOW_SNAPSHOT_ISOLATION ON; "+
-                    "ALTER DATABASE ["+catalog+"] SET CHANGE_TRACKING = ON (CHANGE_RETENTION=2 DAYS,AUTO_CLEANUP=ON);",master);
-                enable.ExecuteNonQuery();
-            }
-            using(var tx=seed.BeginTransaction(IsolationLevel.ReadCommitted))
-            {
-                SqlWriteClientAdmission.RequireOwnedFixture(seed,tx,nonce);
-                using var shape=new SqlCommand(SqlSchema32ReviewChecks.SyntheticShapeDdl,seed,tx);
-                shape.ExecuteNonQuery();
-                using var journal=new SqlCommand(SqlWriteProtocolSchema.JournalDdl+
-                    "\nALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;",seed,tx);
-                journal.ExecuteNonQuery();
-                tx.Commit();
-            }
-            _=SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs,nonce);
-            using var setup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
-            using var lockTx=setup.BeginTransaction(IsolationLevel.ReadCommitted);
-            SqlWriteClientAdmission.RequireOwnedFixture(setup,lockTx,nonce);
-            SqlWriteScopeLocks.Acquire(setup,lockTx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
-            using var admit=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 "+
-                "WHERE kind=@kind AND protocol_version=2 AND enabled=0;",setup,lockTx);
-            admit.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlSchema32NoteCommand.CommandKind;
-            if(admit.ExecuteNonQuery()!=1) throw new InvalidOperationException("R66 exact note adapter unavailable.");
-            lockTx.Commit();
-        }
         using var leases=new WriteConnections(seed.Database);
         var identity=Guid.ParseExact(nonce,"N");
         SqlR66PairedController.Client<object> Client(int index)
@@ -141,6 +79,209 @@ internal static class SqlR66OwnedPairedNote
         var observed=leases.RequireDistinct();
         return new("gmc-s01-owned-two-note-probe-v2",scoped?"scoped":"legacy",2,pairs,31,31,
             Stopwatch.Frequency,observed);
+    }
+
+    // Shared fresh synthetic seed; preparation is not a strict functional test.
+    internal static SqlR66PairedController.Target[] PrepareTargets(string initialCs,string nonce,SqlConnection seed,bool scoped,out Guid epoch, bool strictFullAccess = false)
+    {
+        if (strictFullAccess && !scoped) throw new InvalidOperationException("Full diagnostics requires owned scoped fixture.");
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(initialCs,nonce);
+        var cs=new SqlConnectionStringBuilder(initialCs){Pooling=false}.ConnectionString;
+        using(var tx=seed.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(seed,tx,nonce);
+            tx.Rollback();
+        }
+        var targets=Enumerable.Range(0,2).Select(i=>
+        {
+            var obj=SqlServerWorkspace.CreateObject(cs,new ObjectProperties("R66 isolated client "+i),SqlServerDatabase.Revision(seed));
+            var doc=SqlServerWorkspace.CreateEmptyContract(cs,obj,
+                new("kp","R66 isolated draft "+i,"13.12.2026","R66 "+i,null,null),SqlServerDatabase.Revision(seed));
+            var section=SqlServerDatabase.AddSection(cs,doc,"R66 exact rows",false,null,SqlServerDatabase.Revision(seed)).SystemId!.Value;
+            using var seedRows=new SqlCommand("""
+                ;WITH n AS(SELECT TOP(2500) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i
+                    FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+                INSERT dbo.positions(system_id,name,qty,price,[order])
+                SELECT @system,N'Row '+CONVERT(nvarchar(16),i),2,17.5,i FROM n;
+                IF @@ROWCOUNT<>2500 THROW 51007,'Unexpected R66 fixture row count',1;
+                SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@doc AND p.system_id=@system AND p.parent_id IS NULL
+                    AND p.[order]=2500 AND p.name=N'Row 2500' AND DATALENGTH(p.note)=0;
+                """,seed);
+            seedRows.Parameters.Add("@system",SqlDbType.BigInt).Value=section;
+            seedRows.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
+            using var reader=seedRows.ExecuteReader();
+            if(!reader.Read()) throw new InvalidOperationException("R66 exact target missing.");
+            var position=SqlInteger.ReadInt64(reader,0);
+            if(position<=0 || reader.Read() || reader.NextResult()) throw new InvalidOperationException("R66 target is ambiguous.");
+            return new SqlR66PairedController.Target(doc,position);
+        }).ToArray();
+
+        // Separate small manual scenarios; keep the two 2500-row KP probes intact.
+        // Only the fresh isolated diagnostic package gets these extra documents.
+        long[] manualDocs = [];
+        if (strictFullAccess)
+        {
+            manualDocs = Enumerable.Range(0, 3).Select(i =>
+            {
+                var obj = SqlServerWorkspace.CreateObject(cs,
+                    new ObjectProperties(i == 0 ? "S01: договор и КС" : i == 1 ? "S01: договор и этапы" : "S01: КП и распределение этапов"),
+                    SqlServerDatabase.Revision(seed));
+                var doc = SqlServerWorkspace.CreateEmptyContract(cs, obj,
+                    new("kp", "S01-DIAG-" + (i + 1), "16.12.2026", "Вентиляция и монтаж", null, null),
+                    SqlServerDatabase.Revision(seed));
+                var section = SqlServerDatabase.AddSection(cs, doc, "Вентиляция", false, null,
+                    SqlServerDatabase.Revision(seed)).SystemId!.Value;
+                using var rows = new SqlCommand("""
+                    INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@system,N'Воздуховод',10,1750,500,0),
+                          (@system,N'Клапан',4,2500,750,1),
+                          (@system,N'Решётка',6,900,250,2);
+                    """, seed);
+                rows.Parameters.Add("@system", SqlDbType.BigInt).Value = section;
+                if (rows.ExecuteNonQuery() != 3) throw new InvalidOperationException("Manual diagnostic rows missing.");
+                return Convert.ToInt64(doc, CultureInfo.InvariantCulture);
+            }).ToArray();
+        }
+
+        epoch = Guid.Empty;
+        if(scoped)
+        {
+            // Exact catalog name comes from the already admitted fresh fixture.
+            var catalog=seed.Database;
+            using(var master=new SqlConnection(new SqlConnectionStringBuilder(cs){InitialCatalog="master"}.ConnectionString))
+            {
+                master.Open();
+                using var enable=new SqlCommand("ALTER DATABASE ["+catalog+"] SET ALLOW_SNAPSHOT_ISOLATION ON; "+
+                    "ALTER DATABASE ["+catalog+"] SET CHANGE_TRACKING = ON (CHANGE_RETENTION=2 DAYS,AUTO_CLEANUP=ON);",master);
+                enable.ExecuteNonQuery();
+            }
+            using(var tx=seed.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(seed,tx,nonce);
+                using var shape=new SqlCommand(SqlSchema32ReviewChecks.SyntheticShapeDdl,seed,tx);
+                shape.ExecuteNonQuery();
+                if (strictFullAccess) SeedStrictManualDocuments(seed, tx, manualDocs);
+                using var journal=new SqlCommand(SqlWriteProtocolSchema.JournalDdl+
+                    "\nALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;",seed,tx);
+                journal.ExecuteNonQuery();
+                tx.Commit();
+            }
+            epoch = strictFullAccess
+                ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32SystemCreateFixture(cs, nonce)
+                : SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs,nonce);
+            using var setup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var lockTx=setup.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(setup,lockTx,nonce);
+            SqlWriteScopeLocks.Acquire(setup,lockTx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            if (strictFullAccess)
+            {
+                // Only fresh strict-package provisioning reaches this branch. Keep
+                // normal R66 probes and the shared installer disabled-by-default.
+                var kinds = SqlWriteProtocolAdmission.Fixture32Kinds
+                    .Append(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind)
+                    .Append(SqlSectionCreateCommand.FixtureKind).ToArray();
+                using var verify = new SqlCommand { Connection = setup, Transaction = lockTx };
+                verify.CommandText = "SELECT CASE WHEN " +
+                    SqlWriteProtocolAdmission.BindAdapterManifest(verify, kinds, requireDisabled: true) +
+                    " THEN 1 ELSE 0 END;";
+                if (!Equals(verify.ExecuteScalar(), 1))
+                    throw new InvalidOperationException("Fresh exact disabled adapter manifest required.");
+                using var admit = new SqlCommand(
+                    "UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE protocol_version=2 AND enabled=0;", setup, lockTx);
+                if (admit.ExecuteNonQuery() != kinds.Length)
+                    throw new InvalidOperationException("Incomplete strict diagnostic adapter enablement.");
+                using var confirmed = new SqlCommand(
+                    "SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1;", setup, lockTx);
+                if (!Equals(confirmed.ExecuteScalar(), kinds.Length))
+                    throw new InvalidOperationException("Incomplete strict diagnostic adapter proof.");
+            }
+            else
+            {
+                using var admit=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 "+
+                    "WHERE kind=@kind AND protocol_version=2 AND enabled=0;",setup,lockTx);
+                admit.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlSchema32NoteCommand.CommandKind;
+                if(admit.ExecuteNonQuery()!=1) throw new InvalidOperationException("R66 exact note adapter unavailable.");
+            }
+            lockTx.Commit();
+        }
+        return targets;
+    }
+
+    // Existing schema32 rehearsal uses the same legal mapping, procurement and stage source
+    // columns. This is data preparation before guards, not a bypass for functional operations.
+    private static void SeedStrictManualDocuments(SqlConnection connection, SqlTransaction tx, long[] docs)
+    {
+        if (docs.Length != 3 || docs.Distinct().Count() != 3) throw new InvalidOperationException("Exact manual fixture identities required.");
+        using var command = new SqlCommand("""
+            INSERT dbo.agreements(object_id,number,subject)
+                SELECT object_id,number,N'Синтетический договор' FROM dbo.contracts WHERE id IN (@ks,@main);
+            IF @@ROWCOUNT<>2 THROW 51007,'Missing manual agreements',1;
+            UPDATE c SET kind=N'main',agreement_id=g.id,smr_mode=N'sum'
+                FROM dbo.contracts c JOIN dbo.agreements g ON g.object_id=c.object_id AND g.number=c.number
+                WHERE c.id IN (@ks,@main);
+            IF @@ROWCOUNT<>2 THROW 51007,'Missing manual contracts',1;
+            INSERT dbo.agreement_migration_links(document_id,agreement_id)
+                SELECT id,agreement_id FROM dbo.contracts WHERE id IN (@ks,@main);
+            INSERT dbo.procurement(position_id,stage)
+                SELECT p.id,N'plan' FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+                WHERE s.contract_id IN (@ks,@main);
+            IF @@ROWCOUNT<>6 THROW 51007,'Missing manual procurement rows',1;
+            INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                VALUES(@ks,N'1',CONVERT(date,'20261130'),CONVERT(date,'20261101'),CONVERT(date,'20261130'),1),
+                      (@ks,N'2',CONVERT(date,'20261216'),CONVERT(date,'20261201'),CONVERT(date,'20261216'),0);
+            INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                SELECT a.id,p.id,1,p.price,COALESCE(p.work_price,0)
+                FROM dbo.acts a JOIN dbo.systems s ON s.contract_id=a.contract_id
+                JOIN dbo.positions p ON p.system_id=s.id WHERE a.contract_id=@ks;
+            IF @@ROWCOUNT<>6 THROW 51007,'Missing manual act lines',1;
+            DECLARE @obj bigint=(SELECT object_id FROM dbo.contracts WHERE id=@main);
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,stage_of,stage_no,stage_sum)
+                VALUES(@obj,N'kp',N'Этап 1',N'',N'',N'',22,0,0,N'',N'',1,
+                SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',NULL,N'',@main,1,NULL);
+            DECLARE @stage bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            DECLARE @sourceSystem bigint=(SELECT id FROM dbo.systems WHERE contract_id=@main);
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                VALUES(@stage,N'Вентиляция',0,N'',N'',@sourceSystem);
+            DECLARE @stageSystem bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
+                SELECT @stageSystem,name,qty/2,price,work_price,[order],id FROM dbo.positions WHERE system_id=@sourceSystem;
+            IF @@ROWCOUNT<>3 THROW 51007,'Missing manual stage rows',1;
+            -- Full independent KP: the owned allocation screen requires a KP
+            -- parent without a legal agreement, not the legal contract above.
+            DECLARE @kpObject bigint=(SELECT object_id FROM dbo.contracts WHERE id=@kp);
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,stage_of,stage_no,stage_sum)
+                VALUES(@kpObject,N'kp',N'Этап КП 1',N'',N'',N'',22,0,0,N'',N'',1,
+                SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',NULL,N'',@kp,1,NULL);
+            DECLARE @kpStage bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            DECLARE @kpSystem bigint=(SELECT id FROM dbo.systems WHERE contract_id=@kp);
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                VALUES(@kpStage,N'Вентиляция',0,N'',N'',@kpSystem);
+            DECLARE @kpStageSystem bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
+                SELECT @kpStageSystem,name,qty/2,price,work_price,[order],id FROM dbo.positions WHERE system_id=@kpSystem;
+            IF @@ROWCOUNT<>3 THROW 51007,'Missing KP stage allocations',1;
+            DECLARE @ksObject bigint=(SELECT object_id FROM dbo.contracts WHERE id=@ks);
+            INSERT dbo.shipments(object_id,number,[date],recipient,issued_by)
+                VALUES(@ksObject,N'S01-ISSUE-1',CONVERT(date,'20261216'),N'Тестовый монтажник',N'Тестовый кладовщик');
+            DECLARE @shipment bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.shipment_lines(shipment_id,position_id,qty)
+                SELECT @shipment,p.id,1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@ks;
+            IF @@ROWCOUNT<>3 THROW 51007,'Missing diagnostic shipment lines',1;
+            INSERT dbo.movements(position_id,kind,[date],qty,doc)
+                SELECT p.id,N'in',CONVERT(date,'20261215'),p.qty,N'S01-RECEIPT-1'
+                FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@ks;
+            IF @@ROWCOUNT<>3 THROW 51007,'Missing diagnostic receipt movements',1;
+            """, connection, tx);
+        command.Parameters.Add("@ks", SqlDbType.BigInt).Value = docs[0];
+        command.Parameters.Add("@main", SqlDbType.BigInt).Value = docs[1];
+        command.Parameters.Add("@kp", SqlDbType.BigInt).Value = docs[2];
+        command.ExecuteNonQuery();
     }
 
     private sealed class WriteConnections : IObserver<DiagnosticListener>,IObserver<KeyValuePair<string,object?>>,IDisposable

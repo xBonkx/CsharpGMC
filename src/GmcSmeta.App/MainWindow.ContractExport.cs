@@ -12,7 +12,8 @@ public partial class MainWindow
 {
     private sealed record KpSnapshot(EstimateDocument Estimate, DocRow Header,
         IReadOnlyDictionary<int, decimal> SystemSmr, SqlServerKpRequisites.Values Requisites,
-        decimal SmrPercent, bool ManualNumbering, SqlWriteFeedCursor? Cursor = null);
+        decimal SmrPercent, bool ManualNumbering, SqlWriteFeedCursor? Cursor = null,
+        IReadOnlySet<string>? ReadKinds = null);
 
     private bool _kpExportInProgress;
 
@@ -93,11 +94,26 @@ public partial class MainWindow
             : SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, token) =>
             {
                 var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
-                return ReadKpPrintProjection(conn, expected.Id, tx, token) with { Cursor = cursor };
+                return ReadKpPrintProjection(conn, expected.Id, tx, token) with
+                { Cursor = cursor, ReadKinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token) };
             }, CancellationToken.None);
         if (!Equals(DocumentMetadata(expected), DocumentMetadata(snapshot.Header)))
             throw new InvalidOperationException("Реквизиты документа изменились. Обновите список перед экспортом.");
         return snapshot;
+    }
+
+    // Check the actual rendered report snapshot after the worker finishes,
+    // not the shell cursor observed before the file dialog.
+    internal static async Task RequireOwnedKpExportCurrentAsync(string connectionString, string nonce,
+        SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds, CancellationToken token)
+    {
+        if (cursor is not { IsPartial: false } || kinds is null)
+            throw new SqlWriteDependencyException("Нет полного снимка экспорта КП.");
+        var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+            SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                probeCursor: cursor, probeKinds: kinds), token).ConfigureAwait(false);
+        if (!checkpoint.Unchanged || checkpoint.HistoryLost)
+            throw new SqlWriteDependencyException("Данные сметы изменились. Обновите документ и повторите экспорт.");
     }
 
     /// <summary>Экспорт КП из редактора сметы (btn_export: «Сохранить в Excel / PDF»).</summary>
@@ -125,6 +141,9 @@ public partial class MainWindow
         var mode = CurrentMode;
         var page = PageHost.Content;
         SqlWriteFeedCursor? renderedCursor = null;
+        IReadOnlySet<string>? renderedKinds = null;
+        Task RequireFresh(CancellationToken token) =>
+            RequireOwnedKpExportCurrentAsync(connectionString, nonce!, renderedCursor, renderedKinds, token);
         bool IsCurrent()
         {
             if (!DocumentFileRouteCurrent(route) || mode != CurrentMode ||
@@ -160,6 +179,7 @@ public partial class MainWindow
                 {
                     var snapshot = LoadKpPrintData(connectionString, doc, expectedRevision, nonce, displayed);
                     renderedCursor = snapshot.Cursor;
+                    renderedKinds = snapshot.ReadKinds;
                     var effectivePositional = positional ||
                         (!internalPrices && snapshot.Estimate.SmrMode == "pos");
                     if (positional && snapshot.Estimate.SmrMode != "pos")
@@ -168,7 +188,7 @@ public partial class MainWindow
                         internalPrices, effectivePositional, vatLine,
                         requisites: snapshot.Requisites, manualNumbering: snapshot.ManualNumbering,
                         smrBySystem: snapshot.SystemSmr);
-                }, IsCurrent);
+                }, IsCurrent, nonce is null ? null : RequireFresh);
             }
             else
             {
@@ -176,6 +196,7 @@ public partial class MainWindow
                 {
                     var snapshot = LoadKpPrintData(connectionString, doc, expectedRevision, nonce, displayed);
                     renderedCursor = snapshot.Cursor;
+                    renderedKinds = snapshot.ReadKinds;
                     var effectivePositional = positional ||
                         (!internalPrices && snapshot.Estimate.SmrMode == "pos");
                     if (positional && snapshot.Estimate.SmrMode != "pos")
@@ -184,7 +205,7 @@ public partial class MainWindow
                         internalPrices, effectivePositional, snapshot.SystemSmr,
                         vatLine: vatLine, requisites: snapshot.Requisites,
                         smrPercent: snapshot.SmrPercent, manualNumbering: snapshot.ManualNumbering);
-                }, CancellationToken.None, IsCurrent);
+                }, CancellationToken.None, IsCurrent, nonce is null ? null : RequireFresh);
             }
         }
         catch (Exception ex)

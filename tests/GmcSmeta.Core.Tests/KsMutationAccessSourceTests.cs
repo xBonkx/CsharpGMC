@@ -225,6 +225,12 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("current.Forms.SequenceEqual(ReadCreationForms(conn,tx,current.AgreementId,after))",lifecycle[peerAfter..]);
         Assert.Contains("new(SqlWriteEntity.Tag,form.Evidence.Id,SqlWriteScopeRole.Identity)",lifecycle);
         Assert.Contains("if(forms.Count!=0) digest=SqlActSignatureCommand.Digest",lifecycle);
+        var executor=Source("Db/SqlWriteExecutor.cs", "GmcSmeta.Core");
+        var dispatch=executor.IndexOf("SqlActLifecycleCommand { IsCreation: true } actCreation",StringComparison.Ordinal);
+        var terminal=executor.IndexOf("actCreation.ApplyAndRecordCreation(conn, tx, intent)",StringComparison.Ordinal);
+        var fallback=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        Assert.True(dispatch>=0 && terminal>dispatch && fallback>terminal);
+        Assert.Contains("if(!IsCreation) throw new InvalidOperationException",lifecycle);
         var receiptId=lifecycle.IndexOf("internal long ReadReceiptCreatedId",StringComparison.Ordinal);
         var confirmedId=lifecycle.IndexOf("internal Task<long> ReadConfirmedCreatedIdAsync",StringComparison.Ordinal);
         var requireIntent=lifecycle.IndexOf("private void RequireIntent",StringComparison.Ordinal);

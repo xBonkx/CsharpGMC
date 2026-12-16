@@ -30,13 +30,18 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("SqlServerKpRequisites.Read(conn, contractId, transaction, token)", source);
         Assert.Contains("CaptureDocumentFileRoute(connectionString)", source);
         Assert.Contains("route.Cursor", source);
-        Assert.Contains("with { Cursor = cursor }", source);
+        Assert.Contains("{ Cursor = cursor, ReadKinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token) }", source);
         Assert.Contains("live?.IsCompletedContinuationOf(displayed) != true", source);
         Assert.Contains("renderedCursor.IsCompletedContinuationOf(live)", source);
         Assert.Contains("ReferenceEquals(page, PageHost.Content)", source);
-        Assert.Contains("}, IsCurrent);", source);
-        Assert.Contains("}, CancellationToken.None, IsCurrent);", source);
+        Assert.Contains("}, IsCurrent, nonce is null ? null : RequireFresh);", source);
+        Assert.Contains("}, CancellationToken.None, IsCurrent, nonce is null ? null : RequireFresh);", source);
         Assert.Equal(2, source.Split("renderedCursor = snapshot.Cursor;").Length - 1);
+        Assert.Equal(2, source.Split("renderedKinds = snapshot.ReadKinds;").Length - 1);
+        Assert.Contains("RequireOwnedKpExportCurrentAsync(connectionString, nonce!, renderedCursor, renderedKinds, token)", source);
+        Assert.Contains("probeCursor: cursor, probeKinds: kinds", source);
+        Assert.Contains("if (!checkpoint.Unchanged || checkpoint.HistoryLost)", source);
+        Assert.Contains("if (cursor is not { IsPartial: false } || kinds is null)", source);
         var projection = source[source.IndexOf("private static KpSnapshot ReadKpPrintProjection", StringComparison.Ordinal)..
             source.IndexOf("private static KpSnapshot LoadKpPrintData(string connectionString, DocRow", StringComparison.Ordinal)];
         Assert.DoesNotContain("SqlServerDatabase.Revision", projection);
@@ -61,8 +66,8 @@ public sealed class ScopedExportSourceTests
             route.IndexOf("// Python kp_export._default_file", StringComparison.Ordinal)];
         Assert.Contains("editorOwnerCurrent?.Invoke() == false", guard);
         Assert.Contains("renderedCursor.IsCompletedContinuationOf(live)", guard);
-        Assert.Contains("}, IsCurrent);", route);
-        Assert.Contains("}, CancellationToken.None, IsCurrent);", route);
+        Assert.Contains("}, IsCurrent, nonce is null ? null : RequireFresh);", route);
+        Assert.Contains("}, CancellationToken.None, IsCurrent, nonce is null ? null : RequireFresh);", route);
 
         var save = Source("ContractDocumentSave.cs");
         Assert.Contains("if (path is null || cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false)", save);
@@ -70,6 +75,11 @@ public sealed class ScopedExportSourceTests
         var staged = save[save.IndexOf("prepared = await Task.Run", StringComparison.Ordinal)..
             save.IndexOf("prepared.Publish()", StringComparison.Ordinal)];
         Assert.Contains("if (cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false) return false;", staged);
+        var proof = staged.IndexOf("await requireFresh(cancellationToken);", StringComparison.Ordinal);
+        var lastCheck = staged.LastIndexOf("if (cancellationToken.IsCancellationRequested || isCurrent?.Invoke() == false) return false;", StringComparison.Ordinal);
+        Assert.True(proof >= 0 && lastCheck > proof);
+        Assert.DoesNotContain("await ", staged[lastCheck..]);
+        Assert.DoesNotContain("Task.Run", staged[lastCheck..]);
     }
 
     [Fact]
@@ -121,7 +131,7 @@ public sealed class ScopedExportSourceTests
         foreach (var route in new[] { control, shop })
         {
             Assert.Contains("if (!await PublishBuyReportAsync(", route);
-            Assert.Contains("nonce is null ? null : IsCurrent)) return;", route);
+            Assert.Contains("nonce is null ? null : IsCurrent, _connectionString, nonce,", route);
             Assert.Contains("visit == _controlExportVisibilityGeneration", route);
             Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot)", route);
             Assert.Contains("ReferenceEquals(observed, _scopedBuyHistoryCursor)", route);
@@ -129,14 +139,50 @@ public sealed class ScopedExportSourceTests
         }
         Assert.Contains("selectionVersion == _scopedBuySelectionVersion", shop);
         var helper = source[helperStart..helperEnd];
-        Assert.Contains("if (isCurrent is null)", helper);
+        Assert.Contains("if (nonce is null)", helper);
+        Assert.Contains("if (isCurrent is null) throw", helper);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Write(destination, render));", helper);
         var stage = helper.IndexOf("using var prepared = await Task.Run(() => ExportFilePublication.Stage(destination, render));", StringComparison.Ordinal);
         var check = helper.IndexOf("if (!isCurrent()) return false;", StringComparison.Ordinal);
+        var freshness = helper.IndexOf("await ProcurementRequestPlanner.RequireOwnedReportCurrentAsync(connectionString, nonce, cursor, kinds);", StringComparison.Ordinal);
+        var finalCheck = helper.IndexOf("if (!isCurrent()) return false;", check + 1, StringComparison.Ordinal);
         var publish = helper.IndexOf("prepared.Publish();", StringComparison.Ordinal);
-        Assert.True(stage >= 0 && check > stage && publish > check);
-        Assert.DoesNotContain("await ", helper[check..publish]);
-        Assert.DoesNotContain("Task.Run", helper[check..]);
+        Assert.True(stage >= 0 && check > stage && freshness > check && finalCheck > freshness && publish > finalCheck);
+        Assert.DoesNotContain("await ", helper[finalCheck..publish]);
+        Assert.DoesNotContain("Task.Run", helper[finalCheck..]);
+        Assert.Contains("snapshot.ReadCursor, snapshot.ReadKinds", control);
+        Assert.Contains("cursor: report.ReadCursor, kinds: report.ReadKinds", shop);
+        Assert.Contains("snapshot.cursor, snapshot.kinds", shop);
+        Assert.Contains("ReadCursor = report.ReadCursor, ReadKinds = report.ReadKinds", Source("ProcurementControlExport.cs"));
+    }
+
+    [Fact]
+    public async Task ProcurementFreshnessRequiresCompleteReportBasisBeforeConnecting()
+    {
+        await Assert.ThrowsAsync<SqlWriteDependencyException>(() =>
+            ProcurementRequestPlanner.RequireOwnedReportCurrentAsync("invalid", "invalid", null, null));
+    }
+
+    [Fact]
+    public void ShipmentExportProvesRenderedSnapshotAndRetainsOwnerInBothFormats()
+    {
+        var source = Source("ShipmentsPane.xaml.cs");
+        var export = source[source.IndexOf("private async Task ExportShipmentAsync", StringComparison.Ordinal)..];
+        Assert.Contains("return rendered = SqlServerShipmentPrintData.ReadOwnedOnWorker", export);
+        Assert.Contains("rendered?.ReadCursor, rendered?.ReadKinds, token", export);
+        Assert.Contains("visit == _receiptVisibilityGeneration && selection == _shipmentSelectionGeneration", export);
+        Assert.Contains("ReferenceEquals(basis, _objectSnapshot)", export);
+        Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor)", export);
+        Assert.Equal(2, export.Split("requireFresh: nonce is null ? null : RequireFresh").Length - 1);
+        Assert.Contains("SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision)", export);
+        Assert.Contains("if (saved && CurrentExport())", export);
+    }
+
+    [Fact]
+    public async Task ShipmentFreshnessRequiresCompletePrintBasisBeforeConnecting()
+    {
+        await Assert.ThrowsAsync<SqlWriteDependencyException>(() =>
+            SqlServerShipmentPrintData.RequireOwnedPrintCurrentAsync("invalid", "invalid", null, null));
     }
 
     [Fact]
@@ -144,6 +190,59 @@ public sealed class ScopedExportSourceTests
     {
         Assert.Contains("_summaryExcelCancellation?.Cancel();", Source("EstimateView.xaml.cs"));
         Assert.Contains("_summaryExcelCancellation?.Cancel();", Source("EstimateView.CostSummary.cs"));
+    }
+
+    [Fact]
+    public void SummaryExportUsesExactPublishedObservationAndSharedFileProof()
+    {
+        var source = Source("EstimateView.SummaryExcel.cs");
+        var export = source[source.IndexOf("internal async void SummaryExcel_Click", StringComparison.Ordinal)..
+            source.IndexOf("internal static class SummaryDisplayedExcel", StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(cursor, _summaryFeedBasis)", export);
+        Assert.Contains("observed.IsCompletedContinuationOf(cursor)", export);
+        Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved)", export);
+        Assert.Contains("ReferenceEquals(kinds, _summaryFeedKinds)", export);
+        Assert.Contains("ReferenceEquals(amounts?.Data, data)", export);
+        Assert.Contains("ReferenceEquals(rows, SummaryGrid?.ItemsSource)", export);
+        Assert.Contains("visit == _summaryFeedVisit && load == _summaryLoadVersion", export);
+        Assert.Contains("SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)", export);
+        Assert.Contains("_summaryDeferredRows is null && !HasGridEdit(SummaryGrid)", export);
+        Assert.Contains("probeCursor: observed, probeKinds: kinds", export);
+        Assert.Contains("if (!checkpoint.Unchanged || checkpoint.HistoryLost)", export);
+        Assert.Contains("isCurrent: nonce is null ? null : CurrentExport", export);
+        Assert.Contains("requireFresh: nonce is null ? null : RequireFresh", export);
+        Assert.Contains("_scopedEstimatePollCancellation?.Cancel();", export);
+        Assert.Contains("_summaryExcelCancellation is null && !_summarySearchProjection.IsPending",
+            Source("EstimateView.ScopedSummaryFeed.cs"));
+        Assert.DoesNotContain("SqlServerDatabase.Revision", export);
+        Assert.DoesNotContain("SqlServerCostSummary.Summary(", export);
+    }
+
+    [Fact]
+    public void MaterialsExportUsesPublishedSnapshotAndSharedFileProof()
+    {
+        var source = Source("EstimateView.Materials.cs");
+        var export = source[source.IndexOf("private async void MaterialsExport_Click", StringComparison.Ordinal)..
+            source.IndexOf("private async void MatTileTrans_Click", StringComparison.Ordinal)];
+        Assert.Contains("ScopedEstimateReady(document) && CanTransferDocument", export);
+        Assert.Contains("ReferenceEquals(cursor, _materialsFeedBasis)", export);
+        Assert.Contains("observed.IsCompletedContinuationOf(cursor)", export);
+        Assert.Contains("ReferenceEquals(observed, _materialsFeedObserved)", export);
+        Assert.Contains("ReferenceEquals(kinds, _materialsFeedKinds)", export);
+        Assert.Contains("ReferenceEquals(displayedRows, MaterialsGrid?.ItemsSource) && filter == ExportFilter()", export);
+        Assert.Contains("visit == _materialsFeedVisit && load == _materialsLoadVersion", export);
+        Assert.Contains("order == _materialsOrderVersion && mode == _materialsMode && sort == _materialsSort", export);
+        Assert.Contains("!_materialsSearchProjection.IsPending && !HasGridEdit(MaterialsGrid)", export);
+        Assert.Contains("visibleRows.Filter(filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, export: true)", export);
+        Assert.Contains("probeCursor: observed, probeKinds: kinds", export);
+        Assert.Contains("if (!checkpoint.Unchanged || checkpoint.HistoryLost)", export);
+        Assert.Contains("isCurrent: nonce is null ? null : CurrentExport", export);
+        Assert.Contains("requireFresh: nonce is null ? null : RequireFresh", export);
+        Assert.Contains("ReferenceEquals(_scopedEstimatePollOwner, MaterialsPanel)", export);
+        Assert.Contains("_materialsExcelCancellation?.Cancel();", source);
+        Assert.Contains("_materialsExcelCancellation is null && !_materialsLoading", Source("EstimateView.ScopedMaterialsFeed.cs"));
+        Assert.DoesNotContain("SqlServerDatabase.Revision", export);
+        Assert.DoesNotContain("SqlServerCostSummary.MaterialsDataInSnapshot", export);
     }
 
     [Fact]
@@ -159,6 +258,7 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("probeCursor: cursor, probeKinds: kinds", source);
         Assert.Contains("connection == _connectionString && contract == _contractId", source);
         Assert.Contains("nonce is not null", source[stage..probe]);
+        Assert.Matches(@"if \(nonce is null\)\s*await Task\.Run\(prepared\.Publish\);\s*else\s*prepared\.Publish\(\);", source[recheck..]);
         Assert.DoesNotContain("SqlServerDatabase.Revision", source);
     }
 

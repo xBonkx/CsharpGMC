@@ -1,8 +1,11 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using ClosedXML.Excel;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -19,6 +22,44 @@ public partial class EstimateView
             SetStatus("Обновите сводную перед выгрузкой.", true);
             return;
         }
+        var nonce = _scopedReadNonce;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        var document = _estimate;
+        var cursor = _scopedSummaryCursor;
+        var owner = _scopedCursor;
+        var observed = _summaryFeedObserved;
+        var kinds = _summaryFeedKinds;
+        var data = _costSummaryData;
+        var amounts = _summaryPublishedAmounts;
+        var visit = _summaryFeedVisit;
+        var load = _summaryLoadVersion;
+        var viewGeneration = _summaryViewRestoreGeneration;
+        var options = nonce is null ? null : CaptureSummaryProjectionOptions();
+        bool CurrentOwnedBasis() =>
+            nonce is not null && nonce == _scopedReadNonce && IsLoaded && IsVisible &&
+            _visibleEstimateMode == "summary" && SummarySnapshotReady && !_summaryCellWorkerActive &&
+            !_summarySearchProjection.IsPending && !_summaryProjection.IsPending &&
+            _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) &&
+            GridEditInteraction.EditingCellContent(SummaryGrid) is null &&
+            contract == _contractId && connection == _sqlConnectionString &&
+            visit == _summaryFeedVisit && load == _summaryLoadVersion &&
+            viewGeneration == _summaryViewRestoreGeneration &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(data, _costSummaryData) &&
+            data is not null && ReferenceEquals(amounts?.Data, data) &&
+            ReferenceEquals(amounts, _summaryPublishedAmounts) &&
+            ReferenceEquals(rows, SummaryGrid?.ItemsSource) &&
+            cursor is { IsPartial: false } && ReferenceEquals(cursor, _scopedSummaryCursor) &&
+            ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(cursor, _summaryFeedBasis) &&
+            observed is { IsPartial: false } && observed.IsCompletedContinuationOf(cursor) &&
+            ReferenceEquals(observed, _summaryFeedObserved) && kinds is not null &&
+            ReferenceEquals(kinds, _summaryFeedKinds) && options is not null &&
+            SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options);
+        if (nonce is not null && !CurrentOwnedBasis())
+        {
+            SetStatus("Обновите сводную перед выгрузкой.", true);
+            return;
+        }
         // Capture the displayed report before the modal save dialog. A later
         // refresh cannot mix rows, totals or title from a different view.
         var snapshot = rows.Select(row => row with { MemberIds = row.MemberIds.ToArray() }).ToArray();
@@ -26,11 +67,29 @@ public partial class EstimateView
         using var cancellation = new CancellationTokenSource();
         _summaryExcelCancellation = cancellation;
         var token = cancellation.Token;
+        // The retained observation has already proved the displayed basis
+        // unchanged. Probe from that exact observation, not a newer owner.
+        async Task RequireFresh(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (nonce is null || observed is not { IsPartial: false } || kinds is null)
+                throw new SqlWriteDependencyException("Нет полного снимка экспорта сводной.");
+            var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, inner) =>
+                SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, inner,
+                    probeCursor: observed, probeKinds: kinds), ct);
+            if (!checkpoint.Unchanged || checkpoint.HistoryLost)
+                throw new SqlWriteDependencyException("Сводная изменилась. Обновите её и повторите выгрузку.");
+        }
+        bool CurrentExport() => !token.IsCancellationRequested && CurrentOwnedBasis();
+        if (nonce is not null && ReferenceEquals(_scopedEstimatePollOwner, SummaryPanel))
+            _scopedEstimatePollCancellation?.Cancel();
         if (SummaryExcelButton is { } button) button.IsEnabled = false;
         try
         {
             await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), title,
-                () => SummaryDisplayedExcel.Create(snapshot, token), token);
+                () => SummaryDisplayedExcel.Create(snapshot, token), token,
+                isCurrent: nonce is null ? null : CurrentExport,
+                requireFresh: nonce is null ? null : RequireFresh);
         }
         finally
         {

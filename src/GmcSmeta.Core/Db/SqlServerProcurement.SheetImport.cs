@@ -22,7 +22,12 @@ public static partial class SqlServerProcurement
     public sealed record SheetCandidate(
         long Id, string System, string Name, string Unit, decimal Quantity, bool Linked,
         long? SupplierId, string Supplier, string Stage, string OrderRef, string InvoiceRef,
-        decimal? CostPrice, DateTime? DueDate, string Replacement, string Note);
+        decimal? CostPrice, DateTime? DueDate, string Replacement, string Note)
+    {
+        // Only the owned snapshot needs this exact collateral value to
+        // distinguish an already-correct source from a legacy shop transition.
+        internal string? NativeSource { get; init; }
+    }
 
     public sealed record SheetDecision(int RowNumber, long? PositionId, string State, string Reason)
     {
@@ -54,6 +59,14 @@ public static partial class SqlServerProcurement
     // Keep exact existing spelling, whitespace and case when normalized values agree.
     public static string FillSheetText(string existing, string proposed) =>
         string.IsNullOrWhiteSpace(existing) ? proposed.Trim() : existing;
+
+    private static string SheetStage(string existing, string proposed) =>
+        FillSheetText(existing, string.IsNullOrWhiteSpace(proposed) ? "" : NormalizeStage(proposed));
+
+    private static string SheetSource(string stage, string supplier) =>
+        stage is "shop_queued" or "shop_work" ||
+        (!string.IsNullOrWhiteSpace(supplier) && supplier.Trim().StartsWith("цех", StringComparison.OrdinalIgnoreCase))
+            ? "shop" : "buy";
 
     private static bool SheetConflicts(string proposed, string existing) =>
         !string.IsNullOrWhiteSpace(proposed) && !string.IsNullOrWhiteSpace(existing) &&
@@ -221,6 +234,7 @@ public static partial class SqlServerProcurement
                 "ISNULL(pr.stage,N''),ISNULL(pr.order_ref,N''),ISNULL(pr.invoice_ref,N'')," +
                 "COALESCE(pr.cost_price,p.purchase_price),pr.due_date,ISNULL(pr.replacement,N''),ISNULL(pr.note,N'')," +
                 "CASE WHEN "+SheetLinkedSql(protectUntilCommit:false)+" THEN 1 ELSE 0 END AS linked " +
+                (ownedSnapshot ? ",pr.source " : "") +
                 "FROM dbo.positions p" + (tx is null || ownedSnapshot ? "" : " WITH (UPDLOCK,HOLDLOCK)") +
                 " JOIN dbo.systems sy ON sy.id=p.system_id " +
                 "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
@@ -245,6 +259,7 @@ public static partial class SqlServerProcurement
                         budget.Charge(r, 1); budget.Charge(r, 2); budget.Charge(r, 3);
                         budget.Charge(r, 6); budget.Charge(r, 7); budget.Charge(r, 8);
                         budget.Charge(r, 9); budget.Charge(r, 12); budget.Charge(r, 13);
+                        budget.Charge(r, 15); // owned-only native source
                     }
                     result.Add(new SheetCandidate(
                         SqlInteger.ReadInt64(r, 0),
@@ -255,7 +270,10 @@ public static partial class SqlServerProcurement
                         r.GetString(6), r.GetString(7), r.GetString(8), r.GetString(9),
                         r.IsDBNull(10) ? null : Convert.ToDecimal(r.GetValue(10), CultureInfo.InvariantCulture),
                         r.IsDBNull(11) ? null : r.GetDateTime(11),
-                        r.GetString(12), r.GetString(13)));
+                        r.GetString(12), r.GetString(13))
+                    {
+                        NativeSource = ownedSnapshot && !r.IsDBNull(15) ? r.GetString(15) : null
+                    });
                 }
             }
         }
@@ -326,26 +344,34 @@ public static partial class SqlServerProcurement
 
     private static OwnedSheetPlan CaptureOwnedSheetPlan(SqlConnection conn, SqlTransaction tx, int contractId,
         SqlWriteFeedCursor cursor, IReadOnlyList<SheetRow> rows, CancellationToken token,
-        IReadOnlySet<long>? explicitInvoiceTargets = null)
+        IReadOnlySet<long>? expectedInvoiceTargets = null)
     {
         token.ThrowIfCancellationRequested();
         var budget = CreateOwnedSheetTextBudget(rows, token);
-        // Missing explicit IDs are row-level diagnostics during preview, but
-        // must reject an already prepared invoice operation during revalidation.
-        var targetsForRead=explicitInvoiceTargets is null ? ExplicitSheetPreviewIds(rows) :
-            RequireInvoiceCandidateIds(rows,explicitInvoiceTargets);
+        // Explicit sheets keep the bounded ID read. For a composite key the
+        // previously resolved ID alone cannot prove uniqueness: rerun the
+        // original full bounded matcher under the existing contract State fence.
+        var targetsForRead=ExplicitSheetPreviewIds(rows);
+        if(expectedInvoiceTargets is not null && targetsForRead is not null)
+            targetsForRead=RequireInvoiceCandidateIds(rows,expectedInvoiceTargets);
         var limit=targetsForRead is null ? MaxOwnedSheetCandidates + 1 : targetsForRead.Length + 1;
         var snapshot = SheetSnapshot(conn, tx, contractId, limit, ownedSnapshot: true, token:token,
-            invoiceTargets:targetsForRead, requireExactTargets:explicitInvoiceTargets is not null, budget:budget);
-        if(explicitInvoiceTargets is not null &&
-            (snapshot.Candidates.Count!=explicitInvoiceTargets.Count ||
-                !explicitInvoiceTargets.SetEquals(snapshot.Candidates.Select(c=>c.Id))))
+            invoiceTargets:targetsForRead, requireExactTargets:expectedInvoiceTargets is not null && targetsForRead is not null, budget:budget);
+        if(expectedInvoiceTargets is not null && targetsForRead is not null &&
+            (snapshot.Candidates.Count!=expectedInvoiceTargets.Count ||
+                !expectedInvoiceTargets.SetEquals(snapshot.Candidates.Select(c=>c.Id))))
             throw new SqlWriteDependencyException("Изменился исходный состав счетов импорта.");
         if (snapshot.Candidates.Count > MaxOwnedSheetCandidates)
             throw new SqlWriteDependencyException("Слишком много позиций для атомарного предпросмотра импорта.");
         var decisions = PlanSheet(rows, snapshot.Candidates, snapshot.Locked);
         var ids = decisions.Where(d => d.PositionId.HasValue)
             .Select(d => d.PositionId!.Value).ToHashSet();
+        // Revalidation may not retarget a unique match or accept a blocked
+        // row. RequireSameInvoiceSheet also checks the exact READY/UNCHANGED
+        // decision of each reviewed row before any DML.
+        if(expectedInvoiceTargets is not null &&
+            (!expectedInvoiceTargets.SetEquals(ids) || decisions.Any(d=>d.State is not ("READY" or "UNCHANGED"))))
+            throw new SqlWriteDependencyException("Изменился исходный состав счетов импорта.");
         var targets = snapshot.Candidates.Where(c => ids.Contains(c.Id)).OrderBy(c => c.Id).ToArray();
         // A blocked sheet is diagnostic only. Its rejected explicit IDs
         // may not exist in this contract, so never include them in a SQL
@@ -399,7 +425,8 @@ public static partial class SqlServerProcurement
     // Shared owned preview and invoice preservation proof. Hash exact
     // values, including the nullable name behind the existing supplier FK.
     private static string ReadOwnedSheetNativeProof(SqlConnection conn, SqlTransaction tx,
-        int contractId, IReadOnlySet<long> ids, CancellationToken token, bool preserveOthersOnly = false)
+        int contractId, IReadOnlySet<long> ids, CancellationToken token, bool preserveOthersOnly = false,
+        IReadOnlySet<long>? invoiceWrites = null)
     {
         if (ids.Count == 0) return "";
         if (ids.Count > MaxOwnedSheetRows || ids.Any(id => id <= 0))
@@ -407,10 +434,22 @@ public static partial class SqlServerProcurement
         // Exact native positive integers only; no external text in SQL.
         var idList = string.Join(",",ids.OrderBy(id => id).Select(id =>
             id.ToString(CultureInfo.InvariantCulture)));
-        // Invoice writes legitimately change their text and the row's audit metadata.
+        // Mask only the actual DML targets. Unchanged workbook rows keep
+        // their exact invoice and audit metadata in the same native hash.
+        if(invoiceWrites is not null && (!preserveOthersOnly || invoiceWrites.Count==0 ||
+            !invoiceWrites.IsSubsetOf(ids)))
+            throw new SqlWriteDependencyException("Недопустимый состав изменений счетов.");
         var invoice = preserveOthersOnly ? "NULL AS invoice_ref" : "pr.invoice_ref";
         var modified = preserveOthersOnly
             ? "NULL AS updated_at,NULL AS updated_by" : "pr.updated_at,pr.updated_by";
+        if(invoiceWrites is not null && invoiceWrites.Count!=ids.Count)
+        {
+            var written=string.Join(",",invoiceWrites.OrderBy(id=>id).Select(id=>
+                id.ToString(CultureInfo.InvariantCulture)));
+            var mask="CASE WHEN p.id IN ("+written+") THEN NULL ELSE pr.";
+            invoice=mask+"invoice_ref END AS invoice_ref";
+            modified=mask+"updated_at END AS updated_at,"+mask+"updated_by END AS updated_by";
+        }
         using var cmd = new SqlCommand("""
             SELECT COUNT_BIG(*),HASHBYTES('SHA2_256',CONVERT(varbinary(max),(
                 SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,sy.name AS system_name,
@@ -473,7 +512,22 @@ public static partial class SqlServerProcurement
             return SqlServerDatabase.SaveResult.Fail(
                 "Импорт отменён целиком: " +
                 string.Join("; ", blocked.Select(x => $"строка {x.WorkbookRow(rows)}: {x.Reason}")), rev);
-        var byId = snapshot.Candidates.ToDictionary(x => x.Id);
+        var changed = ApplyReviewedSheetCore(conn, tx, contractId, rows, snapshot.Candidates, decisions);
+        var next = changed == 0 ? rev : SqlServerDatabase.BumpPositionRevision(conn, tx);
+        tx.Commit();
+        return new SqlServerDatabase.SaveResult(true, null, next);
+    }
+
+    // Caller owns the transaction and the concurrency admission. The reviewed
+    // rows, candidate set and decisions must have been validated together in
+    // that transaction; do not invoke this core with an old UI preview.
+    // Keep supplier resolution, native cost fallback and audit in the same
+    // ordered bounded batch as before. No revision, journal or COMMIT here.
+    private static int ApplyReviewedSheetCore(SqlConnection conn, SqlTransaction tx, int contractId,
+        IReadOnlyList<SheetRow> rows, IReadOnlyList<SheetCandidate> candidates,
+        IReadOnlyList<SheetDecision> decisions)
+    {
+        var byId = candidates.ToDictionary(x => x.Id);
         var pending = new List<SqlBatchCommand>(128);
         void FlushWrites()
         {
@@ -494,11 +548,8 @@ public static partial class SqlServerProcurement
                 "SET @sheet_supplier=(SELECT id FROM dbo.suppliers WITH (UPDLOCK,HOLDLOCK) WHERE name=@supplier_name); " +
                 "IF @sheet_supplier IS NULL BEGIN INSERT dbo.suppliers(name) VALUES(@supplier_name); " +
                 "SET @sheet_supplier=CONVERT(bigint,SCOPE_IDENTITY()); END; " : "");
-            var stage = FillSheetText(current.Stage,
-                string.IsNullOrWhiteSpace(row.Stage) ? "" : NormalizeStage(row.Stage));
-            var source = stage is "shop_queued" or "shop_work" ||
-                (!string.IsNullOrWhiteSpace(row.Supplier) && row.Supplier.Trim().StartsWith("цех", StringComparison.OrdinalIgnoreCase))
-                ? "shop" : "buy";
+            var stage = SheetStage(current.Stage, row.Stage);
+            var source = SheetSource(stage, row.Supplier);
             var sql = supplierSql + @"IF EXISTS(SELECT 1 FROM dbo.procurement WITH (UPDLOCK,HOLDLOCK) WHERE position_id=@id)
                 UPDATE dbo.procurement SET supplier_id=@sheet_supplier,stage=@stage,order_ref=@order,
                     invoice_ref=@invoice,cost_price=COALESCE(cost_price,(SELECT purchase_price FROM dbo.positions WHERE id=@id),@cost),due_date=@due,replacement=@replacement,
@@ -539,9 +590,6 @@ public static partial class SqlServerProcurement
             if (pending.Count >= 128) FlushWrites();
         }
         FlushWrites();
-        var changed = decisions.Count(x => x.State == "READY");
-        var next = changed == 0 ? rev : SqlServerDatabase.BumpPositionRevision(conn, tx);
-        tx.Commit();
-        return new SqlServerDatabase.SaveResult(true, null, next);
+        return decisions.Count(x => x.State == "READY");
     }
 }

@@ -204,5 +204,23 @@ static void RunPilot(string connectionString, string folder)
     }
     catch (IOException) { /* expected */ }
     Require(store.History(objects[0], "list").Count == previous, "SQL pilot: no false journal");
+    // Mixed batches: preserve the registered list (PascalCase JSON) and
+    // deactivate referenced directory IDs, but remove unrelated synthetic IDs.
+    var beforeDelete = store.Load(true);
+    var freePerson = beforeDelete.People.First(p => p.Fio.StartsWith("Тестовый" + id, StringComparison.Ordinal)
+        && people.All(used => used.Id != p.Id));
+    var freeCar = beforeDelete.Cars.First(c => c.Plate.StartsWith("TEST" + id, StringComparison.Ordinal)
+        && cars.All(used => used.Id != c.Id));
+    var personResult = store.DeleteOrDeactivateBatch(true, [people[0].Id, freePerson.Id], beforeDelete.Revision);
+    Require(personResult.Deleted == 1 && personResult.Deactivated == 1, "SQL pilot: referenced person protected");
+    var carResult = store.DeleteOrDeactivateBatch(false, [cars[0].Id, freeCar.Id], personResult.Revision);
+    Require(carResult.Deleted == 1 && carResult.Deactivated == 1, "SQL pilot: referenced car protected");
+    var afterDelete = store.Load(true);
+    Require(afterDelete.People.Any(p => p.Id == people[0].Id && !p.Active)
+        && afterDelete.People.All(p => p.Id != freePerson.Id), "SQL pilot: exact person survivor/absence");
+    Require(afterDelete.Cars.Any(c => c.Id == cars[0].Id && !c.Active)
+        && afterDelete.Cars.All(c => c.Id != freeCar.Id), "SQL pilot: exact car survivor/absence");
+    Require(store.History(objects[0], "list").Single(h => h.Id == reg.Id).Data == payload,
+        "SQL pilot: historical payload unchanged after directory mutation");
     Console.WriteLine("PASS isolated SQL pilot: 1000 people, 200 cars, 2 objects, dedup, stale revision, file failure");
 }

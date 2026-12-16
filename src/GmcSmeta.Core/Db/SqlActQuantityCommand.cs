@@ -114,6 +114,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         if(original.OtherLines.Length>PeerEvidenceRowBudget(original.Rows,original.FullFormulaScope))
             throw new SqlWriteDependencyException("Complete KS quantity exceeds the exact receipt target budget.");
     }
+    internal const int MaxFormulaCharacters=1024;
     internal static string? ReadBoundedFormula(IDataRecord reader,int ordinal,SqlFeedProjectionBudget budget,
         bool alreadyBuffered=false)
     {
@@ -122,7 +123,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // Our default reader already has the string; keep the length-first path for other callers.
         var buffered=alreadyBuffered ? reader.GetString(ordinal) : null;
         var characters=buffered?.Length ?? reader.GetChars(ordinal,0,null,0,0);
-        if(characters>1024)
+        if(characters>MaxFormulaCharacters)
             throw new SqlWriteDependencyException("Formula outside exact reviewed graph.");
         budget.Charge(characters);
         return buffered ?? reader.GetString(ordinal);
@@ -186,6 +187,14 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // CAS or Undo dependencies. Preserve exact NULL and ordinal text.
         internal SpecialWorkWitness? SpecialWork { get; init; }
         internal IReadOnlyList<FixedExtra> FixedExtras=>ExtraLines??Array.Empty<FixedExtra>();
+        // These are already exact header dependencies, not quantity outputs.
+        internal bool HasManualFinancialSettings=>Header.Identity.SectionJson.Length!=0 ||
+            Header.Identity.SmrBySystem || Header.Identity.ManualTotalCents!=-1;
+        // Opt-in is a route capability, not a financial storage CAS operand.
+        // Keep it through recapture and inverse even if the three keys disappear.
+        internal bool AllowExtraFinancialMetadata { get; init; }
+        // Child-stage admission is limited to the complete existing-extra graph.
+        internal bool AllowChildStage { get; init; }
         internal IEnumerable<FixedExtra> EvidenceExtras
         {
             get
@@ -243,6 +252,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             : new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport,SqlActChargeField.Smr};
         var selected=charges.Take(expected.Length+1).OrderBy(c=>c.Field).ToArray();
         if(!graph.FullFormulaScope || h.Identity.SectionJson.Length!=0 || totals.Id!=h.Identity.ContractId ||
+            (graph.HasManualFinancialSettings && graph.LinkedExtraEvidence is not null) ||
+            graph.AllowExtraFinancialMetadata || graph.AllowChildStage ||
             acts.Count>MaxFullRestActRates || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
             acts.Select(a=>a.Id).Distinct().Count()!=acts.Count || acts.Count(a=>a.Id==h.ActId)!=1 ||
             !selected.Select(c=>c.Field).SequenceEqual(expected) ||
@@ -326,6 +337,16 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     throw new SqlWriteDependencyException("Exact dependent extra changes required.");
             }
         }
+
+        // Unsafe also includes retained, non-stage native links. ReadFormulaEvidence
+        // proves those links; RetainOnDelete is false for stage_src/unknown references.
+        // The same protected-link witness is required for structural clears.
+        // Actual stage_src and unknown FK links remain unsafe, not retained.
+        if(original.AllowChildStage && (!original.FullFormulaScope || original.FixedExtras.Count==0 ||
+            fullRest is not null || extraPlan is { } stagePlan && stagePlan.Edits.Any(edit=>
+                edit.Position.Unsafe &&
+                    (!edit.Position.RetainOnDelete || stagePlan.Evidence.ProtectedLinks is not {Count:>0}))))
+            throw new SqlWriteDependencyException("Stage-linked or structural quantity changes require a separate reviewed scope.");
 
         // A whole graph already depends on every ordinary root and its
         // peers. For large graphs use the existing legal contract fence
@@ -464,7 +485,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Отображаемая КС изменилась. Обновите её перед правкой.");
             var ids=displayed.Positions.Where(p=>!p.OutOfKp).Select(p=>p.PositionId).ToArray();
             var current=Read(conn,tx,contractId,actId,ids,ct,fullFormulaScope:true,
-                expectedGrossAdjustmentCents:displayedGraph.Header.Identity.GrossAdjustmentCents);
+                expectedGrossAdjustmentCents:displayedGraph.Header.Identity.GrossAdjustmentCents,
+                allowExtraFinancialMetadata:displayedGraph.AllowExtraFinancialMetadata,
+                allowChildStage:displayedGraph.AllowChildStage);
             RequireDisplayedGraph(displayedGraph,current);
             // The already captured linked evidence is sufficient when all
             // selected extras belong to it. Otherwise extend that evidence
@@ -477,6 +500,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal static void RequireDisplayedGraph(Original displayed,Original current)
     {
         if(!displayed.FullFormulaScope || !current.FullFormulaScope ||
+            displayed.AllowExtraFinancialMetadata!=current.AllowExtraFinancialMetadata ||
+            displayed.AllowChildStage!=current.AllowChildStage ||
             displayed.Header.ActId!=current.Header.ActId || !displayed.Header.Identity.SameNative(current.Header.Identity) ||
             !SameNativeRows(displayed.Rows,current.Rows) ||
             !displayed.OtherLines.SequenceEqual(current.OtherLines) ||
@@ -487,8 +512,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     }
 
     // The narrow extra reader already contains all native act lines. Use
-    // the cached full graph when it exists; the displayed decimal projection
-    // alone cannot distinguish two SQL FLOAT values rounded to six places.
+    // the cached full graph when it exists, otherwise the native operands
+    // captured with the displayed sheet. Never reconstruct SQL FLOATs from UI decimals.
     internal static void RequireDisplayedExtraLines(Original? displayedGraph,SqlServerActs.ActSheetData displayed,
         SqlActExtraCommand.Original current)
     {
@@ -516,9 +541,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     SameNativeAmount(ordinary.HistoricalWorkPrice??(double)ordinary.WorkPrice.Value!,line.WorkPrice))
                     continue;
             }
-            else if(displayedGraph is null &&
-                SameNativeAmount((double)row.LineQty,line.Qty) && (row.LineFormula??"")==line.Formula &&
-                SameNativeAmount((double)row.LinePrice,line.Price) && SameNativeAmount((double)row.LineWorkPrice,line.WorkPrice))
+            else if(displayedGraph is null && row.MatchesNativeActLine(line))
                 continue;
             throw new SqlWriteDependencyException("Нативные исходные строки КС изменились. Обновите КС перед правкой.");
         }
@@ -535,8 +558,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             original.FixedExtras.Where(l=>l.Formula.Contains('@') || requested?.Contains(l.PositionId)==true))
             .Select(l=>l.NativeLine).ToArray();
         if(linked.Length==0) return original;
-        if(header.Identity.SectionJson.Length!=0 || header.Identity.SmrBySystem || header.Identity.ManualTotalCents!=-1)
-            throw new SqlWriteDependencyException("Linked extra graph requires ordinary legal financial scope.");
+        // The quantity DML leaves the exact manual financial header intact;
+        // the normal projection resolves allocations from the resulting lines.
         var sources=ids.ToHashSet();
         var evidence=SqlActExtraCommand.ReadFormulaEvidence(conn,tx,header,linked,
             priorExtraGraph?.LinkedExtraEvidence?.Positions.ToDictionary(p=>p.Id,p=>p.SystemId),token,sources);
@@ -561,21 +584,52 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         long[] ids, CancellationToken token = default,bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null,
-        bool captureUnselectedCharges=false,bool captureRestMoney=false,long expectedGrossAdjustmentCents=0)
+        bool captureUnselectedCharges=false,bool captureRestMoney=false,long expectedGrossAdjustmentCents=0,
+        bool allowExtraFinancialMetadata=false,bool tryExtraFinancialMetadata=false,bool allowChildStage=false)
     {
         // Only a graph write holding the exclusive legal fence needs the
         // extra charge witness. Ordinary independent edits keep their scope.
         // Material in a special form is derived from the same quantity graph.
         // Admit it only with exact native form/tag/rules/rounding evidence in
         // the header; the same evidence is fenced and compared before/after DML.
-        var header=SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
-            requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges,
+        if((allowExtraFinancialMetadata || tryExtraFinancialMetadata || allowChildStage) && !fullFormulaScope ||
+            allowChildStage && captureRestMoney)
+            throw new SqlWriteDependencyException("Extra financial metadata or child stage requires a complete non-rest quantity graph.");
+        SqlActChargeOriginal ReadHeader(bool includeMetadata,bool childStage)=>SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,
+            [SqlActChargeField.Pnr],token,requireUnstaged:!childStage,allowExtras:true,captureUnselected:captureUnselectedCharges,
             allowSpecialForms:true,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
-            allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0).Single();
+            allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0,allowExtraFinancialMetadata:includeMetadata).Single();
+        SqlActChargeOriginal header;
+        try { header=ReadHeader(allowExtraFinancialMetadata,allowChildStage); }
+        catch(SqlWriteDependencyException) when(tryExtraFinancialMetadata && !allowExtraFinancialMetadata && !allowChildStage)
+        {
+            // The existing-extra opt-in may retry only the header. First
+            // preserve the narrower KS-3 metadata admission; then allow a
+            // child stage (not a physical stage or stage_src target).
+            try
+            {
+                header=ReadHeader(true,false);
+                if(header.ExtraFinancialStorageDigest is null) throw;
+                allowExtraFinancialMetadata=true;
+            }
+            catch(SqlWriteDependencyException)
+            {
+                header=ReadHeader(true,true);
+                allowChildStage=true;
+                // Keep the native metadata capability through inverse even
+                // if the keys were absent in the displayed child-stage graph.
+                allowExtraFinancialMetadata=true;
+            }
+        }
+        // The complete graph binds the exact financial settings and gross,
+        // independent of the stored SMR mode or allocation policy.
         if(expectedGrossAdjustmentCents!=0 &&
-            (!fullFormulaScope || header.Identity.SpecialForm is null || header.Identity.SmrMode!="pos"))
-            throw new SqlWriteDependencyException("Корректировка требует полного графа позиционной СМР особой формы.");
-        return ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney);
+            (!fullFormulaScope || header.Identity.SpecialForm is null))
+            throw new SqlWriteDependencyException("Корректировка требует полного проверенного графа особой формы.");
+        var graph=ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney);
+        if((allowExtraFinancialMetadata || allowChildStage) && graph.FixedExtras.Count==0)
+            throw new SqlWriteDependencyException("Extra financial metadata or child stage requires an existing extra.");
+        return graph with { AllowExtraFinancialMetadata=allowExtraFinancialMetadata,AllowChildStage=allowChildStage };
     }
 
     // Large formula-free sheets use one reviewed header on the same owned
@@ -606,9 +660,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var contractId=header.Identity.ContractId;
         var actId=header.ActId;
         var positional=header.Identity.SmrMode=="pos";
-        // Special positional work uses the same complete native line graph
-        // and calculator. No narrow batch may admit a positional edit.
-        var specialPositional=positional && header.Identity.SpecialForm is not null;
+        // A complete special-form graph uses the same native line/DS witness
+        // for extras regardless of the contract SMR mode. Narrow batches keep
+        // their existing shape; only positional mode recalculates stored SMR.
+        var specialGraph=fullFormulaScope && header.Identity.SpecialForm is not null;
         if(!SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,header.Identity.SmrMode) &&
             !(positional && fullFormulaScope))
             throw new SqlWriteDependencyException("Unsupported SMR mode or incomplete positional quantity graph.");
@@ -617,7 +672,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@full",SqlDbType.Bit).Value=fullFormulaScope;
         cmd.Parameters.Add("@count",SqlDbType.Int).Value=ids.Length;
-        if(specialPositional)
+        cmd.Parameters.Add("@formulaBytes",SqlDbType.Int).Value=MaxFormulaCharacters*sizeof(char);
+        if(specialGraph)
             cmd.Parameters.Add("@specialTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength*sizeof(char);
         // A complete graph is selected by contract membership itself.
         // Exact count and ID-set comparison below reject extra/missing roots;
@@ -635,7 +691,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             : " AND al.position_id IN ("+string.Join(",",names)+")";
         cmd.CommandText = """
             SELECT TOP (@count+1) al.id,p.id,p.system_id,al.qty,p.qty,p.price,ISNULL(p.work_price,0),
-                   al.price,al.work_price,al.qty_formula
+                   al.price,al.work_price,
+                   CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.act_lines al ON al.position_id=p.id AND al.act_id=@act
             WHERE sy.contract_id=@cid AND p.parent_id IS NULL
@@ -651,19 +708,22 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             """ + selectedPredicate + " ORDER BY p.id; " +
             // Filter by the selected position, not the peer act's owner.
             // A foreign/orphan peer is corrupted evidence, not free balance.
-            "SELECT TOP (" + (peerRowBudget + 1) + ") al.id,al.act_id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula,a.contract_id " +
+            "SELECT TOP (" + (peerRowBudget + 1) + ") al.id,al.act_id,al.position_id,al.qty,al.price,al.work_price," +
+            "CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END,a.contract_id," +
+            "CASE WHEN DATALENGTH(al.qty_formula)>@formulaBytes THEN 1 ELSE 0 END " +
             "FROM dbo.act_lines al LEFT JOIN dbo.acts a ON a.id=al.act_id " +
             "WHERE (al.act_id IS NULL OR al.act_id<>@act)" + peerPredicate + " ORDER BY al.id;" +
-            (fullFormulaScope ? " SELECT TOP ("+(MaxFixedExtras+1)+") al.id,al.position_id,al.qty,al.price,al.work_price,al.qty_formula"+
+            (fullFormulaScope ? " SELECT TOP ("+(MaxFixedExtras+1)+") al.id,al.position_id,al.qty,al.price,al.work_price,"+
+                "CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END"+
                 " FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id"+
                 " WHERE al.act_id=@act AND p.out_of_kp=1"+
-                (specialPositional ? " AND p.parent_id IS NULL AND p.stage_src IS NULL AND EXISTS("+
+                (specialGraph ? " AND p.parent_id IS NULL AND p.stage_src IS NULL AND EXISTS("+
                     "SELECT 1 FROM dbo.systems es WHERE es.id=p.system_id AND es.contract_id=@cid)" : "")+
                 " ORDER BY al.position_id,al.id;" : "") +
-            (positional ? " SELECT a.smr_amount"+
-                (specialPositional ? ",a.ds_no,a.ds_date,a.ds_extra,(SELECT COUNT_BIG(*) FROM dbo.act_lines nl WHERE nl.act_id=a.id)" : "")+
+            (positional || specialGraph ? " SELECT a.smr_amount"+
+                (specialGraph ? ",a.ds_no,a.ds_date,a.ds_extra,(SELECT COUNT_BIG(*) FROM dbo.act_lines nl WHERE nl.act_id=a.id)" : "")+
                 " FROM dbo.acts a WHERE a.id=@act AND a.contract_id=@cid AND a.signed=0"+
-                (specialPositional ? " AND (a.ds_no IS NULL OR DATALENGTH(a.ds_no)<=@specialTextBytes)"+
+                (specialGraph ? " AND (a.ds_no IS NULL OR DATALENGTH(a.ds_no)<=@specialTextBytes)"+
                     " AND (a.ds_date IS NULL OR DATALENGTH(a.ds_date)<=@specialTextBytes)"+
                     " AND (a.ds_extra IS NULL OR DATALENGTH(a.ds_extra)<=@specialTextBytes)" : "")+";" : "");
         // Full-rest already owns the selected contract's exclusive State fence.
@@ -732,6 +792,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             token.ThrowIfCancellationRequested();
             if(otherLines.Count>=peerRowBudget)
                 throw new SqlWriteDependencyException("Other-act quantity evidence exceeds the reviewed budget or is incomplete.");
+            // A suppressed oversized peer formula is not a genuine SQL NULL.
+            if(reader.FieldCount!=9 || reader.GetInt32(8)!=0)
+                throw new SqlWriteDependencyException("Peer formula outside exact reviewed graph.");
             otherLines.Add(ReadOtherLine(reader,contractId,formulaBudget));
         }
         if(reader.NextResult()!=(fullFormulaScope||positional||captureRestMoney) ||
@@ -758,17 +821,17 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 extras.Add(new(SqlInteger.ReadInt64(reader,0),SqlInteger.ReadInt64(reader,1),
                     SqlWriteValue.From(qty),SqlWriteValue.From(price),SqlWriteValue.From(work),formula));
             }
-            if(reader.NextResult()!=(positional||captureRestMoney))
+            if(reader.NextResult()!=(positional||specialGraph||captureRestMoney))
                 throw new InvalidDataException("Unexpected fixed-extra result shape.");
         }
         SqlWriteValue? smr=null;
         SpecialWorkWitness? specialWork=null;
-        if(positional)
+        if(positional || specialGraph)
         {
-            if(!reader.Read() || reader.IsDBNull(0) || reader.FieldCount!=(specialPositional?5:1))
-                throw new SqlWriteDependencyException("Missing native positional SMR.");
-            var stored=reader.GetDouble(0);
-            if(specialPositional)
+            if(!reader.Read() || (positional && reader.IsDBNull(0)) || reader.FieldCount!=(specialGraph?5:1))
+                throw new SqlWriteDependencyException("Missing native special-form graph or positional SMR.");
+            double? stored=positional ? reader.GetDouble(0) : null;
+            if(specialGraph)
             {
                 // A zero-value orphan/child/foreign line could otherwise
                 // hide behind an unchanged rounded aggregate. Every native
@@ -779,13 +842,17 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 SqlWriteValue Ds(int ordinal)=>SqlWriteValue.From(reader.IsDBNull(ordinal)?null:reader.GetString(ordinal));
                 specialWork=new(Ds(1),Ds(2),Ds(3));
             }
-            if(!double.IsFinite(stored) || Math.Abs(stored)>1_000_000_000_000d ||
-                reader.Read() || reader.NextResult()!=captureRestMoney)
-                throw new SqlWriteDependencyException("Ambiguous or unsupported positional SMR.");
-            smr=SqlWriteValue.From(stored);
-            var expected=CalculatedSmr(rows.Select(row=>(row,row.Quantity)),extras);
-            if(!smr.Equals(expected))
-                throw new SqlWriteDependencyException("Stored positional SMR does not match the ordinary line calculation.");
+            if(reader.Read() || reader.NextResult()!=captureRestMoney)
+                throw new SqlWriteDependencyException("Ambiguous native special-form graph or positional SMR.");
+            if(stored is double nativeSmr)
+            {
+                if(!double.IsFinite(nativeSmr) || Math.Abs(nativeSmr)>1_000_000_000_000d)
+                    throw new SqlWriteDependencyException("Unsupported positional SMR.");
+                smr=SqlWriteValue.From(nativeSmr);
+                var expected=CalculatedSmr(rows.Select(row=>(row,row.Quantity)),extras);
+                if(!smr.Equals(expected))
+                    throw new SqlWriteDependencyException("Stored positional SMR does not match the ordinary line calculation.");
+            }
         }
         var original=new Original(header,rows.ToArray(),otherLines.ToArray(),fullFormulaScope,smr,
             fullFormulaScope?extras.ToArray():null)
@@ -1034,6 +1101,14 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var plannedExtras=extraUpdates.Length==0 ? null : SqlActExtraCommand.BuildFormulaPlan(
             original.EvidenceExtras.Select(l=>l.NativeLine).ToArray(),sources,extraUpdates,
             original.LinkedExtraEvidence??throw new SqlWriteDependencyException("Missing linked extra evidence."));
+        // The legacy formula plan also deletes dependent extras when a
+        // positive or ordinary-source edit computes zero. The same native
+        // evidence, terminal readback and history barrier cover that result.
+        // Do not widen the separate extended-financial full-rest operation.
+        if(allowEmpty && (original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage ||
+                original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!="pos") &&
+            plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
+            throw new SqlWriteDependencyException("Удаление доппозиции при полном закрытии требует отдельного финансового маршрута.");
         if(plannedExtras is not null) changes.AddRange(plannedExtras.Changes());
         if(original.Header.Identity.SmrMode=="pos")
         {
@@ -1105,9 +1180,17 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
+    // The existing terminal graph checks the exact allocation header and
+    // stored amounts after the provisional journal, including ordinary forms.
+    private bool RequiresManualExtraProof=>original.FullFormulaScope &&
+        original.FixedExtras.Count!=0 && original.HasManualFinancialSettings;
     private bool RequiresSpecialWorkProof=>original.Header.Identity.SpecialForm is not null &&
-        original.Header.Identity.SmrMode=="pos";
-    internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof;
+        (original.Header.Identity.SmrMode=="pos" || original.LinkedExtraEvidence is not null ||
+            original.FullFormulaScope && original.Header.Identity.GrossAdjustmentCents!=0 || RequiresManualExtraProof ||
+            original.AllowExtraFinancialMetadata || original.AllowChildStage);
+    internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof ||
+        original.AllowExtraFinancialMetadata || original.AllowChildStage ||
+        extraPlan?.Evidence.ProtectedLinks is {Count:>0};
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
         ApplyCore(conn,tx,intent,recordReceipt:false);
@@ -1115,7 +1198,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         if(!RequiresTerminalGraph)
-            throw new InvalidOperationException("The terminal graph requires extra deletion or special-form positional work.");
+            throw new InvalidOperationException("The terminal graph requires structural or protected financial quantity evidence.");
         return ApplyCore(conn,tx,intent,recordReceipt:true);
     }
 
@@ -1128,7 +1211,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope,
             extraTargets:original.LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToArray(),
             captureUnselectedCharges:captureCharges,captureRestMoney:fullRest is not null,
-            expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents);
+            expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents,
+            allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata,allowChildStage:original.AllowChildStage);
         if(!current.Header.Identity.SameNative(header.Identity) || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
             !SqlActExtraCommand.SameFormulaEvidence(current.LinkedExtraEvidence,original.LinkedExtraEvidence) ||
@@ -1246,10 +1330,15 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // fence. Recheck native header/target group without reading every
         // peer act header again while holding this act's SQL write locks.
         var afterHeader=SqlActChargeOriginal.ReadGroup(conn,tx,header.Identity.ContractId,header.ActId,
-            [SqlActChargeField.Pnr],requireUnstaged:true,currentInTransaction:current.Header,
+            [SqlActChargeField.Pnr],requireUnstaged:!original.AllowChildStage,currentInTransaction:current.Header,
             allowExtras:true,captureUnselected:captureCharges,allowSpecialForms:true,
             expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents,
-            allowAdjustedSpecialForms:header.Identity.GrossAdjustmentCents!=0).Single();
+            allowAdjustedSpecialForms:header.Identity.GrossAdjustmentCents!=0,
+            allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata).Single();
+        // Compare only the transaction's current preimage, not the displayed
+        // metadata or Undo's old header. Earlier independent KS-3 edits survive.
+        if(afterHeader.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest)
+            throw new SqlWriteDependencyException("Quantity graph changed unjournaled KS-3 financial metadata.");
         if(captureCharges)
         {
             SqlWriteValue ExpectedCharge(SqlActChargeField field,SqlWriteValue before)

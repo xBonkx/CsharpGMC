@@ -5,6 +5,7 @@
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <DefineConstants Condition="'$(S01StrictTest)' == 'true'">$(DefineConstants);S01_STRICT_TEST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/GmcSmeta.App/GmcSmeta.App.csproj" />

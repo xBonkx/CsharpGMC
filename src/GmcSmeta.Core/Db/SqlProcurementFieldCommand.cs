@@ -544,6 +544,30 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         return receipt;
     }
 
+    // The provisional operation journal is the final write. Reuse the
+    // bounded authoritative reader for every submitted row (also no-ops)
+    // before COMMIT, without recapturing an intent or replaying DML.
+    internal void VerifyTerminalOwnedFields(SqlConnection connection, SqlTransaction transaction)
+    {
+        if (FixtureNonce is null || materialSupplier || materialInvoiceFact) return;
+        var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
+            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, schema32Fixture: true);
+        if (current.Count != originals.Length)
+            throw new SqlWriteDependencyException("Procurement terminal native evidence changed.");
+        for (var i = 0; i < originals.Length; i++)
+        {
+            var before = originals[i];
+            var now = current[i];
+            var (change, companion) = Changes(Intent, before, i);
+            if (!before.SameOwnership(now) || !change.Desired.Equals(now.Value) ||
+                companion is not null && !companion.Desired.Equals(now.Companion))
+                throw new SqlWriteDependencyException("Procurement terminal native evidence changed.");
+        }
+        SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
+        if (requestProof.Length != 0)
+            SqlSupplierRequestProof.RequireCurrent(connection,transaction,checked((int)ContractId),requestProof);
+    }
+
     private SqlWriteReceipt ApplyCore(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent,
         bool recordMaterialSupplier = false)
     {

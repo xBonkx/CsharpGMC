@@ -14,6 +14,7 @@ internal static class EstimateGridRowUpdateChecks
         CheckLargeDeleteSnapshots();
         CheckMoveSelection();
         CheckReentrantSelectionRestore();
+        CheckFullPublicationDuringRowEdit();
         foreach (var count in new[] { 0, 300, 2500, 10000, 25000 })
         {
             var rows = Enumerable.Range(1, count).Select(id =>
@@ -142,11 +143,51 @@ internal static class EstimateGridRowUpdateChecks
                 if (!EstimateGridRowUpdates.TryReplace(grid, first))
                     throw new Exception("Eligible estimate sparse refresh unexpectedly required fallback.");
             }
-            else EstimateGridRowUpdates.PublishFull(grid, first.ToList(), reuseSource: true, preserveViewport: true);
+            else if (EstimateGridRowUpdates.PublishFull(grid, first.ToList(), reuseSource: true, preserveViewport: true))
+                throw new Exception("Superseded full estimate publication reported success.");
             if (!nested || ReferenceEquals(grid.ItemsSource, source) ||
                 grid.SelectedItems.Count != 1 || !ReferenceEquals(grid.SelectedItem, newer[1]) ||
                 !ReferenceEquals(grid.CurrentCell.Item, newer[1]) || !ReferenceEquals(grid.CurrentCell.Column, column))
                 throw new Exception("Obsolete estimate selection was restored over a nested publication.");
+        }
+    }
+
+    private static void CheckFullPublicationDuringRowEdit()
+    {
+        foreach (var reuse in new[] { false, true })
+        {
+            var rows = Enumerable.Range(1, 3).Select(id =>
+                new EditableEstimateRow(new EstimateRow(RowKind.Position, 1, id, id,
+                    false, id.ToString(), "Позиция", "шт", 1m, 1m, 1m, null, false, "")
+                { SystemId = 1 })).ToArray();
+            var grid = new DataGrid
+            {
+                AutoGenerateColumns = false, CanUserAddRows = false,
+                SelectionMode = DataGridSelectionMode.Extended,
+                SelectionUnit = DataGridSelectionUnit.FullRow
+            };
+            var column = new DataGridTextColumn();
+            grid.Columns.Add(column);
+            var source = EstimateGridRowUpdates.CreateSource(rows);
+            grid.ItemsSource = source;
+            grid.SelectedItem = rows[0];
+            grid.CurrentCell = new DataGridCellInfo(rows[0], column);
+            var edits = (System.ComponentModel.IEditableCollectionView)grid.Items;
+            edits.EditItem(rows[0]);
+            var notifications = 0;
+            source.CollectionChanged += (_, _) => notifications++;
+            var next = rows.Select(row => new EditableEstimateRow(row.Source)).Reverse().ToList();
+            if (!edits.IsEditingItem || EstimateGridRowUpdates.TryReplace(grid, next) ||
+                EstimateGridRowUpdates.PublishFull(grid, next, reuseSource: reuse) ||
+                !edits.IsEditingItem || !ReferenceEquals(grid.ItemsSource, source) ||
+                notifications != 0 || !source.SequenceEqual(rows, ReferenceEqualityComparer.Instance) ||
+                !ReferenceEquals(grid.SelectedItem, rows[0]) ||
+                !ReferenceEquals(grid.CurrentCell.Item, rows[0]))
+                throw new Exception("Full estimate fallback replaced an active row transaction.");
+            edits.CommitEdit();
+            if (!EstimateGridRowUpdates.PublishFull(grid, next, reuseSource: reuse) ||
+                !grid.Items.Cast<EditableEstimateRow>().SequenceEqual(next, ReferenceEqualityComparer.Instance))
+                throw new Exception("Full estimate projection did not resume after row settlement.");
         }
     }
 

@@ -13,7 +13,7 @@ public static partial class SqlServerActs
 {
     private sealed record ExtraContext(long LineId,long ContractId,long SystemId,
         int Order,string Name,string Unit,decimal Quantity,decimal Price,
-        bool Signed,bool Locked,double NativeQuantity);
+        bool Signed,bool Locked,double NativeQuantity,double? NativePrice);
 
     private static ExtraContext? LoadExtra(SqlConnection conn,SqlTransaction tx,
         long actId,long positionId)
@@ -43,7 +43,8 @@ public static partial class SqlServerActs
             SqlInteger.ReadInt32(r, 3),
             r.IsDBNull(4) ? "" : r.GetString(4),r.IsDBNull(5) ? "" : r.GetString(5),
             D(6),D(7),SqlFlag.Read(r, 8),
-            SqlFlag.Read(r, 9),r.IsDBNull(6)?0d:Convert.ToDouble(r.GetValue(6),CultureInfo.InvariantCulture));
+            SqlFlag.Read(r, 9),r.IsDBNull(6)?0d:Convert.ToDouble(r.GetValue(6),CultureInfo.InvariantCulture),
+            r.IsDBNull(7)?null:r.GetDouble(7));
     }
 
     private static bool SharedExtra(SqlConnection conn,SqlTransaction tx,long actId,long positionId)
@@ -154,7 +155,8 @@ public static partial class SqlServerActs
         if(inverseLinePrice.HasValue && (shared || !double.IsFinite(inverseLinePrice.Value) || inverseLinePrice is <0d or >1000000000000d))
             throw new SqlWriteDependencyException("Раздельная обратная цена доппозиции не подтверждена.");
         if(nativeInversePrice is double native && (!double.IsFinite(native) || native is <0d or >1000000000000d ||
-            shared && labelsChanged))
+            shared && labelsChanged && (!cloneOperation.HasValue || row.NativePrice is not double oldNative ||
+                BitConverter.DoubleToInt64Bits(native)!=BitConverter.DoubleToInt64Bits(oldNative))))
             throw new SqlWriteDependencyException("Нативная обратная цена доппозиции не подтверждена.");
         if (shared && labelsChanged)
         {
@@ -185,7 +187,7 @@ public static partial class SqlServerActs
                 clone.Parameters.Add("@unit",SqlDbType.NVarChar,32).Value=unit;
                 // Scoped clone must preserve the locked act line's native FLOAT, not its display rounding.
                 clone.Parameters.Add("@qty",SqlDbType.Float).Value=cloneOperation.HasValue?row.NativeQuantity:(double)row.Quantity;
-                clone.Parameters.Add("@price",SqlDbType.Float).Value=(double)price;
+                clone.Parameters.Add("@price",SqlDbType.Float).Value=nativeInversePrice??(double)price;
                 clone.Parameters.Add("@order",SqlDbType.Int).Value=row.Order+1;
                 targetId=SqlInteger.RequireInt64(clone.ExecuteScalar());
             }
@@ -197,7 +199,7 @@ public static partial class SqlServerActs
                 relink.Parameters.Add("@old",SqlDbType.BigInt).Value=positionId;
                 relink.Parameters.Add("@line",SqlDbType.BigInt).Value=row.LineId;
                 relink.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
-                relink.Parameters.Add("@price",SqlDbType.Float).Value=(double)price;
+                relink.Parameters.Add("@price",SqlDbType.Float).Value=nativeInversePrice??(double)price;
                 if(SqlDmlCount.Execute(relink)!=1)
                     throw new DBConcurrencyException("Позиция акта изменилась.");
             }
@@ -240,6 +242,44 @@ public static partial class SqlServerActs
             $"Дополнительная строка КС-2: {name[..Math.Min(name.Length,80)]}, {unit}, " +
             (nativeInversePrice is double auditPrice ? auditPrice.ToString("0.00") : price.ToString("0.00")));
         return targetId;
+    }
+
+    // Inverse of a confirmed copy-on-write. Preserve the act_line identity
+    // and its own historical price. The adapter verifies the entire native
+    // section before DML and after the operation journal.
+    internal static void UndoExtraCloneCore(SqlConnection conn,SqlTransaction tx,long contractId,
+        long actId,long systemId,long sourceId,long copyId,long lineId,double historicalPrice,
+        IEnumerable<(long Id,int Order)> orders)
+    {
+        var row=RequireExtraCore(conn,tx,actId,copyId,contractId);
+        if(sourceId==copyId || row.SystemId!=systemId || row.LineId!=lineId ||
+            !double.IsFinite(historicalPrice) || SharedExtra(conn,tx,actId,copyId))
+            throw new SqlWriteDependencyException("Копия доппозиции больше не принадлежит только этому акту.");
+        using(var relink=new SqlCommand("""
+            UPDATE al SET position_id=@source,price=@price
+            FROM dbo.act_lines al
+            WHERE al.id=@line AND al.act_id=@act AND al.position_id=@copy
+              AND EXISTS(SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
+                WHERE p.id=@source AND p.system_id=@system AND p.parent_id IS NULL AND p.out_of_kp=1)
+              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines l WITH (UPDLOCK,HOLDLOCK)
+                WHERE l.act_id=@act AND l.position_id=@source);
+            """,conn,tx))
+        {
+            relink.Parameters.Add("@source",SqlDbType.BigInt).Value=sourceId;
+            relink.Parameters.Add("@copy",SqlDbType.BigInt).Value=copyId;
+            relink.Parameters.Add("@line",SqlDbType.BigInt).Value=lineId;
+            relink.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+            relink.Parameters.Add("@system",SqlDbType.BigInt).Value=systemId;
+            relink.Parameters.Add("@price",SqlDbType.Float).Value=historicalPrice;
+            if(SqlDmlCount.Execute(relink)!=1)
+                throw new SqlWriteDependencyException("Исходная привязка доппозиции изменилась.");
+        }
+        // The existing orphan routine recalculates the shared source and
+        // removes the copy only if it has no business references. The
+        // terminal global absence proof also covers stage_src references.
+        if(CleanupOrphanExtra(conn,tx,sourceId) || !CleanupOrphanExtra(conn,tx,copyId))
+            throw new SqlWriteDependencyException("Копия доппозиции получила новые защищённые ссылки.");
+        WriteExtraOrder(conn,tx,actId,row,sourceId,orders,$"Отмена копирования доппозиции {copyId} → {sourceId}");
     }
 
     public static SqlServerDatabase.SaveResult MoveExtraLine(string connectionString,
@@ -318,7 +358,7 @@ public static partial class SqlServerActs
     }
 
     private static void WriteExtraOrder(SqlConnection conn,SqlTransaction tx,long actId,ExtraContext row,
-        long positionId,IEnumerable<(long Id,int Order)> changes)
+        long positionId,IEnumerable<(long Id,int Order)> changes,string? auditDetails=null)
     {
         // Use the same exact DML for legacy renumbering and scoped changes.
         foreach(var part in changes.Chunk(128))
@@ -336,7 +376,7 @@ public static partial class SqlServerActs
             if(SqlDmlCount.ExecuteBatch(conn,tx,commands).Any(n=>n!=1))
                 throw new DBConcurrencyException("При перемещении пропала позиция.");
         }
-        LogExtra(conn,tx,actId,row.ContractId,"line",$"Позиция {positionId}: изменение порядка в КС-2");
+        LogExtra(conn,tx,actId,row.ContractId,"line",auditDetails??$"Позиция {positionId}: изменение порядка в КС-2");
     }
 
     public static SqlServerDatabase.SaveResult DeleteExtraLine(string connectionString,

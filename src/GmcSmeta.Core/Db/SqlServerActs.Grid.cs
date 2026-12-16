@@ -19,7 +19,17 @@ public static partial class SqlServerActs
         long PositionId, long SystemId, string NumText, string Name, string Unit,
         decimal QtyByKp, decimal Price, decimal WorkPrice, bool OutOfKp, string WorkCode,
         long? LineId, decimal LineQty, string LineFormula, decimal LinePrice, decimal LineWorkPrice,
-        decimal ClosedByOthers, decimal Issued, bool TrackIssues);
+        decimal ClosedByOthers, decimal Issued, bool TrackIssues)
+    {
+        // Exact operands from the same authoritative Snapshot, not the
+        // rounded decimal display. Keep the public presentation/JSON shape.
+        internal (long Qty, long Price, long WorkPrice)? NativeLineBits { get; init; }
+
+        internal bool MatchesNativeActLine(SqlActExtraCommand.Line line) =>
+            LineId == line.Id && PositionId == line.PositionId && LineFormula == line.Formula &&
+            NativeLineBits is { } bits && bits == (BitConverter.DoubleToInt64Bits(line.Qty),
+                BitConverter.DoubleToInt64Bits(line.Price), BitConverter.DoubleToInt64Bits(line.WorkPrice));
+    }
 
     public sealed record ActSheetData(
         IReadOnlyList<ActSheetSystem> Systems,
@@ -86,7 +96,14 @@ public static partial class SqlServerActs
                     r.IsDBNull(10) ? null : SqlInteger.ReadInt64(r, 10),
                     D(11), S(12), D(13), D(14),
                     closedByOthers.GetValueOrDefault(positionId),
-                    D(15), SqlFlag.Read(r, 16)));
+                    D(15), SqlFlag.Read(r, 16))
+                {
+                    NativeLineBits = transaction?.IsolationLevel == IsolationLevel.Snapshot &&
+                        !r.IsDBNull(10) && !r.IsDBNull(11) && !r.IsDBNull(12) && !r.IsDBNull(13) && !r.IsDBNull(14)
+                        ? (BitConverter.DoubleToInt64Bits(r.GetDouble(11)),
+                           BitConverter.DoubleToInt64Bits(r.GetDouble(13)),
+                           BitConverter.DoubleToInt64Bits(r.GetDouble(14))) : null
+                });
             }
         }
 

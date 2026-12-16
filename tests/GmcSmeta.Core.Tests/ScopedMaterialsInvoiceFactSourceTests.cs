@@ -120,6 +120,32 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.DoesNotContain("UPDATE mf", physical);
     }
 
+    [Fact]
+    public void InvoiceFactClearRetainsSingleShownOwnerAcrossMenuAndConfirmation()
+    {
+        var grid = Source("App/EstimateView.Materials.cs");
+        var clear = grid[grid.IndexOf("private void MaterialsGrid_ContextMenuOpening", StringComparison.Ordinal)..
+            grid.IndexOf("if (!MaterialsSnapshotReady || revision != _materialsRevision", StringComparison.Ordinal)];
+        Assert.Contains("or \"supplier\" or \"cost_price\"", clear);
+        Assert.Contains("invoiceClearCurrent?.Invoke() != false", clear);
+        Assert.Contains("ReferenceEquals(basis, _scopedMaterialsInvoiceFact)", clear);
+        Assert.Contains("ReferenceEquals(basis.Cursor, _scopedMaterialsCursor)", clear);
+        Assert.Contains("field == \"cost_price\" && (ids.Length != 1 || rows.Length != 1)", grid);
+        Assert.Contains("MessageBoxResult.No", clear);
+        Assert.Contains("invoiceContextCurrent?.Invoke() == false", clear);
+        Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", clear);
+        Assert.Contains("field == \"price\" ? \"0\" : \"\"", clear);
+    }
+
+    [Fact]
+    public void ClearingAnInvoiceFactWritesNativeNullNotNumericZero()
+    {
+        Assert.Null(GmcSmeta.Core.Db.SqlProcurementFieldPolicy.Prepare(
+            GmcSmeta.Core.Db.SqlProcurementField.FactCost, "", default).Value);
+        Assert.Equal(0d, GmcSmeta.Core.Db.SqlProcurementFieldPolicy.Prepare(
+            GmcSmeta.Core.Db.SqlProcurementField.FactCost, "0", default).Value);
+    }
+
     private static string Source(string file)
     {
         var path = "src/GmcSmeta." + file;

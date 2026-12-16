@@ -271,9 +271,51 @@ public sealed class SqlWriteClientAdmissionTests
         var context = command.CommandText.IndexOf("sp_set_session_context", StringComparison.Ordinal);
         Assert.True(schema >= 0 && context > schema);
         Assert.Contains("Scoped business schema is not admitted", command.CommandText);
+        Assert.Contains(SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate, command.CommandText);
+        Assert.Contains(SqlWriteSchemaReview.RuntimeServerPrivilegeScreenPredicate, command.CommandText);
+        Assert.Contains("THEN 1 ELSE 0 END<>1 THROW 51006,'Restricted SQL runtime principal is not established'", command.CommandText);
+        Assert.True(command.CommandText.IndexOf("Restricted SQL runtime principal is not established", StringComparison.Ordinal) < context);
         using var recovery = new SqlCommand();
         SqlWriteProtocolAdmission.AppendRequireEpoch(recovery, intent);
         Assert.DoesNotContain("schema_version", recovery.CommandText);
+        Assert.DoesNotContain("Restricted SQL runtime principal", recovery.CommandText);
+    }
+
+    [Theory]
+    [InlineData(@"(localdb)\GmcSqlConcur_12345678", "GmcSmetaPilot_SqlConcur_90abcdef1234", true, true)]
+    [InlineData("localhost", "GmcSmetaPilot_SqlConcur_90abcdef1234", true, false)]
+    [InlineData(@"(localdb)\MSSQLLocalDB", "GmcSmetaPilot_SqlConcur_90abcdef1234", true, false)]
+    [InlineData(@"(localdb)\GmcSqlConcur_12345678", "GmcSmetaPilot_SqlConcur_90ABCDEF1234", true, false)]
+    [InlineData(@"(localdb)\GmcSqlConcur_12345678", "GmcSmetaPilot_SqlConcur_90abcdef1234", false, false)]
+    public void Schema28PrincipalAdmissionSelectsFixtureProofOnlyForExactTestTransport(
+        string server, string catalog, bool integrated, bool fixture)
+    {
+        var builder = new SqlConnectionStringBuilder
+        {
+            DataSource = server, InitialCatalog = catalog, IntegratedSecurity = integrated
+        };
+        using var connection = new SqlConnection(builder.ConnectionString);
+        using var command = new SqlCommand { Connection = connection };
+        Assert.Equal(fixture, SqlWriteClientAdmission.IsSchema28FixtureTransportCandidate(connection));
+        SqlWriteProtocolAdmission.AppendRequireSchema28RuntimePrincipal(command);
+        Assert.Equal(fixture, command.CommandText.Contains("Schema28 owned fixture provenance is not admitted", StringComparison.Ordinal));
+        if (fixture)
+        {
+            Assert.Contains("SET @s01PrincipalFixtureNonce=(SELECT token FROM dbo.__pilot_provenance)", command.CommandText);
+            Assert.Contains("Latin1_General_100_BIN2", command.CommandText);
+            Assert.Contains("DATALENGTH(@s01PrincipalFixtureNonce)=64", command.CommandText);
+            Assert.Contains("CONVERT(varbinary(256),DB_NAME())=CONVERT(varbinary(256),@s01PrincipalFixtureCatalog)", command.CommandText);
+            Assert.Equal(catalog, command.Parameters["@s01PrincipalFixtureCatalog"].Value);
+            Assert.Contains(SqlWriteClientAdmission.OwnedFixturePredicate.Replace("@nonce", "@s01PrincipalFixtureNonce", StringComparison.Ordinal), command.CommandText);
+            Assert.DoesNotContain("Restricted SQL runtime principal is not established", command.CommandText);
+        }
+        else
+        {
+            Assert.Contains(SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate, command.CommandText);
+            Assert.Contains(SqlWriteSchemaReview.RuntimeServerPrivilegeScreenPredicate, command.CommandText);
+            Assert.DoesNotContain("__pilot_provenance);", command.CommandText);
+            Assert.False(command.Parameters.Contains("@s01PrincipalFixtureCatalog"));
+        }
     }
 
     [Fact]

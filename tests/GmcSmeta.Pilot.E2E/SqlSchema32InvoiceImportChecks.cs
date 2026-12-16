@@ -99,8 +99,16 @@ internal static class SqlSchema32InvoiceImportChecks
             duplicatePreview.Targets.Count==1 && duplicatePreview.NativeTargetProof=="" && Snapshot()==beforePreview,
             "Deduplicated preview read keys must not deduplicate input decisions or authorize a write.");
         var preview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,seed.Rows,seed.Cursor,default));
-        SqlServerProcurement.OwnedSheetInvoiceWrite Prepare()=>Await(SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(
-            cs,nonce,preview,Guid.NewGuid(),session,Guid.NewGuid()));
+        var mixedRows=new[]{seed.Rows[0] with { PositionId=null },seed.Rows[1]};
+        var mixedPreview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,mixedRows,seed.Cursor,default));
+        Check(mixedPreview.Decisions.SequenceEqual(preview.Decisions) &&
+            mixedPreview.Targets.SequenceEqual(preview.Targets) &&
+            mixedPreview.NativeTargetProof==preview.NativeTargetProof &&
+            SqlServerProcurement.RequireOwnedInvoiceInputs(mixedPreview).Keys.ToHashSet().SetEquals(ids),
+            "Unique legacy composite match must resolve to the same exact invoice targets.");
+        SqlServerProcurement.OwnedSheetInvoiceWrite Prepare(SqlServerProcurement.OwnedSheetPlan? reviewed=null)=>
+            Await(SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(
+                cs,nonce,reviewed??preview,Guid.NewGuid(),session,Guid.NewGuid()));
         SqlWriteExecutionResult Run(SqlServerProcurement.OwnedSheetInvoiceWrite op)=>
             SqlWriteExecutor.Execute(cs,op.Intent,op);
         SqlWriteExecutionResult Confirm(SqlServerProcurement.OwnedSheetInvoiceWrite op)
@@ -156,7 +164,7 @@ internal static class SqlSchema32InvoiceImportChecks
             Check(Journal(op.Intent.OperationId)==0 && Snapshot()==before,
                 "Linked inverse fault retained business data, audit or receipt.");
         }
-        void FaultRejected(SqlServerProcurement.OwnedSheetInvoiceWrite op)
+        void FaultRejected(SqlServerProcurement.OwnedSheetInvoiceWrite op,bool journalFault=false,string? unchangedInvoice=null)
         {
             var before=Snapshot();
             var prepared=SqlWriteExecutor.Prepare(op.Intent,op);
@@ -171,7 +179,16 @@ internal static class SqlSchema32InvoiceImportChecks
                 // Install only after real protocol admission and validation.
                 // Roll back the extra trigger, DML and audit in this transaction;
                 // do not run the real executor against a changed guard manifest.
-                using var inject=new SqlCommand($"""
+                using var inject=new SqlCommand(journalFault ? $"""
+                    CREATE TRIGGER dbo.[{trigger}] ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE operation_id=CONVERT(uniqueidentifier,'{op.Intent.OperationId:D}'))
+                            UPDATE dbo.procurement SET responsible=N'fixture injected collateral',
+                                due_date=CONVERT(date,'20300102',112)
+                            WHERE position_id={faultTarget};
+                    END
+                    """ : $"""
                     CREATE TRIGGER dbo.[{trigger}] ON dbo.procurement AFTER UPDATE AS
                     BEGIN
                         SET NOCOUNT ON;
@@ -186,11 +203,21 @@ internal static class SqlSchema32InvoiceImportChecks
                 try
                 {
                     var rejected=false;
-                    try { _=op.Apply(conn,fault,op.Intent); }
+                    try
+                    {
+                        _=journalFault ? op.ApplyAndRecord(conn,fault,op.Intent) : op.Apply(conn,fault,op.Intent);
+                    }
                     catch(InvalidDataException ex) when(ex.Message==
                         "Сохранённые реквизиты или соседние поля отличаются от операции импорта.")
                     { rejected=true; }
-                    Check(rejected,"Invoice post-DML native proof accepted collateral.");
+                    Check(rejected,"Invoice terminal native proof accepted collateral.");
+                    if(journalFault)
+                    {
+                        using var recorded=new SqlCommand(
+                            "SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations WHERE operation_id=@op",conn,fault);
+                        recorded.Parameters.Add("@op",SqlDbType.UniqueIdentifier).Value=op.Intent.OperationId;
+                        Check(Equals(recorded.ExecuteScalar(),1L),"Fault did not reach the outer journal INSERT.");
+                    }
                     // No exception from trigger or earlier admission can pass:
                     // both intended invoices and the non-NULL fault must exist
                     // inside the transaction before its explicit rollback.
@@ -206,9 +233,12 @@ internal static class SqlSchema32InvoiceImportChecks
                     while(read.Read())
                     {
                         var id=SqlInteger.ReadInt64(read,0);
-                        Check(expected.TryGetValue(id,out var desired) &&
-                            desired.Equals(SqlWriteValue.From(read.GetString(2))),
-                            "Missing actual invoice DML before the rollback.");
+                        var position=SqlInteger.ReadInt64(read,1);
+                        Check(expected.TryGetValue(id,out var desired)
+                            ? desired.Equals(SqlWriteValue.From(read.GetString(2)))
+                            : journalFault && unchangedInvoice is not null && position==second &&
+                                read.GetString(2)==unchangedInvoice,
+                            "Missing actual invoice DML or unchanged invoice before the rollback.");
                         if(SqlInteger.ReadInt64(read,1)==second)
                             Check(read.GetString(3)=="fixture injected collateral" &&
                                 !read.IsDBNull(4) && read.GetDateTime(4)==new DateTime(2030,1,2),
@@ -235,7 +265,10 @@ internal static class SqlSchema32InvoiceImportChecks
             Rejected(disabled);
             Enable(true);
             FaultRejected(Prepare());
-            var forward=Prepare();
+            FaultRejected(Prepare(),journalFault:true);
+            // The same ordinary executor and own inverse must also accept
+            // a mixed explicit/composite workbook without rewriting its IDs.
+            var forward=Prepare(mixedPreview);
             var saved=Confirm(forward);
             Check(seed.Rows.All(r=>Equals(Original(r.PositionId!.Value,SqlProcurementField.InvoiceRef).Value.Value,r.InvoiceRef)),
                 "Valid multi-row import did not set both exact invoice refs.");
@@ -251,6 +284,7 @@ internal static class SqlSchema32InvoiceImportChecks
                 Rejected(disabledInverse);
                 Enable(true);
                 FaultRejected(forward.CreateInverse(session,saved,Guid.NewGuid()));
+                FaultRejected(forward.CreateInverse(session,saved,Guid.NewGuid()),journalFault:true);
                 LinkedInverseRejected(forward.CreateInverse(session,saved,Guid.NewGuid()));
                 // Freeze the inverse before an independent client edits one
                 // of the exact invoice targets. No member may be reverted.
@@ -275,6 +309,24 @@ internal static class SqlSchema32InvoiceImportChecks
                 Check(ids.All(id=>Equals(Original(id,SqlProcurementField.InvoiceRef).Value.Value,"")) &&
                     Equals(Original(first,SqlProcurementField.Note).Value.Value,"fixture peer invoice note"),
                     "Own inverse did not preserve the later peer note.");
+                // A full Excel row can also carry a matching manual note on
+                // a READY target. It must not be rewritten or owned by Undo.
+                var fullRows=new[]{seed.Rows[0] with { PositionId=null,Note="fixture peer invoice note" },seed.Rows[1]};
+                var fullPreview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,fullRows,seed.Cursor,default));
+                Check(fullPreview.Decisions.All(d=>d.State=="READY"),"Expected READY full Excel rows.");
+                var full=Prepare(fullPreview);
+                var fullSaved=Confirm(full);
+                Check(fullSaved.Receipt?.Changes.Count==2 &&
+                    ids.All(id=>Equals(Original(id,SqlProcurementField.InvoiceRef).Value.Value,
+                        seed.Rows.Single(r=>r.PositionId==id).InvoiceRef)) &&
+                    Equals(Original(first,SqlProcurementField.Note).Value.Value,"fixture peer invoice note"),
+                    "Full Excel import wrote a matching manual note or lost an invoice.");
+                var fullUndo=full.CreateInverse(session,fullSaved,Guid.NewGuid());
+                var fullUndone=Confirm(fullUndo);
+                Check(fullUndone.Receipt?.Changes.Count==2 &&
+                    ids.All(id=>Equals(Original(id,SqlProcurementField.InvoiceRef).Value.Value,"")) &&
+                    Equals(Original(first,SqlProcurementField.Note).Value.Value,"fixture peer invoice note"),
+                    "Full Excel own inverse did not preserve the matching note.");
                 var redo=undo.CreateInverse(session,undone,Guid.NewGuid());
                 Check(redo.Kind==kind,"Invoice redo escaped its adapter kind.");
                 Enable(false);
@@ -285,6 +337,90 @@ internal static class SqlSchema32InvoiceImportChecks
                 var restore=note.CreateInverse(peer,noteSaved,Guid.NewGuid());
                 var result=SqlWriteExecutor.Execute(cs,restore.Intent,restore);
                 Check(SqlWriteReceipt.IsConfirmed(peer,restore.Intent,result),"Peer note fixture cleanup failed.");
+            }
+            Enable(true);
+            // Existing invoice on the second row is a reviewed no-op, not an
+            // operation target. Reuse the same actual executor and own inverse.
+            const string retainedInvoice="R46 retained invoice";
+            var keep=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,
+                Original(second,SqlProcurementField.InvoiceRef),Guid.NewGuid(),peer,retainedInvoice,DateTime.Today);
+            var kept=SqlWriteExecutor.Execute(cs,keep.Intent,keep);
+            Check(SqlWriteReceipt.IsConfirmed(peer,keep.Intent,kept),"Retained invoice seed failed.");
+            try
+            {
+                var retainedRows=new[]{seed.Rows[0],seed.Rows[1] with { InvoiceRef=retainedInvoice }};
+                SqlServerProcurement.OwnedSheetPlan ReviewRetained()=>Await(
+                    SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,retainedRows,seed.Cursor,default));
+                var reviewed=ReviewRetained();
+                Check(reviewed.Decisions[0].State=="READY" && reviewed.Decisions[1].State=="UNCHANGED",
+                    "Expected the original READY/UNCHANGED sheet decisions.");
+                var mixed=Prepare(reviewed);
+                Check(mixed.Intent.Changes.Count==1 && mixed.PositionIds.SequenceEqual(new[]{first}),
+                    "Unchanged workbook row entered the mutation or receipt.");
+                // The journal trigger mutates the non-written reviewed row.
+                // Its complete native hash must still reject the whole operation.
+                FaultRejected(mixed,journalFault:true,unchangedInvoice:retainedInvoice);
+                var peerNote=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,
+                    Original(second,SqlProcurementField.Note),Guid.NewGuid(),peer,"R46 retained peer note",DateTime.Today);
+                var peerNoteSaved=SqlWriteExecutor.Execute(cs,peerNote.Intent,peerNote);
+                Check(SqlWriteReceipt.IsConfirmed(peer,peerNote.Intent,peerNoteSaved),"Retained peer note failed.");
+                try
+                {
+                    Rejected(mixed);
+                    // The updated note is reviewed as an already-matching
+                    // ancillary field on the untouched row, not a new write.
+                    retainedRows[1]=retainedRows[1] with { Note="R46 retained peer note" };
+                    var current=Prepare(ReviewRetained());
+                    Check(current.Intent.Changes.Count==1 && current.PositionIds.SequenceEqual(new[]{first}),
+                        "Matching ancillary field on an unchanged row entered the write.");
+                    var before=Snapshot();
+                    var result=Run(current);
+                    Check(SqlWriteReceipt.IsConfirmed(session,current.Intent,result) &&
+                        result.Receipt?.Changes.Count==1 &&
+                        Equals(Original(first,SqlProcurementField.InvoiceRef).Value.Value,seed.Rows[0].InvoiceRef),
+                        "Mixed READY/UNCHANGED import failed.");
+                    string RetainedRow(string json)
+                    {
+                        using var data=System.Text.Json.JsonDocument.Parse(json);
+                        return data.RootElement.EnumerateArray().Single(row=>
+                            row.GetProperty("position_id").GetInt64()==second).GetRawText();
+                    }
+                    var after=Snapshot();
+                    Check(after.Audits==before.Audits+1 && RetainedRow(after.Business)==RetainedRow(before.Business),
+                        "Unchanged invoice row or its audit metadata was written.");
+                    var later=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,
+                        Original(second,SqlProcurementField.InvoiceRef),Guid.NewGuid(),peer,"R46 later peer invoice",DateTime.Today);
+                    var laterSaved=SqlWriteExecutor.Execute(cs,later.Intent,later);
+                    Check(SqlWriteReceipt.IsConfirmed(peer,later.Intent,laterSaved),"Later peer invoice failed.");
+                    try
+                    {
+                        var ownUndo=current.CreateInverse(session,result,Guid.NewGuid());
+                        var ownUndone=Run(ownUndo);
+                        Check(SqlWriteReceipt.IsConfirmed(session,ownUndo.Intent,ownUndone) &&
+                            ownUndone.Receipt?.Changes.Count==1 &&
+                            Equals(Original(first,SqlProcurementField.InvoiceRef).Value.Value,"") &&
+                            Equals(Original(second,SqlProcurementField.InvoiceRef).Value.Value,"R46 later peer invoice"),
+                            "Own invoice inverse touched or depended on the unchanged row.");
+                    }
+                    finally
+                    {
+                        var restore=later.CreateInverse(peer,laterSaved,Guid.NewGuid());
+                        Check(SqlWriteReceipt.IsConfirmed(peer,restore.Intent,
+                            SqlWriteExecutor.Execute(cs,restore.Intent,restore)),"Later peer invoice cleanup failed.");
+                    }
+                }
+                finally
+                {
+                    var restore=peerNote.CreateInverse(peer,peerNoteSaved,Guid.NewGuid());
+                    Check(SqlWriteReceipt.IsConfirmed(peer,restore.Intent,
+                        SqlWriteExecutor.Execute(cs,restore.Intent,restore)),"Retained peer note cleanup failed.");
+                }
+            }
+            finally
+            {
+                var restore=keep.CreateInverse(peer,kept,Guid.NewGuid());
+                Check(SqlWriteReceipt.IsConfirmed(peer,restore.Intent,
+                    SqlWriteExecutor.Execute(cs,restore.Intent,restore)),"Retained invoice cleanup failed.");
             }
         }
         finally { Enable(false); }

@@ -14,14 +14,14 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Fact]
-    public void WholeSheetMustOnlyFillEmptyInvoicesForExplicitExistingPositions()
+    public void WholeSheetMustOnlyFillEmptyInvoicesForReviewedExistingPositions()
     {
         var plan=Plan();
         Assert.Equal("IN-11",RequireOwnedInvoiceInputs(plan)[11]);
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
             plan with { Rows=[plan.Rows[0] with { CostPrice=1m }] }));
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
-            plan with { Rows=[plan.Rows[0] with { PositionId=null }] }));
+            plan with { Rows=[plan.Rows[0] with { PositionId=12 }] }));
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
             plan with { Targets=[plan.Targets[0] with { InvoiceRef="peer" }] }));
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
@@ -29,6 +29,207 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
             plan with { Targets=[plan.Targets[0] with { Linked=true }] }));
     }
+    [Fact]
+    public void CompositeAndExplicitInvoiceRowsKeepTheResolvedPhysicalIds()
+    {
+        var plan=Plan();
+        var rows=new[]{plan.Rows[0] with { PositionId=null },
+            plan.Rows[0] with { PositionId=12,Name="Other",InvoiceRef="IN-12" }};
+        var targets=new[]{plan.Targets[0],plan.Targets[0] with { Id=12,Name="Other" }};
+        var decisions=PlanSheet(rows,targets,false);
+        Assert.All(decisions,d=>Assert.Equal("READY",d.State));
+        var mixed=plan with { Rows=rows,Targets=targets,Decisions=decisions };
+        var inputs=RequireOwnedInvoiceInputs(mixed);
+        Assert.Equal("IN-11",inputs[11]);
+        Assert.Equal("IN-12",inputs[12]);
+        Assert.Equal(2,inputs.Count);
+        Assert.Null(ExplicitSheetPreviewIds(rows));
+
+        var ambiguous=PlanSheet(rows,[..targets,targets[0] with { Id=13 }],false);
+        Assert.Equal("BLOCKED",ambiguous[0].State);
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(mixed with { Decisions=ambiguous }));
+        var retargeted=PlanSheet(rows,[targets[0] with { Id=13 },targets[1]],false);
+        Assert.Equal(13L,retargeted[0].PositionId);
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(mixed with { Decisions=retargeted }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            mixed with { Rows=[rows[0] with { Quantity=2 },rows[1]] }));
+    }
+
+    [Theory]
+    [InlineData("  In-12  ","IN-12")]
+    [InlineData("Peer invoice","")]
+    [InlineData("","")]
+    [InlineData("  ","")]
+    public void UnchangedRowsStayInThePlanButDoNotEnterTheWriteOrUndo(string existing,string proposed)
+    {
+        var plan=Plan();
+        var rows=new[]{plan.Rows[0],plan.Rows[0] with { PositionId=12,Name="Other",InvoiceRef=proposed }};
+        var targets=new[]{plan.Targets[0],plan.Targets[0] with { Id=12,Name="Other",InvoiceRef=existing }};
+        var decisions=PlanSheet(rows,targets,false);
+        Assert.Equal("READY",decisions[0].State);
+        Assert.Equal("UNCHANGED",decisions[1].State);
+        var reviewed=plan with { Rows=rows,Targets=targets,Decisions=decisions };
+        var inputs=RequireOwnedInvoiceInputs(reviewed);
+        Assert.Equal("IN-11",Assert.Single(inputs).Value);
+        Assert.False(inputs.ContainsKey(12));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            reviewed with { Rows=[rows[0],rows[1] with { Note="Other field" }] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            reviewed with { Decisions=[decisions[0],decisions[1] with { State="READY" }] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            reviewed with { Rows=[rows[1]],Targets=[targets[1]],Decisions=[decisions[1] with { RowNumber=2 }] }));
+        var conflicts=targets.ToArray();
+        conflicts[1]=conflicts[1] with { InvoiceRef="Different invoice" };
+        if(proposed.Length!=0)
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+                reviewed with { Targets=conflicts }));
+    }
+
+    [Fact]
+    public void UnchangedRowCanContainMatchingAncillaryFieldsButNeverWriteThem()
+    {
+        var plan=Plan();
+        var due=new DateTime(2026,12,16);
+        var retained=plan.Targets[0] with { Id=12,Name="Other",SupplierId=7,
+            Supplier="  Поставщик  ",Stage="shop_work",OrderRef="ORDER-12",InvoiceRef="IN-12",
+            CostPrice=12.34m,DueDate=due,Replacement="Valve",Note=" Existing note " };
+        var row=plan.Rows[0] with { PositionId=12,Name="Other",Supplier="поставщик",
+            Stage="shop_work",OrderRef="order-12",InvoiceRef="in-12",
+            CostPrice=12.34m,DueDate=due,Replacement="valve",Note="existing NOTE" };
+        var rows=new[]{plan.Rows[0],row};
+        var targets=new[]{plan.Targets[0],retained};
+        var decisions=PlanSheet(rows,targets,false);
+        Assert.Equal("READY",decisions[0].State);
+        Assert.Equal("UNCHANGED",decisions[1].State);
+        var mixed=plan with { Rows=rows,Targets=targets,Decisions=decisions };
+        Assert.Equal("IN-11",Assert.Single(RequireOwnedInvoiceInputs(mixed)).Value);
+        // Even a forged UNCHANGED decision must not admit a conflict or a new value.
+        foreach(var invalid in new[]{row with { Note="different" },row with { CostPrice=15m },
+            row with { Supplier="other" },row with { Stage="invalid-stage" },row with { DueDate=due.AddDays(1) }})
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(mixed with { Rows=[rows[0],invalid] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            mixed with { Targets=[targets[0],retained with { Replacement="" }] }));
+        // Other fields may match even on a READY row; only its invoice enters DML.
+        Assert.Equal("IN-11",Assert.Single(RequireOwnedInvoiceInputs(mixed with
+        {
+            Rows=[rows[0] with { Note="same" },row],
+            Targets=[targets[0] with { Note="same" },retained]
+        })).Value);
+    }
+
+    [Theory]
+    [InlineData("ordered","Поставщик","buy",true)]
+    [InlineData("shop_work","Поставщик","shop",true)]
+    [InlineData("shop_work","Поставщик","buy",false)]
+    [InlineData("ordered","Цех №1","shop",true)]
+    [InlineData("ordered","Цех №1","buy",false)]
+    [InlineData("ordered","Цех №1","SHOP",false)]
+    [InlineData("ordered","Цех №1",null,false)]
+    public void ReadyFullRowFillsOnlyInvoiceWhenOtherFieldsAndDerivedSourceAlreadyMatch(
+        string stage,string supplier,string? source,bool allowed)
+    {
+        var plan=Plan();
+        var due=new DateTime(2026,12,16);
+        var target=plan.Targets[0] with { SupplierId=7,Supplier=supplier,Stage=stage,
+            OrderRef="ORDER-11",CostPrice=12.34m,DueDate=due,Replacement="Valve",
+            Note=" Existing note ",NativeSource=source };
+        var row=plan.Rows[0] with { PositionId=null,Supplier=supplier.ToLowerInvariant(),
+            Stage=stage,OrderRef="order-11",CostPrice=12.34m,DueDate=due,
+            Replacement="valve",Note="existing NOTE" };
+        var decisions=PlanSheet([row],[target],false);
+        Assert.Equal("READY",Assert.Single(decisions).State);
+        var reviewed=plan with { Rows=[row],Targets=[target],Decisions=decisions };
+        if(!allowed)
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(reviewed));
+            return;
+        }
+        Assert.Equal("IN-11",Assert.Single(RequireOwnedInvoiceInputs(reviewed)).Value);
+        // A READY decision alone cannot prove that the invoice is its only edit.
+        foreach(var changed in new[]{row with { Note="new" },row with { CostPrice=15m },
+            row with { DueDate=due.AddDays(1) },row with { Supplier="other" },
+            row with { Stage="paid" },row with { OrderRef="new" }})
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(reviewed with { Rows=[changed] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            reviewed with { Targets=[target with { Note="" }] }));
+    }
+
+    [Fact]
+    public void ReadyInvoiceCannotHideAStageFillThatLegacyPlannerDoesNotCount()
+    {
+        var plan=Plan();
+        var row=plan.Rows[0] with { Stage="ordered" };
+        var target=plan.Targets[0] with { Stage="  ",NativeSource="buy" };
+        var decisions=PlanSheet([row],[target],false);
+        Assert.Equal("READY",Assert.Single(decisions).State);
+        Assert.Equal("UNCHANGED",Assert.Single(PlanSheet([row with { InvoiceRef="" }],[target],false)).State);
+        // ApplySheet would fill the whitespace-only stage while updating invoice.
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            plan with { Rows=[row],Targets=[target],Decisions=decisions }));
+    }
+
+    [Fact]
+    public void ReviewedSheetDmlCoreDoesNotOwnRevisionOrTransaction()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db",
+            "SqlServerProcurement.SheetImport.cs"));
+        var apply=source.IndexOf("public static SqlServerDatabase.SaveResult ApplySheet(",StringComparison.Ordinal);
+        var core=source.IndexOf("private static int ApplyReviewedSheetCore(",StringComparison.Ordinal);
+        Assert.True(apply>=0 && core>apply);
+        var legacy=source[apply..core];
+        var dml=source[core..];
+        var tx=legacy.IndexOf("BeginTransaction(IsolationLevel.Serializable)",StringComparison.Ordinal);
+        var revision=legacy.IndexOf("LockRevision(conn, tx)",StringComparison.Ordinal);
+        var snapshot=legacy.IndexOf("SheetSnapshot(conn, tx, contractId)",StringComparison.Ordinal);
+        var plan=legacy.IndexOf("PlanSheet(rows, snapshot.Candidates, snapshot.Locked)",StringComparison.Ordinal);
+        var blocked=legacy.IndexOf("if (blocked.Length > 0)",StringComparison.Ordinal);
+        var write=legacy.IndexOf("ApplyReviewedSheetCore(conn, tx, contractId, rows, snapshot.Candidates, decisions)",StringComparison.Ordinal);
+        var bump=legacy.IndexOf("BumpPositionRevision(conn, tx)",StringComparison.Ordinal);
+        var commit=legacy.IndexOf("tx.Commit()",StringComparison.Ordinal);
+        Assert.True(tx>=0 && revision>tx && snapshot>revision && plan>snapshot && blocked>plan &&
+            write>blocked && bump>write && commit>bump);
+        Assert.Contains("SqlDmlCount.ExecuteBatch(conn, tx, pending)",dml);
+        Assert.Contains("count => count != 1",dml);
+        Assert.Contains("decisions.Where(x => x.State == \"READY\")",dml);
+        Assert.Contains("SheetStage(current.Stage, row.Stage)",dml);
+        Assert.Contains("SheetSource(stage, row.Supplier)",dml);
+        Assert.Contains("COALESCE(cost_price,(SELECT purchase_price FROM dbo.positions WHERE id=@id),@cost)",dml);
+        Assert.Contains("INSERT dbo.change_log",dml);
+        Assert.Contains("if (pending.Count >= 128) FlushWrites()",dml);
+        Assert.DoesNotContain("BeginTransaction(",dml);
+        Assert.DoesNotContain("LockRevision(",dml);
+        Assert.DoesNotContain("BumpPositionRevision(",dml);
+        Assert.DoesNotContain("tx.Commit(",dml);
+        Assert.DoesNotContain("tx.Rollback(",dml);
+    }
+
+    [Fact]
+    public void CompositeRevalidationReplansAllCandidatesBeforeAcceptingFrozenIds()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var db=Path.Combine(root.FullName,"src","GmcSmeta.Core","Db");
+        var source=File.ReadAllText(Path.Combine(db,"SqlServerProcurement.SheetImport.cs"));
+        var capture=source[source.IndexOf("private static OwnedSheetPlan CaptureOwnedSheetPlan(",StringComparison.Ordinal)..
+            source.IndexOf("private static string ReadOwnedSheetNativeProof(",StringComparison.Ordinal)];
+        var choose=capture.IndexOf("var targetsForRead=ExplicitSheetPreviewIds(rows)",StringComparison.Ordinal);
+        var exact=capture.IndexOf("if(expectedInvoiceTargets is not null && targetsForRead is not null)",StringComparison.Ordinal);
+        var full=capture.IndexOf("targetsForRead is null ? MaxOwnedSheetCandidates + 1",StringComparison.Ordinal);
+        var match=capture.IndexOf("var decisions = PlanSheet(rows, snapshot.Candidates, snapshot.Locked)",StringComparison.Ordinal);
+        var check=capture.IndexOf("!expectedInvoiceTargets.SetEquals(ids) || decisions.Any(d=>d.State is not (\"READY\" or \"UNCHANGED\"))",StringComparison.Ordinal);
+        var witness=capture.IndexOf("ReadOwnedSheetNativeProof(conn, tx, contractId, ids, token)",StringComparison.Ordinal);
+        Assert.True(choose>=0 && exact>choose && full>exact && match>full && check>match && witness>check);
+        var writer=File.ReadAllText(Path.Combine(db,"SqlServerProcurement.SheetInvoiceWrite.cs"));
+        Assert.Contains("SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive",writer);
+        Assert.Contains("expectedInvoiceTargets:reviewedIds",writer);
+        Assert.Contains("RequireSameInvoiceSheet(preview,latest)",writer);
+        Assert.Contains("expectedInvoiceTargets:displayed.Targets.Select(row=>row.Id).ToHashSet()",writer);
+    }
+
     [Theory]
     [InlineData("", true)]
     [InlineData("  \t", true)]
@@ -150,6 +351,31 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         var publish=prepare.IndexOf("return prepared;",StringComparison.Ordinal);
         Assert.True(admission>=0 && originals>admission && writer>originals && scope>writer &&
             proof>scope && compare>proof && publish>compare);
+    }
+
+    [Fact]
+    public void InvoiceExecutorRecordsOuterReceiptBeforeExistingNativeProof()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var db=Path.Combine(root.FullName,"src","GmcSmeta.Core","Db");
+        var source=File.ReadAllText(Path.Combine(db,"SqlServerProcurement.SheetInvoiceWrite.cs"));
+        Assert.Contains("ApplyCore(conn,tx,intent,recordReceipt:true)",source);
+        var apply=source[source.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..
+            source.IndexOf("private SqlWriteExecutionResult ConfirmInner(",StringComparison.Ordinal)];
+        var before=apply.IndexOf("var protectedBefore=ReadOwnedSheetNativeProof(",StringComparison.Ordinal);
+        var write=apply.IndexOf("writer.Apply(conn,tx,writer.Intent)",StringComparison.Ordinal);
+        var record=apply.IndexOf("SqlWriteReceiptStore.Record(conn,tx,Intent,receipt)",StringComparison.Ordinal);
+        var values=apply.IndexOf("var values=ReadInvoiceOriginals(",StringComparison.Ordinal);
+        var proof=apply.IndexOf("MatchesInvoiceAfterImage(writer.Intent",StringComparison.Ordinal);
+        var other=apply.IndexOf("!string.Equals(protectedBefore,ReadOwnedSheetNativeProof(",StringComparison.Ordinal);
+        Assert.True(before>=0 && write>before && record>write && values>record && proof>values && other>proof);
+        var executor=File.ReadAllText(Path.Combine(db,"SqlWriteExecutor.cs"));
+        var route=executor.IndexOf("if (adapter is SqlServerProcurement.OwnedSheetInvoiceWrite invoice)",StringComparison.Ordinal);
+        var dispatch=executor.IndexOf("invoice.ApplyAndRecord(conn, tx, intent)",StringComparison.Ordinal);
+        var generic=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        Assert.True(route>=0 && dispatch>route && generic>dispatch);
     }
 
     [Theory]

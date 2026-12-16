@@ -14,6 +14,24 @@ internal static class StartupEntryPoint
     public static int Main()
     {
         var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
+#if S01_STRICT_TEST
+        const bool strict = true;
+#else
+        var strict = Environment.GetEnvironmentVariable(SqlStrictMetaRevGuard.Switch) == "1";
+#endif
+        IDisposable? strictGuard;
+        try { strictGuard = CreateStrictGuard(args, strict); }
+        catch
+        {
+            Console.Error.WriteLine("S01_STRICT_META_REV: invalid owned test target; startup rejected.");
+            return 2;
+        }
+        using var strictLifetime = strictGuard;
+        if (strict && strictGuard is null)
+        {
+            Console.Error.WriteLine("S01_STRICT_META_REV requires an explicit owned S01 launch; legacy launch rejected.");
+            return 2;
+        }
         if (SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(args))
         {
             if (SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(args, out var nonce, out var epoch))
@@ -40,6 +58,39 @@ internal static class StartupEntryPoint
             return 1;
         }
         return RunApplication();
+    }
+
+    private static IDisposable? CreateStrictGuard(string[] args, bool enabled)
+    {
+        if (!enabled) return null;
+        string? nonce;
+        var interactive = SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(args, out nonce, out _);
+        if (!interactive && !SqlWorkspaceStartupAdmission.TryParseOwnedProbe(args, out nonce, out _)) return null;
+        Action<SqlStrictMetaRevGuard.BlockReport>? notify = null;
+#if S01_STRICT_TEST
+        if (interactive)
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            var shown = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+            notify = report =>
+            {
+                if (dispatcher.HasShutdownStarted || !shown.TryAdd(report.Id, 0)) return;
+                _ = dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (dispatcher.HasShutdownStarted) return;
+                    var message = SqlStrictMetaRevGuard.Error + "\n\nID: " + report.Id +
+                        "\n" + report.Site + "\nПричина: " + report.Reason +
+                        "\n\nПодробности сохранены в отчёте S-01.";
+                    if (Application.Current?.MainWindow is { IsVisible: true } owner)
+                        MessageBox.Show(owner, message, "S-01 — SQL заблокирован", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    else
+                        MessageBox.Show(message, "S-01 — SQL заблокирован", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }));
+            };
+        }
+#endif
+        return SqlStrictMetaRevGuard.BeginOwned(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")
+            ?? throw new InvalidOperationException("Explicit owned S01 fixture required."), nonce!, notify);
     }
 
     private static int RunOwnedApplication(string nonce, Guid epoch)

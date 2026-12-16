@@ -41,28 +41,84 @@ public sealed class SqlActExtraDeleteQuantityTests
         Assert.True(dispatch>=0 && terminal>dispatch && ordinary>terminal);
     }
 
-    [Theory]
-    [InlineData("", "", null, null, true)]
-    [InlineData(" { } ", "{ }", null, null, true)]
-    [InlineData("{}", "{\"qty\":null,\"price\":\"\"}", null, null, true)]
-    [InlineData("{}", "{\"purchase_price\":\"=3*2\",\"work_price\":\"=2+3\"}", 6d, 5d, true)]
-    [InlineData("{}", "{\"purchase_price\":\"=3*2\"}", 7d, null, false)]
-    [InlineData("{}", "{\"purchase_price\":\"=3*2\"}", null, null, false)]
-    [InlineData("{}", "{\"qty\":\"=2+3\"}", null, null, false)]
-    [InlineData("{}", "{\"price\":\"=2+3\"}", null, null, false)]
-    [InlineData("{}", "{\"work_price\":\"@10\"}", null, 10d, false)]
-    [InlineData("{}", "{\"work_price\":\"5\",\"work_price\":\"5\"}", null, 5d, false)]
-    [InlineData("{}", "{\"Work_price\":\"5\"}", null, 5d, false)]
-    [InlineData("{}", "{\"unknown\":null}", null, null, false)]
-    [InlineData("{}", "{\"work_price\":5}", null, 5d, false)]
-    [InlineData("{\"m2_sys\":10}", "{}", null, null, false)]
-    [InlineData("[]", "{}", null, null, false)]
-    [InlineData("{}", "{", null, null, false)]
-    [InlineData(null, "{}", null, null, false)]
-    public void SharedCloneOnlyAcceptsUnambiguousCopyableMetadata(string? extra,string? formulas,
-        double? purchase,double? work,bool expected)
+    [Fact]
+    public void OrdinaryPositiveQuantityReusesExactProtectedProofWithoutGrantingStructuralOrStageAccess()
     {
-        Assert.Equal(expected,SqlActExtraCommand.CopyableMetadata(extra,formulas,purchase,work));
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        string Read(string path)=>File.ReadAllText(Path.Combine(root!.FullName,"src",path));
+        var command=Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
+        Assert.Contains("action!=Action.Quantity || quantityTarget!=positionId || original.ProtectedDeletion is null",command);
+        Assert.Contains("var protectedTarget=linkedDeletionTarget??protectedEditTarget??positiveQuantityTarget;",command);
+        Assert.Contains("requireUnstaged:!protectedEditTarget.HasValue",command);
+        Assert.Contains("retainProtectedReferences:p.RetainOnDelete",command);
+        Assert.Contains("action==Action.Quantity && original.PositiveQuantityTarget.HasValue;",command);
+        var apply=command[command.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..];
+        Assert.Equal(2,apply.Split("positiveQuantityTarget:original.PositiveQuantityTarget",StringSplitOptions.None).Length-1);
+        Assert.True(apply.IndexOf("SqlWriteReceiptStore.Record",StringComparison.Ordinal)<
+            apply.IndexOf("after.ProtectedDeletion!=current.ProtectedDeletion",StringComparison.Ordinal));
+        var scoped=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        Assert.Contains("positiveQuantityTarget:parsed.Quantity>0.000001m ? row.PositionId : null",scoped);
+        Assert.Contains("SqlActQuantityCommand.RequireDisplayedExtraLines(displayedGraph,sheet,basis);",scoped);
+        var graph=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("extraPlan?.Evidence.ProtectedLinks is {Count:>0};",graph);
+        Assert.Contains("extraPlan.RequireAfter(after.LinkedExtraEvidence",graph);
+    }
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData(" { } ", "{ }")]
+    [InlineData("{}", "{\"qty\":null,\"price\":\"\"}")]
+    [InlineData("{}", "{\"purchase_price\":\"=3*2\",\"work_price\":\"=2+3\"}")]
+    [InlineData("{}", "{\"work_price\":\"@10\",\"work_sell\":\"=7*2\",\"work_cost\":\"=5*2\"}")]
+    [InlineData("{}", "{\"qty\":\"=2+@7\",\"price\":\"=10/0\",\"unknown\":null}")]
+    [InlineData("{}", "{\"work_price\":\"5\",\"work_price\":\"6\"}")]
+    [InlineData("{}", "{\"Work_price\":\"5\",\"qty\":4}")]
+    [InlineData("{\"src\":\"Имя\",\"excel_source_name\":\"Имя\",\"excel_imported_qty\":\"2\",\"excel_source_sha256\":\"abc\"}", "{}")]
+    [InlineData("{\"m2\":\"steel:1\",\"m2_sys\":1,\"m2_order\":2}", "{\"area_manual\":\"=2+2\"}")]
+    [InlineData("{\"A\":\"1\",\"a\":\"2\",\"A\":\"3\"}", "{}")]
+    [InlineData("[]", "{")]
+    [InlineData(null, "{}")]
+    [InlineData("{}", null)]
+    public void SharedCloneRetainsBoundedRawLegacyMetadataWithoutReinterpretingIt(string? extra,string? formulas)
+    {
+        Assert.True(SqlActExtraCommand.CopyableMetadata(extra,formulas));
+    }
+
+    [Fact]
+    public void SharedCloneStillRejectsMetadataBeyondExistingProtocolBudget()
+    {
+        var limit=SqlWriteBinaryCodec.MaxTextLength;
+        var maximum=new string('x',limit);
+        var overflow=maximum+"x";
+        Assert.True(SqlActExtraCommand.CopyableMetadata(maximum,maximum));
+        Assert.False(SqlActExtraCommand.CopyableMetadata(overflow,""));
+        Assert.False(SqlActExtraCommand.CopyableMetadata("",overflow));
+    }
+
+    [Fact]
+    public void SharedCloneSeparatesPositionFormulaMetadataFromNativeActLineOperands()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        var command=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActExtraCommand.cs"));
+        Assert.Contains("internal static bool CopyableMetadata(string? extraJson,string? formulas)",command);
+        Assert.Contains("(extraJson?.Length??0)<=SqlWriteBinaryCodec.MaxTextLength",command);
+        Assert.Contains("(formulas?.Length??0)<=SqlWriteBinaryCodec.MaxTextLength",command);
+        Assert.DoesNotContain("StructuralMetadataKeys",command);
+        Assert.DoesNotContain("JsonDocument.Parse",command);
+        Assert.Contains("if(!p.Copyable)",command);
+        Assert.DoesNotContain("CopyableFormulaValues",command);
+        Assert.Contains("RequireExactDeletionQuantity(p,line,original.PeerLines,linkedReferencesVerified:true,",command);
+        Assert.Contains("DigestFields(r,digestOrdinals)",command);
+        Assert.Contains("RequireEditedPostimage(saved,expected,line,oldLine with {PositionId=id,Price=linePrice})",command);
+        var dml=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerActs.Extras.cs"));
+        Assert.Contains("purchase_price,note,extra_json,source_row,@order,1,formulas,stage_src,area_manual,",dml);
+        Assert.Contains("cloneOperation.HasValue?row.NativeQuantity:(double)row.Quantity",dml);
     }
 
     [Fact]

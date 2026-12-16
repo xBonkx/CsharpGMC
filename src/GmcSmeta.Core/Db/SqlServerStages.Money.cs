@@ -56,7 +56,7 @@ public static partial class SqlServerStages
 
     // Shared presentation, with the caller's Snapshot for scoped dialogs.
     internal static StageMoneyInfo ReadStageMoneyCore(SqlConnection conn, SqlTransaction tx, long stageId,
-        CancellationToken token = default)
+        CancellationToken token = default, decimal? exactMaterials = null)
     {
         token.ThrowIfCancellationRequested();
         long fullId;
@@ -93,7 +93,7 @@ public static partial class SqlServerStages
             if (r.Read() || r.NextResult()) throw new InvalidDataException("Неоднозначные реквизиты этапа.");
         }
         token.ThrowIfCancellationRequested();
-        var materials = MaterialsOf(conn, tx, stageId);
+        var materials = exactMaterials ?? MaterialsOf(conn, tx, stageId);
         if (mode == "percent")
             smr = Money.Round2(materials * smrPercent / 100m);
         else if (mode is "pos" or "systems")

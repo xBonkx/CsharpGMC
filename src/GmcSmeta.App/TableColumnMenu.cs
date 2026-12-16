@@ -552,14 +552,18 @@ public static class TableColumnMenu
         private bool CanHide(DataGridColumn column) => column.Visibility != Visibility.Visible ||
             grid.Columns.Count(c => c.Visibility == Visibility.Visible) > 1;
 
-        private void ApplyOrder(IEnumerable<string> preferred)
+        private bool ApplyOrder(IEnumerable<string> preferred, Func<bool>? stillBound = null)
         {
             var defaults = _entries.Select(x => x.Id).ToArray();
             var fixedIds = _entries.Where(x => x.FixedOrder).Select(x => x.Id).ToHashSet();
             var byId = _entries.ToDictionary(x => x.Id, x => x.Column);
             var ordered = ColumnOrderPolicy.Normalize(defaults, preferred, fixedIds);
             for (int i = 0; i < ordered.Length; i++)
+            {
+                if (stillBound?.Invoke() == false) return false;
                 if (byId[ordered[i]].DisplayIndex != i) byId[ordered[i]].DisplayIndex = i;
+            }
+            return stillBound?.Invoke() != false;
         }
 
         private bool SameColumns() => _initialized && grid.Columns.Count == _entries.Length &&
@@ -581,7 +585,9 @@ public static class TableColumnMenu
             if (!Ready()) return false;
             var snapshot = _entries;
             var generation = _profileGeneration;
-            bool Current() => ReferenceEquals(snapshot, _entries) && generation == _profileGeneration && Ready();
+            bool SameProfile() => ReferenceEquals(snapshot, _entries) && generation == _profileGeneration &&
+                CanChange(grid) && SameColumns();
+            bool Current() => !_applying && SameProfile();
             AddVisibilityHeading(menu);
             var items = new List<(Entry Entry, MenuItem Item)>();
             foreach (var entry in _entries.Where(x => !x.Excluded).OrderBy(x => x.Column.DisplayIndex))
@@ -649,7 +655,8 @@ public static class TableColumnMenu
                 _applying = true;
                 try
                 {
-                    ApplyOrder(Array.Empty<string>());
+                    // DisplayIndex callbacks can rebind the profile before the next setter or save.
+                    if (!ApplyOrder(Array.Empty<string>(), SameProfile)) return;
                     Save(prefs => prefs.Order.Clear());
                 }
                 finally { _applying = false; }

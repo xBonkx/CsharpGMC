@@ -373,6 +373,16 @@ public sealed class SqlMixedCellWriteCommand : ISqlWriteAdapter
         return new(intent, actual);
     }
 
+    // One outer journal record covers all parts. A later part or the
+    // journal must not silently change a procurement part's native evidence.
+    internal void VerifyTerminalOwnedProcurement(SqlConnection connection, SqlTransaction transaction)
+    {
+        if (FixtureNonce is null) return;
+        foreach (var part in parts)
+            if (part.Adapter is SqlProcurementFieldCommand procurement)
+                procurement.VerifyTerminalOwnedFields(connection, transaction);
+    }
+
     public SqlMixedCellWriteCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
     {
         var step = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result);

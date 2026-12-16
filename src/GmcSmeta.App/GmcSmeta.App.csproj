@@ -11,6 +11,8 @@
     <RootNamespace>GmcSmeta.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <!-- Dedicated manual CI test artifact: strict mode cannot be disabled at runtime. -->
+    <DefineConstants Condition="'$(S01StrictTest)' == 'true'">$(DefineConstants);S01_STRICT_TEST</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

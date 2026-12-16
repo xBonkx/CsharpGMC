@@ -2297,6 +2297,426 @@ internal static class SqlSchema32ActChargeChecks
         Check(History().Digest==beforeHistory.Digest,"Own edit inverse lost native extra prices or labels.");
         ExtraApplied(historyUndo.CreateInverse(session,historyUndoAck,Guid.NewGuid()));
         Check(History().Digest==afterHistory.Digest,"Own redo lost the exact confirmed extra edit.");
+        // Rehearse the same native extra edit/move on a real tag, without
+        // widening add/delete/quantity or changing the ordinary fixture.
+        foreach(var scenario in new[]{
+            (Special:true,Allocated:false,Gross:0L,Staged:false,Fault:""),
+            (Special:true,Allocated:false,Gross:0L,Staged:false,Fault:"ds"),
+            (Special:true,Allocated:false,Gross:0L,Staged:false,Fault:"tag"),
+            (Special:false,Allocated:true,Gross:0L,Staged:false,Fault:""),
+            (Special:true,Allocated:true,Gross:137L,Staged:false,Fault:""),
+            (Special:true,Allocated:true,Gross:137L,Staged:false,Fault:"gross"),
+            (Special:true,Allocated:true,Gross:137L,Staged:false,Fault:"sections"),
+            (Special:true,Allocated:true,Gross:137L,Staged:false,Fault:"manual"),
+            (Special:true,Allocated:true,Gross:137L,Staged:false,Fault:"system"),
+            (Special:true,Allocated:true,Gross:137L,Staged:true,Fault:""),
+            (Special:true,Allocated:true,Gross:137L,Staged:true,Fault:"gross"),
+            (Special:true,Allocated:true,Gross:137L,Staged:true,Fault:"sections")})
+        {
+            var fault=scenario.Fault;
+            var setup=SqlActExtraCommand.Edit(nonce,History(),historyIds[3],"S1 special setup","шт",23.75m,
+                Guid.NewGuid(),session);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            void EnterExtra(SqlActExtraCommand command)
+            {
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "Special extra rehearsal requires exact admission.");
+            }
+            EnterExtra(setup);
+            var custom="qa_extra_"+Guid.NewGuid().ToString("N")[..16];
+            using(var seed=new SqlCommand("""
+                IF @special=1 BEGIN
+                    INSERT dbo.tags([key],name,rules,note) VALUES(@key,@key,N'{"round_rows":true}',N'');
+                    UPDATE dbo.contracts SET form=@key WHERE id=@doc;
+                END;
+                UPDATE dbo.acts SET ds_no=N'QA ',ds_date=N'',ds_extra=N'QA extra',
+                    gross_adjustment_cents=@gross,
+                    manual_total_cents=CASE WHEN @allocated=1 THEN 1500 ELSE -1 END,
+                    discount_override=CASE WHEN @allocated=1 THEN 1 ELSE 0 END,
+                    smr_by_system=@allocated,section_amounts_json=@sections
+                    WHERE id=@act AND contract_id=@doc;
+                INSERT dbo.positions(system_id,parent_id,name,unit,qty,price,out_of_kp,[order])
+                    SELECT system_id,NULL,N'R03 special anchor',N'шт',1,1,0,[order]+1
+                    FROM dbo.positions WHERE id=@pos;
+                """,conn,tx))
+            {
+                seed.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=custom;
+                seed.Parameters.Add("@special",SqlDbType.Bit).Value=scenario.Special;
+                seed.Parameters.Add("@allocated",SqlDbType.Bit).Value=scenario.Allocated;
+                seed.Parameters.Add("@gross",SqlDbType.BigInt).Value=scenario.Gross;
+                seed.Parameters.Add("@sections",SqlDbType.NVarChar,-1).Value=scenario.Allocated?
+                    System.Text.Json.JsonSerializer.Serialize(new {
+                        smr=new Dictionary<long,decimal>{{historyIds[2],1m}},
+                        transport=new Dictionary<long,decimal>{{historyIds[2],2m}} }):"";
+                seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
+                seed.Parameters.Add("@act",SqlDbType.BigInt).Value=historyIds[1];
+                seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=historyIds[3];
+                seed.ExecuteNonQuery();
+            }
+            long? stageId=null;
+            if(scenario.Staged)
+            {
+                // Use the existing linked-stage fixture shape. The extra is
+                // independent, but the legal document owns a child stage.
+                using var stageSeed=new SqlCommand("""
+                    INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                        source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                        pnr_amount,transport_note,locked,locked_by,stage_of,stage_no)
+                    SELECT object_id,N'kp',N'R03 special child stage',N'',N'',N'',22,0,0,N'',N'',2,
+                        SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',id,1
+                    FROM dbo.contracts WHERE id=@doc;
+                    IF @@ROWCOUNT<>1 THROW 51007,'Missing special stage parent',1;
+                    SELECT CONVERT(bigint,SCOPE_IDENTITY());
+                    """,conn,tx);
+                stageSeed.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
+                stageId=SqlInteger.RequireInt64(stageSeed.ExecuteScalar());
+            }
+            SqlActExtraCommand.Original SpecialExtra()=>SqlActExtraCommand.Read(conn,tx,
+                historyIds[0],historyIds[1],historyIds[2],protectedEditTarget:historyIds[3],
+                expectedGrossAdjustmentCents:scenario.Gross);
+            Refuse(()=>SqlActExtraCommand.Read(conn,tx,historyIds[0],historyIds[1],historyIds[2]));
+            var specialBefore=SpecialExtra();
+            var financialBefore=specialBefore.Header.Identity;
+            Check((scenario.Special?financialBefore.SpecialForm is {Rules:"{\"round_rows\":true}"} &&
+                    specialBefore.SpecialRequisites?.DsNo.Equals(SqlWriteValue.From("QA "))==true:
+                    financialBefore.SpecialForm is null) &&
+                financialBefore.GrossAdjustmentCents==scenario.Gross &&
+                financialBefore.ManualTotalCents==(scenario.Allocated?1500L:-1L) &&
+                financialBefore.SmrBySystem==scenario.Allocated &&
+                (financialBefore.SectionJson.Length!=0)==scenario.Allocated,
+                "Special or allocated extra lost native form or financial witness.");
+            if(scenario.Gross!=0)
+                Refuse(()=>SqlActExtraCommand.Read(conn,tx,historyIds[0],historyIds[1],historyIds[2],
+                    protectedEditTarget:historyIds[3]));
+            if(scenario.Staged)
+            {
+                // The exact special/gross opt-in and stage boundary remain
+                // distinct. A charge or quantity reader cannot inherit it.
+                Refuse(()=>SqlActChargeOriginal.ReadGroup(conn,tx,historyIds[0],historyIds[1],
+                    [SqlActChargeField.Pnr],requireUnstaged:true,allowExtras:true,allowSpecialForms:true,
+                    expectedGrossAdjustmentCents:scenario.Gross,allowAdjustedSpecialForms:true));
+                Refuse(()=>SqlActChargeOriginal.ReadGroup(conn,tx,historyIds[0],historyIds[1],
+                    [SqlActChargeField.Pnr],requireUnstaged:false,allowExtras:true,allowSpecialForms:true,
+                    expectedGrossAdjustmentCents:scenario.Gross));
+                Refuse(()=>SqlActChargeOriginal.ReadEditable(conn,tx,historyIds[0],historyIds[1],
+                    [SqlActChargeField.Pnr],expectedGrossAdjustmentCents:scenario.Gross));
+                Refuse(()=>SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
+                    [historyIds[3]],fullFormulaScope:true,expectedGrossAdjustmentCents:scenario.Gross));
+            }
+            Refuse(()=>SqlActExtraCommand.Delete(nonce,specialBefore,historyIds[3],Guid.NewGuid(),session));
+            if(scenario.Gross!=0 || scenario.Staged)
+                Refuse(()=>SqlActExtraCommand.Read(conn,tx,historyIds[0],historyIds[1],historyIds[2],
+                    linkedDeletionTarget:historyIds[3]));
+            else if(scenario.Allocated)
+            {
+                var allocatedDelete=SqlActExtraCommand.Read(conn,tx,historyIds[0],historyIds[1],historyIds[2],
+                    linkedDeletionTarget:historyIds[3]);
+                Check(SqlActExtraCommand.Delete(nonce,allocatedDelete,historyIds[3],Guid.NewGuid(),session).IsDeletion,
+                    "Exact manual allocation deletion was not admitted.");
+            }
+            Refuse(()=>SqlActExtraCommand.Add(nonce,specialBefore,"Forbidden add","шт",1m,1m,Guid.NewGuid(),session));
+            Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,specialBefore,historyIds[3],2m,Guid.NewGuid(),session));
+            var editSpecial=SqlActExtraCommand.Edit(nonce,specialBefore,historyIds[3],"S1 special edit","шт",24.5m,
+                Guid.NewGuid(),session);
+            EnterExtra(editSpecial);
+            Check(editSpecial.RequiresTerminalEditMove &&
+                (!scenario.Special || editSpecial.PrepareScope(editSpecial.Intent).TryGetMode(new(SqlWriteEntity.Tag,
+                    specialBefore.Header.Identity.SpecialForm!.Id,SqlWriteScopeRole.Identity),out var tagMode) &&
+                    tagMode==SqlWriteLockMode.Shared) &&
+                (scenario.Gross==0 || editSpecial.Intent.Expectations.Any(e=>
+                    e.Target.Field=="gross_adjustment_cents" && e.Expected.Equals(SqlWriteValue.From(scenario.Gross)))),
+                "Special extra edit omitted terminal proof, tag fence or gross expectation.");
+            if(fault.Length==0)
+            {
+                // A pre-existing independent DS write is not the extra editor's
+                // operand; only transaction-local collateral changes are refused.
+                using(var drift=new SqlCommand("UPDATE dbo.acts SET ds_no=N'QA peer ' WHERE id=@act",conn,tx))
+                {
+                    drift.Parameters.Add("@act",SqlDbType.BigInt).Value=historyIds[1];
+                    drift.ExecuteNonQuery();
+                }
+                var current=SpecialExtra();
+                var receipt=editSpecial.ApplyAndRecordEditMove(conn,tx,editSpecial.Intent);
+                var edited=SpecialExtra();
+                Check(edited.SpecialRequisites==current.SpecialRequisites &&
+                    edited.Header.Identity.SameNative(financialBefore) &&
+                    edited.Positions.Single(p=>p.Id==historyIds[3]).Price==24.5d &&
+                    edited.Lines.Single(l=>l.PositionId==historyIds[3]).Price==24.5d,
+                    "Special extra edit lost an independent DS or native price.");
+                var inverse=editSpecial.CreateInverse(session,
+                    new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+                EnterExtra(inverse);
+                _=inverse.ApplyAndRecordEditMove(conn,tx,inverse.Intent);
+                var restored=SpecialExtra();
+                Check(restored.Digest==current.Digest && restored.SpecialRequisites==current.SpecialRequisites,
+                    "Special extra inverse did not restore its own exact native values.");
+                var anchor=restored.Positions.Single(p=>p.Name=="R03 special anchor");
+                var move=SqlActExtraCommand.Move(nonce,restored,historyIds[3],0,anchor.Id,false,Guid.NewGuid(),session);
+                EnterExtra(move);
+                var moveReceipt=move.ApplyAndRecordEditMove(conn,tx,move.Intent);
+                var moved=SpecialExtra();
+                Check(moved.Positions.Single(p=>p.Id==historyIds[3]).Order>
+                    moved.Positions.Single(p=>p.Id==anchor.Id).Order &&
+                    moved.SpecialRequisites==current.SpecialRequisites &&
+                    moved.Header.Identity.SameNative(financialBefore),
+                    "Special extra move lost exact root order, DS or financial settings.");
+                var moveInverse=move.CreateInverse(session,
+                    new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,moveReceipt),Guid.NewGuid());
+                EnterExtra(moveInverse);
+                _=moveInverse.ApplyAndRecordEditMove(conn,tx,moveInverse.Intent);
+                Check(SpecialExtra().Digest==current.Digest,"Special extra move inverse lost original order.");
+                if(scenario.Special && !scenario.Allocated && scenario.Gross==0 && !scenario.Staged)
+                {
+                    SqlActExtraCommand.Original DeleteBasis()=>SqlActExtraCommand.Read(conn,tx,
+                        historyIds[0],historyIds[1],historyIds[2],linkedDeletionTarget:historyIds[3]);
+                    var deleteBefore=DeleteBasis();
+                    var lineId=deleteBefore.Lines.Single(l=>l.PositionId==historyIds[3]).Id;
+                    tx.Save("r04_special_legacy");
+                    SqlServerActs.DeleteExtraLineCore(conn,tx,historyIds[1],historyIds[3],historyIds[0]);
+                    var legacyDeleted=DeleteBasis();
+                    tx.Rollback("r04_special_legacy");
+                    foreach(var deletionRoute in new[]{"menu","zero","journal"})
+                    {
+                        tx.Save("r04_special_delete");
+                        var basis=DeleteBasis();
+                        var remove=SqlActExtraCommand.Delete(nonce,basis,historyIds[3],Guid.NewGuid(),session);
+                        Refuse(()=>SqlActExtraCommand.Edit(nonce,basis,historyIds[3],"Wrong owner","шт",1m,Guid.NewGuid(),session));
+                        Check(remove.PrepareScope(remove.Intent).TryGetMode(new(SqlWriteEntity.Tag,
+                            basis.Header.Identity.SpecialForm!.Id,SqlWriteScopeRole.Identity),out var formMode) &&
+                            formMode==SqlWriteLockMode.Shared,"Special deletion lost the tag fence.");
+                        if(deletionRoute=="zero")
+                        {
+                            var graph=SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
+                                [anchor.Id],fullFormulaScope:true,extraTargets:[historyIds[3]]);
+                            var zero=Formula(graph,session,new SqlServerActs.ActQuantityEdit(historyIds[3],0m,"",false));
+                            var prepared=SqlWriteExecutor.Prepare(zero.Intent,zero);
+                            Check(zero.IsStructural && zero.RequiresTerminalGraph &&
+                                SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                                "Special zero requires exact terminal graph admission.");
+                            _=zero.ApplyAndRecord(conn,tx,zero.Intent);
+                        }
+                        else
+                        {
+                            EnterExtra(remove);
+                            if(deletionRoute=="journal")
+                            {
+                                using var trigger=new SqlCommand(
+                                    "CREATE TRIGGER dbo.s1_fixture_special_delete_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
+                                    "BEGIN SET NOCOUNT ON; UPDATE dbo.acts SET ds_extra=N'corrupt' WHERE id="+
+                                    historyIds[1].ToString(System.Globalization.CultureInfo.InvariantCulture)+"; END;",conn,tx);
+                                trigger.ExecuteNonQuery();
+                                var rejected=false;
+                                try { _=remove.ApplyAndRecord(conn,tx,remove.Intent); }
+                                catch(InvalidDataException) { rejected=true; }
+                                Check(rejected,"Special deletion accepted DS collateral after journal.");
+                            }
+                            else
+                            {
+                                var removed=remove.ApplyAndRecord(conn,tx,remove.Intent);
+                                Check(removed.Changes.Any(change=>change.Target.Id==lineId &&
+                                    change.Target.Entity==SqlWriteEntity.ActLine && change.After.Equals(SqlWriteValue.From(false))),
+                                    "Special deletion omitted native line removal from receipt.");
+                            }
+                        }
+                        if(deletionRoute!="journal")
+                        {
+                            var afterDelete=DeleteBasis();
+                            Check(afterDelete.Digest==legacyDeleted.Digest &&
+                                afterDelete.SpecialRequisites==deleteBefore.SpecialRequisites &&
+                                afterDelete.Header.Identity.SameNative(deleteBefore.Header.Identity),
+                                "Special extra deletion differs from the legacy core or changed financial requisites.");
+                        }
+                        tx.Rollback("r04_special_delete");
+                        Check(DeleteBasis().Digest==deleteBefore.Digest &&
+                            DeleteBasis().SpecialRequisites==deleteBefore.SpecialRequisites,
+                            "Special deletion rehearsal escaped rollback.");
+                    }
+                }
+                if(stageId is long child)
+                {
+                    using var stageCheck=new SqlCommand("""
+                        SELECT COUNT_BIG(*) FROM dbo.contracts WHERE id=@stage AND stage_of=@doc
+                            AND kind=N'kp' AND stage_rest=0 AND smr_amount=0 AND transport_amount=0 AND pnr_amount=0;
+                        """,conn,tx);
+                    stageCheck.Parameters.Add("@stage",SqlDbType.BigInt).Value=child;
+                    stageCheck.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
+                    Check(SqlInteger.RequireInt64(stageCheck.ExecuteScalar())==1,
+                        "Adjusted extra edit/move or inverse changed its independent child stage.");
+                }
+            }
+            else
+            {
+                var id=fault=="tag"?specialBefore.Header.Identity.SpecialForm!.Id:historyIds[1];
+                var mutation=fault switch
+                {
+                    "ds"=>"UPDATE dbo.acts SET ds_extra=N'changed by journal' WHERE id=",
+                    "tag"=>"UPDATE dbo.tags SET rules=N'{}' WHERE id=",
+                    "gross"=>"UPDATE dbo.acts SET gross_adjustment_cents=138 WHERE id=",
+                    "sections"=>"UPDATE dbo.acts SET section_amounts_json=N'{}' WHERE id=",
+                    "manual"=>"UPDATE dbo.acts SET manual_total_cents=1501 WHERE id=",
+                    "system"=>"UPDATE dbo.acts SET smr_by_system=0 WHERE id=",
+                    _=>throw new InvalidOperationException("Unknown extra financial fault.")
+                };
+                using var trigger=new SqlCommand(
+                    "CREATE TRIGGER dbo.s1_fixture_special_extra_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
+                    "BEGIN SET NOCOUNT ON; "+mutation+id.ToString(System.Globalization.CultureInfo.InvariantCulture)+"; END;",conn,tx);
+                trigger.ExecuteNonQuery();
+                var rejected=false;
+                try { _=editSpecial.ApplyAndRecordEditMove(conn,tx,editSpecial.Intent); }
+                catch(InvalidDataException) { rejected=true; }
+                catch(SqlWriteDependencyException) when(fault=="gross") { rejected=true; }
+                Check(rejected,"Special extra journal collateral mutation accepted: "+fault);
+            }
+            tx.Rollback();
+        }
+        Check(History().Digest==afterHistory.Digest,"Special extra rehearsal escaped rollback.");
+        // Reuse the historical extra and the real KS-3 storage keys. A
+        // preceding independent correction is not part of this extra's Undo.
+        foreach(var metaCase in new[]{(R4:false,Fault:""),(R4:true,Fault:""),
+            (R4:true,Fault:"initial"),(R4:true,Fault:"deductions"),
+            (R4:true,Fault:"opening"),(R4:true,Fault:"delete"),(R4:true,Fault:"insert")})
+        {
+            var metaOriginal=History();
+            var metaOwner=metaOriginal.Header.Identity;
+            using var metaConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var metaTx=metaConn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(metaConn,metaTx,nonce);
+            void EnterMetaExtra(SqlActExtraCommand command)
+            {
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                Check(SqlWritePreparation.Read(metaConn,metaTx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "KS-3 extra rehearsal requires exact admission.");
+            }
+            EnterMetaExtra(SqlActExtraCommand.Edit(nonce,metaOriginal,historyIds[3],"S1 metadata setup","шт",23.75m,
+                Guid.NewGuid(),session));
+            using(var metaSeed=new SqlCommand("""
+                IF @r4=1 BEGIN
+                    IF NOT EXISTS(SELECT 1 FROM dbo.tags WHERE [key]=N'r4')
+                        INSERT dbo.tags([key],name,rules,note) VALUES(N'r4',N'R4',N'{}',N'');
+                    UPDATE dbo.contracts SET form=(SELECT [key] FROM dbo.tags WHERE [key]=N'r4') WHERE id=@doc;
+                END;
+                INSERT dbo.positions(system_id,parent_id,name,unit,qty,price,out_of_kp,[order])
+                    SELECT system_id,NULL,N'R03 metadata anchor',N'шт',1,1,0,[order]+1
+                    FROM dbo.positions WHERE id=@pos;
+                """,metaConn,metaTx))
+            {
+                metaSeed.Parameters.Add("@r4",SqlDbType.Bit).Value=metaCase.R4;
+                metaSeed.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
+                metaSeed.Parameters.Add("@pos",SqlDbType.BigInt).Value=historyIds[3];
+                metaSeed.ExecuteNonQuery();
+            }
+            var metaInitialKey=SqlServerKsInitialCosts.Key(metaOwner.AgreementId);
+            var metaDeductionsKey=SqlServerKsExplicitGroups.OptionalDeductionsKey(metaOwner.AgreementId);
+            var metaOpeningKey=SqlServerKsContractScope.OpeningKey(metaOwner.ObjectId,
+                (metaOwner.BaseNumber??metaOwner.DocumentNumber).Trim());
+            var metaMarkers=new Dictionary<string,string?>
+            {
+                [metaInitialKey]="  {\"Year\":2026,\"StartNet\":101.24,\"YearNet\":1.02}  "
+            };
+            const string openingRaw="{\"through\":\"2026-01-01\",\"gross_cents\":12345}";
+            if(metaCase.R4) metaMarkers[metaDeductionsKey]="["+historyIds[1].ToString(System.Globalization.CultureInfo.InvariantCulture)+"]";
+            if(metaCase.Fault!="insert") metaMarkers[metaOpeningKey]=openingRaw;
+            foreach(var pair in metaMarkers)
+                SqlServerKsExplicitGroups.WriteMeta(metaConn,metaTx,pair.Key,pair.Value);
+            SqlActExtraCommand.Original MetaExtra()=>SqlActExtraCommand.Read(metaConn,metaTx,
+                historyIds[0],historyIds[1],historyIds[2],protectedEditTarget:historyIds[3]);
+            var metaBefore=MetaExtra();
+            Check(metaBefore.Header.ExtraFinancialStorageDigest==
+                SqlActChargeOriginal.ExtraFinancialStorageFingerprint(metaMarkers) &&
+                (!metaCase.R4 || string.Equals(metaBefore.Header.Identity.SpecialForm?.Key,"r4",StringComparison.OrdinalIgnoreCase)),
+                "Extra did not capture the exact independent KS-3 storage.");
+            Refuse(()=>SqlActExtraCommand.Read(metaConn,metaTx,historyIds[0],historyIds[1],historyIds[2]));
+            Refuse(()=>SqlActChargeOriginal.ReadGroup(metaConn,metaTx,historyIds[0],historyIds[1],
+                [SqlActChargeField.Pnr],allowExtras:true,allowSpecialForms:true));
+            Refuse(()=>SqlActExtraCommand.Add(nonce,metaBefore,"Forbidden add","шт",1m,1m,Guid.NewGuid(),session));
+            Refuse(()=>SqlActExtraCommand.Delete(nonce,metaBefore,historyIds[3],Guid.NewGuid(),session));
+            Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,metaBefore,historyIds[3],2m,Guid.NewGuid(),session));
+            var metaEdit=SqlActExtraCommand.Edit(nonce,metaBefore,historyIds[3],"S1 KS3 metadata edit","шт",24.5m,
+                Guid.NewGuid(),session);
+            EnterMetaExtra(metaEdit);
+            Check(metaEdit.PrepareScope(metaEdit.Intent).TryGetMode(new(SqlWriteEntity.Agreement,
+                metaOwner.AgreementId,SqlWriteScopeRole.Aggregate),out var metaLock) && metaLock==SqlWriteLockMode.Shared,
+                "Extra lost the existing KS-3 aggregate fence.");
+            if(metaCase.Fault.Length==0)
+            {
+                // Model a correction completed before the extra transaction's
+                // real predecessor: the extra must preserve it, not rebase it.
+                metaMarkers[metaInitialKey]=metaMarkers[metaInitialKey]+" ";
+                SqlServerKsExplicitGroups.WriteMeta(metaConn,metaTx,metaInitialKey,metaMarkers[metaInitialKey]);
+                var metaCurrent=MetaExtra();
+                metaTx.Save("r03_metadata_legacy");
+                Check(SqlServerActs.UpdateExtraLineCore(metaConn,metaTx,historyIds[1],historyIds[3],
+                    "S1 KS3 metadata edit","шт",24.5m,historyIds[0])==historyIds[3],
+                    "Legacy extra core changed the independent position ID.");
+                var metaLegacy=MetaExtra();
+                metaTx.Rollback("r03_metadata_legacy");
+                var metaReceipt=metaEdit.ApplyAndRecordEditMove(metaConn,metaTx,metaEdit.Intent);
+                var metaEdited=MetaExtra();
+                Check(metaEdited.Digest==metaLegacy.Digest &&
+                    metaEdited.Header.ExtraFinancialStorageDigest==metaCurrent.Header.ExtraFinancialStorageDigest,
+                    "Scoped extra differs from legacy or overwrote the independent correction.");
+                var metaInverse=metaEdit.CreateInverse(session,
+                    new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,metaReceipt),Guid.NewGuid());
+                EnterMetaExtra(metaInverse);
+                metaMarkers[metaOpeningKey]=openingRaw+" ";
+                SqlServerKsExplicitGroups.WriteMeta(metaConn,metaTx,metaOpeningKey,metaMarkers[metaOpeningKey]);
+                var metaUndoReceipt=metaInverse.ApplyAndRecordEditMove(metaConn,metaTx,metaInverse.Intent);
+                var metaRestored=MetaExtra();
+                var metaExpected=SqlActChargeOriginal.ExtraFinancialStorageFingerprint(metaMarkers);
+                Check(metaRestored.Digest==metaCurrent.Digest && metaRestored.Header.ExtraFinancialStorageDigest==metaExpected,
+                    "Extra Undo lost its own prior values or reverted a peer KS-3 correction.");
+                var metaRedo=metaInverse.CreateInverse(session,
+                    new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,metaUndoReceipt),Guid.NewGuid());
+                EnterMetaExtra(metaRedo);
+                _=metaRedo.ApplyAndRecordEditMove(metaConn,metaTx,metaRedo.Intent);
+                var metaRedone=MetaExtra();
+                Check(metaRedone.Digest==metaEdited.Digest && metaRedone.Header.ExtraFinancialStorageDigest==metaExpected,
+                    "Extra Redo changed KS-3 storage.");
+                var metaAnchor=metaRedone.Positions.Single(p=>p.Name=="R03 metadata anchor");
+                var metaMove=SqlActExtraCommand.Move(nonce,metaRedone,historyIds[3],0,metaAnchor.Id,false,Guid.NewGuid(),session);
+                EnterMetaExtra(metaMove);
+                var metaMoveReceipt=metaMove.ApplyAndRecordEditMove(metaConn,metaTx,metaMove.Intent);
+                var metaMoved=MetaExtra();
+                Check(metaMoved.Positions.Single(p=>p.Id==historyIds[3]).Order>
+                    metaMoved.Positions.Single(p=>p.Id==metaAnchor.Id).Order &&
+                    metaMoved.Header.ExtraFinancialStorageDigest==metaExpected,"Extra move changed KS-3 storage.");
+                var metaMoveUndo=metaMove.CreateInverse(session,
+                    new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,metaMoveReceipt),Guid.NewGuid());
+                EnterMetaExtra(metaMoveUndo);
+                _=metaMoveUndo.ApplyAndRecordEditMove(metaConn,metaTx,metaMoveUndo.Intent);
+                Check(MetaExtra().Digest==metaRedone.Digest && MetaExtra().Header.ExtraFinancialStorageDigest==metaExpected,
+                    "Extra move inverse did not preserve the exact KS-3 markers.");
+            }
+            else
+            {
+                var metaKey=metaCase.Fault=="initial"?metaInitialKey:metaCase.Fault=="deductions"?metaDeductionsKey:metaOpeningKey;
+                var metaLiteral="N'"+metaKey.Replace("'","''")+"'";
+                var metaMutation=metaCase.Fault switch
+                {
+                    "delete"=>"DELETE dbo.meta WHERE [key]="+metaLiteral,
+                    "insert"=>"INSERT dbo.meta([key],[value]) VALUES("+metaLiteral+",N'"+openingRaw+"')",
+                    _=>"UPDATE dbo.meta SET [value]=[value]+N' ' WHERE [key]="+metaLiteral
+                };
+                using var metaTrigger=new SqlCommand(
+                    "CREATE TRIGGER dbo.s1_fixture_meta_extra_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
+                    "BEGIN SET NOCOUNT ON; "+metaMutation+"; END;",metaConn,metaTx);
+                metaTrigger.ExecuteNonQuery();
+                var metaRejected=false;
+                try { _=metaEdit.ApplyAndRecordEditMove(metaConn,metaTx,metaEdit.Intent); }
+                catch(InvalidDataException) { metaRejected=true; }
+                Check(metaRejected,"Extra journal collateral KS-3 mutation accepted: "+metaCase.Fault);
+            }
+            metaTx.Rollback();
+        }
+        Check(History().Digest==afterHistory.Digest,"Extra financial storage rehearsal escaped rollback.");
+        Pass("s1_schema32_act_extra_ks3_metadata_terminal_native_proof");
+        Pass("s1_schema32_act_extra_special_edit_move_terminal_native_proof");
         Pass("s1_schema32_act_extra_native_float_and_padded_labels_undo_redo");
         Refuse(()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],sectionId)));
         var emptyExtra=ExtraBasis();
@@ -2883,7 +3303,8 @@ internal static class SqlSchema32ActChargeChecks
                 INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
                 VALUES(@signed,@pos,3,N'',8.5,0);
                 UPDATE dbo.positions SET qty=5,note=N'Historical note',basis=N'Historical basis',cost_note=N'Historic cost',
-                    purchase_price=6,extra_json=N' { } ',formulas=N'{ "purchase_price" : "=3*2" }' WHERE id=@pos;
+                    purchase_price=6,extra_json=N' { } ',
+                    formulas=N'{ "purchase_price" : "=3*2", "qty" : "=2+3", "price" : "=10+0.5" }' WHERE id=@pos;
                 """,conn,tx);
             seed.Parameters.Add("@signed",SqlDbType.BigInt).Value=linked[4];
             seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
@@ -3091,13 +3512,13 @@ internal static class SqlSchema32ActChargeChecks
         ExtraApplied(sharedPrice.CreateInverse(session,sharedPriceAck,Guid.NewGuid()));
         ExtraApplied(SqlActExtraCommand.SetQuantity(nonce,ExtraBasis(),sharedId,4.125000123456m,
             Guid.NewGuid(),session,"=4.125000123456"));
-        void SharedCloneDependency(string sql)
+        void SharedCloneDependency(string sql,long? positionId=null)
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
             using var cmd=new SqlCommand(sql,conn,tx);
-            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=sharedId;
+            cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=positionId??sharedId;
             cmd.ExecuteNonQuery();
             tx.Commit();
         }
@@ -3109,6 +3530,11 @@ internal static class SqlSchema32ActChargeChecks
                 SELECT system_id,id,N'R03 shared clone child',1,1,[order]+1 FROM dbo.positions WHERE id=@pos;
             """);
         var cloneBasis=ProtectedEditBasis(sharedId);
+        // The stored position qty expression still describes the original
+        // aggregate 5; the current native aggregate and both resulting
+        // positions differ. KS uses the separate native act_line operands.
+        Check(cloneBasis.Positions.Single(p=>p.Id==sharedId) is {Copyable:true,Qty:7.125d},
+            "Independent position formula must not block native shared split.");
         var cloneChild=cloneBasis.Positions.Single(p=>!p.Root && p.Name=="R03 shared clone child");
         Check(cloneBasis.ProtectedDeletion is {Count:2} &&
             cloneBasis.Positions.Single(p=>p.Id==sharedId) is {Unsafe:true,RetainOnDelete:true},
@@ -3133,11 +3559,50 @@ internal static class SqlSchema32ActChargeChecks
                 BitConverter.DoubleToInt64Bits(cloneLine.Qty) &&
             privateAfter.Lines.Single(l=>l.PositionId==privateId)==(cloneLine with {PositionId=privateId,Price=14d}) &&
             privateAfter.Positions.Single(p=>p.Id==privateId).Other==cloneBasis.Positions.Single(p=>p.Id==sharedId).Other &&
+            privateAfter.Positions.Single(p=>p.Id==sharedId).Other==cloneBasis.Positions.Single(p=>p.Id==sharedId).Other &&
+            privateAfter.Positions.Single(p=>p.Id==privateId).Copyable &&
+            privateAfter.Positions.Single(p=>p.Id==sharedId).Copyable &&
             privateAfter.PeerLines.SequenceEqual(cloneBasis.PeerLines) &&
             sharedCloneAck.Receipt!.Changes.Any(c=>c.Target.Field=="extra_qty" &&
                 c.After.Equals(SqlWriteValue.From(cloneLine.Qty))) &&
             ExtraWrite(staleClone).State==SqlWriteExecutionState.Rejected,
             "Copy-on-write damaged historic extra, rounded its native quantity or accepted a stale clone.");
+        var foreignCloneUndoRefused=false;
+        try { _=sharedClone.CreateInverse(peer,sharedCloneAck,Guid.NewGuid()); }
+        catch(InvalidOperationException) { foreignCloneUndoRefused=true; }
+        Check(foreignCloneUndoRefused,"Another session could undo the shared clone.");
+        var undoClone=sharedClone.CreateInverse(session,sharedCloneAck,Guid.NewGuid());
+        SharedCloneDependency("INSERT dbo.procurement(position_id,note) VALUES(@pos,N'keep new clone link');",privateId);
+        var withNewLink=ProtectedEditBasis(sharedId);
+        Check(ExtraWrite(undoClone).State==SqlWriteExecutionState.Rejected &&
+            ProtectedEditBasis(sharedId).Digest==withNewLink.Digest,
+            "Shared clone inverse deleted a new protected link.");
+        SharedCloneDependency("DELETE FROM dbo.procurement WHERE position_id=@pos AND note=N'keep new clone link';",privateId);
+        Check(ProtectedEditBasis(sharedId).Digest==privateAfter.Digest,"Clone fixture did not restore the postimage.");
+        // A rejected operation is fenced; construct a new own inverse from
+        // the unchanged confirmed original, not from a new external snapshot.
+        undoClone=sharedClone.CreateInverse(session,sharedCloneAck,Guid.NewGuid());
+        var undoCloneAck=ExtraApplied(undoClone);
+        Check(ProtectedEditBasis(sharedId).Digest==cloneBasis.Digest &&
+            MatchesActReceipt(undoClone,undoClone.Intent,undoCloneAck,linked[1],extraActId) &&
+            undoCloneAck.Receipt!.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.ActLine &&
+                c.Target.Id==cloneLine.Id && c.Target.Field=="position_id" &&
+                c.Before.Equals(SqlWriteValue.From(privateId)) && c.After.Equals(SqlWriteValue.From(sharedId))),
+            "Shared clone inverse failed to restore exact native original or receipt.");
+        var redoClone=undoClone.CreateInverse(session,undoCloneAck,Guid.NewGuid());
+        var redoCloneAck=ExtraApplied(redoClone);
+        var redoId=Await(redoClone.ReadConfirmedCreatedIdAsync(cs,session,redoCloneAck));
+        var redoAfter=ProtectedEditBasis(sharedId);
+        Check(redoId!=privateId && redoId!=sharedId &&
+            redoAfter.Lines.Single(l=>l.PositionId==redoId)==(cloneLine with {PositionId=redoId,Price=14d}) &&
+            redoAfter.PeerLines.SequenceEqual(cloneBasis.PeerLines) &&
+            redoAfter.Positions.Single(p=>p.Id==redoId).Other==cloneBasis.Positions.Single(p=>p.Id==sharedId).Other &&
+            redoAfter.Positions.Single(p=>p.Id==sharedId).Other==cloneBasis.Positions.Single(p=>p.Id==sharedId).Other &&
+            redoAfter.ProtectedDeletion==cloneBasis.ProtectedDeletion &&
+            MatchesActReceipt(redoClone,redoClone.Intent,redoCloneAck,linked[1],extraActId,createdPosition:redoId) &&
+            ExtraWrite(sharedClone.CreateInverse(session,sharedCloneAck,Guid.NewGuid())).State==SqlWriteExecutionState.Rejected,
+            "Shared clone redo reused a deleted ID or accepted a stale inverse.");
+        privateId=redoId;
         ExtraApplied(SqlActExtraCommand.Delete(nonce,LinkedDeleteBasis(privateId),privateId,Guid.NewGuid(),session));
         SharedCloneDependency("DELETE FROM dbo.procurement WHERE position_id=@pos; DELETE FROM dbo.positions WHERE parent_id=@pos AND name=N'R03 shared clone child';");
         // Recreate this draft's shared reference to exercise detach without cascade.

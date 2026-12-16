@@ -10,7 +10,11 @@ public static class ProcurementControlExport
     public sealed record Snapshot(
         ProcurementRequestPlanner.DocumentInfo Document,
         IReadOnlyList<SqlServerProcurement.BuyRow> Rows,
-        IReadOnlyDictionary<long, string> IssueDates);
+        IReadOnlyDictionary<long, string> IssueDates)
+    {
+        internal SqlWriteFeedCursor? ReadCursor { get; init; }
+        internal IReadOnlySet<string>? ReadKinds { get; init; }
+    }
 
     private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
 
@@ -26,7 +30,8 @@ public static class ProcurementControlExport
     {
         var report = ProcurementRequestPlanner.ReadOwnedReportOnWorker(connectionString, nonce, contractId,
             ProcurementRequestPlanner.ReportKind.Control, displayed);
-        return new Snapshot(report.Document, report.Rows, report.IssueDates);
+        return new Snapshot(report.Document, report.Rows, report.IssueDates)
+            { ReadCursor = report.ReadCursor, ReadKinds = report.ReadKinds };
     }
 
     public static XLWorkbook CreateWorkbook(Snapshot snapshot, bool withMoney = false)

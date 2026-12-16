@@ -184,7 +184,7 @@ public partial class EstimateView
         SummaryPanel.IsVisible && _visibleEstimateMode == "summary" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
         !_reloadTimer.IsEnabled && CanTransferDocument && SummarySnapshotReady &&
-        !_summarySearchProjection.IsPending && !_summaryProjection.IsPending &&
+        _summaryExcelCancellation is null && !_summarySearchProjection.IsPending && !_summaryProjection.IsPending &&
         !_summarySupplierReadPending && !_summaryCellWorkerActive && _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
         !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));

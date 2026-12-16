@@ -3,7 +3,7 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
 {
     [Fact]
-    public void InvoiceApplyReusesPostAuditReadForNativeDependenciesBeforeReceipt()
+    public void InvoiceApplyReusesPostJournalReadForNativeDependenciesBeforeCommit()
     {
         const string relativePath = "src/GmcSmeta.Core/Db/SqlServerProcurement.SheetInvoiceWrite.cs";
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -17,12 +17,15 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         var nestedWrite = apply.IndexOf("writer.Apply(conn,tx,writer.Intent)", StringComparison.Ordinal);
         var native = apply.IndexOf("ReadInvoiceOriginals(conn,tx,contractId,ids)", StringComparison.Ordinal);
         var exact = apply.IndexOf("MatchesInvoiceAfterImage(writer.Intent,", StringComparison.Ordinal);
-        var receipt = apply.IndexOf("return new SqlWriteReceipt(Intent,applied.Changes);", StringComparison.Ordinal);
-        Assert.True(nestedWrite >= 0 && native > nestedWrite && exact > native && receipt > exact);
+        var journal = apply.IndexOf("SqlWriteReceiptStore.Record(conn,tx,Intent,receipt)", StringComparison.Ordinal);
+        var receipt = apply.IndexOf("return receipt;", StringComparison.Ordinal);
+        Assert.True(nestedWrite >= 0 && journal > nestedWrite && native > journal && exact > native && receipt > exact);
         Assert.Single(apply.Split("ReadInvoiceOriginals(", StringSplitOptions.None).Skip(1));
         Assert.Contains("row.Dependencies().Append", apply);
         Assert.Contains("row.ProtocolEpoch!=Intent.ProtocolEpoch", apply);
-        Assert.Contains("preserveOthersOnly:true", apply);
+        Assert.Contains("preserveOthersOnly:true,invoiceWrites:ids", apply);
+        Assert.Equal(2,apply.Split("ReadOwnedSheetNativeProof(conn,tx,contractId,reviewedIds,token",StringSplitOptions.None).Length-1);
+        Assert.Contains("ReadInvoiceOriginals(conn,tx,contractId,ids)",apply);
         Assert.DoesNotContain("Execute", apply);
         Assert.DoesNotContain("Commit(", apply);
     }
@@ -45,5 +48,11 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         Assert.True(supplier >= 0 && nullableJoin > supplier && json > nullableJoin);
         Assert.DoesNotContain("ISNULL(sup.name", proof);
         Assert.DoesNotContain("COALESCE(sup.name", proof);
+        Assert.Contains("!invoiceWrites.IsSubsetOf(ids)",proof);
+        Assert.Contains("invoiceWrites.Count!=ids.Count",proof);
+        Assert.Contains("CASE WHEN p.id IN (",proof);
+        Assert.Contains("invoice_ref END AS invoice_ref",proof);
+        Assert.Contains("updated_at END AS updated_at",proof);
+        Assert.Contains("updated_by END AS updated_by",proof);
     }
 }

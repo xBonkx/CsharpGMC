@@ -70,6 +70,13 @@ public sealed class SqlActQuantityPeerEvidenceTests
         Assert.Contains("command.ExecuteReader()",cancellation);
         foreach(var ordinal in new[] {9,6,5})
             Assert.Contains($"ReadBoundedFormula(reader,{ordinal},formulaBudget,alreadyBuffered:true)",source);
+        Assert.Equal(3,source.Split("CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END",
+            StringSplitOptions.None).Length-1);
+        Assert.Contains("Value=MaxFormulaCharacters*sizeof(char)",source);
+        var peerGuard=source.IndexOf("if(reader.FieldCount!=9 || reader.GetInt32(8)!=0)",StringComparison.Ordinal);
+        Assert.True(peerGuard>=0 && peerGuard<source.IndexOf("otherLines.Add(ReadOtherLine(reader,contractId,formulaBudget))",StringComparison.Ordinal));
+        Assert.Contains("formula=ReadBoundedFormula(reader,9,formulaBudget,alreadyBuffered:true) ??",source);
+        Assert.Contains("if(formula is null || (!ActQuantityInput.MatchesIndependentFormula",source);
     }
 
     [Theory]
@@ -203,7 +210,8 @@ public sealed class SqlActQuantityPeerEvidenceTests
         while(root is not null && !File.Exists(Path.Combine(root.FullName,relative))) root=root.Parent;
         Assert.NotNull(root);
         var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
-        Assert.Contains("al.qty_formula,a.contract_id",source);
+        Assert.Contains("THEN al.qty_formula END,a.contract_id,",source);
+        Assert.Contains("CASE WHEN DATALENGTH(al.qty_formula)>@formulaBytes THEN 1 ELSE 0 END",source);
         Assert.Contains("FROM dbo.act_lines al LEFT JOIN dbo.acts a ON a.id=al.act_id",source);
         Assert.Contains("WHERE (al.act_id IS NULL OR al.act_id<>@act)",source);
         Assert.DoesNotContain("WHERE a.contract_id=@cid AND a.id<>@act",source);

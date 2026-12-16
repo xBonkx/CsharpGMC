@@ -77,7 +77,16 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         Assert.Contains("long expectedGrossAdjustmentCents=0", charge);
         Assert.Contains("a.gross_adjustment_cents=@grossAdjustment", charge);
         Assert.Contains("bool allowAdjustedSpecialForms=false", charge);
-        Assert.Contains("allowAdjustedSpecialForms && allowSpecialForms && requireUnstaged", charge);
+        // The metadata-only extra reader independently opts into gross
+        // support. Other callers must retain their original stage boundary.
+        Assert.Contains("allowAdjustedSpecialForms && allowSpecialForms;", charge);
+        Assert.Contains("requireUnstaged:expectedGrossAdjustmentCents!=0", charge);
+        Assert.Equal(3, charge.Split("requireUnstaged:grossAdjustment!=0", StringSplitOptions.None).Length-1);
+        var quantity=Source("SqlActQuantityCommand");
+        Assert.Contains("requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges", quantity);
+        Assert.Contains("requireUnstaged:true,currentInTransaction:current.Header", quantity);
+        Assert.Contains("requireUnstaged:true,expectedSigned:signed", Source("SqlActSignatureCommand"));
+        Assert.Contains("requireUnstaged:true,captureUnselected:true,allowSpecialForms:true", Source("SqlActAdjustmentCommand"));
         Assert.Contains("@grossAdjustment=0 OR DATALENGTH(c.form)=0 OR @adjustedSpecialForm=1", charge);
         Assert.Contains("if(original.GrossAdjustmentCents!=0)", Source("SqlActLifecycleCommand"));
     }

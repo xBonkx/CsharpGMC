@@ -393,6 +393,8 @@ public sealed class TagsWindow : Window
     private readonly string _connectionString;
     private readonly Func<bool>? _legacyAdmission;
     private readonly string? _scopedNonce;
+    private readonly Func<SqlWriteFeedCursor?>? _liveTagCursor;
+    private SqlWriteFeedCursor? _scopedObservedCursor;
     private SqlTagUpdateCommand.Snapshot? _scopedBasis;
     private readonly Guid _tagSession = Guid.NewGuid();
     private readonly OrderedWriteGate _tagOrder = new();
@@ -429,11 +431,18 @@ public sealed class TagsWindow : Window
 
     public TagsWindow(string connectionString) : this(connectionString, null) { }
 
-    internal TagsWindow(string connectionString, string? ownedSchema32Nonce, Func<bool>? legacyAdmission = null)
+    internal TagsWindow(string connectionString, string? ownedSchema32Nonce, Func<bool>? legacyAdmission = null,
+        SqlWriteFeedCursor? displayed = null, Func<SqlWriteFeedCursor?>? liveTagCursor = null)
     {
         if (ownedSchema32Nonce is not null)
+        {
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
+            if (displayed is not { IsPartial: false } || liveTagCursor is null)
+                throw new SqlWriteDependencyException("Нет полного исходного снимка тегов S-01.");
+        }
         _scopedNonce = ownedSchema32Nonce;
+        _scopedObservedCursor = displayed;
+        _liveTagCursor = liveTagCursor;
         _connectionString = connectionString;
         _legacyAdmission = legacyAdmission;
         Title = "Теги заказчиков"; Width = 830; Height = 560;
@@ -545,6 +554,14 @@ public sealed class TagsWindow : Window
     private bool LegacyAdmissionCurrent => !_closed && _scopedNonce is null &&
         (_legacyAdmission?.Invoke() ?? MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString));
 
+    private SqlWriteFeedCursor RequireTagReadFloor()
+    {
+        var live = _liveTagCursor?.Invoke();
+        if (_scopedObservedCursor is not { IsPartial: false } retained || live is not { IsPartial: false })
+            throw new SqlWriteDependencyException("Контекст тегов изменился. Откройте окно заново.");
+        return SqlFeedSnapshot.RequireRecoveryBasis(retained, live)!;
+    }
+
     private async Task LoadCoreAsync(long? selectId = null, CancellationToken token = default)
     {
         if (_scopedNonce is null && !LegacyAdmissionCurrent) { _revision = ""; return; }
@@ -560,10 +577,16 @@ public sealed class TagsWindow : Window
         {
             if (_scopedNonce is { } nonce)
             {
-                var scoped = await SqlTagUpdateCommand.CaptureOwnedSchema32Async(_connectionString, nonce, token);
+                // A failed refresh revokes the writable basis, not the last accepted cursor.
+                var floor = RequireTagReadFloor();
+                var scoped = await SqlTagUpdateCommand.CaptureOwnedSchema32Async(_connectionString, nonce, token, floor);
                 if (_closed || token.IsCancellationRequested) return;
+                if (!scoped.Cursor.IsCompletedContinuationOf(floor) ||
+                    !scoped.Cursor.IsCompletedContinuationOf(RequireTagReadFloor()))
+                    throw new SqlWriteDependencyException("Список тегов устарел. Повторите обновление.");
                 _scopedBasis = scoped;
                 PublishTagRows(scoped.Rows, "", selectId);
+                _scopedObservedCursor = scoped.Cursor;
                 return;
             }
             var tuple = await Task.Run(() =>
@@ -762,6 +785,7 @@ public sealed class TagsWindow : Window
         try { PublishTagRows(fresh.Rows, "", readback.SelectedId); }
         catch { _loading = false; throw; }
         _scopedBasis = fresh;
+        _scopedObservedCursor = fresh.Cursor;
         _pendingTag = null;
         UpdateScopedControls();
         if (!readback.Matches)

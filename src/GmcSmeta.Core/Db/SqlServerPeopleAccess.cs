@@ -279,49 +279,64 @@ public sealed partial class SqlServerPeopleAccess
             if (!DeleteOrDeactivateCore(conn, tx, person, id)) removed.Add(id);
         var rev = Bump(conn, tx);
         VerifyDirectoryMutation(conn, tx, person, selected, removed: removed);
+        // Triggers on directory mutations or on the revision can add references after the
+        // original deletion decision. Verify the whole removed ID set before COMMIT.
+        if (removed.Count != 0 && HasDirectoryReferences(conn, tx, person, removed))
+            throw new DBConcurrencyException("После удаления появились ссылки в истории допусков; операция отменена.");
         tx.Commit();
         return (rev, removed.Count, selected.Length - removed.Count);
     }
 
     private static bool DeleteOrDeactivateCore(SqlConnection conn, SqlTransaction tx, bool person, long id)
     {
-        // JSON snapshots in legacy access_lists are immutable. A reference means deactivate,
-        // not delete: existing generated orders must retain the source employee/vehicle.
-        // History contains both Python snake_case snapshots and new C# PascalCase JSON.
-        // Both must block physical deletion, including already-issued Word orders.
-        var lowerPath = person ? "$.people" : "$.cars";
-        var upperPath = person ? "$.People" : "$.Cars";
-        using var check = Command(conn, tx, """
-            SELECT COUNT_BIG(*) FROM dbo.access_lists a
-            CROSS APPLY (
-                SELECT person_id FROM OPENJSON(
-                    CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,@lower)
-                    WITH (person_id BIGINT '$.id')
-                UNION ALL
-                SELECT person_id FROM OPENJSON(
-                    CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,@upper)
-                    WITH (person_id BIGINT '$.Id')
-            ) x WHERE x.person_id=@id
-            """, ("@lower", lowerPath), ("@upper", upperPath), ("@id", id));
-        var used = SqlInteger.RequireInt64(check.ExecuteScalar()) > 0;
-        if (person)
-        {
-            using var order = Command(conn, tx, """
-                SELECT COUNT_BIG(*) FROM dbo.access_lists a
-                WHERE kind=N'order' AND (
-                  TRY_CONVERT(BIGINT, JSON_VALUE(
-                    CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,'$.person_id'))=@id
-                  OR TRY_CONVERT(BIGINT, JSON_VALUE(
-                    CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,'$.PersonId'))=@id)
-                """, ("@id", id));
-            used |= SqlInteger.RequireInt64(order.ExecuteScalar()) > 0;
-        }
+        // Immutable list/order history protects both legacy and C# reference shapes.
+        var used = HasDirectoryReferences(conn, tx, person, [id]);
         using var cmd = Command(conn, tx,
             (used ? "UPDATE dbo." : "DELETE FROM dbo.") + (person ? "people" : "cars") +
             (used ? " SET active=0 WHERE id=@id" : " WHERE id=@id"),
             ("@id", id));
         if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Запись не найдена.");
         return used;
+    }
+
+    // One bounded input set, and the same exact history predicate for admission
+    // and terminal verification. Do not query access history once per removed ID.
+    private static bool HasDirectoryReferences(SqlConnection conn, SqlTransaction tx, bool person,
+        IReadOnlyCollection<long> ids)
+    {
+        if (ids.Count == 0) return false;
+        using var check = Command(conn, tx, """
+            ;WITH wanted AS (
+                SELECT id FROM OPENJSON(@ids) WITH (id bigint 'strict $.id')
+            ), refs AS (
+                SELECT x.person_id AS id FROM dbo.access_lists a
+                CROSS APPLY (
+                    SELECT person_id FROM OPENJSON(
+                        CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,@lower)
+                        WITH (person_id BIGINT '$.id')
+                    UNION ALL
+                    SELECT person_id FROM OPENJSON(
+                        CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,@upper)
+                        WITH (person_id BIGINT '$.Id')
+                ) x
+                UNION ALL
+                SELECT x.id FROM dbo.access_lists a
+                CROSS APPLY (VALUES
+                    (TRY_CONVERT(BIGINT, JSON_VALUE(
+                        CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,'$.person_id'))),
+                    (TRY_CONVERT(BIGINT, JSON_VALUE(
+                        CASE WHEN ISJSON(a.data)=1 THEN a.data ELSE N'{}' END,'$.PersonId')))
+                ) x(id)
+                WHERE @person=1 AND a.kind=N'order'
+            )
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM wanted JOIN refs ON refs.id=wanted.id
+            ) THEN 1 ELSE 0 END;
+            """, ("@person", person), ("@lower", person ? "$.people" : "$.cars"),
+            ("@upper", person ? "$.People" : "$.Cars"));
+        check.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value =
+            JsonSerializer.Serialize(ids.Select(id => new { id }));
+        return SqlInteger.RequireInt64(check.ExecuteScalar()) != 0;
     }
 
     public PeopleImportResult Import(PeopleImportPreview preview, string expectedRevision)
@@ -332,18 +347,28 @@ public sealed partial class SqlServerPeopleAccess
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
         CheckRevision(conn, tx, expectedRevision);
-        var keys = new Dictionary<string, long?>(StringComparer.Ordinal);
+        var keys = new Dictionary<string, (long? Id, string? NativeText)>(StringComparer.Ordinal);
+        var peopleBefore = new HashSet<long>();
         using (var cmd = Command(conn, tx, "SELECT id,fio FROM dbo.people WITH (UPDLOCK,HOLDLOCK)"))
         using (var r = cmd.ExecuteReader())
             while (r.Read())
-                TrackImportTarget(keys, PeopleRules.PersonKey(r.GetString(1)), Convert.ToInt64(r.GetValue(0)));
-        var plates = new Dictionary<string, long?>(StringComparer.Ordinal);
+            {
+                var id = SqlInteger.ReadInt64(r, 0);
+                var native = r.GetString(1);
+                peopleBefore.Add(id);
+                TrackImportTarget(keys, PeopleRules.PersonKey(native), id, native);
+            }
+        var plates = new Dictionary<string, (long? Id, string? NativeText)>(StringComparer.Ordinal);
+        var carsBefore = new HashSet<long>();
         using (var cmd = Command(conn, tx, "SELECT id,plate FROM dbo.cars WITH (UPDLOCK,HOLDLOCK)"))
         using (var r = cmd.ExecuteReader())
             while (r.Read())
             {
-                var k = PeopleRules.PlateKey(r.GetString(1));
-                if (k.Length > 0) TrackImportTarget(plates, k, Convert.ToInt64(r.GetValue(0)));
+                var id = SqlInteger.ReadInt64(r, 0);
+                var native = r.GetString(1);
+                carsBefore.Add(id);
+                var k = PeopleRules.PlateKey(native);
+                if (k.Length > 0) TrackImportTarget(plates, k, id, native);
             }
 
         var addPeople = new DataTable();
@@ -359,20 +384,20 @@ public sealed partial class SqlServerPeopleAccess
             addCars.Columns.Add(name, type);
         var existingP = 0;
         var existingC = 0;
-        var uniquePeople = new HashSet<string>();
+        var reviewedPeople = new Dictionary<string, (long? Id, string? NativeText)>(StringComparer.Ordinal);
         foreach (var row in preview.People)
         {
             var fio = PeopleRules.Clean(row.Fio);
             if (fio.Length == 0 || fio.Length > 255) continue;
             var key = PeopleRules.PersonKey(fio);
-            if (!uniquePeople.Add(key)) continue;
+            if (reviewedPeople.ContainsKey(key)) continue;
             var post = PeopleRules.Clean(row.Post);
             var birth = PeopleRules.BirthNorm(row.Birth);
             if (post.Length > 128 || birth.Length > 32)
                 throw new ArgumentException("Слишком длинное поле в Excel.");
             if (keys.TryGetValue(key, out var found))
             {
-                if (found is not long id)
+                if (found.Id is not long id)
                     throw new InvalidOperationException("Импорт отменён: в справочнике несколько сотрудников с совпадающим ФИО. Проверьте записи в справочнике.");
                 // Never overwrite an existing manual value.
                 using var update = Command(conn, tx, """
@@ -383,11 +408,15 @@ public sealed partial class SqlServerPeopleAccess
                 if (SqlDmlCount.Execute(update) != 1)
                     throw new DBConcurrencyException("Сотрудник больше не существует.");
                 existingP++;
+                reviewedPeople.Add(key, found);
             }
             else
+            {
                 addPeople.Rows.Add(fio, "", post, "", birth, "", true, DateTime.UtcNow, 0);
+                reviewedPeople.Add(key, (null, fio));
+            }
         }
-        var uniqueCars = new HashSet<string>();
+        var reviewedCars = new Dictionary<string, (long? Id, string? NativeText)>(StringComparer.Ordinal);
         foreach (var row in preview.Cars)
         {
             var model = PeopleRules.Clean(row.Model);
@@ -397,31 +426,43 @@ public sealed partial class SqlServerPeopleAccess
             var key = PeopleRules.PlateKey(plate);
             // Empty plates cannot be reliably matched by identity; don't create duplicates
             // from repeated inputs with no unique identifier.
-            if (key.Length == 0 || !uniqueCars.Add(key)) continue;
+            if (key.Length == 0 || reviewedCars.ContainsKey(key)) continue;
             if (plates.TryGetValue(key, out var found))
             {
-                if (found is not long id)
+                if (found.Id is not long id)
                     throw new InvalidOperationException("Импорт отменён: в справочнике несколько автомобилей с совпадающим госномером. Проверьте записи в справочнике.");
                 using var update = Command(conn, tx, "UPDATE dbo.cars SET active=1 WHERE id=@id", ("@id", id));
                 if (SqlDmlCount.Execute(update) != 1)
                     throw new DBConcurrencyException("Автомобиль больше не существует.");
                 existingC++;
+                reviewedCars.Add(key, found);
             }
             else
+            {
                 addCars.Rows.Add(model, plate, "", true, DateTime.UtcNow, 0);
+                reviewedCars.Add(key, (null, plate));
+            }
         }
         Bulk(conn, tx, "dbo.people", addPeople);
         Bulk(conn, tx, "dbo.cars", addCars);
         if (addPeople.Rows.Count + addCars.Rows.Count + existingP + existingC > 0)
             Bump(conn, tx);
+        // Direct bulk copy does not return the generated identities. Resolve
+        // the actual imported rows while the original directory locks still
+        // protect the key space, after DML/revision triggers and before COMMIT.
+        var (personIds, carIds) = ConfirmImportIdentities(conn, tx,
+            reviewedPeople, peopleBefore, reviewedCars, carsBefore);
+        var result = new PeopleImportResult(addPeople.Rows.Count, existingP, addCars.Rows.Count, existingC)
+        { PeopleIds = personIds, CarIds = carIds };
         tx.Commit();
-        return new PeopleImportResult(addPeople.Rows.Count, existingP, addCars.Rows.Count, existingC);
+        return result;
     }
 
-    private static void TrackImportTarget(Dictionary<string, long?> targets, string key, long id)
+    private static void TrackImportTarget(Dictionary<string, (long? Id, string? NativeText)> targets,
+        string key, long id, string nativeText)
     {
         // Keep ambiguous keys in the index, but reject only when the workbook references one.
-        if (!targets.TryAdd(key, id)) targets[key] = null;
+        if (!targets.TryAdd(key, (id, nativeText))) targets[key] = (null, null);
     }
 
     private static void Bulk(SqlConnection conn, SqlTransaction tx, string table, DataTable data)

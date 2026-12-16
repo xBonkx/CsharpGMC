@@ -38,7 +38,7 @@
 | SqlExcelAppendCommand | EstimateView B | Структурный импорт с множеством новых ID и зависимостей. Нет подключённого exact inverse; R44/R57.05/.06. |
 | SqlActChargeCommand | ActsEditorView I | Исторические финансовые величины, scope акта/связей. R06/R07/R57.02 |
 | SqlActQuantityCommand | ActsEditorView I | Допущенные quantity/formula/full-rest graphs; inverse из собственного receipt, старые цены и peer dependencies. R03–07/R57.02 |
-| SqlActExtraCommand | ActsEditorView C/B | Неструктурные edit/move/quantity только при `CreateInverse` с собственным native postimage; add/delete/clone или потеря структуры — барьер. Quantity=0, удалившее строку, не превращать в обычное изменение ячейки. R03–05/R57.02 |
+| SqlActExtraCommand | ActsEditorView C/B | Неструктурные edit/move/quantity и обычный shared copy-on-write clone только при `CreateInverse` с собственным native postimage. Undo clone возвращает исходную привязку и цену act_line, удаляет только подтверждённую свободную копию; Redo получает новый ID. Add/delete или потеря подтверждённого postimage — барьер. Quantity=0, удалившее строку, не превращать в обычное изменение ячейки. R03–05/R57.02 |
 | SqlActSignatureCommand | ActsEditorView B | Подпись/снятие подписи — явный lifecycle с новым доказательством и подтверждением. Не Ctrl+Z. R08 |
 | SqlActLifecycleCommand | ActsEditorView B | Create/delete акта меняет ID и ledger; отдельное подтверждение/перечитывание списка. R08 |
 | SqlKsGroupCommand | AllContractActsWindow S | Merge/dissolve/reassign/order/deductions/initial costs через самостоятельный group owner; не прикладывать чужой полный snapshot. Точные обратимые действия требуют отдельного подключения R08/R57.02/.06. |

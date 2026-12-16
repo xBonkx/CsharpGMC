@@ -273,19 +273,19 @@ public static class SqlServerWorkspaceNavigation
         },token);
     }
 
-    internal static Task<IReadOnlyList<PriceHistoryEntry>> CatalogOwnedHistoryAsync(string cs,string nonce,
+    internal static Task<(IReadOnlyList<PriceHistoryEntry> Rows,SqlWriteFeedCursor Cursor)> CatalogOwnedHistoryAsync(string cs,string nonce,
         CatalogEntry displayed,SqlWriteFeedCursor cursor,CancellationToken token)
     {
         if(displayed.Id<=0) throw new ArgumentOutOfRangeException(nameof(displayed));
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,cursor);
+            var actual=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,cursor);
             var current=ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id);
             // The currently selected row is re-read by ID because the global
             // protocol cursor alone does not witness catalog identity/usage.
             if(current.Count!=1 || current[0]!=displayed)
                 throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
-            return ReadPriceHistory(conn,tx,displayed.Id,ct);
+            return (ReadPriceHistory(conn,tx,displayed.Id,ct),actual);
         },token);
     }
 

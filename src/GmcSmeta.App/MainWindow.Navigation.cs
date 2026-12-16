@@ -65,7 +65,8 @@ public partial class MainWindow
                 if(_sqlConnectionString is not { } connection || (nonce is null && !SqlWritesEnabled)) return;
                 bool Current()=>!_startupClosed && connection==_sqlConnectionString &&
                     nonce==ScopedShellNonce && (nonce is not null || SqlWritesEnabled);
-                new CatalogWindow(connection,nonce,Current,nonce is null ? null : RequireScopedShellCursor()) { Owner=this }.ShowDialog();
+                new CatalogWindow(connection,nonce,Current,nonce is null ? null : RequireScopedShellCursor(),
+                    () => Current() ? ScopedShellCursor : null) { Owner=this }.ShowDialog();
             },"Book",local: true);
             catalog.IsEnabled=SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(catalog);
@@ -78,11 +79,21 @@ public partial class MainWindow
                 if (_sqlConnectionString is not { } connection || !LegacyReferenceCurrent(connection)) return;
                 new CompanyWindow(connection, () => LegacyReferenceCurrent(connection)) { Owner = this }.ShowDialog();
             }, "File", writes: true));
-            top.Items.Add(Item("Теги заказчиков (правила)…", () =>
+            // The tag window already has its own nonce-bound snapshot, writer,
+            // receipt and recovery route. Do not hide it behind legacy admission.
+            var tags = Item("Теги заказчиков (правила)…", () =>
             {
-                if (_sqlConnectionString is not { } connection || !LegacyReferenceCurrent(connection)) return;
-                new TagsWindow(connection, null, () => LegacyReferenceCurrent(connection)) { Owner = this }.ShowDialog();
-            }, "Layers", writes: true));
+                var nonce = ScopedShellNonce;
+                if (_sqlConnectionString is not { } connection ||
+                    (nonce is null && !LegacyReferenceCurrent(connection))) return;
+                var displayed = nonce is null ? null : RequireScopedShellCursor();
+                bool Current() => !_startupClosed && connection == _sqlConnectionString && nonce == ScopedShellNonce;
+                new TagsWindow(connection, nonce, () => LegacyReferenceCurrent(connection),
+                    displayed, () => Current() ? ScopedShellCursor : null) { Owner = this }.ShowDialog();
+            }, "Layers");
+            tags.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
+            top.Items.Add(tags);
+            top.SubmenuOpened += (_, _) => tags.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(Item("Люди и автомобили (для допуска)…", OpenPeopleWorkspace, "Users", writes: true));
             top.Items.Add(Item("Журнал изменений…", () => OpenHistory(null), "History"));
             var trash = Item("Корзина (удалённые карточки и документы)…", OpenTrash, "Trash");
@@ -263,7 +274,7 @@ public partial class MainWindow
                     current.IsCompletedContinuationOf(displayed)));
         if (!Current()) return;
         var dialog = new GlobalSearchWindow(connection, route.Nonce, displayed,
-            Current) { Owner = this };
+            Current, () => Current() ? ScopedShellCursor : null) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.SelectedResult is not { } hit || !Current()) return;
         if (route.Nonce is not null && dialog.SearchCursor is null) return;
         if (hit.ObjectId is < 1 or > int.MaxValue) return;

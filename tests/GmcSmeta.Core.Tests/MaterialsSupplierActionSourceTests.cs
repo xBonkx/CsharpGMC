@@ -96,8 +96,8 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("scoped ? ScopedMaterialsSupplierSelectedIds() : []", view);
         Assert.Contains("ScopedMaterialsSupplierActionSelection(supplierIds)", view);
         Assert.Contains("ScopedMaterialsSupplierActionSelection(ids) is not { } current", owned);
-        Assert.Contains("rows.Length != 1 && (rows.Any(row => row.IsSub)", owned);
-        Assert.Contains("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup)", owned);
+        Assert.Contains("rows.Length != 1 && rows.Any(row => row.IsSub)", owned);
+        Assert.DoesNotContain("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup)", owned);
         Assert.Contains("ScopedMaterialsSupplierClearOnly(menuSupplierBasis, supplierIds)", view);
         Assert.Contains("MaterialsSupplier_Click, \"Building\", supplierCurrent", view);
         Assert.Contains("await ClearMaterialsAsync(\"supplier\", \"поставщика\", ids, _materialsRevision, null)", owned);
@@ -121,9 +121,21 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("supplierTransition?.RequireCurrent(connection, transaction, after: true", writer);
         Assert.Contains("supplierTransition?.Reverse()", writer);
         Assert.Contains("_materialsTop.Where", owned);
-        Assert.Contains("SqlCostGroupOriginal.SupplierTransition.Create(", owned);
-        Assert.Contains("explicitRoot is not null", owned);
+        Assert.Contains("SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, targets, choice)", owned);
+        Assert.Contains("explicitRoots", owned);
         Assert.Contains("NativeParentId: null, LegalOwner: null", owned);
+        Assert.Contains("ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null })", owned);
+        Assert.Contains("ScopedMaterialsSupplierTargets(group, basis.Cursor) is not { } selected", owned);
+        Assert.Contains("!selected.All(targets.Contains)", owned);
+        Assert.Contains("groupIds.UnionWith(selected)", owned);
+        Assert.Contains("sourceGroup.Any(row => !Equals(basis.Originals[row.Id].Value.Value, from.Id))", owned);
+        Assert.Contains("affected.TryGetValue(MaterialsMerge.IdentityKey(p.Name, p.Unit)", owned);
+        Assert.Contains("suppliers.Contains(p.Supplier)", owned);
+        var core = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlCostGroupOriginal.cs"));
+        Assert.Contains("!Includes(row.Name, row.Unit, row.Supplier)", core);
+        Assert.Contains("!Includes(name, unit, supplier)", core);
+        Assert.Contains("cmd.Parameters.Add(parameters[index], SqlDbType.NVarChar, MaxKeyChars).Value = candidates[index]", core);
+        Assert.Contains("new(contract, owner, epoch, groups, after, before, targets)", core);
     }
     [Fact]
     public void SupplierSameTransitionUsesThePublishedMaterialsSnapshotNotAnEstimateSideRead()
@@ -142,7 +154,7 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches)", load);
         Assert.Contains("MaterialSupplierTransition: not null } } ? null", history);
         Assert.Contains("_materialsSupplierPublication = new(procurement, receipt)", history);
-        Assert.Contains("_materialsSupplierPublication is not null &&\n            adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null }", history);
+        Assert.Contains($"_materialsSupplierPublication is not null &&{Environment.NewLine}            adapter is SqlProcurementFieldCommand {{ MaterialSupplierTransition: not null }}", history);
         var idle = feed[feed.IndexOf("if (_materialsSupplierPublication is { } pending)", StringComparison.Ordinal)..
             feed.IndexOf("if (!CanPollScopedMaterials()", StringComparison.Ordinal)];
         Assert.Contains("!_materialsLoading && !_materialsBusy && _costTabSavingMode is null", idle);
@@ -173,6 +185,9 @@ public sealed class MaterialsSupplierActionSourceTests
     [InlineData("explicit-root")]
     [InlineData("explicit-alone")]
     [InlineData("explicit-peer-moved")]
+    [InlineData("explicit-subset")]
+    [InlineData("explicit-subset-peer-moved")]
+    [InlineData("clear-explicit-subset")]
     [InlineData("foreign-switch")]
     [InlineData("replaced-pk")]
     [InlineData("missing-row")]
@@ -191,12 +206,22 @@ public sealed class MaterialsSupplierActionSourceTests
         if (shape == "clear-no-op")
             members = members.Select(m => m with { Supplier = "", SupplierId = null }).Take(2).ToArray();
         if (shape == "explicit-alone") members = members.Take(1).ToArray();
-        var targets = shape.StartsWith("explicit-", StringComparison.Ordinal)
+        var explicitSubset = shape is "explicit-subset" or "explicit-subset-peer-moved" or "clear-explicit-subset";
+        if (explicitSubset) members = [.. members, members[0] with { Id = 4, Procurement = 24 }];
+        var targets = !explicitSubset && shape.StartsWith("explicit-", StringComparison.Ordinal)
             ? new HashSet<long> { 1 } : new HashSet<long> { 1, 2 };
+        var sourceSupplier = shape == "clear-no-op" ? "" : "A";
+        var desired = clear ? null : new GmcSmeta.Core.Db.SqlSupplierChoice(32, "B", epoch);
+        // A grouped selection must still contain the whole source group.
+        if (explicitSubset)
+            Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() =>
+                GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Create(5, 6, epoch, members,
+                    targets, sourceSupplier, desired));
         var transition = GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Create(5, 6, epoch, members,
-            targets, shape == "clear-no-op" ? "" : "A", clear ? null : new GmcSmeta.Core.Db.SqlSupplierChoice(32, "B", epoch));
+            targets, sourceSupplier, desired, allowPartialSource: explicitSubset);
         var after = members.Select(m => targets.Contains(m.Id) ? m with { Supplier = clear ? "" : "B", SupplierId = clear ? null : 32 } : m).ToList();
         if (shape == "explicit-peer-moved") after[1] = after[1] with { Supplier = "B", SupplierId = 32 };
+        if (shape == "explicit-subset-peer-moved") after[3] = after[3] with { Supplier = "B", SupplierId = 32 };
         if (shape == "clear-peer-moved") after[2] = after[2] with { Supplier = "A", SupplierId = 31 };
         if (shape == "foreign-switch") after[2] = after[2] with { Supplier = "A", SupplierId = 31 };
         if (shape == "replaced-pk") after[2] = after[2] with { Procurement = 24 };
@@ -218,7 +243,8 @@ public sealed class MaterialsSupplierActionSourceTests
         transition.RequireMembers(oldReader, after: false);
         using var current = Table(after, shape == "clear-peer-missing-procurement");
         using var currentReader = current.CreateDataReader();
-        if (shape is not ("ordinary" or "explicit-root" or "explicit-alone" or "clear" or "clear-no-op"))
+        if (shape is not ("ordinary" or "explicit-root" or "explicit-alone" or "clear" or "clear-no-op" or
+            "explicit-subset" or "clear-explicit-subset"))
         {
             Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() => transition.RequireMembers(currentReader, after: true));
             return;
@@ -233,5 +259,118 @@ public sealed class MaterialsSupplierActionSourceTests
         transition.Reverse().RequireMembers(undoBefore, after: false);
         using var undoAfter = old.CreateDataReader();
         transition.Reverse().RequireMembers(undoAfter, after: true);
+    }
+
+    [Theory]
+    [InlineData(false, "unchanged")]
+    [InlineData(true, "unchanged")]
+    [InlineData(false, "peer-moved")]
+    [InlineData(true, "peer-moved")]
+    [InlineData(false, "replaced-pk")]
+    [InlineData(false, "missing")]
+    [InlineData(false, "new-peer")]
+    public void MultipleSupplierGroupsPreserveUnselectedPeersAndReverseAtomically(bool clear, string shape)
+    {
+        var epoch = Guid.NewGuid();
+        var desired = clear ? null : new GmcSmeta.Core.Db.SqlSupplierChoice(33, "C", epoch);
+        var members = new[]
+        {
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(1, 10, 21, "Material", "ea", 31, "A"),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(2, 20, 22, "Material", "ea", 31, "A"),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(3, 10, 23, "Material", "ea", 32, "B"),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(4, 10, 24, "Material", "ea", desired?.Id, desired?.Name ?? ""),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(5, 20, 25, "Other", "m", 31, "A"),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(6, 20, 26, "Other", "m", desired?.Id, desired?.Name ?? "")
+        };
+        var targets = new HashSet<long> { 1, 3, 5 };
+        var transition = GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.CreateMultiple(5, 6, epoch, members, targets, desired);
+        var reordered = GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.CreateMultiple(5, 6, epoch,
+            members.Reverse().ToArray(), targets, desired);
+        Assert.Equal(transition.Evidence.Expected, reordered.Evidence.Expected);
+        var after = members.Select(m => targets.Contains(m.Id)
+            ? m with { Supplier = desired?.Name ?? "", SupplierId = desired?.Id } : m).ToList();
+        if (shape == "peer-moved") after[1] = after[1] with { Supplier = desired?.Name ?? "", SupplierId = desired?.Id };
+        if (shape == "replaced-pk") after[3] = after[3] with { Procurement = 50 };
+        if (shape == "missing") after.RemoveAt(5);
+        if (shape == "new-peer") after.Add(after[3] with { Id = 10, Procurement = 30 });
+        System.Data.DataTable Table(IEnumerable<GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member> source)
+        {
+            var data = new System.Data.DataTable();
+            foreach (var type in new[] { typeof(long), typeof(long), typeof(long), typeof(string), typeof(string),
+                         typeof(long), typeof(string), typeof(Guid), typeof(long), typeof(bool) })
+                data.Columns.Add(null, type);
+            // B is affected for Material, not for Other; A is not affected for a third key.
+            foreach (var row in source.Concat(new[]
+                {
+                    members[2] with { Id = 7, Procurement = 27, Name = "Other", Unit = "m" },
+                    members[0] with { Id = 8, Procurement = 28, Name = "Unrelated" }
+                }).OrderBy(m => m.Id))
+                data.Rows.Add(row.Id, row.System, row.Procurement, row.Name, row.Unit, row.SupplierId,
+                    row.Supplier.Length == 0 ? null : row.Supplier, epoch, 6L, false);
+            return data;
+        }
+        using var old = Table(members);
+        using var oldReader = old.CreateDataReader();
+        transition.RequireMembers(oldReader, after: false);
+        using var current = Table(after);
+        using var currentReader = current.CreateDataReader();
+        if (shape != "unchanged")
+        {
+            Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() => transition.RequireMembers(currentReader, after: true));
+            return;
+        }
+        transition.RequireMembers(currentReader, after: true);
+        Assert.NotEqual(transition.Evidence.Expected, transition.Reverse().Evidence.Expected);
+        Assert.Equal(transition.Evidence.Expected, transition.Reverse().Reverse().Evidence.Expected);
+        using var undoBefore = current.CreateDataReader();
+        transition.Reverse().RequireMembers(undoBefore, after: false);
+        using var undoAfter = old.CreateDataReader();
+        transition.Reverse().RequireMembers(undoAfter, after: true);
+    }
+
+    [Fact]
+    public void MaterialSupplierClearWithoutProcurementRowUsesExactAbsenceAndNoOpVerification()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(root!.FullName, Path.Combine(parts)));
+        var plain = Read("src", "GmcSmeta.Core", "Db", "SqlPlainPositionRead.cs");
+        var original = Read("src", "GmcSmeta.Core", "Db", "SqlProcurementFieldOriginal.cs");
+        var supplier = Read("src", "GmcSmeta.App", "EstimateView.Materials.Supplier.cs");
+        var view = Read("src", "GmcSmeta.App", "EstimateView.Materials.cs");
+
+        Assert.Contains("OwnedMaterialSupplierAbsenceTemplate = OwnedMaterialSupplierTemplate", plain);
+        Assert.Contains("LEFT JOIN dbo.procurement pr ON pr.position_id=p.id", plain);
+        Assert.Contains("WHERE pr.id IS NULL AND c.id=requested.contract_id", plain);
+        Assert.Contains("ReadMaterialSupplierAbsence(SqlConnection conn, SqlTransaction tx,", plain);
+        Assert.Contains("allowIneligible: true", plain);
+        Assert.Contains("RequireUnchangedAbsentMaterialSupplier(SqlConnection conn, SqlTransaction tx,", original);
+        Assert.Contains("MatchesUnchangedAbsentMaterialSupplier(SqlProcurementFieldOriginal current)", original);
+        Assert.Contains("SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, token)", original);
+        Assert.Contains("Строка закупки или поставщик изменились. Обновите «Материалы».", original);
+        Assert.Contains("Поставщик уже назначен или изменён. Обновите «Материалы».", original);
+        Assert.DoesNotContain("meta.rev", plain);
+        Assert.DoesNotContain("meta.rev", original);
+
+        Assert.Contains("IReadOnlyDictionary<long, SqlMaterialSupplierAbsence> Absent", supplier);
+        Assert.Contains("p.NativeProcurementId is null", supplier);
+        Assert.Contains("p.Supplier.Length == 0", supplier);
+        Assert.Contains("SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(", supplier);
+        Assert.Contains("basis.Absent.ContainsKey(ids[0])", supplier);
+        Assert.Contains("RequireUnchangedAbsentMaterialSupplier(", supplier);
+        Assert.Contains("Поставщик уже отсутствует.", supplier);
+        Assert.Contains("Назначение поставщика строке без закупки недоступно. Используйте очистку.", supplier);
+        Assert.DoesNotContain("meta.rev", supplier);
+
+        var submit = view[view.IndexOf("private async Task SubmitScopedMaterialsSelectionAsync", StringComparison.Ordinal)..
+            view.IndexOf("private static ScopedCells? ReadScopedMaterialsCells", StringComparison.Ordinal)];
+        var noOp = submit.IndexOf("SubmitScopedMaterialSupplierAbsentClearAsync(supplierBasis, ids)", StringComparison.Ordinal);
+        var prepare = submit.IndexOf("PrepareScopedMaterialsEdit(_scopedMaterialsCells, nonce, field, ids, input,", StringComparison.Ordinal);
+        Assert.True(noOp >= 0 && prepare > noOp);
+        Assert.Contains("input.Trim().Length == 0", submit[..noOp]);
+        Assert.DoesNotContain("meta.rev", submit);
+        Assert.Contains("field == \"supplier\" && input.Trim().Length == 0 && editor.Input.Trim().Length == 0", view);
     }
 }

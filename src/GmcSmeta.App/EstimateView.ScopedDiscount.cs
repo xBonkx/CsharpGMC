@@ -300,6 +300,9 @@ public partial class EstimateView
             original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch) return false;
         if (original.CanUseStageMoneyArticle(article) &&
             _scopedFeedKinds?.Contains(SqlStageTargetCommand.FixtureKind) == true) return true;
+        if (original.CanUseParentMoneyArticle(article) &&
+            _scopedFeedKinds?.Contains(SqlStageTargetCommand.FixtureKind) == true &&
+            _scopedFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true) return true;
         try { original.RequireEditable([article]); return true; }
         catch (SqlWriteDependencyException) { return false; }
     }
@@ -312,7 +315,7 @@ public partial class EstimateView
             if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
                 !SqlTotalsArticlePolicy.TryFind(field, out var article) || !ScopedArticleAvailable(original, article))
                 throw new InvalidOperationException("Статья недоступна: обновите документ S-01.");
-            if (original!.CanUseStageMoneyArticle(article))
+            if (original!.CanUseStageMoneyArticle(article) || original.CanUseParentMoneyArticle(article))
             {
                 var nonce = _scopedReadNonce!;
                 var cursor = _scopedCursor;
@@ -327,11 +330,22 @@ public partial class EstimateView
                 // Only acquire the full group when the user actually edits a
                 // derived amount. Compare native displayed inputs, not a
                 // global feed version; the parent proof is transaction-local.
-                var stage = await SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,
-                    original.LegalOwner!.StageOf!.Value, contract);
-                if (!Current()) throw new SqlWriteDependencyException("Исходный снимок этапа изменился.");
-                var grouped = SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce, stage, original,
-                    article, value, Guid.NewGuid(), _scopedSession);
+                SqlStageTargetCommand grouped;
+                if (original.CanUseParentMoneyArticle(article))
+                {
+                    var parent = await SqlStageTargetCommand.CaptureOwnedParentMoneyAsync(connection, nonce, contract, article);
+                    if (!Current()) throw new SqlWriteDependencyException("Исходный снимок полного КП изменился.");
+                    grouped = SqlStageTargetCommand.CreateParentArticleOwnedSchema32(nonce, parent, original,
+                        article, value, Guid.NewGuid(), _scopedSession);
+                }
+                else
+                {
+                    var stage = await SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,
+                        original.LegalOwner!.StageOf!.Value, contract);
+                    if (!Current()) throw new SqlWriteDependencyException("Исходный снимок этапа изменился.");
+                    grouped = SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce, stage, original,
+                        article, value, Guid.NewGuid(), _scopedSession);
+                }
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(grouped.Intent, grouped), caption, field, input);
                 return;
             }

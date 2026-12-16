@@ -1138,7 +1138,7 @@ public static partial class SqlServerProcurement
         return movements;
     }
 
-    internal static Task<IReadOnlyList<MovementHistoryRow>> ReadMovementHistoryOwnedSchema32Async(
+    internal static Task<(IReadOnlyList<MovementHistoryRow> Rows, SqlWriteFeedCursor Cursor)> ReadMovementHistoryOwnedSchema32Async(
         string cs, string nonce, int contractId, BuyRow displayed, SqlWriteFeedCursor cursor,
         CancellationToken token = default)
     {
@@ -1146,7 +1146,7 @@ public static partial class SqlServerProcurement
         if (contractId <= 0 || displayed.PositionId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, cursor);
+            var snapshotCursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, cursor);
             using var cmd = new SqlCommand(BuyRowsQuery(1) + ";\nIF @@ROWCOUNT = 1 " + MovementHistoryQuery, conn, tx);
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             cmd.Parameters.Add("@pos0", SqlDbType.BigInt).Value = displayed.PositionId;
@@ -1165,7 +1165,7 @@ public static partial class SqlServerProcurement
             if (reader.NextResult())
                 throw new InvalidDataException("Неоднозначная история движений.");
             ct.ThrowIfCancellationRequested();
-            return movements;
+            return (Rows: movements, Cursor: snapshotCursor);
         }, token);
     }
 

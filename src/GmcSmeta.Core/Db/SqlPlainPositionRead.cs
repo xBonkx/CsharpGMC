@@ -627,6 +627,12 @@ internal static class SqlPlainPositionRead
     // Supplier clear is scalar metadata. Reuse the ordinary direct-child/root
     // ownership predicate, preserving the existing absence and legal guards.
     private static readonly string OwnedMaterialSupplierTemplate = BuildOwnedProcurementTemplate(EstimateColorPositionEligibility);
+    // Same owned supplier eligibility without an existing procurement row.
+    // The LEFT JOIN plus pr.id IS NULL proves absence without inserting a row.
+    private static readonly string OwnedMaterialSupplierAbsenceTemplate = OwnedMaterialSupplierTemplate
+        .Replace("JOIN dbo.procurement pr ON pr.position_id=p.id",
+            "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id", StringComparison.Ordinal)
+        .Replace("WHERE c.id=requested.contract_id", "WHERE pr.id IS NULL AND c.id=requested.contract_id", StringComparison.Ordinal);
 
     private static string BuildOwnedProcurementTemplate(string kpPositionEligibility) => WithProcurementRow(CandidateSql
         .Replace(PlainEligibility, "AND ((1=1 " + PlainOwnerEligibility + " " + kpPositionEligibility +
@@ -637,6 +643,33 @@ internal static class SqlPlainPositionRead
             "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ")"))
         .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
             "LEFT JOIN dbo.agreements g ON g.id=c.agreement_id LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id CROSS JOIN dbo.gmc_write_protocol pm");
+
+    internal static IReadOnlyList<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsence(SqlConnection conn, SqlTransaction tx,
+        long contractId, IReadOnlyList<long> positions, CancellationToken token = default,
+        SqlFeedProjectionBudget? budget = null)
+    {
+        if (contractId <= 0 || positions.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
+            positions.Any(id => id <= 0) || positions.Distinct().Count() != positions.Count)
+            throw new ArgumentException("Exact bounded material supplier absence targets required.", nameof(positions));
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Material supplier absence requires active Snapshot.");
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        var template = OwnedMaterialSupplierAbsenceTemplate
+            .Replace("{{value}}", "CAST(NULL AS nvarchar(max))", StringComparison.Ordinal)
+            .Replace("{{extra}}", ",p.parent_id", StringComparison.Ordinal)
+            .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
+        return ReadCore(conn, tx, positions.Select(id => (contractId, id)).ToArray(), template,
+            (reader, contract, position) =>
+            {
+                budget?.ChargeIdentity(reader);
+                if (reader.IsDBNull(3) || reader.IsDBNull(4))
+                    throw new InvalidDataException("Material supplier absence identity is incomplete.");
+                return new SqlMaterialSupplierAbsence(contract, position, reader.GetGuid(0),
+                    SqlInteger.ReadInt64(reader, 1), SqlInteger.ReadInt64(reader, 2),
+                    reader.IsDBNull(11) ? null : SqlInteger.ReadInt64(reader, 11),
+                    reader.GetString(3), reader.GetString(4));
+            }, null, token, allowIneligible: true);
+    }
 
     internal static IReadOnlyList<T> ReadProcurementProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,

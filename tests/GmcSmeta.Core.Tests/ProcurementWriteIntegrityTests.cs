@@ -326,7 +326,29 @@ public sealed class ProcurementWriteIntegrityTests
             SqlServerProcurement.ExtraInspection[] inspected) =>
             new(nonce, cursor, owner, inspected, proof, orders, Guid.NewGuid(), Guid.NewGuid());
         var command = Create(stage, plan);
-        var domain = SqlWriteExecutor.Prepare(command.Intent, command).DomainScope;
+        var signedTarget = SqlWriteValue.From(12345.6789012345d);
+        var targetCommand = new SqlServerProcurement.OwnedExtraDelete(nonce, cursor, stage, plan, proof, orders,
+            command.Intent.OperationId, command.Intent.ClientSessionId, signedTarget);
+        var target = new SqlWriteTarget(SqlWriteEntity.Contract, 7, "stage_sum");
+        var signedProof = new string('B', 64);
+        var signedCommand = new SqlServerProcurement.OwnedExtraDelete(nonce, cursor, stage, plan, proof, orders,
+            command.Intent.OperationId, command.Intent.ClientSessionId, signedTarget, signedProof);
+        var history = new SqlWriteTarget(SqlWriteEntity.Contract, 7, "extra_delete_signed_history");
+        Assert.Equal(SqlWriteValue.From(signedProof),
+            signedCommand.Intent.Expectations.Single(e => e.Target == history).Expected);
+        Assert.DoesNotContain(signedCommand.Intent.Changes, c => c.Target == history);
+        Assert.NotEqual(targetCommand.Intent.RequestFingerprint, signedCommand.Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => new SqlServerProcurement.OwnedExtraDelete(
+            nonce, cursor, stage, plan, proof, orders, Guid.NewGuid(), Guid.NewGuid(), signedTarget, "bad-proof"));
+        Assert.Equal(signedTarget, targetCommand.Intent.Expectations.Single(e => e.Target == target).Expected);
+        Assert.Equal(SqlWriteValue.From(null), command.Intent.Expectations.Single(e => e.Target == target).Expected);
+        Assert.NotEqual(command.Intent.RequestFingerprint, targetCommand.Intent.RequestFingerprint);
+        Assert.DoesNotContain(targetCommand.Intent.Changes, c => c.Target == target);
+        Assert.NotEqual(new SqlServerProcurement.ExtraDeleteOwner(stage, signedTarget),
+            new SqlServerProcurement.ExtraDeleteOwner(stage, SqlWriteValue.From(12345.6789012346d)));
+        Assert.NotEqual(new SqlServerProcurement.ExtraDeleteOwner(stage, SqlWriteValue.From(null)),
+            new SqlServerProcurement.ExtraDeleteOwner(stage, SqlWriteValue.From(0d)));
+        var domain = SqlWriteExecutor.Prepare(targetCommand.Intent, targetCommand).DomainScope;
         Assert.Contains(domain.Requests, r => r.Key == new SqlWriteScopeKey(
             SqlWriteEntity.Contract, 8, SqlWriteScopeRole.Structure) && r.Mode == SqlWriteLockMode.Shared);
         Assert.Contains(domain.Requests, r => r.Key == new SqlWriteScopeKey(
@@ -334,6 +356,26 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Throws<SqlWriteDependencyException>(() => Create(stage with { Locked = true }, plan));
         Assert.Throws<SqlWriteDependencyException>(() => Create(stage, [plan[0] with
             { Decision = plan[0].Decision with { State = "BLOCKED" } }]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndependentExtraDeletionPreservesSignedActNumbering(bool manual)
+    {
+        var systems = new[] { (Id: 3L, Name: "Раздел", Parent: 0L), (Id: 4L, Name: "Раздел 2", Parent: 0L) };
+        SqlServerActs.ActSheetRow Row(long id, long system, string number, bool extra, long? line) =>
+            new(id, system, number, "Position", "pcs", 1m, 2m, 3m, extra, "code",
+                line, line.HasValue ? 1m : 0m, "", 2m, 3m, 0m, 0m, false);
+        var rows = new[] { Row(10, 3, "10", false, 1), Row(11, 3, "", true, null),
+            Row(12, 3, "", true, 2), Row(13, 3, "13", false, null),
+            Row(14, 4, "14", false, 3), Row(15, 4, "", true, null), Row(16, 4, "", true, 4) };
+        var before = GmcSmeta.Core.Domain.KsActSheetProjection.NumberRows(systems, rows, manual);
+        var after = GmcSmeta.Core.Domain.KsActSheetProjection.NumberRows(systems,
+            rows.Where(r => r.PositionId is not (11 or 15)).ToArray(), manual);
+        Assert.Equal(before.Rows.Where(r => r.PositionId is not (11 or 15)).ToArray(), after.Rows.ToArray());
+        Assert.Equal(before.RefNumbers.OrderBy(p => p.Key), after.RefNumbers.OrderBy(p => p.Key));
+        Assert.Equal(before.RefDisplay.OrderBy(p => p.Key), after.RefDisplay.OrderBy(p => p.Key));
     }
 
     [Fact]

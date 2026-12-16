@@ -26,7 +26,7 @@ public partial class ActsEditorView
             _scopedActFeedCursor is not { IsPartial:false } observed || !observed.IsCompletedContinuationOf(cursor) ||
             Current is not { } act || !IsLoaded || _building || _loadingAct || _loadFailed ||
             ActWritePending || _scopedPending is not null || _actId<=0 ||
-            GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput()) return null;
+            GridEditInteraction.HasLayoutBlockingEdit(ActGrid) || ScopedChargeHasPendingInput()) return null;
         return new(_connectionString,_contractId,_actId,"",_actLoadGeneration,
             _exportAttachmentGeneration,ScopedNonce:nonce,ScopedCursor:cursor,
             ActNumber:act.Number,ActDate:act.Date);
@@ -155,6 +155,7 @@ public partial class ActsEditorView
         bool IsSameView() => IsLoaded && IsVisible &&
             generation == _actLoadGeneration && attachment == _exportAttachmentGeneration;
         SqlWriteFeedCursor? exportCursor = null;
+        IReadOnlySet<string>? exportKinds = null;
         void RequireExportContext()
         {
             token.ThrowIfCancellationRequested();
@@ -179,12 +180,15 @@ public partial class ActsEditorView
             if (target.ScopedNonce is not null)
             {
                 // Every package in an owned export must come from the same complete SQL Snapshot.
-                exportCursor = snapshot switch
+                (exportCursor, exportKinds) = snapshot switch
                 {
-                    SqlServerKsPrintData.Package { ReadCursor: { } singleCursor } => singleCursor,
+                    SqlServerKsPrintData.Package { ReadCursor: { IsPartial:false } singleCursor, ReadKinds: { } singleKinds }
+                        => (singleCursor, singleKinds),
                     IReadOnlyList<SqlServerKsPrintData.Package> { Count: > 0 } many
-                        when many[0].ReadCursor is { } batchCursor &&
-                            many.All(p => ReferenceEquals(p.ReadCursor, batchCursor)) => batchCursor,
+                        when many[0].ReadCursor is { IsPartial:false } batchCursor &&
+                            many[0].ReadKinds is { } batchKinds &&
+                            many.All(p => ReferenceEquals(p.ReadCursor, batchCursor) &&
+                                ReferenceEquals(p.ReadKinds, batchKinds)) => (batchCursor, batchKinds),
                     _ => throw new InvalidOperationException("Нет подтверждённого снимка экспорта КС S-01.")
                 };
             }
@@ -217,12 +221,20 @@ public partial class ActsEditorView
                     token.ThrowIfCancellationRequested();
                 }), token);
             var renderMs = timings.ElapsedMilliseconds;
+            // The owned check and final sibling rename share one Dispatcher
+            // turn. Legacy publication keeps its existing worker behavior.
             RequireExportContext();
-
-            // Commit point: after the final UI-context check the already
-            // prepared file may be published even if the user navigates away.
+            if (target.ScopedNonce is { } exportNonce)
+            {
+                await SqlServerKsPrintData.RequireOwnedExportUnchangedAsync(
+                    target.ConnectionString, exportNonce, exportCursor, exportKinds, token);
+                RequireExportContext();
+            }
             timings.Restart();
-            await Task.Run(prepared.Publish);
+            if (target.ScopedNonce is null)
+                await Task.Run(prepared.Publish);
+            else
+                prepared.Publish();
             System.Diagnostics.Trace.WriteLine($"KS export: SQL={sqlMs}ms; build={phases.BuildMs}ms; save={phases.SaveMs}ms; render+stage={renderMs}ms; publish={timings.ElapsedMilliseconds}ms");
             if (IsSameView() && IsCurrentReadCommand(target))
                 SetStatus("Сохранено: " + Path.GetFileName(destination));
@@ -257,7 +269,8 @@ public partial class ActsEditorView
         {
             if(GroupReportRequested is not { } open) return;
             var report=KsGroupReportWindow.CreateOwnedSchema32(target.ConnectionString,target.ScopedNonce,
-                target.ScopedCursor!,target.ContractId,KsWorkspaceProjection.GroupKey(current),member:current);
+                target.ScopedCursor!,target.ContractId,KsWorkspaceProjection.GroupKey(current),member:current,
+                liveCursor: () => IsCurrentReadCommand(target) ? _scopedActFeedCursor : null);
             try { open(this,report); }
             catch(Exception ex) { report.Dispose(); SetStatus("Ошибка расчёта КС-3: "+ex.Message,true); }
             return;

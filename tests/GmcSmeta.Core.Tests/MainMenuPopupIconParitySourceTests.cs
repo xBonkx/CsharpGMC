@@ -30,7 +30,7 @@ public sealed class MainMenuPopupIconParitySourceTests
             "},\"Book\",local: true);",
             "new CompanyWindow(connection, () => LegacyReferenceCurrent(connection))",
             "}, \"File\", writes: true));",
-            "new TagsWindow(connection, null, () => LegacyReferenceCurrent(connection))",
+            "new TagsWindow(connection, nonce, () => LegacyReferenceCurrent(connection),",
             "}, \"Layers\", writes: true));",
             "Item(\"Люди и автомобили (для допуска)…\", OpenPeopleWorkspace, \"Users\", writes: true)",
             "Item(\"Журнал изменений…\", () => OpenHistory(null), \"History\")",

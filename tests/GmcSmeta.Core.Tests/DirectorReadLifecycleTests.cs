@@ -93,9 +93,31 @@ public sealed class DirectorReadLifecycleTests
         Assert.Contains("ReferenceEquals(source, DirectorGrid.ItemsSource)", export);
         Assert.Contains("displayed is { IsPartial: false } && ReferenceEquals(displayed, _ownedCursor)", export);
         Assert.Contains("OwnedNonce is null ? null : CurrentExport", export);
+        Assert.Contains("var basis = _snapshots.GetValueOrDefault(mode);", export);
+        Assert.Contains("!ReferenceEquals(basis.Rows, source)", export);
+        Assert.Contains("!ReferenceEquals(basis.Cursor, displayed)", export);
+        Assert.Contains("basis.EnabledKinds is null", export);
+        Assert.Contains("if (basis.Day != DateTime.Today)", export);
+        Assert.Contains("basis!.Cursor, basis.EnabledKinds, basis.Day, ct", export);
+        Assert.Contains("ReferenceEquals(basis, _snapshots.GetValueOrDefault(mode))", export);
+        Assert.Contains("basis?.Day == DateTime.Today", export);
+        Assert.Contains("requireFresh: OwnedNonce is null ? null : RequireFresh", export);
         Assert.Contains("if (ReferenceEquals(_exportCancellation, cancellation))", export);
         Assert.Contains("_exportCancellation?.Cancel();", code);
         Assert.DoesNotContain("foreach (var rowItem in DirectorGrid.Items", code);
+    }
+
+    [Fact]
+    public async Task OwnedExportRejectsMissingSnapshotBeforeConnecting()
+    {
+        await Assert.ThrowsAsync<SqlWriteDependencyException>(() =>
+            SqlServerDirector.RequireOwnedExportCurrentAsync("invalid", "invalid", null, null,
+                DateTime.Today, CancellationToken.None));
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            SqlServerDirector.RequireOwnedExportCurrentAsync("invalid", "invalid", null, null,
+                DateTime.Today, cancellation.Token));
     }
 
     [Fact]
@@ -127,6 +149,8 @@ public sealed class DirectorReadLifecycleTests
     [InlineData("Db/SqlServerDirector.cs", "SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,")]
     [InlineData("Db/SqlServerDirector.cs", "probeCursor: cachedDay == day ? cachedCursor : null")]
     [InlineData("Db/SqlServerDirector.cs", "checkpoint.Cursor.IsPartial ||")]
+    [InlineData("Db/SqlServerDirector.cs", "probeCursor: cursor, probeKinds: kinds")]
+    [InlineData("Db/SqlServerDirector.cs", "if (!checkpoint.Unchanged || checkpoint.HistoryLost || day != DateTime.Today)")]
     [InlineData("Db/SqlServerDirector.cs", "!checkpoint.Cursor.IsCompletedContinuationOf(displayed)")]
     [InlineData("Db/SqlServerDirector.cs", "(c.kind=N'kp' OR c.kind IS NULL) AND c.stage_of IS NULL")]
     [InlineData("Db/SqlServerDirector.cs", "c.kind IN (N'main',N'dop')")]

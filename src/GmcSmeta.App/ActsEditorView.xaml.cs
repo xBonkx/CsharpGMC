@@ -60,7 +60,8 @@ public partial class ActsEditorView : UserControl
     private int _pendingActWrites;
     private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
     internal bool HasCacheActivity => ActWritePending || _loadingAct || _exportInProgress ||
-        GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput() || _scopedPending is not null;
+        (ActGrid is not null && GridEditInteraction.HasLayoutBlockingEdit(ActGrid)) ||
+        ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
     // Only the explicit recovery path may read while an owned write or charge draft is unresolved.
     private bool ScopedActReadBlocked => _scopedReadNonce is not null &&
@@ -251,7 +252,7 @@ public partial class ActsEditorView : UserControl
     // can contain unsaved input. Only signed acts and a confirmed empty list
     // have no such mutable fields.
     private bool CleanReadOnlyAct => !_loadFailed && !ActWritePending && !_exportInProgress &&
-        !GridEditInteraction.HasPendingEdit(ActGrid) &&
+        !GridEditInteraction.HasLayoutBlockingEdit(ActGrid) &&
         (_actId == 0 ? _acts.Count == 0 && _sheet is null :
             Current is { Signed: true } && _signed && _sheet is not null &&
             _details is not null && _totals is not null && SignedCheck.IsChecked == true);
@@ -259,6 +260,8 @@ public partial class ActsEditorView : UserControl
     internal async void RefreshOnTabReturn()
     {
         if (_contractId == 0 || _building || _loadingAct || ActWritePending || ScopedActReadBlocked) return;
+        // Passive refresh must not commit or discard an editor that survived focus loss.
+        if (GridEditInteraction.HasLayoutBlockingEdit(ActGrid)) return;
         if (_resumeActId.HasValue)
         {
             ResumeActReadIfNeeded();
@@ -774,7 +777,7 @@ public partial class ActsEditorView : UserControl
         {
             e.Cancel = !ScopedCanSubmit || e.Row.Item is not KsRowVm scopedRow || scopedRow.IsSection ||
                 e.Column.Header?.ToString()!="В этом акте" ||
-                (_scopedInputs?.Quantities.ContainsKey(scopedRow.PositionId)!=true && !ScopedExtraRowAvailable(scopedRow));
+                (_scopedInputs?.Quantities.ContainsKey(scopedRow.PositionId)!=true && !ScopedExtraQuantityRowAvailable(scopedRow));
             return;
         }
         if (_building || _loadingAct || _loadFailed || string.IsNullOrEmpty(_revision) ||
@@ -1115,7 +1118,7 @@ public partial class ActsEditorView : UserControl
             GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(menuRows);
         bool CanExecute() => menuTarget.ScopedNonce is null && CanRead() && !_signed && !_contractLocked;
         bool CanExtra() => menuTarget.ScopedNonce is null ? CanExecute() :
-            CanRead() && ScopedExtraCanSubmit && ScopedExtraRowAvailable(hit);
+            CanRead() && ScopedExtraEditRowAvailable(hit);
         bool CanExtraDelete() => menuTarget.ScopedNonce is not null && CanRead() && ScopedExtraRowAvailable(hit);
         var rest = ContextMenuIcons.Create("Закрыть выделенное", "Check");
         rest.Click += (_, _) => { if (CanExecute()) FillRest_Click(sender, new RoutedEventArgs()); };
@@ -1827,13 +1830,13 @@ public partial class ActsEditorView : UserControl
         SqlActExtraCommand.Original? scopedBasis=null;
         if(target.ScopedNonce is not null)
         {
-            if(!ScopedExtraCanSubmit) return;
+            if(!ScopedExtraEditCanSubmit) return;
             try { scopedBasis=await ReadScopedExtraAsync(target,displayed,line.SystemId,protectedEditTarget:positionId); }
             catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); return; }
             if(menuCurrent?.Invoke()==false) return;
         }
         bool CurrentExtra()=>IsCurrentReadCommand(target) && ReferenceEquals(displayed,_sheet) &&
-            (target.ScopedNonce is null || ScopedExtraCanSubmit) && !_signed && !_contractLocked &&
+            (target.ScopedNonce is null || ScopedExtraEditCanSubmit) && !_signed && !_contractLocked &&
             menuCurrent?.Invoke()!=false;
         var dialog = new Window
         {
@@ -1856,6 +1859,7 @@ public partial class ActsEditorView : UserControl
             Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap") };
         var priceBox = new TextBox { Text = line.LinePrice.ToString("0.######", CultureInfo.CurrentCulture),
             Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap") };
+        var displayedPriceText=priceBox.Text;
         panel.Children.Add(new TextBlock { Text = "Наименование", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
         panel.Children.Add(nameBox);
         panel.Children.Add(new TextBlock { Text = "Единица", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
@@ -1880,7 +1884,7 @@ public partial class ActsEditorView : UserControl
         buttons.Children.Add(cancel);
         panel.Children.Add(buttons);
         dialog.Content = panel;
-        (string Name, string Unit, decimal Price)? edit = null;
+        (string Name, string Unit, decimal Price, bool PreservePrice)? edit = null;
         cancel.IsCancel = true;
         ModalFormKeyboard.Configure(dialog, nameBox, cancel, nameBox, unitBox, priceBox, ok, cancel);
         ok.Click += (_, _) =>
@@ -1897,7 +1901,8 @@ public partial class ActsEditorView : UserControl
                     throw new InvalidOperationException("Цена вне допустимого диапазона");
                 if (!CurrentExtra())
                     throw new InvalidOperationException("Выбор или состояние акта изменились. Откройте команду снова.");
-                edit = (nameBox.Text.Trim(), unitBox.Text.Trim(), price);
+                edit = (nameBox.Text.Trim(), unitBox.Text.Trim(), price,
+                    string.Equals(priceBox.Text,displayedPriceText,StringComparison.Ordinal));
                 dialog.DialogResult = true;
             }
             catch (Exception ex)
@@ -1917,7 +1922,8 @@ public partial class ActsEditorView : UserControl
             {
                 if(scopedBasis is null) return;
                 await SubmitScopedExtraAsync(SqlActExtraCommand.Edit(target.ScopedNonce,scopedBasis,positionId,
-                    values.Name,values.Unit,values.Price,Guid.NewGuid(),_scopedSession),values.Name);
+                    values.Name,values.Unit,values.Price,Guid.NewGuid(),_scopedSession,
+                    preservePrice:values.PreservePrice),values.Name);
             }
             catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); }
             return;

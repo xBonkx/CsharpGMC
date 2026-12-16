@@ -20,11 +20,19 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("IsCurrentReadCommand(target)", export);
         Assert.Contains("ScopedReadCursor is not { IsPartial:false } cursor", code);
         Assert.Contains("!observed.IsCompletedContinuationOf(cursor)", code);
+        var captureStart = code.IndexOf("private ActCommandTarget? CaptureScopedReadTarget()", StringComparison.Ordinal);
+        var captureEnd = code.IndexOf("private ActCommandTarget? CaptureReadCommand(", StringComparison.Ordinal);
+        Assert.True(captureStart >= 0 && captureEnd > captureStart);
+        var capture = code[captureStart..captureEnd];
+        Assert.Contains("GridEditInteraction.HasLayoutBlockingEdit(ActGrid) || ScopedChargeHasPendingInput()", capture);
+        Assert.DoesNotContain("GridEditInteraction.HasPendingEdit(ActGrid)", capture);
+        Assert.Contains("CaptureScopedReadTarget()==target", capture);
         Assert.Contains("!observed.IsCompletedContinuationOf(target.ScopedCursor)", export);
         Assert.Contains("exportCursor is not null && !exportCursor.IsCompletedContinuationOf(observed)", export);
-        Assert.Contains("many.All(p => ReferenceEquals(p.ReadCursor, batchCursor))", export);
+        Assert.Contains("many.All(p => ReferenceEquals(p.ReadCursor, batchCursor) &&", export);
+        Assert.Contains("ReferenceEquals(p.ReadKinds, batchKinds)", export);
         var snapshotRead = export.IndexOf("var snapshot = await read(token);", StringComparison.Ordinal);
-        var evidence = export.IndexOf("exportCursor = snapshot switch", StringComparison.Ordinal);
+        var evidence = export.IndexOf("(exportCursor, exportKinds) = snapshot switch", StringComparison.Ordinal);
         var evidenceGuard = export.IndexOf("RequireExportContext();", evidence, StringComparison.Ordinal);
         Assert.True(snapshotRead >= 0 && evidence > snapshotRead && evidenceGuard > evidence);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Stage(destination,", export);
@@ -40,6 +48,21 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("RequireCurrentActCommand(target);", export);
         Assert.Contains("if (_exportInProgress) return;", export);
         Assert.Contains("await Task.Run(prepared.Dispose);", export);
+    }
+
+    [Fact]
+    public void OwnedActPublicationDoesNotQueueBetweenFinalGuardAndCommit()
+    {
+        var code = AppResourceSource.ReadSource("ActsEditorView.Export.cs").Replace("\r\n", "\n");
+        var stage = code.IndexOf("var renderMs = timings.ElapsedMilliseconds;", StringComparison.Ordinal);
+        var end = code.IndexOf("System.Diagnostics.Trace.WriteLine", stage, StringComparison.Ordinal);
+        Assert.True(stage >= 0 && end > stage);
+        var route = code[stage..end];
+        var probe = route.IndexOf("await SqlServerKsPrintData.RequireOwnedExportUnchangedAsync(", StringComparison.Ordinal);
+        var guard = route.IndexOf("RequireExportContext();", probe < 0 ? 0 : probe, StringComparison.Ordinal);
+        Assert.True(probe >= 0 && guard > probe);
+        Assert.Contains("target.ConnectionString, exportNonce, exportCursor, exportKinds, token", route);
+        Assert.Matches(@"RequireExportContext\(\);\s*}\s*timings\.Restart\(\);\s*if \(target\.ScopedNonce is null\)\s*await Task\.Run\(prepared\.Publish\);\s*else\s*prepared\.Publish\(\);", route);
     }
 
     [Fact]
@@ -74,9 +97,15 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("new[] { printPackage }, () => IsCurrent() && IsLoaded && IsVisible", code);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Stage(destination, render), token);", code);
         var check = code.IndexOf("if (!IsCurrent()) return;", code.IndexOf("ExportFilePublication.Stage(destination, render)", StringComparison.Ordinal), StringComparison.Ordinal);
+        var probe = code.IndexOf("await SqlServerKsPrintData.RequireOwnedExportUnchangedAsync", StringComparison.Ordinal);
+        var finalGuard = code.IndexOf("if (!IsCurrent()) return;", probe < 0 ? 0 : probe, StringComparison.Ordinal);
         var publish = code.IndexOf("prepared.Publish();", StringComparison.Ordinal);
         var cancellation = code.IndexOf("token.ThrowIfCancellationRequested();", StringComparison.Ordinal);
-        Assert.True(check >= 0 && cancellation > check && publish > cancellation);
+        Assert.True(check >= 0 && probe > check && finalGuard > probe && publish > finalGuard && cancellation > publish);
+        Assert.Contains("package.ReadCursor, package.ReadKinds, token", code);
+        Assert.Contains("visit == _visibilityGeneration", code);
+        Assert.Contains("IsVisibleChanged += (_,_) => ++_visibilityGeneration", code);
+        Assert.Matches(@"if \(IsScopedReadOnly\)\s*prepared\.Publish\(\);\s*else\s*await Task\.Run", code[finalGuard..]);
         Assert.Contains("_lifetime.Cancel();", code);
         Assert.Contains("catch (OperationCanceledException) when (token.IsCancellationRequested)", code);
         Assert.Contains("await Task.Run(prepared.Dispose);", code);
@@ -107,9 +136,13 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("SqlFeedSnapshot.CaptureSchema32ReadCursor", package);
         Assert.Contains("internal SqlWriteFeedCursor? ReadCursor { get; init; }", package);
         Assert.Contains("var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);", package);
-        Assert.Contains("return read(conn,tx,scope,cursor,ct);", package);
-        Assert.Contains("with { ReadCursor = cursor }", package);
-        Assert.Contains("ScopeReports(readCursor is null ? snapshot : snapshot with { ReadCursor = readCursor }, reports, token)", package);
+        Assert.Contains("return read(conn,tx,scope,cursor,kinds,ct);", package);
+        Assert.Contains("with { ReadCursor = cursor, ReadKinds = kinds }", package);
+        Assert.Equal(2, package.Split("SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct)", StringSplitOptions.None).Length - 1);
+        Assert.Contains("ScopeReports(readCursor is null ? snapshot : snapshot with { ReadCursor = readCursor, ReadKinds = readKinds }, reports, token)", package);
+        Assert.Contains("probeCursor:cursor,probeKinds:kinds", package);
+        Assert.Contains("if(!checkpoint.Unchanged || checkpoint.HistoryLost)", package);
+        Assert.Contains("if(cursor is not { IsPartial:false } || kinds is null)", package);
         Assert.Contains("snapshot with { Report = report, Lines = lines[index].AsReadOnly() }", package);
         Assert.Contains("ReadGroupCore(conn,contractId,scope,groupKey", package);
         Assert.Contains("KsLegalRequisites.RequirePrintAgreement(scope, report, legalSources, groupReport)", package);

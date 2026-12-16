@@ -65,9 +65,36 @@ public sealed class SearchAndExcelPreviewCancellationTests
         var ui = Source("GmcSmeta.App/WorkspaceQueryWindows.cs");
         Assert.Contains("if (_closed || !request.IsCurrent) return;\n            if (!CheckContext()) return;", ui);
         Assert.Contains("if (!CheckContext() || _searchRequest.IsPending", ui);
+        var search = ui[ui.IndexOf("private async Task SearchAsync()", StringComparison.Ordinal)..
+            ui.IndexOf("private void OpenSelected()", StringComparison.Ordinal)];
+        var gate = search.IndexOf("await _searchGate.WaitAsync(ct)", StringComparison.Ordinal);
+        var capture = search.IndexOf("var live = _liveSearchCursor?.Invoke();", StringComparison.Ordinal);
+        var dispatch = search.IndexOf("await SqlServerWorkspaceNavigation.SearchOwnedAsync(", StringComparison.Ordinal);
+        var latest = search.IndexOf("_liveSearchCursor?.Invoke() is not { IsPartial: false } latest", StringComparison.Ordinal);
+        var proof = search.IndexOf("!cursor.IsCompletedContinuationOf(latest)", StringComparison.Ordinal);
+        var publish = search.IndexOf("SearchCursor = cursor;", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && gate < capture && capture < dispatch && dispatch < latest && latest < proof && proof < publish);
+        Assert.Contains("if (live.IsCompletedContinuationOf(cursor)) cursor = live;", search);
+        Assert.Contains("else if (!cursor.IsCompletedContinuationOf(live))", search);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(previous)", search);
+        var open = ui[ui.IndexOf("private void OpenSelected()", StringComparison.Ordinal)..
+            ui.IndexOf("/// <summary>Catalog manage mode", StringComparison.Ordinal)];
+        var owner = open.IndexOf("if (!CheckContext() || _searchRequest.IsPending", StringComparison.Ordinal);
+        var scoped = open.IndexOf("if (_scopedNonce is not null &&", StringComparison.Ordinal);
+        var shown = open.IndexOf("SearchCursor is not { IsPartial: false } shown", StringComparison.Ordinal);
+        var live = open.IndexOf("_liveSearchCursor?.Invoke() is not { IsPartial: false } latest", StringComparison.Ordinal);
+        var current = open.IndexOf("!shown.IsCompletedContinuationOf(latest)", StringComparison.Ordinal);
+        var clear = open.IndexOf("_results.ItemsSource = null;", StringComparison.Ordinal);
+        var retry = open.IndexOf("_ = SearchAsync();", StringComparison.Ordinal);
+        var selected = open.IndexOf("SelectedResult = hit;", StringComparison.Ordinal);
+        var reject = open.IndexOf("return;", Math.Max(0, retry), StringComparison.Ordinal);
+        var close = open.IndexOf("DialogResult = true;", StringComparison.Ordinal);
+        Assert.True(owner >= 0 && owner < scoped && scoped < shown && shown < live && live < current &&
+            current < clear && clear < retry && retry < reject && reject < selected && selected < close);
         var shell = Source("GmcSmeta.App/MainWindow.Navigation.cs");
         Assert.Contains("DocumentFileRouteCurrent(route) &&", shell);
         Assert.Contains("ReferenceEquals(PageHost.Content, host) &&", shell);
+        Assert.Contains("Current, () => Current() ? ScopedShellCursor : null)", shell);
         Assert.Contains("ReloadNavigationDataAsync(Current, dialog.SearchCursor)", shell);
         Assert.Contains("Workspace.ReadOwnedNavigationAsync(connection, nonce, token, displayed)", shell);
         Assert.Contains("contextCurrent?.Invoke() == false || nonce != ScopedShellNonce", shell);

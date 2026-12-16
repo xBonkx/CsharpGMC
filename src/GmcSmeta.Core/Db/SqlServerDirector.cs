@@ -97,6 +97,23 @@ public static class SqlServerDirector
             };
         }, token);
 
+    // The exported rows already belong to a complete published Snapshot.
+    // Probe its journal again without re-reading or recalculating the report.
+    internal static async Task RequireOwnedExportCurrentAsync(string connectionString, string nonce,
+        SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds, DateTime day, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (cursor is not { IsPartial: false } || kinds is null)
+            throw new SqlWriteDependencyException("Нет полного снимка сводки руководителя.");
+        if (day != DateTime.Today)
+            throw new InvalidOperationException("Дата изменилась. Обновите сводку перед экспортом.");
+        var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+            SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                probeCursor: cursor, probeKinds: kinds), token).ConfigureAwait(false);
+        if (!checkpoint.Unchanged || checkpoint.HistoryLost || day != DateTime.Today)
+            throw new SqlWriteDependencyException("Сводка изменилась. Обновите её и повторите экспорт.");
+    }
+
     private static IReadOnlyList<DirectorRow> ReadRows(SqlConnection conn, string mode,
         DateTime day, CancellationToken token, SqlTransaction? transaction = null)
     {

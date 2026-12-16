@@ -33,6 +33,7 @@ internal static class SqlWritePreparation
         {
             SqlWriteProtocolAdmission.AppendRequireEpoch(command, intent);
             if (schema32FixtureNonce is not null) SqlWriteProtocolAdmission.AppendRequireFixture32Schema(command);
+            else SqlWriteProtocolAdmission.AppendRequireSchema28RuntimePrincipal(command);
         }
         command.CommandText += " END; ";
         command.CommandText += "SELECT 1 AS preparation_completed;";

@@ -76,7 +76,8 @@ public partial class ProcurementPane
                     using var workbook = ProcurementControlExport.CreateWorkbook(snapshot, withMoney: false);
                     workbook.SaveAs(stream);
                 }
-            }, nonce is null ? null : IsCurrent)) return;
+            }, nonce is null ? null : IsCurrent, _connectionString, nonce,
+                snapshot.ReadCursor, snapshot.ReadKinds)) return;
             if (IsCurrent())
             {
                 SetStatus("Контроль оборудования сохранён: " + path);
@@ -133,7 +134,8 @@ public partial class ProcurementPane
                         throw new InvalidOperationException("Состав выбранных позиций изменился. Обновите закупки.");
                 }
                 var selectedOnly = positions.Any(p => selectedIds.Contains(p.PositionId));
-                return (info: report.Document, positions, selectedOnly);
+                return (info: report.Document, positions, selectedOnly,
+                    cursor: report.ReadCursor, kinds: report.ReadKinds);
             });
             if (!IsCurrent()) return;
             if (snapshot.positions.Count == 0)
@@ -165,7 +167,8 @@ public partial class ProcurementPane
             var destination = file.FileName;
             if (!await PublishBuyReportAsync(destination, stream =>
                 stream.Write(ProcurementPdfExport.CreateShopOrder(snapshot.info, lines, number, due)),
-                nonce is null ? null : IsCurrent)) return;
+                nonce is null ? null : IsCurrent, _connectionString, nonce,
+                snapshot.cursor, snapshot.kinds)) return;
             if (IsCurrent())
             {
                 SetStatus($"Заявка в цех сохранена: {file.FileName}");
@@ -180,18 +183,22 @@ public partial class ProcurementPane
     }
 
     private static async Task<bool> PublishBuyReportAsync(string destination, Action<Stream> render,
-        Func<bool>? isCurrent)
+        Func<bool>? isCurrent, string connectionString, string? nonce,
+        SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds)
     {
-        if (isCurrent is null)
+        if (nonce is null)
         {
             // Preserve legacy behavior after the destination is accepted.
             await Task.Run(() => ExportFilePublication.Write(destination, render));
             return true;
         }
 
+        if (isCurrent is null) throw new InvalidOperationException("Нет владельца отчёта закупок S-01.");
         // Render into a sibling temporary file off the UI thread. The scoped
         // owner guard reads WPF state only on the captured Dispatcher.
         using var prepared = await Task.Run(() => ExportFilePublication.Stage(destination, render));
+        if (!isCurrent()) return false;
+        await ProcurementRequestPlanner.RequireOwnedReportCurrentAsync(connectionString, nonce, cursor, kinds);
         if (!isCurrent()) return false;
         // The small final rename and guard share a Dispatcher turn: do not
         // queue a second worker that can publish after a new visit begins.

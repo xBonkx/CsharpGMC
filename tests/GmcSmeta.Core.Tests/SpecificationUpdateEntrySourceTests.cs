@@ -101,16 +101,23 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("ReferenceEquals(document, _doc)", entry);
         Assert.Contains("ReferenceEquals(displayed, _scopedCursor)", entry);
         Assert.Contains("Unloaded += detached;", entry);
-        var selected = entry.IndexOf("? await SqlServerSpecUpdate.ReadOwnedHistoryAsync", StringComparison.Ordinal);
-        var legacy = entry.IndexOf(": await Task.Run(() => SqlServerSpecUpdate.ReadHistory", selected, StringComparison.Ordinal);
+        var floor = entry.IndexOf("var floor = SqlFeedSnapshot.RequireRecoveryBasis(displayed, _scopedFeedCursor)", StringComparison.Ordinal);
+        var selected = entry.IndexOf("await SqlServerSpecUpdate.ReadOwnedHistoryAsync", StringComparison.Ordinal);
+        var owner = entry.IndexOf("if (!Current()) return;", selected, StringComparison.Ordinal);
+        var latest = entry.IndexOf("var latest = SqlFeedSnapshot.RequireRecoveryBasis(floor, _scopedFeedCursor)", StringComparison.Ordinal);
+        var proof = entry.IndexOf("!result.Cursor.IsCompletedContinuationOf(latest)", StringComparison.Ordinal);
+        var rows = entry.IndexOf("revisions = result.Rows;", StringComparison.Ordinal);
+        var legacy = entry.IndexOf("await Task.Run(() => SqlServerSpecUpdate.ReadHistory", selected, StringComparison.Ordinal);
         var check = entry.IndexOf("if (!Current()) return;", legacy, StringComparison.Ordinal);
         var show = entry.IndexOf("new SpecUpdateHistoryWindow", check, StringComparison.Ordinal);
-        Assert.True(selected >= 0 && legacy > selected && check > legacy && show > check);
+        Assert.True(floor >= 0 && selected > floor && owner > selected && latest > owner &&
+            proof > latest && rows > proof && legacy > rows && check > legacy && show > check);
         var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerSpecUpdate.cs"));
-        var scoped = sql.IndexOf("internal static Task<IReadOnlyList<SpecSqlHistory>> ReadOwnedHistoryAsync", StringComparison.Ordinal);
+        var scoped = sql.IndexOf("internal static Task<(IReadOnlyList<SpecSqlHistory> Rows, SqlWriteFeedCursor Cursor)> ReadOwnedHistoryAsync", StringComparison.Ordinal);
         var core = sql.IndexOf("private static IReadOnlyList<SpecSqlHistory> ReadHistoryInSnapshot", scoped, StringComparison.Ordinal);
         Assert.Contains("RunOwnedSchema32Async", sql[scoped..core]);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", sql[scoped..core]);
+        Assert.Contains("return (ReadHistoryInSnapshot(conn, tx, contractId, ct), cursor);", sql[scoped..core]);
         Assert.DoesNotContain("SqlServerDatabase.Open", sql[scoped..core]);
     }
 

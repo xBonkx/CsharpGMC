@@ -82,7 +82,7 @@ public partial class EstimateView
         ScopedSectionOwnerCurrent(context) && ScopedStructureContextReady(context.Snapshot) &&
         CommandSelectionCurrent([context.Row]) && !context.Snapshot.MoneyFromStages &&
         context.Snapshot.SmrMode == "systems" && _scopedCursor is { IsPartial: false } &&
-        context.Identity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null } &&
+        SqlSystemSmrTransferOriginal.SupportsDirectOwner(context.Identity) &&
         _scopedFeedKinds?.Contains(SqlSystemSmrTransferCommand.FixtureKind) == true;
 
     private bool _scopedSystemAmountPromptBusy;
@@ -105,7 +105,7 @@ public partial class EstimateView
                 {
                     var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token);
                     var original = SqlSystemSmrTransferOriginal.Read(conn, tx, context.Snapshot.ContractId, token,
-                        schema32Fixture: true, directSystemId: system);
+                        schema32Fixture: true, directSystemId: system, legalDirect: context.Identity.Kind is "main" or "dop");
                     return (Cursor: cursor, Original: original);
                 }, default);
             if (!ScopedSystemAmountReady(context) ||
@@ -113,7 +113,8 @@ public partial class EstimateView
                 captured.Original.ProtocolEpoch != captured.Cursor.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Выделение или смета изменились.");
             var entry = captured.Original.Entries.Single();
-            if (entry.Id != system || entry.DirectParent != context.Row.Source.ParentSystemId ||
+            if (context.Identity.Kind is ("main" or "dop") && captured.Original.Identity.LegalOwner != context.Identity ||
+                entry.Id != system || entry.DirectParent != context.Row.Source.ParentSystemId ||
                 !string.Equals(entry.DirectName?.Value as string ?? "", context.Row.Source.Name, StringComparison.Ordinal))
                 throw new SqlWriteDependencyException("Система изменилась. Обновите смету.");
             var shown = entry.Original.Value is double value
@@ -327,7 +328,7 @@ public partial class EstimateView
             if (pending.Adapter is SqlSystemSmrTransferCommand smr)
             {
                 var current = SqlSystemSmrTransferOriginal.Read(conn, tx, contractId, ct, schema32Fixture: true,
-                    directSystemId: smr.DirectSystemId);
+                    directSystemId: smr.DirectSystemId, legalDirect: smr.IsLegalDirect);
                 // Aggregate transfer and direct edit both require the original source scope.
                 if (!smr.MatchesReadbackScope(current)) return null;
                 var actual = current.Entries.ToDictionary(entry =>

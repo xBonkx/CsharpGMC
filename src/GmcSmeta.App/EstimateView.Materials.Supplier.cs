@@ -11,6 +11,7 @@ public partial class EstimateView
     // the dialog's current name lookup or another ProcurementPane owner.
     private sealed record ScopedMaterialsSupplierBasis(SqlWriteFeedCursor Cursor,
         IReadOnlyDictionary<long, SqlProcurementFieldOriginal> Originals,
+        IReadOnlyDictionary<long, SqlMaterialSupplierAbsence> Absent,
         IReadOnlyList<SqlSupplierChoice>? Directory, ScopedMaterialsInvoiceFactBasis? InvoiceFact);
 
     private static ScopedMaterialsSupplierBasis? ReadScopedMaterialsSuppliers(
@@ -24,19 +25,32 @@ public partial class EstimateView
         // projection exceeds its budget. An omitted component is never writable.
         if (ids.Length > SqlFeedSnapshot.MaxLargeRows)
             ids = eligible.Where(p => p.ParentId is null).Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+        var existingIds = ids.Length is >= 1 and <= SqlFeedSnapshot.MaxLargeRows ? ids : [];
+        var byId = data.Positions.ToDictionary(p => p.Id);
+        bool OrdinaryRootOrComponent(CostMaterialsPosition p) =>
+            p.ParentId is null || byId.TryGetValue(p.ParentId.Value, out var root) &&
+                root.ParentId is null && root.SystemId == p.SystemId;
+        var absentEligible = data.Positions.Where(p => p.NativeProcurementId is null &&
+            p.Supplier.Length == 0 && !p.Work && !p.IsAreaSummary && OrdinaryRootOrComponent(p));
+        var absentIds = absentEligible.Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+        if (absentIds.Length > SqlFeedSnapshot.MaxLargeRows)
+            absentIds = absentEligible.Where(p => p.ParentId is null).Select(p => p.Id)
+                .Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+        var absentCandidates = absentIds.Length is >= 1 and <= SqlFeedSnapshot.MaxLargeRows ? absentIds : [];
         const SqlPositionFeedFields fields = SqlPositionFeedFields.Supplier | SqlPositionFeedFields.FactCost;
-        if (ids.Length is < 1 or > SqlFeedSnapshot.MaxLargeRows ||
+        if (existingIds.Length == 0 && absentCandidates.Length == 0 ||
             !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)) return null;
         try
         {
             var budget = new SqlFeedProjectionBudget();
             var originals = new Dictionary<long, SqlProcurementFieldOriginal>();
             var invoiceFacts = new Dictionary<long, SqlProcurementFieldOriginal>();
+            var absent = new Dictionary<long, SqlMaterialSupplierAbsence>();
             (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget)? markup =
                 !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 eligible.Any(row => row.ParentId is null && row.Fact is decimal fact && fact != 0m)
                     ? (new(), new()) : null;
-            foreach (var batch in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            foreach (var batch in existingIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 foreach (var original in SqlProcurementFeedProjection.CaptureEligibleOwned(
                     conn, tx, contract, batch, token, budget, fields, materialSupplier: true, materialMarkup: markup))
                 {
@@ -51,8 +65,17 @@ public partial class EstimateView
                         !invoiceFacts.TryAdd(original.PositionId, original))
                         throw new SqlWriteDependencyException("Изменился исходный состав факта по счёту.");
                 }
-            return originals.Count == 0 ? null : new(cursor, originals,
-                SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token),
+            foreach (var batch in absentCandidates.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                foreach (var item in SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(
+                    conn, tx, contract, batch, token, budget))
+                {
+                    if (item.ProtocolEpoch != cursor.ProtocolEpoch || item.ContractId != contract ||
+                        !absent.TryAdd(item.PositionId, item))
+                        throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
+                }
+            if (originals.Count == 0 && absent.Count == 0) return null;
+            return new(cursor, originals, absent,
+                originals.Count == 0 ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token),
                 invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts) { MarkupSales = markup?.Sales });
         }
         catch (SqlWriteDependencyException) { return null; }
@@ -63,11 +86,13 @@ public partial class EstimateView
         if (_scopedMaterialsSupplier is not { } basis || !ReferenceEquals(basis.Cursor, cursor))
             return null;
 
-        bool Eligible(long id) =>
-            _materialsById.TryGetValue(id, out var source) &&
+        bool Ordinary(CostMaterialsPosition source) =>
             (source.ParentId is null || _materialsById.TryGetValue(source.ParentId.Value, out var root) &&
                 root.ParentId is null && root.SystemId == source.SystemId) &&
-            !source.Work && !source.IsAreaSummary && basis.Originals.TryGetValue(id, out var original) &&
+            !source.Work && !source.IsAreaSummary;
+        bool Eligible(long id) =>
+            _materialsById.TryGetValue(id, out var source) && Ordinary(source) &&
+            basis.Originals.TryGetValue(id, out var original) &&
             original.ContractId == _contractId && original.ProtocolEpoch == cursor.ProtocolEpoch &&
             original.PositionId == id && original.ProcurementId == source.NativeProcurementId &&
             original.Identity.SystemId == source.SystemId &&
@@ -75,12 +100,24 @@ public partial class EstimateView
             string.Equals(original.Identity.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) &&
             string.Equals(original.Identity.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) &&
             string.Equals(original.SupplierName ?? "", source.Supplier, StringComparison.Ordinal);
+        bool AbsentEligible(long id) =>
+            _materialsById.TryGetValue(id, out var source) && Ordinary(source) &&
+            source.NativeProcurementId is null && source.Supplier.Length == 0 &&
+            basis.Absent.TryGetValue(id, out var absent) &&
+            absent.ContractId == _contractId && absent.ProtocolEpoch == cursor.ProtocolEpoch &&
+            absent.PositionId == id && absent.SystemId == source.SystemId && absent.ParentId == source.ParentId &&
+            string.Equals(absent.Name, source.Name, StringComparison.Ordinal) &&
+            string.Equals(absent.Unit, source.Unit, StringComparison.Ordinal);
 
         if (!row.IsGroup)
-            return Eligible(row.PositionId) && Equals(row.Source, _materialsById[row.PositionId]) &&
+        {
+            if (!_materialsById.ContainsKey(row.PositionId) ||
+                !Eligible(row.PositionId) && !AbsentEligible(row.PositionId)) return null;
+            return Equals(row.Source, _materialsById[row.PositionId]) &&
                 row.IsSub == (_materialsById[row.PositionId].ParentId is not null) &&
                 string.Equals(row.Supplier, _materialsById[row.PositionId].Supplier, StringComparison.Ordinal)
                 ? new[] { row.PositionId } : null;
+        }
 
         // A supplier-keyed merged row may move, but its entire shown group
         // must agree with the unfiltered snapshot. Supplier/system headers
@@ -104,33 +141,49 @@ public partial class EstimateView
     {
         if (_scopedMaterialsSupplier is not { } basis || !ReferenceEquals(basis.Cursor, _scopedMaterialsCursor))
             throw new SqlWriteDependencyException("Недоступны исходные значения поставщика.");
+        if (ids.Any(id => !basis.Originals.ContainsKey(id)))
+            throw new SqlWriteDependencyException(ids.Any(basis.Absent.ContainsKey)
+                ? "Назначение поставщика строке без закупки недоступно. Используйте очистку."
+                : "Недоступны исходные значения поставщика.");
         if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input, out var choice))
             throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
         SqlCostGroupOriginal.SupplierTransition? transition = null;
-        var explicitRoot = _materialsMode == "sup_same" && groups.Count == 0 && ids.Length == 1 &&
-            basis.Originals[ids[0]] is { NativeParentId: null, LegalOwner: null }
-                ? _materialsById[ids[0]] : null;
-        if (_materialsMode == "sup_same" && (groups.Count != 0 || explicitRoot is not null))
+        var explicitRoots = _materialsMode == "sup_same" && groups.Count == 0 && ids.Length > 0 &&
+            ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null });
+        if (_materialsMode == "sup_same" && (groups.Count != 0 || explicitRoots))
         {
             if (_materialsSupplierPublication is not null)
                 throw new SqlWriteDependencyException("Дождитесь сверки предыдущей смены группы.");
-            // A merged selection still requires the entire group. A single
-            // explicit root may move without moving its old or new peers.
-            if (explicitRoot is null && (groups.Count != 1 ||
-                ScopedMaterialsSupplierTargets(groups[0], basis.Cursor) is not { } selected ||
-                !selected.SequenceEqual(ids)))
-                throw new SqlWriteDependencyException("Требуется одна полная группа поставщика.");
-            var source = explicitRoot?.Supplier ?? groups[0].Supplier;
-            if (source.Length != 0 && (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, source, out var from) ||
-                from is null || !string.Equals(from.Name, source, StringComparison.Ordinal) ||
-                ids.Any(id => !Equals(basis.Originals[id].Value.Value, from.Id))))
-                throw new SqlWriteDependencyException("Не подтверждён исходный поставщик группы.");
-            var key = explicitRoot is null ? MaterialsMerge.IdentityKey(groups[0].Name, groups[0].Unit) :
-                MaterialsMerge.IdentityKey(explicitRoot.Name, explicitRoot.Unit);
+            var targets = ids.ToHashSet();
+            var groupIds = new HashSet<long>();
+            // Every selected merged row still requires its complete displayed
+            // group. Explicit independent roots may be a subset of any group.
+            foreach (var group in groups)
+            {
+                if (ScopedMaterialsSupplierTargets(group, basis.Cursor) is not { } selected ||
+                    !selected.All(targets.Contains))
+                    throw new SqlWriteDependencyException("Не подтверждён полный состав выбранной группы поставщика.");
+                groupIds.UnionWith(selected);
+            }
+            if (ids.Any(id => !groupIds.Contains(id) &&
+                basis.Originals[id] is not { NativeParentId: null, LegalOwner: null }))
+                throw new SqlWriteDependencyException("Не подтверждён владелец выбранных отдельных строк.");
+            var selectedRows = ids.Select(id => _materialsById[id]).ToArray();
+            foreach (var sourceGroup in selectedRows.GroupBy(row => row.Supplier, StringComparer.Ordinal))
+            {
+                var source = sourceGroup.Key;
+                if (source.Length != 0 && (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, source, out var from) ||
+                    from is null || !string.Equals(from.Name, source, StringComparison.Ordinal) ||
+                    sourceGroup.Any(row => !Equals(basis.Originals[row.Id].Value.Value, from.Id))))
+                    throw new SqlWriteDependencyException("Не подтверждён исходный поставщик группы.");
+            }
             var target = choice?.Name ?? "";
-            var peers = _materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key &&
-                (string.Equals(p.Supplier, source, StringComparison.Ordinal) ||
-                 string.Equals(p.Supplier, target, StringComparison.Ordinal)))
+            var affected = selectedRows.GroupBy(row => MaterialsMerge.IdentityKey(row.Name, row.Unit))
+                .ToDictionary(g => g.Key, g => g.Select(row => row.Supplier).Append(target).ToHashSet(StringComparer.Ordinal));
+            // One pass over the unfiltered snapshot, including untouched peers
+            // in every affected source and destination group.
+            var peers = _materialsTop.Where(p => affected.TryGetValue(MaterialsMerge.IdentityKey(p.Name, p.Unit), out var suppliers) &&
+                suppliers.Contains(p.Supplier))
                 .Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).Select(p =>
                 {
                     if (p.NativeProcurementId is not > 0 || p.Work || p.IsAreaSummary || p.ParentId is not null ||
@@ -138,10 +191,10 @@ public partial class EstimateView
                         original.Identity.SystemId != p.SystemId || original.Identity.Name.Value is not string name ||
                         original.Identity.Unit.Value is not string unit || name != p.Name || unit != p.Unit ||
                         !string.Equals(original.SupplierName ?? "", p.Supplier, StringComparison.Ordinal))
-                        throw new SqlWriteDependencyException("Не подтверждены точные исходные строки обеих групп.");
+                        throw new SqlWriteDependencyException("Не подтверждены точные исходные строки затронутых групп.");
                     return original;
                 }).ToArray();
-            transition = SqlCostGroupOriginal.SupplierTransition.Create(peers, ids.ToHashSet(), source, choice);
+            transition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, targets, choice);
         }
         IEnumerable<(string Name, string Unit)> keys = transition is null ? groups.Select(group => (group.Name, group.Unit)) : [];
         var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
@@ -183,15 +236,75 @@ public partial class EstimateView
     {
         if (ScopedMaterialsSelection("supplier", ids) is not { } rows) return null;
         // Keep batches containing components on the existing column clear.
-        // Supplier-dependent merged groups need one exact transition proof.
-        if (rows.Length != 1 && (rows.Any(row => row.IsSub) ||
-            _materialsMode == "sup_same" && rows.Any(row => row.IsGroup)))
+        // Independent root groups share one exact transition proof.
+        if (rows.Length != 1 && rows.Any(row => row.IsSub))
             return null;
         return rows;
     }
 
     private static bool ScopedMaterialsSupplierClearOnly(ScopedMaterialsSupplierBasis basis, long[] ids) =>
-        ids.Length == 1 && basis.Originals[ids[0]] is { NativeParentId: not null, LegalOwner: not null };
+        ids.Length == 1 && (basis.Absent.ContainsKey(ids[0]) ||
+            basis.Originals.TryGetValue(ids[0], out var original) &&
+            original is { NativeParentId: not null, LegalOwner: not null });
+
+    private bool ScopedMaterialsSupplierAlreadyAbsent(ScopedMaterialsSupplierBasis basis, long id)
+    {
+        if (!_materialsById.TryGetValue(id, out var source) || source.Supplier.Length != 0) return false;
+        if (source.NativeProcurementId is null)
+            return basis.Absent.TryGetValue(id, out var absent) &&
+                absent.ContractId == _contractId && absent.ProtocolEpoch == basis.Cursor.ProtocolEpoch &&
+                absent.PositionId == id && absent.SystemId == source.SystemId && absent.ParentId == source.ParentId &&
+                string.Equals(absent.Name, source.Name, StringComparison.Ordinal) &&
+                string.Equals(absent.Unit, source.Unit, StringComparison.Ordinal);
+        return basis.Originals.TryGetValue(id, out var original) &&
+            original.ContractId == _contractId && original.ProtocolEpoch == basis.Cursor.ProtocolEpoch &&
+            original.PositionId == id && original.ProcurementId == source.NativeProcurementId &&
+            original.Value.Value is null && original.Identity.SystemId == source.SystemId &&
+            original.Identity.ParentId is null && original.NativeParentId == source.ParentId &&
+            original.LegalOutOfKp != true &&
+            string.Equals(original.SupplierName ?? "", source.Supplier, StringComparison.Ordinal) &&
+            string.Equals(original.Identity.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) &&
+            string.Equals(original.Identity.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal);
+    }
+
+    private async Task SubmitScopedMaterialSupplierAbsentClearAsync(ScopedMaterialsSupplierBasis basis, long[] ids)
+    {
+        if (_scopedReadNonce is not { } nonce || !ReferenceEquals(basis, _scopedMaterialsSupplier) ||
+            !ReferenceEquals(basis.Cursor, _scopedMaterialsCursor))
+        {
+            SetStatus("Недоступны исходные значения поставщика S-01.", true);
+            return;
+        }
+        var contextCurrent = CaptureScopedMaterialsSupplierContext();
+        if (!contextCurrent())
+        {
+            SetStatus("Выбор или данные изменились. Повторите действие.", true);
+            return;
+        }
+        var originals = ids.Where(id => basis.Originals.ContainsKey(id))
+            .Select(id => basis.Originals[id]).ToArray();
+        var absent = ids.Where(id => basis.Absent.ContainsKey(id))
+            .Select(id => basis.Absent[id]).ToArray();
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        _materialsBusy = true;
+        try
+        {
+            await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+            {
+                SqlProcurementFieldOriginal.RequireUnchangedAbsentMaterialSupplier(
+                    conn, tx, contract, originals, absent, ct);
+                return true;
+            }, CancellationToken.None);
+            if (!contextCurrent()) return;
+            SetStatus("Поставщик уже отсутствует.", false);
+        }
+        finally
+        {
+            _materialsBusy = false;
+            UpdateUndoButtons();
+        }
+    }
 
     private async Task AssignScopedMaterialsSupplierAsync()
     {

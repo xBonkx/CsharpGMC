@@ -242,4 +242,24 @@ public sealed class ColumnMenuCoverageTests
             errors.Add(missing + ": registered grid no longer found");
         Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors));
     }
+    [Fact]
+    public void OrdinaryOrderResetStopsBetweenDisplayIndexWritesAndDoesNotSaveAnotherProfile()
+    {
+        var common = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "TableColumnMenu.cs"));
+        Assert.Contains("bool SameProfile() => ReferenceEquals(snapshot, _entries) && generation == _profileGeneration", common);
+        var apply = common.IndexOf("private bool ApplyOrder", StringComparison.Ordinal);
+        Assert.True(apply >= 0);
+        var end = common.IndexOf("private bool SameColumns()", apply, StringComparison.Ordinal);
+        var body = common[apply..end];
+        var guard = body.IndexOf("if (stillBound?.Invoke() == false) return false;", StringComparison.Ordinal);
+        var set = body.IndexOf(".DisplayIndex = i;", StringComparison.Ordinal);
+        var lastGuard = body.IndexOf("return stillBound?.Invoke() != false;", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && set > guard && lastGuard > set);
+        var reset = common.IndexOf("AddLayoutCommand(menu, LayoutCommand.ResetOrder, () => Current()", StringComparison.Ordinal);
+        Assert.True(reset >= 0);
+        var check = common.IndexOf("if (!ApplyOrder(Array.Empty<string>(), SameProfile)) return;", reset, StringComparison.Ordinal);
+        var save = common.IndexOf("Save(prefs => prefs.Order.Clear());", reset, StringComparison.Ordinal);
+        Assert.True(check > reset && save > check);
+    }
+
 }

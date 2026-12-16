@@ -16,6 +16,8 @@ public static partial class ProcurementRequestPlanner
         IReadOnlyDictionary<long, string> IssueDates, string Revision)
     {
         internal OwnedRequestOriginals? RequestBasis { get; init; }
+        internal SqlWriteFeedCursor? ReadCursor { get; init; }
+        internal IReadOnlySet<string>? ReadKinds { get; init; }
     }
 
     internal sealed record OwnedRequestOriginals(int ContractId, SqlWriteFeedCursor Cursor,
@@ -99,14 +101,32 @@ public static partial class ProcurementRequestPlanner
         var report = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            if (!captureRequestOriginals)
-                return ReadReportProjection(conn, tx, contractId, kind, query, day, ct, "");
             var snapshot = ReadReportProjection(conn, tx, contractId, kind, query, day, ct, "");
-            return snapshot with { RequestBasis = CaptureRequestBasis(conn, tx, contractId, cursor, snapshot, ct) };
+            // Only the two reports that use deferred file publication need
+            // this witness; the supplier request keeps its original path.
+            if (kind is ReportKind.Control or ReportKind.Shop)
+                return snapshot with { ReadCursor = cursor,
+                    ReadKinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct) };
+            return !captureRequestOriginals ? snapshot :
+                snapshot with { RequestBasis = CaptureRequestBasis(conn, tx, contractId, cursor, snapshot, ct) };
         }, token);
         if (DateTime.Today != day)
             throw new InvalidOperationException("Дата изменилась во время подготовки отчёта. Повторите выгрузку.");
         return report;
+    }
+
+    // Rendering may outlive the paused UI poll. Use the actual report
+    // Snapshot cursor and manifest, not the older displayed owner cursor.
+    internal static async Task RequireOwnedReportCurrentAsync(string connectionString, string nonce,
+        SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds, CancellationToken token = default)
+    {
+        if (cursor is not { IsPartial: false } || kinds is null)
+            throw new SqlWriteDependencyException("Нет полного снимка отчёта закупок.");
+        var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+            SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                probeCursor: cursor, probeKinds: kinds), token).ConfigureAwait(false);
+        if (!checkpoint.Unchanged || checkpoint.HistoryLost)
+            throw new SqlWriteDependencyException("Данные закупок изменились. Обновите закупки и повторите выгрузку.");
     }
 
     // Materials has no procurement editor originals. Capture only the two

@@ -107,6 +107,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(materialSupplier.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlExcelAppendCommand append)
                 return (SqlWriteJournalResult.Recorded(append.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlActLifecycleCommand { IsCreation: true } actCreation)
+                return (SqlWriteJournalResult.Recorded(actCreation.ApplyAndRecordCreation(conn, tx, intent)), false);
             if (adapter is SqlActSignatureCommand signature)
                 return (SqlWriteJournalResult.Recorded(signature.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlContractLockCommand estimateSignature)
@@ -121,6 +123,10 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(quantity.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActExtraCommand { IsDeletion: true } extraDeletion)
                 return (SqlWriteJournalResult.Recorded(extraDeletion.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlActExtraCommand { RequiresTerminalEditMove: true } extraEditMove)
+                return (SqlWriteJournalResult.Recorded(extraEditMove.ApplyAndRecordEditMove(conn, tx, intent)), false);
+            if (adapter is SqlActExtraCommand { RequiresTerminalClone: true } extraClone)
+                return (SqlWriteJournalResult.Recorded(extraClone.ApplyAndRecordClone(conn, tx, intent)), false);
             if (adapter is SqlSmrModeCommand { RequiresTerminalProof: true } smrMode)
                 return (SqlWriteJournalResult.Recorded(smrMode.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlObjectHeaderCommand { IsEmptyMode: true } emptyMode)
@@ -135,8 +141,14 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(stageTarget.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlPurchasePriceKeyCommand { IsOwnedSummarySupplierWorkCost: true } summarySupplier)
                 return (SqlWriteJournalResult.Recorded(summarySupplier.ApplyAndRecordOwnedSummarySupplier(conn, tx, intent)), false);
+            if (adapter is SqlServerProcurement.OwnedSheetInvoiceWrite invoice)
+                return (SqlWriteJournalResult.Recorded(invoice.ApplyAndRecord(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            if (adapter is SqlProcurementFieldCommand procurement)
+                procurement.VerifyTerminalOwnedFields(conn, tx);
+            if (adapter is SqlMixedCellWriteCommand mixedProcurement)
+                mixedProcurement.VerifyTerminalOwnedProcurement(conn, tx);
             if (adapter is SqlSchema32NoteCommand { IsMaterialNote: true } materialNote)
                 materialNote.VerifyTerminalMaterialNote(conn, tx, receipt);
             if (adapter is SqlServerProcurement.OwnedExtraDelete deletion)
