@@ -182,9 +182,11 @@ public partial class AllContractActsWindow
     private void QueueTreeSelection(bool restoreExpansion = false)
     {
         var version = ++_selectionVersion;
+        // The Loaded callback can outlive a tab visit or be interrupted by layout events.
+        bool RequestCurrent() => !_closed && version == _selectionVersion && IsLoaded && IsVisible && CanRead;
         Dispatcher.BeginInvoke(new Action(() =>
         {
-            if (_closed || version != _selectionVersion) return;
+            if (!RequestCurrent()) return;
             _updatingSelection = true;
             try
             {
@@ -195,7 +197,10 @@ public partial class AllContractActsWindow
                     if (ActsTree.ItemContainerGenerator.ContainerFromItem(group) is not TreeViewItem parent)
                         continue;
                     if (restoreExpansion && _expansion.TryGetValue(group.Info.Key, out var expanded))
+                    {
                         parent.IsExpanded = expanded;
+                        if (!RequestCurrent()) return;
+                    }
                     if (parent.IsSelected) previous = parent;
                     foreach (var child in group.Acts)
                         if (parent.ItemContainerGenerator.ContainerFromItem(child) is TreeViewItem node && node.IsSelected)
@@ -205,10 +210,13 @@ public partial class AllContractActsWindow
                     else if (!_groupSelected && group.Acts.FirstOrDefault(a => a.Id == _selectedActId) is { } act)
                     {
                         parent.IsExpanded = true;
+                        if (!RequestCurrent()) return;
                         parent.UpdateLayout();
+                        if (!RequestCurrent()) return;
                         target = parent.ItemContainerGenerator.ContainerFromItem(act) as TreeViewItem;
                     }
                 }
+                if (!RequestCurrent()) return;
                 if (target is not null) target.IsSelected = true;
                 else if (previous is not null) previous.IsSelected = false;
             }

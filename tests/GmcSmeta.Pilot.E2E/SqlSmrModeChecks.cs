@@ -143,7 +143,7 @@ internal static class SqlSmrModeChecks
             tx.Rollback();
             return captured;
         }
-        foreach (var witness in new[] { "discount", "system", "material" })
+        foreach (var witness in new[] { "discount", "system", "material", "vat" })
         {
             var before = ReadCollateral();
             var attempt = SqlSmrModeCommand.Create(Read(), Guid.NewGuid(), session, "pos");
@@ -161,9 +161,10 @@ internal static class SqlSmrModeChecks
                     {
                         "system" => "UPDATE sy SET smr_amount=ISNULL(sy.smr_amount,0)+1 FROM dbo.systems sy JOIN inserted i ON i.contract_id=sy.contract_id WHERE i.entity=N'contract';",
                         "material" => "UPDATE p SET price=ISNULL(p.price,0)+1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=" + otherDocument.ToString(System.Globalization.CultureInfo.InvariantCulture) + " AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0;",
+                        "vat" => "UPDATE dbo.contracts SET vat_rate=vat_rate+1 WHERE id=" + otherDocument.ToString(System.Globalization.CultureInfo.InvariantCulture) + ";",
                         _ => "UPDATE c SET discount_percent=ISNULL(c.discount_percent,0)+1 FROM dbo.contracts c JOIN inserted i ON i.contract_id=c.id WHERE i.entity=N'contract';"
                     };
-                    var journalFault = witness == "material";
+                    var journalFault = witness is "material" or "vat";
                     var triggerTable = journalFault ? "dbo.gmc_write_operations" : "dbo.change_log";
                     var guardedFault = journalFault
                         ? $"IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{attempt.Intent.OperationId:D}') BEGIN {fault} END;"
@@ -198,7 +199,7 @@ internal static class SqlSmrModeChecks
                 restored.Snapshot.CurrentMode != "sum")
                 throw new InvalidOperationException("Rejected mode fault did not restore native evidence.");
         }
-        Pass("smr_mode_rejects_audit_drift_and_post_journal_root_material_price_drift");
+        Pass("smr_mode_rejects_audit_drift_and_post_journal_root_material_price_or_vat_drift");
 
         var stale = SqlSmrModeCommand.Create(Read(), Guid.NewGuid(), session, "pos");
         Article(SqlTotalsArticle.SmrAmount, 99m);

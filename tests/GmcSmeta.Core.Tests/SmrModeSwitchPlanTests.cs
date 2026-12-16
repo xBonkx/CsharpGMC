@@ -235,7 +235,7 @@ public sealed class SmrModeSwitchPlanTests
             rows.Rows.Add(system.Id,(object?)system.Parent??DBNull.Value,
                 (object?)system.Smr??DBNull.Value,(object?)system.StageSource??DBNull.Value);
         using var reader=rows.CreateDataReader();
-        return SqlServerSmrMode.ReadCollateralProof(reader,discount,default);
+        return SqlServerSmrMode.ReadCollateralProof(reader,discount,null,default);
     }
 
     [Fact]
@@ -253,6 +253,21 @@ public sealed class SmrModeSwitchPlanTests
         Assert.NotEqual(Collateral(null),Collateral(0d));
         Assert.Throws<SqlWriteDependencyException>(()=>Collateral(15d,(2,null,null,null),(1,null,null,null)));
         Assert.Throws<SqlWriteDependencyException>(()=>Collateral(15d,(1,null,null,null),(1,null,null,null)));
+    }
+
+    [Fact]
+    public void ModeCollateralPreservesExactNativeVat()
+    {
+        static string Proof(double? vat)
+        {
+            using var systems = new DataTable();
+            using var reader = systems.CreateDataReader();
+            return SqlServerSmrMode.ReadCollateralProof(reader, 15d, vat, default);
+        }
+
+        Assert.Equal(Proof(20d), Proof(20d));
+        Assert.NotEqual(Proof(20d), Proof(Math.BitIncrement(20d)));
+        Assert.NotEqual(Proof(null), Proof(0d));
     }
 
     [Fact]
@@ -286,6 +301,7 @@ public sealed class SmrModeSwitchPlanTests
         var reader=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerSmrMode.cs"));
         Assert.Contains("SqlTotalsArticleOriginal.ReadSql(schema32Fixture, includeTransportNote: captureCollateral)",reader);
         Assert.Contains("includeTransportNote: captureCollateral);",reader);
+        Assert.Contains("captureCollateral ? \",c.discount_percent,c.vat_rate ",reader);
         Assert.Contains("(Evidence with { NativeCollateralProof = null, NativeRootMaterialProof = null })",command);
         Assert.Contains("(other.Evidence with { NativeCollateralProof = null, NativeRootMaterialProof = null })",command);
         Assert.Contains("string.Equals(material, other.Evidence.NativeRootMaterialProof, StringComparison.Ordinal)",command);

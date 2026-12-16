@@ -388,6 +388,50 @@ internal static class SqlSchema32FileChecks
         var recovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,lostCommand.Intent);
         lostCommand.RequireReadback(Card(fixture.OtherAgreement),recovered);
         Check(History(fixture.OtherAgreement).Files.Count==1,"Recovery duplicated PDF metadata.");
+        var beforeTerminal = History(fixture.Agreement);
+        var faulted = SqlAgreementPdfRegisterCommand.Create(cs, nonce, beforeTerminal.Original,
+            new("r5623-journal-proof.pdf", Path.Combine(
+                SqlServerAgreementFiles.OwnedSignedFolder(cs, nonce, beforeTerminal.Original),
+                "r5623-journal-proof.pdf"), new string('A', 64)), Guid.NewGuid(), session);
+        var faultPlan = SqlWriteExecutor.Prepare(faulted.Intent, faulted).ExecutionScope;
+        using (var faultConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce))
+        using (var tx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(faultConn, tx, nonce);
+            var prior = SqlWritePreparation.Read(faultConn, tx, faultPlan, faulted.Intent,
+                admitMissing: true, schema32FixtureNonce: nonce);
+            Check(prior.State == SqlWriteJournalState.NotRecorded, "PDF fault requires a fresh intent.");
+            // Install only after fixture admission; DDL and faulted data always roll back.
+            using var trigger = new SqlCommand("""
+                CREATE TRIGGER dbo.pilot_r5623_pdf_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.agreement_files SET original_name=original_name+N' '
+                    WHERE original_name=N'r5623-journal-proof.pdf';
+                END;
+                """, faultConn, tx);
+            trigger.ExecuteNonQuery();
+            var refused = false;
+            try
+            {
+                faulted.Validate(faultConn, tx, faulted.Intent);
+                _ = faulted.ApplyAndRecord(faultConn, tx, faulted.Intent);
+            }
+            catch (SqlWriteDependencyException ex) when (ex.Message == "Не подтверждены сохранённые данные подписанного PDF.")
+            {
+                refused = true;
+            }
+            finally
+            {
+                tx.Rollback();
+                SqlWriteProtocolAdmission.Clear(faultConn);
+            }
+            Check(refused, "PDF receipt accepted a trailing-space metadata change during journal INSERT.");
+        }
+        Check(History(fixture.Agreement).Files.SequenceEqual(beforeTerminal.Files) &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, faulted.Intent).State == SqlWriteExecutionState.ConfirmedFenced,
+            "PDF terminal fault changed legal history or left a confirmation.");
+        Pass("s1_schema32_agreement_pdf_post_journal_native_drift_rejects_and_rolls_back");
         var delayedOriginal=History(fixture.OtherAgreement).Original;
         var delayed=SqlAgreementPdfRegisterCommand.Create(cs,nonce,delayedOriginal,
             new("delayed.pdf",Path.Combine(SqlServerAgreementFiles.OwnedSignedFolder(cs,nonce,delayedOriginal),"delayed.pdf"),

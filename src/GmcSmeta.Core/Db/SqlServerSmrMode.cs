@@ -209,7 +209,7 @@ public static class SqlServerSmrMode
             " WHERE al.act_id=a.id))) THEN 1 ELSE 0 END," +
             "CASE WHEN c.base_contract_id IS NOT NULL OR EXISTS(SELECT 1 FROM dbo.contracts d" + hold +
             " WHERE d.base_contract_id=@id) THEN 1 ELSE 0 END " +
-            (captureCollateral ? ",c.discount_percent " : "") +
+            (captureCollateral ? ",c.discount_percent,c.vat_rate " : "") +
             "FROM dbo.contracts c" + update + " JOIN dbo.objects o" + hold +
             " ON o.id=c.object_id WHERE c.id=@id AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0;" +
             // The scoped result has one sentinel row beyond the existing
@@ -262,6 +262,7 @@ public static class SqlServerSmrMode
         var acts = SqlFlag.Read(r, 6);
         var linkedDs = SqlFlag.Read(r, 7);
         var discount = captureCollateral && !r.IsDBNull(8) ? r.GetDouble(8) : (double?)null;
+        var vatRate = captureCollateral && !r.IsDBNull(9) ? r.GetDouble(9) : (double?)null;
         if (r.Read()) throw new InvalidDataException("Ambiguous SMR document.");
         Next();
         var reprices = 0;
@@ -359,7 +360,7 @@ public static class SqlServerSmrMode
         if (captureCollateral)
         {
             Next();
-            try { collateral = ReadCollateralProof(r, discount, token); }
+            try { collateral = ReadCollateralProof(r, discount, vatRate, token); }
             catch
             {
                 CancelRejectedEvidence();
@@ -391,12 +392,13 @@ public static class SqlServerSmrMode
     }
 
     // Transaction-local proof, not a displayed CAS dependency. Independent
-    // earlier edits of dormant system amounts or discount remain admissible;
+    // earlier edits of dormant system amounts, discount or VAT remain admissible;
     // the mode switch and its audit must leave their exact native values alone.
-    internal static string ReadCollateralProof(IDataReader reader, double? discount, CancellationToken token) =>
+    internal static string ReadCollateralProof(IDataReader reader, double? discount, double? vatRate, CancellationToken token) =>
         SqlWriteFingerprint.ComputeEvidence(witness =>
         {
             SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(discount));
+            SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(vatRate));
             long previous = 0;
             var count = 0;
             while (reader.Read())

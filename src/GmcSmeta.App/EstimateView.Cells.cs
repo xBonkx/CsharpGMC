@@ -212,7 +212,16 @@ public partial class EstimateView
             return;
         }
         if (row is null || row.IsSystem) return;
+        var formulaCommit = _scopedFormulaEdit;
+        bool FormulaCommitCurrent() => formulaCommit is null ||
+            (ReferenceEquals(formulaCommit, _scopedFormulaEdit) &&
+             formulaCommit.Nonce == _scopedReadNonce && formulaCommit.Connection == _sqlConnectionString &&
+             formulaCommit.Contract == _contractId && formulaCommit.Session == _scopedSession &&
+             ReferenceEquals(formulaCommit.Cursor, _scopedCursor));
         if (!ResolveEstimateFormulaEdit(e, out var formulaUnchanged, out var scopedFormulaInput)) { e.Cancel = true; return; }
+        // Restoring an untouched formula's display text can synchronously close
+        // or replace the editor. Do not let the old event enter another route.
+        if (formulaCommit is not null && !FormulaCommitCurrent()) { e.Cancel = true; return; }
         if (_inlineStageColumns.Contains(e.Column))
         {
             if (FindTextBox(e.EditingElement) is not { } stageEditor ||
@@ -261,11 +270,17 @@ public partial class EstimateView
                 return;
             }
             e.Cancel = !TrySubmitScopedCell(row, field, input);
+            // The writer already admitted this intent. Reentrant UI updates
+            // may replace the editor; do not touch the new edit or retry.
             if (!e.Cancel && scopedFormulaInput is not null)
-                editor.SetCurrentValue(TextBox.TextProperty, scopedFormulaInput);
+            {
+                if (FormulaCommitCurrent())
+                    editor.SetCurrentValue(TextBox.TextProperty, scopedFormulaInput);
+            }
             if (!e.Cancel && field == "area_manual") _scopedAreaEdit = null;
             if (!e.Cancel && IsEstimateTextField(field)) EndScopedTextEdit();
-            if (!e.Cancel && IsEstimateFormulaColumn(e.Column)) EndEstimateFormulaEdit();
+            if (!e.Cancel && IsEstimateFormulaColumn(e.Column) && FormulaCommitCurrent())
+                EndEstimateFormulaEdit();
             return;
         }
         if (field == "area_manual" &&

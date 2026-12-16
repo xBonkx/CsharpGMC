@@ -383,7 +383,7 @@ public static class SqlServerAgreementFiles
     }
 
     // Shared business DML. No revision, connection opening, or filesystem I/O.
-    internal static PublishedPdf ApplyRegistration(SqlConnection conn,SqlTransaction tx,long agreementId,PublishedPdf pdf)
+    internal static SignedFile ApplyRegistration(SqlConnection conn,SqlTransaction tx,long agreementId,PublishedPdf pdf)
     {
         var hash=ValidatePublishedPdf(pdf);
         using(var duplicate=new SqlCommand(
@@ -399,7 +399,7 @@ public static class SqlServerAgreementFiles
             "SET NOCOUNT ON; DECLARE @made TABLE(id bigint NOT NULL); "+
             "INSERT dbo.agreement_files(agreement_id,role,original_name,file_address,sha256,signed) "+
             "OUTPUT INSERTED.id INTO @made VALUES(@id,N'signed_contract',@name,@path,@hash,1); "+
-            "SELECT f.original_name,f.file_address,f.sha256 FROM dbo.agreement_files f JOIN @made m ON m.id=f.id "+
+            "SELECT f.id,f.original_name,f.file_address,f.created_utc,f.sha256 FROM dbo.agreement_files f JOIN @made m ON m.id=f.id "+
             "WHERE f.agreement_id=@id AND f.role=N'signed_contract' AND f.signed=1;",conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=agreementId;
         cmd.Parameters.Add("@name",SqlDbType.NVarChar,255).Value=pdf.Name;
@@ -407,8 +407,25 @@ public static class SqlServerAgreementFiles
         cmd.Parameters.Add("@hash",SqlDbType.Binary,32).Value=hash;
         using var reader=cmd.ExecuteReader();
         if(!reader.Read())throw new DBConcurrencyException("Не удалось зарегистрировать PDF.");
-        var actual=new PublishedPdf(reader.GetString(0),reader.GetString(1),Convert.ToHexString((byte[])reader.GetValue(2)));
-        if(actual!=pdf || reader.Read() || reader.NextResult())throw new InvalidDataException("SQL не подтвердил точные данные PDF.");
+        var actual=ReadSignedFile(reader,includeHash:true);
+        if(actual.Id<=0 || actual.Name!=pdf.Name || actual.Path!=pdf.Path || actual.Hash!=pdf.Hash ||
+            reader.Read() || reader.NextResult())throw new InvalidDataException("SQL не подтвердил точные данные PDF.");
         return actual;
     }
+
+    internal static void RequireRegisteredPdf(SqlConnection conn,SqlTransaction tx,long agreementId,SignedFile inserted)
+    {
+        using var cmd=new SqlCommand(
+            "SELECT id,original_name,file_address,created_utc,sha256,agreement_id,role,signed "+
+            "FROM dbo.agreement_files WHERE id=@file;",conn,tx);
+        cmd.Parameters.Add("@file",SqlDbType.BigInt).Value=inserted.Id;
+        using var reader=cmd.ExecuteReader();
+        if(!MatchesRegisteredPdf(reader,inserted,agreementId))
+            throw new SqlWriteDependencyException("Не подтверждены сохранённые данные подписанного PDF.");
+    }
+
+    internal static bool MatchesRegisteredPdf(System.Data.Common.DbDataReader reader,SignedFile inserted,long agreementId) =>
+        reader.Read() && ReadSignedFile(reader,includeHash:true)==inserted &&
+        SqlInteger.ReadInt64(reader,5)==agreementId && reader.GetString(6)=="signed_contract" &&
+        reader.GetBoolean(7) && !reader.Read() && !reader.NextResult();
 }

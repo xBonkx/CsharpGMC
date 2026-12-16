@@ -167,6 +167,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(linkedNote.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlMaterialSupplierCreateCommand createSupplier)
                 return (SqlWriteJournalResult.Recorded(createSupplier.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlAgreementPdfRegisterCommand agreementPdf)
+                return (SqlWriteJournalResult.Recorded(agreementPdf.ApplyAndRecord(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (adapter is SqlAttachmentRegisterCommand attachmentRegister)

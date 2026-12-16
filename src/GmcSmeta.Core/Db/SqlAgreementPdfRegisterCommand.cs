@@ -115,10 +115,27 @@ internal sealed class SqlAgreementPdfRegisterCommand : ISqlWriteAdapter
         SqlServerAgreementFiles.CheckOwner(conn,tx,agreementId,objectId,folder);
     }
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+        ApplyCore(conn,tx,intent,out _);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        var receipt=ApplyCore(conn,tx,intent,out var inserted);
+        SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+        // The provisional journal insert can run triggers. Verify the exact
+        // physical row (not a by-hash substitute) and its active legal owner
+        // after that insert, while the caller can still roll everything back.
+        SqlServerAgreementFiles.CheckOwner(conn,tx,agreementId,objectId,folder);
+        SqlServerAgreementFiles.RequireRegisteredPdf(conn,tx,agreementId,inserted);
+        return receipt;
+    }
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,
+        out SqlServerAgreementFiles.SignedFile inserted)
     {
         RequireIntent(intent);
-        var actual=SqlServerAgreementFiles.ApplyRegistration(conn,tx,agreementId,pdf);
+        inserted=SqlServerAgreementFiles.ApplyRegistration(conn,tx,agreementId,pdf);
+        var actual=new SqlServerAgreementFiles.PublishedPdf(inserted.Name,inserted.Path,inserted.Hash!);
         return new(intent,[new(intent.Changes.Single().Target,SqlWriteValue.From(null),Proof(actual))]);
     }
 }

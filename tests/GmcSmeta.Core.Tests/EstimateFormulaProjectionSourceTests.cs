@@ -110,6 +110,29 @@ public sealed class EstimateFormulaProjectionSourceTests
     }
 
     [Fact]
+    public void NativeFormulaCommitCannotPublishToOrEndReplacementEditor()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Cells.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var code = File.ReadAllText(Path.Combine(app, "EstimateView.Cells.cs"));
+        var commit = code[code.IndexOf("private void EstimateGrid_CellEditEnding(", StringComparison.Ordinal)..
+            code.IndexOf("private static string? Field(", StringComparison.Ordinal)];
+        var resolve = commit.IndexOf("ResolveEstimateFormulaEdit(e,", StringComparison.Ordinal);
+        var submit = commit.IndexOf("e.Cancel = !TrySubmitScopedCell(row, field, input);", StringComparison.Ordinal);
+        var rewrite = commit.IndexOf("editor.SetCurrentValue(TextBox.TextProperty, scopedFormulaInput);", StringComparison.Ordinal);
+        Assert.True(resolve >= 0 && submit > resolve && rewrite > submit);
+        Assert.Contains("var formulaCommit = _scopedFormulaEdit;", commit[..resolve]);
+        Assert.Contains("ReferenceEquals(formulaCommit, _scopedFormulaEdit)", commit[..resolve]);
+        Assert.Contains("if (formulaCommit is not null && !FormulaCommitCurrent())", commit[resolve..submit]);
+        Assert.Contains("if (FormulaCommitCurrent())", commit[submit..rewrite]);
+        Assert.Contains("if (!e.Cancel && IsEstimateFormulaColumn(e.Column) && FormulaCommitCurrent())", commit[rewrite..]);
+        Assert.DoesNotContain("e.Cancel = true", commit[submit..commit.IndexOf("if (field == \"area_manual\"", rewrite, StringComparison.Ordinal)]);
+    }
+
+    [Fact]
     public void FormulaAdornerReusesFrozenPaletteAndSkipsUnchangedReferences()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
