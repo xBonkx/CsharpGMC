@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using System.IO;
 using GmcSmeta.Core.Domain;
@@ -117,16 +118,12 @@ public static partial class SqlServerExcelImport
                 "SELECT source_file,source_sheet FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) " +
                 "WHERE object_id=@obj AND source_file<>N''", conn, tx);
             existing.Parameters.Add("@obj", SqlDbType.BigInt).Value = id;
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            using (var reader = existing.ExecuteReader())
-                while (reader.Read())
-                    seen.Add(Path.GetFileName(reader.GetString(0).Replace('\\', '/')) + "|" +
-                        (reader.IsDBNull(1) ? "" : reader.GetString(1)));
-            foreach (var c in choices)
-                if (seen.Contains(Path.GetFileName(fileName) + "|" + c.Block.Sheet))
-                    throw new InvalidOperationException(
-                        $"«{Path.GetFileName(fileName)}», лист «{c.Block.Sheet}» уже загружен в объект. " +
-                        "Повторный импорт заблокирован во избежание дублей.");
+            var workbookName = Path.GetFileName(fileName);
+            using var reader = existing.ExecuteReader();
+            if (FindFirstImportedChoice(reader, workbookName, choices) is int duplicate)
+                throw new InvalidOperationException(
+                    $"«{workbookName}», лист «{choices[duplicate].Block.Sheet}» уже загружен в объект. " +
+                    "Повторный импорт заблокирован во избежание дублей.");
         }
         else
         {
@@ -259,6 +256,27 @@ public static partial class SqlServerExcelImport
         cancellationToken.ThrowIfCancellationRequested();
         return new Applied(objectId, created.AsReadOnly(), expectedHeaders.AsReadOnly(),
             existingObjectId is null ? newObjectName.Trim() : null, targetCards is not null);
+    }
+
+    internal static int? FindFirstImportedChoice(DbDataReader history, string workbookName,
+        IReadOnlyList<ExcelImportChoice> choices)
+    {
+        // Keep only incoming keys. Full consumption preserves the locked read;
+        // the earliest input choice, not SQL history order, determines the error.
+        var requested = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < choices.Count; i++)
+            requested.TryAdd(workbookName + "|" + choices[i].Block.Sheet, i);
+
+        int? first = null;
+        while (history.Read())
+        {
+            var file = Path.GetFileName(history.GetString(0).Replace('\\', '/'));
+            var sheet = history.IsDBNull(1) ? "" : history.GetString(1);
+            if (requested.TryGetValue(file + "|" + sheet, out var index) &&
+                (first is null || index < first.Value))
+                first = index;
+        }
+        return first;
     }
 
     // null = legacy schema; empty = legal schema with no cards.

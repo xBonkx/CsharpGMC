@@ -27,6 +27,41 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void NewDocumentDuplicateCheckDoesNotRetainHistoricalKeys()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerExcelImport.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var admission = source[source.IndexOf("using var existing", StringComparison.Ordinal)..
+            source.IndexOf("using var create", StringComparison.Ordinal)];
+        Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", admission);
+        Assert.DoesNotContain("seen.Add(", admission);
+        Assert.Contains("FindFirstImportedChoice(reader, workbookName, choices)", admission);
+    }
+
+    [Theory]
+    [InlineData("book.xlsx", 0)]
+    [InlineData("different.xlsx", null)]
+    public void NewDocumentDuplicateCheckUsesInputOrderAndNativeHistory(string workbookName, int? expected)
+    {
+        using var rows = new System.Data.DataTable();
+        rows.Columns.Add("file", typeof(string));
+        rows.Columns.Add("sheet", typeof(string));
+        rows.Rows.Add("book.xlsx", "Other");
+        rows.Rows.Add("D:/archive/BOOK.XLSX", "SECOND");
+        rows.Rows.Add(@"C:\archive\Book.xlsx", DBNull.Value);
+        rows.Rows.Add("book.xlsx", "unselected");
+        using var reader = rows.CreateDataReader();
+        var choices = new[] { "", "second", "SECOND" }.Select(sheet =>
+            new ExcelImportChoice(new ExcelImportBlock { Sheet = sheet }, "kp", "", "", "")).ToArray();
+        Assert.Equal(expected, SqlServerExcelImport.FindFirstImportedChoice(reader, workbookName, choices));
+        Assert.False(reader.Read());
+    }
+
+    [Fact]
     public void AppendAndReplaceCaptureOwnReceiptBeforeCommit()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
