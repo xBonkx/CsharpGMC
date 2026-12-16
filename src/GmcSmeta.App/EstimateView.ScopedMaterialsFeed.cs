@@ -121,7 +121,8 @@ public partial class EstimateView
         MaterialsPanel.IsVisible && _visibleEstimateMode == "materials" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
         !_reloadTimer.IsEnabled && CanTransferDocument && !_serverConflict &&
-        !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
+        _materialsExcelCancellation is null && !_materialsLoading && !_materialsBusy &&
+        !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
         !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
         _materialsSupplierPublication is null &&
         _costTabSavingMode is null && _materialsData is not null && _materialsRevision.Length != 0 &&
