@@ -385,6 +385,7 @@ public sealed partial class SqlServerPeopleAccess
         var existingP = 0;
         var existingC = 0;
         var reviewedPeople = new Dictionary<string, (long? Id, string? NativeText)>(StringComparer.Ordinal);
+        var newPeopleFields = new Dictionary<string, (string Post, string Birth)>(StringComparer.Ordinal);
         foreach (var row in preview.People)
         {
             var fio = PeopleRules.Clean(row.Fio);
@@ -414,6 +415,7 @@ public sealed partial class SqlServerPeopleAccess
             {
                 addPeople.Rows.Add(fio, "", post, "", birth, "", true, DateTime.UtcNow, 0);
                 reviewedPeople.Add(key, (null, fio));
+                newPeopleFields.Add(key, (post, birth));
             }
         }
         var reviewedCars = new Dictionary<string, (long? Id, string? NativeText)>(StringComparer.Ordinal);
@@ -451,7 +453,7 @@ public sealed partial class SqlServerPeopleAccess
         // the actual imported rows while the original directory locks still
         // protect the key space, after DML/revision triggers and before COMMIT.
         var (personIds, carIds) = ConfirmImportIdentities(conn, tx,
-            reviewedPeople, peopleBefore, reviewedCars, carsBefore);
+            reviewedPeople, peopleBefore, reviewedCars, carsBefore, newPeopleFields);
         var result = new PeopleImportResult(addPeople.Rows.Count, existingP, addCars.Rows.Count, existingC)
         { PeopleIds = personIds, CarIds = carIds };
         tx.Commit();

@@ -71,14 +71,17 @@ public sealed partial class SqlServerPeopleAccess
     private static (IReadOnlyList<long> People, IReadOnlyList<long> Cars) ConfirmImportIdentities(
         SqlConnection conn, SqlTransaction tx,
         IReadOnlyDictionary<string, (long? Id, string? NativeText)> people, IReadOnlySet<long> peopleBefore,
-        IReadOnlyDictionary<string, (long? Id, string? NativeText)> cars, IReadOnlySet<long> carsBefore)
+        IReadOnlyDictionary<string, (long? Id, string? NativeText)> cars, IReadOnlySet<long> carsBefore,
+        IReadOnlyDictionary<string, (string Post, string Birth)> newPeopleFields)
     {
         if (people.Count == 0 && cars.Count == 0) return ([], []);
-        using var cmd = Command(conn, tx,
-            (people.Count == 0 ? "" : "SELECT id,fio,active FROM dbo.people;") +
+        var peopleFields = newPeopleFields.Count == 0 ? null : newPeopleFields;
+        var peopleSelect = peopleFields is null ? "SELECT id,fio,active FROM dbo.people;"
+            : "SELECT id,fio,active,post,birth FROM dbo.people;";
+        using var cmd = Command(conn, tx, (people.Count == 0 ? "" : peopleSelect) +
             (cars.Count == 0 ? "" : "SELECT id,plate,active FROM dbo.cars;"));
         using var reader = cmd.ExecuteReader();
-        IReadOnlyList<long> personIds = people.Count == 0 ? [] : ReadConfirmedImportIds(reader, people, peopleBefore, PeopleRules.PersonKey);
+        IReadOnlyList<long> personIds = people.Count == 0 ? [] : ReadConfirmedImportIds(reader, people, peopleBefore, PeopleRules.PersonKey, peopleFields);
         if (people.Count != 0 && cars.Count != 0 && !reader.NextResult())
             throw new DBConcurrencyException("Не подтверждён состав импортированных автомобилей.");
         IReadOnlyList<long> carIds = cars.Count == 0 ? [] : ReadConfirmedImportIds(reader, cars, carsBefore, PeopleRules.PlateKey);
@@ -89,7 +92,8 @@ public sealed partial class SqlServerPeopleAccess
 
     internal static IReadOnlyList<long> ReadConfirmedImportIds(IDataReader reader,
         IReadOnlyDictionary<string, (long? Id, string? NativeText)> expected,
-        IReadOnlySet<long> beforeIds, Func<string, string> normalize)
+        IReadOnlySet<long> beforeIds, Func<string, string> normalize,
+        IReadOnlyDictionary<string, (string Post, string Birth)>? newPeopleFields = null)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var ids = new HashSet<long>();
@@ -107,6 +111,14 @@ public sealed partial class SqlServerPeopleAccess
                 (target.Id is long existing ? existing != id || !beforeIds.Contains(id) : beforeIds.Contains(id)) ||
                 !seen.Add(key) || !ids.Add(id))
                 throw new DBConcurrencyException("Не подтверждён точный состав импортированных записей.");
+            // Only new people got both fields from this workbook; existing manual
+            // values and car receipts do not use this new-row comparison.
+            if (target.Id is null && newPeopleFields is not null &&
+                (!newPeopleFields.TryGetValue(key, out var fields) ||
+                 reader.IsDBNull(3) || !string.Equals(reader.GetString(3), fields.Post, StringComparison.Ordinal) ||
+                 reader.IsDBNull(4) || !string.Equals(reader.GetString(4), fields.Birth, StringComparison.Ordinal)))
+                throw new DBConcurrencyException("Поля нового сотрудника изменились при импорте; операция отменена.");
+
         }
         if (seen.Count != expected.Count)
             throw new DBConcurrencyException("Часть импортированных записей отсутствует.");

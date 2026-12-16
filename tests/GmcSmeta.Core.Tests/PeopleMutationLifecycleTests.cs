@@ -120,6 +120,41 @@ public sealed class PeopleMutationLifecycleTests
                 reader,expected,before,GmcSmeta.Core.Domain.PeopleRules.PersonKey));
     }
 
+    [Theory]
+    [InlineData("Монтажник", "", true)]
+    [InlineData("Монтажник ", "", false)]
+    [InlineData("монтажник", "", false)]
+    [InlineData("Монтажник", "01.01.1990", false)]
+    [InlineData("Монтажник", null, false)]
+    public void NewPeopleImportReceiptRequiresExactWorkbookFields(string post, string? birth, bool valid)
+    {
+        using var rows = new System.Data.DataTable();
+        rows.Columns.Add("id", typeof(long));
+        rows.Columns.Add("fio", typeof(string));
+        rows.Columns.Add("active", typeof(bool));
+        rows.Columns.Add("post", typeof(string));
+        rows.Columns.Add("birth", typeof(string));
+        // Mixed import: terminal proof only compares workbook fields for the new person.
+        rows.Rows.Add(11L, "Иванов Иван", true, "Ручной пост ", "02.02.1991");
+        rows.Rows.Add(31L, "Петров Пётр", true, post, birth is null ? DBNull.Value : birth);
+        var normalize = GmcSmeta.Core.Domain.PeopleRules.PersonKey;
+        var key = normalize("Петров Пётр");
+        var expected = new Dictionary<string, (long? Id, string? NativeText)>
+        {
+            [normalize("Иванов Иван")] = (11L, "Иванов Иван"),
+            [key] = (null, "Петров Пётр")
+        };
+        var fields = new Dictionary<string, (string Post, string Birth)> { [key] = ("Монтажник", "") };
+        using var reader = rows.CreateDataReader();
+        var beforeIds = new HashSet<long> { 11 };
+        if (valid)
+            Assert.Equal(new[] { 11L, 31L }, GmcSmeta.Core.Db.SqlServerPeopleAccess.ReadConfirmedImportIds(
+                reader, expected, beforeIds, normalize, fields));
+        else
+            Assert.Throws<System.Data.DBConcurrencyException>(() =>
+                GmcSmeta.Core.Db.SqlServerPeopleAccess.ReadConfirmedImportIds(reader, expected, beforeIds, normalize, fields));
+    }
+
     [Fact]
     public void ImportedCarIdentityUsesTheLegacyPlateKeyButPreservesNativeSpelling()
     {
@@ -222,6 +257,12 @@ public sealed class PeopleMutationLifecycleTests
         var importCommit=import.IndexOf("tx.Commit();",identityProof,StringComparison.Ordinal);
         Assert.True(bulkCars>=0 && importBump>bulkCars && identityProof>importBump && importCommit>identityProof);
         Assert.Contains("PeopleIds = personIds, CarIds = carIds",import);
+        var peopleReadback = File.ReadAllText(
+            Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerPeopleAccess.Snapshot.cs"));
+        Assert.Contains("newPeopleFields.Count == 0 ? null : newPeopleFields", peopleReadback);
+        Assert.Contains("peopleFields is null ? \"SELECT id,fio,active FROM dbo.people;\"", peopleReadback);
+        Assert.Contains("PeopleRules.PersonKey, peopleFields", peopleReadback);
+
         var register = sql[sql.IndexOf("public (long Id, string Revision) RegisterExport(", StringComparison.Ordinal)..];
         var revision = register.IndexOf("CheckRevision(conn, tx, expectedRevision)", StringComparison.Ordinal);
         var receipt = register.IndexOf("FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId)", StringComparison.Ordinal);
