@@ -2539,10 +2539,12 @@ internal static class SqlSchema32ActChargeChecks
                     // Adjusted special full-rest must reuse the exact same
                     // quantity/charge transaction even if its linked extra
                     // reaches zero while closing an ordinary source.
-                    foreach(var rest in new[]{(Mode:"sum",BySystem:false,Manual:-1L),
-                        (Mode:"percent",BySystem:false,Manual:-1L),(Mode:"systems",BySystem:false,Manual:-1L),
-                        (Mode:"sum",BySystem:true,Manual:-1L),(Mode:"percent",BySystem:false,Manual:1500L),
-                        (Mode:"systems",BySystem:true,Manual:1500L)})
+                    foreach(var rest in new[]{(Mode:"sum",BySystem:false,Manual:-1L,Metadata:false),
+                        (Mode:"percent",BySystem:false,Manual:-1L,Metadata:false),(Mode:"systems",BySystem:false,Manual:-1L,Metadata:false),
+                        (Mode:"sum",BySystem:true,Manual:-1L,Metadata:false),(Mode:"percent",BySystem:false,Manual:1500L,Metadata:false),
+                        (Mode:"systems",BySystem:true,Manual:1500L,Metadata:false),
+                        (Mode:"sum",BySystem:false,Manual:-1L,Metadata:true),
+                        (Mode:"percent",BySystem:true,Manual:1500L,Metadata:true)})
                     {
                         tx.Save("r04_adjusted_rest");
                         using(var seedRest=new SqlCommand("""
@@ -2567,12 +2569,30 @@ internal static class SqlSchema32ActChargeChecks
                             seedRest.Parameters.Add("@formula",SqlDbType.NVarChar,1024).Value=$"4-@{anchor.Id}*4";
                             seedRest.ExecuteNonQuery();
                         }
+                        var restMetaKey=SqlServerKsInitialCosts.Key(deleteBefore.Header.Identity.AgreementId);
+                        const string restMetaRaw="  {\"Year\":2026,\"StartNet\":101.24,\"YearNet\":1.02}  ";
+                        if(rest.Metadata)
+                            SqlServerKsExplicitGroups.WriteMeta(conn,tx,restMetaKey,restMetaRaw);
                         var restGraph=SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
-                            [anchor.Id],fullFormulaScope:true,extraTargets:[historyIds[3]],expectedGrossAdjustmentCents:137);
+                            [anchor.Id],fullFormulaScope:true,extraTargets:[historyIds[3]],expectedGrossAdjustmentCents:137,
+                            tryExtraFinancialMetadata:rest.Metadata);
+                        Check(restGraph.AllowExtraFinancialMetadata==rest.Metadata,
+                            "Full-rest metadata fixture did not capture its exact graph.");
                         var (restTotals,_)=GmcSmeta.Core.Domain.Totals.ReadOneWithRules(conn,checked((int)historyIds[0]),default,tx,32);
                         var restActs=SqlServerActs.ActsOfVersion(conn,historyIds[0],tx,32);
-                        var restCharges=SqlActChargeOriginal.ReadEditable(conn,tx,historyIds[0],historyIds[1],
-                            Enum.GetValues<SqlActChargeField>(),expectedGrossAdjustmentCents:137);
+                        var restCharges=rest.Metadata
+                            ? SqlActChargeOriginal.ReadGroup(conn,tx,historyIds[0],historyIds[1],
+                                SqlActQuantityCommand.FullRestFields(restGraph),requireUnstaged:true,allowExtras:true,
+                                allowSpecialForms:true,expectedGrossAdjustmentCents:137,allowAdjustedSpecialForms:true,
+                                fullRestGraph:restGraph)
+                            : SqlActChargeOriginal.ReadEditable(conn,tx,historyIds[0],historyIds[1],
+                                Enum.GetValues<SqlActChargeField>(),expectedGrossAdjustmentCents:137);
+                        if(rest.Metadata)
+                        {
+                            Check(restCharges.All(c=>c.FullRestOnly),"Grouped original leaked into direct charge editor.");
+                            Refuse(()=>SqlActChargeCommand.CreateOwnedSchema32(nonce,restCharges[0],
+                                Guid.NewGuid(),session,1m));
+                        }
                         Check(restGraph.Header.Identity.SmrBySystem==rest.BySystem &&
                             restGraph.Header.Identity.DiscountOverride==(rest.Manual>=0) &&
                             restGraph.Header.Identity.ManualTotalCents==rest.Manual &&
@@ -2599,7 +2619,36 @@ internal static class SqlSchema32ActChargeChecks
                             Refuse(()=>adjustedRest.ApplyAndRecord(conn,tx,adjustedRest.Intent));
                             tx.Rollback("r04_rest_stale_flags");
                         }
+                        if(rest.Metadata)
+                        {
+                            tx.Save("r04_rest_metadata_fault");
+                            using(var trigger=new SqlCommand(
+                                "CREATE TRIGGER dbo.s1_fixture_rest_meta_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
+                                "BEGIN SET NOCOUNT ON; UPDATE dbo.meta SET [value]=[value]+N' ' WHERE [key]=N'"+
+                                restMetaKey.Replace("'","''")+"'; END;",conn,tx))
+                                trigger.ExecuteNonQuery();
+                            var rejected=false;
+                            try { _=adjustedRest.ApplyAndRecord(conn,tx,adjustedRest.Intent); }
+                            catch(SqlWriteDependencyException) { rejected=true; }
+                            Check(rejected,"Full-rest accepted metadata mutation after journal.");
+                            tx.Rollback("r04_rest_metadata_fault");
+                        }
                         var restResult=adjustedRest.ApplyAndRecord(conn,tx,adjustedRest.Intent);
+                        if(rest.Metadata)
+                        {
+                            var metaAfter=SqlActChargeOriginal.ReadGroup(conn,tx,historyIds[0],historyIds[1],
+                                [SqlActChargeField.Pnr],requireUnstaged:true,allowExtras:true,allowSpecialForms:true,
+                                expectedGrossAdjustmentCents:137,allowAdjustedSpecialForms:true,
+                                allowExtraFinancialMetadata:true).Single();
+                            Check(metaAfter.ExtraFinancialStorageDigest==restGraph.Header.ExtraFinancialStorageDigest,
+                                "Full-rest changed native KS-3 metadata.");
+                            // The legacy fixture's ordinary post-cascade read excludes
+                            // metadata once the last extra is gone. Check it only after
+                            // the real grouped receipt and metadata have been proved.
+                            using var removeMarker=new SqlCommand("DELETE dbo.meta WHERE [key]=@key",conn,tx);
+                            removeMarker.Parameters.Add("@key",SqlDbType.NVarChar,512).Value=restMetaKey;
+                            removeMarker.ExecuteNonQuery();
+                        }
                         var restAfter=SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
                             [anchor.Id],fullFormulaScope:true,expectedGrossAdjustmentCents:137);
                         Check(restAfter.Rows.Single().Quantity.Equals(SqlWriteValue.From(1d)) &&
