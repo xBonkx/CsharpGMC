@@ -131,7 +131,18 @@ public sealed class SqlActExtraTerminalEditMoveTests
             root=root.Parent;
         Assert.NotNull(root);
         var code=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActExtraCommand.cs"));
+        Assert.Contains("requireUnstaged:!protectedEditTarget.HasValue || expectedGrossAdjustmentCents!=0",code);
         Assert.Contains("allowSpecialForms:protectedEditTarget.HasValue",code);
+        var ui=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.App","ActsEditorView.ScopedWrites.cs"));
+        Assert.Contains("requireUnstaged:extraGrossAdjustment!=0,allowExtras:true,allowSpecialForms:true",ui);
+        var header=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActChargeCommand.cs"));
+        Assert.Contains("c.stage_of IS NULL AND c.stage_rest=0",header);
+        Assert.Contains("OR p.stage_src IS NOT NULL",header);
+        Assert.Contains("r.GetInt32(retainedExtra)==1 && r.GetInt32(unsafeExtra)==0",code);
+        Assert.Contains("SqlWriteEntity.Contract,h.Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive",code);
+        var stage=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlStageAllocationCommand.cs"));
+        Assert.Contains("g.Members.Select(m => m.Id).Append(g.FullId)",stage);
+        Assert.Contains("SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive",stage);
         Assert.Contains("h.Dependencies(bindGrossAdjustment:true)",code);
         Assert.Contains("allowAdjustedSpecialForms:protectedEditTarget.HasValue && expectedGrossAdjustmentCents!=0",code);
         Assert.Contains("!protectedEditTarget.HasValue && (h.Identity.SectionJson.Length!=0",code);
