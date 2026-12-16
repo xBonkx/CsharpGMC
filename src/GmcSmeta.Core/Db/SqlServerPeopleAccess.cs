@@ -162,18 +162,33 @@ public sealed partial class SqlServerPeopleAccess
         return (id, rev);
     }
 
-    public (long Id, string Revision) SaveCar(PeopleCar row, string expectedRevision)
+    private static PeopleCar NormalizeCarSave(PeopleCar row)
     {
         var model = PeopleRules.Clean(row.Model);
         var plate = PeopleRules.Clean(row.Plate).ToUpperInvariant();
         if (model.Length > 128 || plate.Length > 32 || (model.Length == 0 && plate.Length == 0))
             throw new ArgumentException("Укажите марку или госномер (не более 128/32 символов).");
-        row = row with { Model = model, Plate = plate, Selected = false };
+        return row with { Model = model, Plate = plate, Selected = false };
+    }
+
+    public (long Id, string Revision) SaveCar(PeopleCar row, string expectedRevision)
+    {
+        row = NormalizeCarSave(row);
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
         CheckRevision(conn, tx, expectedRevision);
-        var key = PeopleRules.PlateKey(plate);
+        var id = SaveCarCore(conn, tx, row);
+        var rev = Bump(conn, tx);
+        VerifySavedCar(conn, tx, row with { Id = id });
+        tx.Commit();
+        return (id, rev);
+    }
+
+    // The caller supplies the normalized row and owns concurrency admission, readback and COMMIT.
+    private static long SaveCarCore(SqlConnection conn, SqlTransaction tx, PeopleCar row)
+    {
+        var key = PeopleRules.PlateKey(row.Plate);
         if (key.Length != 0)
         {
             using var check = Command(conn, tx, "SELECT id,plate FROM dbo.cars WITH (UPDLOCK,HOLDLOCK)");
@@ -200,10 +215,7 @@ public sealed partial class SqlServerPeopleAccess
                 ("@ord", row.SortOrder), ("@id", row.Id));
             if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Автомобиль удалён другим пользователем.");
         }
-        var rev = Bump(conn, tx);
-        VerifySavedCar(conn, tx, row with { Id = id });
-        tx.Commit();
-        return (id, rev);
+        return id;
     }
 
     public string SetActive(bool person, long id, bool active, string expectedRevision) =>
