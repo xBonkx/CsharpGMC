@@ -70,7 +70,7 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains("a.signed<>0 OR c.kind=N'kp'", general);
         Assert.DoesNotContain("c.stage_of IS NULL OR c.stage_sum IS NULL", extra);
         Assert.DoesNotContain("a.signed<>0 OR c.kind=N'kp'", extra);
-        Assert.Contains(",c.stage_sum ", extra);
+        Assert.Contains(",c.stage_sum,CONVERT(bit", extra);
         Assert.Contains("AND c.locked=0", extra);
         Assert.Contains("WHERE a.contract_id=c.id AND a.signed<>0) THEN 1 ELSE 0 END) AS has_signed_acts", extra);
         Assert.Contains("al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0)", general);
@@ -83,6 +83,21 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Equal(general[general.IndexOf(graph, StringComparison.Ordinal)..]
                 .Replace("a.contract_id<>c.id OR a.signed<>0", "a.contract_id<>c.id", StringComparison.Ordinal),
             extra[extra.IndexOf(graph, StringComparison.Ordinal)..]);
+    }
+
+    [Fact]
+    public void TerminalDeletionBindsNativeAmountsOfRetainedSiblings()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "GmcSmeta.Core", "Db", "SqlServerProcurement.OwnedExtraDelete.cs");
+        var source = File.ReadAllText(path);
+        Assert.Contains("p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost", source);
+        Assert.Contains("extra-delete-survivor-amounts-v1", source);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(reader.GetDouble(field))", source);
+        var apply = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var terminal = source.IndexOf("internal void VerifyTerminalDeletion(", StringComparison.Ordinal);
+        Assert.Contains("ids.ToHashSet(), out survivorAmounts", source[apply..terminal]);
+        Assert.Contains("string.Equals(survivorAmounts, actualSurvivorAmounts, StringComparison.Ordinal)", source[terminal..]);
     }
 
     [Fact]
