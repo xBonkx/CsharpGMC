@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/s01-strict-test.yml'
+      - 'tools/sql-concurrency/Start-S01Test.ps1'
 
 permissions:
   contents: read
