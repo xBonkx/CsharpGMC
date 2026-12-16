@@ -19,7 +19,8 @@ public partial class ActsEditorView
         Dictionary<long,SqlActQuantityCommand.Original> Quantities,
         SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest,
         SqlActSignatureCommand.Original? Signature,SqlActSignatureCommand.Original? Deletion,
-        SqlActPropertiesCommand.Native? Properties,SqlActAdjustmentCommand.Original? Adjustment,bool ExtrasEnabled,bool ExtraDeletionEnabled,bool ExtraEditEnabled);
+        SqlActPropertiesCommand.Native? Properties,SqlActAdjustmentCommand.Original? Adjustment,bool ExtrasEnabled,bool ExtraDeletionEnabled,bool ExtraEditEnabled,
+        SqlActChargeOriginal? ExtraEditHeader);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -75,13 +76,20 @@ public partial class ActsEditorView
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
         var displayedGraph=_scopedInputs?.FormulaGraph;
+        var displayedExtraHeader=protectedEditTarget.HasValue?_scopedInputs?.ExtraEditHeader:null;
         var basis=await SqlActExtraCommand.CaptureForSheetAsync(target.ConnectionString,target.ScopedNonce!,
             target.ContractId,target.ActId,systemId,sheet,target.ScopedCursor!.ProtocolEpoch,
             linkedDeletionTarget:linkedDeletionTarget,captureFormulaEffects:captureFormulaEffects,
-            deletionInputFormula:deletionInputFormula,protectedEditTarget:protectedEditTarget);
+            deletionInputFormula:deletionInputFormula,protectedEditTarget:protectedEditTarget,
+            expectedGrossAdjustmentCents:displayedExtraHeader?.Identity.GrossAdjustmentCents??0L);
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
-            !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph))
+            !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
+            protectedEditTarget.HasValue && !ReferenceEquals(_scopedInputs?.ExtraEditHeader,displayedExtraHeader))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
+        if(displayedExtraHeader is not null &&
+            (!displayedExtraHeader.Identity.SameNative(basis.Header.Identity) ||
+                !displayedExtraHeader.Value.Equals(basis.Header.Value)))
+            throw new SqlWriteDependencyException("Изменились финансовые реквизиты КС. Обновите КС перед правкой.");
         SqlActQuantityCommand.RequireDisplayedExtraLines(displayedGraph,sheet,basis);
         return basis;
     }
@@ -108,7 +116,8 @@ public partial class ActsEditorView
         SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails details,ContractTotals totals,
         IReadOnlyList<SqlServerActs.ActInfo> acts,CancellationToken token,IReadOnlySet<string> enabled)
     {
-        var grossAdjustment=sheet.Form.Length!=0 ? acts.Single(a=>a.Id==actId).GrossAdjustmentCents : 0L;
+        var extraGrossAdjustment=acts.Single(a=>a.Id==actId).GrossAdjustmentCents;
+        var grossAdjustment=sheet.Form.Length!=0 ? extraGrossAdjustment : 0L;
         var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();
         var quantities=new Dictionary<long,SqlActQuantityCommand.Original>();
         SqlActSignatureCommand.Original? signature=null,deletion=null;
@@ -198,19 +207,32 @@ public partial class ActsEditorView
             catch(SqlWriteDependencyException) { /* unsupported financial shape */ }
         // No per-section SQL reads in the ordinary load. Capture the selected
         // section only when the corresponding modal command is requested.
-        var extraDeletion=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind) &&
-            sheet.Form.Length==0 && string.IsNullOrEmpty(details.SectionAmountsJson);
-        // Linked extras no longer disable name/price/order. Their native
-        // formulas are validated on the same captured extra original.
-        var extras=extraDeletion && (graph is not null ||
-            !sheet.Positions.Any(row=>row.OutOfKp && row.LineFormula?.Contains('@')==true));
-        // Special-form name/price/order edits capture their exact legal original
-        // on demand. Do not grant Add/Delete/Quantity through this admission.
-        var extraEdit=extras || (!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind) &&
-            sheet.Form.Length!=0 && grossAdjustment==0 && !details.SmrBySystem && details.ManualTotalCents==-1 &&
-            string.IsNullOrEmpty(details.SectionAmountsJson) &&
-            (graph is not null || !sheet.Positions.Any(row=>row.OutOfKp && row.LineFormula?.Contains('@')==true)));
-        return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,extras,extraDeletion,extraEdit);
+        var extraAdapter=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind);
+        var extraDeletion=extraAdapter && sheet.Form.Length==0 && extraGrossAdjustment==0 &&
+            !details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson);
+        // Keep the existing linked-formula graph admission for ordinary
+        // extra operations. Metadata edit never grants Add/Delete/Quantity.
+        var extraFormulas=graph is not null ||
+            !sheet.Positions.Any(row=>row.OutOfKp && row.LineFormula?.Contains('@')==true);
+        var extras=extraDeletion && extraFormulas;
+        SqlActChargeOriginal? extraEditHeader=null;
+        if(extraAdapter && !extraDeletion && extraFormulas && (extraGrossAdjustment==0 || sheet.Form.Length!=0) &&
+            sheet.Positions.Any(row=>row.OutOfKp && row.LineId.HasValue))
+            try
+            {
+                // Capture the exact financial header in the displayed
+                // Snapshot, not for the first time after the user's click.
+                // Reuse a complete unstaged graph's header when available.
+                extraEditHeader=graph is { } captured &&
+                    captured.Header.Identity.GrossAdjustmentCents==extraGrossAdjustment ? captured.Header :
+                    SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
+                        requireUnstaged:true,allowExtras:true,allowSpecialForms:true,
+                        expectedGrossAdjustmentCents:extraGrossAdjustment,
+                        allowAdjustedSpecialForms:extraGrossAdjustment!=0).Single();
+            }
+            catch(SqlWriteDependencyException) { /* unsupported financial owner stays read-only */ }
+        return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,
+            extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader);
     }
 
     private void ApplyScopedInputAccess()
