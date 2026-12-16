@@ -142,21 +142,37 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     // the original therefore has no row-rounding bit to read from SQL.
     private static (Guid Epoch,long Agreement,string Version,double Discount,long? VatRateBits,
         SqlActChargeOriginal.FormEvidence? Form) ReadIdentity(SqlConnection conn,SqlTransaction tx,
-        long contractId,CancellationToken token,bool requireEnabled=false,bool verifyInitialCostsDeletionOwner=false)
+        long contractId,CancellationToken token,bool requireEnabled=false,bool verifyInitialCostsDeletionOwner=false,
+        bool allowOrdinaryInitialOnly=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
+        if(allowOrdinaryInitialOnly)
+            try { return ReadIdentity(conn,tx,contractId,token,requireEnabled); }
+            catch(SqlWriteDependencyException) { /* Exact initial-only admission below. */ }
+        var eligibility=verifyInitialCostsDeletionOwner
+            ? SqlActChargeOriginal.DocumentOwnerEligibility+" AND DATALENGTH(c.form)=0 "
+            : allowOrdinaryInitialOnly
+                ? SqlActChargeOriginal.DocumentOwnerEligibility+SqlActChargeOriginal.OrdinaryInitialOnlyOwner+
+                    " AND "+SqlActChargeOriginal.OrdinaryInitialValue+
+                    " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@quantity AND protocol_version=2 AND enabled=1)"+
+                    " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@signature AND protocol_version=2 AND enabled=1)"
+                : SqlActChargeOriginal.DirectChargeEligibility;
         using var cmd=new SqlCommand("""
             SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2),c.discount_percent,
                 c.vat_rate,c.form,o.name,ft.id,ft.[key],
                 CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END
             FROM dbo.contracts c
-            """+" "+SqlActChargeOriginal.DocumentJoins+" "+CreationFormJoin+" WHERE c.id=@cid "+
-            (verifyInitialCostsDeletionOwner
-                ? SqlActChargeOriginal.DocumentOwnerEligibility+" AND DATALENGTH(c.form)=0 "
-                : SqlActChargeOriginal.DirectChargeEligibility)+
+            """+" "+SqlActChargeOriginal.DocumentJoins+" "+CreationFormJoin+" "+
+            (allowOrdinaryInitialOnly ? SqlActChargeOriginal.LinkedInitialNetJoin : "")+
+            " WHERE c.id=@cid "+eligibility+
             " AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+")"+
             (requireEnabled ? " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)" : ""),conn,tx);
         if(requireEnabled) cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=FixtureKind;
+        if(allowOrdinaryInitialOnly)
+        {
+            cmd.Parameters.Add("@quantity",SqlDbType.NVarChar,64).Value=SqlActQuantityCommand.FixtureKind;
+            cmd.Parameters.Add("@signature",SqlDbType.NVarChar,64).Value=SqlActSignatureCommand.FixtureKind;
+        }
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@unstaged",SqlDbType.Bit).Value=true;
         cmd.Parameters.Add("@maxTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength * sizeof(char);
@@ -225,20 +241,29 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
 
     internal static bool IsCreationAdmitted(SqlConnection conn,SqlTransaction tx,long contractId,CancellationToken token)
     {
-        try { _=ReadIdentity(conn,tx,contractId,token,requireEnabled:true); return true; }
+        try { _=ReadIdentity(conn,tx,contractId,token,requireEnabled:true,allowOrdinaryInitialOnly:true); return true; }
         catch(SqlWriteDependencyException) { return false; }
     }
 
     internal static CreationOriginal ReadCreation(SqlConnection conn,SqlTransaction tx,long contractId,
         CancellationToken token=default)
     {
-        var identity=ReadIdentity(conn,tx,contractId,token);
+        var identity=ReadIdentity(conn,tx,contractId,token,allowOrdinaryInitialOnly:true);
         var scope=SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true);
         var protectedIdentity=SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token);
         if(scope.LegalAgreementId!=identity.Agreement || scope.Storage is null ||
             (scope.Opening is not null || scope.InitialCosts is not null) && !protectedIdentity ||
             scope.Opening is not null && scope.InitialCosts is not null || scope.OptionalDeductionsActIds.Count!=0)
             throw new SqlWriteDependencyException("Неподдерживаемый состав КС-3.");
+        if(scope.InitialCosts is not null)
+        {
+            if(scope.Documents.Count!=1 || scope.Documents[0].Id!=contractId || scope.Documents[0].Kind!="main" ||
+                scope.Documents[0].Form.Length!=0 || scope.Acts.Any(a=>a.Signed || a.GrossAdjustmentCents!=0) ||
+                scope.Storage is not { Initial: { } raw, Opening:null, OptionalDeductions:null, Ledger:null, Order:null })
+                throw new SqlWriteDependencyException("Создание КС-2 требует обычного состава только с начальными стоимостями.");
+            SqlActChargeOriginal.RequireOrdinaryInitialStorage(conn,tx,identity.Agreement,scope.Documents[0].ObjectId,
+                scope.AgreementNumber,raw,token,holdLock:tx.IsolationLevel==IsolationLevel.ReadCommitted);
+        }
         var forms=ReadCreationForms(conn,tx,identity.Agreement,scope,token);
         if(forms.SingleOrDefault(form=>form.ContractId==contractId)?.Evidence!=identity.Form)
             throw new SqlWriteDependencyException("Изменились точные правила новой КС.");
@@ -268,9 +293,6 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             RequireCreationMarker(conn,tx,SqlServerKsContractScope.OpeningKey(document.ObjectId,original.Scope.AgreementNumber),
                 original.Scope.Storage?.Opening);
         }
-        if(original.Scope.InitialCosts is not null)
-            RequireCreationMarker(conn,tx,SqlServerKsInitialCosts.Key(original.AgreementId),
-                original.Scope.Storage?.Initial);
     }
 
     private static void RequireCreationMarker(SqlConnection conn,SqlTransaction tx,string key,string? expected)
@@ -700,9 +722,12 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 ReadCreatedId(conn,tx,creation.ContractId,intent.OperationId,
                     verifyCreatedFields:true,previousId:previous?.Id,contractVatRateBits:current.ContractVatRateBits)!=id)
                 throw new InvalidDataException("Новая КС не соответствует подтверждённой операции.");
+            var initialOnly=current.Scope.InitialCosts is not null;
             var createdHeader=SqlActChargeOriginal.ReadGroup(conn,tx,creation.ContractId,id,[SqlActChargeField.Pnr],
-                requireUnstaged:true,captureUnselected:true,allowSpecialForms:current.SelectedForm is not null).Single();
-            if(createdHeader.Identity.SpecialForm!=current.SelectedForm ||
+                requireUnstaged:true,captureUnselected:true,allowSpecialForms:current.SelectedForm is not null,
+                allowOrdinaryInitialOnly:initialOnly).Single();
+            if(initialOnly && !string.Equals(createdHeader.Identity.LinkedInitialNet,current.Scope.Storage?.Initial,StringComparison.Ordinal) ||
+                createdHeader.Identity.SpecialForm!=current.SelectedForm ||
                 !createdHeader.Value.Equals(SqlWriteValue.From(0d)) ||
                 createdHeader.UnselectedAmounts.Any(amount=>!amount.Equals(SqlWriteValue.From(0d))) ||
                 createdHeader.Identity.Epoch!=current.Epoch ||

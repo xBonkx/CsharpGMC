@@ -587,7 +587,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         long[] ids, CancellationToken token = default,bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null,
         bool captureUnselectedCharges=false,bool captureRestMoney=false,long expectedGrossAdjustmentCents=0,
-        bool allowExtraFinancialMetadata=false,bool tryExtraFinancialMetadata=false,bool allowChildStage=false)
+        bool allowExtraFinancialMetadata=false,bool tryExtraFinancialMetadata=false,bool allowChildStage=false,
+        bool tryOrdinaryInitialOnly=false,bool requireOrdinaryInitialOnly=false)
     {
         // Only a graph write holding the exclusive legal fence needs the
         // extra charge witness. Ordinary independent edits keep their scope.
@@ -601,7 +602,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             allowSpecialForms:true,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0,allowExtraFinancialMetadata:includeMetadata).Single();
         SqlActChargeOriginal header;
-        try { header=ReadHeader(allowExtraFinancialMetadata,allowChildStage); }
+        try
+        {
+            header=requireOrdinaryInitialOnly
+                ? ReadOrdinaryInitialOnlyHeader(conn,tx,contractId,actId,token,captureUnselectedCharges)
+                : ReadHeader(allowExtraFinancialMetadata,allowChildStage);
+        }
         catch(SqlWriteDependencyException) when(tryExtraFinancialMetadata && !allowExtraFinancialMetadata && !allowChildStage)
         {
             // The existing-extra opt-in may retry only the header. First
@@ -622,6 +628,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 allowExtraFinancialMetadata=true;
             }
         }
+        catch(SqlWriteDependencyException) when(tryOrdinaryInitialOnly && !requireOrdinaryInitialOnly &&
+            !allowExtraFinancialMetadata && !tryExtraFinancialMetadata && !allowChildStage && expectedGrossAdjustmentCents==0)
+        {
+            header=ReadOrdinaryInitialOnlyHeader(conn,tx,contractId,actId,token,captureUnselectedCharges);
+        }
         // The complete graph binds the exact financial settings and gross,
         // independent of the stored SMR mode or allocation policy.
         if(expectedGrossAdjustmentCents!=0 &&
@@ -633,15 +644,30 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         return graph with { AllowExtraFinancialMetadata=allowExtraFinancialMetadata,AllowChildStage=allowChildStage };
     }
 
+    private static SqlActChargeOriginal ReadOrdinaryInitialOnlyHeader(SqlConnection conn,SqlTransaction tx,
+        long contractId,long actId,CancellationToken token,bool captureUnselected,
+        SqlActChargeOriginal? currentInTransaction=null) =>
+        SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
+            requireUnstaged:true,currentInTransaction:currentInTransaction,captureUnselected:captureUnselected,
+            allowOrdinaryInitialOnly:true).Single();
+
     // Large formula-free sheets use one reviewed header on the same owned
     // Snapshot, rather than recapturing legal/group membership per batch.
     internal static IEnumerable<Original> ReadPlainBatches(SqlConnection conn,SqlTransaction tx,
-        long contractId,long actId,long[] ids,CancellationToken token)
+        long contractId,long actId,long[] ids,CancellationToken token,bool tryOrdinaryInitialOnly=false)
     {
         if(tx.IsolationLevel!=IsolationLevel.Snapshot)
             throw new InvalidOperationException("Plain batch capture requires the owned Snapshot.");
-        var header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
-            requireUnstaged:true,allowExtras:true,allowSpecialForms:true);
+        SqlActChargeOriginal header;
+        try
+        {
+            header=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,
+                requireUnstaged:true,allowExtras:true,allowSpecialForms:true);
+        }
+        catch(SqlWriteDependencyException) when(tryOrdinaryInitialOnly)
+        {
+            header=ReadOrdinaryInitialOnlyHeader(conn,tx,contractId,actId,token,captureUnselected:false);
+        }
         foreach(var batch in ids.Chunk(MaxSelectionRows))
         {
             token.ThrowIfCancellationRequested();
@@ -1195,6 +1221,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             original.AllowExtraFinancialMetadata || original.AllowChildStage);
     internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof ||
         original.AllowExtraFinancialMetadata || original.AllowChildStage ||
+        original.Header.Identity.LinkedInitialNet is not null ||
         extraPlan?.Evidence.ProtectedLinks is {Count:>0};
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
@@ -1213,11 +1240,16 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var header=original.Header;
         var ids=original.Rows.Select(row=>row.PositionId).ToArray();
         var captureCharges=extraPlan is not null || fullRest is not null || wholeContractScope || RequiresTerminalGraph;
+        var initialOnly=header.Identity.LinkedInitialNet is { };
+        if(initialOnly)
+            SqlActChargeOriginal.RequireOrdinaryInitialStorage(conn,tx,header.Identity.AgreementId,
+                header.Identity.ObjectId,header.Identity.DocumentNumber,header.Identity.LinkedInitialNet,holdLock:true);
         var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope,
             extraTargets:original.LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToArray(),
             captureUnselectedCharges:captureCharges,captureRestMoney:fullRest is not null,
             expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents,
-            allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata,allowChildStage:original.AllowChildStage);
+            allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata,allowChildStage:original.AllowChildStage,
+            requireOrdinaryInitialOnly:initialOnly);
         if(!current.Header.Identity.SameNative(header.Identity) || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
             !SqlActExtraCommand.SameFormulaEvidence(current.LinkedExtraEvidence,original.LinkedExtraEvidence) ||
@@ -1335,7 +1367,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // Group membership was rechecked before DML under the shared legal
         // fence. Recheck native header/target group without reading every
         // peer act header again while holding this act's SQL write locks.
-        var afterHeader=SqlActChargeOriginal.ReadGroup(conn,tx,header.Identity.ContractId,header.ActId,
+        var afterHeader=initialOnly
+            ? ReadOrdinaryInitialOnlyHeader(conn,tx,header.Identity.ContractId,header.ActId,default,captureCharges,current.Header)
+            : SqlActChargeOriginal.ReadGroup(conn,tx,header.Identity.ContractId,header.ActId,
             [SqlActChargeField.Pnr],requireUnstaged:!original.AllowChildStage,currentInTransaction:current.Header,
             allowExtras:true,captureUnselected:captureCharges,allowSpecialForms:true,
             expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents,

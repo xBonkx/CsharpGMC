@@ -214,7 +214,8 @@ public partial class ActsEditorView
                 {
                     graph=SqlActQuantityCommand.Read(conn,tx,contractId,actId,ids,token,fullFormulaScope:true,
                         expectedGrossAdjustmentCents:details.SmrMode=="pos" || adjustedExtraGraph ? grossAdjustment : 0L,
-                        tryExtraFinancialMetadata:hasExistingExtra && enabled.Contains(SqlActExtraCommand.FixtureKind));
+                        tryExtraFinancialMetadata:hasExistingExtra && enabled.Contains(SqlActExtraCommand.FixtureKind),
+                        tryOrdinaryInitialOnly:!hasExistingExtra && details.SmrMode=="sum");
                 }
                 catch(SqlWriteDependencyException) { /* incomplete graph stays unsupported */ }
 
@@ -229,7 +230,8 @@ public partial class ActsEditorView
             else if(!hasFormula && manualSmr)
                 try
                 {
-                    foreach(var basis in SqlActQuantityCommand.ReadPlainBatches(conn,tx,contractId,actId,ids,token))
+                    foreach(var basis in SqlActQuantityCommand.ReadPlainBatches(conn,tx,contractId,actId,ids,token,
+                        tryOrdinaryInitialOnly:!hasExistingExtra && details.SmrMode=="sum"))
                     {
                         var otherByPosition=basis.OtherLines.ToLookup(other=>other.PositionId);
                         foreach(var row in basis.Rows)

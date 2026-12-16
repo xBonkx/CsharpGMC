@@ -1792,6 +1792,92 @@ internal static class SqlSchema32ActChargeChecks
             Check(enable.ExecuteNonQuery()==1,"Exact KS-3 registration missing.");
             tx.Commit();
         }
+        // Ordinary single-main workflow: existing KS-3 -> its real correction
+        // writer -> new unsigned draft -> regular quantity / Undo -> sign,
+        // reopen and delete. The entire rehearsal belongs to one owned
+        // rollback-only transaction and never changes the later fixtures.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            void EnterInitial(ISqlWriteAdapter adapter,SqlWriteIntent intent)
+            {
+                var prepared=SqlWriteExecutor.Prepare(intent,adapter);
+                Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "Ordinary initial-only workflow requires exact adapter admission.");
+                adapter.Validate(conn,tx,intent);
+            }
+            var openPeer=Signature(SqlActSignatureCommand.Read(conn,tx,contract,earlierSigned),false);
+            EnterInitial(openPeer,openPeer.Intent);
+            _=openPeer.ApplyAndRecord(conn,tx,openPeer.Intent);
+
+            var basis=SqlKsGroupCommand.Read(conn,tx,contract);
+            Check(basis.Scope.Documents.Count==1 && basis.Scope.Acts.All(a=>!a.Signed),
+                "Expected one ordinary main agreement with existing unsigned peers.");
+            var initialFirstKey=KsWorkspaceProjection.Build(basis.Scope.Acts).First().Key;
+            var report=KsGroupReport.Calculate(basis.Scope,initialFirstKey);
+            var correct=SqlKsGroupCommand.CorrectInitialOwnedSchema32(nonce,basis,initialFirstKey,
+                decimal.Round(report.SinceStartNet,2)+123m,decimal.Round(report.YearNet,2)+123m,
+                Guid.NewGuid(),session);
+            EnterInitial(correct,correct.Intent);
+            _=correct.ApplyAndRecord(conn,tx,correct.Intent);
+
+            var createBasis=SqlActLifecycleCommand.ReadCreation(conn,tx,contract);
+            var raw=SqlServerKsExplicitGroups.ReadMeta(conn,tx,SqlServerKsInitialCosts.Key(createBasis.AgreementId));
+            Check(createBasis.RequiresProtectedIdentity && raw is not null &&
+                createBasis.Scope.Storage?.Initial==raw && createBasis.Scope.InitialCosts is { StartNet:123m,YearNet:123m } &&
+                SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contract,default),
+                "Ordinary creation did not see the existing first KS-3 correction.");
+            var newDraft=Create(createBasis,session);
+            EnterInitial(newDraft,newDraft.Intent);
+            var createdReceipt=newDraft.ApplyAndRecordCreation(conn,tx,newDraft.Intent);
+            var draftId=newDraft.ReadReceiptCreatedId(conn,tx,default,createdReceipt.GeneratedIdentity);
+            var initialCreated=SqlServerKsContractScope.Read(conn,contract,32,transaction:tx,requireOverview:true);
+            Check(initialCreated.Acts.Single(a=>a.Id==draftId) is { Signed:false,Lines:0,Total:0m } &&
+                initialCreated.Storage==createBasis.Scope.Storage,"Expected the exact empty draft with unchanged initial costs.");
+
+            var initialQty=SqlActQuantityCommand.Read(conn,tx,contract,draftId,positions,fullFormulaScope:true,
+                tryOrdinaryInitialOnly:true);
+            var row=initialQty.Rows.Single();
+            var remaining=Convert.ToDecimal(row.Limit.Value)-initialQty.ClosedElsewhere(row.PositionId);
+            Check(remaining>=0.1m && row.Quantity.Value is null,"Fixture must provide an editable remaining ordinary quantity.");
+            var plain=new SqlActQuantityCommand.Original(initialQty.Header,[row],initialQty.OtherLines);
+            var set=Quantity(plain,0.1m,session);
+            EnterInitial(set,set.Intent);
+            var applied=set.ApplyAndRecord(conn,tx,set.Intent);
+            Check(applied.Changes.Single(c=>c.Target==row.Target).After.MatchesNative(0.1d),
+                "The draft's ordinary quantity was not updated.");
+            var initialUndo=set.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,applied),Guid.NewGuid());
+            EnterInitial(initialUndo,initialUndo.Intent);
+            Check(initialUndo.ApplyAndRecord(conn,tx,initialUndo.Intent).Changes.Single(c=>c.Target==row.Target).After.Value is null,
+                "Undo must restore the original absent line, not a persisted zero.");
+            var initialRedo=Quantity(plain,0.1m,session);
+            EnterInitial(initialRedo,initialRedo.Intent);
+            _=initialRedo.ApplyAndRecord(conn,tx,initialRedo.Intent);
+
+            foreach(var desiredSignature in new[] {true,false})
+            {
+                var signBasis=SqlActSignatureCommand.Read(conn,tx,contract,draftId,captureDeletion:false,
+                    captureSignatureLinkedFinancial:true);
+                var signCommand=Signature(signBasis,desiredSignature);
+                EnterInitial(signCommand,signCommand.Intent);
+                _=signCommand.ApplyAndRecord(conn,tx,signCommand.Intent);
+            }
+            var actStudy=SqlServerActs.ActsOfVersion(conn,contract,tx,32).Single(a=>a.Id==draftId);
+            var details=SqlServerActs.ReadDetails(conn,draftId,transaction:tx,rehearsalSchema:32);
+            var sheet=SqlServerActs.ActSheet(conn,draftId,contract,transaction:tx);
+            var deleteBasis=SqlActLifecycleCommand.CaptureInitialCostsDeletionEvidence(
+                conn,tx,contract,draftId,actStudy,details,sheet,default);
+            var remove=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,deleteBasis,Guid.NewGuid(),session);
+            EnterInitial(remove,remove.Intent);
+            _=remove.ApplyAndRecordDeletion(conn,tx,remove.Intent);
+            var after=SqlServerKsContractScope.Read(conn,contract,32,transaction:tx,requireOverview:true);
+            Check(SqlServerKsContractScope.MatchesGroupWrite(createBasis.Scope,after) &&
+                after.Storage?.Initial==raw,"Creation/edit/deletion must preserve exact initial storage and existing peers.");
+            tx.Rollback();
+        }
+        Pass("s1_schema32_act_ordinary_initial_cost_create_edit_undo_sign_delete");
         // Initial net correction uses the same canonical cumulative report.
         // Explicitly reopen the fixture's earlier signed act, correct, reset
         // and restore its signature before exercising grouping.

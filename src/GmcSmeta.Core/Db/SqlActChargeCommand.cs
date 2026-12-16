@@ -196,9 +196,22 @@ internal sealed class SqlActChargeOriginal
                   N'ks3_opening:'+CONVERT(nvarchar(32),c.object_id)+N':'+LTRIM(RTRIM(COALESCE(b.number,c.number)))))
         """;
 
+    // Separate admission used only by the ordinary initial-cost lifecycle.
+    // The exact marker set is subsequently checked using native names/values.
+    internal const string OrdinaryInitialOnlyOwner = """
+        AND c.kind=N'main' AND DATALENGTH(c.form)=0 AND c.smr_mode=N'sum'
+        AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
+            AND d.kind IN (N'main',N'dop') AND d.id<>c.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.acts peer WHERE peer.contract_id=c.id
+            AND (peer.signed IS NULL OR peer.signed<>0 OR peer.gross_adjustment_cents<>0))
+        """;
+    internal const string OrdinaryInitialValue = """
+        initial_net.[value] IS NOT NULL AND DATALENGTH(initial_net.[value]) BETWEEN 2 AND @maxTextBytes
+        """;
+
     // Restricted to ordinary PNR or reviewed manual SMR in a special annex.
     // The shared quantity, lifecycle and mixed-metadata paths do not opt in.
-    private const string LinkedInitialNetJoin = """
+    internal const string LinkedInitialNetJoin = """
         LEFT JOIN dbo.meta initial_net ON initial_net.[key]=N'ks3_initial_net:v1:'+CONVERT(nvarchar(32),g.id)
         """;
     private const string LinkedInitialNetEligibility = """
@@ -246,14 +259,16 @@ internal sealed class SqlActChargeOriginal
         bool allowSpecialForms=false,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
         bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false,
         SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false,
-        bool captureSignatureLinkedFinancial=false,bool captureNativeRequisites=false) =>
+        bool captureSignatureLinkedFinancial=false,bool captureNativeRequisites=false,
+        bool allowOrdinaryInitialOnly=false) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged,expectedSigned,currentInTransaction,
             allowExtras,captureUnselected,independentEditors:false,allowSpecialForms:allowSpecialForms,
             captureNativeLineCount:captureNativeLineCount,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:allowAdjustedSpecialForms,allowLinkedInitialNet:allowLinkedInitialNet,
             allowExtraFinancialMetadata:allowExtraFinancialMetadata,fullRestGraph:fullRestGraph,
             captureSignatureFinancialSettings:captureSignatureFinancialSettings,
-            captureSignatureLinkedFinancial:captureSignatureLinkedFinancial,captureNativeRequisites:captureNativeRequisites);
+            captureSignatureLinkedFinancial:captureSignatureLinkedFinancial,captureNativeRequisites:captureNativeRequisites,
+            allowOrdinaryInitialOnly:allowOrdinaryInitialOnly);
 
     private static SqlActChargeOriginal[] ReadGroupCore(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token,bool requireUnstaged,
@@ -261,11 +276,15 @@ internal sealed class SqlActChargeOriginal
         bool independentEditors,bool allowSpecialForms,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
         bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false,
         SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false,
-        bool captureSignatureLinkedFinancial=false,bool captureNativeRequisites=false)
+        bool captureSignatureLinkedFinancial=false,bool captureNativeRequisites=false,bool allowOrdinaryInitialOnly=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
         var selection=RequireFields(fields);
+        if(allowOrdinaryInitialOnly && (!requireUnstaged || expectedSigned || allowExtras || allowSpecialForms ||
+            expectedGrossAdjustmentCents!=0 || allowLinkedInitialNet || allowExtraFinancialMetadata ||
+            captureSignatureLinkedFinancial || independentEditors || selection.Length!=1 || selection[0]!=SqlActChargeField.Pnr))
+            throw new ArgumentException("Exact ordinary initial-only header required.");
         if(captureSignatureFinancialSettings && !allowSpecialForms)
             throw new ArgumentException("Signature financial settings require the native form projection.");
         if(captureSignatureLinkedFinancial && (!captureSignatureFinancialSettings || !requireUnstaged ||
@@ -310,13 +329,17 @@ internal sealed class SqlActChargeOriginal
             formProjection+=", (SELECT COUNT_BIG(*) FROM dbo.act_lines l WHERE l.act_id=a.id)";
         // Existing-extra writers and their reviewed full-rest constituent
         // may read through KS-3 markers, which are not inputs to this DML.
-        var eligibility=allowExtraFinancialMetadata || captureSignatureLinkedFinancial
+        var eligibility=allowOrdinaryInitialOnly
+            ? DocumentOwnerEligibility + OrdinaryInitialOnlyOwner + " AND " + OrdinaryInitialValue +
+                " AND DATALENGTH(a.section_amounts_json)=0 AND a.manual_total_cents=-1" +
+                " AND a.discount_override=0 AND a.smr_by_system=0 AND a.rows_exact=0"
+            : allowExtraFinancialMetadata || captureSignatureLinkedFinancial
             ? DocumentOwnerEligibility + " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) "
             : linkedInitialNet
             ? DocumentOwnerEligibility + (allowSpecialForms ? " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) " :
                 " AND DATALENGTH(c.form)=0 ") + LinkedInitialNetEligibility
             : allowSpecialForms ? DirectChargeEligibility : DocumentEligibility;
-        if(linkedInitialNet) formProjection+=",initial_net.[value]";
+        if(linkedInitialNet || allowOrdinaryInitialOnly) formProjection+=",initial_net.[value]";
         if(captureNativeRequisites)
             formProjection+=string.Concat(RequisiteColumns.Select(column=>$",CONVERT(varbinary(max),a.{column}) AS {column}_native"));
         using var cmd=new SqlCommand("""
@@ -329,7 +352,7 @@ internal sealed class SqlActChargeOriginal
             """ + extraProjection + formProjection + " " + """
             FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
             """ + " " + DocumentJoins + " " + formJoin + " " +
-            (linkedInitialNet ? LinkedInitialNetJoin : "") + " " + """
+            (linkedInitialNet || allowOrdinaryInitialOnly ? LinkedInitialNetJoin : "") + " " + """
             WHERE a.id=@act AND c.id=@cid
               AND a.signed=@signed
             """ + " " + eligibility + " " + """
@@ -390,7 +413,7 @@ internal sealed class SqlActChargeOriginal
             (long? VatRateBits,bool? RowsExact)? signatureFinancialSettings=captureSignatureFinancialSettings
                 ? SqlActSignatureCommand.ReadNativeFinancialSettingsValues(reader,financial+6+unselected.Length+3) : null;
             var initialOrdinal=financial+6+unselected.Length+(allowSpecialForms?5:0)+(captureNativeLineCount?1:0);
-            if(linkedInitialNet && !reader.IsDBNull(initialOrdinal))
+            if((linkedInitialNet || allowOrdinaryInitialOnly) && !reader.IsDBNull(initialOrdinal))
                 scope=scope with { LinkedInitialNet=RequireLinkedInitialNet(reader.GetString(initialOrdinal)) };
             if(independentEditors && expectedGrossAdjustmentCents!=0 && scope.SpecialForm is null)
                 throw new SqlWriteDependencyException("Нет проверенной особой формы корректировки КС.");
@@ -433,6 +456,12 @@ internal sealed class SqlActChargeOriginal
         {
             token.ThrowIfCancellationRequested();
             return [];
+        }
+        if(allowOrdinaryInitialOnly)
+        {
+            var h=result[0].Identity;
+            RequireOrdinaryInitialStorage(conn,tx,h.AgreementId,h.ObjectId,h.DocumentNumber,
+                h.LinkedInitialNet,token);
         }
         // Check the existing legal membership projection without rereading
         // all financial lines. Only the edited act's explicit group is a
@@ -504,31 +533,97 @@ internal sealed class SqlActChargeOriginal
         return resultCount==result.Length? result : result[..resultCount];
     }
 
+    internal static void RequireOrdinaryInitialStorage(SqlConnection conn,SqlTransaction tx,long agreementId,
+        long objectId,string agreementNumber,string? raw,CancellationToken token=default,bool holdLock=false)
+    {
+        if(raw is null) throw new SqlWriteDependencyException("Нет начальной стоимости КС-3.");
+        var actual=ReadFinancialStorage(conn,tx,agreementId,objectId,agreementNumber.Trim(),
+            token,holdLock,includeGroups:true);
+        if(!MatchesOrdinaryInitialStorage(agreementId,raw,actual))
+            throw new SqlWriteDependencyException("Изменился исходный состав начальной стоимости КС-3.");
+    }
+
+    internal static bool MatchesOrdinaryInitialStorage(long agreementId,string raw,
+        IReadOnlyDictionary<string,string?> actual) =>
+        actual.Count==1 && actual.Any(marker =>
+            string.Equals(marker.Key,SqlServerKsInitialCosts.Key(agreementId),StringComparison.Ordinal) &&
+            string.Equals(raw,marker.Value,StringComparison.Ordinal));
+
     // Same exact persisted keys as the KS-3 report, including .NET Trim
     // of the legal number (SQL Server 2012 LTRIM/RTRIM trims only spaces).
     // Only the extra editor opts in; one bounded three-key read, no KS tree.
     internal static string? ReadExtraFinancialStorage(SqlConnection conn,SqlTransaction tx,Scope s,
-        CancellationToken token,bool holdLock=false)
+        CancellationToken token,bool holdLock=false) =>
+        ExtraFinancialStorageFingerprint(ReadFinancialStorage(conn,tx,s.AgreementId,s.ObjectId,
+            (s.BaseNumber??s.DocumentNumber).Trim(),token,holdLock,includeGroups:false));
+
+    private static IReadOnlyDictionary<string,string?> ReadFinancialStorage(SqlConnection conn,SqlTransaction tx,
+        long agreementId,long objectId,string agreementNumber,CancellationToken token,bool holdLock,bool includeGroups)
     {
-        // Only irreversible deletion requests locks on the three indexed
-        // exact keys, including absent opening/deduction keys until COMMIT.
+        // The narrow lifecycle also fences absent keys: a concurrent
+        // opening, deduction or group would invalidate ordinary admission.
         var table=holdLock ? "dbo.meta WITH (HOLDLOCK)" : "dbo.meta";
+        var groups=includeGroups ? ",@ledger,@order" : "";
+        var projection=includeGroups
+            ? "CASE WHEN DATALENGTH([key])<=1024 THEN CONVERT(varbinary(max),[key]) END," +
+                "CASE WHEN DATALENGTH([value])<=@maxBytes THEN CONVERT(varbinary(max),[value]) END,DATALENGTH([value])"
+            : "[key],CASE WHEN DATALENGTH([value])<=@maxBytes THEN [value] END,DATALENGTH([value])";
         using var cmd=new SqlCommand($"""
-            SELECT [key],CASE WHEN DATALENGTH([value])<=@maxBytes THEN [value] END,DATALENGTH([value])
-            FROM {table} WHERE [key] IN (@initial,@deductions,@opening);
+            SELECT {projection}
+            FROM {table} WHERE [key] IN (@initial,@deductions,@opening{groups});
             """,conn,tx);
         var maxBytes=SqlWriteBinaryCodec.MaxTextLength*sizeof(char);
         cmd.Parameters.Add("@maxBytes",SqlDbType.Int).Value=maxBytes;
         void Add(string parameter,string key)=>cmd.Parameters.Add(parameter,SqlDbType.NVarChar,512).Value=key;
-        Add("@initial",SqlServerKsInitialCosts.Key(s.AgreementId));
-        Add("@deductions",SqlServerKsExplicitGroups.OptionalDeductionsKey(s.AgreementId));
-        Add("@opening",SqlServerKsContractScope.OpeningKey(s.ObjectId,(s.BaseNumber??s.DocumentNumber).Trim()));
+        Add("@initial",SqlServerKsInitialCosts.Key(agreementId));
+        Add("@deductions",SqlServerKsExplicitGroups.OptionalDeductionsKey(agreementId));
+        Add("@opening",SqlServerKsContractScope.OpeningKey(objectId,agreementNumber));
+        if(includeGroups)
+        {
+            Add("@ledger",SqlServerKsExplicitGroups.Key(agreementId));
+            Add("@order",SqlServerKsExplicitGroups.OrderKey(agreementId));
+        }
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-        var values=SqlServerKsContractScope.ReadStorageValues(reader,token,maxBytes);
-        if(values.Count>3 || reader.NextResult())
+        var values=includeGroups
+            ? ReadOrdinaryInitialNativeValues(reader,token,maxBytes)
+            : SqlServerKsContractScope.ReadStorageValues(reader,token,maxBytes);
+        if(values.Count>(includeGroups ? 5 : 3) || reader.NextResult())
             throw new SqlWriteDependencyException("Неоднозначные финансовые данные КС-3.");
-        return ExtraFinancialStorageFingerprint(values);
+        return values;
+    }
+
+    internal static Dictionary<string,string?> ReadOrdinaryInitialNativeValues(
+        System.Data.Common.DbDataReader reader,CancellationToken token,int maxValueBytes)
+    {
+        var values=new Dictionary<string,string?>(StringComparer.Ordinal);
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            long? size=reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader,2);
+            if(values.Count==5 || reader.IsDBNull(0) ||
+                size is long length && (length<0 || length>maxValueBytes || reader.IsDBNull(1)) ||
+                size is null && !reader.IsDBNull(1))
+                throw new SqlWriteDependencyException("Недоступны точные байты финансовых данных КС-3.");
+            var key=DecodeOrdinaryInitialText(reader.GetFieldValue<byte[]>(0),1024);
+            var value=size is long bytes
+                ? DecodeOrdinaryInitialText(reader.GetFieldValue<byte[]>(1),maxValueBytes,bytes)
+                : null;
+            if(!values.TryAdd(key,value))
+                throw new SqlWriteDependencyException("Неоднозначная запись данных КС-3.");
+        }
+        return values;
+    }
+
+    private static readonly System.Text.UnicodeEncoding StrictUtf16=new(false,false,true);
+
+    private static string DecodeOrdinaryInitialText(byte[] bytes,int limit,long? expectedLength=null)
+    {
+        if(bytes.Length>limit || (bytes.Length & 1)!=0 || expectedLength is long length && bytes.Length!=length)
+            throw new SqlWriteDependencyException("Не совпадает размер исходных данных КС-3.");
+        try { return StrictUtf16.GetString(bytes); }
+        catch(System.Text.DecoderFallbackException)
+        { throw new SqlWriteDependencyException("Некорректный UTF-16 в исходных данных КС-3."); }
     }
 
     internal static string? ExtraFinancialStorageFingerprint(IReadOnlyDictionary<string,string?> values) =>

@@ -40,8 +40,19 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("dbo.meta WITH (HOLDLOCK) WHERE [key]=@key",source);
         Assert.Contains("RequireCreationMetadata(conn,tx,current);",source);
         Assert.Contains("after.Storage!=current.Scope.Storage",source);
-        Assert.Contains("RequireCreationMarker(conn,tx,SqlServerKsInitialCosts.Key(original.AgreementId),",source);
-        Assert.Contains("original.Scope.Storage?.Initial",source);
+        var charge=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlActChargeCommand.cs"));
+        Assert.Contains("RequireOrdinaryInitialStorage(conn,tx,identity.Agreement",source);
+        Assert.Contains("holdLock:tx.IsolationLevel==IsolationLevel.ReadCommitted",source);
+        Assert.Contains("includeGroups:true",charge);
+        Assert.Contains("actual.Count==1",charge);
+        Assert.Contains("StringComparison.Ordinal",charge);
+        var apply=source.IndexOf("var current=ReadCreation(conn,tx,creation.ContractId);",StringComparison.Ordinal);
+        var insert=source.IndexOf("SqlServerActs.ApplyCreate",apply,StringComparison.Ordinal);
+        var receipt=source.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",insert,StringComparison.Ordinal);
+        var terminal=source.IndexOf("allowOrdinaryInitialOnly:initialOnly",receipt,StringComparison.Ordinal);
+        var generated=source.IndexOf("VerifyProtectedCreatedId(",terminal,StringComparison.Ordinal);
+        Assert.True(apply>=0 && apply<insert && insert<receipt && receipt<terminal && terminal<generated);
+        Assert.Contains("current.Scope.Storage?.Initial,StringComparison.Ordinal",source);
     }
 
     [Fact]
