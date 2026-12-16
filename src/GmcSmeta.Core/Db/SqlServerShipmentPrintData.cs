@@ -13,7 +13,11 @@ public static class SqlServerShipmentPrintData
     public sealed record Line(string Document, string System, string Name, string Unit,
         decimal Quantity, string Note, bool IsSub);
     public sealed record Snapshot(string Number, DateTime Date, string ObjectName,
-        string Recipient, string IssuedBy, string Note, bool Fixed, IReadOnlyList<Line> Lines);
+        string Recipient, string IssuedBy, string Note, bool Fixed, IReadOnlyList<Line> Lines)
+    {
+        internal SqlWriteFeedCursor? ReadCursor { get; init; }
+        internal IReadOnlySet<string>? ReadKinds { get; init; }
+    }
 
     public static Snapshot Read(SqlConnection conn, long objectId, long shipmentId,
         string? expectedRevision = null)
@@ -41,15 +45,31 @@ public static class SqlServerShipmentPrintData
             throw new ArgumentException("Exact shipment and complete cursor required.");
         return SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
         {
-            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
             var snapshot = ReadCore(conn, objectId, expected.Id, tx, ct);
             if (snapshot.Number != expected.Number || snapshot.Date.Date != expected.Date.Date ||
                 snapshot.Recipient != expected.Recipient || snapshot.IssuedBy != expected.IssuedBy ||
                 snapshot.Note != expected.Note || snapshot.Fixed != expected.Fixed ||
                 snapshot.Lines.Count != expected.Lines)
                 throw new SqlWriteDependencyException("Ведомость изменилась. Обновите её перед выгрузкой.");
-            return snapshot;
+            return snapshot with
+            {
+                ReadCursor = cursor,
+                ReadKinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct)
+            };
         }, token);
+    }
+
+    internal static async Task RequireOwnedPrintCurrentAsync(string connectionString, string nonce,
+        SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds, CancellationToken token = default)
+    {
+        if (cursor is not { IsPartial: false } || kinds is null)
+            throw new SqlWriteDependencyException("Нет полного снимка экспорта ведомости.");
+        var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+            SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                probeCursor: cursor, probeKinds: kinds), token).ConfigureAwait(false);
+        if (!checkpoint.Unchanged || checkpoint.HistoryLost)
+            throw new SqlWriteDependencyException("Ведомость изменилась во время экспорта. Обновите её и повторите выгрузку.");
     }
 
     private static Snapshot ReadCore(SqlConnection conn, long objectId, long shipmentId,

@@ -1023,24 +1023,34 @@ public partial class ShipmentsPane : UserControl
         var revision = _revision;
         var nonce = _scopedNonce;
         var displayed = _objectSnapshot?.Cursor;
+        var basis = _objectSnapshot;
         if (nonce is not null && displayed is not { IsPartial: false }) return;
         var attachment = _attachmentGeneration;
         var load = _loadGeneration;
+        var visit = _receiptVisibilityGeneration;
+        var selection = _shipmentSelectionGeneration;
+        SqlServerShipmentPrintData.Snapshot? rendered = null;
         var name = "Ведомость № " + current.Number + " — " +
             CaptionText.Text.Replace("Выдача на объект: ", "");
         SqlServerShipmentPrintData.Snapshot ReadPrint()
         {
             if (nonce is not null)
-                return SqlServerShipmentPrintData.ReadOwnedOnWorker(_connectionString, nonce, _objectId, current, displayed!);
+                return rendered = SqlServerShipmentPrintData.ReadOwnedOnWorker(_connectionString, nonce, _objectId, current, displayed!);
             using var conn = SqlServerDatabase.Open(_connectionString);
             SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
             return SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision);
         }
 
+        Task RequireFresh(System.Threading.CancellationToken token) =>
+            SqlServerShipmentPrintData.RequireOwnedPrintCurrentAsync(_connectionString, nonce!,
+                rendered?.ReadCursor, rendered?.ReadKinds, token);
+
         bool CurrentExport() => ReadAdmissionCurrent && IsLoaded && IsVisible &&
             attachment == _attachmentGeneration && load == _loadGeneration &&
             Equals(Current, current) &&
             (nonce is null || !_needsReloadAfterAttach && !_building &&
+                visit == _receiptVisibilityGeneration && selection == _shipmentSelectionGeneration &&
+                ReferenceEquals(basis, _objectSnapshot) &&
                 ReferenceEquals(displayed, _objectSnapshot?.Cursor) &&
                 ReferenceEquals(displayed, _scopedShipmentCursor));
 
@@ -1053,9 +1063,11 @@ public partial class ShipmentsPane : UserControl
             Func<bool>? publishGuard = nonce is null ? null : CurrentExport;
             var saved = pdf
                 ? await ContractDocumentSave.PdfAsync(Window.GetWindow(this), name,
-                    () => ShipmentPdfForms.Create(ReadPrint()), isCurrent: publishGuard)
+                    () => ShipmentPdfForms.Create(ReadPrint()), isCurrent: publishGuard,
+                    requireFresh: nonce is null ? null : RequireFresh)
                 : await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), name,
-                    () => ShipmentExcelForms.Create(ReadPrint()), default, isCurrent: publishGuard);
+                    () => ShipmentExcelForms.Create(ReadPrint()), default, isCurrent: publishGuard,
+                    requireFresh: nonce is null ? null : RequireFresh);
             if (saved && CurrentExport())
                 MarkShipmentExported(current.Id);
         }
