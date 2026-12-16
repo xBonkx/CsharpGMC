@@ -52,9 +52,19 @@ public partial class EstimateView
         try
         {
             if (!Current()) return;
-            var revisions = nonce is not null
-                ? await SqlServerSpecUpdate.ReadOwnedHistoryAsync(connection, nonce, contract, displayed!, token)
-                : await Task.Run(() => SqlServerSpecUpdate.ReadHistory(connection, contract, token), token);
+            IReadOnlyList<SpecSqlHistory> revisions;
+            if (nonce is not null)
+            {
+                var floor = SqlFeedSnapshot.RequireRecoveryBasis(displayed, _scopedFeedCursor)!;
+                var result = await SqlServerSpecUpdate.ReadOwnedHistoryAsync(connection, nonce, contract, floor, token);
+                if (!Current()) return;
+                var latest = SqlFeedSnapshot.RequireRecoveryBasis(floor, _scopedFeedCursor)!;
+                if (!result.Cursor.IsCompletedContinuationOf(latest))
+                    throw new System.Data.DBConcurrencyException("Снимок истории спецификаций устарел. Повторите открытие.");
+                revisions = result.Rows;
+            }
+            else
+                revisions = await Task.Run(() => SqlServerSpecUpdate.ReadHistory(connection, contract, token), token);
             if (!Current()) return;
             new SpecUpdateHistoryWindow(window, revisions).ShowDialog();
         }
