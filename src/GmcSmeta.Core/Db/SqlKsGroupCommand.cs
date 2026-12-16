@@ -165,7 +165,13 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+        ApplyCore(conn,tx,intent,recordReceipt:false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+        ApplyCore(conn,tx,intent,recordReceipt:true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool recordReceipt)
     {
         RequireIntent(intent);
         var document=original.Scope.SelectedDocumentId;
@@ -178,8 +184,10 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
             : SqlServerKsInitialCosts.ApplyCorrection(conn,tx,current.AgreementId,document,current.Scope,firstKey!,correction!);
         if(error is not null) throw new SqlWriteDependencyException(error);
         var change=intent.Changes.Single();
-        // One legal readback proves both exact raw metadata and the
-        // canonical signed report projection.
+        var receipt=new SqlWriteReceipt(intent,[new(change.Target,change.Expected,change.Desired)]);
+        if(recordReceipt) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+        // Keep one legal readback, now after both business audit and journal.
+        // The metadata and signed projection must prove the provisional receipt.
         var after=SqlServerKsContractScope.Read(conn,document,32,transaction:tx,requireOverview:true);
         var storage=after.Storage ?? throw new InvalidDataException("Нет исходных данных КС-3 после записи.");
         var actual=SqlWriteValue.From(key==SqlServerKsExplicitGroups.Key(current.AgreementId) ? storage.Ledger :
@@ -207,6 +215,6 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
             !current.Scope.Acts.Select(Raw).OrderBy(a=>a.Id).SequenceEqual(after.Acts.Select(Raw).OrderBy(a=>a.Id)) ||
             !current.Scope.Documents.SequenceEqual(after.Documents))
             throw new InvalidDataException("Изменились исходные КС-2 или документы при записи КС-3.");
-        return new(intent,[new(change.Target,change.Expected,actual)]);
+        return receipt;
     }
 }
