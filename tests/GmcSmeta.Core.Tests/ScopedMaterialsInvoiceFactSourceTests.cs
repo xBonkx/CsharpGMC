@@ -121,7 +121,7 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
     }
 
     [Fact]
-    public void InvoiceFactClearRetainsSingleShownOwnerAcrossMenuAndConfirmation()
+    public void InvoiceFactClearRetainsOneShownRowOrGroupAcrossMenuAndConfirmation()
     {
         var grid = Source("App/EstimateView.Materials.cs");
         var clear = grid[grid.IndexOf("private void MaterialsGrid_ContextMenuOpening", StringComparison.Ordinal)..
@@ -130,7 +130,11 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Contains("invoiceClearCurrent?.Invoke() != false", clear);
         Assert.Contains("ReferenceEquals(basis, _scopedMaterialsInvoiceFact)", clear);
         Assert.Contains("ReferenceEquals(basis.Cursor, _scopedMaterialsCursor)", clear);
-        Assert.Contains("field == \"cost_price\" && (ids.Length != 1 || rows.Length != 1)", grid);
+        Assert.Contains("field == \"cost_price\" && rows.Length != 1", grid);
+        Assert.DoesNotContain("field == \"cost_price\" && (ids.Length != 1", grid);
+        Assert.Contains("ScopedMaterialsTargets(row, field) is not { } exact", grid);
+        Assert.Contains("targets.SetEquals(ids)", grid);
+        Assert.Contains("selection.Where(row => row.IsGroup).ToArray()", grid);
         Assert.Contains("MessageBoxResult.No", clear);
         Assert.Contains("invoiceContextCurrent?.Invoke() == false", clear);
         Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", clear);

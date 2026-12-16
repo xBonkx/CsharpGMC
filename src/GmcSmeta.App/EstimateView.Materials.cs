@@ -391,7 +391,8 @@ public partial class EstimateView
             return null;
         var rows = (column is null ? GridSelectionScope.Rows(MaterialsGrid) :
             GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
-        if (rows.Length == 0 || field == "cost_price" && (ids.Length != 1 || rows.Length != 1)) return null;
+        // Invoice fact accepts one selected row, which can represent a complete same-group.
+        if (rows.Length == 0 || field == "cost_price" && rows.Length != 1) return null;
         var targets = new HashSet<long>();
         foreach (var row in rows)
         {

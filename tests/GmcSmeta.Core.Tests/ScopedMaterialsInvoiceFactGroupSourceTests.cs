@@ -73,6 +73,31 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Equal(0d, undo.Intent.Changes[1].Desired.Value);
     }
 
+    [Fact]
+    public void ClearingWholeGroupPreservesExactZeroAndNullAcrossUndoAndRedo()
+    {
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var group = Guid.NewGuid();
+        var command = SqlProcurementFieldCommand.CreateOwnedMaterialInvoiceFactGroup(Guid.NewGuid().ToString("N"),
+            [NativeFact(41, 90, 0d, epoch), NativeFact(42, 85, null, epoch)],
+            Guid.NewGuid(), session, "", ("Фланец", "шт"), group);
+        Assert.All(command.Intent.Changes, change => Assert.Null(change.Desired.Value));
+
+        SqlWriteExecutionResult Confirm(SqlProcurementFieldCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(action.Intent, action.Intent.Changes.Select(change =>
+                new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired))));
+        var undo = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        Assert.All(undo.Intent.Changes, change => Assert.Null(change.Expected.Value));
+        Assert.Null(undo.Intent.Changes[0].Desired.Value);
+        Assert.Equal(0d, undo.Intent.Changes[1].Desired.Value);
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.Equal(group, redo.Intent.AtomicGroupId);
+        Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+        var membership = Assert.Single(command.Intent.Expectations, item => item.Target.Field == "display_group");
+        Assert.Contains(membership, redo.Intent.Expectations);
+    }
+
     private static SqlProcurementFieldOriginal NativeFact(long position, long procurement, double? value, Guid epoch)
     {
         // Substitute only the SqlDataReader-backed baseline; exercise the real
