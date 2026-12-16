@@ -122,10 +122,10 @@ internal static class SqlR66OwnedPairedNote
         long[] manualDocs = [];
         if (strictFullAccess)
         {
-            manualDocs = Enumerable.Range(0, 2).Select(i =>
+            manualDocs = Enumerable.Range(0, 3).Select(i =>
             {
                 var obj = SqlServerWorkspace.CreateObject(cs,
-                    new ObjectProperties(i == 0 ? "S01: договор и КС" : "S01: договор и этапы"),
+                    new ObjectProperties(i == 0 ? "S01: договор и КС" : i == 1 ? "S01: договор и этапы" : "S01: КП и распределение этапов"),
                     SqlServerDatabase.Revision(seed));
                 var doc = SqlServerWorkspace.CreateEmptyContract(cs, obj,
                     new("kp", "S01-DIAG-" + (i + 1), "16.12.2026", "Вентиляция и монтаж", null, null),
@@ -212,7 +212,7 @@ internal static class SqlR66OwnedPairedNote
     // columns. This is data preparation before guards, not a bypass for functional operations.
     private static void SeedStrictManualDocuments(SqlConnection connection, SqlTransaction tx, long[] docs)
     {
-        if (docs.Length != 2 || docs[0] == docs[1]) throw new InvalidOperationException("Exact manual fixture identities required.");
+        if (docs.Length != 3 || docs.Distinct().Count() != 3) throw new InvalidOperationException("Exact manual fixture identities required.");
         using var command = new SqlCommand("""
             INSERT dbo.agreements(object_id,number,subject)
                 SELECT object_id,number,N'Синтетический договор' FROM dbo.contracts WHERE id IN (@ks,@main);
@@ -249,9 +249,38 @@ internal static class SqlR66OwnedPairedNote
             INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
                 SELECT @stageSystem,name,qty/2,price,work_price,[order],id FROM dbo.positions WHERE system_id=@sourceSystem;
             IF @@ROWCOUNT<>3 THROW 51007,'Missing manual stage rows',1;
+            -- Full independent KP: the owned allocation screen requires a KP
+            -- parent without a legal agreement, not the legal contract above.
+            DECLARE @kpObject bigint=(SELECT object_id FROM dbo.contracts WHERE id=@kp);
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,stage_of,stage_no,stage_sum)
+                VALUES(@kpObject,N'kp',N'Этап КП 1',N'',N'',N'',22,0,0,N'',N'',1,
+                SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',NULL,N'',@kp,1,NULL);
+            DECLARE @kpStage bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            DECLARE @kpSystem bigint=(SELECT id FROM dbo.systems WHERE contract_id=@kp);
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                VALUES(@kpStage,N'Вентиляция',0,N'',N'',@kpSystem);
+            DECLARE @kpStageSystem bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
+                SELECT @kpStageSystem,name,qty/2,price,work_price,[order],id FROM dbo.positions WHERE system_id=@kpSystem;
+            IF @@ROWCOUNT<>3 THROW 51007,'Missing KP stage allocations',1;
+            DECLARE @ksObject bigint=(SELECT object_id FROM dbo.contracts WHERE id=@ks);
+            INSERT dbo.shipments(object_id,number,[date],recipient,issued_by)
+                VALUES(@ksObject,N'S01-ISSUE-1',CONVERT(date,'20261216'),N'Тестовый монтажник',N'Тестовый кладовщик');
+            DECLARE @shipment bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.shipment_lines(shipment_id,position_id,qty)
+                SELECT @shipment,p.id,1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@ks;
+            IF @@ROWCOUNT<>3 THROW 51007,'Missing diagnostic shipment lines',1;
+            INSERT dbo.movements(position_id,kind,[date],qty,doc)
+                SELECT p.id,N'in',CONVERT(date,'20261215'),p.qty,N'S01-RECEIPT-1'
+                FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@ks;
+            IF @@ROWCOUNT<>3 THROW 51007,'Missing diagnostic receipt movements',1;
             """, connection, tx);
         command.Parameters.Add("@ks", SqlDbType.BigInt).Value = docs[0];
         command.Parameters.Add("@main", SqlDbType.BigInt).Value = docs[1];
+        command.Parameters.Add("@kp", SqlDbType.BigInt).Value = docs[2];
         command.ExecuteNonQuery();
     }
 
