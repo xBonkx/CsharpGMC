@@ -1,0 +1,56 @@
+{
+  "Status": "PASS",
+  "Documents": 2,
+  "RowsPerDocument": 2500,
+  "Phases": [
+    "estimate",
+    "materials",
+    "summary",
+    "totals"
+  ],
+  "Blocked": 0,
+  "Failures": 0,
+  "DifferentialProjectionHashes": [
+    {
+      "Document": 1,
+      "Phase": "estimate",
+      "Hash": "901D352DB2777C7D4947DF525AC66DAE54AB02AB72C8D409300A6EAA5BB355C4"
+    },
+    {
+      "Document": 1,
+      "Phase": "materials",
+      "Hash": "53C43C8A5669CF1710ABD083CEA7D9990467418D8C8E8C2C51A163BF2E0CC038"
+    },
+    {
+      "Document": 1,
+      "Phase": "summary",
+      "Hash": "4F47DD3269BA22FD0BF016712B742B35F95EB6E70CEBE07BE9B3AED1FB78E5D9"
+    },
+    {
+      "Document": 1,
+      "Phase": "totals",
+      "Hash": "60E67AB0EA8812DEB169DA25D41774EFCDB6695F91EFF01D86F3E5E29E01D909"
+    },
+    {
+      "Document": 2,
+      "Phase": "estimate",
+      "Hash": "5A6A60F1CDB67A9C36E974DB13B311F46AD0007C43EFAB940216D7416724DB60"
+    },
+    {
+      "Document": 2,
+      "Phase": "materials",
+      "Hash": "FF84ADFE4F42EAF65B82EBAD82FCFDCBB8917AF9D74144B162DEC655F380B437"
+    },
+    {
+      "Document": 2,
+      "Phase": "summary",
+      "Hash": "82E5A54C9EB8D806681E48CFC49EA81F1CC1FFD6153E0B2969A6AD11F10740BD"
+    },
+    {
+      "Document": 2,
+      "Phase": "totals",
+      "Hash": "60E67AB0EA8812DEB169DA25D41774EFCDB6695F91EFF01D86F3E5E29E01D909"
+    }
+  ],
+  "Scope": "Read-only owned SQL readers; not WPF, writer, or whole-program acceptance"
+}
