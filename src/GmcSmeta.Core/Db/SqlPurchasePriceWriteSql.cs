@@ -52,11 +52,13 @@ internal static class SqlPurchasePriceWriteSql
         if (edits.Any(edit => (edit.Original.MarkupCost is not null) != markup) ||
             markup && field != SqlPositionNumericField.WorkSell)
             throw new ArgumentException("Exact homogeneous markup cost evidence required.");
+        var estimatePriceLike = field == SqlPositionNumericField.PurchasePrice &&
+            terminalGroup?.Mode == SqlCostGroupMode.EstimateCatalog && edits[0].Original.Identity.Schema32Fixture;
         if (terminalGroup is not null && (!logicalKey ||
-            !markup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
+            !markup && !estimatePriceLike && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
             !(field == SqlPositionNumericField.WorkCost && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
-        if (recordTerminalGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
+        if (recordTerminalGroup && !estimatePriceLike && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
             !(field == SqlPositionNumericField.WorkCost && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
             throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
@@ -140,8 +142,8 @@ internal static class SqlPurchasePriceWriteSql
         sql.AppendLine(";");
         // Only this journal-owning path needs to replay the bounded input
         // parameters in a later batch; the original OUTPUT proof stays in place.
-        var verifyUnchangedSummary = recordTerminalGroup && terminalGroup?.IsOwnedSummarySupplierWorkCost == true;
-        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary) ? sql.ToString() : null;
+        var verifyUnchanged = recordTerminalGroup && (estimatePriceLike || terminalGroup?.IsOwnedSummarySupplierWorkCost == true);
+        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchanged) ? sql.ToString() : null;
         if (changedCount > 0)
         {
             sql.Append("UPDATE p SET [").Append(column).Append("]=r.ap")
@@ -205,10 +207,9 @@ internal static class SqlPurchasePriceWriteSql
         else if (componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.CostTextReceiptEligibility);
         sql.AppendLine(" ORDER BY a.id;");
-        // A grouped markup or owned Materials price edit must retain its full membership after
-        // business and audit triggers. Reuse the preflight query/decoder as a
-        // second result in this batch, rather than a new SQL round trip.
-        var verifyTerminalGroup = terminalGroup is not null && changedCount > 0 || verifyUnchangedSummary;
+        // Reuse the existing membership decoder after the last write. For
+        // journal-owning routes, this query belongs in the post-journal batch.
+        var verifyTerminalGroup = terminalGroup is not null && changedCount > 0 || verifyUnchanged;
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));

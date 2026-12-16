@@ -88,7 +88,12 @@ internal static class SqlSchema32NumericChecks
             using var trigger=new SqlCommand(triggerSql,faultConn,fault);
             trigger.ExecuteNonQuery();
             var refused=false;
-            try { _=adapter.Apply(faultConn,fault,intent); }
+            try
+            {
+                _=adapter is SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true } purchase
+                    ? purchase.ApplyAndRecordOwnedPurchaseGroup(faultConn,fault,intent)
+                    : adapter.Apply(faultConn,fault,intent);
+            }
             catch(Exception ex) when(expected(ex)) { refused=true; }
             finally { fault.Rollback(); }
             Check(refused,"Cell adapter accepted post-trigger values.");
@@ -356,12 +361,32 @@ internal static class SqlSchema32NumericChecks
             Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"40+46");
             Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
         }
+        void RejectPriceLikeJournalMembership(SqlPurchasePriceKeyCommand edit)
+        {
+            // Join a fourth pre-existing ordinary root without changing any
+            // target row. Only the complete post-journal membership can see it.
+            RejectPostTrigger(edit.Intent,edit,FormattableString.Invariant($"""
+                CREATE TRIGGER dbo.s1_fixture_price_like_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE p SET name=s.name,unit=s.unit
+                    FROM dbo.positions p CROSS JOIN dbo.positions s
+                    WHERE p.id={id} AND s.id={kpIds[0]}
+                        AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{edit.Intent.OperationId:D}');
+                END;
+                """), ex=>ex is SqlWriteDependencyException && ex.Message=="Displayed cost group membership changed.");
+        }
+        RejectPriceLikeJournalMembership(priceLike);
+        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
         var priceAck=Applied(priceLike);
+        Check(!priceAck.AlreadyRecorded,"Faulted price-like transfer left a durable receipt.");
         Value(kpIds[0],SqlPositionNumericField.PurchasePrice,86d,"43*2");
         Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"40+46");
         Value(kpIds[2],SqlPositionNumericField.PurchasePrice,86d);
         Check(priceAck.Receipt!.Changes.Count(c=>!c.Before.Equals(c.After))==2,"Price-like modified a witness.");
         var inversePrice=priceLike.CreateInverse(session,priceAck,Guid.NewGuid());
+        RejectPriceLikeJournalMembership(inversePrice);
+        Value(kpIds[2],SqlPositionNumericField.PurchasePrice,86d);
         var peerWitness=Make(Read(kpIds[1],SqlPositionNumericField.PurchasePrice),"87",peer);
         var peerAck=Applied(peerWitness);
         Check(Execute(inversePrice).State==SqlWriteExecutionState.Rejected,"Price-like inverse ignored peer witness.");
