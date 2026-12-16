@@ -13,19 +13,24 @@ public sealed class SqlLargePasteTerminalTests
         Assert.NotNull(root);
         var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerPaste.cs"));
         var start=source.IndexOf("public static SaveResult PastePositions",StringComparison.Ordinal);
-        var finish=source.IndexOf("private static IReadOnlyList<long> ReadPastedRowsAtBoundary",StringComparison.Ordinal);
+        var applyStart=source.IndexOf("private static void ApplyPastedPositionsAt(",StringComparison.Ordinal);
+        var finish=source.IndexOf("internal static IReadOnlyList<long> ReadPastedRowsAtBoundary",StringComparison.Ordinal);
         Assert.True(start>=0 && finish>start,"Large paste needs a terminal native ID proof, not early OUTPUT alone.");
-        var route=source[start..finish];
-        var audit=route.IndexOf("LogSectionChange(conn, tx",StringComparison.Ordinal);
+        Assert.True(applyStart>start && applyStart<finish);
+        var route=source[start..applyStart];
+        var dml=source[applyStart..finish];
+        var apply=route.IndexOf("ApplyPastedPositionsAt(conn, tx",StringComparison.Ordinal);
+        var audit=dml.IndexOf("LogSectionChange(conn, tx",StringComparison.Ordinal);
         var revision=route.IndexOf("BumpPositionRevision(conn, tx)",StringComparison.Ordinal);
         var baseline=route.IndexOf("DocumentWriteReceipt(conn, tx",StringComparison.Ordinal);
         var proof=route.IndexOf("ReadPastedRowsAtBoundary(conn, tx",StringComparison.Ordinal);
         var commit=route.IndexOf("tx.Commit()",StringComparison.Ordinal);
-        Assert.True(audit>=0 && revision>audit && baseline>revision && proof>baseline && commit>proof);
-        Assert.Contains("new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx)",route);
-        Assert.Contains("SqlDmlCount.Execute(insert) != rows.Count",route);
-        Assert.Contains("CREATE TABLE #paste_made (idx INT PRIMARY KEY, id BIGINT NOT NULL, catalog_id BIGINT NOT NULL)",route);
-        Assert.Contains("OUTPUT INSERTED.[order], INSERTED.id, INSERTED.catalog_item_id INTO #paste_made",route);
+        Assert.True(audit>=0 && apply>=0 && revision>apply && baseline>revision && proof>baseline && commit>proof);
+        Assert.True(dml.IndexOf("SqlDmlCount.Execute(insert)",StringComparison.Ordinal)<audit);
+        Assert.Contains("new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx)",dml);
+        Assert.Contains("SqlDmlCount.Execute(insert) != rows.Count",dml);
+        Assert.Contains("CREATE TABLE #paste_made (idx INT PRIMARY KEY, id BIGINT NOT NULL, catalog_id BIGINT NOT NULL)",dml);
+        Assert.Contains("OUTPUT INSERTED.[order], INSERTED.id, INSERTED.catalog_item_id INTO #paste_made",dml);
         Assert.DoesNotContain("ReadBatchInsertedIds",route);
         var terminal=source[finish..];
         // Identity-only verification lets AFTER triggers silently change pasted values.
@@ -47,6 +52,30 @@ public sealed class SqlLargePasteTerminalTests
         Assert.True(terminal.IndexOf("ORDER BY expected.idx;",StringComparison.Ordinal)>=0 &&
             terminal.IndexOf("DROP TABLE #paste_rows; DROP TABLE #paste_made;",StringComparison.Ordinal)>
             terminal.IndexOf("ORDER BY expected.idx;",StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ExistingPasteDmlCanBeRunInsideOneCallerOwnedTransaction()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerPaste.cs"));
+        var begin=source.IndexOf("private static void ApplyPastedPositionsAt(",StringComparison.Ordinal);
+        var end=source.IndexOf("internal static IReadOnlyList<long> ReadPastedRowsAtBoundary",StringComparison.Ordinal);
+        Assert.True(begin>=0 && end>begin,"The scoped writer needs the existing DML as a caller-owned core.");
+        var legacy=source[source.IndexOf("public static SaveResult PastePositions",StringComparison.Ordinal)..begin];
+        var apply=legacy.IndexOf("ApplyPastedPositionsAt(conn, tx",StringComparison.Ordinal);
+        var bump=legacy.IndexOf("BumpPositionRevision(conn, tx)",StringComparison.Ordinal);
+        var confirm=legacy.IndexOf("ReadPastedRowsAtBoundary(conn, tx",StringComparison.Ordinal);
+        var commit=legacy.IndexOf("tx.Commit()",StringComparison.Ordinal);
+        Assert.True(apply>=0 && bump>apply && confirm>bump && commit>confirm);
+        var core=source[begin..end];
+        Assert.Contains("SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx)",core);
+        Assert.Contains("LogSectionChange(conn, tx",core);
+        Assert.DoesNotContain("BeginTransaction",core);
+        Assert.DoesNotContain("BumpPositionRevision",core);
+        Assert.DoesNotContain("tx.Commit()",core);
     }
 
     [Theory]
