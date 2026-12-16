@@ -516,6 +516,18 @@ public static partial class SqlServerWorkspace
             throw new ArgumentException("Исходный договор не найден в этом объекте.");
     }
 
+    // Preserve the legacy dialog's explicit decimal rate, the native rate
+    // of a newly selected company when no explicit rate was submitted, and
+    // the existing fallback for clear, same-company, or missing directory rate.
+    internal static double ResolveContractCompanyVat(long? oldCompany, long? company, double oldVat,
+        decimal? submittedVat, Func<long, double?> readCompanyVat)
+    {
+        var vat = (double)(submittedVat ?? (decimal)oldVat);
+        return submittedVat is null && company != oldCompany &&
+            company is long selected && readCompanyVat(selected) is double native
+            ? native : vat;
+    }
+
     private static double? CompanyVat(SqlConnection conn, SqlTransaction tx, long companyId)
     {
         using var cmd = new SqlCommand(
@@ -813,11 +825,8 @@ public static partial class SqlServerWorkspace
         Compare("company_id", old.CompanyId, value.CompanyId);
         Compare("base_contract_id", old.BaseContractId, value.BaseContractId);
 
-        // НДС: явно заданный — как есть; при смене организации — по организации, как в диалоге Python.
-        var vat = (double)(value.VatRate ?? (decimal)old.VatRate);
-        if (value.VatRate is null && value.CompanyId != old.CompanyId &&
-            value.CompanyId is long newCompany && CompanyVat(conn, tx, newCompany) is double companyVat)
-            vat = companyVat;
+        var vat = ResolveContractCompanyVat(old.CompanyId, value.CompanyId, old.VatRate, value.VatRate,
+            newCompany => CompanyVat(conn, tx, newCompany));
         Compare("vat_rate", old.VatRate, vat);
 
         Compare("note", old.Note, value.Note);

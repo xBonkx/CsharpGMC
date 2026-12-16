@@ -17,6 +17,52 @@ public sealed class SqlContractHeaderCommandTests
         Command.Create(Guid.NewGuid().ToString("N"), basis, properties, Guid.NewGuid(), Guid.NewGuid());
 
     [Fact]
+    public void LegacyCompanyChangeUsesSharedVatPolicyBeforeComparingNativeVat()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string path = "src/GmcSmeta.Core/Db/SqlServerWorkspace.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, path));
+        var edit = source.IndexOf("private static bool ApplyContractProperties", StringComparison.Ordinal);
+        var resolve = source.IndexOf("ResolveContractCompanyVat(old.CompanyId, value.CompanyId, old.VatRate, value.VatRate", edit, StringComparison.Ordinal);
+        var compare = source.IndexOf("Compare(\"vat_rate\", old.VatRate, vat)", edit, StringComparison.Ordinal);
+        Assert.True(edit >= 0 && resolve > edit && compare > resolve, "Contract properties must reuse the exact company VAT policy.");
+    }
+
+    [Fact]
+    public void CompanyVatPolicyHonorsExplicitRateWithoutQueryingTheDirectory()
+    {
+        foreach (long? company in new long?[] { null, 1, 2 })
+            Assert.Equal(17.347, SqlServerWorkspace.ResolveContractCompanyVat(1, company, 20.000125,
+                17.347m, _ => throw new InvalidOperationException("Explicit rate must not query the directory.")));
+    }
+
+    [Fact]
+    public void CompanyVatPolicyKeepsNativeSelectedRateIncludingZero()
+    {
+        var native = Math.BitIncrement(20d);
+        var read = new List<long>();
+        double? Rate(long id) { read.Add(id); return id == 2 ? native : 0d; }
+        Assert.Equal(BitConverter.DoubleToInt64Bits(native), BitConverter.DoubleToInt64Bits(
+            SqlServerWorkspace.ResolveContractCompanyVat(1, 2, 19.125, null, Rate)));
+        Assert.Equal(0d, SqlServerWorkspace.ResolveContractCompanyVat(1, 3, 19.125, null, Rate));
+        Assert.Equal(new long[] { 2, 3 }, read);
+    }
+
+    [Fact]
+    public void CompanyVatPolicyKeepsOldValueOnClearSameCompanyOrMissingRate()
+    {
+        const double original = 20.000125;
+        var calls = 0;
+        double? Missing(long id) { Assert.Equal(2L, id); calls++; return null; }
+        foreach (long? selection in new long?[] { null, 1, 2 })
+            Assert.Equal((double)(decimal)original,
+                SqlServerWorkspace.ResolveContractCompanyVat(1, selection, original, null, Missing));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public void Main_number_change_alone_reprojects_linked_and_unlinked_supplements_and_opening_key()
     {
         SqlServerKsContractScope.Document Doc(long id, string kind, string number, long? owner = null)
