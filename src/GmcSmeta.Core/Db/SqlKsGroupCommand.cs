@@ -57,9 +57,9 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
         })));
     }
 
-    internal static Original Read(SqlConnection conn,SqlTransaction tx,long document,CancellationToken token=default)
+    private static (Guid Epoch,long AgreementId,string AgreementVersion) ReadIdentity(
+        SqlConnection conn,SqlTransaction tx,long document,CancellationToken token=default)
     {
-        SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,document,token);
         using var cmd=new SqlCommand("SELECT pm.epoch,g.id,CONVERT(varchar(16),g.row_version,2) "+
             "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id "+
             "JOIN dbo.agreements g ON g.id=c.agreement_id AND g.object_id=c.object_id "+
@@ -75,6 +75,13 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
             epoch=reader.GetGuid(0); agreement=SqlInteger.ReadInt64(reader,1); version=reader.GetString(2);
             if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Неоднозначная принадлежность КС.");
         }
+        return (epoch,agreement,version);
+    }
+
+    internal static Original Read(SqlConnection conn,SqlTransaction tx,long document,CancellationToken token=default)
+    {
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,document,token);
+        var (epoch,agreement,version)=ReadIdentity(conn,tx,document,token);
         var legal=SqlServerKsContractScope.Read(conn,document,32,token,tx,requireOverview:true);
         if(legal.LegalAgreementId!=agreement || legal.Storage is not { } storage)
             throw new SqlWriteDependencyException("Изменился договор КС.");
@@ -203,6 +210,11 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
             var projected=KsWorkspaceProjection.Build(after.Acts).SingleOrDefault(g=>g.Key==expectedGroup);
             if(projected is null || !projected.Acts.Select(a=>a.Id).SequenceEqual(group.Members.Select(a=>a.Id)))
                 throw new InvalidDataException("Порядок КС-2 не подтверждён в итоговой проекции.");
+            // Overview omits the native stage flags, object archive and
+            // protocol epoch. Reuse keyed admission, not the financial read.
+            var (epoch,agreement,_)=ReadIdentity(conn,tx,document);
+            if((epoch,agreement)!=(current.Epoch,current.AgreementId))
+                throw new SqlWriteDependencyException("Изменился владелец порядка КС-2.");
         }
         KsExplicitGroups.RequireSignedHistoryUnchanged(current.Scope,after);
         static SqlServerActs.ActInfo Raw(SqlServerActs.ActInfo a)=>a with

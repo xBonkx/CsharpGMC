@@ -22,6 +22,10 @@ public sealed class KsSelectedGroupPreviewTests
         Assert.True(mutation >= 0 && mutation < journal && journal < proof);
         Assert.Contains("KsExplicitGroups.RequireSignedHistoryUnchanged(current.Scope,after)", group);
         Assert.Contains("!change.Desired.Equals(actual)", group);
+        var order = group.IndexOf("if(group is { Field: \"ks3_act_order\" })", StringComparison.Ordinal);
+        var terminalOwner = group.IndexOf("ReadIdentity(conn,tx,document)", order, StringComparison.Ordinal);
+        Assert.True(order > journal && terminalOwner > order);
+        Assert.Contains("(current.Epoch,current.AgreementId)", group[order..]);
     }
 
     private static SqlServerKsContractScope.Scope Scope()
