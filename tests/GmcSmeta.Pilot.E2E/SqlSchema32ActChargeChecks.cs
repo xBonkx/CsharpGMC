@@ -2539,7 +2539,7 @@ internal static class SqlSchema32ActChargeChecks
                     // Adjusted special full-rest must reuse the exact same
                     // quantity/charge transaction even if its linked extra
                     // reaches zero while closing an ordinary source.
-                    foreach(var mode in new[]{"sum","percent","systems"})
+                    foreach(var restMode in new[]{"sum","percent","systems"})
                     {
                         tx.Save("r04_adjusted_rest");
                         using(var seedRest=new SqlCommand("""
@@ -2552,7 +2552,7 @@ internal static class SqlSchema32ActChargeChecks
                             UPDATE dbo.act_lines SET qty=2,qty_formula=@formula WHERE act_id=@act AND position_id=@extra;
                             """,conn,tx))
                         {
-                            seedRest.Parameters.Add("@mode",SqlDbType.NVarChar,16).Value=mode;
+                            seedRest.Parameters.Add("@mode",SqlDbType.NVarChar,16).Value=restMode;
                             seedRest.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
                             seedRest.Parameters.Add("@act",SqlDbType.BigInt).Value=historyIds[1];
                             seedRest.Parameters.Add("@root",SqlDbType.BigInt).Value=anchor.Id;
@@ -2560,30 +2560,30 @@ internal static class SqlSchema32ActChargeChecks
                             seedRest.Parameters.Add("@formula",SqlDbType.NVarChar,1024).Value=$"4-@{anchor.Id}*4";
                             seedRest.ExecuteNonQuery();
                         }
-                        var graph=SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
+                        var restGraph=SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
                             [anchor.Id],fullFormulaScope:true,extraTargets:[historyIds[3]],expectedGrossAdjustmentCents:137);
-                        var (totals,_)=GmcSmeta.Core.Domain.Totals.ReadOneWithRules(conn,checked((int)historyIds[0]),default,tx,32);
-                        var acts=SqlServerActs.ActsOfVersion(conn,historyIds[0],tx,32);
-                        var charges=SqlActChargeOriginal.ReadEditable(conn,tx,historyIds[0],historyIds[1],
+                        var (restTotals,_)=GmcSmeta.Core.Domain.Totals.ReadOneWithRules(conn,checked((int)historyIds[0]),default,tx,32);
+                        var restActs=SqlServerActs.ActsOfVersion(conn,historyIds[0],tx,32);
+                        var restCharges=SqlActChargeOriginal.ReadEditable(conn,tx,historyIds[0],historyIds[1],
                             Enum.GetValues<SqlActChargeField>(),expectedGrossAdjustmentCents:137);
-                        var balance=SqlActQuantityCommand.CaptureFullRest(graph,totals!,acts,charges);
-                        var rest=SqlActQuantityCommand.CreateFullRestOwnedSchema32(nonce,graph,balance,
+                        var restBalance=SqlActQuantityCommand.CaptureFullRest(restGraph,restTotals!,restActs,restCharges);
+                        var adjustedRest=SqlActQuantityCommand.CreateFullRestOwnedSchema32(nonce,restGraph,restBalance,
                             Guid.NewGuid(),session,Guid.NewGuid());
-                        var prepared=SqlWriteExecutor.Prepare(rest.Intent,rest);
-                        Check(rest.IsStructural && rest.RequiresTerminalGraph &&
-                            SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                        var restPrepared=SqlWriteExecutor.Prepare(adjustedRest.Intent,adjustedRest);
+                        Check(adjustedRest.IsStructural && adjustedRest.RequiresTerminalGraph &&
+                            SqlWritePreparation.Read(conn,tx,restPrepared.ExecutionScope,restPrepared.Intent,
                                 admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
                             "Adjusted special full-rest did not admit its exact structural graph.");
-                        var result=rest.ApplyAndRecord(conn,tx,rest.Intent);
+                        var restResult=adjustedRest.ApplyAndRecord(conn,tx,adjustedRest.Intent);
                         var restAfter=SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
                             [anchor.Id],fullFormulaScope:true,expectedGrossAdjustmentCents:137);
                         Check(restAfter.Rows.Single().Quantity.Equals(SqlWriteValue.From(1d)) &&
-                            restAfter.FixedExtras.Count==0 && restAfter.Header.Identity.SameNative(graph.Header.Identity) &&
-                            restAfter.SpecialWork==graph.SpecialWork &&
-                            result.Changes.Any(change=>change.Target.Id==historyIds[3] &&
+                            restAfter.FixedExtras.Count==0 && restAfter.Header.Identity.SameNative(restGraph.Header.Identity) &&
+                            restAfter.SpecialWork==restGraph.SpecialWork &&
+                            restResult.Changes.Any(change=>change.Target.Id==historyIds[3] &&
                                 change.Target.Entity==SqlWriteEntity.Position && change.Target.Field=="extra_exists" &&
                                 change.After.Equals(SqlWriteValue.From(false))) &&
-                            result.Changes.All(change=>rest.Intent.Changes.Any(expected=>
+                            restResult.Changes.All(change=>adjustedRest.Intent.Changes.Any(expected=>
                                 expected.Target==change.Target && expected.Desired.Equals(change.After))),
                             "Adjusted special full-rest lost the exact native cascade or charge receipt.");
                         tx.Rollback("r04_adjusted_rest");
