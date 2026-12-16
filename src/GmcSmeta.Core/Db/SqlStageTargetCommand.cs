@@ -181,7 +181,8 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         expectedStage = wanted.Money.Stages.Single(s => s.Id == h.StageId);
         if (expectedStage.Target.Value is not null ||
             expectedStage.Mode.Value is not ("sum" or "pos" or "percent" or "systems") ||
-            !finance.Systems.Select(s => (s.Id, s.Name)).SequenceEqual(prior.Systems.Select(s => (s.Id, s.Name))))
+            !finance.Systems.Select(s => (s.Id, s.Name, s.SourceSystemId))
+                .SequenceEqual(prior.Systems.Select(s => (s.Id, s.Name, s.SourceSystemId))))
             throw new InvalidOperationException("Не подтверждён исходный состав систем или режим этапа.");
         if (inverse.Changes.Any(c => c.Target.Entity == SqlWriteEntity.System))
         {
@@ -748,9 +749,17 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         var stage = current.Stages.Single(s => s.Id == h.StageId);
         if (refreshParent)
             RequireCanonicalParentMoney(conn, tx, h.FullId, current, token);
-        var systems = Intent.Changes.Any(c => c.Target.Entity == SqlWriteEntity.System)
-            ? SqlServerStages.ReadNativeStageSystems(conn, tx, h.StageId, token, limit: MaxSystems)
-                .ToDictionary(s => s.Id, s => s.Amount) : null;
+        Dictionary<long, SqlWriteValue>? systems = null;
+        if (Intent.Changes.Any(c => c.Target.Entity == SqlWriteEntity.System))
+        {
+            var expectedSystems = (confirmedReadback?.Finance ?? original.Finance)?.Systems
+                ?? throw new SqlWriteDependencyException("Нет исходных связей систем этапа.");
+            var readSystems = SqlServerStages.ReadNativeStageSystems(conn, tx, h.StageId, token, limit: MaxSystems);
+            if (!readSystems.Select(s => (s.Id, s.SourceSystemId))
+                .SequenceEqual(expectedSystems.Select(s => (s.Id, s.SourceSystemId))))
+                throw new SqlWriteDependencyException("Связи систем этапа изменились.");
+            systems = readSystems.ToDictionary(s => s.Id, s => s.Amount);
+        }
         var transport = transportPart?.ReadStageTransportPostimage(conn, tx, token).Articles;
         return Intent.Changes.ToDictionary(c => c.Target, c => c.Target.Entity == SqlWriteEntity.System
             ? systems!.GetValueOrDefault(c.Target.Id) ?? throw new SqlWriteDependencyException("Система этапа исчезла.")

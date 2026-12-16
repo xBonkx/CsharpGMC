@@ -52,7 +52,7 @@ public sealed class WorkspaceDestructiveScopeSourceTests
         Assert.Contains("TrashRestoreSafety.ValidateSnapshot", trash);
         var write = Source("GmcSmeta.Core/Db/SqlServerWorkspace.cs");
         Assert.Contains("!ReadDeletionDocumentIds(conn, tx, objectId).SequenceEqual(expectedDocuments.OrderBy(id => id))", write);
-        Assert.Contains("SqlServerTrash.KeepContract(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard)", write);
+        Assert.Contains("SqlServerTrash.KeepContractWithPayload(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard)", write);
         Assert.Contains("RequireSingleDeletion(conn, tx, \"objects\", objectId)", write);
         Assert.Contains("RequireSingleDeletion(conn, tx, \"contracts\", contractId)", write);
     }

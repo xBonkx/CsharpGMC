@@ -209,7 +209,7 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("signedInSnapshot ?? HasSignedStage(conn, tx, fullId)", money);
         Assert.Contains("ReadNativeStageSystems(conn, null, stageId)", money);
         var scoped = Source("SqlStageTargetCommand.cs");
-        Assert.Contains("ReadStageMoneyCore(conn, tx, stageId, token)", scoped);
+        Assert.Contains("ReadStageMoneyCore(conn, tx, stageId, token, materials.Amount)", scoped);
         Assert.Contains("ReadNativeStageSystems(conn, tx, stageId, token", scoped);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct)", scoped);
         Assert.Contains("MaxSystems = EstimateDragPlan.MaxPositions", scoped);

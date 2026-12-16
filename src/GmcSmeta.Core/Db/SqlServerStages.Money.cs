@@ -20,7 +20,7 @@ public static partial class SqlServerStages
     }
 
     public sealed record StageSystemMoney(long Id, string Name, decimal Amount);
-    internal sealed record StageSystemMoneyOriginal(long Id, string Name, SqlWriteValue Amount)
+    internal sealed record StageSystemMoneyOriginal(long Id, string Name, SqlWriteValue Amount, long? SourceSystemId = null)
     {
         internal StageSystemMoney Presentation => new(Id, Name,
             Amount.Value is double value ? Money.FromDouble(value) : 0m);
@@ -173,8 +173,11 @@ public static partial class SqlServerStages
         SqlTransaction? tx, long stageId, CancellationToken token = default, int limit = int.MaxValue)
     {
         var list = new List<StageSystemMoneyOriginal>();
-        using var cmd = new SqlCommand(
-            "SELECT id,name,smr_amount FROM dbo.systems WHERE contract_id=@stage ORDER BY [order],id", conn, tx);
+        // The legacy dialog keeps its original projection. The scoped transaction
+        // also witnesses the exact source used by the existing allocation policy.
+        using var cmd = new SqlCommand(tx is null
+            ? "SELECT id,name,smr_amount FROM dbo.systems WHERE contract_id=@stage ORDER BY [order],id"
+            : "SELECT id,name,smr_amount,stage_sys_src FROM dbo.systems WHERE contract_id=@stage ORDER BY [order],id", conn, tx);
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -184,7 +187,8 @@ public static partial class SqlServerStages
             if (list.Count >= limit)
                 throw new SqlWriteDependencyException("Слишком много систем этапа.");
             list.Add(new(SqlInteger.ReadInt64(r, 0), r.IsDBNull(1) ? "" : r.GetString(1),
-                SqlWriteValue.From(r.IsDBNull(2) ? null : (object)r.GetDouble(2))));
+                SqlWriteValue.From(r.IsDBNull(2) ? null : (object)r.GetDouble(2)),
+                tx is null || r.IsDBNull(3) ? null : SqlInteger.ReadInt64(r, 3)));
         }
         token.ThrowIfCancellationRequested();
         return list.AsReadOnly();

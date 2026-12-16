@@ -18,16 +18,21 @@ public sealed class ContractDeleteTerminalProofTests
             .Split("private static void Execute(", StringSplitOptions.None)[0];
         var owner = route.IndexOf("expectedOwner != info.ObjectId", StringComparison.Ordinal);
         var capture = route.IndexOf("CaptureContractDeletionKeys(conn, tx, contractId)", StringComparison.Ordinal);
-        var trash = route.IndexOf("var trashId = SqlServerTrash.KeepContract", StringComparison.Ordinal);
+        var trash = route.IndexOf("var (trashId, trashPayload) = SqlServerTrash.KeepContractWithPayload", StringComparison.Ordinal);
         var deleted = route.IndexOf("RequireSingleDeletion(conn, tx, \"contracts\", contractId)", StringComparison.Ordinal);
         var bump = route.IndexOf("BumpRevision(conn, tx);", StringComparison.Ordinal);
-        var proof = route.IndexOf("VerifyContractDeletion(conn, tx, contractId, trashId, info)", StringComparison.Ordinal);
+        var proof = route.IndexOf("VerifyContractDeletion(conn, tx, contractId, trashId, trashPayload, info)", StringComparison.Ordinal);
         var commit = route.IndexOf("CommitDeletion(tx);", StringComparison.Ordinal);
         Assert.True(owner >= 0 && owner < capture && capture < trash && trash < deleted && deleted < bump && bump < proof && proof < commit);
         Assert.Contains("SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved", route);
         var readback = File.ReadAllText(Path.Combine(root.FullName,
             "src/GmcSmeta.Core/Db/SqlServerWorkspace.DeletePreview.cs"));
         Assert.Contains("WHERE t.id=@trash", readback);
+        Assert.Contains("DATALENGTH(t.data)=DATALENGTH(@payload)", readback);
+        Assert.Contains("CONVERT(varbinary(max),t.data)=CONVERT(varbinary(max),@payload)", readback);
+        Assert.Contains(".Value = trashPayload", readback);
+        var store = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlServerTrash.cs"));
+        Assert.Contains("return (SqlInteger.RequireInt64(cmd.ExecuteScalar()), payload);", store);
         Assert.Contains("o.id=@object AND o.archived=0", readback);
         Assert.Contains("WHERE c.id=@id", readback);
         Assert.Contains("WHERE c.stage_of=@id", readback);
@@ -55,7 +60,7 @@ public sealed class ContractDeleteTerminalProofTests
     [InlineData(2, "contract")]
     [InlineData(3, "Object ")]
     [InlineData(4, null)]
-    [InlineData(4, 0L)]
+    [InlineData(4, false)]
     [InlineData(5, false)]
     public void DifferentTrashOrSurvivingCoveredScopeCannotConfirm(int column, object? mutation)
     {
@@ -66,7 +71,7 @@ public sealed class ContractDeleteTerminalProofTests
 
     private static DataTableReader Row(int column=-1, object? mutation=null)
     {
-        object?[] values=[19L,"contract","Contract","Object",100L,true];
+        object?[] values=[19L,"contract","Contract","Object",true,true];
         if(column>=0) values[column]=mutation;
         var table=new DataTable();
         for(var i=0;i<values.Length;i++) table.Columns.Add(new DataColumn("c"+i,typeof(object)));
