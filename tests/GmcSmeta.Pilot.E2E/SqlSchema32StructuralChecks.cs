@@ -1434,6 +1434,81 @@ internal static class SqlSchema32StructuralChecks
             proportionalAfter.Money.Smr.Equals(SqlWriteValue.From(100d)),
             "Unsigned proportional refresh used manual values or changed parent.");
         Pass("s1_schema32_stage_unsigned_proportional_exact_receipt");
+        // Parent source edits update only the selected proportional share.
+        // Exact undo restores the previously confirmed native group.
+        SqlStageTargetCommand.ParentArticleOriginal ParentArticleBasis(SqlTotalsArticle article)=>
+            Await(SqlStageTargetCommand.CaptureOwnedParentMoneyAsync(cs,nonce,creationParent,article));
+        SqlStageTargetCommand ParentArticle(SqlTotalsArticle article,decimal amount,Guid owner)
+        {
+            var basis=ParentArticleBasis(article);
+            return SqlStageTargetCommand.CreateParentArticleOwnedSchema32(nonce,basis,basis.Articles,
+                article,amount,Guid.NewGuid(),owner);
+        }
+        foreach(var (article,value,stageValue) in new[]{
+            (SqlTotalsArticle.SmrAmount,150m,45d),
+            (SqlTotalsArticle.TransportAmount,50m,15d),
+            (SqlTotalsArticle.PnrAmount,20m,6d)})
+        {
+            var parentOriginal=ParentArticleBasis(article);
+            Check(parentOriginal.Articles.CanUseParentMoneyArticle(article),"Missing parent source article capability.");
+            var parentArticle=ParentArticle(article,value,session);
+            var staleParentArticle=ParentArticle(article,value+1m,peer);
+            var parentAck=Applied(parentArticle.Intent,parentArticle);
+            var parentAfter=ParentArticleBasis(article);
+            var selectedStage=parentAfter.Money.Stages.Single(s=>s.Id==createdId);
+            var observed=article switch{
+                SqlTotalsArticle.SmrAmount=>selectedStage.Smr,
+                SqlTotalsArticle.TransportAmount=>selectedStage.Transport,
+                _=>selectedStage.Pnr};
+            Check(parentAfter.Articles.Value(article).Equals(SqlWriteValue.From((double)value)) &&
+                observed.Equals(SqlWriteValue.From(stageValue)),"Source article did not propagate the canonical share.");
+            Check(Execute(staleParentArticle.Intent,staleParentArticle).State==SqlWriteExecutionState.Rejected,
+                "Stale parent article applied.");
+            var parentReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>parentArticle.ReadReceiptValues(conn,tx,ct),default));
+            Check(parentAck.Receipt!.Changes.All(c=>parentReadback.TryGetValue(c.Target,out var v)&&v.Equals(c.After)),
+                "Parent article receipt did not confirm dependent shares.");
+            var parentUndo=parentArticle.CreateInverse(session,parentAck,Guid.NewGuid());
+            var parentUndoAck=Applied(parentUndo.Intent,parentUndo);
+            Check(ParentArticleBasis(article).Digest==parentOriginal.Digest,"Parent article inverse did not restore native group.");
+            var parentRedo=parentUndo.CreateInverse(session,parentUndoAck,Guid.NewGuid());
+            var parentRedoAck=Applied(parentRedo.Intent,parentRedo);
+            Check(ParentArticleBasis(article).Digest==parentAfter.Digest,"Parent article redo did not restore native group.");
+            var parentReset=parentRedo.CreateInverse(session,parentRedoAck,Guid.NewGuid());
+            Applied(parentReset.Intent,parentReset);
+            Check(ParentArticleBasis(article).Digest==parentOriginal.Digest,"Parent article reset did not restore native group.");
+        }
+        var parentFaultBasis=ParentArticleBasis(SqlTotalsArticle.TransportAmount);
+        var parentFault=ParentArticle(SqlTotalsArticle.TransportAmount,50m,session);
+        var parentPrepared=SqlWriteExecutor.Prepare(parentFault.Intent,parentFault);
+        using(var parentConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var parentTx=parentConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(parentConn,parentTx,nonce);
+            var priorParent=SqlWritePreparation.Read(parentConn,parentTx,parentPrepared.ExecutionScope,
+                parentPrepared.Intent,admitMissing:true,schema32FixtureNonce:nonce);
+            Check(priorParent.State==SqlWriteJournalState.NotRecorded,"Parent article fault requires fresh intent.");
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_parent_article_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.contracts SET transport_amount=ISNULL(transport_amount,0)+1
+                    WHERE id={createdId.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+                END;
+                """,parentConn,parentTx);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=parentFault.ApplyAndRecord(parentConn,parentTx,parentFault.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Пропорциональные суммы или материальная база полного КП изменились после записи.")
+            {
+                refused=SqlWriteReceiptStore.Lookup(parentConn,parentTx,parentFault.Intent).State==SqlWriteJournalState.Recorded;
+            }
+            finally { parentTx.Rollback(); }
+            Check(refused,"Parent article accepted a mutated dependent share after journal.");
+        }
+        Check(ParentArticleBasis(SqlTotalsArticle.TransportAmount).Digest==parentFaultBasis.Digest,
+            "Faulted parent article escaped rollback.");
+        Pass("s1_schema32_parent_source_articles_proportional_undo_journal_rollback");
         // The journal trigger changes two native inputs while retaining their
         // displayed material product; only the terminal exact basis sees it.
         var stageJournalCommand=Proportional(session);

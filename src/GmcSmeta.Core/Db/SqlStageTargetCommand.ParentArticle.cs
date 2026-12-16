@@ -1,0 +1,288 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlStageTargetCommand
+{
+    internal sealed record ParentArticleMaterial(long Id, decimal Amount, string Evidence);
+    internal sealed record ParentArticleOriginal(SqlTotalsArticleOriginal Articles, NativeMoney Money,
+        IReadOnlyList<TagWitness> Tags, IReadOnlyList<ParentArticleMaterial> Materials, string Digest);
+
+    private readonly ParentArticlePlan? parentArticlePlan;
+
+    private SqlStageTargetCommand(ParentArticlePlan plan)
+    {
+        parentArticlePlan = plan;
+        FixtureNonce = plan.Nonce;
+        Intent = plan.Intent;
+        scope = plan.Scope;
+        // Only the dedicated parent route consumes this plan. The stage
+        // target/dialog constructors continue to use their existing original.
+        original = null!;
+        expectedStage = null!;
+        expectedParts = Array.Empty<SqlServerStages.ParentMoneyPart>();
+    }
+
+    internal static Task<ParentArticleOriginal> CaptureOwnedParentMoneyAsync(string cs, string nonce,
+        long fullId, SqlTotalsArticle article, CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
+            (conn, tx, ct) => ReadParentArticleOriginal(conn, tx, fullId, article, ct), token);
+
+    internal static SqlStageTargetCommand CreateParentArticleOwnedSchema32(string nonce, ParentArticleOriginal original,
+        SqlTotalsArticleOriginal displayed, SqlTotalsArticle article, decimal? amount, Guid operation, Guid session)
+    {
+        if (!displayed.CanUseParentMoneyArticle(article) || !displayed.SameIdentity(original.Articles) ||
+            !displayed.SameStageEditability(original.Articles) ||
+            !displayed.SmrMode.Equals(original.Articles.SmrMode) ||
+            !displayed.Value(article).Equals(original.Articles.Value(article)))
+            throw new SqlWriteDependencyException("Показанная статья полного КП изменилась.");
+        return new(new ParentArticlePlan(nonce, original, article, SqlTotalsArticlePolicy.Prepare(article, amount),
+            operation, session, Guid.NewGuid()));
+    }
+
+    private static ParentArticleOriginal ReadParentArticleOriginal(SqlConnection conn, SqlTransaction tx, long fullId,
+        SqlTotalsArticle article, CancellationToken token, SqlTotalsArticleOriginal? articles = null)
+    {
+        articles ??= SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, fullId, "kp", token,
+            includeTransportNote: true, stageGroupHint: true);
+        if (articles.ContractId != fullId || !articles.CanUseParentMoneyArticle(article))
+            throw new SqlWriteDependencyException("Полное КП больше не является исходником пропорциональных сумм.");
+        // Never allow a protected child through the parent-only guard.
+        var money = ReadNative(conn, tx, fullId, fullId, token, expectStage: false, protectWholeGroup: true);
+        if (money.HasProtectedDocuments || money.Stages.Count == 0 ||
+            money.Stages.Any(s => !s.Rest && s.Target.Value is not null) ||
+            !money.Mode.Equals(articles.SmrMode) ||
+            !money.Smr.Equals(articles.Value(SqlTotalsArticle.SmrAmount)) ||
+            !money.Transport.Equals(articles.Value(SqlTotalsArticle.TransportAmount)) ||
+            !money.ParentPnr.Equals(articles.Value(SqlTotalsArticle.PnrAmount)) ||
+            !money.ParentPercent.Equals(articles.Value(SqlTotalsArticle.SmrPercent)))
+            throw new SqlWriteDependencyException("Состав этапов или защищённые документы полного КП изменились.");
+        // Percent is calculated on the full KP. The stage calculator owns
+        // its own percent/pos mode; only sum, transport and PNR are shared.
+        var ids = article == SqlTotalsArticle.SmrPercent ? new[] { fullId } :
+            money.Stages.Select(s => s.Id).Append(fullId).Order().ToArray();
+        var tags = ReadContractMaterialTags(conn, tx, ids, token);
+        var basis = SqlServerStages.ReadExactMaterialBasis(conn, tx, ids, token);
+        var materials = Array.AsReadOnly(ids.Select(id =>
+            new ParentArticleMaterial(id, basis[id].Amount, basis[id].Evidence)).ToArray());
+        var digest = SqlActSignatureCommand.Digest(new
+        {
+            articles.LegalOwner, articles.Locked, money, money.ParentPnr, money.ParentPercent, tags, materials
+        });
+        return new(articles, money, tags, materials, digest);
+    }
+
+    internal static SqlWriteValue ProjectParentShare(SqlWriteValue parent, decimal parentMaterials, decimal stageMaterials)
+    {
+        var amount = parent.Value is double native ? Money.FromDouble(native) : 0m;
+        return SqlWriteValue.From((double)StageMoneyAllocation.Proportional(amount,
+            StageMoneyAllocation.Share(parentMaterials, stageMaterials)));
+    }
+
+    private static bool EligibleParentShare(StageMoney stage, SqlTotalsArticle article) =>
+        article != SqlTotalsArticle.SmrPercent && stage.Target.Value is null && (stage.Rest || !stage.Locked);
+
+    private static SqlWriteValue ParentStageValue(StageMoney row, SqlTotalsArticle article) => article switch
+    {
+        SqlTotalsArticle.SmrAmount => row.Smr,
+        SqlTotalsArticle.TransportAmount => row.Transport,
+        SqlTotalsArticle.PnrAmount => row.Pnr,
+        _ => throw new InvalidOperationException("Статья не распределяется пропорционально.")
+    };
+
+    private static StageMoney SetParentStageValue(StageMoney row, SqlTotalsArticle article, SqlWriteValue value) => article switch
+    {
+        SqlTotalsArticle.SmrAmount => row with { Smr = value },
+        SqlTotalsArticle.TransportAmount => row with { Transport = value },
+        SqlTotalsArticle.PnrAmount => row with { Pnr = value },
+        _ => throw new InvalidOperationException("Статья не распределяется пропорционально.")
+    };
+
+    private static NativeMoney SetParentSourceValue(NativeMoney money, SqlTotalsArticle article, SqlWriteValue value) => article switch
+    {
+        SqlTotalsArticle.SmrAmount => money with { Smr = value },
+        SqlTotalsArticle.SmrPercent => money with { ParentPercent = value },
+        SqlTotalsArticle.TransportAmount => money with { Transport = value },
+        SqlTotalsArticle.PnrAmount => money with { ParentPnr = value },
+        _ => throw new InvalidOperationException("Неизвестная исходная статья полного КП.")
+    };
+
+    private static bool SameParentNative(NativeMoney before, NativeMoney after) =>
+        before.Mode.Equals(after.Mode) && before.Smr.Equals(after.Smr) && before.Transport.Equals(after.Transport) &&
+        before.PreservesIndependentParentMoney(after) && before.HasProtectedDocuments == after.HasProtectedDocuments &&
+        before.Stages.SequenceEqual(after.Stages);
+
+    // One concrete group operation behind the already admitted stage adapter.
+    // It owns just the chosen parent scalar and its dependent native shares.
+    private sealed class ParentArticlePlan
+    {
+        private readonly ParentArticleOriginal original;
+        private readonly SqlTotalsArticle article;
+        private readonly SqlTotalsArticleCommand part;
+        private readonly NativeMoney expected;
+        private readonly bool canonicalAfter;
+        private ParentArticleOriginal? confirmed;
+
+        internal string Nonce { get; }
+        internal SqlWriteIntent Intent { get; }
+        internal SqlWriteScopePlan Scope { get; }
+
+        internal ParentArticlePlan(string nonce, ParentArticleOriginal original, SqlTotalsArticle article,
+            SqlWriteValue desired, Guid operation, Guid session, Guid group, IReadOnlyList<SqlWriteChange>? inverse = null)
+        {
+            Nonce = nonce;
+            this.original = original;
+            this.article = article;
+            part = SqlTotalsArticleCommand.CreateParentArticlePart(nonce, original.Articles, article, desired,
+                operation, session, group);
+            var parent = part.Intent.Changes.Single();
+            var fullId = original.Articles.ContractId;
+            var materials = original.Materials.ToDictionary(m => m.Id, m => m.Amount);
+            var members = original.Money.Stages.Where(s => EligibleParentShare(s, article)).ToArray();
+            var inverseByTarget = inverse?.ToDictionary(c => c.Target);
+            if (inverseByTarget is not null &&
+                (inverseByTarget.Count != members.Length + 1 ||
+                 !inverseByTarget.TryGetValue(parent.Target, out var parentInverse) || parentInverse != parent))
+                throw new InvalidOperationException("Нет точного обратного состава статьи полного КП.");
+            var changes = new List<SqlWriteChange> { parent };
+            var planned = new Dictionary<long, SqlWriteValue>();
+            foreach (var member in members)
+            {
+                var target = Target(member.Id, parent.Target.Field);
+                var before = ParentStageValue(member, article);
+                SqlWriteValue after;
+                if (inverseByTarget is not null)
+                {
+                    if (!inverseByTarget.TryGetValue(target, out var item) || !item.Expected.Equals(before) ||
+                        item.Desired.Value is not (null or double))
+                        throw new InvalidOperationException("Нет точного обратного значения этапа.");
+                    after = item.Desired;
+                }
+                else
+                    after = parent.Expected.Equals(parent.Desired) ? before :
+                        ProjectParentShare(desired, materials[fullId], materials[member.Id]);
+                planned.Add(member.Id, after);
+                changes.Add(new(target, before, after));
+            }
+            expected = SetParentSourceValue(original.Money, article, desired) with
+            {
+                Stages = Array.AsReadOnly(original.Money.Stages.Select(s => planned.TryGetValue(s.Id, out var after)
+                    ? SetParentStageValue(s, article, after) : s).ToArray())
+            };
+            canonicalAfter = !parent.Expected.Equals(parent.Desired) &&
+                members.All(s => planned[s.Id].Equals(ProjectParentShare(desired, materials[fullId], materials[s.Id])));
+            Intent = new(operation, session, FixtureKind, changes,
+                part.Intent.Expectations.Append(new(Target(fullId, "stage_parent_article_snapshot"), SqlWriteValue.From(original.Digest))),
+                group, original.Articles.ProtocolEpoch);
+            var requests = part.PrepareScope(part.Intent).Requests.ToList();
+            foreach (var id in original.Money.Stages.Select(s => s.Id).Append(fullId))
+                requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
+            requests.Add(new(new(SqlWriteEntity.Contract, fullId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
+            requests.Add(new(new(SqlWriteEntity.Contract, fullId, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive));
+            if (original.Articles.LegalOwner!.AgreementId is long agreement)
+                requests.Add(new(new(SqlWriteEntity.Agreement, agreement, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive));
+            requests.AddRange(MaterialTagScopes(original.Tags));
+            Scope = new(requests.Concat(Intent.Expectations.Select(e =>
+                    SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
+                .Concat(Intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+            if (Scope.Requests.Count + 2 > SqlWriteScopeLocks.MaxRequests)
+                throw new SqlWriteDependencyException("Состав денежных изменений превышает допустимую область блокировок.");
+        }
+
+        internal SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool recordTerminal)
+        {
+            var fullId = original.Articles.ContractId;
+            var current = ReadParentArticleOriginal(conn, tx, fullId, article, default);
+            if (current.Digest != original.Digest || !original.Articles.SameIdentity(current.Articles) ||
+                !SameParentNative(original.Money, current.Money) ||
+                !original.Tags.SequenceEqual(current.Tags) || !original.Materials.SequenceEqual(current.Materials))
+                throw new SqlWriteDependencyException("Исходные суммы или материалы полного КП изменились.");
+            var written = part.ApplyParentArticlePart(conn, tx);
+            WriteDependentShares(conn, tx, fullId, article, intent.Changes);
+            if (recordTerminal)
+                SqlWriteReceiptStore.Record(conn, tx, intent, new SqlWriteReceipt(intent,
+                    intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+            // The parent article writer already proved the business audit.
+            // Reuse its exact postimage after the child DML and shared journal.
+            var finalArticles = part.RequireStageTransportPostimage(conn, tx, written);
+            var after = ReadParentArticleOriginal(conn, tx, fullId, article, default, finalArticles);
+            if (!SameParentNative(expected, after.Money) || !current.Tags.SequenceEqual(after.Tags) ||
+                !current.Materials.SequenceEqual(after.Materials))
+                throw new InvalidDataException("Пропорциональные суммы или материальная база полного КП изменились после записи.");
+            var values = Values(after);
+            var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, values[c.Target])));
+            confirmed = after;
+            return receipt;
+        }
+
+        internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(SqlConnection conn, SqlTransaction tx,
+            CancellationToken token)
+        {
+            var current = ReadParentArticleOriginal(conn, tx, original.Articles.ContractId, article, token);
+            if (!original.Articles.SameIdentity(current.Articles))
+                throw new SqlWriteDependencyException("Владелец полного КП изменился после записи.");
+            if (canonicalAfter)
+            {
+                var amounts = current.Materials.ToDictionary(m => m.Id, m => m.Amount);
+                var fullId = current.Articles.ContractId;
+                var parent = current.Articles.Value(article);
+                if (current.Money.Stages.Where(s => EligibleParentShare(s, article)).Any(s =>
+                    !ParentStageValue(s, article).Equals(ProjectParentShare(parent, amounts[fullId], amounts[s.Id]))))
+                    throw new SqlWriteDependencyException("Текущие пропорциональные суммы этапов не подтверждены.");
+            }
+            return Values(current);
+        }
+
+        private IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Values(ParentArticleOriginal current)
+        {
+            var fullId = current.Articles.ContractId;
+            var rows = current.Money.Stages.ToDictionary(s => s.Id);
+            return Intent.Changes.ToDictionary(c => c.Target, c => c.Target.Id == fullId
+                ? current.Articles.Value(article)
+                : rows.TryGetValue(c.Target.Id, out var row) ? ParentStageValue(row, article)
+                    : throw new SqlWriteDependencyException("Этап исчез при сверке статьи полного КП."));
+        }
+
+        internal ParentArticlePlan CreateInverse(SqlWriteIntent inverse)
+        {
+            var after = confirmed ?? throw new InvalidOperationException("Нет подтверждённого снимка статьи полного КП.");
+            var target = after.Articles.Target(article);
+            var parent = inverse.Changes.Single(c => c.Target == target);
+            // Restore confirmed native values, including historical NULL or
+            // pre-existing unequal shares. Never calculate Undo from new inputs.
+            return new(Nonce, after, article, parent.Desired, inverse.OperationId, inverse.ClientSessionId,
+                inverse.AtomicGroupId ?? throw new InvalidOperationException("Нет идентификатора денежной группы."),
+                inverse.Changes);
+        }
+    }
+
+    private static void WriteDependentShares(SqlConnection conn, SqlTransaction tx, long fullId,
+        SqlTotalsArticle article, IEnumerable<SqlWriteChange> changes)
+    {
+        // Same per-stage rounding as RefreshMoney; only the selected native
+        // field is updated. Locked regular stages and unchanged rows are untouched.
+        var field = SqlTotalsArticlePolicy.Column(article);
+        foreach (var chunk in changes.Where(c => c.Target.Id != fullId && !c.Expected.Equals(c.Desired)).Chunk(128))
+        {
+            var pending = new List<SqlBatchCommand>(chunk.Length);
+            foreach (var change in chunk)
+            {
+                if (article == SqlTotalsArticle.SmrPercent || change.Target != Target(change.Target.Id, field))
+                    throw new InvalidOperationException("Неверная зависимая статья этапа.");
+                var cmd = new SqlBatchCommand("UPDATE dbo.contracts SET [" + field + "]=@after " +
+                    "WHERE id=@id AND stage_of=@full AND stage_sum IS NULL AND (stage_rest=1 OR locked=0) " +
+                    "AND ([" + field + "]=@before OR ([" + field + "] IS NULL AND @before IS NULL));");
+                cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = change.Target.Id;
+                cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+                cmd.Parameters.Add("@before", SqlDbType.Float).Value = change.Expected.Value ?? DBNull.Value;
+                cmd.Parameters.Add("@after", SqlDbType.Float).Value = change.Desired.Value ?? DBNull.Value;
+                pending.Add(cmd);
+            }
+            if (SqlDmlCount.ExecuteBatch(conn, tx, pending).Any(count => count != 1))
+                throw new SqlWriteDependencyException("Пропорциональная статья этапа изменилась до записи.");
+        }
+    }
+}

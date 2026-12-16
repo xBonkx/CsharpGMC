@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Db;
 /// <summary>Stage target confirmation and its derived parent money are one
 /// operation. The original signed-target policy is retained: assigning a
 /// non-null target is a lifecycle barrier, not a reversible cell edit.</summary>
-internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
+internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_stage_target";
     internal const int MaxSystems = EstimateDragPlan.MaxPositions;
@@ -325,13 +325,23 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         long fullId, long stageId, CancellationToken token, bool expectStage = true,
         SqlStageRenameCommand.Original? expectedOwner = null, bool captureMaterialTags = false,
         bool includeMoney = false, bool? includeFullMaterials = null,
-        bool captureLifecycleTags = false, bool lifecycleHasRestDigest = false)
+        bool captureLifecycleTags = false, bool lifecycleHasRestDigest = false,
+        bool protectWholeGroup = false)
     {
         // Preserve the calculator's SQL equality (including the database
         // collation), but compare the actual returned values ordinally.
         var parentTag = captureMaterialTags && (includeMoney || captureLifecycleTags) ? ",c.form" + MaterialTagColumns : "";
         var stageTag = captureMaterialTags ? MaterialTagColumns : "";
-        using var cmd = new SqlCommand("""
+        var groupProtection = protectWholeGroup ? """
+                    OR EXISTS(SELECT 1 FROM dbo.acts a JOIN dbo.contracts child ON child.id=a.contract_id
+                        WHERE child.stage_of=@full)
+                    OR EXISTS(SELECT 1 FROM dbo.contracts d JOIN dbo.contracts child ON child.id=d.base_contract_id
+                        WHERE child.stage_of=@full)
+                    OR EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.positions p ON p.id=al.position_id
+                        JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts child ON child.id=sy.contract_id
+                        WHERE child.stage_of=@full)
+            """ : "";
+        using var cmd = new SqlCommand($"""
             SELECT smr_mode,smr_amount,transport_amount,
                 CASE WHEN EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id IN (@full,@stage))
                     OR EXISTS(SELECT 1 FROM dbo.contracts WHERE base_contract_id IN (@full,@stage))
@@ -339,6 +349,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                         JOIN dbo.positions p ON p.id=al.position_id
                         JOIN dbo.systems sy ON sy.id=p.system_id
                         WHERE sy.contract_id IN (@full,@stage))
+                    {groupProtection}
                     THEN 1 ELSE 0 END,pnr_amount,smr_percent,c.object_id,c.agreement_id,c.company_id
             """ + parentTag + " FROM dbo.contracts c " +
             (parentTag.Length > 0 ? "LEFT JOIN dbo.tags t ON t.[key]=c.form " : "") + """
@@ -583,6 +594,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool recordTerminal)
     {
         RequireIntent(intent);
+        if (parentArticlePlan is not null) return parentArticlePlan.Apply(conn, tx, intent, recordTerminal);
         var h = original.Identity;
         var current = Read(conn, tx, h.FullId, h.StageId, includeMoney: restoring || moneyEdit is not null || systemEdit is not null);
         if (current.Digest != original.Digest || current.Identity != h ||
@@ -728,6 +740,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
+        if (parentArticlePlan is not null) return parentArticlePlan.ReadReceiptValues(conn, tx, token);
         var h = original.Identity;
         // A newly confirmed target can lock the stage; do not use the
         // pre-edit eligibility reader to confirm the successful write.
@@ -758,6 +771,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     internal SqlStageTargetCommand CreateInverse(Guid owner, SqlWriteExecutionResult result, Guid operation)
     {
         var inverse = SqlWriteUndoStep.FromConfirmed(owner, Intent, result).CreateInverse(operation, FixtureKind);
+        if (parentArticlePlan is not null) return new(parentArticlePlan.CreateInverse(inverse));
         var after = confirmedReadback ?? throw new InvalidOperationException("Нет обратимого подтверждённого снимка денег этапа.");
         var transport = transportPart?.CreateStageTransportInverse(confirmedTransport ??
             throw new InvalidOperationException("Нет подтверждённого исходного транспорта этапа."), inverse);
