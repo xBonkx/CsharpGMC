@@ -2586,6 +2586,19 @@ internal static class SqlSchema32ActChargeChecks
                             SqlWritePreparation.Read(conn,tx,restPrepared.ExecutionScope,restPrepared.Intent,
                                 admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
                             "Adjusted special full-rest did not admit its exact structural graph.");
+                        if(rest.BySystem || rest.Manual>=0)
+                        {
+                            tx.Save("r04_rest_stale_flags");
+                            using(var driftRest=new SqlCommand(rest.BySystem
+                                ? "UPDATE dbo.acts SET smr_by_system=0 WHERE id=@act"
+                                : "UPDATE dbo.acts SET manual_total_cents=manual_total_cents+1 WHERE id=@act",conn,tx))
+                            {
+                                driftRest.Parameters.Add("@act",SqlDbType.BigInt).Value=historyIds[1];
+                                driftRest.ExecuteNonQuery();
+                            }
+                            Refuse(()=>adjustedRest.ApplyAndRecord(conn,tx,adjustedRest.Intent));
+                            tx.Rollback("r04_rest_stale_flags");
+                        }
                         var restResult=adjustedRest.ApplyAndRecord(conn,tx,adjustedRest.Intent);
                         var restAfter=SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
                             [anchor.Id],fullFormulaScope:true,expectedGrossAdjustmentCents:137);
