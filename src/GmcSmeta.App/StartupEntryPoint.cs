@@ -14,6 +14,20 @@ internal static class StartupEntryPoint
     public static int Main()
     {
         var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        var strict = Environment.GetEnvironmentVariable(SqlStrictMetaRevGuard.Switch) == "1";
+        IDisposable? strictGuard;
+        try { strictGuard = CreateStrictGuard(args, strict); }
+        catch
+        {
+            Console.Error.WriteLine("S01_STRICT_META_REV: invalid owned test target; startup rejected.");
+            return 2;
+        }
+        using var strictLifetime = strictGuard;
+        if (strict && strictGuard is null)
+        {
+            Console.Error.WriteLine("S01_STRICT_META_REV requires an explicit owned S01 launch; legacy launch rejected.");
+            return 2;
+        }
         if (SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(args))
         {
             if (SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(args, out var nonce, out var epoch))
@@ -40,6 +54,16 @@ internal static class StartupEntryPoint
             return 1;
         }
         return RunApplication();
+    }
+
+    private static IDisposable? CreateStrictGuard(string[] args, bool enabled)
+    {
+        if (!enabled) return null;
+        string? nonce;
+        if (!SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(args, out nonce, out _) &&
+            !SqlWorkspaceStartupAdmission.TryParseOwnedProbe(args, out nonce, out _)) return null;
+        return SqlStrictMetaRevGuard.BeginOwned(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")
+            ?? throw new InvalidOperationException("Explicit owned S01 fixture required."), nonce!);
     }
 
     private static int RunOwnedApplication(string nonce, Guid epoch)

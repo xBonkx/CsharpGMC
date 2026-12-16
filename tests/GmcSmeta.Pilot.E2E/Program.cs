@@ -13,6 +13,7 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args is ["--s01-strict-meta-rev-check"]) return SqlStrictMetaRevChecks.Run();
         if (args.Length==1 && args[0]=="--r66-pair-controller-self-check")
             return SqlR66PairedController.SelfCheck();
         if (args.Length==1 && args[0]=="--r66-observation-self-check")
