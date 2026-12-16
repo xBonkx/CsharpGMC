@@ -155,6 +155,20 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Fact]
+    public void ReadyInvoiceCannotHideAStageFillThatLegacyPlannerDoesNotCount()
+    {
+        var plan=Plan();
+        var row=plan.Rows[0] with { Stage="ordered" };
+        var target=plan.Targets[0] with { Stage="  ",NativeSource="buy" };
+        var decisions=PlanSheet([row],[target],false);
+        Assert.Equal("READY",Assert.Single(decisions).State);
+        Assert.Equal("UNCHANGED",Assert.Single(PlanSheet([row with { InvoiceRef="" }],[target],false)).State);
+        // ApplySheet would fill the whitespace-only stage while updating invoice.
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            plan with { Rows=[row],Targets=[target],Decisions=decisions }));
+    }
+
+    [Fact]
     public void CompositeRevalidationReplansAllCandidatesBeforeAcceptingFrozenIds()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
