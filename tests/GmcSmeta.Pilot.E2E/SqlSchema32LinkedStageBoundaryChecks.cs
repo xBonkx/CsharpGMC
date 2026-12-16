@@ -289,6 +289,23 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
             var (system,extra,line)=(ids[0],ids[1],ids[2]);
             SqlActExtraCommand.Original Basis()=>SqlActExtraCommand.CaptureOwnedSchema32Async(
                 cs,nonce,annex,act,system,protectedEditTarget:extra).GetAwaiter().GetResult();
+            SqlActQuantityCommand QuantityCommand(decimal value,string formula="")
+            {
+                var graph=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                    SqlActQuantityCommand.Read(conn,tx,annex,act,[position],ct,fullFormulaScope:true,
+                        extraTargets:[extra],tryExtraFinancialMetadata:true),default).GetAwaiter().GetResult();
+                if(!graph.AllowChildStage || !graph.FullFormulaScope)
+                    throw new InvalidOperationException("Expected the complete existing-extra child-stage graph.");
+                return SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,graph,Guid.NewGuid(),session,
+                    [new SqlServerActs.ActQuantityEdit(extra,value,formula,false)],Guid.NewGuid());
+            }
+            SqlWriteExecutionResult ApplyQuantity(SqlActQuantityCommand command)
+            {
+                var result=SqlWriteExecutor.Execute(cs,command.Intent,command);
+                if(!SqlWriteReceipt.IsConfirmed(session,command.Intent,result))
+                    throw new InvalidOperationException("Child-stage graph quantity was not confirmed.");
+                return result;
+            }
             void Refuse(Action attempt)
             {
                 try { attempt(); }
@@ -367,8 +384,43 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                 if(Basis().Digest!=basis.Digest || !stageBefore.SequenceEqual(StageNative()))
                     throw new InvalidOperationException("Extra redo inverse diverged.");
 
+                // Same independent extra, with the real stage row still
+                // attached to the ordinary source. Quantity uses the full
+                // planner, terminal receipt and only the confirmed own inverse.
+                foreach(var formula in new[]{"",$"@{position}*3"})
+                {
+                    var editQty=QuantityCommand(3m,formula);
+                    var staleQty=QuantityCommand(4m);
+                    var qtyAck=ApplyQuantity(editQty);
+                    var changed=Basis();
+                    var qtyMoney=ReadDependentAmounts();
+                    if(changed.Lines.Single(l=>l.Id==line).Qty!=3d ||
+                        changed.Lines.Single(l=>l.Id==line).Formula!=formula ||
+                        changed.Positions.Single(p=>p.Id==extra).Qty!=3d ||
+                        qtyMoney.Act.Materials!=moneyBefore.Act.Materials+10m ||
+                        !qtyMoney.ContractMoney.SequenceEqual(moneyBefore.ContractMoney) ||
+                        !stageBefore.SequenceEqual(StageNative()))
+                        throw new InvalidOperationException("Child-stage extra quantity changed unrelated native values.");
+                    var qtyConflict=SqlWriteExecutor.Execute(cs,staleQty.Intent,staleQty);
+                    if(qtyConflict.State!=SqlWriteExecutionState.Rejected || qtyConflict.Receipt is not null)
+                        throw new InvalidOperationException("Stale child-stage extra quantity was accepted.");
+                    var qtyInverse=editQty.CreateInverse(session,qtyAck,Guid.NewGuid());
+                    var inverseQtyAck=ApplyQuantity(qtyInverse);
+                    if(Basis().Digest!=basis.Digest || ReadDependentAmounts().Act!=moneyBefore.Act ||
+                        !stageBefore.SequenceEqual(StageNative()))
+                        throw new InvalidOperationException("Child-stage extra quantity inverse diverged.");
+                    var qtyRedo=qtyInverse.CreateInverse(session,inverseQtyAck,Guid.NewGuid());
+                    var qtyRedoAck=ApplyQuantity(qtyRedo);
+                    if(Basis().Digest!=changed.Digest)
+                        throw new InvalidOperationException("Child-stage extra quantity redo diverged.");
+                    _=ApplyQuantity(qtyRedo.CreateInverse(session,qtyRedoAck,Guid.NewGuid()));
+                    if(Basis().Digest!=basis.Digest || !stageBefore.SequenceEqual(StageNative()))
+                        throw new InvalidOperationException("Child-stage extra quantity redo inverse diverged.");
+                }
+                Refuse(()=>QuantityCommand(0m));
                 // A new physical reference changes the exact original.
                 var pending=SqlActExtraCommand.Edit(nonce,Basis(),extra,"Blocked source","шт",15m,Guid.NewGuid(),session);
+                var pendingQty=QuantityCommand(3m);
                 try
                 {
                     SetStageSource(extra);
@@ -376,6 +428,10 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                     if(conflict.State!=SqlWriteExecutionState.Rejected || conflict.Receipt is not null)
                         throw new InvalidOperationException("New stage reference did not reject pending extra.");
                     Refuse(()=>SqlActExtraCommand.Edit(nonce,Basis(),extra,"Blocked source","шт",15m,Guid.NewGuid(),session));
+                    var qtyConflict=SqlWriteExecutor.Execute(cs,pendingQty.Intent,pendingQty);
+                    if(qtyConflict.State!=SqlWriteExecutionState.Rejected || qtyConflict.Receipt is not null)
+                        throw new InvalidOperationException("New stage reference did not reject pending extra quantity.");
+                    Refuse(()=>QuantityCommand(3m));
                 }
                 finally { SetStageSource(position); }
                 if(Basis().Digest!=basis.Digest || !stageBefore.SequenceEqual(StageNative()))
