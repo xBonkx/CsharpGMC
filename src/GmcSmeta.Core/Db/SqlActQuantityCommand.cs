@@ -571,9 +571,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges,
             allowSpecialForms:true,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0).Single();
+        // A non-pos adjusted extra uses the same full native line graph.
+        // Manual financial allocations remain outside this reviewed route.
         if(expectedGrossAdjustmentCents!=0 &&
-            (!fullFormulaScope || header.Identity.SpecialForm is null || header.Identity.SmrMode!="pos"))
-            throw new SqlWriteDependencyException("Корректировка требует полного графа позиционной СМР особой формы.");
+            (!fullFormulaScope || header.Identity.SpecialForm is null ||
+                (header.Identity.SmrMode!="pos" && (header.Identity.SectionJson.Length!=0 ||
+                    header.Identity.SmrBySystem || header.Identity.ManualTotalCents!=-1))))
+            throw new SqlWriteDependencyException("Корректировка требует полного проверенного графа особой формы.");
         return ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney);
     }
 
@@ -1046,6 +1050,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var plannedExtras=extraUpdates.Length==0 ? null : SqlActExtraCommand.BuildFormulaPlan(
             original.EvidenceExtras.Select(l=>l.NativeLine).ToArray(),sources,extraUpdates,
             original.LinkedExtraEvidence??throw new SqlWriteDependencyException("Missing linked extra evidence."));
+        // The newly admitted adjusted non-pos graph is reversible; a source
+        // edit that deletes an extra would need the separate R04 structural route.
+        if(original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!="pos" &&
+            plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
+            throw new SqlWriteDependencyException("Удаление доппозиции при корректировке требует отдельного структурного маршрута.");
         if(plannedExtras is not null) changes.AddRange(plannedExtras.Changes());
         if(original.Header.Identity.SmrMode=="pos")
         {
@@ -1118,7 +1127,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
     private bool RequiresSpecialWorkProof=>original.Header.Identity.SpecialForm is not null &&
-        (original.Header.Identity.SmrMode=="pos" || original.LinkedExtraEvidence is not null);
+        (original.Header.Identity.SmrMode=="pos" || original.LinkedExtraEvidence is not null ||
+            original.FullFormulaScope && original.Header.Identity.GrossAdjustmentCents!=0);
     internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof;
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
