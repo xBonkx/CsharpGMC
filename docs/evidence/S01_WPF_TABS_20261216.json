@@ -1,0 +1,77 @@
+{
+  "Status": "PASS",
+  "Failure": "",
+  "Steps": [
+    {
+      "Document": 1,
+      "Tab": "Estimate",
+      "Result": "PASS"
+    },
+    {
+      "Document": 1,
+      "Tab": "Materials",
+      "Result": "PASS"
+    },
+    {
+      "Document": 1,
+      "Tab": "Summary",
+      "Result": "PASS"
+    },
+    {
+      "Document": 1,
+      "Tab": "Totals",
+      "Result": "PASS"
+    },
+    {
+      "Document": 1,
+      "Tab": "Materials",
+      "Result": "PASS"
+    },
+    {
+      "Document": 1,
+      "Tab": "Summary",
+      "Result": "PASS"
+    },
+    {
+      "Document": 1,
+      "Tab": "Estimate",
+      "Result": "PASS"
+    },
+    {
+      "Document": 2,
+      "Tab": "Estimate",
+      "Result": "PASS"
+    },
+    {
+      "Document": 2,
+      "Tab": "Materials",
+      "Result": "PASS"
+    },
+    {
+      "Document": 2,
+      "Tab": "Summary",
+      "Result": "PASS"
+    },
+    {
+      "Document": 2,
+      "Tab": "Totals",
+      "Result": "PASS"
+    },
+    {
+      "Document": 2,
+      "Tab": "Materials",
+      "Result": "PASS"
+    },
+    {
+      "Document": 2,
+      "Tab": "Summary",
+      "Result": "PASS"
+    },
+    {
+      "Document": 2,
+      "Tab": "Estimate",
+      "Result": "PASS"
+    }
+  ],
+  "Scope": "Real WPF RadioButton.Checked navigation, read-only synthetic owned fixture, hidden desktop; not physical pointer/DPI or writer acceptance"
+}

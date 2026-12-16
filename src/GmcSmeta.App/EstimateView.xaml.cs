@@ -673,6 +673,7 @@ public partial class EstimateView : UserControl
         EstimateTablePanel.Visibility = _visibleEstimateMode == "estimate" ? Visibility.Visible : Visibility.Collapsed;
         MaterialsPanel.Visibility = _visibleEstimateMode == "materials" ? Visibility.Visible : Visibility.Collapsed;
         SummaryPanel.Visibility = _visibleEstimateMode == "summary" ? Visibility.Visible : Visibility.Collapsed;
+        TotalsPanel.Visibility = _visibleEstimateMode == "totals" ? Visibility.Visible : Visibility.Collapsed;
         // Python cost_view: вкладка «Материалы» заменяет и панель инструментов, и итоговые
         // плитки сметы своими (cost_view mat_page: bar + hint + tiles).
         var estimateChrome = _visibleEstimateMode == "estimate";
@@ -690,7 +691,6 @@ public partial class EstimateView : UserControl
         if (_visibleEstimateMode == "summary" && _estimate is not null) _ = LoadCostSummaryAsync();
         if (_visibleEstimateMode == "totals" && _estimate is not null) _ = LoadCostTotalsAsync();
         if (_visibleEstimateMode == "materials") _ = LoadMaterialsAsync();
-        TotalsPanel.Visibility = _visibleEstimateMode == "totals" ? Visibility.Visible : Visibility.Collapsed;
         // The "Итоги" page does not reset the user's independent
         // bottom-footer visibility preference (kp_editor.toggle_totals).
     }
