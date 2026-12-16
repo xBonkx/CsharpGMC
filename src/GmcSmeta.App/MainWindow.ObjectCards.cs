@@ -121,6 +121,18 @@ public partial class MainWindow
         var documentsSnapshot = _docs.Where(d => d.ObjectId == o.Id).ToArray();
         var mode = CurrentMode;
         var navigationGeneration = _estimateOpenGeneration;
+        var dataGeneration = _navigationDataGeneration;
+        // Exact row identity binds the click to the current tree projection
+        // even if an in-flight tree reload publishes at the same generation/cursor.
+        var ordinaryOwnedCard = nonce is not null && restored is null;
+        bool TreeCurrent(ObjectRow row, long treeGeneration) =>
+            treeGeneration == _navigationDataGeneration &&
+            _objects.Any(candidate => ReferenceEquals(candidate, row));
+        void RejectStaleTree()
+        {
+            ShowEmptyPage();
+            StatusText.Text = "Список объектов изменился. Выберите объект заново.";
+        }
         bool IsCurrent() => !_startupClosed &&
             request == _objectCardLoadRequest && navigationGeneration == _estimateOpenGeneration &&
             mode == CurrentMode && connectionString == _sqlConnectionString && nonce == ScopedShellNonce &&
@@ -139,6 +151,11 @@ public partial class MainWindow
             if (!IsCurrent() || token.IsCancellationRequested) return;
             if (nonce is not null)
             {
+                if (ordinaryOwnedCard && !TreeCurrent(o, dataGeneration))
+                {
+                    RejectStaleTree();
+                    return;
+                }
                 var displayed = RequireScopedShellCursor();
                 scoped = restored is { Cards: not null } && restored.Object.Id == o.Id && restored.CardMode == mode
                     ? restored
@@ -174,6 +191,11 @@ public partial class MainWindow
         {
             if (IsCurrent())
             {
+                if (ordinaryOwnedCard && !TreeCurrent(o, dataGeneration))
+                {
+                    RejectStaleTree();
+                    return;
+                }
                 // An error belongs to the requested object, never to the retained
                 // previous page. Do not leave stale document actions accessible.
                 PrepareObjectHeader(o, mode);
@@ -202,12 +224,30 @@ public partial class MainWindow
         var documents = loaded.Documents;
         if (scoped is not null)
         {
-            if (ScopedShellNonce != nonce ||
+            if (ordinaryOwnedCard && (!TreeCurrent(o, dataGeneration) ||
+                !scoped.Cursor.IsCompletedContinuationOf(ScopedShellCursor)))
+            {
+                RejectStaleTree();
+                return;
+            }
+            if (!ordinaryOwnedCard &&
                 !scoped.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
             if (!ReferenceEquals(scoped, restored))
             {
                 PublishScopedObjectRows(scoped);
                 RefreshNavigation();
+                // Rebuilding WPF items can raise synchronous selection callbacks.
+                // Recheck the request and its own newly published tree before binding.
+                if (ordinaryOwnedCard)
+                {
+                    if (!IsCurrent()) return;
+                    if (!TreeCurrent(scoped.Object, dataGeneration + 1) ||
+                        !scoped.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                    {
+                        RejectStaleTree();
+                        return;
+                    }
+                }
             }
             o = scoped.Object;
             _selectedObject = o;

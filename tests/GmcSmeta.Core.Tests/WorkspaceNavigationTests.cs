@@ -6,6 +6,29 @@ namespace GmcSmeta.Core.Tests;
 public sealed class WorkspaceNavigationTests
 {
     [Fact]
+    public void OrdinaryOwnedObjectCardFencesTreeMembershipBeforeReadAndPublication()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src/GmcSmeta.App", name));
+        Assert.Contains("else if (node.Tag is ObjectRow obj) ShowObject(obj);", Read("MainWindow.xaml.cs"));
+        var route = Read("MainWindow.ObjectCards.cs");
+        Assert.Contains("treeGeneration == _navigationDataGeneration", route);
+        Assert.Contains("_objects.Any(candidate => ReferenceEquals(candidate, row))", route);
+        var preRead = route.IndexOf("!TreeCurrent(o, dataGeneration)", StringComparison.Ordinal);
+        var read = route.IndexOf("await SqlFeedSnapshot.RunOwnedSchema32Async", StringComparison.Ordinal);
+        var beforePublish = route.LastIndexOf("!TreeCurrent(o, dataGeneration)", StringComparison.Ordinal);
+        var publish = route.IndexOf("PublishScopedObjectRows(scoped);", StringComparison.Ordinal);
+        var treeRefresh = route.IndexOf("RefreshNavigation();", publish, StringComparison.Ordinal);
+        var afterTree = route.IndexOf("!TreeCurrent(scoped.Object, dataGeneration + 1)", StringComparison.Ordinal);
+        var bind = route.IndexOf("PrepareObjectHeader(o, mode, documents.AgreementHeading)", StringComparison.Ordinal);
+        Assert.True(preRead >= 0 && preRead < read && read < beforePublish && beforePublish < publish);
+        Assert.True(publish < treeRefresh && treeRefresh < afterTree && afterTree < bind);
+        Assert.Contains("scoped.Cursor.IsCompletedContinuationOf(ScopedShellCursor)", route);
+    }
+
+    [Fact]
     public void SearchWordsPreserveCyrillicAndOrder()
     {
         Assert.Equal(["клапан", "500", "250"], SqlServerWorkspaceNavigation.Words("  клапан 500 250 "));
