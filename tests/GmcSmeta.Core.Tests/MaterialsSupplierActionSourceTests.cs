@@ -124,6 +124,12 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("SqlCostGroupOriginal.SupplierTransition.Create(", owned);
         Assert.Contains("explicitRoot is not null", owned);
         Assert.Contains("NativeParentId: null, LegalOwner: null", owned);
+        Assert.Contains("ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null })", owned);
+        Assert.Contains("MaterialsMerge.IdentityKey(_materialsById[id].Name, _materialsById[id].Unit) != explicitKey", owned);
+        Assert.Contains("!string.Equals(_materialsById[id].Supplier, first.Supplier, StringComparison.Ordinal)", owned);
+        Assert.Contains("allowPartialSource: explicitRoot is not null", owned);
+        Assert.Contains("ScopedMaterialsSupplierTargets(groups[0], basis.Cursor) is not { } selected", owned);
+        Assert.Contains("!selected.SequenceEqual(ids)", owned);
     }
     [Fact]
     public void SupplierSameTransitionUsesThePublishedMaterialsSnapshotNotAnEstimateSideRead()
@@ -173,6 +179,9 @@ public sealed class MaterialsSupplierActionSourceTests
     [InlineData("explicit-root")]
     [InlineData("explicit-alone")]
     [InlineData("explicit-peer-moved")]
+    [InlineData("explicit-subset")]
+    [InlineData("explicit-subset-peer-moved")]
+    [InlineData("clear-explicit-subset")]
     [InlineData("foreign-switch")]
     [InlineData("replaced-pk")]
     [InlineData("missing-row")]
@@ -191,12 +200,22 @@ public sealed class MaterialsSupplierActionSourceTests
         if (shape == "clear-no-op")
             members = members.Select(m => m with { Supplier = "", SupplierId = null }).Take(2).ToArray();
         if (shape == "explicit-alone") members = members.Take(1).ToArray();
-        var targets = shape.StartsWith("explicit-", StringComparison.Ordinal)
+        var explicitSubset = shape is "explicit-subset" or "explicit-subset-peer-moved" or "clear-explicit-subset";
+        if (explicitSubset) members = [.. members, members[0] with { Id = 4, Procurement = 24 }];
+        var targets = !explicitSubset && shape.StartsWith("explicit-", StringComparison.Ordinal)
             ? new HashSet<long> { 1 } : new HashSet<long> { 1, 2 };
+        var sourceSupplier = shape == "clear-no-op" ? "" : "A";
+        var desired = clear ? null : new GmcSmeta.Core.Db.SqlSupplierChoice(32, "B", epoch);
+        // A grouped selection must still contain the whole source group.
+        if (explicitSubset)
+            Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() =>
+                GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Create(5, 6, epoch, members,
+                    targets, sourceSupplier, desired));
         var transition = GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Create(5, 6, epoch, members,
-            targets, shape == "clear-no-op" ? "" : "A", clear ? null : new GmcSmeta.Core.Db.SqlSupplierChoice(32, "B", epoch));
+            targets, sourceSupplier, desired, allowPartialSource: explicitSubset);
         var after = members.Select(m => targets.Contains(m.Id) ? m with { Supplier = clear ? "" : "B", SupplierId = clear ? null : 32 } : m).ToList();
         if (shape == "explicit-peer-moved") after[1] = after[1] with { Supplier = "B", SupplierId = 32 };
+        if (shape == "explicit-subset-peer-moved") after[3] = after[3] with { Supplier = "B", SupplierId = 32 };
         if (shape == "clear-peer-moved") after[2] = after[2] with { Supplier = "A", SupplierId = 31 };
         if (shape == "foreign-switch") after[2] = after[2] with { Supplier = "A", SupplierId = 31 };
         if (shape == "replaced-pk") after[2] = after[2] with { Procurement = 24 };
@@ -218,7 +237,8 @@ public sealed class MaterialsSupplierActionSourceTests
         transition.RequireMembers(oldReader, after: false);
         using var current = Table(after, shape == "clear-peer-missing-procurement");
         using var currentReader = current.CreateDataReader();
-        if (shape is not ("ordinary" or "explicit-root" or "explicit-alone" or "clear" or "clear-no-op"))
+        if (shape is not ("ordinary" or "explicit-root" or "explicit-alone" or "clear" or "clear-no-op" or
+            "explicit-subset" or "clear-explicit-subset"))
         {
             Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() => transition.RequireMembers(currentReader, after: true));
             return;
