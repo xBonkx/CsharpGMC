@@ -479,6 +479,19 @@ public sealed class SqlCostGroupOriginal
         }
     }
 
+    internal static SqlCostGroupOriginal FromOwnedMaterialInvoiceFacts(
+        IReadOnlyList<SqlProcurementFieldOriginal> rows, (string Name, string Unit) groupKey)
+    {
+        if (rows.Count is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            rows.Any(row => !SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(row)))
+            throw new SqlWriteDependencyException("Material invoice-fact group requires existing independent root originals.");
+        var identities = rows.Select(row => row.Identity).ToArray();
+        var key = MaterialsMerge.IdentityKey(groupKey.Name, groupKey.Unit);
+        var result = FromOwnedMaterialIdentities(identities, key.Name, key.Unit);
+        result.RequireOwnedMaterialIdentities(identities);
+        return result;
+    }
+
     internal static SqlCostGroupOriginal FromOwnedMaterialSuppliers(
         IReadOnlyList<SqlProcurementFieldOriginal> rows, IEnumerable<(string Name, string Unit)> groups)
     {

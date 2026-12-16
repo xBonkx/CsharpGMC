@@ -1,6 +1,7 @@
 using System.Globalization;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -14,6 +15,7 @@ public partial class EstimateView
 
     private long[]? ScopedMaterialFactMarkupTarget(MaterialsRow row, SqlWriteFeedCursor cursor)
     {
+        if (row.IsGroup || row.IsSub) return null;
         if (ScopedMaterialsInvoiceFactTarget(row, cursor) is not { } target ||
             row.Source is not { Fact: decimal fact } displayed || fact == 0m ||
             _scopedMaterialsInvoiceFact?.MarkupSales is not { } sales ||
@@ -31,12 +33,34 @@ public partial class EstimateView
 
     private long[]? ScopedMaterialsInvoiceFactTarget(MaterialsRow row, SqlWriteFeedCursor cursor)
     {
-        if (row.IsGroup || row.IsSub || _scopedMaterialsInvoiceFact is not { } basis ||
-            !ReferenceEquals(basis.Cursor, cursor) ||
-            !_materialsById.TryGetValue(row.PositionId, out var source) || !Equals(row.Source, source) ||
-            source.ParentId is not null || source.Work || source.IsAreaSummary ||
-            !basis.Originals.TryGetValue(row.PositionId, out var original))
+        if (row.IsSub || _scopedMaterialsInvoiceFact is not { } basis ||
+            !ReferenceEquals(basis.Cursor, cursor)) return null;
+        if (row.IsGroup)
+        {
+            // The aggregate has a blank fact editor even for a mixed group.
+            // Admit the complete displayed group, not just its visible members.
+            if (_materialsMode != "same" || row.FactRaw.Length != 0 || row.FactText.Length != 0 ||
+                row.MemberIds.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions) return null;
+            var ids = row.MemberIds.Order().ToArray();
+            var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);
+            return _materialsTop.Where(source => MaterialsMerge.IdentityKey(source.Name, source.Unit) == key)
+                    .Select(source => source.Id).Order().SequenceEqual(ids) &&
+                ids.All(id => MatchesScopedMaterialsInvoiceFact(basis, id)) ? ids : null;
+        }
+        if (!MatchesScopedMaterialsInvoiceFact(basis, row.PositionId) ||
+            !_materialsById.TryGetValue(row.PositionId, out var source) || !Equals(row.Source, source))
             return null;
+        return row.HasFact == source.Fact.HasValue &&
+            string.Equals(row.FactRaw, source.Fact is decimal fact ? NumberText.QtyText(fact) : "", StringComparison.Ordinal) &&
+            string.Equals(row.FactText, source.Fact is decimal displayed ? MatMoney(displayed) : "", StringComparison.Ordinal)
+            ? [row.PositionId] : null;
+    }
+
+    private bool MatchesScopedMaterialsInvoiceFact(ScopedMaterialsInvoiceFactBasis basis, long positionId)
+    {
+        if (!_materialsById.TryGetValue(positionId, out var source) ||
+            source.ParentId is not null || source.Work || source.IsAreaSummary ||
+            !basis.Originals.TryGetValue(positionId, out var original)) return false;
 
         // Only display admission uses the rounded projection. The adapter
         // receives the captured native FLOAT/NULL original, never the text.
@@ -50,10 +74,7 @@ public partial class EstimateView
             original.Identity.SystemId == source.SystemId &&
             string.Equals(original.Identity.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) &&
             string.Equals(original.Identity.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) &&
-            matchesFact && row.HasFact == source.Fact.HasValue &&
-            string.Equals(row.FactRaw, source.Fact is decimal fact ? NumberText.QtyText(fact) : "", StringComparison.Ordinal) &&
-            string.Equals(row.FactText, source.Fact is decimal displayed ? MatMoney(displayed) : "", StringComparison.Ordinal)
-            ? [row.PositionId] : null;
+            matchesFact;
     }
 
     private SqlWritePreparedCommand PrepareScopedMaterialsInvoiceFact(string nonce, long[] ids, string input)
@@ -63,10 +84,25 @@ public partial class EstimateView
             throw new SqlWriteDependencyException("Недоступен исходный факт по счёту.");
         // Preserve the Materials parser, then pass the normalized input to
         // the existing procurement scalar policy. Blank clears; zero writes 0.
-        var normalized = input.Length == 0 ? "" : (NumberText.Parse(input) ??
-            throw new ArgumentException("Недопустимый факт по счёту.")).ToString(CultureInfo.InvariantCulture);
         var command = SqlProcurementFieldCommand.CreateOwnedMaterialInvoiceFact(nonce, original,
-            Guid.NewGuid(), _scopedSession, normalized);
+            Guid.NewGuid(), _scopedSession, NormalizeMaterialsInvoiceFact(input));
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
+
+    private SqlWritePreparedCommand PrepareScopedMaterialsInvoiceFactGroup(string nonce, long[] ids, string input,
+        MaterialsRow group)
+    {
+        if (_scopedMaterialsInvoiceFact is not { } basis ||
+            ScopedMaterialsInvoiceFactTarget(group, basis.Cursor) is not { } exact || !exact.SequenceEqual(ids) ||
+            !ReferenceEquals(basis.Cursor, _scopedMaterialsCursor))
+            throw new SqlWriteDependencyException("Изменился исходный состав группы факта по счёту.");
+        var command = SqlProcurementFieldCommand.CreateOwnedMaterialInvoiceFactGroup(nonce,
+            ids.Select(id => basis.Originals[id]).ToArray(), Guid.NewGuid(), _scopedSession,
+            NormalizeMaterialsInvoiceFact(input), (group.Name, group.Unit), Guid.NewGuid());
+        return SqlWriteExecutor.Prepare(command.Intent, command);
+    }
+
+    private static string NormalizeMaterialsInvoiceFact(string input) => input.Length == 0 ? "" :
+        (NumberText.Parse(input) ?? throw new ArgumentException("Недопустимый факт по счёту."))
+            .ToString(CultureInfo.InvariantCulture);
 }

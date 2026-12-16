@@ -108,6 +108,18 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         original.Identity.ParentId is null && original.NativeParentId is null &&
         original.LegalOwner is null && original.LegalBase is null && original.Companion is null;
 
+    internal static SqlProcurementFieldCommand CreateOwnedMaterialInvoiceFactGroup(string nonce,
+        SqlProcurementFieldOriginal[] rows, Guid operation, Guid session, string input,
+        (string Name, string Unit) groupKey, Guid atomicGroupId)
+    {
+        RequireNonce(nonce);
+        if (atomicGroupId == Guid.Empty)
+            throw new ArgumentException("Exact invoice-fact group ID required.", nameof(atomicGroupId));
+        var proof = SqlCostGroupOriginal.FromOwnedMaterialInvoiceFacts(rows, groupKey);
+        return CreateCore(rows.ToArray(), operation, session, rows.ToDictionary(o => o.PositionId, _ => input),
+            default, atomicGroupId, fixtureNonce: nonce, materialGroup: proof, materialInvoiceFact: true);
+    }
+
     internal static SqlProcurementFieldCommand CreateOwnedMaterialInvoiceFact(string nonce,
         SqlProcurementFieldOriginal original, Guid operation, Guid session, string input)
     {
@@ -408,6 +420,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             if (materialGroup is not null) materialGroup.RequireCurrent(connection, transaction);
             supplierTransition?.RequireCurrent(connection, transaction, after: true, token);
         }
+        else if (materialInvoiceFact) materialGroup?.RequireCurrent(connection, transaction);
         var actual = new Dictionary<SqlWriteTarget, SqlWriteValue>();
         for (var i = 0; i < originals.Length; i++)
         {
@@ -538,8 +551,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
         // The DML after-image cannot prove eligibility or value after journal triggers.
         var current = ReadRequestReceiptValues(connection, transaction, ContractId, default);
-        var change = receipt.Changes.Single();
-        if (!current.TryGetValue(change.Target, out var value) || !change.After.Equals(value))
+        if (receipt.Changes.Any(change => !current.TryGetValue(change.Target, out var value) ||
+                !change.After.Equals(value)))
             throw new SqlWriteDependencyException("Не подтверждён итоговый факт по счёту.");
         return receipt;
     }

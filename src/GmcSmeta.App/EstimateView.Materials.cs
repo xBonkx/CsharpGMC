@@ -336,7 +336,9 @@ public partial class EstimateView
         var operation = Guid.NewGuid();
         var value = input.Trim();
         if (field == "supplier") return PrepareScopedMaterialSupplier(nonce, ids, value, groups);
-        if (field == "cost_price") return PrepareScopedMaterialsInvoiceFact(nonce, ids, value);
+        if (field == "cost_price") return groups.Count == 0
+            ? PrepareScopedMaterialsInvoiceFact(nonce, ids, value)
+            : PrepareScopedMaterialsInvoiceFactGroup(nonce, ids, value, groups.Single());
         var groupKeys = groups.Select(group => (group.Name, group.Unit)).ToArray();
         if (field == "material_fact_markup")
         {
