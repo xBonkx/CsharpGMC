@@ -1,3 +1,5 @@
+17.12.2026 — S-01 №001/R04 → №529 **CODE READY, ожидает приёмки**: адресно сверены существующие ПКМ/zero/formula/mixed/full-rest и обычный whole-act extra cascade; физический stage КП не имеет штатного legacy writable КС и не блокирует R04. Нового кода нет; сборка, тесты, SQL/WPF и приёмка по указанию владельца не выполнялись. R07/R08 и канонические родительские статусы не повышены. [Полная передача и история](S1_REMAINING_STEPS_20261214.md#s01-accept-529).
+
 16.12.2026 — S-1.32/R03 PARTIAL: [PR #225 / 9d2f3620](https://github.com/xBonkx/CsharpGMC/pull/225) — узкий extra metadata opt-in, существующие legal keys и Aggregate/Membership fence, проверка raw pre/post после журнала без перезаписи чужой корректировки и её привязки к Undo. [Доказательства](S1_REMAINING_STEPS_20261214.md); статусы родителей без изменения.
 
 16.12.2026 — S-1.32/R03 PARTIAL: [aff0cef8](https://github.com/xBonkx/CsharpGMC/commit/aff0cef890e78a42f6078272a84bf9d9a569e0a4) — снята ошибочная связка adjusted gross и unstaged для metadata-only extra edit/move, остальные writer guards сохранены. [Доказательства](S1_REMAINING_STEPS_20261214.md); статусы родителей без изменения.
