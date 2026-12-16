@@ -24,6 +24,7 @@ internal static class GridEditingChecks
         RunSelectionAndSort();
         RunPreviewRangePaste();
         RunPasteAfterOwnershipChange();
+        RunTypingAfterOwnershipChange();
         var row = new Row();
         var font = GmcSmeta.Core.Domain.EstimateVisualPolicy.TableFont(
             (double)Application.Current.FindResource("UiBodySize"), .95, 1.2);
@@ -223,6 +224,46 @@ internal static class GridEditingChecks
             Require(GridEditInteraction.TryPasteInEditingCell(grid) && executed == 1 &&
                     ReferenceEquals(grid.CurrentCell.Item, rows[1]),
                 "A paste whose target changed in CanExecute must be consumed without writing");
+        }
+        finally { host.Close(); }
+    }
+
+    private static void RunTypingAfterOwnershipChange()
+    {
+        var first = new Row { Value = "Первая" };
+        var next = new Row { Value = "Вторая" };
+        var grid = new DataGrid { Name = "EstimateGrid", AutoGenerateColumns = false, CanUserAddRows = false,
+            ItemsSource = new[] { first } };
+        var column = new DataGridTextColumn { Binding = new Binding(nameof(Row.Value)) { Mode = BindingMode.TwoWay } };
+        grid.Columns.Add(column);
+        var host = new Window { Content = grid, Width = 350, Height = 200, ShowInTaskbar = false };
+        host.Show();
+        host.Activate();
+        try
+        {
+            host.UpdateLayout();
+            grid.CurrentCell = new DataGridCellInfo(first, column);
+            var cell = Descendants<DataGridCell>(grid).Single(x => ReferenceEquals(x.DataContext, first));
+            Require(cell.Focus(), "Typing target did not acquire focus");
+            TextBox? departedEditor = null;
+            string? beforeFallback = null;
+            grid.AddHandler(TextCompositionManager.PreviewTextInputEvent, new TextCompositionEventHandler((_, e) =>
+            {
+                if (e.OriginalSource is not TextBox editor || departedEditor is not null) return;
+                departedEditor = editor;
+                grid.CancelEdit(DataGridEditingUnit.Cell);
+                grid.CancelEdit(DataGridEditingUnit.Row);
+                grid.ItemsSource = new[] { next };
+                grid.CurrentCell = new DataGridCellInfo(next, column);
+                beforeFallback = editor.Text;
+                // Leave the forwarded event unhandled: the bridge must
+                // suppress its own fallback because the owner changed here.
+            }));
+            var input = TypeAtCell(cell, "X");
+            Require(input.Handled && departedEditor is not null && departedEditor.Text == beforeFallback &&
+                    first.Value == "Первая" && next.Value == "Вторая" &&
+                    ReferenceEquals(grid.CurrentCell.Item, next),
+                "A first character must not reach a departed editor or its replacement");
         }
         finally { host.Close(); }
     }

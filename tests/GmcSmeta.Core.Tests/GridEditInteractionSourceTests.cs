@@ -41,6 +41,29 @@ public sealed class GridEditInteractionSourceTests
     }
 
     [Fact]
+    public void FirstTypedCharacterCannotFollowAReplacedEditorThroughRoutedCallbacks()
+    {
+        var shared = Source("GridEditInteraction.cs");
+        var from = shared.IndexOf("private static void BeginOnTyping", StringComparison.Ordinal);
+        var to = shared.IndexOf("internal static bool RequiresDoubleClick", from, StringComparison.Ordinal);
+        var route = shared[from..to];
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, itemsSource)", route);
+        Assert.Contains("ReferenceEquals(EditingCellContent(grid), content)", route);
+        Assert.Contains("ReferenceEquals(FindTextEditor(content), editor)", route);
+        var focus = route.IndexOf("editor.Focus()", StringComparison.Ordinal);
+        var selection = route.IndexOf("editor.SelectAll()", StringComparison.Ordinal);
+        var dispatch = route.IndexOf("editor.RaiseEvent(forwarded)", StringComparison.Ordinal);
+        var write = route.IndexOf("editor.SelectedText = e.Text", StringComparison.Ordinal);
+        var caret = route.IndexOf("editor.CaretIndex", StringComparison.Ordinal);
+        Assert.True(focus >= 0 && focus < selection && selection < dispatch && dispatch < write && write < caret);
+        Assert.Contains("!SameEditor()", route[focus..selection]);
+        Assert.Contains("!SameEditor()", route[selection..dispatch]);
+        Assert.Contains("SameEditor()", route[dispatch..write]);
+        Assert.Contains("SameEditor()", route[write..caret]);
+        Assert.Contains("e.Handled = true", route[..dispatch]);
+    }
+
+    [Fact]
     public void FinancialCellPasteUsesExistingEditorBeforeFocusAndRejectsOtherTargets()
     {
         var shared = Source("GridEditInteraction.cs");

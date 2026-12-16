@@ -56,25 +56,50 @@ internal static class GridEditInteraction
         // Reuse the native row/lock/revision guards and the existing edit transaction.
         // Template editors need the typing event for formula/selection policy; native
         // text columns must not consume the same character a second time.
+        var itemsSource = grid.ItemsSource;
+        bool SameCell() => grid.IsEnabled && !grid.IsReadOnly && grid.IsKeyboardFocusWithin &&
+            column is { IsReadOnly: false, Visibility: Visibility.Visible } &&
+            cell is { IsEnabled: true, IsReadOnly: false } && cell.Column == column &&
+            Ancestor<DataGrid>(cell) == grid && ReferenceEquals(cell.DataContext, current.Item) &&
+            ReferenceEquals(grid.ItemsSource, itemsSource) &&
+            ReferenceEquals(grid.CurrentCell.Item, current.Item) && grid.CurrentCell.Column == column;
         var wasEditing = cell.IsEditing;
-        if (!wasEditing && !(column is DataGridTemplateColumn ? grid.BeginEdit(e) : grid.BeginEdit())) return;
-        if (!ReferenceEquals(grid.CurrentCell.Item, current.Item) || grid.CurrentCell.Column != column ||
-            EditingCellContent(grid) is not { } content) return;
+        var began = wasEditing || (column is DataGridTemplateColumn ? grid.BeginEdit(e) : grid.BeginEdit());
+        if (!SameCell())
+        {
+            e.Handled = true;
+            return;
+        }
+        if (!began || EditingCellContent(grid) is not { } content) return;
         if (content is ContentPresenter presenter) presenter.ApplyTemplate();
+        if (!SameCell() || !ReferenceEquals(EditingCellContent(grid), content))
+        {
+            e.Handled = true;
+            return;
+        }
         if (FindTextEditor(content) is not { } editor) return;
+        bool SameEditor() => SameCell() &&
+            editor is { IsVisible: true, IsEnabled: true, IsReadOnly: false } &&
+            ReferenceEquals(EditingCellContent(grid), content) &&
+            ReferenceEquals(FindTextEditor(content), editor);
+        // From here the first character belongs to this editor. A routed
+        // callback changing ownership must not send it to the replacement.
+        e.Handled = true;
+        if (!SameEditor()) return;
         var selectAll = !wasEditing || !editor.IsKeyboardFocusWithin;
-        if (!editor.Focus()) return;
+        if (!editor.Focus() || !editor.IsKeyboardFocusWithin || !SameEditor()) return;
         if (selectAll) editor.SelectAll();
+        if (!editor.IsKeyboardFocusWithin || !SameEditor()) return;
         var forwarded = new TextCompositionEventArgs(e.Device, e.TextComposition)
             { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
         editor.RaiseEvent(forwarded);
-        if (!forwarded.Handled)
+        if (!forwarded.Handled && editor.IsKeyboardFocusWithin && SameEditor())
         {
             var start = editor.SelectionStart;
             editor.SelectedText = e.Text;
-            editor.CaretIndex = start + e.Text.Length;
+            if (editor.IsKeyboardFocusWithin && SameEditor())
+                editor.CaretIndex = start + e.Text.Length;
         }
-        e.Handled = true;
     }
 
     internal static bool RequiresDoubleClick(DataGrid grid, DataGridColumn column) =>
