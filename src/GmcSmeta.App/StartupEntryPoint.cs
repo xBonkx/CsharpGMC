@@ -64,10 +64,33 @@ internal static class StartupEntryPoint
     {
         if (!enabled) return null;
         string? nonce;
-        if (!SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(args, out nonce, out _) &&
-            !SqlWorkspaceStartupAdmission.TryParseOwnedProbe(args, out nonce, out _)) return null;
+        var interactive = SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(args, out nonce, out _);
+        if (!interactive && !SqlWorkspaceStartupAdmission.TryParseOwnedProbe(args, out nonce, out _)) return null;
+        Action<SqlStrictMetaRevGuard.BlockReport>? notify = null;
+#if S01_STRICT_TEST
+        if (interactive)
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            var shown = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+            notify = report =>
+            {
+                if (dispatcher.HasShutdownStarted || !shown.TryAdd(report.Id, 0)) return;
+                _ = dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (dispatcher.HasShutdownStarted) return;
+                    var message = SqlStrictMetaRevGuard.Error + "\n\nID: " + report.Id +
+                        "\n" + report.Site + "\nПричина: " + report.Reason +
+                        "\n\nПодробности сохранены в отчёте S-01.";
+                    if (Application.Current?.MainWindow is { IsVisible: true } owner)
+                        MessageBox.Show(owner, message, "S-01 — SQL заблокирован", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    else
+                        MessageBox.Show(message, "S-01 — SQL заблокирован", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }));
+            };
+        }
+#endif
         return SqlStrictMetaRevGuard.BeginOwned(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")
-            ?? throw new InvalidOperationException("Explicit owned S01 fixture required."), nonce!);
+            ?? throw new InvalidOperationException("Explicit owned S01 fixture required."), nonce!, notify);
     }
 
     private static int RunOwnedApplication(string nonce, Guid epoch)
