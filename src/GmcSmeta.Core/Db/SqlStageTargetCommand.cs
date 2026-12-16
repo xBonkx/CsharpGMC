@@ -780,7 +780,7 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     internal SqlStageTargetCommand CreateInverse(Guid owner, SqlWriteExecutionResult result, Guid operation)
     {
         var inverse = SqlWriteUndoStep.FromConfirmed(owner, Intent, result).CreateInverse(operation, FixtureKind);
-        if (parentArticlePlan is not null) return new(parentArticlePlan.CreateInverse(inverse));
+        if (parentArticlePlan is not null) return new(parentArticlePlan.CreateInverse(inverse, result.Receipt!));
         var after = confirmedReadback ?? throw new InvalidOperationException("Нет обратимого подтверждённого снимка денег этапа.");
         var transport = transportPart?.CreateStageTransportInverse(confirmedTransport ??
             throw new InvalidOperationException("Нет подтверждённого исходного транспорта этапа."), inverse);

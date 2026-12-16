@@ -216,7 +216,8 @@ public sealed class StageProportionalTerminalTests
         var dispatcher = File.ReadAllText(Path.Combine(db, "SqlStageTargetCommand.cs"));
         Assert.Contains("parentArticlePlan.Apply(conn, tx, intent, recordTerminal)", dispatcher);
         Assert.Contains("parentArticlePlan.ReadReceiptValues(conn, tx, token)", dispatcher);
-        Assert.Contains("parentArticlePlan.CreateInverse(inverse)", dispatcher);
+        Assert.Contains("SqlWriteUndoStep.FromConfirmed(owner, Intent, result)", dispatcher);
+        Assert.Contains("parentArticlePlan.CreateInverse(inverse, result.Receipt!)", dispatcher);
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs"));
         Assert.Contains("original.CanUseParentMoneyArticle(article)", ui);
         Assert.Contains("SqlStageTargetCommand.CaptureOwnedParentMoneyAsync(connection, nonce, contract, article)", ui);

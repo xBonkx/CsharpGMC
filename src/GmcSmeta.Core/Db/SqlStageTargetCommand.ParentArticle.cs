@@ -89,7 +89,12 @@ internal sealed partial class SqlStageTargetCommand
         var basis = SqlServerStages.ReadExactMaterialBasis(conn, tx, ids, token);
         var materials = Array.AsReadOnly(ids.Select(id =>
             new ParentArticleMaterial(id, basis[id].Amount, basis[id].Evidence)).ToArray());
-        var digest = SqlActSignatureCommand.Digest(new
+        return new(articles, money, tags, materials, ParentSelectionDigest(articles, money, article, tags, materials));
+    }
+
+    private static string ParentSelectionDigest(SqlTotalsArticleOriginal articles, NativeMoney money,
+        SqlTotalsArticle article, IReadOnlyList<TagWitness> tags, IReadOnlyList<ParentArticleMaterial> materials) =>
+        SqlActSignatureCommand.Digest(new
         {
             articles.LegalOwner, articles.Locked, money.Mode, Selected = articles.Value(article),
             Stages = money.Stages.Select(s => new
@@ -98,8 +103,6 @@ internal sealed partial class SqlStageTargetCommand
                 Selected = EligibleParentShare(s, article) ? ParentStageValue(s, article) : null
             }), tags, materials
         });
-        return new(articles, money, tags, materials, digest);
-    }
 
     internal static SqlWriteValue ProjectParentShare(SqlWriteValue parent, decimal parentMaterials, decimal stageMaterials)
     {
@@ -317,9 +320,23 @@ internal sealed partial class SqlStageTargetCommand
             return articles.Value(selected);
         }
 
-        internal ParentArticlePlan CreateInverse(SqlWriteIntent inverse)
+        // For this scalar plan the terminal writer proves the exact selected
+        // shares and the preserved dependencies in the same journal transaction.
+        // The caller already verified this own receipt; no fresh Snapshot is adopted.
+        private ParentArticleOriginal RecoverPnrPostimage(SqlWriteReceipt receipt)
         {
-            var after = confirmed ?? throw new InvalidOperationException("Нет подтверждённого снимка статьи полного КП.");
+            if (article != SqlTotalsArticle.PnrAmount || part.Intent.Changes.Count != 1)
+                throw new InvalidOperationException("Нет подтверждённого снимка статьи полного КП.");
+            var articles = original.Articles.Advance(receipt);
+            var changes = receipt.Changes.Select(c => new SqlWriteChange(c.Target, c.Before, c.After)).ToArray();
+            var money = ProjectParentNative(original.Money, articles.ContractId, article, changes);
+            return original with { Articles = articles, Money = money,
+                Digest = ParentSelectionDigest(articles, money, article, original.Tags, original.Materials) };
+        }
+
+        internal ParentArticlePlan CreateInverse(SqlWriteIntent inverse, SqlWriteReceipt receipt)
+        {
+            var after = confirmed ?? RecoverPnrPostimage(receipt);
             var target = after.Articles.Target(article);
             var parent = inverse.Changes.Single(c => c.Target == target);
             // Restore confirmed native values, including historical NULL or
