@@ -61,6 +61,25 @@ public static partial class SqlServerWorkspace
         // A historical NULL marker means active, just like IsKpArchived.
         // Reuse its key instead of attempting a conflicting INSERT.
         var marker = archived ? DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
+        ApplyKpArchiveMarker(conn, tx, documentId, key, archived, marker, before);
+        BumpRevision(conn, tx);
+
+        // Audit/metadata triggers can alter the marker after DML. Prove the
+        // persisted owner, eligibility and exact value before acknowledging it.
+        var after = ReadKpArchiveState(conn, tx, documentId, key, archived, legalEnabled);
+        if (after != (before with { MarkerExists = archived, Marker = marker, Header = after.Header }) ||
+            !before.Header.SequenceEqual(after.Header))
+            throw new DBConcurrencyException("Состояние КП изменилось при архивировании.");
+        tx.Commit();
+        confirmedMarker = after.Marker;
+        return true;
+    }
+
+    // The caller owns admission, locked preimage, terminal postimage and commit.
+    // Marker DML and business audit are shared with a future scoped caller.
+    private static void ApplyKpArchiveMarker(SqlConnection conn, SqlTransaction tx, long documentId,
+        string key, bool archived, string? marker, KpArchiveState before)
+    {
         using (var write = new SqlCommand(archived
             ? before.MarkerExists
                 ? "UPDATE dbo.meta SET [value]=@date WHERE [key]=@key AND [value] IS NULL"
@@ -75,17 +94,6 @@ public static partial class SqlServerWorkspace
         }
         Log(conn, tx, "contract", documentId, archived ? "archive_kp" : "unarchive_kp",
             before.Name ?? "", documentId, before.ObjectId);
-        BumpRevision(conn, tx);
-
-        // Audit/metadata triggers can alter the marker after DML. Prove the
-        // persisted owner, eligibility and exact value before acknowledging it.
-        var after = ReadKpArchiveState(conn, tx, documentId, key, archived, legalEnabled);
-        if (after != (before with { MarkerExists = archived, Marker = marker, Header = after.Header }) ||
-            !before.Header.SequenceEqual(after.Header))
-            throw new DBConcurrencyException("Состояние КП изменилось при архивировании.");
-        tx.Commit();
-        confirmedMarker = after.Marker;
-        return true;
     }
 
     private sealed record KpArchiveState(long ObjectId, string? Name, string Kind,
