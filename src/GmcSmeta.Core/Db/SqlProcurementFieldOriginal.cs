@@ -6,7 +6,10 @@ namespace GmcSmeta.Core.Db;
 /// <summary>Exact displayed absence of a material supplier procurement row.
 /// The position identity belongs to the same owned snapshot that omitted the row.</summary>
 internal sealed record SqlMaterialSupplierAbsence(long ContractId, long PositionId, Guid ProtocolEpoch,
-    long SystemId, long ObjectId, long? ParentId, string Name, string Unit);
+    long SystemId, long ObjectId, long? ParentId, string Name, string Unit)
+{
+    internal string? OrdinaryRootForm { get; init; }
+}
 
 /// <summary>Exact displayed original of one field in an existing procurement row.
 /// Does not create records, resolve suppliers or infer a missing row from a default.</summary>
@@ -172,8 +175,8 @@ public sealed class SqlProcurementFieldOriginal
 
     internal static IReadOnlyList<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsence(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<long> positions, CancellationToken token = default,
-        SqlFeedProjectionBudget? budget = null) =>
-        SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn, tx, contractId, positions, token, budget);
+        SqlFeedProjectionBudget? budget = null, bool projectFirstAssignment = false) =>
+        SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn, tx, contractId, positions, token, budget, projectFirstAssignment);
 
     internal bool MatchesUnchangedAbsentMaterialSupplier(SqlProcurementFieldOriginal current) =>
         SameOwnership(current) && Value.Value is null && current.Value.Value is null &&
@@ -211,7 +214,8 @@ public sealed class SqlProcurementFieldOriginal
                     if (!found.TryAdd(current.PositionId, current))
                         throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
             if (found.Count != expected.Count ||
-                expected.Any(pair => !found.TryGetValue(pair.Key, out var now) || !pair.Value.Equals(now)))
+                expected.Any(pair => !found.TryGetValue(pair.Key, out var now) ||
+                    !(pair.Value with { OrdinaryRootForm = null }).Equals(now)))
                 throw new SqlWriteDependencyException("Строка закупки или поставщик изменились. Обновите «Материалы».");
         }
         if (originals.Count > 0)

@@ -202,8 +202,10 @@ public partial class EstimateView
             }
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
             long? createdPosition = null;
-            var structural = pending is null or { Adapter: SqlSectionCreateCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
-                ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity,out createdPosition);
+            var structural = pending?.Adapter is SqlMaterialSupplierCreateCommand supplierCreate
+                ? supplierCreate.ReadReceiptValues(conn, tx, _contractId, ct)
+                : pending is null or { Adapter: SqlSectionCreateCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
+                    ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity,out createdPosition);
             Workspace.ScopedObjectNavigation? trashNavigation = null;
             string? trashNavigationError = null;
             if (restoredIdentity is { } restored && structural is not null)
@@ -462,6 +464,7 @@ public partial class EstimateView
                 SqlSchema32NoteCommand note => PrepareInverse(note.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPurchasePriceKeyCommand number => PrepareInverse(number.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlProcurementFieldCommand procurement => PrepareInverse(procurement.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlMaterialSupplierCreateCommand supplier => PrepareInverse(supplier.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlTotalsArticleCommand article => PrepareInverse(article.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSmrModeCommand mode => PrepareInverse(mode.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlSystemSmrTransferCommand transfer => PrepareInverse(transfer.CreateInverse(_scopedSession, previous.Result, operation)),
@@ -487,6 +490,7 @@ public partial class EstimateView
             SqlSchema32NoteCommand note => SqlWriteExecutor.Prepare(note.Intent, note),
             SqlPurchasePriceKeyCommand number => SqlWriteExecutor.Prepare(number.Intent, number),
             SqlProcurementFieldCommand procurement => SqlWriteExecutor.Prepare(procurement.Intent, procurement),
+            SqlMaterialSupplierCreateCommand supplier => SqlWriteExecutor.Prepare(supplier.Intent, supplier),
             SqlTotalsArticleCommand article => SqlWriteExecutor.Prepare(article.Intent, article),
             SqlSmrModeCommand mode => SqlWriteExecutor.Prepare(mode.Intent, mode),
             SqlSystemSmrTransferCommand transfer => SqlWriteExecutor.Prepare(transfer.Intent, transfer),
@@ -540,7 +544,7 @@ public partial class EstimateView
         // An Undo/Redo can itself lose the transaction-local postimage on journal
         // reconciliation. Test the inverse factory in BOTH directions before
         // moving a step to another stack; an acknowledged write is still saved.
-        if (!(prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
+        if (!(prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
                 ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
                 CanReverseScopedStage(prepared, confirmed)))
         {
@@ -870,7 +874,7 @@ public partial class EstimateView
                 return loaded.ContractHeaderReadbackOperation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is SqlServerWorkspace.SqlContractLockCommand)
                 return MatchesScopedStructuralChange(loaded, change);
-            if (pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
+            if (pending.Command.Adapter is SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||

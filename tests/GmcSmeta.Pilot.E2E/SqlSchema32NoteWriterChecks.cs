@@ -550,10 +550,13 @@ internal static class SqlSchema32NoteWriterChecks
             tx.Commit();
         }
         var rev = SqlServerDatabase.Revision(conn);
-        var systemCreateFixture = SqlSchema32SystemCreateChecks.Enabled;
+        var materialSupplierFixture = SqlSchema32MaterialSupplierCreateChecks.Enabled;
+        var systemCreateFixture = materialSupplierFixture || SqlSchema32SystemCreateChecks.Enabled;
         var contractHeaderFixture = SqlSchema32ContractHeaderChecks.Enabled;
-        var epoch = systemCreateFixture
-            ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32SystemCreateFixture(cs, nonce)
+        var epoch = materialSupplierFixture
+            ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32MaterialSupplierCreateFixture(cs, nonce)
+            : systemCreateFixture
+                ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32SystemCreateFixture(cs, nonce)
             : contractHeaderFixture
                 ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32ContractHeaderFixture(cs, nonce)
                 : SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs, nonce);
@@ -569,6 +572,8 @@ internal static class SqlSchema32NoteWriterChecks
                 expected = expected.Append(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind);
             if (systemCreateFixture)
                 expected = expected.Append(SqlSectionCreateCommand.FixtureKind);
+            if (materialSupplierFixture)
+                expected = expected.Append(SqlMaterialSupplierCreateCommand.FixtureKind);
             Check(actual.SetEquals(expected), "Installed fixture kind set does not match executor admission.");
         }
         var legacyRefused = false;
@@ -592,6 +597,12 @@ internal static class SqlSchema32NoteWriterChecks
         }
         catch (SqlException ex) when (ex.Number == 51005) { }
         Pass("s1_schema32_note_fixture_installs_disabled_and_refuses_legacy_startup_and_dml");
+
+        if (materialSupplierFixture)
+        {
+            Pass(SqlSchema32MaterialSupplierCreateChecks.Run(cs, nonce));
+            return results.ToArray();
+        }
 
         if (systemCreateFixture)
         {

@@ -12,7 +12,10 @@ public partial class EstimateView
     private sealed record ScopedMaterialsSupplierBasis(SqlWriteFeedCursor Cursor,
         IReadOnlyDictionary<long, SqlProcurementFieldOriginal> Originals,
         IReadOnlyDictionary<long, SqlMaterialSupplierAbsence> Absent,
-        IReadOnlyList<SqlSupplierChoice>? Directory, ScopedMaterialsInvoiceFactBasis? InvoiceFact);
+        IReadOnlyList<SqlSupplierChoice>? Directory, ScopedMaterialsInvoiceFactBasis? InvoiceFact)
+    {
+        internal bool CanCreateSupplierRow { get; init; }
+    }
 
     private static ScopedMaterialsSupplierBasis? ReadScopedMaterialsSuppliers(
         SqlConnection conn, SqlTransaction tx, int contract, CostMaterialsData data,
@@ -65,18 +68,23 @@ public partial class EstimateView
                         !invoiceFacts.TryAdd(original.PositionId, original))
                         throw new SqlWriteDependencyException("Изменился исходный состав факта по счёту.");
                 }
+            var projectFirstAssignment = !cursor.IsPartial &&
+                enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind);
             foreach (var batch in absentCandidates.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 foreach (var item in SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(
-                    conn, tx, contract, batch, token, budget))
+                    conn, tx, contract, batch, token, budget, projectFirstAssignment))
                 {
                     if (item.ProtocolEpoch != cursor.ProtocolEpoch || item.ContractId != contract ||
                         !absent.TryAdd(item.PositionId, item))
                         throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
                 }
             if (originals.Count == 0 && absent.Count == 0) return null;
+            var canCreate = projectFirstAssignment &&
+                absent.Values.Any(item => item.OrdinaryRootForm is not null);
             return new(cursor, originals, absent,
-                originals.Count == 0 ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token),
-                invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts) { MarkupSales = markup?.Sales });
+                originals.Count == 0 && !canCreate ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token),
+                invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts) { MarkupSales = markup?.Sales })
+                { CanCreateSupplierRow = canCreate };
         }
         catch (SqlWriteDependencyException) { return null; }
     }
@@ -242,8 +250,13 @@ public partial class EstimateView
         return rows;
     }
 
+    private static SqlMaterialSupplierAbsence? ScopedMaterialsSupplierFirstAssignment(ScopedMaterialsSupplierBasis basis, long[] ids) =>
+        basis.CanCreateSupplierRow && basis.Directory is not null && ids.Length == 1 &&
+        basis.Absent.TryGetValue(ids[0], out var absent) && absent is { ParentId: null, OrdinaryRootForm: not null }
+            ? absent : null;
+
     private static bool ScopedMaterialsSupplierClearOnly(ScopedMaterialsSupplierBasis basis, long[] ids) =>
-        ids.Length == 1 && (basis.Absent.ContainsKey(ids[0]) ||
+        ids.Length == 1 && (basis.Absent.ContainsKey(ids[0]) && ScopedMaterialsSupplierFirstAssignment(basis, ids) is null ||
             basis.Originals.TryGetValue(ids[0], out var original) &&
             original is { NativeParentId: not null, LegalOwner: not null });
 
@@ -315,15 +328,19 @@ public partial class EstimateView
             SetStatus("Выбор или исходные значения поставщика S-01 недоступны.", true);
             return;
         }
-        // An admitted legal component only supports clearing. Use the
-        // existing default-No confirmation, not an assignment prompt.
+        // A missing row is writable only in the explicit one-root fixture.
+        var first = selection is [{ IsGroup: false, IsSub: false }]
+            ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
+        // An admitted legal component still only supports clearing.
         if (ScopedMaterialsSupplierClearOnly(basis, ids))
         {
             await ClearMaterialsAsync("supplier", "поставщика", ids, _materialsRevision, null);
             return;
         }
         var contextCurrent = CaptureScopedMaterialsSupplierContext();
-        var initial = ids.Select(id => basis.Originals[id].SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
+        var initial = first is null
+            ? ids.Select(id => basis.Originals[id].SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
+            : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
             $"Существующий поставщик для {ids.Length} строк (пусто — очистить):",
             initial.Length == 1 ? initial[0] : "") { Owner = Window.GetWindow(this) };
@@ -337,7 +354,19 @@ public partial class EstimateView
                 ScopedMaterialsSupplierActionSelection(ids) is not { } current ||
                 !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance))
                 throw new SqlWriteDependencyException("Выбор или данные изменились. Повторите действие.");
-            await SubmitScopedMaterialsSelectionAsync("supplier", ids, dialog.Value, current, "Поставщик материалов");
+            if (first is not null && dialog.Value.Trim().Length != 0)
+            {
+                if (_scopedReadNonce is not { } nonce ||
+                    !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) || choice is null)
+                    throw new SqlWriteDependencyException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
+                var command = SqlMaterialSupplierCreateCommand.Create(nonce, first, choice, Guid.NewGuid(), _scopedSession);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                    "Поставщик материалов", "supplier", dialog.Value, recoveryPosition: first.PositionId,
+                    ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
+                        GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
+                            .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
+            }
+            else await SubmitScopedMaterialsSelectionAsync("supplier", ids, dialog.Value, current, "Поставщик материалов");
         }
         catch (Exception ex) { SetStatus("Поставщик не сохранён: " + ex.Message, true); }
         finally

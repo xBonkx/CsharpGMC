@@ -666,9 +666,14 @@ internal static class SqlPlainPositionRead
         .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
             "LEFT JOIN dbo.agreements g ON g.id=c.agreement_id LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id CROSS JOIN dbo.gmc_write_protocol pm");
 
+    internal static readonly string MaterialSupplierCreateOwner = PlainOwnerEligibility
+        .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal)
+        + " AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 " + NoAgreementMapping +
+        " " + PlainPositionEligibility.Replace(NoProcurement, "", StringComparison.Ordinal);
+
     internal static IReadOnlyList<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsence(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<long> positions, CancellationToken token = default,
-        SqlFeedProjectionBudget? budget = null)
+        SqlFeedProjectionBudget? budget = null, bool projectFirstAssignment = false)
     {
         if (contractId <= 0 || positions.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
             positions.Any(id => id <= 0) || positions.Distinct().Count() != positions.Count)
@@ -678,7 +683,9 @@ internal static class SqlPlainPositionRead
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         var template = OwnedMaterialSupplierAbsenceTemplate
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))", StringComparison.Ordinal)
-            .Replace("{{extra}}", ",p.parent_id", StringComparison.Ordinal)
+            .Replace("{{extra}}", projectFirstAssignment
+                ? ",p.parent_id,CASE WHEN 1=1 " + MaterialSupplierCreateOwner + " THEN c.form ELSE NULL END"
+                : ",p.parent_id", StringComparison.Ordinal)
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
         return ReadCore(conn, tx, positions.Select(id => (contractId, id)).ToArray(), template,
             (reader, contract, position) =>
@@ -689,7 +696,8 @@ internal static class SqlPlainPositionRead
                 return new SqlMaterialSupplierAbsence(contract, position, reader.GetGuid(0),
                     SqlInteger.ReadInt64(reader, 1), SqlInteger.ReadInt64(reader, 2),
                     reader.IsDBNull(11) ? null : SqlInteger.ReadInt64(reader, 11),
-                    reader.GetString(3), reader.GetString(4));
+                    reader.GetString(3), reader.GetString(4))
+                    { OrdinaryRootForm = !projectFirstAssignment || reader.IsDBNull(12) ? null : reader.GetString(12) };
             }, null, token, allowIneligible: true);
     }
 
