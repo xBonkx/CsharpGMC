@@ -25,10 +25,10 @@ public sealed class PeopleMutationLifecycleTests
         import = import[..import.IndexOf("private static void Bulk(", StringComparison.Ordinal)];
         Assert.Contains(normalization, import);
         Assert.Contains($"TrackImportTarget({index},", import);
-        Assert.Contains("if (!targets.TryAdd(key, id)) targets[key] = null;", import);
+        Assert.Contains("if (!targets.TryAdd(key, (id, nativeText))) targets[key] = (null, null);", import);
         var lookup = import.IndexOf($"{index}.TryGetValue(key, out var found)", StringComparison.Ordinal);
         Assert.True(lookup >= 0);
-        var collision = import.IndexOf("if (found is not long id)", lookup, StringComparison.Ordinal);
+        var collision = import.IndexOf("if (found.Id is not long id)", lookup, StringComparison.Ordinal);
         var update = import.IndexOf("using var update = Command", lookup, StringComparison.Ordinal);
         var count = import.IndexOf(counted, lookup, StringComparison.Ordinal);
         Assert.True(lookup < collision && collision < update && update < count);
@@ -76,6 +76,67 @@ public sealed class PeopleMutationLifecycleTests
         Assert.Contains("_db.Import(preview, revision));\n        // One authoritative readback; apply imported checkmarks locally below.\n        " + guard, import);
         Assert.Contains("await ReloadMutationAsync();\n        " + guard, import);
         Assert.Contains("p.Selected = _checkedPeople.Contains(p.Id)",import);
+        Assert.Contains("resultImport.PeopleIds.ToHashSet()",import);
+        Assert.Contains("resultImport.CarIds.ToHashSet()",import);
+        Assert.Contains("p.Active && importedPeople.Contains(p.Id)",import);
+        Assert.Contains("c.Active && importedCars.Contains(c.Id)",import);
+        Assert.DoesNotContain("PeopleRules.PersonKey",import);
+        Assert.DoesNotContain("PeopleRules.PlateKey",import);
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("retarget")]
+    [InlineData("new-is-old-id")]
+    [InlineData("changed-native-key")]
+    [InlineData("inactive")]
+    [InlineData("zero-id")]
+    public void ImportIdentityReadbackRequiresExactExistingAndNewPhysicalIds(string scenario)
+    {
+        using var table = new System.Data.DataTable();
+        table.Columns.Add("id",typeof(long));
+        table.Columns.Add("fio",typeof(string));
+        table.Columns.Add("active",typeof(bool));
+        table.Rows.Add(scenario=="retarget" ? 21L : 11L,"Иванов Иван",true);
+        if(scenario!="missing")
+            table.Rows.Add(scenario=="new-is-old-id" ? 12L : scenario=="zero-id" ? 0L : 31L,
+                scenario=="changed-native-key" ? "петров петр" : "Петров Пётр",scenario!="inactive");
+        if(scenario=="duplicate") table.Rows.Add(32L,"Петров Петр",true);
+        table.Rows.Add(99L,"Сидоров Сидор",false);
+        var expected=new Dictionary<string,(long? Id,string? NativeText)>(StringComparer.Ordinal)
+        {
+            [GmcSmeta.Core.Domain.PeopleRules.PersonKey("Иванов Иван")]=(11L,"Иванов Иван"),
+            [GmcSmeta.Core.Domain.PeopleRules.PersonKey("Петров Пётр")]=(null,"Петров Пётр")
+        };
+        var before=new HashSet<long>{11,12,99};
+        using var reader=table.CreateDataReader();
+        if(scenario=="valid")
+            Assert.Equal(new[]{11L,31L},GmcSmeta.Core.Db.SqlServerPeopleAccess.ReadConfirmedImportIds(
+                reader,expected,before,GmcSmeta.Core.Domain.PeopleRules.PersonKey));
+        else
+            Assert.Throws<System.Data.DBConcurrencyException>(()=>GmcSmeta.Core.Db.SqlServerPeopleAccess.ReadConfirmedImportIds(
+                reader,expected,before,GmcSmeta.Core.Domain.PeopleRules.PersonKey));
+    }
+
+    [Fact]
+    public void ImportedCarIdentityUsesTheLegacyPlateKeyButPreservesNativeSpelling()
+    {
+        using var table=new System.Data.DataTable();
+        table.Columns.Add("id",typeof(long));
+        table.Columns.Add("plate",typeof(string));
+        table.Columns.Add("active",typeof(bool));
+        table.Rows.Add(41L,"А 123 ВС",true);
+        table.Rows.Add(42L,"X456YZ",true);
+        var expected=new Dictionary<string,(long? Id,string? NativeText)>(StringComparer.Ordinal)
+        {
+            [GmcSmeta.Core.Domain.PeopleRules.PlateKey("A123BC")]=(41L,"А 123 ВС"),
+            [GmcSmeta.Core.Domain.PeopleRules.PlateKey("X456YZ")]=(null,"X456YZ")
+        };
+        using var reader=table.CreateDataReader();
+        Assert.Equal(new[]{41L,42L},GmcSmeta.Core.Db.SqlServerPeopleAccess.ReadConfirmedImportIds(
+            reader,expected,new HashSet<long>{41},GmcSmeta.Core.Domain.PeopleRules.PlateKey));
     }
 
     [Theory]
@@ -155,6 +216,12 @@ public sealed class PeopleMutationLifecycleTests
             import.IndexOf("existingC++;", StringComparison.Ordinal));
         Assert.Contains("post=CASE WHEN DATALENGTH(post)=0 THEN @post ELSE post END", import);
         Assert.Contains("birth=CASE WHEN DATALENGTH(birth)=0 THEN @birth ELSE birth END", import);
+        var bulkCars=import.IndexOf("Bulk(conn, tx, \"dbo.cars\", addCars)",StringComparison.Ordinal);
+        var importBump=import.IndexOf("Bump(conn, tx);",bulkCars,StringComparison.Ordinal);
+        var identityProof=import.IndexOf("ConfirmImportIdentities(conn, tx,",importBump,StringComparison.Ordinal);
+        var importCommit=import.IndexOf("tx.Commit();",identityProof,StringComparison.Ordinal);
+        Assert.True(bulkCars>=0 && importBump>bulkCars && identityProof>importBump && importCommit>identityProof);
+        Assert.Contains("PeopleIds = personIds, CarIds = carIds",import);
         var register = sql[sql.IndexOf("public (long Id, string Revision) RegisterExport(", StringComparison.Ordinal)..];
         var revision = register.IndexOf("CheckRevision(conn, tx, expectedRevision)", StringComparison.Ordinal);
         var receipt = register.IndexOf("FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId)", StringComparison.Ordinal);
