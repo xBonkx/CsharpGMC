@@ -18,7 +18,7 @@ public sealed class SqlActExtraTerminalEditMoveTests
         var generic=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
         Assert.True(dispatch>=0 && dispatch<terminal && terminal<generic);
         var command=Read("SqlActExtraCommand.cs");
-        Assert.Contains("action==Action.Move || action==Action.Edit && !clone",command);
+        Assert.Contains("action is Action.Move or Action.UndoClone || action==Action.Edit && !clone",command);
         var apply=command[command.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..];
         var edit=apply.IndexOf("SqlServerActs.UpdateExtraLineCore",StringComparison.Ordinal);
         var move=apply.IndexOf("SqlServerActs.MoveExtraLineCore",StringComparison.Ordinal);
@@ -27,6 +27,30 @@ public sealed class SqlActExtraTerminalEditMoveTests
         var inverseImage=apply.IndexOf("confirmedReadback=after;",StringComparison.Ordinal);
         Assert.True(edit>=0 && move>edit && journal>move && after>journal && inverseImage>after);
         Assert.Equal(after,apply.LastIndexOf("var after=Read(",StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void SpecialExtraMetadataUsesSameTerminalJournalAndNativeLegalWitness()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        var code=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActExtraCommand.cs"));
+        Assert.Contains("allowSpecialForms:protectedEditTarget.HasValue",code);
+        Assert.Contains("original.Header.Identity.SpecialForm is null || original.ProtectedEditTarget!=positionId",code);
+        Assert.Contains("action is not (Action.Edit or Action.Move or Action.UndoClone)",code);
+        Assert.Contains("DATALENGTH(ds_extra)<=@specialTextBytes",code);
+        Assert.Contains("new SqlActQuantityCommand.SpecialWorkWitness(Ds(2),Ds(3),Ds(4))",code);
+        Assert.Contains("!current.Header.Identity.SameNative(h.Identity)",code);
+        Assert.Contains("!after.Header.Identity.SameNative(h.Identity)",code);
+        Assert.Contains("after.SpecialRequisites!=current.SpecialRequisites",code);
+        var apply=code[code.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..];
+        Assert.True(apply.IndexOf("SqlWriteReceiptStore.Record",StringComparison.Ordinal)<
+            apply.IndexOf("after.SpecialRequisites!=current.SpecialRequisites",StringComparison.Ordinal));
+        var digest=code[code.IndexOf("internal string Digest =>",StringComparison.Ordinal)..
+            code.IndexOf("internal string FixtureNonce",StringComparison.Ordinal)];
+        Assert.DoesNotContain("SpecialRequisites",digest);
     }
 
     [Theory]

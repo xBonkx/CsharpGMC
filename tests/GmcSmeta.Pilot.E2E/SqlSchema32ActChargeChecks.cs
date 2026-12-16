@@ -2267,6 +2267,112 @@ internal static class SqlSchema32ActChargeChecks
         Check(History().Digest==beforeHistory.Digest,"Own edit inverse lost native extra prices or labels.");
         ExtraApplied(historyUndo.CreateInverse(session,historyUndoAck,Guid.NewGuid()));
         Check(History().Digest==afterHistory.Digest,"Own redo lost the exact confirmed extra edit.");
+        // Rehearse the same native extra edit/move on a real tag, without
+        // widening add/delete/quantity or changing the ordinary fixture.
+        foreach(var fault in new[]{"","ds","tag"})
+        {
+            var setup=SqlActExtraCommand.Edit(nonce,History(),historyIds[3],"S1 special setup","шт",23.75m,
+                Guid.NewGuid(),session);
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            void EnterExtra(SqlActExtraCommand command)
+            {
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "Special extra rehearsal requires exact admission.");
+            }
+            EnterExtra(setup);
+            var custom="qa_extra_"+Guid.NewGuid().ToString("N")[..16];
+            using(var seed=new SqlCommand("""
+                INSERT dbo.tags([key],name,rules,note) VALUES(@key,@key,N'{"round_rows":true}',N'');
+                UPDATE dbo.contracts SET form=@key WHERE id=@doc;
+                UPDATE dbo.acts SET ds_no=N'QA ',ds_date=N'',ds_extra=N'QA extra'
+                    WHERE id=@act AND contract_id=@doc;
+                INSERT dbo.positions(system_id,parent_id,name,unit,qty,price,out_of_kp,[order])
+                    SELECT system_id,NULL,N'R03 special anchor',N'шт',1,1,0,[order]+1
+                    FROM dbo.positions WHERE id=@pos;
+                """,conn,tx))
+            {
+                seed.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=custom;
+                seed.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
+                seed.Parameters.Add("@act",SqlDbType.BigInt).Value=historyIds[1];
+                seed.Parameters.Add("@pos",SqlDbType.BigInt).Value=historyIds[3];
+                seed.ExecuteNonQuery();
+            }
+            SqlActExtraCommand.Original SpecialExtra()=>SqlActExtraCommand.Read(conn,tx,
+                historyIds[0],historyIds[1],historyIds[2],protectedEditTarget:historyIds[3]);
+            Refuse(()=>SqlActExtraCommand.Read(conn,tx,historyIds[0],historyIds[1],historyIds[2]));
+            var specialBefore=SpecialExtra();
+            Check(specialBefore.Header.Identity.SpecialForm is {Rules:"{\"round_rows\":true}"} &&
+                specialBefore.SpecialRequisites?.DsNo.Equals(SqlWriteValue.From("QA "))==true,
+                "Special extra lost native tag or DS witness.");
+            Refuse(()=>SqlActExtraCommand.Add(nonce,specialBefore,"Forbidden add","шт",1m,1m,Guid.NewGuid(),session));
+            Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,specialBefore,historyIds[3],2m,Guid.NewGuid(),session));
+            var editSpecial=SqlActExtraCommand.Edit(nonce,specialBefore,historyIds[3],"S1 special edit","шт",24.5m,
+                Guid.NewGuid(),session);
+            EnterExtra(editSpecial);
+            Check(editSpecial.RequiresTerminalEditMove &&
+                editSpecial.PrepareScope(editSpecial.Intent).TryGetMode(new(SqlWriteEntity.Tag,
+                    specialBefore.Header.Identity.SpecialForm!.Id,SqlWriteScopeRole.Identity),out var tagMode) &&
+                tagMode==SqlWriteLockMode.Shared,"Special extra edit omitted terminal proof or tag fence.");
+            if(fault.Length==0)
+            {
+                // A pre-existing independent DS write is not the extra editor's
+                // operand; only transaction-local collateral changes are refused.
+                using(var drift=new SqlCommand("UPDATE dbo.acts SET ds_no=N'QA peer ' WHERE id=@act",conn,tx))
+                {
+                    drift.Parameters.Add("@act",SqlDbType.BigInt).Value=historyIds[1];
+                    drift.ExecuteNonQuery();
+                }
+                var current=SpecialExtra();
+                var receipt=editSpecial.ApplyAndRecordEditMove(conn,tx,editSpecial.Intent);
+                var edited=SpecialExtra();
+                Check(edited.SpecialRequisites==current.SpecialRequisites &&
+                    edited.Positions.Single(p=>p.Id==historyIds[3]).Price==24.5d &&
+                    edited.Lines.Single(l=>l.PositionId==historyIds[3]).Price==24.5d,
+                    "Special extra edit lost an independent DS or native price.");
+                var inverse=editSpecial.CreateInverse(session,
+                    new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+                EnterExtra(inverse);
+                _=inverse.ApplyAndRecordEditMove(conn,tx,inverse.Intent);
+                var restored=SpecialExtra();
+                Check(restored.Digest==current.Digest && restored.SpecialRequisites==current.SpecialRequisites,
+                    "Special extra inverse did not restore its own exact native values.");
+                var anchor=restored.Positions.Single(p=>p.Name=="R03 special anchor");
+                var move=SqlActExtraCommand.Move(nonce,restored,historyIds[3],0,anchor.Id,false,Guid.NewGuid(),session);
+                EnterExtra(move);
+                var moveReceipt=move.ApplyAndRecordEditMove(conn,tx,move.Intent);
+                var moved=SpecialExtra();
+                Check(moved.Positions.Single(p=>p.Id==historyIds[3]).Order>
+                    moved.Positions.Single(p=>p.Id==anchor.Id).Order &&
+                    moved.SpecialRequisites==current.SpecialRequisites,
+                    "Special extra move lost exact root order or DS.");
+                var moveInverse=move.CreateInverse(session,
+                    new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,moveReceipt),Guid.NewGuid());
+                EnterExtra(moveInverse);
+                _=moveInverse.ApplyAndRecordEditMove(conn,tx,moveInverse.Intent);
+                Check(SpecialExtra().Digest==current.Digest,"Special extra move inverse lost original order.");
+            }
+            else
+            {
+                var id=fault=="ds"?historyIds[1]:specialBefore.Header.Identity.SpecialForm!.Id;
+                var mutation=fault=="ds"?"UPDATE dbo.acts SET ds_extra=N'changed by journal' WHERE id=":
+                    "UPDATE dbo.tags SET rules=N'{}' WHERE id=";
+                using var trigger=new SqlCommand(
+                    "CREATE TRIGGER dbo.s1_fixture_special_extra_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
+                    "BEGIN SET NOCOUNT ON; "+mutation+id.ToString(System.Globalization.CultureInfo.InvariantCulture)+"; END;",conn,tx);
+                trigger.ExecuteNonQuery();
+                var rejected=false;
+                try { _=editSpecial.ApplyAndRecordEditMove(conn,tx,editSpecial.Intent); }
+                catch(InvalidDataException) { rejected=true; }
+                Check(rejected,"Special extra journal collateral mutation accepted: "+fault);
+            }
+            tx.Rollback();
+        }
+        Check(History().Digest==afterHistory.Digest,"Special extra rehearsal escaped rollback.");
+        Pass("s1_schema32_act_extra_special_edit_move_terminal_native_proof");
         Pass("s1_schema32_act_extra_native_float_and_padded_labels_undo_redo");
         Refuse(()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],sectionId)));
         var emptyExtra=ExtraBasis();

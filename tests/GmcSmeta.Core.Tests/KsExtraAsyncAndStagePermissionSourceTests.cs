@@ -35,6 +35,10 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Edit", method);
         var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
         Assert.Contains("SqlActExtraCommand=>ScopedExtraCanSubmit", scoped);
+        Assert.Contains("SqlActExtraCommand { IsMetadataEdit:true }=>ScopedExtraEditCanSubmit",scoped);
+        Assert.Contains("protectedEditTarget.HasValue?ScopedExtraEditCanSubmit",scoped);
+        Assert.Contains("CanRead() && ScopedExtraEditRowAvailable(hit)",code);
+        Assert.Contains("if(!ScopedExtraEditCanSubmit) return;",method);
         Assert.Contains("SqlActExtraCommand { IsDeletion:true }=>ScopedExtraDeleteCanSubmit",scoped);
         Assert.Contains("var extras=extraDeletion && (graph is not null",scoped);
         Assert.Contains("SelectedPositionStates(rows).Where(row=>row.LineQty!=0m)",scoped);

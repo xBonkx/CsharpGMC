@@ -36,7 +36,7 @@ public partial class ActsEditorView
         !_building && !_loadingAct && !_loadFailed && !ActWritePending &&
         !_signed && !_contractLocked && _actId == actId &&
         (_scopedReadNonce is null ? !string.IsNullOrWhiteSpace(revision) && _revision == revision :
-            ScopedExtraCanSubmit && ScopedExtraRowAvailable(row)) &&
+            ScopedExtraEditRowAvailable(row)) &&
         _rows?.Contains(row) == true && !row.IsSection && row.OutOfKp &&
         row.InAct && !_sharedExtraIds.Contains(row.PositionId);
 

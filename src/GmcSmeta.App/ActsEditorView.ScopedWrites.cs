@@ -19,7 +19,7 @@ public partial class ActsEditorView
         Dictionary<long,SqlActQuantityCommand.Original> Quantities,
         SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest,
         SqlActSignatureCommand.Original? Signature,SqlActSignatureCommand.Original? Deletion,
-        SqlActPropertiesCommand.Native? Properties,SqlActAdjustmentCommand.Original? Adjustment,bool ExtrasEnabled,bool ExtraDeletionEnabled);
+        SqlActPropertiesCommand.Native? Properties,SqlActAdjustmentCommand.Original? Adjustment,bool ExtrasEnabled,bool ExtraDeletionEnabled,bool ExtraEditEnabled);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -54,17 +54,24 @@ public partial class ActsEditorView
     private bool ScopedExtraCanSubmit => ScopedCanSubmit && _scopedInputs?.ExtrasEnabled==true &&
         !ScopedChargeHasPendingInput();
 
+    private bool ScopedExtraEditCanSubmit => ScopedCanSubmit && _scopedInputs?.ExtraEditEnabled==true &&
+        !ScopedChargeHasPendingInput();
+
     private bool ScopedExtraDeleteCanSubmit => ScopedCanSubmit && _scopedInputs?.ExtraDeletionEnabled==true &&
         !ScopedChargeHasPendingInput();
 
     private bool ScopedExtraRowAvailable(KsRowVm row) => ScopedExtraDeleteCanSubmit &&
         row.OutOfKp && row.InAct && !row.IsSection;
 
+    private bool ScopedExtraEditRowAvailable(KsRowVm row) => ScopedExtraEditCanSubmit &&
+        row.OutOfKp && row.InAct && !row.IsSection;
+
     private async Task<SqlActExtraCommand.Original> ReadScopedExtraAsync(ActCommandTarget target,
         SqlServerActs.ActSheetData sheet,long systemId,long? linkedDeletionTarget=null,bool captureFormulaEffects=false,
         string deletionInputFormula="",long? protectedEditTarget=null)
     {
-        bool Ready()=>linkedDeletionTarget.HasValue?ScopedExtraDeleteCanSubmit:ScopedExtraCanSubmit;
+        bool Ready()=>protectedEditTarget.HasValue?ScopedExtraEditCanSubmit:
+            linkedDeletionTarget.HasValue?ScopedExtraDeleteCanSubmit:ScopedExtraCanSubmit;
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
         var displayedGraph=_scopedInputs?.FormulaGraph;
@@ -197,7 +204,13 @@ public partial class ActsEditorView
         // formulas are validated on the same captured extra original.
         var extras=extraDeletion && (graph is not null ||
             !sheet.Positions.Any(row=>row.OutOfKp && row.LineFormula?.Contains('@')==true));
-        return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,extras,extraDeletion);
+        // Special-form name/price/order edits capture their exact legal original
+        // on demand. Do not grant Add/Delete/Quantity through this admission.
+        var extraEdit=extras || (!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind) &&
+            sheet.Form.Length!=0 && grossAdjustment==0 && !details.SmrBySystem && details.ManualTotalCents==-1 &&
+            string.IsNullOrEmpty(details.SectionAmountsJson) &&
+            (graph is not null || !sheet.Positions.Any(row=>row.OutOfKp && row.LineFormula?.Contains('@')==true)));
+        return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,extras,extraDeletion,extraEdit);
     }
 
     private void ApplyScopedInputAccess()
@@ -217,7 +230,7 @@ public partial class ActsEditorView
             _scopedInputs?.ExtraDeletionEnabled==true && _sheet?.Positions.Any(row=>row.OutOfKp && row.LineQty>0)==true);
         WriteAccessText.Text=admitted && _scopedInputs is { } inputs &&
             (inputs.Signature is not null || available && (inputs.Deletion is not null || inputs.Properties is not null || inputs.Adjustment is not null ||
-                inputs.Charges.Count>0 || inputs.Quantities.Count>0 || inputs.ExtrasEnabled || inputs.ExtraDeletionEnabled))
+                inputs.Charges.Count>0 || inputs.Quantities.Count>0 || inputs.ExtrasEnabled || inputs.ExtraDeletionEnabled || inputs.ExtraEditEnabled))
             ? "S-01: доступны проверенные операции. Ctrl+Z / Ctrl+Y — свои правки; статус подписи меняется отдельно."
             : "S-01: только просмотр. Неподдерживаемые операции отключены.";
     }
@@ -547,6 +560,7 @@ public partial class ActsEditorView
             SqlActPropertiesCommand=>ScopedPropertiesCanSubmit,
             SqlActAdjustmentCommand=>ScopedAdjustmentCanSubmit,
             SqlActExtraCommand { IsDeletion:true }=>ScopedExtraDeleteCanSubmit,
+            SqlActExtraCommand { IsMetadataEdit:true }=>ScopedExtraEditCanSubmit,
             SqlActExtraCommand=>ScopedExtraCanSubmit,
             SqlActLifecycleCommand lifecycle=>lifecycle.IsCreation ? ScopedCreateCanSubmit : ScopedDeleteCanSubmit,
             _=>ScopedCanSubmit

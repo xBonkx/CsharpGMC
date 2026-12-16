@@ -53,6 +53,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         internal bool HasLinkedExtras {get;init;}
         internal IReadOnlyDictionary<long,(double? Qty,double? Price)> CopyableFormulaValues {get;init;} =
             new Dictionary<long,(double? Qty,double? Price)>();
+        // Same native DS witness as special positional work. It protects the
+        // transaction's real predecessor, not another user's earlier DS edit.
+        internal SqlActQuantityCommand.SpecialWorkWitness? SpecialRequisites {get;init;}
         internal string Digest => SqlActSignatureCommand.Digest(new
         { Header.Identity,Header.Value,SystemId,SystemDigest,Smr,Transport,Positions,Lines,PeerLines,ProtectedDeletion,FormulaDeletion,DeletionInputFormula });
     }
@@ -93,6 +96,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Оригинал связан с удалением другой доппозиции.");
         if(original.ProtectedEditTarget is long editTarget && (action is not (Action.Edit or Action.Move or Action.UndoClone) || editTarget!=positionId))
             throw new SqlWriteDependencyException("Оригинал связан с редактированием другой доппозиции.");
+        if(original.Header.Identity.Form.Length!=0 &&
+            (original.Header.Identity.SpecialForm is null || original.ProtectedEditTarget!=positionId ||
+                original.SpecialRequisites is null ||
+                action is not (Action.Edit or Action.Move or Action.UndoClone)))
+            throw new SqlWriteDependencyException("Особая форма доппозиции требует точного оригинала редактирования.");
         FixtureNonce=nonce; this.original=original; this.action=action; this.positionId=positionId;
         this.name=nativeInverse.HasValue?name:name.Trim(); this.unit=nativeInverse.HasValue?unit:unit.Trim();
         this.quantityFormula=quantityFormula;
@@ -295,6 +303,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal bool RequiresTerminalClone => clone;
     internal bool RequiresTerminalEditMove => action is Action.Move or Action.UndoClone || action==Action.Edit && !clone;
     internal bool IsCloneUndo => action==Action.UndoClone;
+    internal bool IsMetadataEdit => action is Action.Edit or Action.Move or Action.UndoClone;
     internal bool IsStructural => action is Action.Add or Action.Delete or Action.UndoClone || clone;
     internal bool SupportsStructuralHistory => clone || IsCloneUndo;
     internal long SelectionId => action==Action.Delete ? 0 : positionId;
@@ -717,13 +726,22 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(deletionInputFormula.Length!=0 && (!captureFormulaEffects || !linkedDeletionTarget.HasValue ||
             deletionInputFormula.Length>1024 || !deletionInputFormula.Contains('@')))
             throw new SqlWriteDependencyException("Нужна точная формула нулевого ввода.");
-        var h=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,requireUnstaged:true,allowExtras:true);
+        var h=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,requireUnstaged:true,allowExtras:true,
+            allowSpecialForms:protectedEditTarget.HasValue);
         if(h.Identity.SectionJson.Length!=0 || h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1)
             throw new SqlWriteDependencyException("Доппозиции с ручным итогом или разбивкой требуют отдельной проверки.");
+        var specialFields=h.Identity.SpecialForm is null ? "" : ",ds_no,ds_date,ds_extra";
+        var specialGuard=h.Identity.SpecialForm is null ? "" : """
+            AND (ds_no IS NULL OR DATALENGTH(ds_no)<=@specialTextBytes)
+            AND (ds_date IS NULL OR DATALENGTH(ds_date)<=@specialTextBytes)
+            AND (ds_extra IS NULL OR DATALENGTH(ds_extra)<=@specialTextBytes)
+            """;
         using var cmd=new SqlCommand($$"""
             {{UnknownLinksSql}}
             SELECT sy.* FROM dbo.systems sy WHERE sy.id=@system AND sy.contract_id=@cid;
-            SELECT smr_amount,transport_amount FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0;
+            SELECT smr_amount,transport_amount{{specialFields}}
+            FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0
+            {{specialGuard}};
             WITH peerAmounts AS (
                 SELECT l.position_id,ROUND(SUM(l.qty),6) AS qty,COUNT_BIG(*) AS count
                 FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
@@ -751,6 +769,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@maxOriginalRowsPlusOne",SqlDbType.Int).Value=MaxOriginalRows+1;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=systemId;
         cmd.Parameters.Add("@hasDeletionInputFormula",SqlDbType.Bit).Value=deletionInputFormula.Length!=0;
+        if(h.Identity.SpecialForm is not null)
+            cmd.Parameters.Add("@specialTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength*sizeof(char);
         if(deletionProof is not null)
         {
             // Append to the existing authoritative post-DML batch; no
@@ -781,6 +801,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         var systemDigest=DigestFields(r,Enumerable.Range(0,r.FieldCount).ToArray());
         if(r.Read() || !r.NextResult() || !r.Read()) throw new InvalidDataException("Нет финансового оригинала КС.");
         var smr=r.GetDouble(0); var transport=r.GetDouble(1);
+        SqlWriteValue Ds(int ordinal)=>SqlWriteValue.From(r.IsDBNull(ordinal)?null:r.GetString(ordinal));
+        var specialRequisites=h.Identity.SpecialForm is null ? null :
+            new SqlActQuantityCommand.SpecialWorkWitness(Ds(2),Ds(3),Ds(4));
         if(r.Read() || !r.NextResult()) throw new InvalidDataException("Нет состава раздела КС.");
         var copyableFormulaValues=new Dictionary<long,(double? Qty,double? Price)>();
         var positions=ReadPositions(r,token,copyableFormulaValues);
@@ -865,7 +888,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return new(h,systemId,systemDigest,smr,transport,positions,lines.AsReadOnly(),peerLines,linkedDeletionTarget,
             stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula,protectedEditTarget)
             {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId)),
-                CopyableFormulaValues=copyableFormulaValues};
+                CopyableFormulaValues=copyableFormulaValues,SpecialRequisites=specialRequisites};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
@@ -1071,7 +1094,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             linkedDeletionTarget:original.LinkedDeletionTarget,
             captureFormulaEffects:original.FormulaDeletion is not null || original.DeletionInputFormula.Length!=0,
             deletionInputFormula:original.DeletionInputFormula,protectedEditTarget:original.ProtectedEditTarget);
-        if(current.Digest!=original.Digest || !SameNativeSequence(current.Positions,original.Positions,SameNative) ||
+        if(current.Digest!=original.Digest || !current.Header.Identity.SameNative(h.Identity) ||
+            h.Identity.SpecialForm is not null && current.SpecialRequisites is null ||
+            !SameNativeSequence(current.Positions,original.Positions,SameNative) ||
             !SameNativeSequence(current.Lines,original.Lines,SameNative) ||
             !SameNativeSequence(current.PeerLines,original.PeerLines,SameNative) ||
             current.HasLinkedExtras!=original.HasLinkedExtras ||
@@ -1156,7 +1181,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             : SameNativeSequence(after.Lines.Where(l=>l.PositionId!=id),current.Lines
                 .Where(l=>l.PositionId!=positionId && l.PositionId!=id)
                 .Select(l=>formulaDeletion is null?l:formulaDeletion.ExpectedLine(l)).OfType<Line>(),SameNative);
-        if(after.Header.Identity!=h.Identity || !after.Header.Value.Equals(h.Value) ||
+        if(!after.Header.Identity.SameNative(h.Identity) || !after.Header.Value.Equals(h.Value) ||
+            after.SpecialRequisites!=current.SpecialRequisites ||
             after.SystemDigest!=current.SystemDigest || !SameFloat(after.Transport,current.Transport) || !SameFloat(after.Smr,expectedSmr) ||
             !samePositions || !sameLines || !SameNativeSequence(after.PeerLines,current.PeerLines,SameNative) ||
             after.ProtectedDeletion!=current.ProtectedDeletion ||
