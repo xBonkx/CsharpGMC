@@ -715,6 +715,55 @@ internal static class SqlSchema32FinancialFieldsChecks
         Check(Equals(P(id,SqlProcurementField.Stage).Companion?.Value,"shop"),"Stage/source transition lost.");
         Pass("s1_schema32_procurement_order_stage_source_date_atomic_history");
 
+        // The inverse owns only the native due_date, not the procurement row.
+        // Each peer note is committed after the receipt used for that inverse.
+        var priorNote = P(id, SqlProcurementField.Note).InputText;
+        SetP(SqlProcurementField.DueDate, "");
+        var dueBefore = P(id, SqlProcurementField.DueDate);
+        Check(dueBefore.Value.Value is null, "Due date fixture must start at native NULL.");
+        var due = Proc(dueBefore, "+8");
+        var dueAck = SaveP(due);
+        var dueTarget = new SqlWriteTarget(SqlWriteEntity.Procurement, dueBefore.ProcurementId, "due_date");
+        var dueValue = SqlWriteValue.From(day.AddDays(8));
+        void DueReceipt(SqlWriteExecutionResult result, SqlWriteValue before, SqlWriteValue after)
+        {
+            var change = result.Receipt?.Changes.Single();
+            Check(change is not null && change.Target == dueTarget &&
+                change.Before.Equals(before) && change.After.Equals(after),
+                "Due date receipt did not record exactly its own native field.");
+        }
+        DueReceipt(dueAck, dueBefore.Value, dueValue);
+        SetP(SqlProcurementField.Note, "peer note before date undo");
+        var dueUndo = due.CreateInverse(session, dueAck, Guid.NewGuid());
+        var dueUndoAck = SaveP(dueUndo);
+        DueReceipt(dueUndoAck, dueValue, dueBefore.Value);
+        Check(P(id, SqlProcurementField.DueDate).SameEvidence(dueBefore),
+            "Due date Undo did not restore native NULL on the original owner.");
+        PV(SqlProcurementField.Note, "peer note before date undo");
+
+        SetP(SqlProcurementField.Note, "peer note before date redo");
+        var dueRedo = dueUndo.CreateInverse(session, dueUndoAck, Guid.NewGuid());
+        var dueRedoAck = SaveP(dueRedo);
+        DueReceipt(dueRedoAck, dueBefore.Value, dueValue);
+        PV(SqlProcurementField.DueDate, day.AddDays(8));
+        PV(SqlProcurementField.Note, "peer note before date redo");
+
+        var staleDueUndo = dueRedo.CreateInverse(session, dueRedoAck, Guid.NewGuid());
+        SetP(SqlProcurementField.DueDate, "+9");
+        var peerDue = P(id, SqlProcurementField.DueDate);
+        var rejectedDueUndo = Execute(staleDueUndo.Intent, staleDueUndo);
+        Check(rejectedDueUndo.State == SqlWriteExecutionState.Rejected && rejectedDueUndo.Receipt is null &&
+            rejectedDueUndo.Conflict is { Isolated: true } dueConflict &&
+            dueConflict.Target == dueTarget && dueConflict.Expected.Equals(dueValue) &&
+            dueConflict.Current.Equals(peerDue.Value) && dueConflict.Entered.Equals(dueBefore.Value),
+            "Stale due date Undo did not report the peer change on its exact target.");
+        Check(P(id, SqlProcurementField.DueDate).SameEvidence(peerDue),
+            "Rejected due date Undo changed the peer date or its owner.");
+        PV(SqlProcurementField.Note, "peer note before date redo");
+        SetP(SqlProcurementField.DueDate, "+7");
+        SetP(SqlProcurementField.Note, priorNote);
+        Pass("s1_schema32_procurement_due_date_undo_redo_preserves_peer_note_and_refuses_peer_date");
+
         // Capture existing supplier choice under the same owned Snapshot.
         var choice=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
