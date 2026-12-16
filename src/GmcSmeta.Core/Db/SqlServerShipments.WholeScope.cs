@@ -131,16 +131,41 @@ public static partial class SqlServerShipments
          LEFT JOIN dbo.positions parent ON parent.id=p.parent_id AND parent.system_id=p.system_id
         """;
 
-    private static SetQtyBalanceSource ReadSetQtyBalanceSource(SqlConnection conn, SqlTransaction tx, long positionId)
+    // Same position and kinds as IssuedOf, excluding only the proven edited movement.
+    // Preserve native values: comparing two SUM(float) results is order-sensitive and
+    // misses equal-total replacements. One narrow projection per existing read batch,
+    // with an ordered streaming comparison at the end of the serializable transaction.
+    private const string SetQtyResidualSql = """
+        SELECT id,kind,shipment_id,qty
+        FROM dbo.movements
+        WHERE position_id=@pid AND kind IN (N'out',N'back') AND (@movement=0 OR id<>@movement)
+        ORDER BY id;
+        """;
+
+    internal readonly record struct SetQtyResidualMovement(long Id, string Kind, long? ShipmentId, long? QuantityBits);
+
+    private static (SetQtyBalanceSource Source, List<SetQtyResidualMovement> Residual) ReadSetQtyBalanceSource(
+        SqlConnection conn, SqlTransaction tx, long positionId, long movementId)
     {
-        using var cmd = new SqlCommand("SELECT " + SetQtySourceColumns + SetQtySourceFrom + " WHERE p.id=@pid;", conn, tx);
+        using var cmd = new SqlCommand("SELECT " + SetQtySourceColumns + SetQtySourceFrom +
+            " WHERE p.id=@pid;" + SetQtyResidualSql, conn, tx);
         cmd.Parameters.Add("@pid", SqlDbType.BigInt).Value = positionId;
+        cmd.Parameters.Add("@movement", SqlDbType.BigInt).Value = movementId;
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) throw new DBConcurrencyException(SetQtyMismatch);
         var source = DecodeSetQtySource(reader);
-        if (reader.Read() || reader.NextResult()) throw new DBConcurrencyException(SetQtyMismatch);
-        return source;
+        if (reader.Read() || !reader.NextResult() || reader.FieldCount != 4)
+            throw new DBConcurrencyException(SetQtyMismatch);
+        var residual = new List<SetQtyResidualMovement>();
+        while (reader.Read()) residual.Add(DecodeSetQtyResidualMovement(reader));
+        if (reader.NextResult()) throw new DBConcurrencyException(SetQtyMismatch);
+        return (source, residual);
     }
+
+    private static SetQtyResidualMovement DecodeSetQtyResidualMovement(DbDataReader reader) =>
+        new(SqlInteger.ReadInt64(reader, 0), reader.GetString(1),
+            reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader, 2),
+            reader.IsDBNull(3) ? null : BitConverter.DoubleToInt64Bits(reader.GetDouble(3)));
 
     private static SetQtyBalanceSource DecodeSetQtySource(DbDataReader reader)
     {
@@ -183,10 +208,11 @@ public static partial class SqlServerShipments
           SELECT id,shipment_id,position_id,qty,kind FROM dbo.movements
           WHERE id=@movement AND (shipment_id IS NULL OR shipment_id<>@sid OR position_id<>@pid)
         ) AS movements;
-        """;
+        """ + SetQtyResidualSql;
 
     private static void RequireSetQtyTerminal(SqlConnection conn, SqlTransaction tx, long shipmentId,
-        long positionId, long objectId, bool fixedList, SetQtyBalanceSource source, long? quantity, long lineId, long movementId)
+        long positionId, long objectId, bool fixedList, SetQtyBalanceSource source, long? quantity, long lineId, long movementId,
+        IReadOnlyList<SetQtyResidualMovement> residual)
     {
         using var cmd = new SqlCommand(SetQtyTerminalSql, conn, tx);
         cmd.Parameters.Add("@sid", SqlDbType.BigInt).Value = shipmentId;
@@ -195,11 +221,12 @@ public static partial class SqlServerShipments
         cmd.Parameters.Add("@line", SqlDbType.BigInt).Value = lineId;
         cmd.Parameters.Add("@movement", SqlDbType.BigInt).Value = movementId;
         using var reader = cmd.ExecuteReader();
-        RequireSetQtyTerminal(reader, shipmentId, positionId, fixedList, source, quantity, lineId, movementId);
+        RequireSetQtyTerminal(reader, shipmentId, positionId, fixedList, source, quantity, lineId, movementId, residual);
     }
 
     internal static void RequireSetQtyTerminal(DbDataReader reader, long shipmentId,
-        long positionId, bool fixedList, SetQtyBalanceSource source, long? quantity, long lineId, long movementId)
+        long positionId, bool fixedList, SetQtyBalanceSource source, long? quantity, long lineId, long movementId,
+        IReadOnlyList<SetQtyResidualMovement> residual)
     {
         if (reader.FieldCount != 6 || !reader.Read() || DecodeSetQtySource(reader) != source ||
             reader.IsDBNull(4) || SqlFlag.Read(reader, 4) != fixedList || reader.IsDBNull(5) ||
@@ -208,7 +235,11 @@ public static partial class SqlServerShipments
         RequirePairRow(lineId, quantity, movement: false);
         if (!reader.NextResult()) throw new DBConcurrencyException(SetQtyMismatch);
         RequirePairRow(movementId, fixedList ? quantity : null, movement: true);
-        if (reader.NextResult()) throw new DBConcurrencyException(SetQtyMismatch);
+        if (!reader.NextResult() || reader.FieldCount != 4) throw new DBConcurrencyException(SetQtyMismatch);
+        foreach (var movement in residual)
+            if (!reader.Read() || DecodeSetQtyResidualMovement(reader) != movement)
+                throw new DBConcurrencyException(SetQtyMismatch);
+        if (reader.Read() || reader.NextResult()) throw new DBConcurrencyException(SetQtyMismatch);
 
         void RequirePairRow(long id, long? bits, bool movement)
         {
