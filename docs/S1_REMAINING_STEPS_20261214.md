@@ -67,7 +67,7 @@
 
 ## 000–099. Обязательные механизмы — до переноса на стенд
 
-- 2026-12-16 20:14 UTC — В РАБОТЕ / CLAIM: R41.25, агент kp_archive_owned_2013, ветка codex/dot-kp-archive-owned-2013. Штатный owned archive самостоятельного КП, прежний marker DML и audit; SqlServerWorkspace.KpArchive.cs/new KpArchiveCommand.cs, SqlWriteExecutor.cs (только ветка KpArchive), SqlWriteProtocolAdmission.cs и SqlWriteProtocolFixtureInstaller.cs (только optional archive fixture), MainWindow.KpArchive.cs/MainWindow.xaml.cs (только контекстное меню archive и dispatch уже архивного КП в OpenEstimate) и MainWindow.Navigation.cs (только точка F5 recovery при необходимости), профильные тесты KpArchive и manifest. Не менять default/старый архив/retention.
+- 2026-12-16 20:14 UTC — В РАБОТЕ / CLAIM: R41.25, агент kp_archive_owned_2013, ветка codex/dot-kp-archive-owned-2013. Штатный owned archive самостоятельного КП, прежний marker DML и audit; SqlServerWorkspace.KpArchive.cs/new KpArchiveCommand.cs, SqlWriteExecutor.cs (только ветка KpArchive), SqlWriteProtocolAdmission.cs и SqlWriteProtocolFixtureInstaller.cs (только optional archive fixture), MainWindow.KpArchive.cs/MainWindow.xaml.cs (только контекстное меню archive и dispatch уже архивного КП в OpenEstimate) и MainWindow.Navigation.cs (только точка F5 recovery при необходимости), профильные тесты KpArchive и manifest, SqlSchema32NoteWriterChecks.cs (только новый явный archive opt-in в тестовом bootstrap). Не менять default/старый архив/retention.
 
 
 
