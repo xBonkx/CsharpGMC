@@ -166,10 +166,17 @@ public static partial class SqlServerProcurement
             if (changed.Count != 0 && !ApplyEditExtra(conn, tx, contract, PositionId, desired.Name, desired.Unit,
                 (double)desired.Quantity.Value!, ((double)desired.Quantity.Value!).ToString("R", CultureInfo.InvariantCulture), changed))
                 throw new SqlWriteDependencyException("Изменение закупки не выполнено.");
+            return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        }
+
+        // Reuse the existing final reads after the journal INSERT, which can run
+        // its own triggers. A mismatch must roll back both the edit and receipt.
+        internal void VerifyTerminalEdit(SqlConnection conn, SqlTransaction tx)
+        {
+            var contract = checked((int)original.Identity.ContractId);
             if (ReadExtraEditValues(conn, tx, contract, PositionId, original.SystemId, default) != desired ||
                 ReadExtraDeleteOwner(conn, tx, contract, default) != original.Identity)
                 throw new InvalidDataException("Фактические значения изменённой закупки не подтверждены.");
-            return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
         }
 
         internal bool MatchesReadback(ScopedBuySnapshot current, Guid owner, SqlWriteExecutionResult result)

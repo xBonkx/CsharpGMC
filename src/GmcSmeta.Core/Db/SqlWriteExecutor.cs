@@ -173,6 +173,8 @@ public static class SqlWriteExecutor
                 attachmentRegister.RequireActiveOwnerAfterWrite(conn, tx);
             if (adapter is SqlAttachmentMetadataCommand attachmentMetadata)
                 attachmentMetadata.RequireActiveOwnerAfterWrite(conn, tx);
+            if (adapter is SqlServerProcurement.OwnedExtraEdit edit)
+                edit.VerifyTerminalEdit(conn, tx);
             if (adapter is SqlProcurementFieldCommand procurement)
                 procurement.VerifyTerminalOwnedFields(conn, tx);
             if (adapter is SqlMixedCellWriteCommand mixedProcurement)
