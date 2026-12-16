@@ -204,15 +204,15 @@ public sealed class MaterialsSupplierActionSourceTests
         if (explicitSubset) members = [.. members, members[0] with { Id = 4, Procurement = 24 }];
         var targets = !explicitSubset && shape.StartsWith("explicit-", StringComparison.Ordinal)
             ? new HashSet<long> { 1 } : new HashSet<long> { 1, 2 };
-        var source = shape == "clear-no-op" ? "" : "A";
+        var sourceSupplier = shape == "clear-no-op" ? "" : "A";
         var desired = clear ? null : new GmcSmeta.Core.Db.SqlSupplierChoice(32, "B", epoch);
         // A grouped selection must still contain the whole source group.
         if (explicitSubset)
             Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() =>
                 GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Create(5, 6, epoch, members,
-                    targets, source, desired));
+                    targets, sourceSupplier, desired));
         var transition = GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Create(5, 6, epoch, members,
-            targets, source, desired, allowPartialSource: explicitSubset);
+            targets, sourceSupplier, desired, allowPartialSource: explicitSubset);
         var after = members.Select(m => targets.Contains(m.Id) ? m with { Supplier = clear ? "" : "B", SupplierId = clear ? null : 32 } : m).ToList();
         if (shape == "explicit-peer-moved") after[1] = after[1] with { Supplier = "B", SupplierId = 32 };
         if (shape == "explicit-subset-peer-moved") after[3] = after[3] with { Supplier = "B", SupplierId = 32 };
