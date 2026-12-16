@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
+using System.Xml.Linq;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -10,10 +11,30 @@ public static partial class SqlServerStages
 {
     // The caller owns the transaction and protects dependencies before entering this method.
     internal static void RefreshLinkedPrices(SqlConnection conn, SqlTransaction tx, long fullId,
-        IReadOnlyCollection<long> sourceIds, List<StageMoneyRefresh>? deferredMoney = null)
+        IReadOnlyCollection<long> sourceIds, List<StageMoneyRefresh>? deferredMoney = null,
+        IReadOnlyDictionary<long, LinkedMaterialPriceWitness>? priceWitnesses = null)
     {
+        if (priceWitnesses is not null && (deferredMoney is null || sourceIds.Count != 1 ||
+            !priceWitnesses.TryGetValue(fullId, out var sourcePrice) || !sourceIds.Contains(sourcePrice.PositionId)))
+            throw new SqlWriteDependencyException("Недоступен точный исходный граф переноса цены.");
         if (sourceIds.Count == 0) return;
-        using var sync = new SqlCommand("""
+        using var sync = CreateLinkedPriceSyncCommand(conn, tx, fullId, sourceIds, deferredMoney is not null);
+        var stages = new List<long>();
+        using (var reader = sync.ExecuteReader())
+            while (reader.Read()) stages.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));
+        RefreshMoneyForStages(conn, tx, fullId, stages,
+            verify: deferredMoney is not null, deferred: deferredMoney, priceWitnesses: priceWitnesses);
+    }
+
+    internal static SqlCommand CreateLinkedPriceSyncCommand(SqlConnection conn, SqlTransaction? tx,
+        long fullId, IReadOnlyCollection<long> sourceIds, bool deferred)
+    {
+        // Only the deferred caller uses the SQL 2012-compatible ID transport.
+        // Eligibility, linkage, changed-row capture and unsigned act DML are shared.
+        var sourceJoin = deferred
+            ? "JOIN (SELECT x.n.value('(@id)[1]','bigint') AS id FROM @ids.nodes('/ids/i') AS x(n)) changes ON changes.id=src.id"
+            : "JOIN OPENJSON(@ids) changes ON TRY_CONVERT(BIGINT, changes.[value])=src.id";
+        var sync = new SqlCommand($"""
             SET NOCOUNT ON;
             DECLARE @stages TABLE (id BIGINT PRIMARY KEY);
             INSERT @stages (id)
@@ -37,7 +58,7 @@ public static partial class SqlServerStages
                 JOIN @stages stage ON stage.id=sy.contract_id
                 JOIN dbo.positions src ON src.id=p.stage_src AND src.stage_src IS NULL
                 JOIN dbo.systems src_sy ON src_sy.id=src.system_id AND src_sy.contract_id=@full
-                JOIN OPENJSON(@ids) changes ON TRY_CONVERT(BIGINT, changes.[value])=src.id
+                {sourceJoin}
                 WHERE p.price<>src.price;
 
                 UPDATE line SET price=p.price
@@ -50,19 +71,21 @@ public static partial class SqlServerStages
             SELECT id FROM @stages ORDER BY id;
             """, conn, tx);
         sync.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-        sync.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(sourceIds);
-        var stages = new List<long>();
-        using (var reader = sync.ExecuteReader())
-            while (reader.Read()) stages.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));
-        RefreshMoneyForStages(conn, tx, fullId, stages,
-            verify: deferredMoney is not null, deferred: deferredMoney);
+        if (deferred)
+            sync.Parameters.Add("@ids", SqlDbType.Xml).Value = new XElement("ids",
+                sourceIds.Select(id => new XElement("i", new XAttribute("id", id))))
+                .ToString(SaveOptions.DisableFormatting);
+        else
+            sync.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(sourceIds);
+        return sync;
     }
 
     // This verifies the previously calculated proportional amounts and material
     // basis only; the price caller must also prove stage/position/act ownership.
     internal static void VerifyLinkedPriceMoney(SqlConnection conn, SqlTransaction tx, long fullId,
-        IReadOnlyList<StageMoneyRefresh> deferredMoney) =>
-        VerifyRefreshedStageMoney(conn, tx, fullId, deferredMoney);
+        IReadOnlyList<StageMoneyRefresh> deferredMoney,
+        IReadOnlyDictionary<long, LinkedMaterialPriceWitness>? priceWitnesses = null) =>
+        VerifyRefreshedStageMoney(conn, tx, fullId, deferredMoney, priceWitnesses);
 
     internal sealed record StageSystemMoneyWitness(long? SourceId, SqlWriteValue Amount);
 

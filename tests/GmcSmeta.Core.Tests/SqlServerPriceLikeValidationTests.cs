@@ -1,4 +1,7 @@
 using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+using System.Data;
+using System.Xml.Linq;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -6,6 +9,37 @@ public sealed class SqlServerPriceLikeValidationTests
 {
     private const string Production =
         "Server=localhost;Database=GmcSmetaProduction;Integrated Security=True;TrustServerCertificate=True";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LinkedRefreshUsesExactBigintIdsAndSql2012TransportOnlyForDeferredWrites(bool deferred)
+    {
+        using var conn = new SqlConnection();
+        long[] ids = [42, long.MaxValue];
+        using var cmd = SqlServerStages.CreateLinkedPriceSyncCommand(conn, null, 73, ids, deferred);
+        Assert.Equal(73L, cmd.Parameters["@full"].Value);
+        Assert.Contains("WHERE a.signed=0", cmd.CommandText);
+        if (!deferred)
+        {
+            Assert.Contains("OPENJSON(@ids)", cmd.CommandText);
+            Assert.Equal(SqlDbType.NVarChar, cmd.Parameters["@ids"].SqlDbType);
+            Assert.Equal("[42,9223372036854775807]", cmd.Parameters["@ids"].Value);
+            return;
+        }
+
+        Assert.DoesNotContain("OPENJSON", cmd.CommandText);
+        Assert.Contains("@ids.nodes('/ids/i')", cmd.CommandText);
+        Assert.Contains("value('(@id)[1]','bigint') AS id", cmd.CommandText);
+        using var legacy = SqlServerStages.CreateLinkedPriceSyncCommand(conn, null, 73, ids, deferred: false);
+        string WithoutSourceJoin(string sql) => string.Join("\n", sql.Split('\n').Where(line =>
+            !line.Contains("JOIN OPENJSON(@ids)", StringComparison.Ordinal) &&
+            !line.Contains("@ids.nodes(", StringComparison.Ordinal)));
+        Assert.Equal(WithoutSourceJoin(legacy.CommandText), WithoutSourceJoin(cmd.CommandText));
+        Assert.Equal(SqlDbType.Xml, cmd.Parameters["@ids"].SqlDbType);
+        var xml = XElement.Parse(Assert.IsType<string>(cmd.Parameters["@ids"].Value));
+        Assert.Equal(ids, xml.Elements("i").Select(x => (long)x.Attribute("id")!));
+    }
 
     [Fact]
     public void BatchedPriceCopyNeverConnectsToProduction()

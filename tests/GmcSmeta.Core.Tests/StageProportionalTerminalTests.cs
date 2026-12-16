@@ -92,9 +92,33 @@ public sealed class StageProportionalTerminalTests
             duplicate: duplicate, reverse: reverse, longRules: longRules));
     }
 
+    [Fact]
+    public void LinkedPriceProofChecksExactPostimageAndRetainsOtherOperands()
+    {
+        var before = Basis(2d, 3d, null);
+        var witness = new SqlServerStages.LinkedMaterialPriceWitness(12, SqlWriteValue.From(3d), SqlWriteValue.From(5d));
+        var projected = Basis(2d, 5d, null, priceWitness: witness);
+        Assert.Equal(10m, projected.Amount);
+        Assert.Equal(before.Evidence, projected.Evidence);
+        Assert.NotEqual(before.Evidence, Basis(3d, 5d, null, priceWitness: witness).Evidence);
+        Assert.NotEqual(before.Evidence, Basis(2d, 5d, null, system: 99, priceWitness: witness).Evidence);
+        Assert.Throws<InvalidDataException>(() => Basis(2d, 4d, null, priceWitness: witness));
+        Assert.Throws<InvalidDataException>(() => Basis(2d, 5d, null, position: 99, priceWitness: witness));
+        Assert.Throws<InvalidDataException>(() => Basis(2d, 0d, null,
+            priceWitness: witness with { Actual = SqlWriteValue.From(null) }));
+        Assert.NotEqual(before.Evidence, Basis(2d, 5d, null,
+            priceWitness: witness with { Anchor = SqlWriteValue.From(null) }).Evidence);
+        var guarded = witness with { Baseline = before.Evidence };
+        Assert.Equal(projected, Basis(2d, 5d, null, priceWitness: guarded));
+        Assert.Throws<InvalidDataException>(() => Basis(3d, 5d, null, priceWitness: guarded));
+        var differentTag = System.Text.Encoding.Unicode.GetBytes("{\"round_rows\":true}");
+        Assert.Throws<InvalidDataException>(() => Basis(2d, 5d, differentTag, priceWitness: guarded));
+    }
+
     private static (decimal Amount, string Evidence) Basis(double? qty, double price, byte[]? rules,
         long position = 12, long system = 11, bool calculate = true, bool second = false,
-        bool duplicate = false, bool reverse = false, bool longRules = false)
+        bool duplicate = false, bool reverse = false, bool longRules = false,
+        SqlServerStages.LinkedMaterialPriceWitness? priceWitness = null)
     {
         static DataTable Columns(params Type[] types)
         {
@@ -111,7 +135,8 @@ public sealed class StageProportionalTerminalTests
         if (second) rows.Rows.Add(42L, duplicate ? position : reverse ? position - 1 : position + 1,
             system, (object?)qty ?? DBNull.Value, price);
         using var reader = new DataTableReader([tags, rows]);
-        var result = SqlServerStages.ReadExactMaterialBasis(reader, [43L, 42L], calculate);
+        var result = SqlServerStages.ReadExactMaterialBasis(reader, [43L, 42L], calculate,
+            priceWitnesses: priceWitness is null ? null : new Dictionary<long, SqlServerStages.LinkedMaterialPriceWitness> { [42L] = priceWitness });
         Assert.Equal(0m, result[43L].Amount);
         return result[42L];
     }

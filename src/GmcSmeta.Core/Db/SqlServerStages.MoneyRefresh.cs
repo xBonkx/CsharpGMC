@@ -279,18 +279,20 @@ public static partial class SqlServerStages
     // One transaction-local plan for both the legacy refresh and the scoped
     // confirmation. It is never cached across a change of quantities.
     private static void RefreshMoneyForStages(SqlConnection conn, SqlTransaction tx, long fullId,
-        IEnumerable<long> stageIds, bool verify = false, List<StageMoneyRefresh>? deferred = null)
+        IEnumerable<long> stageIds, bool verify = false, List<StageMoneyRefresh>? deferred = null,
+        IReadOnlyDictionary<long, LinkedMaterialPriceWitness>? priceWitnesses = null)
     {
         foreach (var ids in stageIds.Distinct().Chunk(250))
         {
-            var plans = ReadStageMoneyRefresh(conn, tx, fullId, ids, verify);
+            var plans = ReadStageMoneyRefresh(conn, tx, fullId, ids, verify, priceWitnesses);
             ApplyStageMoneyRefresh(conn, tx, fullId, plans, verify && deferred is null);
             if (verify) deferred?.AddRange(plans);
         }
     }
 
     private static IReadOnlyList<StageMoneyRefresh> ReadStageMoneyRefresh(SqlConnection conn, SqlTransaction tx,
-        long fullId, long[] ids, bool verify)
+        long fullId, long[] ids, bool verify,
+        IReadOnlyDictionary<long, LinkedMaterialPriceWitness>? priceWitnesses = null)
     {
         var eligible = new List<long>();
         var headers = new Dictionary<long, StageMoneyRefreshHeader>();
@@ -315,10 +317,12 @@ public static partial class SqlServerStages
                 headers.Add(id, header);
             }
         }
+        if (priceWitnesses is not null)
+            RequireLinkedMaterialWitnessMembers(fullId, eligible, priceWitnesses);
         if (eligible.Count == 0) return Array.Empty<StageMoneyRefresh>();
         // Verified operations use the same material rows for the calculation and
         // the native proof. The legacy calculation keeps its existing query.
-        var basis = verify ? ReadExactMaterialBasis(conn, tx, eligible.Prepend(fullId).ToArray()) : null;
+        var basis = verify ? ReadExactMaterialBasis(conn, tx, eligible.Prepend(fullId).ToArray(), priceWitnesses: priceWitnesses) : null;
         var legacyMaterials = basis is null ? MaterialsOfMany(conn, tx, eligible.Prepend(fullId)) : null;
         decimal MaterialAmount(long id) => basis is null ? legacyMaterials![id] : basis[id].Amount;
         var fullMaterials = MaterialAmount(fullId);
@@ -406,8 +410,11 @@ public static partial class SqlServerStages
     // result sets in this terminal batch only attest the native material
     // inputs; no second calculation, provider command or full row image.
     private static void VerifyRefreshedStageMoney(SqlConnection conn, SqlTransaction tx, long fullId,
-        IReadOnlyList<StageMoneyRefresh> plans)
+        IReadOnlyList<StageMoneyRefresh> plans,
+        IReadOnlyDictionary<long, LinkedMaterialPriceWitness>? priceWitnesses = null)
     {
+        if (priceWitnesses is not null)
+            RequireLinkedMaterialWitnessMembers(fullId, plans.Select(p => p.StageId).ToArray(), priceWitnesses);
         if (plans.Count == 0) return;
         var expected = plans.ToDictionary(p => p.StageId);
         var systems = plans.Any(p => p.Systems is not null)
@@ -467,7 +474,7 @@ public static partial class SqlServerStages
             if (seenSystems.Count != systems.Sum(byStage => byStage.Value.Count) || !reader.NextResult())
                 throw new InvalidDataException("Нет полного результата СМР разделов.");
         }
-        var materialBasis = ReadExactMaterialBasis(reader, expected.Keys.Append(fullId), calculate: false);
+        var materialBasis = ReadExactMaterialBasis(reader, expected.Keys.Append(fullId), calculate: false, priceWitnesses: priceWitnesses);
         foreach (var plan in plans)
             if (plan.SourceMaterials != materialBasis[fullId].Evidence ||
                 plan.StageMaterials != materialBasis[plan.StageId].Evidence)
@@ -487,19 +494,35 @@ public static partial class SqlServerStages
         "AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY sy.contract_id,p.id;";
 
     internal static Dictionary<long, (decimal Amount, string Evidence)> ReadExactMaterialBasis(
-        SqlConnection conn, SqlTransaction tx, long[] ids, CancellationToken token = default)
+        SqlConnection conn, SqlTransaction tx, long[] ids, CancellationToken token = default,
+        IReadOnlyDictionary<long, LinkedMaterialPriceWitness>? priceWitnesses = null)
     {
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         cmd.CommandText = MaterialBasisSql(AddStageMoneyIds(cmd, ids));
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        return ReadExactMaterialBasis(reader, ids, calculate: true, token: token);
+        return ReadExactMaterialBasis(reader, ids, calculate: true, token: token, priceWitnesses: priceWitnesses);
+    }
+
+    internal sealed record LinkedMaterialPriceWitness(long PositionId, SqlWriteValue Anchor, SqlWriteValue Actual,
+        string? Baseline = null);
+
+    private static void RequireLinkedMaterialWitnessMembers(long fullId, IReadOnlyList<long> stageIds,
+        IReadOnlyDictionary<long, LinkedMaterialPriceWitness> priceWitnesses)
+    {
+        if (stageIds.Count != 1 || priceWitnesses.Count != 2 || !priceWitnesses.ContainsKey(fullId) ||
+            !priceWitnesses.ContainsKey(stageIds[0]) || priceWitnesses.Values.Any(w => string.IsNullOrEmpty(w.Baseline)))
+            throw new SqlWriteDependencyException("Изменился состав исходного КП и его этапа.");
     }
 
     internal static Dictionary<long, (decimal Amount, string Evidence)> ReadExactMaterialBasis(
-        System.Data.Common.DbDataReader reader, IEnumerable<long> ids, bool calculate, CancellationToken token = default)
+        System.Data.Common.DbDataReader reader, IEnumerable<long> ids, bool calculate, CancellationToken token = default,
+        IReadOnlyDictionary<long, LinkedMaterialPriceWitness>? priceWitnesses = null)
     {
         var documents = ids.Distinct().Order().ToArray();
+        if (priceWitnesses is not null && priceWitnesses.Any(pair => !documents.Contains(pair.Key) ||
+            pair.Value.PositionId <= 0 || !IsNativePrice(pair.Value.Anchor) || !IsNativePrice(pair.Value.Actual)))
+            throw InvalidBasis();
         var tags = new Dictionary<long, (SqlWriteValue Form, SqlWriteValue Tag, SqlWriteValue Key, SqlWriteValue Rules)>();
         SqlWriteValue Native(int col) => SqlWriteValue.From(reader.IsDBNull(col) ? null : reader.GetValue(col));
         SqlWriteValue RawText(int col)
@@ -534,6 +557,8 @@ public static partial class SqlServerStages
             catch (ArgumentException ex) when (ex.InnerException is System.Text.EncoderFallbackException)
             { throw new InvalidDataException("Тег материала содержит некорректный UTF-16.", ex); }
             var total = 0m;
+            var priceWitness = priceWitnesses?.GetValueOrDefault(id);
+            var sawPrice = false;
             // Shared native scalar encoding: explicit NULL tags, FLOAT bits, and
             // raw UTF-16 code units, within the existing per-document byte cap.
             var evidence = SqlWriteFingerprint.ComputeEvidence(writer =>
@@ -557,11 +582,24 @@ public static partial class SqlServerStages
                     writer.Write(position);
                     writer.Write(system);
                     SqlWriteBinaryCodec.Scalar(writer, qty);
-                    SqlWriteBinaryCodec.Scalar(writer, price);
+                    if (priceWitness is not null && position == priceWitness.PositionId)
+                    {
+                        // Only the price this operation owns is excluded from
+                        // baseline drift; its actual native value is proven
+                        // independently. Amount still uses physical SQL values.
+                        if (!price.Equals(priceWitness.Actual)) throw InvalidBasis();
+                        SqlWriteBinaryCodec.Scalar(writer, priceWitness.Anchor);
+                        sawPrice = true;
+                    }
+                    else
+                        SqlWriteBinaryCodec.Scalar(writer, price);
                     if (calculate) total += StageMoneyAllocation.MaterialLine(Display(qty), Display(price), roundRows);
                     hasRow = reader.Read();
                 }
             });
+            if (priceWitness is not null && (!sawPrice ||
+                priceWitness.Baseline is not null && !StringComparer.Ordinal.Equals(priceWitness.Baseline, evidence)))
+                throw InvalidBasis();
             result.Add(id, (Money.Round2(total), evidence));
         }
         if (hasRow || reader.NextResult()) throw InvalidBasis();
@@ -569,6 +607,7 @@ public static partial class SqlServerStages
 
         static decimal Display(SqlWriteValue value) => value.Value is null ? 0m :
             Money.FromDouble(Convert.ToDouble(value.Value, CultureInfo.InvariantCulture));
+        static bool IsNativePrice(SqlWriteValue v) => v.Value is null || v.Value is double d && double.IsFinite(d);
         static InvalidDataException InvalidBasis() => new("Нет полной исходной материальной базы этапа.");
     }
 
