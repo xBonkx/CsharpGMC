@@ -34,7 +34,13 @@ internal sealed class SqlStrictMetaRevGuard : IObserver<DiagnosticListener>,
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "GMC-Smeta-Demo", "CSharp", "owned-s01-reports", nonce);
         Directory.CreateDirectory(root);
-        ReportPath = Path.Combine(root, DateTime.UtcNow.ToString("yyyyMMddTHHmmssfff") + "-" + Guid.NewGuid().ToString("N") + ".jsonl");
+        // A launcher-generated case ID correlates blocked SQL even if the
+        // child crashes or is stopped before writing its final test evidence.
+        // Never accept a path or a caller-supplied filename.
+        var caseId = Environment.GetEnvironmentVariable("GMC_S01_DIAGNOSTIC_CASE_ID");
+        var prefix = Guid.TryParseExact(caseId, "N", out var id) && id != Guid.Empty
+            ? "case-" + id.ToString("N") + "-" : "";
+        ReportPath = Path.Combine(root, prefix + DateTime.UtcNow.ToString("yyyyMMddTHHmmssfff") + "-" + Guid.NewGuid().ToString("N") + ".jsonl");
         all = DiagnosticListener.AllListeners.Subscribe(this);
     }
 
