@@ -296,10 +296,11 @@ internal sealed class SqlActChargeOriginal
         cmd.Parameters.Add("@signed",SqlDbType.Bit).Value=expectedSigned;
         cmd.Parameters.Add("@extras",SqlDbType.Bit).Value=allowExtras;
         cmd.Parameters.Add("@grossAdjustment",SqlDbType.BigInt).Value=expectedGrossAdjustmentCents;
-        // Only the paired unstaged lifecycle/adjustment paths opt in; the exact
-        // form join and native gross predicate remain mandatory.
+        // Form/gross eligibility and child-stage eligibility are independent.
+        // Each writer still opts into adjusted special forms explicitly; only
+        // the extra metadata writer can do so without the unstaged predicate.
         cmd.Parameters.Add("@adjustedSpecialForm",SqlDbType.Bit).Value=
-            allowAdjustedSpecialForms && allowSpecialForms && requireUnstaged;
+            allowAdjustedSpecialForms && allowSpecialForms;
         cmd.Parameters.Add("@maxTextBytes",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength * sizeof(char);
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         var result=new SqlActChargeOriginal[selection.Length];
