@@ -290,9 +290,9 @@ public sealed class GlobalSearchWindow : Window
             if (_scopedNonce is not null &&
                 (cursor is not { IsPartial: false } ||
                  SearchCursor is not { IsPartial: false } previous ||
-                 _liveSearchCursor?.Invoke() is not { IsPartial: false } live ||
+                 _liveSearchCursor?.Invoke() is not { IsPartial: false } latest ||
                  !cursor.IsCompletedContinuationOf(previous) ||
-                 !cursor.IsCompletedContinuationOf(live)))
+                 !cursor.IsCompletedContinuationOf(latest)))
                 throw new System.Data.DBConcurrencyException("Снимок поиска устарел. Повторите поиск.");
             SearchCursor = cursor;
             _results.ItemsSource = hits;
