@@ -81,13 +81,14 @@ internal static class SqlConcurrencyBaselineChecks
             if (strictFixtureOnly)
             {
                 phase = "strict_fixture_setup";
-                _ = SqlR66OwnedPairedNote.PrepareTargets(cs, nonce, seed, scoped: true, out var epoch);
+                _ = SqlR66OwnedPairedNote.PrepareTargets(cs, nonce, seed, scoped: true, out var epoch, strictFullAccess: true);
                 using var proof = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME)", seed);
                 var identity = proof.ExecuteScalar() as string;
                 if (epoch == Guid.Empty || string.IsNullOrWhiteSpace(identity))
                     throw new InvalidOperationException("Incomplete synthetic fixture proof.");
                 var manifest = new { Status = "PASS", Instance = admin.DataSource[@"(localdb)\".Length..],
-                    Database = database, Nonce = nonce, Epoch = epoch.ToString("N"), ServerIdentity = identity };
+                    Database = database, Nonce = nonce, Epoch = epoch.ToString("N"), ServerIdentity = identity,
+                    FixtureProfile = "strict-full-v1" };
                 File.WriteAllText(Path.Combine(output, "fixture.json"), JsonSerializer.Serialize(manifest,
                     new JsonSerializerOptions { WriteIndented = true }));
                 status = "PASS";
