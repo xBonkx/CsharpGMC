@@ -261,9 +261,9 @@ if ($AutoTests) {
     $coverage = @(
         [pscustomobject]@{ Scenario='Estimate / Materials / Summary / Totals WPF read'; Coverage='AUTOMATED'; Cases=8 },
         [pscustomobject]@{ Scenario='Estimate / Materials / Summary / Totals SQL read'; Coverage='AUTOMATED'; Cases=8 },
-        [pscustomobject]@{ Scenario='Note save / readback / restore (Core, not UI Undo)'; Coverage='AUTOMATED'; Cases=2 }
+        [pscustomobject]@{ Scenario='Note save / stale peer rejection / receipt Undo / Redo / exact restore (Core, not UI)'; Coverage='AUTOMATED'; Cases=2 }
     )
-    foreach ($gap in @('Objects and agreement create/edit/delete','Contract estimate / stages and balances','All other cell fields and numeric saves','Row/system insert/delete/reorder/copy/paste','Procurement and shipment','KS-2 / KS-3 read/write/sign/export','Import and commercial offer export','Financial / discount / transport / SMR writes','Undo / Redo / FIFO / conflict recovery','Directories / letters / passports / people / reports','Server-side trigger/view/function indirect dependencies','Two-client concurrency / network / physical DPI / performance')) {
+    foreach ($gap in @('Objects and agreement create/edit/delete','Contract estimate / stages and balances','All other cell fields and numeric saves','Row/system insert/delete/reorder/copy/paste','Procurement and shipment','KS-2 / KS-3 read/write/sign/export','Import and commercial offer export','Financial / discount / transport / SMR writes','WPF Undo / Redo / FIFO / conflict recovery outside the tested Core note case','Directories / letters / passports / people / reports','Server-side trigger/view/function indirect dependencies','Two-client concurrency / network / physical DPI / performance')) {
         $coverage += [pscustomobject]@{ Scenario=$gap; Coverage='NOT_COVERED'; Cases=0 }
     }
     $coverage | Export-Csv -LiteralPath (Join-Path $runRoot 'coverage.csv') -NoTypeInformation -Encoding UTF8
