@@ -74,21 +74,32 @@ public static partial class SqlServerWorkspace
         return tags;
     }
 
-    public static IReadOnlyList<CompanyInfo> Companies(SqlConnection conn, CancellationToken token = default)
+    public static IReadOnlyList<CompanyInfo> Companies(SqlConnection conn, CancellationToken token = default) =>
+        ReadNativeCompanies(conn, null, token).Select(c => c.Display).ToArray();
+
+    internal sealed record NativeCompany(CompanyInfo Display, double? Vat)
+    {
+        internal long? VatBits => Vat.HasValue ? BitConverter.DoubleToInt64Bits(Vat.Value) : null;
+    }
+
+    private static IReadOnlyList<NativeCompany> ReadNativeCompanies(SqlConnection conn,
+        SqlTransaction? transaction, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand(
-            "SELECT id,name,vat_rate FROM dbo.companies ORDER BY [order],id", conn);
+            "SELECT id,name,vat_rate FROM dbo.companies ORDER BY [order],id", conn, transaction);
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-        var list = new List<CompanyInfo>();
+        var list = new List<NativeCompany>();
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
-            list.Add(new CompanyInfo(
+            var value = r.IsDBNull(2) ? null : r.GetValue(2);
+            list.Add(new NativeCompany(new CompanyInfo(
                 Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture),
                 r.IsDBNull(1) ? "" : r.GetString(1),
-                r.IsDBNull(2) ? 0m : Convert.ToDecimal(r.GetValue(2), CultureInfo.InvariantCulture)));
+                value is null ? 0m : Convert.ToDecimal(value, CultureInfo.InvariantCulture)),
+                value is double d ? d : null));
         }
         token.ThrowIfCancellationRequested();
         return list;

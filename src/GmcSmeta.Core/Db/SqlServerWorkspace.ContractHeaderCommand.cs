@@ -28,23 +28,30 @@ public static partial class SqlServerWorkspace
             string? KpPhase, string? SourceFile, string? SourceSheet, SqlWriteValue Order, SqlWriteValue CreatedAt,
             SqlWriteValue StageNo, string? LockedBy, SqlWriteValue LockedAt);
         internal sealed record Basis(Guid Epoch, long Id, Owner Identity, ContractPropertiesRow Row,
-            NativeControls? Controls = null);
+            NativeControls? Controls = null, IReadOnlyList<NativeCompany>? Companies = null);
         private readonly Basis original;
+        private readonly NativeCompany? selectedCompany;
 
         private SqlContractHeaderCommand(string nonce, Basis basis, Guid operation, Guid session,
-            IEnumerable<SqlWriteChange> changes) : this(nonce, basis,
+            IEnumerable<SqlWriteChange> changes, NativeCompany? selected) : this(nonce, basis,
                 new SqlWriteIntent(operation, session, FixtureKind, changes,
-                    [new(Target(basis.Id, "header_owner"), SqlWriteValue.From(SqlActSignatureCommand.Digest(basis.Identity)))],
-                    protocolEpoch: basis.Epoch)) { }
+                    [new(Target(basis.Id, "header_owner"), SqlWriteValue.From(SqlActSignatureCommand.Digest(basis.Identity))),
+                     .. SelectedExpectation(basis.Id, selected)],
+                    protocolEpoch: basis.Epoch), selected) { }
 
-        private SqlContractHeaderCommand(string nonce, Basis basis, SqlWriteIntent intent)
+        private SqlContractHeaderCommand(string nonce, Basis basis, SqlWriteIntent intent, NativeCompany? selected)
         {
             if (!Guid.TryParseExact(nonce, "N", out _) || basis.Epoch == Guid.Empty)
                 throw new SqlWriteDependencyException("Снимок свойств КП не допущен.");
             FixtureNonce = nonce;
-            original = basis;
+            original = basis with { Companies = null };
+            selectedCompany = selected;
             Intent = intent;
         }
+
+        private static SqlWriteExpectation[] SelectedExpectation(long id, NativeCompany? selected) =>
+            selected is null ? [] : [new(Target(id, "company_directory"),
+                SqlWriteValue.From(SqlActSignatureCommand.Digest(new { selected.Display.Id, selected.Display.Name, selected.VatBits })))];
 
         private static SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Contract, id, field);
 
@@ -55,12 +62,13 @@ public static partial class SqlServerWorkspace
             // Do not normalize compound inputs into an apparently ordinary change.
             if (input.Kind != "kp" || input.BaseContractId.HasValue || input.AgreementId.HasValue ||
                 !string.IsNullOrEmpty(input.AnnexNumber) || input.Number != owner.Number ||
-                input.Date != owner.Date || input.CompanyId != owner.CompanyId ||
-                input.VatRate is decimal vat && (double)vat != owner.VatRate ||
+                input.Date != owner.Date ||
+                input.CompanyId == owner.CompanyId && input.VatRate is decimal vat && (double)vat != owner.VatRate ||
                 input.Form != (owner.Form ?? ""))
-                throw new SqlWriteDependencyException("Для этого режима доступны только название и примечание КП.");
+                throw new SqlWriteDependencyException("Для этого режима доступны название, организация и примечание КП.");
             var value = NormalizeContractProperties(basis.Id, input);
-            var changes = new List<SqlWriteChange>(2);
+            var changes = new List<SqlWriteChange>(4);
+            NativeCompany? selected = null;
             void Add(string field, string? before, string? after)
             {
                 if (!StringComparer.Ordinal.Equals(before, after))
@@ -68,16 +76,34 @@ public static partial class SqlServerWorkspace
             }
             Add("name", basis.Row.Name, ResolveOrdinaryContractName(basis.Row.Name, value.Name));
             Add("note", basis.Row.Note, value.Note == basis.Row.Display.Note ? basis.Row.Note : value.Note);
-            return changes.Count == 0 ? null : new(nonce, basis, operation, session, changes);
+            if (value.CompanyId != owner.CompanyId)
+            {
+                if (basis.Companies is null)
+                    throw new SqlWriteDependencyException("Нет исходного снимка справочника организаций.");
+                if (value.CompanyId is long company)
+                    selected = basis.Companies.SingleOrDefault(c => c.Display.Id == company) ??
+                        throw new SqlWriteDependencyException("Выбранная организация отсутствует в исходном справочнике.");
+                var nextVat = ResolveContractCompanyVat(owner.CompanyId, value.CompanyId, owner.VatRate,
+                    value.VatRate, _ => selected?.Vat);
+                changes.Add(new(Target(basis.Id, "company_id"), SqlWriteValue.From(owner.CompanyId),
+                    SqlWriteValue.From(value.CompanyId)));
+                if (BitConverter.DoubleToInt64Bits(nextVat) != BitConverter.DoubleToInt64Bits(owner.VatRate))
+                    changes.Add(new(Target(basis.Id, "vat_rate"), SqlWriteValue.From(owner.VatRate),
+                        SqlWriteValue.From(nextVat)));
+            }
+            return changes.Count == 0 ? null : new(nonce, basis, operation, session, changes, selected);
         }
 
         internal SqlContractHeaderCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation) =>
             new(FixtureNonce, original, SqlWriteUndoStep.FromConfirmed(session, Intent, result)
-                .CreateInverse(operation, FixtureKind));
+                .CreateInverse(operation, FixtureKind), selectedCompany);
 
         internal static Basis ReadInSnapshot(SqlConnection conn, SqlTransaction tx, long id, long objectId,
-            Guid epoch, CancellationToken token) =>
-            Read(conn, tx, id, objectId, epoch, false, token);
+            Guid epoch, CancellationToken token, bool includeCompanies = false)
+        {
+            var basis = Read(conn, tx, id, objectId, epoch, false, token);
+            return includeCompanies ? basis with { Companies = ReadNativeCompanies(conn, tx, token) } : basis;
+        }
 
         private static Basis Read(SqlConnection conn, SqlTransaction tx, long id, long objectId,
             Guid epoch, bool write, CancellationToken token)
@@ -149,17 +175,73 @@ public static partial class SqlServerWorkspace
         internal bool MatchesReadback(Basis basis, SqlWriteReceipt receipt) =>
             receipt.OperationId == Intent.OperationId && receipt.ClientSessionId == Intent.ClientSessionId &&
             receipt.RequestFingerprint == Intent.RequestFingerprint &&
-            basis.Epoch == original.Epoch && basis.Id == original.Id && basis.Identity.SameNative(original.Identity) &&
+            basis.Epoch == original.Epoch && basis.Id == original.Id && basis.Identity.SameNative(ProjectOwner(original.Identity, desired: true)) &&
             receipt.Changes.All(c => c.After.Equals(ReadField(basis, c.Target.Field)));
 
         internal long ObjectId => original.Identity.ObjectId;
 
-        private static SqlWriteValue ReadField(Basis basis, string field) => SqlWriteValue.From(field switch
+        private static SqlWriteValue ReadField(Basis basis, string field) => field switch
         {
-            "name" => basis.Row.Name,
-            "note" => basis.Row.Note,
+            "name" => SqlWriteValue.From(basis.Row.Name),
+            "note" => SqlWriteValue.From(basis.Row.Note),
+            "company_id" => SqlWriteValue.From(basis.Identity.CompanyId),
+            "vat_rate" => SqlWriteValue.From(basis.Identity.VatRate),
             _ => throw new ArgumentException("Unexpected contract header field.", nameof(field))
-        });
+        };
+
+        private Owner ProjectOwner(Owner owner, bool desired)
+        {
+            foreach (var change in Intent.Changes)
+            {
+                var value = (desired ? change.Desired : change.Expected).Value;
+                owner = change.Target.Field switch
+                {
+                    "company_id" => owner with { CompanyId = (long?)value },
+                    "vat_rate" => owner with { VatRate = (double)value! },
+                    _ => owner
+                };
+            }
+            return owner;
+        }
+
+        // Prove only the chosen row. The key must support an exact key/range
+        // lock, and no coercion of a narrower or differently typed VAT is safe.
+        private void RequireSelectedCompany(SqlConnection conn, SqlTransaction tx, Owner desired)
+        {
+            if (desired.CompanyId is not long id || !Intent.Changes.Any(c => c.Target.Field == "company_id")) return;
+            if (selectedCompany is not { } company || id != company.Display.Id)
+            {
+                // Undo restores the original native pair, not today's directory
+                // VAT or label. The original FK target must still exist.
+                using var owner = new SqlCommand(
+                    "SELECT id FROM dbo.companies WITH (HOLDLOCK) WHERE id=@company", conn, tx);
+                owner.Parameters.Add("@company", SqlDbType.BigInt).Value = id;
+                if (owner.ExecuteScalar() is null)
+                    throw new SqlWriteDependencyException("Исходная организация больше недоступна.");
+                return;
+            }
+            using var cmd = new SqlCommand("""
+                IF NOT EXISTS (SELECT 1 FROM sys.columns
+                    WHERE object_id=OBJECT_ID(N'dbo.companies') AND name=N'vat_rate'
+                    AND system_type_id=62 AND [precision]=53 AND max_length=8)
+                OR NOT EXISTS (SELECT 1 FROM sys.indexes i
+                    JOIN sys.index_columns ix ON ix.object_id=i.object_id AND ix.index_id=i.index_id
+                    JOIN sys.columns c ON c.object_id=ix.object_id AND c.column_id=ix.column_id
+                    WHERE i.object_id=OBJECT_ID(N'dbo.companies') AND i.is_unique=1 AND i.is_disabled=0
+                    AND i.has_filter=0 AND i.is_hypothetical=0 AND i.type IN (1,2)
+                    AND ix.key_ordinal=1 AND c.name=N'id' AND c.system_type_id IN (56,127)
+                    AND NOT EXISTS (SELECT 1 FROM sys.index_columns k WHERE k.object_id=i.object_id
+                        AND k.index_id=i.index_id AND k.key_ordinal>1))
+                    THROW 50000, N'Не подтверждено точное хранение НДС справочника.', 1;
+                SELECT name,vat_rate FROM dbo.companies WITH (HOLDLOCK) WHERE id=@company;
+                """, conn, tx);
+            cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = company.Display.Id;
+            using var r = cmd.ExecuteReader();
+            if (!r.Read() || (r.IsDBNull(0) ? "" : r.GetString(0)) != company.Display.Name ||
+                (r.IsDBNull(1) ? (long?)null : BitConverter.DoubleToInt64Bits(r.GetDouble(1))) != company.VatBits ||
+                r.Read())
+                throw new SqlWriteDependencyException("Выбранная организация изменилась. Откройте свойства заново.");
+        }
 
         internal static bool SameUnchangedDisplay(ContractInfo before, ContractInfo after)
         {
@@ -184,7 +266,7 @@ public static partial class SqlServerWorkspace
         {
             RequireExact(intent);
             var before = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default);
-            if (!before.Identity.SameNative(original.Identity))
+            if (!before.Identity.SameNative(ProjectOwner(original.Identity, desired: false)))
                 throw new SqlWriteDependencyException("Исходные реквизиты КП изменились.");
             foreach (var change in intent.Changes)
             {
@@ -192,6 +274,8 @@ public static partial class SqlServerWorkspace
                 if (!current.Equals(change.Expected))
                     throw new SqlWriteConflictException(new(change.Target, change.Expected, current, change.Desired, Isolated: false));
             }
+            var desired = ProjectOwner(before.Identity, desired: true);
+            RequireSelectedCompany(conn, tx, desired);
             WriteContractHeaderFields(conn, tx, original.Id,
                 intent.Changes.ToDictionary(c => c.Target.Field, c => c.Desired.Value, StringComparer.Ordinal));
             Log(conn, tx, "contract", original.Id, "update",
@@ -205,8 +289,9 @@ public static partial class SqlServerWorkspace
             if (record)
                 SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             var after = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default);
-            if (!after.Identity.SameNative(before.Identity) || after.Controls != before.Controls ||
-                !SameUnchangedDisplay(before.Row.Display, after.Row.Display) ||
+            RequireSelectedCompany(conn, tx, desired);
+            if (!after.Identity.SameNative(desired) || after.Controls != before.Controls ||
+                !SameUnchangedDisplay(before.Row.Display with { CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display) ||
                 new[] { "name", "note" }.Any(field =>
                 !ReadField(after, field).Equals(intent.Changes.SingleOrDefault(c => c.Target.Field == field)?.Desired ??
                     ReadField(before, field))))

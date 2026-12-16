@@ -61,7 +61,7 @@ public partial class EstimateView
         }
 
         Group("Документ");
-        Add(_scopedReadNonce is null ? "Свойства: номер, дата, организация, НДС…" : "Свойства: название и примечание…",
+        Add(_scopedReadNonce is null ? "Свойства: номер, дата, организация, НДС…" : "Свойства: название, организация, примечание…",
             EditTitle_Click, "Edit", () => ordinary && (_scopedReadNonce is null
                 ? Write(false) : Current() && CanStartScopedContractHeader(snapshot)), ordinary);
         Add("Название этапа…", EditTitle_Click, "Edit", () => Write(false), _doc.IsStage && !_doc.StageRest);

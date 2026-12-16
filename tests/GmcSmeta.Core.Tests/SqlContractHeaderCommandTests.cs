@@ -17,6 +17,57 @@ public sealed class SqlContractHeaderCommandTests
         Command.Create(Guid.NewGuid().ToString("N"), basis, properties, Guid.NewGuid(), Guid.NewGuid());
 
     [Fact]
+    public void Company_picker_intent_and_inverse_preserve_the_native_header_pair()
+    {
+        var rate = Math.BitIncrement(20d);
+        var original = Original() with { Companies = [new(new(2, "Directory", 20m), rate)] };
+        var command = Create(original, new(Name: "КП", CompanyId: 2L, VatRate: 20m))!;
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal("company_id", change.Target.Field);
+        Assert.Null(change.Expected.Value);
+        Assert.Equal(2L, change.Desired.Value);
+        var receipt = new SqlWriteReceipt(command.Intent, [new(change.Target, change.Expected, change.Desired)]);
+        var selected = original with { Identity = original.Identity with { CompanyId = 2L } };
+        Assert.True(command.MatchesReadback(selected, receipt));
+        Assert.False(command.MatchesReadback(selected with { Identity = selected.Identity with { VatRate = rate } }, receipt));
+        var inverse = command.CreateInverse(command.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.Null(Assert.Single(inverse.Intent.Changes).Desired.Value);
+    }
+
+    [Fact]
+    public void Company_change_uses_native_vat_without_explicit_value_and_clear_uses_displayed_override()
+    {
+        var native = Math.BitIncrement(20d);
+        var original = Original() with { Companies = [new(new(2, "Directory", 20m), native)] };
+        var chosen = Create(original, new(Name: "КП", CompanyId: 2L))!;
+        var vat = Assert.Single(chosen.Intent.Changes, c => c.Target.Field == "vat_rate");
+        Assert.Equal(SqlWriteValue.From(native), vat.Desired);
+
+        var assigned = original with { Identity = original.Identity with { CompanyId = 2L, VatRate = native } };
+        var clear = Create(assigned, new(Name: "КП", CompanyId: null, VatRate: 20m))!;
+        Assert.Null(Assert.Single(clear.Intent.Changes, c => c.Target.Field == "company_id").Desired.Value);
+        Assert.Equal(SqlWriteValue.From(20d), Assert.Single(clear.Intent.Changes, c => c.Target.Field == "vat_rate").Desired);
+        Assert.Throws<SqlWriteDependencyException>(() => Create(original, new(Name: "КП", CompanyId: 3L, VatRate: 20m)));
+    }
+
+    [Fact]
+    public void Scoped_properties_dialog_uses_the_snapshot_picker_without_implicit_first_company()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string path = "src/GmcSmeta.App/EstimateView.ScopedContractHeader.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, path));
+        Assert.Contains("includeCompanies: true", source);
+        Assert.Contains("dialog.RestoreScopedCompanyDraft(draft.CompanyId, draft.VatText)", source);
+        Assert.Contains("value.Note, value.CompanyId, dialog.VatBox.Text", source);
+        Assert.Contains("if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;", source);
+        Assert.DoesNotContain("dialog.CompanyCombo.IsEnabled = ", source);
+        Assert.Contains("CompanyId: value.CompanyId, VatRate: value.CompanyId != info.CompanyId ? value.VatRate : null", source);
+    }
+
+    [Fact]
     public void LegacyCompanyChangeUsesSharedVatPolicyBeforeComparingNativeVat()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -106,9 +157,11 @@ public sealed class SqlContractHeaderCommandTests
         var publish = source.IndexOf("return receipt;", StringComparison.Ordinal);
         Assert.True(audit >= 0 && audit < journal && journal < proof && proof < publish);
         Assert.DoesNotContain("Read(conn, tx,", source[audit..journal]);
-        Assert.Contains("!after.Identity.SameNative(before.Identity) || after.Controls != before.Controls", source[proof..publish]);
-        Assert.Contains("!SameUnchangedDisplay(before.Row.Display, after.Row.Display)", source[proof..publish]);
+        Assert.Contains("!after.Identity.SameNative(desired) || after.Controls != before.Controls", source[proof..publish]);
+        Assert.Contains("!SameUnchangedDisplay(before.Row.Display with { CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display)", source[proof..publish]);
         Assert.Contains("ReadField(before, field)", source[proof..publish]);
+        Assert.Contains("RequireSelectedCompany(conn, tx, desired);", source[proof..publish]);
+        Assert.Contains("SELECT name,vat_rate FROM dbo.companies WITH (HOLDLOCK) WHERE id=@company", source);
         Assert.Contains("discount_percent,declared_material,declared_total,stage_sum,pnr_cost,consumables_cost,other_cost,reserve_cost", source);
         Assert.Contains("SqlWriteValue.From(reader.IsDBNull(i) ? null : reader.GetValue(i))", source);
     }

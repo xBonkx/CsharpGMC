@@ -136,6 +136,16 @@ public partial class ContractDialog : Window
         KindCombo.SelectedItem = Kinds.FirstOrDefault(k => k.Key == current) ?? Kinds[0];
     }
 
+    internal bool RestoreScopedCompanyDraft(long? companyId, string vatText)
+    {
+        if (CompanyCombo.ItemsSource is not IEnumerable<IdItem> companies ||
+            companies.FirstOrDefault(company => company.Id == companyId) is not { } company)
+            return false;
+        CompanyCombo.SelectedItem = company;
+        VatBox.Text = vatText;
+        return true;
+    }
+
     private void FillCompanies(IReadOnlyList<CompanyInfo> companies, long? current)
     {
         var items = new List<IdItem> { new(null, "— не указана —") };

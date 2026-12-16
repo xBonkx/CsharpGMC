@@ -8,7 +8,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private bool _scopedContractHeaderOpening;
-    private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note)? _scopedContractHeaderDraft;
+    private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string VatText)? _scopedContractHeaderDraft;
 
     private bool ScopedContractHeaderCurrent(EstimateDocument snapshot) =>
         _scopedReadNonce is not null && !snapshot.Locked &&
@@ -53,31 +53,38 @@ public partial class EstimateView
                 var fresh = Workspace.ReadDocumentMetadata(conn, id, ct, tx);
                 if (fresh is null || HeaderOnly(fresh) != HeaderOnly(document))
                     throw new SqlWriteDependencyException("КП изменилось. Обновите вкладку и повторите.");
-                return ContractHeaderCommand.ReadInSnapshot(conn, tx, id, document.ObjectId, checkpoint.Cursor.ProtocolEpoch, ct);
+                return ContractHeaderCommand.ReadInSnapshot(conn, tx, id, document.ObjectId, checkpoint.Cursor.ProtocolEpoch, ct, includeCompanies: true);
             }, cancellation.Token);
             if (!Current()) return;
             var info = basis.Row.Display;
-            IReadOnlyList<CompanyInfo> companies = info.CompanyId is long company
-                ? [new(company, snapshot.Company, (decimal)info.VatRate)] : [];
+            var companies = basis.Companies!.Select(company => company.Display).ToList();
+            if (info.CompanyId is long existing && companies.All(company => company.Id != existing))
+                companies.Add(new(existing, snapshot.Company, (decimal)info.VatRate));
             IReadOnlyList<ObjectTag> tags = info.Form.Length == 0 ? [] : [new(info.Form, info.Form)];
             var dialog = new ContractDialog(snapshot.ObjectName, info, companies, tags, [], false) { Owner = main };
-            dialog.CaptionText.Text = "Название и примечание КП";
-            dialog.KindCombo.IsEnabled = dialog.CompanyCombo.IsEnabled = dialog.TagCombo.IsEnabled = false;
+            dialog.CaptionText.Text = "Реквизиты КП";
+            // Do not turn a name/note edit of an existing unassigned KP into
+            // an implicit assignment by the dialog's new-document default.
+            if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;
+            dialog.KindCombo.IsEnabled = dialog.TagCombo.IsEnabled = false;
             dialog.NumberBox.IsReadOnly = dialog.DateBox.IsReadOnly = dialog.VatBox.IsReadOnly = true;
             if (_scopedContractHeaderDraft is { } draft && draft.Connection == connection &&
                 draft.Nonce == nonce && draft.Session == session && draft.Id == id)
             {
                 dialog.NameBox.Text = draft.Name;
                 dialog.NoteBox.Text = draft.Note;
+                if (!dialog.RestoreScopedCompanyDraft(draft.CompanyId, draft.VatText))
+                    dialog.VatHint.Text = "Организация из черновика больше недоступна. Выберите организацию заново.";
             }
             if (dialog.ShowDialog() != true || dialog.Result is not { } value) return;
-            _scopedContractHeaderDraft = (connection, nonce, session, id, value.Name, value.Note);
+            _scopedContractHeaderDraft = (connection, nonce, session, id, value.Name, value.Note, value.CompanyId, dialog.VatBox.Text);
             if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
             var command = ContractHeaderCommand.Create(nonce, basis, new(Number: info.Number, Date: info.Date,
-                Name: value.Name, CompanyId: info.CompanyId, Note: value.Note, Form: info.Form), Guid.NewGuid(), session);
+                Name: value.Name, CompanyId: value.CompanyId, VatRate: value.CompanyId != info.CompanyId ? value.VatRate : null,
+                Note: value.Note, Form: info.Form), Guid.NewGuid(), session);
             if (command is null) { _scopedContractHeaderDraft = null; return; }
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                "Реквизиты КП", "name/note", value.Name);
+                "Реквизиты КП", "header", value.Name);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex) { if (IsLoaded && !_detached && !cancellation.IsCancellationRequested) SetStatus(ex.Message, true); }
