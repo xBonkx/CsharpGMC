@@ -125,6 +125,8 @@ R63.01 — PARTIAL / RELEASED (s01-chat-r6301-shell-entry-8f29): sticky owned no
 
 16.12.2026 — IN PROGRESS / CLAIM: R58.06 — s01-r5806-feed116-1612 (main; estimate КП and КС-2 forced/idle changed-window refresh history-basis guard: HistoryLost must clear the local scoped Undo/Redo only after settled publication and before new originals/cursor, no new SQL round trips/DDL/writer; focused source/unit test only, no other agents' owners, no live SQL/WPF/Pilot run).
 
+16.12.2026 — IN PROGRESS / CLAIM: R03 (№ 000) — s01-r03-copy-metadata-1612 (main; src/GmcSmeta.Core/Db/SqlActExtraCommand.cs and tests/GmcSmeta.Core.Tests/SqlActExtraDeleteQuantityTests.cs only: guarded shared copy-on-write metadata admission for self-contained active qty/price position formulas with exact resulting native values and non-structural opaque extra_json; no other agents' owners, no legacy writer/SQL/DDL changes, targeted Core tests only).
+
 15.12.2026 — R49.02 PARTIAL / RELEASED (s01-chat-r4902-meta-b7e4): [PR #185](https://github.com/xBonkx/CsharpGMC/pull/185) merged `894c6d26`. Native exact metadata terminal proof now follows journal INSERT before COMMIT, without extra SQL commands. +13/-5 product, +57/-0 tests. 15/15 static, 5/5 main blobs; SDK/checkout/live SQL/WPF unavailable. Scoped object deletion cleanup and runtime remain open. [R-ID](docs/S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026, 06:30-D — S-01 PARTIAL: R53.07, R58.06. Закупочная сверка имени и единицы, точные регрессии очереди КП. [Результаты и остаток](docs/S1_REMAINING_STEPS_20261214.md#s01-check-1612-06-30-d).
