@@ -1,6 +1,5 @@
 using System.Data;
 using System.Data.Common;
-using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -193,7 +192,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 if(clone)
                 {
                     if(!p.Copyable)
-                        throw new SqlWriteDependencyException("Копирование изменённых реквизитов общей доппозиции не подтверждено.");
+                        throw new SqlWriteDependencyException("Метаданные общей доппозиции превышают допустимый пакет.");
                     // Position formulas are retained metadata on an out-of-KP
                     // row. The act owns its historical qty/price and qty_formula;
                     // legacy copy-on-write copies positions.formulas verbatim,
@@ -430,54 +429,15 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return SqlActSignatureCommand.Digest(fields);
     }
 
-    // Clone changes native qty/price, but copies purchase/work price and
-    // both raw metadata maps verbatim. In KS the authoritative formula is
-    // act_lines.qty_formula, not positions.formulas. Keep a syntactically valid
-    // independent qty/price expression as retained metadata, even if its old
-    // result differs from the native split or newly entered historical price.
-    // The raw map is part of Position.Other, verified on both positions after
-    // the journal. Keep exact operand checks for untouched purchase/work price
-    // and reject structural/ambiguous metadata and unsupported expressions.
-    private static readonly HashSet<string> StructuralMetadataKeys=new(StringComparer.OrdinalIgnoreCase)
-        {"m2","m2_sys","m2_order","src","excel_source_name","excel_imported_qty","excel_source_sha256"};
-
-    internal static bool CopyableMetadata(string? extraJson,string? formulas,double? purchasePrice,double? workPrice)
-    {
-        if(extraJson is null || formulas is null ||
-            extraJson.Length>SqlWriteBinaryCodec.MaxTextLength || formulas.Length>SqlWriteBinaryCodec.MaxTextLength)
-            return false;
-        try
-        {
-            if(!string.IsNullOrWhiteSpace(extraJson))
-            {
-                using var extra=JsonDocument.Parse(extraJson);
-                if(extra.RootElement.ValueKind!=JsonValueKind.Object) return false;
-                var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach(var property in extra.RootElement.EnumerateObject())
-                    if(!names.Add(property.Name) || StructuralMetadataKeys.Contains(property.Name))
-                        return false;
-            }
-            if(string.IsNullOrWhiteSpace(formulas)) return true;
-            using var map=JsonDocument.Parse(formulas);
-            if(map.RootElement.ValueKind!=JsonValueKind.Object) return false;
-            var keys=new HashSet<string>(StringComparer.Ordinal);
-            foreach(var field in map.RootElement.EnumerateObject())
-            {
-                if(!keys.Add(field.Name) || field.Name is not ("qty" or "price" or "purchase_price" or "work_price"))
-                    return false;
-                if(field.Value.ValueKind==JsonValueKind.Null) continue;
-                if(field.Value.ValueKind!=JsonValueKind.String) return false;
-                var text=field.Value.GetString();
-                if(string.IsNullOrEmpty(text)) continue;
-                if(NumberText.Parse(text) is not decimal parsed) return false;
-                if(field.Name is "qty" or "price") continue;
-                var native=field.Name=="purchase_price"?purchasePrice:workPrice;
-                if(native is not double value || !SameFloat(value,(double)parsed)) return false;
-            }
-            return true;
-        }
-        catch(JsonException) { return false; }
-    }
+    // The existing shared clone INSERT...SELECT copies these columns as
+    // raw data, including historical import/area metadata and position
+    // formulas. S-01 must not introduce a second metadata/formula policy.
+    // Position.Other includes the exact native fields in the before/after
+    // digest; line formulas, aggregate, physical links and peers retain
+    // their existing independent validation. Only keep the protocol budget.
+    internal static bool CopyableMetadata(string? extraJson,string? formulas) =>
+        (extraJson?.Length??0)<=SqlWriteBinaryCodec.MaxTextLength &&
+        (formulas?.Length??0)<=SqlWriteBinaryCodec.MaxTextLength;
 
     private static IReadOnlyList<Position> ReadPositions(DbDataReader r,CancellationToken token)
     {
@@ -493,7 +453,6 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         var number=r.GetOrdinal("num"); var copyable=r.GetOrdinal("copyable_extra");
         var shared=r.GetOrdinal("shared_extra"); var remaining=r.GetOrdinal("remaining_qty");
         var metadata=r.GetOrdinal("extra_json"); var formulas=r.GetOrdinal("formulas");
-        var purchase=r.GetOrdinal("purchase_price"); var work=r.GetOrdinal("work_price");
         var digestOrdinals=Enumerable.Range(0,r.FieldCount).Where(i=>r.GetName(i) is not
             ("id" or "order" or "name" or "unit" or "qty" or "price" or "num" or "unsafe_extra" or "retained_extra" or
              "canonical_extra" or "copyable_extra" or "shared_extra" or "remaining_qty")).ToArray();
@@ -505,8 +464,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             var nativeQty=r.GetDouble(qty); var nativePrice=r.GetDouble(price);
             var canCopy=r.GetInt32(copyable)==1;
             if(!canCopy && isExtra && CopyableMetadata(
-                r.IsDBNull(metadata)?null:r.GetString(metadata),r.IsDBNull(formulas)?null:r.GetString(formulas),
-                r.IsDBNull(purchase)?null:r.GetDouble(purchase),r.IsDBNull(work)?null:r.GetDouble(work)))
+                r.IsDBNull(metadata)?null:r.GetString(metadata),r.IsDBNull(formulas)?null:r.GetString(formulas)))
                 canCopy=true;
             var positionId=SqlInteger.ReadInt64(r,id);
             positions.Add(new(positionId,SqlInteger.ReadInt32(r,order),

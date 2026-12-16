@@ -156,25 +156,31 @@ public sealed class SqlActExtraTerminalEditMoveTests
     }
 
     [Theory]
-    [InlineData(true,false,false)]
-    [InlineData(false,true,false)]
-    [InlineData(false,false,true)]
-    [InlineData(false,false,false)]
+    [InlineData(false,true,false,false)]
+    [InlineData(false,false,true,false)]
+    [InlineData(false,false,false,true)]
+    [InlineData(false,false,false,false)]
+    [InlineData(true,true,false,false)]
+    [InlineData(true,false,true,false)]
+    [InlineData(true,false,false,true)]
+    [InlineData(true,false,false,false)]
     public void ReversibleEditRejectsNativePostJournalMetadataOrFormulaMutation(
-        bool metadataChanged,bool positionFormulaChanged,bool lineFormulaChanged)
+        bool clone,bool metadataChanged,bool positionFormulaChanged,bool lineFormulaChanged)
     {
-        const string metadata="{\"src\":\"Исходное наименование\"}";
-        const string positionFormulas="{\"qty\":\"=2+2\",\"price\":\"=15*2\"}";
+        const string metadata="{\"src\":\"Исходное наименование\",\"excel_imported_qty\":\"4\",\"m2_sys\":2}";
+        const string positionFormulas="{\"qty\":\"=2+2\",\"price\":\"=15*2\",\"work_sell\":\"=2*3\"}";
         string Evidence(string extra,string formulas)=>SqlActSignatureCommand.Digest(new[]{extra,formulas});
         var original=new SqlActExtraCommand.Position(7,0,"Старое","шт",4d,30d,
-            true,true,false,false,false,Evidence(metadata,positionFormulas),false,0d,"",false);
-        var expected=original with {Name="Новое"};
-        var expectedLine=new SqlActExtraCommand.Line(8,7,4d,"=4",30d,0d);
+            true,true,false,false,true,Evidence(metadata,positionFormulas),clone,clone?2d:0d,"",false);
+        var expected=clone
+            ? original with {Id=11,Order=1,Name="Новое",Qty=2d,Shared=false,RemainingQty=0d}
+            : original with {Name="Новое"};
+        var expectedLine=new SqlActExtraCommand.Line(8,expected.Id,clone?2d:4d,clone?"=2":"=4",30d,0d);
         // Keep the numeric columns and IDs byte-identical while simulating
         // a journal-trigger change to an otherwise untouched native field.
         var after=expected with { Other=Evidence(metadataChanged?metadata+" ":metadata,
             positionFormulaChanged?positionFormulas.Replace("2+2","3+1",StringComparison.Ordinal):positionFormulas) };
-        var line=expectedLine with {Formula=lineFormulaChanged?"=2+2":"=4"};
+        var line=expectedLine with {Formula=lineFormulaChanged?"=1+1":expectedLine.Formula};
         if(metadataChanged || positionFormulaChanged || lineFormulaChanged)
             Assert.Throws<InvalidDataException>(()=>SqlActExtraCommand.RequireEditedPostimage(after,expected,line,expectedLine));
         else

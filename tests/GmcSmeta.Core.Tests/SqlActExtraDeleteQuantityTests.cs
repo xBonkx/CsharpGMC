@@ -42,69 +42,34 @@ public sealed class SqlActExtraDeleteQuantityTests
     }
 
     [Theory]
-    [InlineData("", "", null, null, true)]
-    [InlineData(" { } ", "{ }", null, null, true)]
-    [InlineData("{}", "{\"qty\":null,\"price\":\"\"}", null, null, true)]
-    [InlineData("{}", "{\"purchase_price\":\"=3*2\",\"work_price\":\"=2+3\"}", 6d, 5d, true)]
-    [InlineData("{}", "{\"purchase_price\":\"=3*2\"}", 7d, null, false)]
-    [InlineData("{}", "{\"purchase_price\":\"=3*2\"}", null, null, false)]
-    [InlineData("{}", "{\"qty\":\"=2+3\"}", null, null, true)]
-    [InlineData("{}", "{\"price\":\"=2+3\"}", null, null, true)]
-    [InlineData("{}", "{\"work_price\":\"@10\"}", null, 10d, false)]
-    [InlineData("{}", "{\"work_price\":\"5\",\"work_price\":\"5\"}", null, 5d, false)]
-    [InlineData("{}", "{\"Work_price\":\"5\"}", null, 5d, false)]
-    [InlineData("{}", "{\"unknown\":null}", null, null, false)]
-    [InlineData("{}", "{\"work_price\":5}", null, 5d, false)]
-    [InlineData("{\"m2_sys\":10}", "{}", null, null, false)]
-    [InlineData("[]", "{}", null, null, false)]
-    [InlineData("{}", "{", null, null, false)]
-    [InlineData(null, "{}", null, null, false)]
-    public void SharedCloneOnlyAcceptsUnambiguousCopyableMetadata(string? extra,string? formulas,
-        double? purchase,double? work,bool expected)
+    [InlineData("", "")]
+    [InlineData(" { } ", "{ }")]
+    [InlineData("{}", "{\"qty\":null,\"price\":\"\"}")]
+    [InlineData("{}", "{\"purchase_price\":\"=3*2\",\"work_price\":\"=2+3\"}")]
+    [InlineData("{}", "{\"work_price\":\"@10\",\"work_sell\":\"=7*2\",\"work_cost\":\"=5*2\"}")]
+    [InlineData("{}", "{\"qty\":\"=2+@7\",\"price\":\"=10/0\",\"unknown\":null}")]
+    [InlineData("{}", "{\"work_price\":\"5\",\"work_price\":\"6\"}")]
+    [InlineData("{}", "{\"Work_price\":\"5\",\"qty\":4}")]
+    [InlineData("{\"src\":\"Имя\",\"excel_source_name\":\"Имя\",\"excel_imported_qty\":\"2\",\"excel_source_sha256\":\"abc\"}", "{}")]
+    [InlineData("{\"m2\":\"steel:1\",\"m2_sys\":1,\"m2_order\":2}", "{\"area_manual\":\"=2+2\"}")]
+    [InlineData("{\"A\":\"1\",\"a\":\"2\",\"A\":\"3\"}", "{}")]
+    [InlineData("[]", "{")]
+    [InlineData(null, "{}")]
+    [InlineData("{}", null)]
+    public void SharedCloneRetainsBoundedRawLegacyMetadataWithoutReinterpretingIt(string? extra,string? formulas)
     {
-        Assert.Equal(expected,SqlActExtraCommand.CopyableMetadata(extra,formulas,purchase,work));
-    }
-
-    [Theory]
-    [InlineData("{\"A\":\"40x20\",\"basis\":\"ГЭСН 01\",\"kind\":\"material\"}", true)]
-    [InlineData("{\"B\":\"ГЭСН 01\"}", true)]
-    [InlineData("{\"note\":{\"nested\":[1,2]},\"kind\":\"work\"}", true)]
-    [InlineData("{\"A\":\"1\",\"B\":\"2\"}", true)]
-    [InlineData("{\"src\":\"Имя\"}", false)]
-    [InlineData("{\"excel_source_name\":\"Имя\"}", false)]
-    [InlineData("{\"excel_imported_qty\":\"2\"}", false)]
-    [InlineData("{\"excel_source_sha256\":\"abc\"}", false)]
-    [InlineData("{\"m2\":\"steel:1\"}", false)]
-    [InlineData("{\"m2_sys\":1,\"m2_order\":2}", false)]
-    [InlineData("{\"Src\":\"Имя\"}", false)]
-    [InlineData("{\"M2\":\"steel:1\"}", false)]
-    [InlineData("{\"A\":\"1\",\"a\":\"2\"}", false)]
-    [InlineData("{\"A\":\"1\",\"A\":\"2\"}", false)]
-    public void SharedCloneAdmitsOnlyOpaqueNonStructuralMetadata(string extra,bool expected)
-    {
-        Assert.Equal(expected,SqlActExtraCommand.CopyableMetadata(extra,"{}",6d,5d));
+        Assert.True(SqlActExtraCommand.CopyableMetadata(extra,formulas));
     }
 
     [Fact]
-    public void SharedCloneAdmitsOpaqueMetadataTogetherWithExactFormulas()
+    public void SharedCloneStillRejectsMetadataBeyondExistingProtocolBudget()
     {
-        Assert.True(SqlActExtraCommand.CopyableMetadata(
-            "{\"note\":{\"nested\":[1,2]},\"kind\":\"material\"}",
-            "{\"purchase_price\":\"=3*2\",\"qty\":\"=2+2\",\"price\":\"=10+5\"}",6d,5d));
-    }
-
-    [Theory]
-    [InlineData("{\"qty\":\"=2+2\"}", true)]
-    [InlineData("{\"price\":\"=10+5\"}", true)]
-    [InlineData("{\"qty\":\"=2+2\",\"price\":\"=10+5\"}", true)]
-    [InlineData("{\"qty\":\"=2+@7\"}", false)]
-    [InlineData("{\"price\":\"=10/0\"}", false)]
-    [InlineData("{\"qty\":4}", false)]
-    [InlineData("{\"price\":\"=10+5\",\"price\":\"=10+5\"}", false)]
-    public void SharedCloneRetainsIndependentPositionFormulasWithoutRecalculatingNativeSplit(
-        string formulas,bool expected)
-    {
-        Assert.Equal(expected,SqlActExtraCommand.CopyableMetadata("{}",formulas,6d,5d));
+        var limit=SqlWriteBinaryCodec.MaxTextLength;
+        var maximum=new string('x',limit);
+        var overflow=maximum+"x";
+        Assert.True(SqlActExtraCommand.CopyableMetadata(maximum,maximum));
+        Assert.False(SqlActExtraCommand.CopyableMetadata(overflow,""));
+        Assert.False(SqlActExtraCommand.CopyableMetadata("",overflow));
     }
 
     [Fact]
@@ -115,8 +80,12 @@ public sealed class SqlActExtraDeleteQuantityTests
             root=root.Parent;
         Assert.NotNull(root);
         var command=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActExtraCommand.cs"));
-        Assert.Contains("if(field.Name is \"qty\" or \"price\") continue;",command);
-        Assert.Contains("if(native is not double value || !SameFloat(value,(double)parsed)) return false;",command);
+        Assert.Contains("internal static bool CopyableMetadata(string? extraJson,string? formulas)",command);
+        Assert.Contains("(extraJson?.Length??0)<=SqlWriteBinaryCodec.MaxTextLength",command);
+        Assert.Contains("(formulas?.Length??0)<=SqlWriteBinaryCodec.MaxTextLength",command);
+        Assert.DoesNotContain("StructuralMetadataKeys",command);
+        Assert.DoesNotContain("JsonDocument.Parse",command);
+        Assert.Contains("if(!p.Copyable)",command);
         Assert.DoesNotContain("CopyableFormulaValues",command);
         Assert.Contains("RequireExactDeletionQuantity(p,line,original.PeerLines,linkedReferencesVerified:true,",command);
         Assert.Contains("DigestFields(r,digestOrdinals)",command);
