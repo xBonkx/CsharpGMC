@@ -43,6 +43,14 @@ internal static class ProcurementSheetImportPlacementChecks
         if(!review.Split(Environment.NewLine).SequenceEqual(expected))
             throw new InvalidOperationException("Confirmation hides or rewrites exact invoice values or workbook targets.");
 
+        var retainedTargets=new[]{targets[0],targets[1] with { InvoiceRef="  04-009  " }};
+        var retained=exact with { Targets=retainedTargets,
+            Decisions=SqlServerProcurement.PlanSheet(reviewRows,retainedTargets,false) };
+        var mixedReview=ProcurementPane.FormatOwnedInvoiceReview(retained).Split(Environment.NewLine);
+        if(mixedReview.Length!=2 || mixedReview[0]!=expected[0] ||
+            mixedReview[1]!="Строка 9, ID 102: без изменений (\"  04-009  \")")
+            throw new InvalidOperationException("Confirmation must distinguish unchanged rows and preserve their exact invoice.");
+
         // A numeric cell may already have lost ID digits in Excel before
         // import. The same 16-digit identifier as text must remain exact.
         sheet.Cell(6,2).Value=999_999_999_999_999d;

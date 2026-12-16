@@ -13,6 +13,7 @@ public static partial class SqlServerProcurement
         private readonly int contractId;
         private readonly SqlProcurementFieldCommand writer;
         private readonly HashSet<long> ids;
+        private readonly HashSet<long> reviewedIds;
         internal const string FixtureKind="fixture32_procurement_excel_invoice";
         internal string FixtureNonce { get; }
         internal SqlWriteIntent Intent { get; }
@@ -34,6 +35,9 @@ public static partial class SqlServerProcurement
             this.writer=writer;
             contractId=checked((int)writer.ContractId);
             ids=writer.PositionIds.ToHashSet();
+            // Undo owns only actual invoice writes. The forward operation
+            // also witnesses the untouched rows from the reviewed sheet.
+            reviewedIds=displayed is null ? ids : displayed.Targets.Select(row=>row.Id).ToHashSet();
             // The exact sheet witness is part of the outer immutable request.
             // Matching field writes cannot replay a different reviewed preimage.
             var inner=writer.Intent;
@@ -70,7 +74,7 @@ public static partial class SqlServerProcurement
             // old blank-sheet preimage. Other fields are witnessed in Apply.
             if(displayed is { } preview)
             {
-                var latest=CaptureOwnedSheetPlan(conn,tx,contractId,preview.Cursor,preview.Rows,default,expectedInvoiceTargets:ids);
+                var latest=CaptureOwnedSheetPlan(conn,tx,contractId,preview.Cursor,preview.Rows,default,expectedInvoiceTargets:reviewedIds);
                 RequireSameInvoiceSheet(preview,latest);
             }
             writer.Validate(conn,tx,writer.Intent);
@@ -87,7 +91,8 @@ public static partial class SqlServerProcurement
         {
             RequireIntent(intent);
             CancellationToken token=default;
-            var protectedBefore=ReadOwnedSheetNativeProof(conn,tx,contractId,ids,token,preserveOthersOnly:true);
+            var protectedBefore=ReadOwnedSheetNativeProof(conn,tx,contractId,reviewedIds,token,
+                preserveOthersOnly:true,invoiceWrites:ids);
             var applied=writer.Apply(conn,tx,writer.Intent);
             var receipt=new SqlWriteReceipt(Intent,applied.Changes);
             if(recordReceipt) SqlWriteReceiptStore.Record(conn,tx,Intent,receipt);
@@ -98,8 +103,8 @@ public static partial class SqlServerProcurement
             if(values.Count!=Intent.Changes.Count || values.Any(row=>row.ProtocolEpoch!=Intent.ProtocolEpoch) ||
                 !MatchesInvoiceAfterImage(writer.Intent,values.SelectMany(row=>row.Dependencies().Append(
                     new SqlWriteExpectation(row.Target("invoice_ref"),row.Value)))) ||
-                !string.Equals(protectedBefore,ReadOwnedSheetNativeProof(conn,tx,contractId,ids,token,
-                    preserveOthersOnly:true),StringComparison.Ordinal))
+                !string.Equals(protectedBefore,ReadOwnedSheetNativeProof(conn,tx,contractId,reviewedIds,token,
+                    preserveOthersOnly:true,invoiceWrites:ids),StringComparison.Ordinal))
                 throw new InvalidDataException("Сохранённые реквизиты или соседние поля отличаются от операции импорта.");
             return receipt;
         }
@@ -164,7 +169,7 @@ public static partial class SqlServerProcurement
                 nonce,originals,operation,session,inputs,default,group);
             var prepared=new OwnedSheetInvoiceWrite(nonce,displayed,command,inputs);
             var latest=CaptureOwnedSheetPlan(conn,tx,displayed.ContractId,cursor,displayed.Rows,ct,
-                expectedInvoiceTargets:inputs.Keys.ToHashSet());
+                expectedInvoiceTargets:displayed.Targets.Select(row=>row.Id).ToHashSet());
             RequireSameInvoiceSheet(displayed,latest);
             return prepared;
         },token);
@@ -204,6 +209,7 @@ public static partial class SqlServerProcurement
             throw new SqlWriteDependencyException("Импорт счёта требует ограниченный точный предпросмотр.");
         var targets=plan.Targets.ToDictionary(x=>x.Id);
         var inputs=new Dictionary<long,string>(plan.Rows.Count);
+        var reviewed=new HashSet<long>();
         for(var i=0;i<plan.Rows.Count;i++)
         {
             var row=plan.Rows[i];
@@ -212,16 +218,24 @@ public static partial class SqlServerProcurement
             // Own the exact reviewed existing row, resolved by the original
             // PlanSheet matcher. A supplied ID may never fall back to a key.
             // Never split the sheet, skip a warning, create rows or set other fields.
-            if(preview.PositionId is not long id || id<=0 || preview.RowNumber!=i+2 || preview.State!="READY" ||
+            if(preview.PositionId is not long id || id<=0 || preview.RowNumber!=i+2 ||
                 (row.PositionId is long suppliedId && suppliedId!=id) ||
-                !targets.TryGetValue(id,out var target) || target.Linked || !string.IsNullOrWhiteSpace(target.InvoiceRef) ||
+                !targets.TryGetValue(id,out var target) || target.Linked || !reviewed.Add(id) ||
                 SheetKey(row.System,row.Name,row.Unit,row.Quantity)!=SheetKey(target.System,target.Name,target.Unit,target.Quantity) ||
-                invoice.Length is <1 or >128 || !string.IsNullOrWhiteSpace(row.Supplier) ||
+                row.InvoiceRef.Length>128 || !string.IsNullOrWhiteSpace(row.Supplier) ||
                 !string.IsNullOrWhiteSpace(row.Stage) || !string.IsNullOrWhiteSpace(row.OrderRef) ||
                 row.CostPrice.HasValue || row.DueDate.HasValue || !string.IsNullOrWhiteSpace(row.Replacement) ||
-                !string.IsNullOrWhiteSpace(row.Note) || !inputs.TryAdd(id,invoice))
+                !string.IsNullOrWhiteSpace(row.Note) || SheetConflicts(row.InvoiceRef,target.InvoiceRef))
                 throw new SqlWriteDependencyException("Разрешено только заполнение пустых счетов по точным ID всех строк.");
+            // PlanSheet marks rows with no missing invoice as UNCHANGED.
+            // Retain their full reviewed evidence, not a no-op write or Undo.
+            var ready=invoice.Length!=0 && string.IsNullOrWhiteSpace(target.InvoiceRef);
+            if(preview.State!=(ready ? "READY" : "UNCHANGED"))
+                throw new SqlWriteDependencyException("Изменился исходный состав счетов импорта.");
+            if(ready) inputs.Add(id,FillSheetText(target.InvoiceRef,row.InvoiceRef));
         }
+        if(inputs.Count==0)
+            throw new SqlWriteDependencyException("Данных для изменения нет.");
         return inputs;
     }
 

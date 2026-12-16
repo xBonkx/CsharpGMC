@@ -55,6 +55,36 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
             mixed with { Rows=[rows[0] with { Quantity=2 },rows[1]] }));
     }
 
+    [Theory]
+    [InlineData("  In-12  ","IN-12")]
+    [InlineData("Peer invoice","")]
+    [InlineData("","")]
+    [InlineData("  ","")]
+    public void UnchangedRowsStayInThePlanButDoNotEnterTheWriteOrUndo(string existing,string proposed)
+    {
+        var plan=Plan();
+        var rows=new[]{plan.Rows[0],plan.Rows[0] with { PositionId=12,Name="Other",InvoiceRef=proposed }};
+        var targets=new[]{plan.Targets[0],plan.Targets[0] with { Id=12,Name="Other",InvoiceRef=existing }};
+        var decisions=PlanSheet(rows,targets,false);
+        Assert.Equal("READY",decisions[0].State);
+        Assert.Equal("UNCHANGED",decisions[1].State);
+        var reviewed=plan with { Rows=rows,Targets=targets,Decisions=decisions };
+        var inputs=RequireOwnedInvoiceInputs(reviewed);
+        Assert.Equal("IN-11",Assert.Single(inputs).Value);
+        Assert.False(inputs.ContainsKey(12));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            reviewed with { Rows=[rows[0],rows[1] with { Note="Other field" }] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            reviewed with { Decisions=[decisions[0],decisions[1] with { State="READY" }] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            reviewed with { Rows=[rows[1]],Targets=[targets[1]],Decisions=[decisions[1] with { RowNumber=2 }] }));
+        var conflicts=targets.ToArray();
+        conflicts[1]=conflicts[1] with { InvoiceRef="Different invoice" };
+        if(proposed.Length!=0)
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+                reviewed with { Targets=conflicts }));
+    }
+
     [Fact]
     public void CompositeRevalidationReplansAllCandidatesBeforeAcceptingFrozenIds()
     {
@@ -69,14 +99,14 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         var exact=capture.IndexOf("if(expectedInvoiceTargets is not null && targetsForRead is not null)",StringComparison.Ordinal);
         var full=capture.IndexOf("targetsForRead is null ? MaxOwnedSheetCandidates + 1",StringComparison.Ordinal);
         var match=capture.IndexOf("var decisions = PlanSheet(rows, snapshot.Candidates, snapshot.Locked)",StringComparison.Ordinal);
-        var check=capture.IndexOf("!expectedInvoiceTargets.SetEquals(ids) || decisions.Any(d=>d.State!=\"READY\")",StringComparison.Ordinal);
+        var check=capture.IndexOf("!expectedInvoiceTargets.SetEquals(ids) || decisions.Any(d=>d.State is not (\"READY\" or \"UNCHANGED\"))",StringComparison.Ordinal);
         var witness=capture.IndexOf("ReadOwnedSheetNativeProof(conn, tx, contractId, ids, token)",StringComparison.Ordinal);
         Assert.True(choose>=0 && exact>choose && full>exact && match>full && check>match && witness>check);
         var writer=File.ReadAllText(Path.Combine(db,"SqlServerProcurement.SheetInvoiceWrite.cs"));
         Assert.Contains("SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive",writer);
-        Assert.Contains("expectedInvoiceTargets:ids",writer);
+        Assert.Contains("expectedInvoiceTargets:reviewedIds",writer);
         Assert.Contains("RequireSameInvoiceSheet(preview,latest)",writer);
-        Assert.Contains("expectedInvoiceTargets:inputs.Keys.ToHashSet()",writer);
+        Assert.Contains("expectedInvoiceTargets:displayed.Targets.Select(row=>row.Id).ToHashSet()",writer);
     }
 
     [Theory]
