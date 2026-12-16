@@ -277,8 +277,7 @@ public static partial class SqlServerActs
         // terminal global absence proof also covers stage_src references.
         if(CleanupOrphanExtra(conn,tx,sourceId) || !CleanupOrphanExtra(conn,tx,copyId))
             throw new SqlWriteDependencyException("Копия доппозиции получила новые защищённые ссылки.");
-        WriteExtraOrder(conn,tx,actId,row,sourceId,orders);
-        LogExtra(conn,tx,actId,contractId,"line",$"Отмена копирования доппозиции {copyId} → {sourceId}");
+        WriteExtraOrder(conn,tx,actId,row,sourceId,orders,$"Отмена копирования доппозиции {copyId} → {sourceId}");
     }
 
     public static SqlServerDatabase.SaveResult MoveExtraLine(string connectionString,
@@ -357,7 +356,7 @@ public static partial class SqlServerActs
     }
 
     private static void WriteExtraOrder(SqlConnection conn,SqlTransaction tx,long actId,ExtraContext row,
-        long positionId,IEnumerable<(long Id,int Order)> changes)
+        long positionId,IEnumerable<(long Id,int Order)> changes,string? auditDetails=null)
     {
         // Use the same exact DML for legacy renumbering and scoped changes.
         foreach(var part in changes.Chunk(128))
@@ -375,7 +374,7 @@ public static partial class SqlServerActs
             if(SqlDmlCount.ExecuteBatch(conn,tx,commands).Any(n=>n!=1))
                 throw new DBConcurrencyException("При перемещении пропала позиция.");
         }
-        LogExtra(conn,tx,actId,row.ContractId,"line",$"Позиция {positionId}: изменение порядка в КС-2");
+        LogExtra(conn,tx,actId,row.ContractId,"line",auditDetails??$"Позиция {positionId}: изменение порядка в КС-2");
     }
 
     public static SqlServerDatabase.SaveResult DeleteExtraLine(string connectionString,
