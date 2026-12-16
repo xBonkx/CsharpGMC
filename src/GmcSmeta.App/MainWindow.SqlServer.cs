@@ -263,6 +263,9 @@ public partial class MainWindow
             {
                 var displayed = route.Cursor;
                 SqlWriteFeedCursor? renderedCursor = null;
+                IReadOnlySet<string>? renderedKinds = null;
+                Task RequireFresh(System.Threading.CancellationToken token) =>
+                    RequireOwnedKpExportCurrentAsync(connection, nonce, renderedCursor, renderedKinds, token);
                 var page = PageHost.Content;
                 var mode = CurrentMode;
                 bool IsCurrent()
@@ -288,9 +291,11 @@ public partial class MainWindow
                             throw new InvalidOperationException("Документ изменился. Обновите список перед экспортом.");
                         var estimate = EstimateReader.LoadSqlAsync(conn, doc.Id, token, tx, includeDiscount: true)
                             .GetAwaiter().GetResult();
-                        return (Estimate: estimate, Cursor: cursor);
+                        return (Estimate: estimate, Cursor: cursor,
+                            ReadKinds: SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token));
                     }, System.Threading.CancellationToken.None);
                     renderedCursor = snapshot.Cursor;
+                    renderedKinds = snapshot.ReadKinds;
                     var workbook = new XLWorkbook();
                     try
                     {
@@ -304,7 +309,7 @@ public partial class MainWindow
                         workbook.Dispose();
                         throw;
                     }
-                }, System.Threading.CancellationToken.None, IsCurrent);
+                }, System.Threading.CancellationToken.None, IsCurrent, RequireFresh);
                 return;
             }
 
