@@ -1307,7 +1307,7 @@ public partial class MainWindow : Window
             if (compactKp && parent is { Archived: false })
             {
                 var archive = ContextMenuIcons.Create(doc.IsKpArchived ? "Вернуть КП в работу…" : "Перенести КП в архив…",
-                    "Check", menuNonce is null ? SqlWritesEnabled : !doc.IsKpArchived && _kpArchivePending is null && !_kpArchiveBusy);
+                    "Check", menuNonce is null ? SqlWritesEnabled : _kpArchivePending is null && !_kpArchiveBusy);
                 archive.Click += (_, _) =>
                 {
                     if (menuNonce is null) RunDocumentWrite(() => ToggleKpArchive(doc));

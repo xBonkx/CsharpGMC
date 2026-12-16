@@ -21,7 +21,9 @@ public partial class MainWindow
     {
         if (_kpArchiveBusy || _kpArchivePending is not null || ArchiveSharesBusyShell() || _startupClosed ||
             nonce != ScopedShellNonce || _sqlConnectionString is not { } connection ||
-            doc.IsKpArchived || !DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)) return;
+            doc.Kind != "kp" || doc.IsStage || doc.StageRest ||
+            !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived) ||
+            !DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)) return;
         _kpArchiveBusy = true;
         if (!_kpArchiveCloseGuardInstalled)
         {
@@ -29,7 +31,7 @@ public partial class MainWindow
             {
                 if (!_kpArchiveBusy && _kpArchivePending is null) return;
                 args.Cancel = true;
-                StatusText.Text = "Завершите запись или сверьте архивирование КП через F5 перед закрытием.";
+                StatusText.Text = "Завершите запись или сверьте операцию с архивом КП через F5 перед закрытием.";
             };
             _kpArchiveCloseGuardInstalled = true;
         }
@@ -47,8 +49,10 @@ public partial class MainWindow
                 RequireScopedShellCursor(), doc, Guid.NewGuid(), _kpArchiveSession);
             if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
             if (MessageBox.Show(this,
-                    $"Перенести только КП «{doc.NavigationName}» в архив?\n\nПапка и остальные документы останутся в работе. Все данные КП сохранятся.",
-                    "Архивирование КП", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    command.Archive
+                        ? $"Перенести только КП «{doc.NavigationName}» в архив?\n\nПапка и остальные документы останутся в работе. Все данные КП сохранятся."
+                        : $"Вернуть КП «{doc.NavigationName}» в работу в исходной папке?",
+                    command.Archive ? "Архивирование КП" : "Возврат КП в работу", MessageBoxButton.YesNo, MessageBoxImage.Question,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
                 throw new SqlWriteDependencyException("КП изменилось после подтверждения. Обновите список.");
@@ -82,7 +86,7 @@ public partial class MainWindow
             if (!ack.RequiresScopedReconciliation(_kpArchiveSession, command.Intent) && !ack.Saved)
             {
                 _kpArchivePending = null;
-                throw new SqlWriteDependencyException(ack.Error ?? "Архивирование КП отклонено.");
+                throw new SqlWriteDependencyException(ack.Error ?? "Операция с архивом КП отклонена.");
             }
             if (SqlWriteReceipt.IsConfirmed(_kpArchiveSession, command.Intent, ack.ScopedResult))
                 _kpArchivePending = pending with { Confirmed = ack.ScopedResult };
@@ -112,7 +116,7 @@ public partial class MainWindow
     {
         LogError(ex);
         if (!_startupClosed) StatusText.Text = _kpArchivePending is null ? ex.Message :
-            "Результат архивирования не опубликован. Нажмите F5 для сверки; не повторяйте запись. " + ex.Message;
+            "Результат операции с архивом КП не опубликован. Нажмите F5 для сверки; не повторяйте запись. " + ex.Message;
     }
 
     private async Task FinishOwnedKpArchiveAsync()
@@ -126,7 +130,7 @@ public partial class MainWindow
         if (SqlWriteReceipt.IsConfirmedNonApplication(_kpArchiveSession, command.Intent, result, journalOnly: true))
         {
             _kpArchivePending = null;
-            if (SameShell()) StatusText.Text = "Архивирование не выполнено. Отложенная запись отменена.";
+            if (SameShell()) StatusText.Text = "Операция с архивом КП не выполнена. Отложенная запись отменена.";
             return;
         }
         _ = SqlWriteReceipt.RequireConfirmed(_kpArchiveSession, command.Intent, result);
@@ -186,7 +190,7 @@ public partial class MainWindow
         }
         RefreshNavigation();
         _kpArchivePending = null;
-        StatusText.Text = loaded.Matches ? "КП перенесено в архив" :
+        StatusText.Text = loaded.Matches ? (command.Archive ? "КП перенесено в архив" : "КП возвращено в работу") :
             "Операция подтверждена журналом, но текущее состояние КП уже изменилось.";
     }
 
@@ -262,14 +266,17 @@ public partial class MainWindow
             FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         var caption = new TextBlock { Text = "КП в архиве · загрузка…", Margin = LayoutSpacing.Get("LayoutFormStackedFieldGap") };
         header.Children.Add(caption);
-        if (nonce is null && SqlWritesEnabled && _objects.Any(o => o.Id == doc.ObjectId && !o.Archived))
+        if ((nonce is null ? SqlWritesEnabled : !doc.IsStage && !doc.StageRest) &&
+            _objects.Any(o => o.Id == doc.ObjectId && !o.Archived))
         {
             var restore = new Button { Content = "Вернуть КП в работу…",
                 Style = (Style)FindResource("PythonToolbarButton"), HorizontalAlignment = HorizontalAlignment.Left };
             restore.Click += (_, _) =>
             {
-                if (ReferenceEquals(PageHost.Content, panel) && DocumentLocallyCurrent(doc))
-                    ToggleKpArchive(doc);
+                if (!ReferenceEquals(PageHost.Content, panel) || _openDocumentId != doc.Id ||
+                    nonce != ScopedShellNonce || connection != _sqlConnectionString || !DocumentLocallyCurrent(doc)) return;
+                if (nonce is null) ToggleKpArchive(doc);
+                else RunOwnedKpArchive(doc, nonce);
             };
             header.Children.Add(restore);
         }

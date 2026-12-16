@@ -12,6 +12,7 @@ internal static class SqlSchema32NoteWriterChecks
         long? noteObservationRow=null, Action<SqlR66NoteObservation.Series>? reportNoteObservation=null, Action<string?>? setNoteTracePhase=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
+        const string historicalKpMarker = "2026-12-01 historical archive marker with padding ";
         var kpArchiveFixture = Environment.GetEnvironmentVariable("GMC_S01_KP_ARCHIVE_FIXTURE") == "1";
         if (kpArchiveFixture && (SqlSchema32ContractHeaderChecks.Enabled || SqlSchema32SystemCreateChecks.Enabled ||
             SqlSchema32MaterialSupplierCreateChecks.Enabled || noteObservationRow is not null ||
@@ -66,6 +67,23 @@ internal static class SqlSchema32NoteWriterChecks
                 INSERT dbo.agreements(object_id) SELECT object_id FROM dbo.contracts WHERE id=@contract;
                 UPDATE dbo.contracts SET agreement_id=CONVERT(bigint,SCOPE_IDENTITY()) WHERE id=@contract;
                 """, tx);
+            if (kpArchiveFixture)
+            {
+                // A historical standalone KP with existing legal/base links.
+                // Legacy return permits both, unlike archive creation. The
+                // base Pilot schema is NOT NULL; this optional fixture models
+                // historical nullable metadata for the terminal fault below.
+                using var historical = new SqlCommand("""
+                    ALTER TABLE dbo.meta ALTER COLUMN [value] nvarchar(max) NULL;
+                    UPDATE dbo.contracts SET base_contract_id=@base WHERE id=@historical;
+                    INSERT dbo.meta ([key],[value])
+                    VALUES (N'gmc_kp_archived:'+CONVERT(nvarchar(32),@historical),@marker);
+                    """, conn, tx);
+                historical.Parameters.Add("@historical", SqlDbType.BigInt).Value = otherContract;
+                historical.Parameters.Add("@base", SqlDbType.BigInt).Value = structuralContract;
+                historical.Parameters.Add("@marker", SqlDbType.NVarChar, 100).Value = historicalKpMarker;
+                historical.ExecuteNonQuery();
+            }
             // Seed signature and excluded planning row only on the owned
             // synthetic fixture, before business guards are installed.
             using (var state = new SqlCommand("""
@@ -637,6 +655,63 @@ internal static class SqlSchema32NoteWriterChecks
                 Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, archive.Intent).AlreadyRecorded,
                     "Archive confirmation did not reconcile by journal.");
                 Check(SqlServerDatabase.Revision(conn) == rev, "Archive changed the global revision.");
+                GmcSmeta.Core.Domain.DocRow? ReadHistorical(SqlConnection c, SqlTransaction t, CancellationToken token) =>
+                    GmcSmeta.Core.Domain.Workspace.ReadDocumentMetadata(c, otherContract, token, t);
+                var historical = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
+                    (Cursor: SqlFeedSnapshot.CaptureSchema32ReadCursor(c, t, token),
+                     Document: ReadHistorical(c, t, token) ?? throw new InvalidOperationException("Missing linked archived KP.")),
+                    default).GetAwaiter().GetResult();
+                Check(historical.Document.IsKpArchived && historical.Document.BaseContractId == structuralContract &&
+                    historical.Document.KpArchivedOn == historicalKpMarker[..32],
+                    "Historical restore fixture is not the expected linked archived KP.");
+                SqlServerWorkspace.SqlKpArchiveCommand CaptureRestore(Guid session) =>
+                    SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(cs, nonce, historical.Cursor,
+                        historical.Document, Guid.NewGuid(), session).GetAwaiter().GetResult();
+                var restore = CaptureRestore(owner);
+                var staleRestore = CaptureRestore(staleWriterSession);
+                using (var faultTx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    var prepared = SqlWriteExecutor.Prepare(restore.Intent, restore);
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn, faultTx, nonce);
+                    _ = SqlWritePreparation.Read(conn, faultTx, prepared.ExecutionScope, restore.Intent,
+                        admitMissing: true, schema32FixtureNonce: nonce);
+                    using var fault = new SqlCommand($"""
+                        CREATE TRIGGER dbo.s1_fixture_kp_restore_journal_fault
+                        ON dbo.gmc_write_operations AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            INSERT dbo.meta ([key],[value])
+                            VALUES (N'gmc_kp_archived:{otherContract.ToString(System.Globalization.CultureInfo.InvariantCulture)}',NULL);
+                        END;
+                        """, conn, faultTx);
+                    fault.ExecuteNonQuery();
+                    try
+                    {
+                        _ = restore.ApplyAndRecord(conn, faultTx, restore.Intent);
+                        throw new InvalidOperationException("Restore accepted a re-created SQL NULL marker.");
+                    }
+                    catch (DBConcurrencyException)
+                    {
+                        Check(SqlWriteReceiptStore.Lookup(conn, faultTx, restore.Intent).State == SqlWriteJournalState.Recorded,
+                            "Restore fault was not caught after recording the provisional receipt.");
+                    }
+                    finally { faultTx.Rollback(); }
+                }
+                var restoreAck = SqlWriteExecutor.Execute(cs, restore.Intent, restore);
+                var confirmed = SqlWriteReceipt.RequireConfirmed(owner, restore.Intent, restoreAck);
+                Check(Equals(confirmed.Changes.Single().Before.Value, historicalKpMarker) &&
+                    confirmed.Changes.Single().After.Value is null, "Restore lost exact historical marker bytes.");
+                Check(SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
+                {
+                    var current = ReadHistorical(c, t, token);
+                    return current == (historical.Document with { KpArchivedOn = "" }) &&
+                        restore.IsPublishedMarker(c, t, current, owner, restoreAck, token);
+                }, default).GetAwaiter().GetResult(), "Restore did not remove the marker and preserve the original document.");
+                Check(SqlWriteExecutor.Execute(cs, staleRestore.Intent, staleRestore).State == SqlWriteExecutionState.Rejected,
+                    "A stale second restore was accepted after physical deletion.");
+                Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, restore.Intent).AlreadyRecorded &&
+                    SqlServerDatabase.Revision(conn) == rev, "Restore did not reconcile by journal without changing meta.rev.");
+                Pass("s1_schema32_kp_restore_historical_link_exact_marker_terminal_absence_and_stale_peer");
                 Pass("s1_schema32_kp_archive_exact_marker_receipt_and_stale_peer_refusal");
             }
             finally

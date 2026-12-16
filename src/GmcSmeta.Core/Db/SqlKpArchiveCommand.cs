@@ -7,8 +7,7 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerWorkspace
 {
-    // One ordinary standalone KP lifecycle write. Restoration intentionally
-    // remains a different operation and the legacy action has no edit Undo.
+    // Shared standalone KP lifecycle adapter; neither legacy action provides edit Undo.
     internal sealed class SqlKpArchiveCommand : ISqlWriteAdapter
     {
         internal const string FixtureKind = "fixture32_kp_archive";
@@ -18,25 +17,27 @@ public static partial class SqlServerWorkspace
         internal SqlWriteIntent Intent { get; }
         internal SqlWriteFeedCursor Cursor { get; }
         public string Kind => FixtureKind;
+        internal bool Archive { get; }
 
         private readonly KpArchiveState original;
-        private readonly string marker;
+        private readonly string? marker;
         private readonly string key;
 
         private SqlKpArchiveCommand(string nonce, SqlWriteFeedCursor cursor, int documentId,
-            KpArchiveState before, Guid operation, Guid session)
+            KpArchiveState before, bool archive, Guid operation, Guid session)
         {
             if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || cursor.IsPartial)
                 throw new SqlWriteDependencyException("Требуется подтверждённый снимок архива КП.");
-            RequireActiveStandalone(before);
+            RequireOriginalState(before, archive);
             FixtureNonce = nonce;
             Cursor = cursor;
             DocumentId = documentId;
             original = before;
             key = KpArchiveKey(documentId);
-            marker = DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            Archive = archive;
+            marker = archive ? DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
             Intent = new(operation, session, Kind,
-                [new(Target("kp_archive_marker"), SqlWriteValue.From(null), SqlWriteValue.From(marker))],
+                [new(Target("kp_archive_marker"), SqlWriteValue.From(before.Marker), SqlWriteValue.From(marker))],
                 [new(Target("kp_archive_original"), SqlWriteValue.From(SqlActSignatureCommand.Digest(before))),
                  new(Target("kp_archive_key_exists"), SqlWriteValue.From(before.MarkerExists))],
                 protocolEpoch: cursor.ProtocolEpoch);
@@ -44,10 +45,15 @@ public static partial class SqlServerWorkspace
 
         private SqlWriteTarget Target(string field) => new(SqlWriteEntity.Contract, DocumentId, field);
 
-        private static void RequireActiveStandalone(KpArchiveState before)
+        private static void RequireOriginalState(KpArchiveState before, bool archive)
         {
-            if (before.Marker is not null || before.Header[^2].Value is not null)
-                throw new SqlWriteDependencyException("КП уже в архиве или связано с договором.");
+            if (archive)
+            {
+                if (before.Marker is not null || before.Header[^2].Value is not null)
+                    throw new SqlWriteDependencyException("КП уже в архиве или связано с договором.");
+            }
+            else if (!before.MarkerExists || before.Marker is null)
+                throw new SqlWriteDependencyException("КП больше не находится в архиве.");
         }
 
         internal static Task<SqlKpArchiveCommand> CaptureAsync(string connection, string nonce,
@@ -62,22 +68,29 @@ public static partial class SqlServerWorkspace
                 if (current is null || current with { Total = doc.Total, Materials = doc.Materials,
                         Smr = doc.Smr, Positions = doc.Positions } != doc)
                     throw new SqlWriteDependencyException("КП изменилось. Обновите список.");
+                // Metadata already matched the visible projection in this Snapshot.
+                // Keep the full native marker below; the UI exposes only NVARCHAR(32).
+                var archive = !doc.IsKpArchived;
                 var before = ReadKpArchiveState(conn, tx, doc.Id, KpArchiveKey(doc.Id),
-                    archive: true, legalEnabled: true, snapshot: true);
-                return new SqlKpArchiveCommand(nonce, cursor, doc.Id, before, operation, session);
+                    archive, legalEnabled: true, snapshot: true);
+                return new SqlKpArchiveCommand(nonce, cursor, doc.Id, before, archive, operation, session);
             }, token);
 
         internal bool IsPublishedMarker(SqlConnection conn, SqlTransaction tx, DocRow? row, Guid session,
             SqlWriteExecutionResult result, CancellationToken token)
         {
             var receipt = SqlWriteReceipt.RequireConfirmed(session, Intent, result);
-            if (row is not { IsKpArchived: true } || row.Id != DocumentId || row.ObjectId != ObjectId ||
-                row.IsStage || row.StageRest || row.BaseContractId is not null) return false;
-            using var cmd = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=@key " +
-                "AND DATALENGTH([key])=DATALENGTH(@key) AND CONVERT(varbinary(max),[key])=CONVERT(varbinary(max),@key);",
-                conn, tx);
+            if (row is null || row.Kind != "kp" || row.IsKpArchived != Archive ||
+                row.Id != DocumentId || row.ObjectId != ObjectId ||
+                row.IsStage || row.StageRest || Archive && row.BaseContractId is not null) return false;
+            using var cmd = new SqlCommand(Archive
+                ? "SELECT [value] FROM dbo.meta WHERE [key]=@key " +
+                  "AND DATALENGTH([key])=DATALENGTH(@key) AND CONVERT(varbinary(max),[key])=CONVERT(varbinary(max),@key);"
+                : "SELECT [key] FROM dbo.meta WHERE [key]=@key;", conn, tx);
             cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = key;
-            return receipt.Changes.Single().After.MatchesNative(SqlReadCancellation.Scalar(cmd, token));
+            var native = SqlReadCancellation.Scalar(cmd, token);
+            // A re-created NULL/aliased key is not the physical deletion this receipt proved.
+            return Archive ? receipt.Changes.Single().After.MatchesNative(native) : native is null;
         }
 
         private void RequireIntent(SqlWriteIntent intent)
@@ -109,17 +122,17 @@ public static partial class SqlServerWorkspace
         internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
         {
             RequireIntent(intent);
-            var before = ReadKpArchiveState(conn, tx, DocumentId, key, archive: true, legalEnabled: true);
-            RequireActiveStandalone(before);
+            var before = ReadKpArchiveState(conn, tx, DocumentId, key, archive: Archive, legalEnabled: true);
+            RequireOriginalState(before, Archive);
             if (!SameNativeState(original, before))
                 throw new SqlWriteDependencyException("Реквизиты или исходное состояние архива КП изменились.");
-            ApplyKpArchiveMarker(conn, tx, DocumentId, key, archived: true, marker, before);
+            ApplyKpArchiveMarker(conn, tx, DocumentId, key, archived: Archive, marker, before);
             var receipt = new SqlWriteReceipt(intent, [new(Target("kp_archive_marker"),
                 SqlWriteValue.From(before.Marker), SqlWriteValue.From(marker))]);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            var after = ReadKpArchiveState(conn, tx, DocumentId, key, archive: true, legalEnabled: true);
-            if (!SameNativeState(before with { MarkerExists = true, Marker = marker }, after))
-                throw new DBConcurrencyException("Состояние КП изменилось при архивировании.");
+            var after = ReadKpArchiveState(conn, tx, DocumentId, key, archive: Archive, legalEnabled: true);
+            if (!SameNativeState(before with { MarkerExists = Archive, Marker = marker }, after))
+                throw new DBConcurrencyException("Состояние КП изменилось при записи в архиве.");
             return receipt;
         }
     }

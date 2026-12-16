@@ -155,6 +155,28 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.Contains("EstimateReader.LoadSqlAsync(conn, doc.Id, ct, tx", body);
     }
 
+    [Fact]
+    public void OwnedRestoreKeepsLegacyAdmissionAndProvesAnAbsentMarker()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.Core/Db/SqlKpArchiveCommand.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var adapter = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        Assert.Contains("var archive = !doc.IsKpArchived;", adapter);
+        Assert.DoesNotContain("Equals(doc.KpArchivedOn, before.Marker)", adapter);
+        Assert.Contains("""new(Target("kp_archive_marker"), SqlWriteValue.From(before.Marker)""", adapter);
+        Assert.Contains("else if (!before.MarkerExists || before.Marker is null)", adapter);
+        Assert.Contains("archive: Archive, legalEnabled: true", adapter);
+        Assert.Contains("MarkerExists = Archive, Marker = marker", adapter);
+        Assert.Contains("SELECT [key] FROM dbo.meta WHERE [key]=@key;", adapter);
+        Assert.Contains(": native is null;", adapter);
+        var ui = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/MainWindow.KpArchive.cs"));
+        Assert.Contains("if (nonce is null) ToggleKpArchive(doc);", ui);
+        Assert.Contains("else RunOwnedKpArchive(doc, nonce);", ui);
+        Assert.Contains("КП возвращено в работу", ui);
+    }
+
     private static SqlWriteValue[] Header(long? agreementId,string? annex,bool legal=true, double? declaredTotal=null, string? lockedBy=null)
     {
         using var table=new DataTable();
