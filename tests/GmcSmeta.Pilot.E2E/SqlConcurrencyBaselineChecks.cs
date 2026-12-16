@@ -240,6 +240,16 @@ internal static class SqlConcurrencyBaselineChecks
             // Report the type, not a connection string or exception payload.
             failure = ex is AggregateException aggregate ? string.Join(",", aggregate.Flatten().InnerExceptions.Select(e => e.GetType().Name)) : ex.GetType().Name;
             Console.Error.WriteLine("FAIL " + failure + "; database retained; inspect baseline evidence.");
+            // Method identities locate fixture failures without logging SQL,
+            // connection strings, exception messages or business values.
+            foreach (var frame in new StackTrace(ex, false).GetFrames())
+            {
+                var method = frame.GetMethod();
+                if (method?.DeclaringType is { } type &&
+                    (type.Assembly == typeof(SqlConcurrencyBaselineChecks).Assembly ||
+                     type.Assembly == typeof(SqlWriteClientAdmission).Assembly))
+                    Console.Error.WriteLine("LOCATION " + type.FullName + "." + method.Name);
+            }
         }
         finally
         {
