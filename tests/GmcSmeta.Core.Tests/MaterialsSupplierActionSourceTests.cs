@@ -96,8 +96,8 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("scoped ? ScopedMaterialsSupplierSelectedIds() : []", view);
         Assert.Contains("ScopedMaterialsSupplierActionSelection(supplierIds)", view);
         Assert.Contains("ScopedMaterialsSupplierActionSelection(ids) is not { } current", owned);
-        Assert.Contains("rows.Length != 1 && (rows.Any(row => row.IsSub)", owned);
-        Assert.Contains("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup)", owned);
+        Assert.Contains("rows.Length != 1 && rows.Any(row => row.IsSub)", owned);
+        Assert.DoesNotContain("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup)", owned);
         Assert.Contains("ScopedMaterialsSupplierClearOnly(menuSupplierBasis, supplierIds)", view);
         Assert.Contains("MaterialsSupplier_Click, \"Building\", supplierCurrent", view);
         Assert.Contains("await ClearMaterialsAsync(\"supplier\", \"поставщика\", ids, _materialsRevision, null)", owned);
@@ -121,15 +121,21 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("supplierTransition?.RequireCurrent(connection, transaction, after: true", writer);
         Assert.Contains("supplierTransition?.Reverse()", writer);
         Assert.Contains("_materialsTop.Where", owned);
-        Assert.Contains("SqlCostGroupOriginal.SupplierTransition.Create(", owned);
-        Assert.Contains("explicitRoot is not null", owned);
+        Assert.Contains("SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, targets, choice)", owned);
+        Assert.Contains("explicitRoots", owned);
         Assert.Contains("NativeParentId: null, LegalOwner: null", owned);
         Assert.Contains("ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null })", owned);
-        Assert.Contains("MaterialsMerge.IdentityKey(_materialsById[id].Name, _materialsById[id].Unit) != explicitKey", owned);
-        Assert.Contains("!string.Equals(_materialsById[id].Supplier, first.Supplier, StringComparison.Ordinal)", owned);
-        Assert.Contains("allowPartialSource: explicitRoot is not null", owned);
-        Assert.Contains("ScopedMaterialsSupplierTargets(groups[0], basis.Cursor) is not { } selected", owned);
-        Assert.Contains("!selected.SequenceEqual(ids)", owned);
+        Assert.Contains("ScopedMaterialsSupplierTargets(group, basis.Cursor) is not { } selected", owned);
+        Assert.Contains("!selected.All(targets.Contains)", owned);
+        Assert.Contains("groupIds.UnionWith(selected)", owned);
+        Assert.Contains("sourceGroup.Any(row => !Equals(basis.Originals[row.Id].Value.Value, from.Id))", owned);
+        Assert.Contains("affected.TryGetValue(MaterialsMerge.IdentityKey(p.Name, p.Unit)", owned);
+        Assert.Contains("suppliers.Contains(p.Supplier)", owned);
+        var core = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlCostGroupOriginal.cs"));
+        Assert.Contains("!Includes(row.Name, row.Unit, row.Supplier)", core);
+        Assert.Contains("!Includes(name, unit, supplier)", core);
+        Assert.Contains("cmd.Parameters.Add(parameters[index], SqlDbType.NVarChar, MaxKeyChars).Value = candidates[index]", core);
+        Assert.Contains("new(contract, owner, epoch, groups, after, before, targets)", core);
     }
     [Fact]
     public void SupplierSameTransitionUsesThePublishedMaterialsSnapshotNotAnEstimateSideRead()
@@ -248,6 +254,73 @@ public sealed class MaterialsSupplierActionSourceTests
             Assert.Equal(transition.Evidence.Expected, transition.Reverse().Evidence.Expected);
         else
             Assert.NotEqual(transition.Evidence.Expected, transition.Reverse().Evidence.Expected);
+        Assert.Equal(transition.Evidence.Expected, transition.Reverse().Reverse().Evidence.Expected);
+        using var undoBefore = current.CreateDataReader();
+        transition.Reverse().RequireMembers(undoBefore, after: false);
+        using var undoAfter = old.CreateDataReader();
+        transition.Reverse().RequireMembers(undoAfter, after: true);
+    }
+
+    [Theory]
+    [InlineData(false, "unchanged")]
+    [InlineData(true, "unchanged")]
+    [InlineData(false, "peer-moved")]
+    [InlineData(true, "peer-moved")]
+    [InlineData(false, "replaced-pk")]
+    [InlineData(false, "missing")]
+    [InlineData(false, "new-peer")]
+    public void MultipleSupplierGroupsPreserveUnselectedPeersAndReverseAtomically(bool clear, string shape)
+    {
+        var epoch = Guid.NewGuid();
+        var desired = clear ? null : new GmcSmeta.Core.Db.SqlSupplierChoice(33, "C", epoch);
+        var members = new[]
+        {
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(1, 10, 21, "Material", "ea", 31, "A"),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(2, 20, 22, "Material", "ea", 31, "A"),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(3, 10, 23, "Material", "ea", 32, "B"),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(4, 10, 24, "Material", "ea", desired?.Id, desired?.Name ?? ""),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(5, 20, 25, "Other", "m", 31, "A"),
+            new GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member(6, 20, 26, "Other", "m", desired?.Id, desired?.Name ?? "")
+        };
+        var targets = new HashSet<long> { 1, 3, 5 };
+        var transition = GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.CreateMultiple(5, 6, epoch, members, targets, desired);
+        var reordered = GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.CreateMultiple(5, 6, epoch,
+            members.Reverse().ToArray(), targets, desired);
+        Assert.Equal(transition.Evidence.Expected, reordered.Evidence.Expected);
+        var after = members.Select(m => targets.Contains(m.Id)
+            ? m with { Supplier = desired?.Name ?? "", SupplierId = desired?.Id } : m).ToList();
+        if (shape == "peer-moved") after[1] = after[1] with { Supplier = desired?.Name ?? "", SupplierId = desired?.Id };
+        if (shape == "replaced-pk") after[3] = after[3] with { Procurement = 50 };
+        if (shape == "missing") after.RemoveAt(5);
+        if (shape == "new-peer") after.Add(after[3] with { Id = 10, Procurement = 30 });
+        System.Data.DataTable Table(IEnumerable<GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.Member> source)
+        {
+            var data = new System.Data.DataTable();
+            foreach (var type in new[] { typeof(long), typeof(long), typeof(long), typeof(string), typeof(string),
+                         typeof(long), typeof(string), typeof(Guid), typeof(long), typeof(bool) })
+                data.Columns.Add(null, type);
+            // B is affected for Material, not for Other; A is not affected for a third key.
+            foreach (var row in source.Concat(new[]
+                {
+                    members[2] with { Id = 7, Procurement = 27, Name = "Other", Unit = "m" },
+                    members[0] with { Id = 8, Procurement = 28, Name = "Unrelated" }
+                }).OrderBy(m => m.Id))
+                data.Rows.Add(row.Id, row.System, row.Procurement, row.Name, row.Unit, row.SupplierId,
+                    row.Supplier.Length == 0 ? null : row.Supplier, epoch, 6L, false);
+            return data;
+        }
+        using var old = Table(members);
+        using var oldReader = old.CreateDataReader();
+        transition.RequireMembers(oldReader, after: false);
+        using var current = Table(after);
+        using var currentReader = current.CreateDataReader();
+        if (shape != "unchanged")
+        {
+            Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() => transition.RequireMembers(currentReader, after: true));
+            return;
+        }
+        transition.RequireMembers(currentReader, after: true);
+        Assert.NotEqual(transition.Evidence.Expected, transition.Reverse().Evidence.Expected);
         Assert.Equal(transition.Evidence.Expected, transition.Reverse().Reverse().Evidence.Expected);
         using var undoBefore = current.CreateDataReader();
         transition.Reverse().RequireMembers(undoBefore, after: false);
