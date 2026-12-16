@@ -20,7 +20,7 @@ internal static class SqlStrictOwnedNoteChecks
             using (var tx = connection.BeginTransaction(IsolationLevel.ReadCommitted))
             {
                 SqlWriteClientAdmission.RequireOwnedFixture(connection, tx, nonce);
-                using var command = new SqlCommand("SELECT TOP(3) id FROM dbo.contracts ORDER BY id", connection, tx);
+                using var command = new SqlCommand("SELECT TOP(3) id FROM dbo.contracts WHERE kind=N'kp' AND stage_of IS NULL AND number IN (N'R66 isolated draft 0',N'R66 isolated draft 1') ORDER BY number,id", connection, tx);
                 using (var reader = command.ExecuteReader())
                     while (reader.Read()) ids.Add(SqlInteger.ReadInt64(reader, 0));
                 if (ids.Count != 2) throw new InvalidOperationException("Exact two-document fixture required.");
