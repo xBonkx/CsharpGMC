@@ -164,6 +164,28 @@ public sealed class ScopedExportSourceTests
     }
 
     [Fact]
+    public void ShipmentExportProvesRenderedSnapshotAndRetainsOwnerInBothFormats()
+    {
+        var source = Source("ShipmentsPane.xaml.cs");
+        var export = source[source.IndexOf("private async Task ExportShipmentAsync", StringComparison.Ordinal)..];
+        Assert.Contains("return rendered = SqlServerShipmentPrintData.ReadOwnedOnWorker", export);
+        Assert.Contains("rendered?.ReadCursor, rendered?.ReadKinds, token", export);
+        Assert.Contains("visit == _receiptVisibilityGeneration && selection == _shipmentSelectionGeneration", export);
+        Assert.Contains("ReferenceEquals(basis, _objectSnapshot)", export);
+        Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor)", export);
+        Assert.Equal(2, export.Split("requireFresh: nonce is null ? null : RequireFresh").Length - 1);
+        Assert.Contains("SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision)", export);
+        Assert.Contains("if (saved && CurrentExport())", export);
+    }
+
+    [Fact]
+    public async Task ShipmentFreshnessRequiresCompletePrintBasisBeforeConnecting()
+    {
+        await Assert.ThrowsAsync<SqlWriteDependencyException>(() =>
+            SqlServerShipmentPrintData.RequireOwnedPrintCurrentAsync("invalid", "invalid", null, null));
+    }
+
+    [Fact]
     public void SummaryExportCancelledOnDetachAndAuthoritativeInvalidation()
     {
         Assert.Contains("_summaryExcelCancellation?.Cancel();", Source("EstimateView.xaml.cs"));
