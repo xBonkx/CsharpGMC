@@ -365,6 +365,8 @@ public partial class EstimateView
                 return procurement.ReadRequestReceiptValues(conn, tx, contractId, ct);
             if (pending.Adapter is SqlPositionTransferCommand transfer)
                 return transfer.ReadReceiptValues(conn, tx, ct);
+            if (pending.Adapter is SqlServerExcelExistingUpdate.OwnedExistingCommand excelUpdate)
+                return excelUpdate.ReadReceiptValues(conn, tx, ct);
             if (pending.Adapter is SqlExcelAppendCommand excel)
                 return excel.ReadReceiptValues(conn, tx, ct);
             if (pending.Adapter is SqlPositionOrderCommand or SqlPositionIndentCommand)

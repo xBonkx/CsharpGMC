@@ -13,7 +13,12 @@ public partial class EstimateView
     private bool CanOpenSpecificationUpdate() =>
         _isKp && !_doc.IsStage && !_doc.StageRest &&
         !_specificationUpdateOpening && CanTransferDocument &&
-        CanAppendImport(_serverRevision);
+        (_scopedReadNonce is null ? CanAppendImport(_serverRevision) :
+            _estimate is { } snapshot && CanStartScopedSpecificationUpdate(snapshot));
+
+    private bool CanStartScopedSpecificationUpdate(EstimateDocument snapshot) =>
+        _scopedCursor is { IsPartial: false } && _scopedFeedKinds?.Contains(SqlServerExcelExistingUpdate.OwnedExistingCommand.FixtureKind) == true &&
+        ScopedStructureContextReady(snapshot);
 
     // Independent of the selected row: reconciliation concerns the whole open KP.
     private void AddSpecificationUpdateCommand(ContextMenu menu)
@@ -38,13 +43,21 @@ public partial class EstimateView
         var contract = _contractId;
         var objectId = _objectId;
         var revision = _serverRevision;
-        var baseline = MoveWriteBaseline(revision);
-        if (baseline is null || baseline.ContractId != _contractId)
+        var nonce = _scopedReadNonce;
+        var cursor = _scopedCursor;
+        var identity = _scopedStructureIdentity;
+        var session = _scopedSession;
+        var baseline = nonce is null ? MoveWriteBaseline(revision) : null;
+        if (nonce is null && (baseline is null || baseline.ContractId != _contractId))
         { SetStatus("Дождись сверки сметы с SQL Server.", true); return; }
         bool TargetCurrent() => _isKp && !_doc.IsStage && !_doc.StageRest &&
             connection == _sqlConnectionString && contract == _contractId && objectId == _objectId &&
-            ReferenceEquals(document, _doc) && CommandWriteCurrent(snapshot, revision);
-        bool PreviewCurrent() => TargetCurrent() && CanTransferDocument && CanAppendImport(revision);
+            ReferenceEquals(document, _doc) && (nonce is null
+                ? _scopedReadNonce is null && CommandWriteCurrent(snapshot, revision)
+                : nonce == _scopedReadNonce && ReferenceEquals(cursor, _scopedCursor) && identity is not null &&
+                    identity == _scopedStructureIdentity && session == _scopedSession &&
+                    ReferenceEquals(snapshot, _estimate) && CanStartScopedSpecificationUpdate(snapshot));
+        bool PreviewCurrent() => TargetCurrent() && CanTransferDocument && (nonce is not null || CanAppendImport(revision));
 
         _specificationUpdateOpening = true;
         try
@@ -72,12 +85,32 @@ public partial class EstimateView
 
             // Only the captured document is offered in the dialog.
             var preview = new ExcelExistingUpdatePreviewWindow(owner, imported, new[] { document },
-                objectId, connection, path, fingerprint);
+                objectId, connection, path, fingerprint,
+                nonce is null ? null : (target, block, token) => target == contract && identity is not null
+                    ? SqlServerExcelExistingUpdate.PrepareOwnedOnWorker(connection, nonce, identity, path, block, token)
+                    : throw new SqlWriteDependencyException("Изменился владелец спецификации."));
             if (preview.ShowDialog() != true || preview.Plan is not { } plan)
             {
                 SetStatus("Актуализация отменена.", false);
                 return;
             }
+            if (nonce is not null)
+            {
+                if (!PreviewCurrent() || preview.OwnedPreview is not { } owned)
+                    throw new InvalidOperationException("КП изменилось после сравнения.");
+                var command = await Task.Run(() =>
+                {
+                    var (currentHash, _) = ExcelWorkbookReader.ReadWithFingerprint(path, CancellationToken.None);
+                    if (!string.Equals(currentHash, plan.FileSha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Файл спецификации изменился после сравнения.");
+                    return SqlServerExcelExistingUpdate.OwnedExistingCommand.Create(nonce, owned, plan, Guid.NewGuid(), session);
+                });
+                if (!PreviewCurrent()) throw new InvalidOperationException("КП изменилось после сравнения.");
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                    "Актуализация из спецификации", "qty", plan.PlanId);
+                return;
+            }
+            if (baseline is null) throw new InvalidOperationException("Нет исходного состояния КП.");
             // The preview may have observed a newer global revision from an
             // unrelated estimate. Compare the actual original document off UI.
             var sameDocument = await Task.Run(() => baseline.MatchesDocument(plan.DocumentBaseline));
