@@ -70,7 +70,7 @@ public static partial class SqlServerProcurement
             // old blank-sheet preimage. Other fields are witnessed in Apply.
             if(displayed is { } preview)
             {
-                var latest=CaptureOwnedSheetPlan(conn,tx,contractId,preview.Cursor,preview.Rows,default,explicitInvoiceTargets:ids);
+                var latest=CaptureOwnedSheetPlan(conn,tx,contractId,preview.Cursor,preview.Rows,default,expectedInvoiceTargets:ids);
                 RequireSameInvoiceSheet(preview,latest);
             }
             writer.Validate(conn,tx,writer.Intent);
@@ -164,7 +164,7 @@ public static partial class SqlServerProcurement
                 nonce,originals,operation,session,inputs,default,group);
             var prepared=new OwnedSheetInvoiceWrite(nonce,displayed,command,inputs);
             var latest=CaptureOwnedSheetPlan(conn,tx,displayed.ContractId,cursor,displayed.Rows,ct,
-                explicitInvoiceTargets:inputs.Keys.ToHashSet());
+                expectedInvoiceTargets:inputs.Keys.ToHashSet());
             RequireSameInvoiceSheet(displayed,latest);
             return prepared;
         },token);
@@ -209,10 +209,13 @@ public static partial class SqlServerProcurement
             var row=plan.Rows[i];
             var preview=plan.Decisions[i];
             var invoice=row.InvoiceRef.Trim();
-            // Own only an explicit existing row's invoice reference. Never
-            // split the sheet, skip a warning, create rows or set other fields.
-            if(row.PositionId is not long id || id<=0 || preview.RowNumber!=i+2 || preview.PositionId!=id || preview.State!="READY" ||
+            // Own the exact reviewed existing row, resolved by the original
+            // PlanSheet matcher. A supplied ID may never fall back to a key.
+            // Never split the sheet, skip a warning, create rows or set other fields.
+            if(preview.PositionId is not long id || id<=0 || preview.RowNumber!=i+2 || preview.State!="READY" ||
+                (row.PositionId is long suppliedId && suppliedId!=id) ||
                 !targets.TryGetValue(id,out var target) || target.Linked || !string.IsNullOrWhiteSpace(target.InvoiceRef) ||
+                SheetKey(row.System,row.Name,row.Unit,row.Quantity)!=SheetKey(target.System,target.Name,target.Unit,target.Quantity) ||
                 invoice.Length is <1 or >128 || !string.IsNullOrWhiteSpace(row.Supplier) ||
                 !string.IsNullOrWhiteSpace(row.Stage) || !string.IsNullOrWhiteSpace(row.OrderRef) ||
                 row.CostPrice.HasValue || row.DueDate.HasValue || !string.IsNullOrWhiteSpace(row.Replacement) ||

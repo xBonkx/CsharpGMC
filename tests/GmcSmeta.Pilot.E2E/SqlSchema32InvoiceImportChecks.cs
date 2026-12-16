@@ -99,8 +99,16 @@ internal static class SqlSchema32InvoiceImportChecks
             duplicatePreview.Targets.Count==1 && duplicatePreview.NativeTargetProof=="" && Snapshot()==beforePreview,
             "Deduplicated preview read keys must not deduplicate input decisions or authorize a write.");
         var preview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,seed.Rows,seed.Cursor,default));
-        SqlServerProcurement.OwnedSheetInvoiceWrite Prepare()=>Await(SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(
-            cs,nonce,preview,Guid.NewGuid(),session,Guid.NewGuid()));
+        var mixedRows=new[]{seed.Rows[0] with { PositionId=null },seed.Rows[1]};
+        var mixedPreview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,mixedRows,seed.Cursor,default));
+        Check(mixedPreview.Decisions.SequenceEqual(preview.Decisions) &&
+            mixedPreview.Targets.SequenceEqual(preview.Targets) &&
+            mixedPreview.NativeTargetProof==preview.NativeTargetProof &&
+            SqlServerProcurement.RequireOwnedInvoiceInputs(mixedPreview).Keys.ToHashSet().SetEquals(ids),
+            "Unique legacy composite match must resolve to the same exact invoice targets.");
+        SqlServerProcurement.OwnedSheetInvoiceWrite Prepare(SqlServerProcurement.OwnedSheetPlan? reviewed=null)=>
+            Await(SqlServerProcurement.PrepareOwnedSheetInvoicesAsync(
+                cs,nonce,reviewed??preview,Guid.NewGuid(),session,Guid.NewGuid()));
         SqlWriteExecutionResult Run(SqlServerProcurement.OwnedSheetInvoiceWrite op)=>
             SqlWriteExecutor.Execute(cs,op.Intent,op);
         SqlWriteExecutionResult Confirm(SqlServerProcurement.OwnedSheetInvoiceWrite op)
@@ -255,7 +263,9 @@ internal static class SqlSchema32InvoiceImportChecks
             Enable(true);
             FaultRejected(Prepare());
             FaultRejected(Prepare(),journalFault:true);
-            var forward=Prepare();
+            // The same ordinary executor and own inverse must also accept
+            // a mixed explicit/composite workbook without rewriting its IDs.
+            var forward=Prepare(mixedPreview);
             var saved=Confirm(forward);
             Check(seed.Rows.All(r=>Equals(Original(r.PositionId!.Value,SqlProcurementField.InvoiceRef).Value.Value,r.InvoiceRef)),
                 "Valid multi-row import did not set both exact invoice refs.");

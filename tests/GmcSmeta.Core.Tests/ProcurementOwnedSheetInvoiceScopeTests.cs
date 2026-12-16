@@ -14,14 +14,14 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Fact]
-    public void WholeSheetMustOnlyFillEmptyInvoicesForExplicitExistingPositions()
+    public void WholeSheetMustOnlyFillEmptyInvoicesForReviewedExistingPositions()
     {
         var plan=Plan();
         Assert.Equal("IN-11",RequireOwnedInvoiceInputs(plan)[11]);
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
             plan with { Rows=[plan.Rows[0] with { CostPrice=1m }] }));
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
-            plan with { Rows=[plan.Rows[0] with { PositionId=null }] }));
+            plan with { Rows=[plan.Rows[0] with { PositionId=12 }] }));
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
             plan with { Targets=[plan.Targets[0] with { InvoiceRef="peer" }] }));
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
@@ -29,6 +29,56 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
             plan with { Targets=[plan.Targets[0] with { Linked=true }] }));
     }
+    [Fact]
+    public void CompositeAndExplicitInvoiceRowsKeepTheResolvedPhysicalIds()
+    {
+        var plan=Plan();
+        var rows=new[]{plan.Rows[0] with { PositionId=null },
+            plan.Rows[0] with { PositionId=12,Name="Other",InvoiceRef="IN-12" }};
+        var targets=new[]{plan.Targets[0],plan.Targets[0] with { Id=12,Name="Other" }};
+        var decisions=PlanSheet(rows,targets,false);
+        Assert.All(decisions,d=>Assert.Equal("READY",d.State));
+        var mixed=plan with { Rows=rows,Targets=targets,Decisions=decisions };
+        var inputs=RequireOwnedInvoiceInputs(mixed);
+        Assert.Equal("IN-11",inputs[11]);
+        Assert.Equal("IN-12",inputs[12]);
+        Assert.Equal(2,inputs.Count);
+        Assert.Null(ExplicitSheetPreviewIds(rows));
+
+        var ambiguous=PlanSheet(rows,[..targets,targets[0] with { Id=13 }],false);
+        Assert.Equal("BLOCKED",ambiguous[0].State);
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(mixed with { Decisions=ambiguous }));
+        var retargeted=PlanSheet(rows,[targets[0] with { Id=13 },targets[1]],false);
+        Assert.Equal(13L,retargeted[0].PositionId);
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(mixed with { Decisions=retargeted }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            mixed with { Rows=[rows[0] with { Quantity=2 },rows[1]] }));
+    }
+
+    [Fact]
+    public void CompositeRevalidationReplansAllCandidatesBeforeAcceptingFrozenIds()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var db=Path.Combine(root.FullName,"src","GmcSmeta.Core","Db");
+        var source=File.ReadAllText(Path.Combine(db,"SqlServerProcurement.SheetImport.cs"));
+        var capture=source[source.IndexOf("private static OwnedSheetPlan CaptureOwnedSheetPlan(",StringComparison.Ordinal)..
+            source.IndexOf("private static string ReadOwnedSheetNativeProof(",StringComparison.Ordinal)];
+        var choose=capture.IndexOf("var targetsForRead=ExplicitSheetPreviewIds(rows)",StringComparison.Ordinal);
+        var exact=capture.IndexOf("if(expectedInvoiceTargets is not null && targetsForRead is not null)",StringComparison.Ordinal);
+        var full=capture.IndexOf("targetsForRead is null ? MaxOwnedSheetCandidates + 1",StringComparison.Ordinal);
+        var match=capture.IndexOf("var decisions = PlanSheet(rows, snapshot.Candidates, snapshot.Locked)",StringComparison.Ordinal);
+        var check=capture.IndexOf("!expectedInvoiceTargets.SetEquals(ids) || decisions.Any(d=>d.State!=\"READY\")",StringComparison.Ordinal);
+        var witness=capture.IndexOf("ReadOwnedSheetNativeProof(conn, tx, contractId, ids, token)",StringComparison.Ordinal);
+        Assert.True(choose>=0 && exact>choose && full>exact && match>full && check>match && witness>check);
+        var writer=File.ReadAllText(Path.Combine(db,"SqlServerProcurement.SheetInvoiceWrite.cs"));
+        Assert.Contains("SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive",writer);
+        Assert.Contains("expectedInvoiceTargets:ids",writer);
+        Assert.Contains("RequireSameInvoiceSheet(preview,latest)",writer);
+        Assert.Contains("expectedInvoiceTargets:inputs.Keys.ToHashSet()",writer);
+    }
+
     [Theory]
     [InlineData("", true)]
     [InlineData("  \t", true)]
