@@ -169,6 +169,11 @@ public partial class ActsEditorView
                 catch(SqlWriteDependencyException) { charges.Clear(); } // unsupported legal scope: view only
         }
         SqlActQuantityCommand.Original? graph=null;
+        var hasExistingExtra=sheet.Positions.Any(row=>row.OutOfKp && row.LineId.HasValue);
+        // Only extend the complete graph for existing extras in a reviewed
+        // adjusted special form. The full-rest and deletion routes stay separate.
+        var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!="pos" && hasExistingExtra &&
+            !details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson);
         var manualSmr=SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,details.SmrMode);
         if(!details.Signed && enabled.Contains(SqlActQuantityCommand.FixtureKind) && (manualSmr || details.SmrMode=="pos"))
         {
@@ -179,7 +184,7 @@ public partial class ActsEditorView
                 try
                 {
                     graph=SqlActQuantityCommand.Read(conn,tx,contractId,actId,ids,token,fullFormulaScope:true,
-                        expectedGrossAdjustmentCents:details.SmrMode=="pos"?grossAdjustment:0L);
+                        expectedGrossAdjustmentCents:details.SmrMode=="pos" || adjustedExtraGraph ? grossAdjustment : 0L);
                 }
                 catch(SqlWriteDependencyException) { /* incomplete graph stays unsupported */ }
 
@@ -204,7 +209,7 @@ public partial class ActsEditorView
                 catch(SqlWriteDependencyException) { /* unsupported header stays read-only */ }
         }
         SqlActQuantityCommand.FullRestOriginal? fullRest=null;
-        if(graph is {Rows.Length:>0} && charges.Count>0)
+        if(graph is {Rows.Length:>0} && charges.Count>0 && !adjustedExtraGraph)
             try { fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values); }
             catch(SqlWriteDependencyException) { /* incomplete balance: do not enable full-rest */ }
         SqlActPropertiesCommand.Native? properties=null;
@@ -230,7 +235,6 @@ public partial class ActsEditorView
         // Name/price/order never rewrite the quantity graph. The selected
         // section reader validates stored references and every native act
         // line, even when the full quantity writer is not available.
-        var hasExistingExtra=sheet.Positions.Any(row=>row.OutOfKp && row.LineId.HasValue);
         if(extraAdapter && (extraGrossAdjustment==0 || sheet.Form.Length!=0) &&
             (!extras && hasExistingExtra || graph is null && (extraDeletion || hasExistingExtra)))
             try
@@ -420,7 +424,7 @@ public partial class ActsEditorView
     {
         if(!ScopedCanSubmit || edits.Count==0)
             throw new InvalidOperationException("S-01: контекст изменился; ничего не сохранено.");
-        if(_details?.SmrMode=="pos" || edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
+        if(_details?.SmrMode=="pos" || _scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L} || edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
             edits.Any(edit=>edit.Formula.Length!=0) ||
             _sheet?.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula))==true)
         {
