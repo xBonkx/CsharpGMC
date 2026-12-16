@@ -193,6 +193,32 @@ public sealed class ScopedExportSourceTests
     }
 
     [Fact]
+    public void SummaryExportUsesExactPublishedObservationAndSharedFileProof()
+    {
+        var source = Source("EstimateView.SummaryExcel.cs");
+        var export = source[source.IndexOf("internal async void SummaryExcel_Click", StringComparison.Ordinal)..
+            source.IndexOf("internal static class SummaryDisplayedExcel", StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(cursor, _summaryFeedBasis)", export);
+        Assert.Contains("observed.IsCompletedContinuationOf(cursor)", export);
+        Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved)", export);
+        Assert.Contains("ReferenceEquals(kinds, _summaryFeedKinds)", export);
+        Assert.Contains("ReferenceEquals(amounts?.Data, data)", export);
+        Assert.Contains("ReferenceEquals(rows, SummaryGrid?.ItemsSource)", export);
+        Assert.Contains("visit == _summaryFeedVisit && load == _summaryLoadVersion", export);
+        Assert.Contains("SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)", export);
+        Assert.Contains("_summaryDeferredRows is null && !HasGridEdit(SummaryGrid)", export);
+        Assert.Contains("probeCursor: observed, probeKinds: kinds", export);
+        Assert.Contains("if (!checkpoint.Unchanged || checkpoint.HistoryLost)", export);
+        Assert.Contains("isCurrent: nonce is null ? null : CurrentExport", export);
+        Assert.Contains("requireFresh: nonce is null ? null : RequireFresh", export);
+        Assert.Contains("_scopedEstimatePollCancellation?.Cancel();", export);
+        Assert.Contains("_summaryExcelCancellation is null && !_summarySearchProjection.IsPending",
+            Source("EstimateView.ScopedSummaryFeed.cs"));
+        Assert.DoesNotContain("SqlServerDatabase.Revision", export);
+        Assert.DoesNotContain("SqlServerCostSummary.Summary(", export);
+    }
+
+    [Fact]
     public void ContractKsSummaryMustProveRenderedSnapshotAgainstFreshSqlBeforePublishing()
     {
         var source = Source("ContractActsWorkspace.Export.cs");
