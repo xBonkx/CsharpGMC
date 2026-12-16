@@ -29,6 +29,27 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.False(GmcSmeta.Core.Db.SqlActReceiptReadback.TryLogicalField(field,out _,out _));
 
     [Fact]
+    public void PropertiesReceiptUsesTerminalNativeAndLegalProofInsideExecutor()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        var db=Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db");
+        var executor=File.ReadAllText(Path.Combine(db,"SqlWriteExecutor.cs"));
+        var properties=File.ReadAllText(Path.Combine(db,"SqlActPropertiesCommand.cs"));
+        Assert.Contains("properties.ApplyAndRecord(conn, tx, intent)",executor);
+        var audit=properties.IndexOf("SqlServerActs.LogDraftEdit(conn",StringComparison.Ordinal);
+        var journal=properties.IndexOf("SqlWriteReceiptStore.Record(conn",StringComparison.Ordinal);
+        var native=properties.IndexOf("var readback=ReadNativeCore",StringComparison.Ordinal);
+        var legal=properties.IndexOf("var legalAfter=SqlServerKsContractScope.Read",StringComparison.Ordinal);
+        Assert.True(audit>=0 && journal>audit && native>journal && legal>native);
+        Assert.Contains("readback.Identity!=expectedIdentity",properties);
+        Assert.Contains("legalAfter.Storage!=expectedStorage",properties);
+        Assert.Contains("!afterCharges.UnselectedAmounts.SequenceEqual(beforeCharges.UnselectedAmounts)",properties);
+    }
+
+    [Fact]
     public void NavigationCancelsOnlyOrdinaryReadsAndResumesRequestedAct()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

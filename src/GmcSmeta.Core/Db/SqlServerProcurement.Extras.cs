@@ -258,23 +258,29 @@ public static partial class SqlServerProcurement
         if (rev is null) return ExtraResult.Fail("Отсутствует meta.rev.", expectedRevision);
         if (!string.Equals(rev, expectedRevision, StringComparison.Ordinal))
             return ExtraResult.Fail("Данные изменены. Обновите закупки.", rev);
-        var applied = ApplyCreateDopFromExtras(conn, tx, sourceContractId, expectedRoots);
+        var applied = ApplyCreateDopFromExtras(conn, tx, sourceContractId, expectedRoots, out var owner, out var movedRoots);
         if (!applied.Saved) return applied with { Revision = rev };
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        // Verify after the last write, including any effects of revision-update triggers.
+        VerifyExtraTransferRoots(conn, tx, sourceContractId, applied.Id!.Value, owner, movedRoots);
         tx.Commit();
         return applied with { Revision = updated };
     }
+
+    private readonly record struct ExtraTransferRoot(long SystemId, int Order, double Price);
 
     // Keep the existing business move independent of revision ownership.
     // The full linked graph still requires a serializable transaction until
     // the scoped lifecycle adapter proves its exact cross-document fences.
     private static ExtraResult ApplyCreateDopFromExtras(SqlConnection conn, SqlTransaction tx,
-        int sourceContractId, IReadOnlyList<long>? expectedRoots)
+        int sourceContractId, IReadOnlyList<long>? expectedRoots,
+        out long objectId, out Dictionary<long, ExtraTransferRoot> movedRoots)
     {
+        objectId = 0;
+        movedRoots = new();
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Serializable)
             throw new InvalidOperationException("Перенос докупленного требует активной Serializable-транзакции.");
 
-        long objectId;
         long? companyId;
         decimal vat;
         string form;
@@ -401,18 +407,20 @@ public static partial class SqlServerProcurement
             // Preserve child order and parent relationship. Do not recreate position IDs:
             // movements, supplier progress and shipment_lines remain attached.
             var nextOrder = order[destination];
+            var moved = new ExtraTransferRoot(destination, nextOrder, (double)price);
             using (var relocate = new SqlCommand(
                 "UPDATE dbo.positions SET system_id=@target,out_of_kp=0,price=@price,[order]=@ord " +
                 "WHERE id=@id AND system_id=@source AND out_of_kp=1 AND parent_id IS NULL", conn, tx))
             {
                 relocate.Parameters.Add("@target", SqlDbType.BigInt).Value = destination;
-                relocate.Parameters.Add("@price", SqlDbType.Float).Value = (double)price;
+                relocate.Parameters.Add("@price", SqlDbType.Float).Value = moved.Price;
                 relocate.Parameters.Add("@ord", SqlDbType.Int).Value = nextOrder++;
                 relocate.Parameters.Add("@id", SqlDbType.BigInt).Value = extra.Id;
                 relocate.Parameters.Add("@source", SqlDbType.BigInt).Value = extra.SystemId;
                 if (SqlDmlCount.Execute(relocate) != 1)
                     throw new DBConcurrencyException("Дополнительная позиция изменилась.");
             }
+            movedRoots.Add(extra.Id, moved);
             using (var children = new SqlCommand(
                 "SELECT id FROM dbo.positions WITH (UPDLOCK,HOLDLOCK) WHERE parent_id=@root AND system_id=@source ORDER BY [order],id", conn, tx))
             {
@@ -451,6 +459,44 @@ public static partial class SqlServerProcurement
                 throw new DBConcurrencyException("Запись журнала переноса не подтверждена.");
         }
         return new ExtraResult(true, dopId, null, "");
+    }
+
+    // Only the planned roots (at most 2500) and the two contract PKs.
+    // This is not a proof of unchanged dependent history.
+    private static void VerifyExtraTransferRoots(SqlConnection conn, SqlTransaction tx, int sourceId,
+        long destinationId, long objectId, IReadOnlyDictionary<long, ExtraTransferRoot> roots)
+    {
+        using var command = new SqlCommand(
+            "SELECT src.object_id,dst.object_id,dst.base_contract_id,dst.kind " +
+            "FROM dbo.contracts src CROSS JOIN dbo.contracts dst WHERE src.id=@source AND dst.id=@destination; " +
+            "SELECT p.id,p.system_id,sy.contract_id,p.parent_id,CONVERT(int,p.out_of_kp),p.[order],p.price " +
+            "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "WHERE p.id IN (" + ExtraIdList(roots.Keys) + ");", conn, tx);
+        command.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceId;
+        command.Parameters.Add("@destination", SqlDbType.BigInt).Value = destinationId;
+        using var reader = command.ExecuteReader();
+        if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != objectId ||
+            SqlInteger.ReadInt64(reader, 1) != objectId || reader.IsDBNull(2) ||
+            SqlInteger.ReadInt64(reader, 2) != sourceId || reader.IsDBNull(3) ||
+            !string.Equals(reader.GetString(3), "dop", StringComparison.Ordinal) ||
+            reader.Read() || !reader.NextResult())
+            throw new DBConcurrencyException("Принадлежность созданного допсоглашения не подтверждена.");
+
+        var seen = new HashSet<long>();
+        while (reader.Read())
+        {
+            var id = SqlInteger.ReadInt64(reader, 0);
+            if (!roots.TryGetValue(id, out var expected) || !seen.Add(id) ||
+                SqlInteger.ReadInt64(reader, 1) != expected.SystemId ||
+                SqlInteger.ReadInt64(reader, 2) != destinationId ||
+                !reader.IsDBNull(3) || reader.IsDBNull(4) || reader.GetInt32(4) != 0 ||
+                reader.IsDBNull(5) || SqlInteger.ReadInt64(reader, 5) != expected.Order ||
+                reader.IsDBNull(6) || BitConverter.DoubleToInt64Bits(reader.GetDouble(6)) !=
+                    BitConverter.DoubleToInt64Bits(expected.Price))
+                throw new DBConcurrencyException("Точный результат переноса докупленной позиции не подтверждён.");
+        }
+        if (seen.Count != roots.Count || reader.NextResult())
+            throw new DBConcurrencyException("Состав перенесённых докупленных позиций не подтверждён.");
     }
 
 }

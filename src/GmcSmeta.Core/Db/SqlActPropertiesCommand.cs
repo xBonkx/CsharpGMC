@@ -155,7 +155,13 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+        ApplyCore(conn,tx,intent,record:false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+        ApplyCore(conn,tx,intent,record:true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
     {
         RequireIntent(intent);
         var n=original.Native;
@@ -185,6 +191,12 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         if(groupPlan is not null)
             SqlServerKsExplicitGroups.PersistDraftTransfer(conn,tx,h.ContractId,n.ActId,edit.GroupTransfer!,groupPlan,32);
         SqlServerActs.LogDraftEdit(conn,tx,n.ActId,h.ContractId,actualEdit);
+        // Keep the existing readback count. The predicted receipt stays
+        // provisional in this transaction until native state matches it after
+        // both business audit and journal triggers have run.
+        var receipt=new SqlWriteReceipt(intent,
+            intent.Changes.Select(ch=>new SqlWriteAppliedChange(ch.Target,ch.Expected,ch.Desired)));
+        if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         var readback=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var afterCharges);
         if(!afterCharges.Value.Equals(beforeCharges.Value) ||
             !afterCharges.UnselectedAmounts.SequenceEqual(beforeCharges.UnselectedAmounts))
@@ -200,7 +212,6 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         if(readback.DsNo!=edit.DsNo || readback.DsDate!=edit.DsDate || readback.DsExtra!=edit.DsExtra ||
             readback.Identity!=expectedIdentity)
             throw new InvalidDataException("Точные реквизиты КС-2 не подтверждены.");
-        string? witnessedLedger=null;
         if(legal is not null)
         {
             var legalAfter=SqlServerKsContractScope.Read(conn,h.ContractId,32,transaction:tx,requireOverview:true);
@@ -218,17 +229,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
                 groupPlan is not null && !legalAfter.Acts.Any(a=>a.Id==n.ActId && a.ContractId==h.ContractId &&
                     KsWorkspaceProjection.GroupKey(a)==edit.GroupTransfer!.To))
                 throw new SqlWriteDependencyException("Изменился юридический состав КС-3 после записи реквизитов.");
-            witnessedLedger=legalAfter.Storage?.Ledger;
         }
-        var witnessed=actualEdit with { Number=readback.Identity.ActNumber,Date=readback.Identity.Date,
-            PeriodFrom=readback.Identity.From,PeriodTo=readback.Identity.To,
-            DsNo=readback.DsNo,DsDate=readback.DsDate,DsExtra=readback.DsExtra };
-        var result=Fields(n,witnessed).Select(ch=>new SqlWriteAppliedChange(ch.Target,ch.Expected,ch.Desired)).ToList();
-        if(groupPlan is not null)
-        {
-            var change=intent.Changes.Single(ch=>ch.Target.Entity==SqlWriteEntity.Agreement);
-            result.Add(new(change.Target,change.Expected,SqlWriteValue.From(witnessedLedger)));
-        }
-        return new(intent,result);
+        return receipt;
     }
 }
