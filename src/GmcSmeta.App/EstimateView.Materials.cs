@@ -470,6 +470,7 @@ public partial class EstimateView
     // ------------------------------------------------------------------ load
     private void CancelMaterialsRead()
     {
+        _materialsExcelCancellation?.Cancel();
         _materialsSearchDebounce?.Stop();
         CancelMaterialsSearchProjection();
         CancelMaterialsViewProjection();
@@ -1980,30 +1981,98 @@ public partial class EstimateView
         }
     }
 
+    private CancellationTokenSource? _materialsExcelCancellation;
+
     private async void MaterialsExport_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button) return;
+        if (sender is not Button button || _materialsExcelCancellation is not null) return;
         if (_costTabSavingMode == "materials" || _materialsProjection.IsPending ||
             _materialsViewProjection.IsPending ||
-            MaterialsGrid?.ItemsSource is not ObservableCollection<MaterialsRow>)
+            MaterialsGrid?.ItemsSource is not ObservableCollection<MaterialsRow> displayedRows)
         {
             SetStatus("Дождитесь сохранения материалов перед выгрузкой.", false);
             return;
         }
-        // Capture the report before the picker and build the workbook off the UI thread.
-        var rows = _materialsVisibleRows.Filter(MaterialsSearch?.Text,
+        var nonce = _scopedReadNonce;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        var document = _estimate;
+        var data = _materialsData;
+        var cursor = _scopedMaterialsCursor;
+        var owner = _scopedCursor;
+        var observed = _materialsFeedObserved;
+        var kinds = _materialsFeedKinds;
+        var visit = _materialsFeedVisit;
+        var load = _materialsLoadVersion;
+        var revision = _materialsRevision;
+        var order = _materialsOrderVersion;
+        var mode = _materialsMode;
+        var sort = _materialsSort;
+        var visibleRows = _materialsVisibleRows;
+        var window = Window.GetWindow(this);
+        // Read filter values without changing the live disclosure state.
+        MaterialsFilterOptions ExportFilter() => new(MaterialsSearch?.Text ?? "",
             MaterialsNoCostToggle?.IsChecked == true, MaterialsNoPriceToggle?.IsChecked == true,
-            (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id, export: true)
+            (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id);
+        var filter = ExportFilter();
+        bool CurrentOwnedBasis() =>
+            nonce is not null && nonce == _scopedReadNonce && document is not null &&
+            ScopedEstimateReady(document) && CanTransferDocument &&
+            _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible &&
+            window is { IsLoaded: true } && ReferenceEquals(window, Window.GetWindow(this)) &&
+            !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsFilterDeferred &&
+            !_materialsProjection.IsPending && !_materialsViewProjection.IsPending &&
+            !_materialsSearchProjection.IsPending && !HasGridEdit(MaterialsGrid) &&
+            _materialsSupplierPublication is null && _costTabSavingMode is null &&
+            revision.Length != 0 && revision == _materialsRevision && revision == _serverRevision &&
+            contract == _contractId && connection == _sqlConnectionString &&
+            visit == _materialsFeedVisit && load == _materialsLoadVersion &&
+            order == _materialsOrderVersion && mode == _materialsMode && sort == _materialsSort &&
+            data is not null && ReferenceEquals(data, _materialsData) &&
+            ReferenceEquals(visibleRows, _materialsVisibleRows) &&
+            ReferenceEquals(displayedRows, MaterialsGrid?.ItemsSource) && filter == ExportFilter() &&
+            owner is { IsPartial: false } && ReferenceEquals(owner, _scopedCursor) &&
+            cursor is { IsPartial: false } && cursor.IsCompletedContinuationOf(owner) &&
+            ReferenceEquals(cursor, _scopedMaterialsCursor) && ReferenceEquals(cursor, _materialsFeedBasis) &&
+            observed is { IsPartial: false } && observed.IsCompletedContinuationOf(cursor) &&
+            ReferenceEquals(observed, _materialsFeedObserved) && kinds is not null &&
+            ReferenceEquals(kinds, _materialsFeedKinds);
+        if (nonce is not null && !CurrentOwnedBasis())
+        {
+            SetStatus("Обновите материалы перед выгрузкой.", true);
+            return;
+        }
+        // Capture the report before the picker and build the workbook off the UI thread.
+        var rows = visibleRows.Filter(filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, export: true)
             .Select(r => (Bold: r.IsSystemHeader, Cells: new[]
             {
                 r.Num, r.Name, r.Unit, r.QtyText, r.PriceText, r.AmountText, r.CostText,
                 r.CostSumText, r.MarkupText, r.MarginText, r.FactText, r.Supplier, r.NoteText
             })).ToArray();
         var title = $"Закуп-розница {_estimate?.ObjectName} {_estimate?.Title}".Trim();
+        using var cancellation = new CancellationTokenSource();
+        if (nonce is not null) _materialsExcelCancellation = cancellation;
+        var token = nonce is null ? CancellationToken.None : cancellation.Token;
+        async Task RequireFresh(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (nonce is null || observed is not { IsPartial: false } || kinds is null)
+                throw new SqlWriteDependencyException("Нет полного снимка экспорта материалов.");
+            // The retained observation already proved this exact display.
+            // Verify only the bounded journal checkpoint after rendering.
+            var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, inner) =>
+                SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, inner,
+                    probeCursor: observed, probeKinds: kinds), ct);
+            if (!checkpoint.Unchanged || checkpoint.HistoryLost)
+                throw new SqlWriteDependencyException("Материалы изменились. Обновите их и повторите выгрузку.");
+        }
+        bool CurrentExport() => !token.IsCancellationRequested && CurrentOwnedBasis();
+        if (nonce is not null && ReferenceEquals(_scopedEstimatePollOwner, MaterialsPanel))
+            _scopedEstimatePollCancellation?.Cancel();
         button.IsEnabled = false;
         try
         {
-            await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), title, () =>
+            await ContractDocumentSave.XlsxAsync(window, title, () =>
             {
                 var workbook = new ClosedXML.Excel.XLWorkbook();
                 try
@@ -2017,6 +2086,7 @@ public partial class EstimateView
                     });
                     for (var i = 0; i < rows.Length; i++)
                     {
+                        token.ThrowIfCancellationRequested();
                         var (bold, cells) = rows[i];
                         for (var column = 0; column < cells.Length; column++)
                             sheet.Cell(i + 2, column + 1).Value = cells[column];
@@ -2031,9 +2101,14 @@ public partial class EstimateView
                     workbook.Dispose();
                     throw;
                 }
-            });
+            }, token, isCurrent: nonce is null ? null : CurrentExport,
+                requireFresh: nonce is null ? null : RequireFresh);
         }
-        finally { button.IsEnabled = true; }
+        finally
+        {
+            if (ReferenceEquals(_materialsExcelCancellation, cancellation)) _materialsExcelCancellation = null;
+            button.IsEnabled = true;
+        }
     }
 
     private async void MatTileTrans_Click(object sender, RoutedEventArgs e)
