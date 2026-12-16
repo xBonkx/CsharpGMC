@@ -349,7 +349,12 @@ internal static class SqlSchema32InvoiceImportChecks
                 try
                 {
                     Rejected(mixed);
+                    // The updated note is reviewed as an already-matching
+                    // ancillary field on the untouched row, not a new write.
+                    retainedRows[1]=retainedRows[1] with { Note="R46 retained peer note" };
                     var current=Prepare(ReviewRetained());
+                    Check(current.Intent.Changes.Count==1 && current.PositionIds.SequenceEqual(new[]{first}),
+                        "Matching ancillary field on an unchanged row entered the write.");
                     var before=Snapshot();
                     var result=Run(current);
                     Check(SqlWriteReceipt.IsConfirmed(session,current.Intent,result) &&
