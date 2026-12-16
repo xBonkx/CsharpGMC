@@ -81,7 +81,7 @@ if (-not ([IO.Path]::GetFullPath($exe)).StartsWith([IO.Path]::GetFullPath($owned
     return
 }
 function Assert-Fixture($f) {
-    if ($f.FixtureProfile -cne 'strict-full-v1') {
+    if ($f.FixtureProfile -cne 'strict-full-v2') {
         throw 'Старая тестовая база не подходит. Распакуйте новый архив в новую папку; прежние данные не изменяются.'
     }
     if ($f.Instance -cnotmatch '^GmcSqlConcur_[0-9a-f]{8}$' -or
@@ -219,11 +219,49 @@ if ($AutoTests) {
     try {
     $writeUncertain = Test-Path -LiteralPath $dirtyPath
     if ($writeUncertain) { Write-Warning 'Previous writer outcome uncertain. Read-only WPF checks only; inspect auto-writer-pending.json before any further writes.' }
+    # Enumerate executable cases before the control so a failed precondition
+    # cannot make the coverage list look smaller than the planned run.
+    $wpfCases = @(foreach ($document in @(0,1)) {
+        foreach ($tab in @('Estimate','Materials','Summary','Totals')) {
+            [pscustomobject]@{ Case=('doc' + ($document + 1) + '-' + $tab); Document=$document; Tab=$tab }
+        }
+    })
+    $sqlCases = @(foreach ($document in @(0,1)) {
+        foreach ($phase in @('estimate','materials','summary','totals')) {
+            [pscustomobject]@{ Case=('sql-doc' + ($document + 1) + '-' + $phase); Document=$document; Phase=$phase; Extended=$false; Write=$false }
+        }
+    })
+    $sqlCases += @(foreach ($phase in @('procurement','shipment','stages','ks-summary','ks-groups')) {
+        [pscustomobject]@{ Case=('sql-extended-' + $phase); Document=0; Phase=$phase; Extended=$true; Write=$false }
+    })
+    $sqlCases += @(foreach ($document in @(0,1)) {
+        [pscustomobject]@{ Case=('sql-doc' + ($document + 1) + '-note'); Document=$document; Phase='note'; Extended=$false; Write=$true }
+    })
+    function Get-FunctionalResult($evidence, [string]$result) {
+        if ($null -ne $evidence -and $null -ne $evidence.Blocked -and $evidence.Blocked -gt 0) { return 'META_REV_BLOCKED' }
+        if ($result -ceq 'PASS') { return 'PASS' }
+        if ($null -ne $evidence -and $evidence.Status -ceq 'FUNCTION_UNAVAILABLE') { return 'FUNCTION_UNAVAILABLE' }
+        return 'OTHER_FAILURE'
+    }
+    function Write-RunSummary($items, [string]$destination) {
+        $summary = @('# S-01 — результаты диагностики', '', 'Контроль №0 намеренно блокирует один запрос; это не ошибка приложения.', '',
+            '| Статус | Количество |', '|---|---:|')
+        foreach ($status in @('PASS','META_REV_BLOCKED','FUNCTION_UNAVAILABLE','OTHER_FAILURE','NOT_RUN')) {
+            $count = @($items | Where-Object Result -ceq $status).Count
+            $summary += ('| ' + $status + ' | ' + $count + ' |')
+        }
+        $summary += @('', 'META_REV_BLOCKED: сработал строгий SQL-guard (включая недоказанно безопасный SQL). Точное место и причина — в StrictReport.', 'FUNCTION_UNAVAILABLE: явно недоступная функция или неподтверждённый допуск. Не считается успешным тестом.', 'NOT_RUN: сценарий не выполнен. Остальное непокрытое — в coverage.csv.', '', '| Сценарий | Результат | Причина |', '|---|---|---|')
+        foreach ($row in $items) {
+            $detail = ([string]$row.Detail).Replace('|','/').Replace([char]13,' ').Replace([char]10,' ')
+            $summary += ('| ' + $row.Case + ' | ' + $row.Result + ' | ' + $detail + ' |')
+        }
+        $summary | Set-Content -LiteralPath (Join-Path $destination 'diagnostics-summary.md') -Encoding UTF8
+    }
     # A deliberate read-only blocked call proves that an empty application
     # report really means no observed calls, not an inactive detector.
     $controlOutput = Join-Path $runRoot '00-guard-control'
     New-Item -ItemType Directory -Path $controlOutput | Out-Null
-    $controlResult = 'FAIL'; $controlDetail = ''; $controlBlocked = $null; $controlReport = ''; $process = $null
+    $controlResult = 'OTHER_FAILURE'; $controlDetail = ''; $controlBlocked = $null; $controlReport = ''; $process = $null
     try {
         $start = New-TestProcess $sqlExe '--s01-strict-guard-control'
         $start.RedirectStandardOutput = $true
@@ -249,6 +287,10 @@ if ($AutoTests) {
     $rows += [pscustomobject]@{ Case='00-guard-control'; Result=$controlResult; Blocked=$controlBlocked; Detail=$controlDetail; StrictReport=$controlReport; Evidence=$controlOutput }
     Write-Host "$controlResult 00-guard-control"
     if ($controlResult -ne 'PASS') {
+        foreach ($planned in @($wpfCases) + @($sqlCases)) {
+            $rows += [pscustomobject]@{ Case=$planned.Case; Result='NOT_RUN'; Blocked=$null; Detail='Positive guard control failed'; StrictReport=''; Evidence='' }
+        }
+        Write-RunSummary $rows $runRoot
         $rows | Export-Csv -LiteralPath (Join-Path $runRoot 'auto-tests.csv') -NoTypeInformation -Encoding UTF8
         [pscustomobject]@{ Scenario='Functional checks'; Coverage='NOT_RUN_CONTROL_FAILED'; Cases=0 } |
             Export-Csv -LiteralPath (Join-Path $runRoot 'coverage.csv') -NoTypeInformation -Encoding UTF8
@@ -258,12 +300,11 @@ if ($AutoTests) {
         exit 1
     }
 
-    foreach ($document in @(0,1)) {
-        foreach ($tab in @('Estimate','Materials','Summary','Totals')) {
-            $case = 'doc' + ($document + 1) + '-' + $tab
+    foreach ($planned in $wpfCases) {
+            $document = $planned.Document; $tab = $planned.Tab; $case = $planned.Case
             $output = Join-Path $runRoot $case
             New-Item -ItemType Directory -Path $output -Force | Out-Null
-            $result = 'FAIL'
+            $result = 'OTHER_FAILURE'; $evidence = $null
             $detail = ''
             $blocked = $null
             $strictReport = ''
@@ -302,23 +343,22 @@ if ($AutoTests) {
                 } elseif ([string]::IsNullOrWhiteSpace($detail)) { $detail = "Failed or incomplete evidence, exit $($process.ExitCode)" }
             } catch { $detail = $_.Exception.Message }
             finally { if ($process) { $process.Dispose() } }
+            $result = Get-FunctionalResult $evidence $result
             $rows += [pscustomobject]@{ Case=$case; Result=$result; Blocked=$blocked; Detail=$detail; StrictReport=$strictReport; Evidence=$output }
             Write-Host "$result $case"
-        }
     }
-    foreach ($document in @(0,1)) {
-        foreach ($phase in @('estimate','materials','summary','totals','note')) {
-            $case = 'sql-doc' + ($document + 1) + '-' + $phase
+    foreach ($planned in $sqlCases) {
+            $document = $planned.Document; $phase = $planned.Phase; $case = $planned.Case
             $output = Join-Path $runRoot $case
             New-Item -ItemType Directory -Path $output -Force | Out-Null
-            $result = 'FAIL'; $detail = ''; $blocked = $null; $strictReport = ''; $process = $null
-            $isWrite = $phase -ceq 'note'
+            $result = 'OTHER_FAILURE'; $detail = ''; $blocked = $null; $strictReport = ''; $process = $null; $evidence = $null
+            $isWrite = $planned.Write
             if ($writeUncertain) {
                 $rows += [pscustomobject]@{ Case=$case; Result='NOT_RUN'; Blocked=$null; Detail='Previous writer outcome uncertain; inspect retained fixture'; StrictReport=''; Evidence=$output }
                 continue
             }
             try {
-                $selector = if ($isWrite) { '--s01-strict-note-case' } else { '--s01-strict-read-case' }
+                $selector = if ($isWrite) { '--s01-strict-note-case' } elseif ($planned.Extended) { '--s01-strict-extended-read-case' } else { '--s01-strict-read-case' }
                 $start = New-TestProcess $sqlExe $selector
                 $start.RedirectStandardOutput = $true
                 $start.RedirectStandardError = $true
@@ -355,24 +395,26 @@ if ($AutoTests) {
                 } elseif ([string]::IsNullOrWhiteSpace($detail)) { $detail = "Failed SQL case, exit $($process.ExitCode)" }
             } catch { $detail = $_.Exception.Message }
             finally { if ($process) { $process.Dispose() } }
+            $result = Get-FunctionalResult $evidence $result
             if ($isWrite) {
                 if ($result -eq 'PASS') {
                     try { Remove-Item -LiteralPath $dirtyPath -ErrorAction Stop }
-                    catch { $writeUncertain = $true; $result = 'FAIL'; $detail = 'Verified writer but pending marker could not be cleared: ' + $_.Exception.Message }
+                    catch { $writeUncertain = $true; $result = 'OTHER_FAILURE'; $detail = 'Verified writer but pending marker could not be cleared: ' + $_.Exception.Message }
                 } else { $writeUncertain = $true }
             }
             $rows += [pscustomobject]@{ Case=$case; Result=$result; Blocked=$blocked; Detail=$detail; StrictReport=$strictReport; Evidence=$output }
             Write-Host "$result $case"
-        }
     }
+    Write-RunSummary $rows $runRoot
     $coverage = @(
         [pscustomobject]@{ Scenario='Positive guard control (1 intentional block; not an app error)'; Coverage='AUTOMATED'; Cases=1 },
         [pscustomobject]@{ Scenario='All registered owned writers enabled (manual access, not automatic acceptance)'; Coverage='AVAILABLE_FOR_DIAGNOSTICS'; Cases=0 },
         [pscustomobject]@{ Scenario='Estimate / Materials / Summary / Totals WPF read'; Coverage='AUTOMATED'; Cases=8 },
         [pscustomobject]@{ Scenario='Estimate / Materials / Summary / Totals SQL read'; Coverage='AUTOMATED'; Cases=8 },
+        [pscustomobject]@{ Scenario='Procurement / shipment / stage allocation / KS summary / KS group SQL read'; Coverage='AUTOMATED'; Cases=5 },
         [pscustomobject]@{ Scenario='Note save / stale peer rejection / receipt Undo / Redo / exact restore (Core, not UI)'; Coverage='AUTOMATED'; Cases=2 }
     )
-    foreach ($gap in @('Objects and agreement create/edit/delete','Contract estimate / stages and balances','All other cell fields and numeric saves','Row/system insert/delete/reorder/copy/paste','Procurement and shipment','KS-2 / KS-3 read/write/sign/export','Import and commercial offer export','Financial / discount / transport / SMR writes','WPF Undo / Redo / FIFO / conflict recovery outside the tested Core note case','Directories / letters / passports / people / reports','Server-side trigger/view/function indirect dependencies','Two-client concurrency / network / physical DPI / performance')) {
+    foreach ($gap in @('Objects and agreement create/edit/delete','Contract estimate / stage writes and WPF allocation','All other cell fields and numeric saves','Row/system insert/delete/reorder/copy/paste','Procurement and shipment writes / WPF','KS-2 / KS-3 WPF / write / sign / export','Import and commercial offer export','Financial / discount / transport / SMR writes','WPF Undo / Redo / FIFO / conflict recovery outside the tested Core note case','Directories / letters / passports / people / reports','Server-side trigger/view/function indirect dependencies','Two-client concurrency / network / physical DPI / performance')) {
         $coverage += [pscustomobject]@{ Scenario=$gap; Coverage='NOT_COVERED'; Cases=0 }
     }
     $coverage | Export-Csv -LiteralPath (Join-Path $runRoot 'coverage.csv') -NoTypeInformation -Encoding UTF8
