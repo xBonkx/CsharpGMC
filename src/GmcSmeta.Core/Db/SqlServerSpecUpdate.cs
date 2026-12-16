@@ -55,12 +55,12 @@ public static class SqlServerSpecUpdate
         return ReadHistoryInSnapshot(conn, null, contractId, token);
     }
 
-    internal static Task<IReadOnlyList<SpecSqlHistory>> ReadOwnedHistoryAsync(string connectionString, string nonce,
+    internal static Task<(IReadOnlyList<SpecSqlHistory> Rows, SqlWriteFeedCursor Cursor)> ReadOwnedHistoryAsync(string connectionString, string nonce,
         long contractId, SqlWriteFeedCursor displayed, CancellationToken token) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
-            _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            return ReadHistoryInSnapshot(conn, tx, contractId, ct);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            return (ReadHistoryInSnapshot(conn, tx, contractId, ct), cursor);
         }, token);
 
     private static IReadOnlyList<SpecSqlHistory> ReadHistoryInSnapshot(SqlConnection conn, SqlTransaction? tx,
