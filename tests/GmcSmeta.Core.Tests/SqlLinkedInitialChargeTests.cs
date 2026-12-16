@@ -16,6 +16,26 @@ public sealed class SqlLinkedInitialChargeTests
             new string(' ',SqlWriteBinaryCodec.MaxTextLength+1)));
     }
 
+    [Theory]
+    [InlineData("sum",false,"{\"vat_top\":true}","Smr",true)]
+    [InlineData("sum",false,"{\"round_rows\":true}","Smr",false)]
+    [InlineData("sum",false,"{\"vat_top\":true}","Transport",false)]
+    [InlineData("sum",false,"{\"vat_top\":true}","Pnr",false)]
+    [InlineData("sum",true,"{\"vat_top\":true}","Smr",false)]
+    [InlineData("percent",false,"{\"vat_top\":true}","Smr",false)]
+    [InlineData("systems",false,"{\"vat_top\":true}","Smr",false)]
+    [InlineData("pos",false,"{\"vat_top\":true}","Smr",false)]
+    public void SpecialOpeningAdmissionMatchesOnlyManualVatTopSmr(string mode,bool bySystem,string rules,
+        string fieldName,bool expected)
+    {
+        var field=Enum.Parse<SqlActChargeField>(fieldName);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v","A","vat-top","1",
+            DateTime.Today,DateTime.Today,DateTime.Today,mode,"dop",4,"1","M",false,
+            SmrBySystem:bySystem,SpecialForm:SqlActChargeOriginal.RequireSpecialForm("vat-top",5,"vat-top",rules,20,true));
+        Assert.Equal(expected,SqlActChargeOriginal.SupportsLinkedOpeningSpecialSmr(scope,field));
+        Assert.False(SqlActChargeOriginal.SupportsLinkedOpeningSpecialSmr(scope with {SpecialForm=null},field));
+    }
+
     [Fact]
     public void LinkedSpecialSmrNoOpProvesHistoricalLinesAfterJournal()
     {
@@ -31,7 +51,7 @@ public sealed class SqlLinkedInitialChargeTests
     }
 
     [Fact]
-    public void OnlyOwnedPnrUsesNarrowOpeningWitnessBeforeAndAfterJournal()
+    public void OnlyReviewedOwnedChargesUseNarrowOpeningWitnessBeforeAndAfterJournal()
     {
         var app=AppResourceSource.AppDirectory();
         var db=Path.Combine(Directory.GetParent(app)!.FullName,"GmcSmeta.Core","Db");
@@ -44,7 +64,19 @@ public sealed class SqlLinkedInitialChargeTests
         Assert.Contains("protected_act.signed<>0",charge);
         Assert.Contains("selection[i]!=SqlActChargeField.Pnr",charge);
         Assert.Contains("SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive",charge);
-        Assert.Contains("record is null || originals.Length!=1 || original.Field!=SqlActChargeField.Pnr",apply);
+        Assert.Contains("record is null || originals.Length!=1 ||",apply);
+        Assert.Contains("original.Identity.SpecialForm is null ? original.Field!=SqlActChargeField.Pnr : !openingSpecialSmr",apply);
+        Assert.Contains("c.kind=N'dop' AND @openingSpecialSmr=1 AND DATALENGTH(c.form)>0 AND DATALENGTH(b.form)=0",charge);
+        Assert.Contains("c.smr_mode=N'sum' AND a.smr_by_system=0",charge);
+        Assert.Contains("if(independentEditors && result[0].Identity.LinkedInitialNet is not null",charge);
+        Assert.Contains("DisplayedOpeningGraph=SqlActChargeCommand.ReadLinkedInitialNativeGraph(conn,tx,result[0],token)",charge);
+        Assert.Contains("first.DisplayedOpeningGraph is not { } graph",charge);
+        Assert.Contains("dependencies=dependencies.Append(OpeningGraphExpectation(first,graph))",charge);
+        Assert.Contains("""SqlWriteEntity.Act,original.ActId,"charge_opening_graph" """.TrimEnd(),charge);
+        Assert.Contains("DisplayedOpeningGraph=DisplayedOpeningGraph",charge);
+        Assert.Contains("!intent.Expectations.Contains(OpeningGraphExpectation(original,displayed)) || displayed!=initialGraph",apply);
+        Assert.Contains("CASE WHEN @smr=0 THEN smr_amount END,transport_amount",apply);
+        Assert.Contains("CASE WHEN @smr=1 THEN pnr_amount END",apply);
         var before=apply.IndexOf("var initialGraph=",StringComparison.Ordinal);
         var record=apply.IndexOf("record?.Invoke(actual);",before,StringComparison.Ordinal);
         var proof=apply.IndexOf("initialGraph!=ReadLinkedInitialNativeGraph",record,StringComparison.Ordinal);

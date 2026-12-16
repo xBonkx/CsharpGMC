@@ -248,6 +248,84 @@ internal static class SqlSchema32ActChargeChecks
                 .Value.Equals(outsiderBeforeLinkedFault.MainPnr),
             "Linked charge fault and own inverse changed an outsider act.");
         Pass("s1_schema32_act_linked_native_fault_rollback_and_independent_peer");
+        foreach(var fault in new[] { "none", "stale-peer", "journal-peer" })
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            var tag="qa_"+Guid.NewGuid().ToString("N")[..24];
+            using var seed=new SqlCommand("""
+                INSERT dbo.tags([key],name,rules) VALUES(@tag,N'QA VAT top',N'{"vat_top":true,"round_rows":true}');
+                UPDATE dbo.contracts SET form=@tag,smr_mode=N'sum' WHERE id=@annex;
+                UPDATE dbo.acts SET smr_by_system=0,smr_amount=121.25 WHERE id=@act;
+                UPDATE a SET signed=0 FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+                    WHERE c.id IN (@main,@annex);
+                SELECT agreement_id FROM dbo.contracts WHERE id=@annex;
+                """,conn,tx);
+            seed.Parameters.Add("@tag",SqlDbType.NVarChar,32).Value=tag;
+            seed.Parameters.Add("@annex",SqlDbType.BigInt).Value=linked[1];
+            seed.Parameters.Add("@act",SqlDbType.BigInt).Value=linked[3];
+            seed.Parameters.Add("@main",SqlDbType.BigInt).Value=linked[0];
+            var agreementId=SqlInteger.RequireInt64(seed.ExecuteScalar());
+            SqlServerKsExplicitGroups.WriteMeta(conn,tx,SqlServerKsInitialCosts.Key(agreementId),
+                "  {\"Year\":2026,\"StartNet\":101.24,\"YearNet\":1.02}  ");
+            SqlActChargeOriginal ReadOpening()=>SqlActChargeOriginal.ReadEditable(conn,tx,linked[1],linked[3],
+                [SqlActChargeField.Pnr,SqlActChargeField.Transport,SqlActChargeField.Smr]).Single();
+            var opening=ReadOpening();
+            Check(opening.Field==SqlActChargeField.Smr && opening.DisplayedOpeningGraph is not null &&
+                opening.Identity.SpecialForm?.Key==tag && opening.Value.Equals(SqlWriteValue.From(121.25d)),
+                "Linked VAT-top opening-cost fixture must enable only native manual SMR.");
+            var unreviewed=SqlActChargeOriginal.ReadGroup(conn,tx,linked[1],linked[3],[SqlActChargeField.Smr],
+                allowSpecialForms:true,allowLinkedInitialNet:true).Single();
+            Check(unreviewed.Value.Equals(opening.Value) && unreviewed.DisplayedOpeningGraph is null,
+                "Non-editor read unexpectedly carried a reviewed opening graph.");
+            Refuse(()=>SqlActChargeCommand.CreateOwnedSchema32(nonce,unreviewed,Guid.NewGuid(),session,271.25m));
+            var write=SqlActChargeCommand.CreateOwnedSchema32(nonce,opening,Guid.NewGuid(),session,271.25m);
+            void PrepareOpening(SqlActChargeCommand command)
+            {
+                var ready=SqlWriteExecutor.Prepare(command.Intent,command);
+                Check(SqlWritePreparation.Read(conn,tx,ready.ExecutionScope,ready.Intent,admitMissing:true,
+                    schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,"Unexpected prior opening receipt.");
+            }
+            PrepareOpening(write);
+            if(fault=="stale-peer")
+            {
+                using var openingPeerChange=new SqlCommand("UPDATE dbo.acts SET pnr_amount=pnr_amount+1 WHERE id=@id;",conn,tx);
+                openingPeerChange.Parameters.Add("@id",SqlDbType.BigInt).Value=linked[2];
+                openingPeerChange.ExecuteNonQuery();
+            }
+            if(fault=="journal-peer")
+            {
+                using var poison=new SqlCommand($"""
+                    CREATE TRIGGER dbo.[{tag}] ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{write.Intent.OperationId:D}')
+                            UPDATE dbo.acts SET pnr_amount=pnr_amount+1 WHERE id={linked[2]};
+                    END
+                    """,conn,tx);
+                poison.ExecuteNonQuery();
+            }
+            try
+            {
+                var receipt=write.ApplyAndRecord(conn,tx,write.Intent);
+                Check(fault=="none" && ReadOpening().Value.Equals(SqlWriteValue.From(271.25d)),
+                    "Real special-form SMR did not commit its exact native amount, or a peer fault was accepted.");
+                var inverse=write.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+                PrepareOpening(inverse);
+                _=inverse.ApplyAndRecord(conn,tx,inverse.Intent);
+                var restored=ReadOpening();
+                Check(restored.Value.Equals(opening.Value) && restored.DisplayedOpeningGraph==opening.DisplayedOpeningGraph,
+                    "Own inverse failed to restore special-form SMR without changing linked rows.");
+            }
+            catch(SqlWriteDependencyException ex) when(fault=="stale-peer" &&
+                ex.Message.StartsWith("Изменились исходные суммы",StringComparison.Ordinal) ||
+                fault=="journal-peer" && ex.Message.StartsWith("Изменились исторические строки",StringComparison.Ordinal))
+            { /* Expected conflict or provisional receipt rollback. */ }
+            tx.Rollback();
+        }
+        Pass("s1_schema32_act_linked_vat_top_opening_smr_forward_inverse_and_peer_faults");
         var undo=own.CreateInverse(session,ack,Guid.NewGuid());
         var undone=Applied(undo);
         var reverted=Canonical();
