@@ -156,7 +156,7 @@ internal static class SqlSchema32InvoiceImportChecks
             Check(Journal(op.Intent.OperationId)==0 && Snapshot()==before,
                 "Linked inverse fault retained business data, audit or receipt.");
         }
-        void FaultRejected(SqlServerProcurement.OwnedSheetInvoiceWrite op)
+        void FaultRejected(SqlServerProcurement.OwnedSheetInvoiceWrite op,bool journalFault=false)
         {
             var before=Snapshot();
             var prepared=SqlWriteExecutor.Prepare(op.Intent,op);
@@ -171,7 +171,16 @@ internal static class SqlSchema32InvoiceImportChecks
                 // Install only after real protocol admission and validation.
                 // Roll back the extra trigger, DML and audit in this transaction;
                 // do not run the real executor against a changed guard manifest.
-                using var inject=new SqlCommand($"""
+                using var inject=new SqlCommand(journalFault ? $"""
+                    CREATE TRIGGER dbo.[{trigger}] ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE operation_id=CONVERT(uniqueidentifier,'{op.Intent.OperationId:D}'))
+                            UPDATE dbo.procurement SET responsible=N'fixture injected collateral',
+                                due_date=CONVERT(date,'20300102',112)
+                            WHERE position_id={faultTarget};
+                    END
+                    """ : $"""
                     CREATE TRIGGER dbo.[{trigger}] ON dbo.procurement AFTER UPDATE AS
                     BEGIN
                         SET NOCOUNT ON;
@@ -186,11 +195,21 @@ internal static class SqlSchema32InvoiceImportChecks
                 try
                 {
                     var rejected=false;
-                    try { _=op.Apply(conn,fault,op.Intent); }
+                    try
+                    {
+                        _=journalFault ? op.ApplyAndRecord(conn,fault,op.Intent) : op.Apply(conn,fault,op.Intent);
+                    }
                     catch(InvalidDataException ex) when(ex.Message==
                         "Сохранённые реквизиты или соседние поля отличаются от операции импорта.")
                     { rejected=true; }
-                    Check(rejected,"Invoice post-DML native proof accepted collateral.");
+                    Check(rejected,"Invoice terminal native proof accepted collateral.");
+                    if(journalFault)
+                    {
+                        using var recorded=new SqlCommand(
+                            "SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations WHERE operation_id=@op",conn,fault);
+                        recorded.Parameters.Add("@op",SqlDbType.UniqueIdentifier).Value=op.Intent.OperationId;
+                        Check(Equals(recorded.ExecuteScalar(),1L),"Fault did not reach the outer journal INSERT.");
+                    }
                     // No exception from trigger or earlier admission can pass:
                     // both intended invoices and the non-NULL fault must exist
                     // inside the transaction before its explicit rollback.
@@ -235,6 +254,7 @@ internal static class SqlSchema32InvoiceImportChecks
             Rejected(disabled);
             Enable(true);
             FaultRejected(Prepare());
+            FaultRejected(Prepare(),journalFault:true);
             var forward=Prepare();
             var saved=Confirm(forward);
             Check(seed.Rows.All(r=>Equals(Original(r.PositionId!.Value,SqlProcurementField.InvoiceRef).Value.Value,r.InvoiceRef)),
@@ -251,6 +271,7 @@ internal static class SqlSchema32InvoiceImportChecks
                 Rejected(disabledInverse);
                 Enable(true);
                 FaultRejected(forward.CreateInverse(session,saved,Guid.NewGuid()));
+                FaultRejected(forward.CreateInverse(session,saved,Guid.NewGuid()),journalFault:true);
                 LinkedInverseRejected(forward.CreateInverse(session,saved,Guid.NewGuid()));
                 // Freeze the inverse before an independent client edits one
                 // of the exact invoice targets. No member may be reverted.
