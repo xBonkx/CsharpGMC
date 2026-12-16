@@ -35,7 +35,7 @@ public static class SqlServerCompare
     // Called on the dialog's existing read worker. Both documents are
     // resolved inside a single admitted Snapshot; comparison itself is CPU
     // work and must not extend the SQL transaction's lifetime.
-    internal static (CompareResult Result, SqlWriteFeedCursor Cursor) CompareOwnedSchema32(string connectionString, string nonce,
+    internal static (CompareResult Result, SqlWriteFeedCursor Cursor, IReadOnlySet<string> Kinds) CompareOwnedSchema32(string connectionString, string nonce,
         int objectId, int idA, int idB, SqlWriteFeedCursor? displayed, CancellationToken token)
     {
         if (objectId <= 0 || idA <= 0 || idB <= 0 || idA == idB)
@@ -43,6 +43,7 @@ public static class SqlServerCompare
         var documents = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            var kinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
             // Do not compare a document moved to another object since the
             // dialog's selection was populated. No global revision check.
             using (var command = new SqlCommand(
@@ -57,10 +58,10 @@ public static class SqlServerCompare
             }
             var a = EstimateReader.LoadSqlAsync(conn, idA, ct, tx, includeDiscount: true).GetAwaiter().GetResult();
             var b = EstimateReader.LoadSqlAsync(conn, idB, ct, tx, includeDiscount: true).GetAwaiter().GetResult();
-            return (A: a, B: b, Cursor: cursor);
+            return (A: a, B: b, Cursor: cursor, Kinds: kinds);
         }, token);
         var result = DocumentCompare.CompareDocuments(documents.A, documents.B, token);
         token.ThrowIfCancellationRequested();
-        return (result, documents.Cursor);
+        return (result, documents.Cursor, documents.Kinds);
     }
 }
