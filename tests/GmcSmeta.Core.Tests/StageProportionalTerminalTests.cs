@@ -163,6 +163,8 @@ public sealed class StageProportionalTerminalTests
         var totals = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlTotalsArticleCommand.cs"));
         Assert.Contains("Транспорт этапа требует атомарного пересчёта полного КП.", totals);
         Assert.Contains("!current.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount)", totals);
+        Assert.Contains("requireStageTransportKind: stageTransportPart", totals);
+        Assert.Contains("Constituent write adapter is not admitted", totals);
         Assert.Contains("written.Discount.Equals(observed.Discount)", totals);
         Assert.Contains("!before.Value(article).Equals(after.Value(article))", totals);
         Assert.Contains("VerifyTransportSupplierBasis(conn, tx);", totals);

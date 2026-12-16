@@ -344,10 +344,21 @@ public sealed class SqlTotalsArticleOriginal
 
     internal static SqlTotalsArticleOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
         CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false,
-        bool legalDocument = false, bool stageGroup = false)
+        bool legalDocument = false, bool stageGroup = false, bool requireStageTransportKind = false)
     {
         RequireReadTransaction(conn, tx, contractId, token);
         var sql = ReadSql(schema32Fixture, includeTransportNote, legalDocument, stageGroup);
+        // The compound stage writer enters under the stage kind. Its
+        // calculator part must not silently bypass a disabled article kind.
+        // Reuse the same provider command while the protocol fence is held.
+        if (requireStageTransportKind)
+        {
+            if (!schema32Fixture || !stageGroup || !includeTransportNote)
+                throw new InvalidOperationException("Exact owned stage transport admission required.");
+            sql = "IF NOT EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=N'" +
+                SqlTotalsArticleCommand.FixtureKind + "' AND protocol_version=2 AND enabled=1) " +
+                "THROW 51006,'Constituent write adapter is not admitted',1; " + sql;
+        }
         using var cmd = new SqlCommand(sql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
@@ -714,7 +725,8 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         var note = intent.Changes.SingleOrDefault(change => change.Target == original.TransportNoteTarget);
         var current = SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId,
             schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null,
-            legalDocument: original.LegalOwner is not null && !original.ExtendedOwner, stageGroup: original.ExtendedOwner);
+            legalDocument: original.LegalOwner is not null && !original.ExtendedOwner, stageGroup: original.ExtendedOwner,
+            requireStageTransportKind: stageTransportPart);
         if (!original.SameIdentity(current)) throw new SqlWriteDependencyException("Totals document identity changed.");
         SqlWriteConflict? conflict = null;
         var conflicts = 0;
