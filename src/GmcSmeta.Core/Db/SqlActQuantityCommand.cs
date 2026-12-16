@@ -338,8 +338,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             }
         }
 
+        // Unsafe also includes retained, non-stage native links. ReadFormulaEvidence
+        // proves those links; RetainOnDelete is false for stage_src/unknown references.
+        // Keep the existing terminal witness and prohibit structural edits here.
         if(original.AllowChildStage && (!original.FullFormulaScope || original.FixedExtras.Count==0 ||
-            fullRest is not null || extraPlan?.Edits.Any(edit=>edit.AfterLine is null || edit.Position.Unsafe)==true))
+            fullRest is not null || extraPlan is { } stagePlan && stagePlan.Edits.Any(edit=>
+                edit.AfterLine is null || edit.Position.Unsafe &&
+                    (!edit.Position.RetainOnDelete || stagePlan.Evidence.ProtectedLinks is not {Count:>0}))))
             throw new SqlWriteDependencyException("Stage-linked or structural quantity changes require a separate reviewed scope.");
 
         // A whole graph already depends on every ordinary root and its

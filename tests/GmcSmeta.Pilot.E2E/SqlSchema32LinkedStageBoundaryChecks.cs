@@ -418,6 +418,66 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                         throw new InvalidOperationException("Child-stage extra quantity redo inverse diverged.");
                 }
                 Refuse(()=>QuantityCommand(0m));
+
+                // A retained purchase is not a stage allocation. Reuse the
+                // exact native witness and require its survival through undo.
+                var purchase=Fixture("""
+                    INSERT dbo.procurement(position_id,note) VALUES(@extra,N'R03 retained purchase');
+                    SELECT CONVERT(bigint,SCOPE_IDENTITY());
+                    """,cmd=>cmd.Parameters.Add("@extra",SqlDbType.BigInt).Value=extra,1)[0];
+                try
+                {
+                    var retained=Basis();
+                    if(retained.Positions.Single(p=>p.Id==extra) is not {Unsafe:true,RetainOnDelete:true} ||
+                        retained.ProtectedDeletion is not {Count:1})
+                        throw new InvalidOperationException("Missing exact retained purchase evidence.");
+                    var retainedQty=QuantityCommand(3m);
+                    var retainedStale=QuantityCommand(4m);
+                    var retainedAck=ApplyQuantity(retainedQty);
+                    var retainedAfter=Basis();
+                    if(retainedAfter.Lines.Single(l=>l.Id==line).Qty!=3d ||
+                        retainedAfter.Positions.Single(p=>p.Id==extra).Qty!=3d ||
+                        retainedAfter.ProtectedDeletion!=retained.ProtectedDeletion ||
+                        !stageBefore.SequenceEqual(StageNative()))
+                        throw new InvalidOperationException("Retained purchase or stage changed during quantity edit.");
+                    var retainedConflict=SqlWriteExecutor.Execute(cs,retainedStale.Intent,retainedStale);
+                    if(retainedConflict.State!=SqlWriteExecutionState.Rejected || retainedConflict.Receipt is not null)
+                        throw new InvalidOperationException("Stale retained extra quantity was accepted.");
+                    var retainedInverse=retainedQty.CreateInverse(session,retainedAck,Guid.NewGuid());
+                    var retainedInverseAck=ApplyQuantity(retainedInverse);
+                    if(Basis().Digest!=retained.Digest || !stageBefore.SequenceEqual(StageNative()))
+                        throw new InvalidOperationException("Retained purchase quantity inverse diverged.");
+                    var retainedRedo=retainedInverse.CreateInverse(session,retainedInverseAck,Guid.NewGuid());
+                    var retainedRedoAck=ApplyQuantity(retainedRedo);
+                    if(Basis().Digest!=retainedAfter.Digest)
+                        throw new InvalidOperationException("Retained purchase quantity redo diverged.");
+                    _=ApplyQuantity(retainedRedo.CreateInverse(session,retainedRedoAck,Guid.NewGuid()));
+                    if(Basis().Digest!=retained.Digest)
+                        throw new InvalidOperationException("Retained purchase quantity redo inverse diverged.");
+                    Refuse(()=>QuantityCommand(0m));
+                    // A true stage reference remains unsafe even with a purchase.
+                    try
+                    {
+                        SetStageSource(extra);
+                        Refuse(()=>QuantityCommand(3m));
+                    }
+                    finally { SetStageSource(position); }
+                }
+                finally
+                {
+                    _=Fixture("""
+                        DELETE dbo.procurement WHERE id=@purchase AND position_id=@extra;
+                        IF @@ROWCOUNT<>1 THROW 51007,'Unexpected retained purchase cleanup',1;
+                        SELECT @purchase;
+                        """,cmd=>
+                        {
+                            cmd.Parameters.Add("@purchase",SqlDbType.BigInt).Value=purchase;
+                            cmd.Parameters.Add("@extra",SqlDbType.BigInt).Value=extra;
+                        },1);
+                }
+                if(Basis().Digest!=basis.Digest || !stageBefore.SequenceEqual(StageNative()))
+                    throw new InvalidOperationException("Retained purchase fixture changed original extra or stage.");
+
                 // A new physical reference changes the exact original.
                 var pending=SqlActExtraCommand.Edit(nonce,Basis(),extra,"Blocked source","шт",15m,Guid.NewGuid(),session);
                 var pendingQty=QuantityCommand(3m);

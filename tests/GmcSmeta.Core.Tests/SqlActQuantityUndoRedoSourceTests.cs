@@ -160,7 +160,11 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("displayed.AllowChildStage!=current.AllowChildStage",quantity);
         Assert.Contains("allowChildStage:original.AllowChildStage",quantity);
         Assert.Contains("requireUnstaged:!original.AllowChildStage,currentInTransaction:current.Header",quantity);
-        Assert.Contains("fullRest is not null || extraPlan?.Edits.Any(edit=>edit.AfterLine is null || edit.Position.Unsafe)==true",quantity);
+        Assert.Contains("fullRest is not null || extraPlan is { } stagePlan && stagePlan.Edits.Any(edit=>",quantity);
+        Assert.Contains("edit.AfterLine is null || edit.Position.Unsafe &&",quantity);
+        Assert.Contains("!edit.Position.RetainOnDelete || stagePlan.Evidence.ProtectedLinks is not {Count:>0}",quantity);
+        var extra=Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
+        Assert.Contains("r.GetInt32(retainedExtra)==1 && r.GetInt32(unsafeExtra)==0",extra);
         Assert.Contains("original.AllowExtraFinancialMetadata || original.AllowChildStage;",quantity);
         Assert.Contains("AND p.out_of_kp=0 AND p.stage_src IS NULL",quantity);
         Assert.Contains("requireUnstaged:true,allowExtras:true,allowSpecialForms:true);",quantity);
