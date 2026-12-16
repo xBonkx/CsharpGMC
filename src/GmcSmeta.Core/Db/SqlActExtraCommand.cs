@@ -109,7 +109,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             (action!=Action.Quantity || quantityTarget!=positionId || original.ProtectedDeletion is null ||
                 original.LinkedDeletionTarget.HasValue || original.ProtectedEditTarget.HasValue))
             throw new SqlWriteDependencyException("Оригинал связан с положительным объёмом другой доппозиции.");
-        if((original.Header.Identity.GrossAdjustmentCents!=0 || original.Header.Identity.SectionJson.Length!=0 ||
+        // A selected deletion in an adjusted positional special form uses the
+        // same exact gross/tag witness and positional work recalculation.
+        var adjustedPositionalDeletion=action==Action.Delete && original.LinkedDeletionTarget==positionId &&
+            original.Header.Identity.SpecialForm is not null && original.Header.Identity.SmrMode=="pos";
+        if((original.Header.Identity.GrossAdjustmentCents!=0 && !adjustedPositionalDeletion || original.Header.Identity.SectionJson.Length!=0 ||
             original.Header.Identity.SmrBySystem || original.Header.Identity.ManualTotalCents!=-1 ||
             original.Header.ExtraFinancialStorageDigest is not null) &&
             (original.ProtectedEditTarget!=positionId || action is not (Action.Edit or Action.Move or Action.UndoClone)))
@@ -700,7 +704,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(deletionInputFormula.Length!=0 && (!captureFormulaEffects || !linkedDeletionTarget.HasValue ||
             deletionInputFormula.Length>1024 || !deletionInputFormula.Contains('@')))
             throw new SqlWriteDependencyException("Нужна точная формула нулевого ввода.");
-        if(expectedGrossAdjustmentCents!=0 && !protectedEditTarget.HasValue)
+        if(expectedGrossAdjustmentCents!=0 && !protectedEditTarget.HasValue && !linkedDeletionTarget.HasValue)
             throw new SqlWriteDependencyException("Корректировка требует точного оригинала редактирования доппозиции.");
         // Edit/move use the existing native financial header. The legacy
         // metadata DML never assigns saved manual amounts or gross.
@@ -712,9 +716,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             requireUnstaged:!protectedEditTarget.HasValue,
             allowExtras:true,allowSpecialForms:protectedEditTarget.HasValue || linkedDeletionTarget.HasValue,
             expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
-            allowAdjustedSpecialForms:protectedEditTarget.HasValue && expectedGrossAdjustmentCents!=0,
+            allowAdjustedSpecialForms:(protectedEditTarget.HasValue || linkedDeletionTarget.HasValue) && expectedGrossAdjustmentCents!=0,
             allowExtraFinancialMetadata:protectedEditTarget.HasValue).Single();
-        if(expectedGrossAdjustmentCents!=0 && h.Identity.SpecialForm is null ||
+        if(expectedGrossAdjustmentCents!=0 && (h.Identity.SpecialForm is null ||
+                !protectedEditTarget.HasValue && h.Identity.SmrMode!="pos") ||
             !protectedEditTarget.HasValue && (h.Identity.SectionJson.Length!=0 ||
                 h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1))
             throw new SqlWriteDependencyException("Доппозиции с ручным итогом, корректировкой или разбивкой требуют оригинала редактирования.");
