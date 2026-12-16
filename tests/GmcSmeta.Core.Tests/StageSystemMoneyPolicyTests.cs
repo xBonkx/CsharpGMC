@@ -1,3 +1,4 @@
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using static GmcSmeta.Core.Domain.StageSystemMoneyPolicy;
 
@@ -5,6 +6,21 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class StageSystemMoneyPolicyTests
 {
+    [Fact]
+    public void EqualDisplayedAmountsDoNotHideAChangedStageSystemSource()
+    {
+        var before = new SqlServerStages.StageSystemMoneyOriginal(11, "Этап", SqlWriteValue.From(30d), 1);
+        var relinked = before with { SourceSystemId = 2 };
+        var detached = before with { SourceSystemId = null };
+
+        Assert.Equal(before.Presentation, relinked.Presentation);
+        Assert.Equal(before.Presentation, detached.Presentation);
+        Assert.NotEqual(before, relinked);
+        Assert.NotEqual(before, detached);
+        Assert.NotEqual(SqlActSignatureCommand.Digest(before), SqlActSignatureCommand.Digest(relinked));
+        Assert.NotEqual(SqlActSignatureCommand.Digest(before), SqlActSignatureCommand.Digest(detached));
+    }
+
     [Fact]
     public void UsesEachLinkedSectionNotWholeDocument()
     {
