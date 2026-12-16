@@ -321,7 +321,8 @@ internal static class SqlActReceiptReadback
                             !change.After.MatchesNative(receipt.OperationId.ToString("N"))) return false;
                         continue;
                     }
-                    var ordinal=field switch { "qty"=>5,"qty_formula"=>6,"price"=>7,_=>-1 };
+                    var ordinal=field switch { "qty"=>5,"qty_formula"=>6,"price"=>7,
+                        "position_id" when command.Adapter is SqlActExtraCommand { IsCloneUndo:true }=>4,_=>-1 };
                     if(ordinal<0 || !witness.Matches(reader,ordinal,change.After)) return false;
                 }
             }

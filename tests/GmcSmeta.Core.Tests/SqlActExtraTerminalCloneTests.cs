@@ -38,6 +38,39 @@ public sealed class SqlActExtraTerminalCloneTests
     }
 
     [Fact]
+    public void SharedCloneInverseUsesOwnReceiptAndRestoresNativeIdentityBeforeCommit()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        string Read(string relative)=>File.ReadAllText(Path.Combine(root!.FullName,"src",relative));
+        var command=Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
+        var apply=command[command.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..];
+        var undo=apply.IndexOf("SqlServerActs.UndoExtraCloneCore",StringComparison.Ordinal);
+        var journal=apply.IndexOf("SqlWriteReceiptStore.Record",StringComparison.Ordinal);
+        var terminal=apply.IndexOf("var after=Read(",StringComparison.Ordinal);
+        Assert.True(undo>=0 && journal>undo && terminal>journal);
+        Assert.Contains("SameNativeSequence(after.Positions,cloneSource!.original.Positions,SameNative)",apply);
+        Assert.Contains("SameNativeSequence(after.Lines,cloneSource!.original.Lines,SameNative)",apply);
+        Assert.Contains("ReboundPositionId:positionId",apply);
+        Assert.Contains("after.Digest!=cloneSource!.original.Digest",apply);
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(owner,Intent,result)",apply);
+        Assert.Contains("reverseClone:this",apply);
+        Assert.Contains("if(!redo.clone)",apply);
+        var sql=Read("GmcSmeta.Core/Db/SqlServerActs.Extras.cs");
+        var reverse=sql[sql.IndexOf("internal static void UndoExtraCloneCore",StringComparison.Ordinal)..
+            sql.IndexOf("public static SqlServerDatabase.SaveResult MoveExtraLine",StringComparison.Ordinal)];
+        Assert.Contains("WHERE al.id=@line AND al.act_id=@act AND al.position_id=@copy",reverse);
+        Assert.Contains("!CleanupOrphanExtra(conn,tx,copyId)",reverse);
+        Assert.DoesNotContain("IDENTITY_INSERT",reverse);
+        var readback=Read("GmcSmeta.Core/Db/SqlActReceiptReadback.cs");
+        Assert.Contains("\"position_id\" when command.Adapter is SqlActExtraCommand { IsCloneUndo:true }=>4",readback);
+        var ui=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        Assert.Contains("SqlActExtraCommand { IsStructural:true, SupportsStructuralHistory:false }",ui);
+    }
+
+    [Fact]
     public void ProtectedCloneRejectsMissingSwappedOrForeignJournalIdentity()
     {
         var intent=new SqlWriteIntent(Guid.NewGuid(),Guid.NewGuid(),SqlActExtraCommand.FixtureKind,
