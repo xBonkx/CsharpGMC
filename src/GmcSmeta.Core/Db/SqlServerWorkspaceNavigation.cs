@@ -273,18 +273,36 @@ public static class SqlServerWorkspaceNavigation
         },token);
     }
 
+    internal sealed record CatalogPageBasis(string? Query,int Skip,int Take,IReadOnlyList<CatalogEntry> Rows)
+    {
+        internal bool Matches(IReadOnlyList<CatalogEntry> current,CatalogEntry displayed) =>
+            current.SequenceEqual(Rows) && current.Contains(displayed);
+    }
+
     internal static Task<(IReadOnlyList<PriceHistoryEntry> Rows,SqlWriteFeedCursor Cursor)> CatalogOwnedHistoryAsync(string cs,string nonce,
-        CatalogEntry displayed,SqlWriteFeedCursor cursor,CancellationToken token)
+        CatalogEntry displayed,CatalogPageBasis page,SqlWriteFeedCursor verifiedAt,SqlWriteFeedCursor cursor,CancellationToken token)
     {
         if(displayed.Id<=0) throw new ArgumentOutOfRangeException(nameof(displayed));
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var actual=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,cursor);
-            var current=ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id);
-            // The currently selected row is re-read by ID because the global
-            // protocol cursor alone does not witness catalog identity/usage.
-            if(current.Count!=1 || current[0]!=displayed)
-                throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
+            if(!actual.IsCompletedContinuationOf(verifiedAt))
+                throw new DBConcurrencyException("Снимок справочника устарел.");
+            if(actual.Version>verifiedAt.Version)
+            {
+                // A selected row can remain unchanged while a peer changes another
+                // visible row or the look-ahead. Replace the exact-ID read with the
+                // original bounded page query inside the same history snapshot.
+                var current=ReadCatalogPage(conn,page.Query,page.Skip,page.Take,true,ct,tx);
+                if(!page.Matches(current,displayed))
+                    throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
+            }
+            else
+            {
+                var current=ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id);
+                if(current.Count!=1 || current[0]!=displayed)
+                    throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
+            }
             return (ReadPriceHistory(conn,tx,displayed.Id,ct),actual);
         },token);
     }

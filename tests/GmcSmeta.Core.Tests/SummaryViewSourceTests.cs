@@ -262,6 +262,21 @@ public sealed class SummaryViewSourceTests
     }
 
     [Fact]
+    public void SummaryRefreshDoesNotFreezeSelectionWhileExistingRowsStayVisible()
+    {
+        var source = SummarySource("EstimateView.CostSummary.cs");
+        var start = source.IndexOf("private void InvalidateCostSummary()", StringComparison.Ordinal);
+        var end = source.IndexOf("private async Task LoadCostSummaryAsync", start, StringComparison.Ordinal);
+        var invalidation = source[start..end];
+        var clearOnly = invalidation.IndexOf("if ((_detached || _estimate is null) && SummaryGrid is { } grid)",
+            StringComparison.Ordinal);
+        var capture = invalidation.IndexOf("_summaryPendingView ??= CaptureSummaryView(grid)", StringComparison.Ordinal);
+        var clear = invalidation.IndexOf("grid.ItemsSource = null;", StringComparison.Ordinal);
+        // Retained rows are still selectable during the read; only an actual clear needs an early capture.
+        Assert.True(clearOnly >= 0 && capture > clearOnly && clear > capture);
+    }
+
+    [Fact]
     public void ThirdClickGridSortResetIsDeferredUntilSortingEventHasReturned()
     {
         var source = SummarySource("GridSortInteraction.cs");

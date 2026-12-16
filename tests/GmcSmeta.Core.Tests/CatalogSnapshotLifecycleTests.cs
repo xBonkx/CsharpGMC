@@ -140,7 +140,7 @@ public sealed class CatalogSnapshotLifecycleTests
         var ownedHistory=catalog[catalog.IndexOf("private async Task LoadHistoryAsync()",StringComparison.Ordinal)..
             catalog.IndexOf("private async Task RenameAsync()",StringComparison.Ordinal)];
         Assert.Contains("var floor=observed ?? cursor;",ownedHistory);
-        Assert.Contains("_connectionString,nonce,entry,floor,token",ownedHistory);
+        Assert.Contains("_connectionString,nonce,entry,page,verifiedAt,floor,token",ownedHistory);
         var historyFloor=ownedHistory.IndexOf("floor=RequireCatalogReadFloor(floor);",StringComparison.Ordinal);
         var historyRead=ownedHistory.IndexOf("await SqlServerWorkspaceNavigation.CatalogOwnedHistoryAsync(",StringComparison.Ordinal);
         Assert.True(historyFloor>=0 && historyFloor<historyRead);
@@ -155,5 +155,43 @@ public sealed class CatalogSnapshotLifecycleTests
         var exact=SqlServerWorkspaceNavigation.CatalogPageSql([],true,exactItem:true);
         Assert.Contains("AND c.id=@catalog_id",exact);
         Assert.DoesNotContain("@catalog_id",SqlServerWorkspaceNavigation.CatalogPageSql([],true));
+    }
+
+    [Fact]
+    public void OwnedHistoryRevalidatesTheExactDisplayedCatalogPageOnlyOnAnAdvance()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "WorkspaceQueryWindows.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerWorkspaceNavigation.cs"));
+        var history = sql[sql.IndexOf("CatalogOwnedHistoryAsync", StringComparison.Ordinal)..
+            sql.IndexOf("// Resolve the stable catalog page", StringComparison.Ordinal)];
+        var newer = history.IndexOf("if(actual.Version>verifiedAt.Version)", StringComparison.Ordinal);
+        var shownPage = history.IndexOf("ReadCatalogPage(conn,page.Query,page.Skip,page.Take,true,ct,tx)", StringComparison.Ordinal);
+        var equality = history.IndexOf("page.Matches(current,displayed)", StringComparison.Ordinal);
+        var unchanged = history.IndexOf("else", equality >= 0 ? equality : 0, StringComparison.Ordinal);
+        var single = history.IndexOf("ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id)", StringComparison.Ordinal);
+        Assert.True(newer>=0 && newer<shownPage && shownPage<equality && equality<unchanged && unchanged<single);
+        var app = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "WorkspaceQueryWindows.cs"));
+        Assert.Contains("new(search,skip,201,result.Rows)", app);
+        Assert.Contains("ReferenceEquals(page,_catalogPage)", app);
+        Assert.Contains("_connectionString,nonce,entry,page,verifiedAt,floor,token", app);
+    }
+
+    [Fact]
+    public void CatalogPageWitnessRejectsChangedPeerRowsOrderingAndPagerLookAhead()
+    {
+        SqlServerWorkspaceNavigation.CatalogEntry a = new(1, "A", "шт", 10m, 4m, 1);
+        var b = a with { Id = 2, Name = "B" };
+        var lookAhead = a with { Id = 3, Name = "C" };
+        SqlServerWorkspaceNavigation.CatalogPageBasis page = new("", 0, 3, [a,b,lookAhead]);
+        Assert.True(page.Matches([a with { },b with { },lookAhead with { }],a));
+        Assert.False(page.Matches([a,b with { Price = 11m },lookAhead],a));
+        Assert.False(page.Matches([a,b with { PurchasePrice = 7m },lookAhead],a));
+        Assert.False(page.Matches([b,a,lookAhead],a));
+        Assert.False(page.Matches([a,b],a));
+        Assert.False(page.Matches([a,b,lookAhead with { Id = 4 }],a));
+        Assert.False(page.Matches([a,b,lookAhead],a with { Id = 9 }));
     }
 }

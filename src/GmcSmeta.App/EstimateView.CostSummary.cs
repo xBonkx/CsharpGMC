@@ -216,14 +216,12 @@ public partial class EstimateView
         _summaryMissingIndex = new(Array.Empty<CostSummaryRow>());
         _summarySearchIndex = null;
         _summaryIndexedData = null;
-        if (SummaryGrid is { } grid)
+        // Retained rows are still selectable while the authoritative read is pending.
+        // Capture their latest view at replacement, not at invalidation.
+        if ((_detached || _estimate is null) && SummaryGrid is { } grid)
         {
-            // Reload after a write clears the source before the asynchronous read.
-            // Capture once, before that clear, not from an already empty grid.
             if (grid.ItemsSource is not null) _summaryPendingView ??= CaptureSummaryView(grid);
-            // Keep the last presentation while an authoritative read is pending.
-            // Revision guards disable editing; the next result patches these rows.
-            if (_detached || _estimate is null) grid.ItemsSource = null;
+            grid.ItemsSource = null;
         }
     }
 

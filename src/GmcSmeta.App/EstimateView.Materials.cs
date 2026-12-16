@@ -1656,24 +1656,24 @@ public partial class EstimateView
             var invoiceContextCurrent = field == "cost_price" ? CaptureScopedMaterialsInvoiceClearContext() : null;
             // Confirmation pumps the dispatcher. Do not clear an identical-looking
             // selection from a later Materials visit or a replacement feed owner.
-            var noteClear = field == "cost_note";
-            var noteVisit = _materialsFeedVisit;
-            var noteCursor = _scopedMaterialsCursor;
-            var noteNonce = _scopedReadNonce;
-            var noteSession = _scopedSession;
-            var noteSnapshot = _materialsData;
+            var exactClear = field is "cost_note" or "price";
+            var clearVisit = _materialsFeedVisit;
+            var clearCursor = _scopedMaterialsCursor;
+            var clearNonce = _scopedReadNonce;
+            var clearSession = _scopedSession;
+            var clearSnapshot = _materialsData;
             if (MessageBox.Show(Window.GetWindow(this), $"Очистить {label} у {ids.Length} позиций?",
                     "Очистка материалов", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (contractId != _contractId || connectionString != _sqlConnectionString ||
                 revision != _materialsRevision || !ReferenceEquals(originals, _scopedMaterialsCells) ||
                 supplierContextCurrent?.Invoke() == false || invoiceContextCurrent?.Invoke() == false ||
-                noteClear && (noteVisit != _materialsFeedVisit ||
-                    !ReferenceEquals(noteCursor, _scopedMaterialsCursor) || noteNonce != _scopedReadNonce ||
-                    noteSession != _scopedSession || !ReferenceEquals(noteSnapshot, _materialsData)) ||
+                exactClear && (clearVisit != _materialsFeedVisit ||
+                    !ReferenceEquals(clearCursor, _scopedMaterialsCursor) || clearNonce != _scopedReadNonce ||
+                    clearSession != _scopedSession || !ReferenceEquals(clearSnapshot, _materialsData)) ||
                 !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 ScopedMaterialsSelection(field, ids, column) is not { } current ||
-                (supplierContextCurrent is not null || invoiceContextCurrent is not null || noteClear
+                (supplierContextCurrent is not null || invoiceContextCurrent is not null || exactClear
                     ? !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)
                     : !current.SequenceEqual(selection)))
             {

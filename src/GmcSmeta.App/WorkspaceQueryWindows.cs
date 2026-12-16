@@ -361,7 +361,8 @@ public sealed class CatalogWindow : Window
     private readonly bool _writablePilot;
     private readonly string? _catalogNonce;
     private SqlWriteFeedCursor? _catalogCursor;
-    // History may observe a newer snapshot without refreshing the displayed page.
+    private SqlServerWorkspaceNavigation.CatalogPageBasis? _catalogPage;
+    // Last complete snapshot that proved the retained displayed page.
     private SqlWriteFeedCursor? _catalogObservedCursor;
     private readonly Func<bool> _catalogRouteCurrent;
     private readonly Func<SqlWriteFeedCursor?>? _liveCatalogCursor;
@@ -372,6 +373,7 @@ public sealed class CatalogWindow : Window
         _pageRequest.Cancel();
         _historyRequest.Cancel();
         _revision = "";
+        _catalogPage = null;
         _history.ItemsSource = null;
         _prev.IsEnabled = _next.IsEnabled = false;
     }
@@ -529,6 +531,7 @@ public sealed class CatalogWindow : Window
                     (_catalogObservedCursor is { } observed && !result.Cursor.IsCompletedContinuationOf(observed)) ||
                     !result.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor)))
                     throw new System.Data.DBConcurrencyException("Снимок справочника устарел.");
+                _catalogPage = new(search,skip,201,result.Rows);
                 _catalogObservedCursor=_catalogCursor=result.Cursor;
                 rows=result.Rows;
             }
@@ -564,6 +567,7 @@ public sealed class CatalogWindow : Window
         if(_closed || _writing || !_catalogRouteCurrent() || Selected is not { } entry) return;
         var cursor=_catalogCursor;
         var observed=_catalogObservedCursor;
+        var page=_catalogPage;
         var floor=observed ?? cursor;
         if(_catalogNonce is null ? string.IsNullOrWhiteSpace(_revision) : cursor is null) return;
         var id = entry.Id;
@@ -572,14 +576,16 @@ public sealed class CatalogWindow : Window
         var token = request.Token;
         bool IsCurrent() => !_closed && !_writing && request.IsCurrent &&
             _catalogRouteCurrent() && revision == _revision && ReferenceEquals(cursor,_catalogCursor) &&
-            ReferenceEquals(observed,_catalogObservedCursor) && ReferenceEquals(Selected,entry);
+            ReferenceEquals(observed,_catalogObservedCursor) && ReferenceEquals(Selected,entry) &&
+            ReferenceEquals(page,_catalogPage);
         try
         {
             if (_catalogNonce is { } nonce)
             {
+                if (page is null || floor is not { } verifiedAt) return;
                 floor=RequireCatalogReadFloor(floor);
                 var result=await SqlServerWorkspaceNavigation.CatalogOwnedHistoryAsync(
-                    _connectionString,nonce,entry,floor,token);
+                    _connectionString,nonce,entry,page,verifiedAt,floor,token);
                 if (!IsCurrent()) return;
                 if (!result.Cursor.IsCompletedContinuationOf(cursor!) ||
                     !result.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor)))

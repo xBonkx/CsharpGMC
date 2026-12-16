@@ -21,7 +21,7 @@ public sealed class MaterialsNoteClearSourceTests
     }
 
     [Fact]
-    public void NoteClearRequiresSameVisitCursorAndDisplayedRowsAfterConfirmation()
+    public void NoteAndSalePriceClearRequireSameVisitCursorAndDisplayedRowsAfterConfirmation()
     {
         const string relative = "src/GmcSmeta.App/EstimateView.Materials.cs";
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -35,15 +35,15 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.True(dialog > start && submit > dialog);
         var capture = source[start..dialog];
         var guard = source[dialog..submit];
-        Assert.Contains("var noteClear = field == \"cost_note\";", capture);
-        Assert.Contains("var noteVisit = _materialsFeedVisit;", capture);
-        Assert.Contains("var noteCursor = _scopedMaterialsCursor;", capture);
-        Assert.Contains("var noteNonce = _scopedReadNonce;", capture);
-        Assert.Contains("noteClear && (noteVisit != _materialsFeedVisit", guard);
-        Assert.Contains("!ReferenceEquals(noteCursor, _scopedMaterialsCursor)", guard);
-        Assert.Contains("noteNonce != _scopedReadNonce", guard);
-        Assert.Contains("noteSession != _scopedSession || !ReferenceEquals(noteSnapshot, _materialsData)", guard);
-        Assert.Contains("|| noteClear", guard);
+        Assert.Contains("var exactClear = field is \"cost_note\" or \"price\";", capture);
+        Assert.Contains("var clearVisit = _materialsFeedVisit;", capture);
+        Assert.Contains("var clearCursor = _scopedMaterialsCursor;", capture);
+        Assert.Contains("var clearNonce = _scopedReadNonce;", capture);
+        Assert.Contains("exactClear && (clearVisit != _materialsFeedVisit", guard);
+        Assert.Contains("!ReferenceEquals(clearCursor, _scopedMaterialsCursor)", guard);
+        Assert.Contains("clearNonce != _scopedReadNonce", guard);
+        Assert.Contains("clearSession != _scopedSession || !ReferenceEquals(clearSnapshot, _materialsData)", guard);
+        Assert.Contains("|| exactClear", guard);
         Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", guard);
     }
     [Fact]
