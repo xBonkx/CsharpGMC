@@ -5,15 +5,80 @@ if (([int]$CheckOnly.IsPresent + [int]$Report.IsPresent + [int]$AutoTests.IsPres
 # Only an exact retained synthetic LocalDB is used; fresh setup never consumes office settings.
 $exe = Join-Path $PSScriptRoot 'app/GMC-Smeta-Next.exe'
 $ownedRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'GMC-Smeta-Demo/CSharp/owned-s01/'
-if (-not ([IO.Path]::GetFullPath($exe)).StartsWith([IO.Path]::GetFullPath($ownedRoot), [StringComparison]::OrdinalIgnoreCase)) {
-    Write-Host 'Тестовый архив распакован вне изолированной папки.' -ForegroundColor Yellow
-    Write-Host ('Текущая папка: ' + $PSScriptRoot)
-    Write-Host ('Создайте папку: ' + $ownedRoot)
-    Write-Host 'Перенесите туда всю распакованную папку сборки и повторно запустите CMD.'
-    throw 'Запуск остановлен до подключения к SQL. Не отключайте защиту.'
+# Keep the executable/profile admission intact. An extracted external package is
+# only a launcher source; copy immutable payload files, never a fixture or settings.
+function Assert-UnredirectedPath([string]$candidate) {
+    $full = [IO.Path]::GetFullPath($candidate)
+    while ($full) {
+        if (Test-Path -LiteralPath $full) {
+            $item = Get-Item -LiteralPath $full -Force
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Redirected test installation is forbidden' }
+        }
+        $parent = [IO.Directory]::GetParent($full)
+        $full = if ($parent) { $parent.FullName } else { $null }
+    }
 }
-for ($path = Get-Item -LiteralPath $PSScriptRoot; $null -ne $path; $path = $path.Parent) {
-    if (($path.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Redirected test installation is forbidden' }
+Assert-UnredirectedPath $PSScriptRoot
+Assert-UnredirectedPath $ownedRoot
+if (-not ([IO.Path]::GetFullPath($exe)).StartsWith([IO.Path]::GetFullPath($ownedRoot), [StringComparison]::OrdinalIgnoreCase)) {
+    $commitFile = Join-Path $PSScriptRoot 'source-commit.txt'
+    Assert-UnredirectedPath $commitFile
+    $commit = (Get-Content -LiteralPath $commitFile -Raw -Encoding ASCII).Trim()
+    if ($commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid strict package source commit' }
+    $source = [IO.Path]::GetFullPath($PSScriptRoot).ToUpperInvariant()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $identity = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($source + '|' + $commit))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+    New-Item -ItemType Directory -Path $ownedRoot -Force | Out-Null
+    Assert-UnredirectedPath $ownedRoot
+    $target = Join-Path $ownedRoot ('archive-' + $identity)
+    $lockPath = Join-Path $ownedRoot ('archive-' + $identity + '.lock')
+    Assert-UnredirectedPath $target
+    Assert-UnredirectedPath $lockPath
+    $stageLock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        $marker = Join-Path $target 'archive-source-id.txt'
+        if (!(Test-Path -LiteralPath $target)) {
+            # Build a new directory and publish only after the complete payload
+            # has been copied. Retain any interrupted staging directory for inspection.
+            $staging = Join-Path $ownedRoot ('staging-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $staging | Out-Null
+            foreach ($name in @('app','checks','sql-checks','src','Start-S01Test.ps1','Test-S01Launcher.ps1','source-commit.txt','README.txt','START-S01.cmd','RUN-AUTO-TESTS.cmd','REPORT-META-REV.cmd','meta-rev-source-candidates.txt')) {
+                $from = Join-Path $PSScriptRoot $name
+                Assert-UnredirectedPath $from
+                $item = Get-Item -LiteralPath $from -Force
+                if ($item.PSIsContainer) {
+                    $pending = New-Object 'System.Collections.Generic.Stack[string]'
+                    $pending.Push($item.FullName)
+                    while ($pending.Count -gt 0) {
+                        foreach ($entry in @(Get-ChildItem -LiteralPath ($pending.Pop()) -Force)) {
+                            if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Redirected archive payload is forbidden' }
+                            if ($entry.PSIsContainer) { $pending.Push($entry.FullName) }
+                        }
+                    }
+                }
+                Copy-Item -LiteralPath $from -Destination (Join-Path $staging $name) -Recurse
+            }
+            $identity | Set-Content -LiteralPath (Join-Path $staging 'archive-source-id.txt') -Encoding ASCII
+            [IO.Directory]::Move($staging, $target)
+        }
+        Assert-UnredirectedPath $marker
+        if ((Get-Content -LiteralPath $marker -Raw -Encoding ASCII).Trim() -cne $identity) { throw 'Unexpected staged package identity' }
+        foreach ($name in @('Start-S01Test.ps1','app/GMC-Smeta-Next.exe','checks/GmcSmeta.App.Checks.exe','sql-checks/GmcSmeta.Pilot.E2E.exe')) {
+            $payload = Join-Path $target $name
+            Assert-UnredirectedPath $payload
+            if (!(Test-Path -LiteralPath $payload -PathType Leaf)) { throw 'Incomplete staged package; extract a fresh archive to a new folder' }
+        }
+    } finally { $stageLock.Dispose() }
+    Write-Host ('Изолированная установка: ' + $target)
+    # The source folder may remain in Downloads. The child uses the existing
+    # owned launcher, path guards and retained synthetic fixture, unchanged.
+    $forward = @{}
+    if ($CheckOnly) { $forward.CheckOnly = $true }
+    if ($Report) { $forward.Report = $true }
+    if ($AutoTests) { $forward.AutoTests = $true }
+    & (Join-Path $target 'Start-S01Test.ps1') @forward
+    return
 }
 function Assert-Fixture($f) {
     if ($f.FixtureProfile -cne 'strict-full-v1') {
