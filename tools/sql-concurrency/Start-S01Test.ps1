@@ -226,6 +226,9 @@ if ($AutoTests) {
             [pscustomobject]@{ Case=('doc' + ($document + 1) + '-' + $tab); Document=$document; Tab=$tab }
         }
     })
+    $wpfCases += @(foreach ($tab in @('ContractEstimate','ContractMaterials','ContractSummary','ContractTotals','ContractProcurement','ContractShipments','ContractActs','ContractKsProgress')) {
+        [pscustomobject]@{ Case=('wpf-' + $tab); Document='contract'; Tab=$tab }
+    })
     $sqlCases = @(foreach ($document in @(0,1)) {
         foreach ($phase in @('estimate','materials','summary','totals')) {
             [pscustomobject]@{ Case=('sql-doc' + ($document + 1) + '-' + $phase); Document=$document; Phase=$phase; Extended=$false; Write=$false }
@@ -237,8 +240,29 @@ if ($AutoTests) {
     $sqlCases += @(foreach ($document in @(0,1)) {
         [pscustomobject]@{ Case=('sql-doc' + ($document + 1) + '-note'); Document=$document; Phase='note'; Extended=$false; Write=$true }
     })
-    function Get-FunctionalResult($evidence, [string]$result) {
-        if ($null -ne $evidence -and $null -ne $evidence.Blocked -and $evidence.Blocked -gt 0) { return 'META_REV_BLOCKED' }
+    function Get-CaseBlocks([string]$id) {
+        $logs = @(); $events = @(); $problem = ''
+        try {
+            $logs = @(Get-ChildItem -LiteralPath $reportRoot -Filter ('case-' + $id + '-*.jsonl') -File -ErrorAction Stop)
+            foreach ($log in $logs) {
+                foreach ($line in @(Get-Content -LiteralPath $log.FullName -Encoding UTF8)) {
+                    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                    $event = $line | ConvertFrom-Json
+                    if ([string]::IsNullOrWhiteSpace($event.Id) -or [string]::IsNullOrWhiteSpace($event.Site)) {
+                        throw 'Incomplete strict report record'
+                    }
+                    $events += $event
+                }
+            }
+        } catch { $problem = $_.Exception.Message }
+        return [pscustomobject]@{
+            Count=$events.Count; Paths=(($logs | ForEach-Object FullName) -join '; ')
+            Sites=(($events | ForEach-Object { $_.Id + ': ' + $_.Site + ' [' + $_.Reason + ']' } | Sort-Object -Unique) -join '; ')
+            Problem=$problem
+        }
+    }
+    function Get-FunctionalResult($evidence, [string]$result, $blocked) {
+        if ($null -ne $blocked -and $blocked -gt 0) { return 'META_REV_BLOCKED' }
         if ($result -ceq 'PASS') { return 'PASS' }
         if ($null -ne $evidence -and $evidence.Status -ceq 'FUNCTION_UNAVAILABLE') { return 'FUNCTION_UNAVAILABLE' }
         return 'OTHER_FAILURE'
@@ -253,17 +277,20 @@ if ($AutoTests) {
         $summary += @('', 'META_REV_BLOCKED: сработал строгий SQL-guard (включая недоказанно безопасный SQL). Точное место и причина — в StrictReport.', 'FUNCTION_UNAVAILABLE: явно недоступная функция или неподтверждённый допуск. Не считается успешным тестом.', 'NOT_RUN: сценарий не выполнен. Остальное непокрытое — в coverage.csv.', '', '| Сценарий | Результат | Причина |', '|---|---|---|')
         foreach ($row in $items) {
             $detail = ([string]$row.Detail).Replace('|','/').Replace([char]13,' ').Replace([char]10,' ')
+            if ($row.BlockedSites) { $detail += ' — ' + ([string]$row.BlockedSites).Replace('|','/') }
             $summary += ('| ' + $row.Case + ' | ' + $row.Result + ' | ' + $detail + ' |')
         }
         $summary | Set-Content -LiteralPath (Join-Path $destination 'diagnostics-summary.md') -Encoding UTF8
     }
     # A deliberate read-only blocked call proves that an empty application
     # report really means no observed calls, not an inactive detector.
+    $controlCaseId = [guid]::NewGuid().ToString('N')
     $controlOutput = Join-Path $runRoot '00-guard-control'
     New-Item -ItemType Directory -Path $controlOutput | Out-Null
     $controlResult = 'OTHER_FAILURE'; $controlDetail = ''; $controlBlocked = $null; $controlReport = ''; $process = $null
     try {
         $start = New-TestProcess $sqlExe '--s01-strict-guard-control'
+        $start.EnvironmentVariables['GMC_S01_DIAGNOSTIC_CASE_ID'] = $controlCaseId
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
         $start.EnvironmentVariables['GMC_S1_STRICT_CHECK_CS'] = "Data Source=(localdb)\$($fixture.Instance);Initial Catalog=$($fixture.Database);Integrated Security=True;Encrypt=False;Pooling=False"
@@ -284,11 +311,17 @@ if ($AutoTests) {
         }
     } catch { $controlDetail = $_.Exception.Message }
     finally { if ($process) { $process.Dispose() } }
-    $rows += [pscustomobject]@{ Case='00-guard-control'; Result=$controlResult; Blocked=$controlBlocked; Detail=$controlDetail; StrictReport=$controlReport; Evidence=$controlOutput }
+    $controlLog = Get-CaseBlocks $controlCaseId
+    if ($controlLog.Count -ne 1 -or $controlLog.Problem) {
+        $controlResult = 'OTHER_FAILURE'
+        $controlDetail += '; Correlated guard report missing, invalid or unexpected: ' + $controlLog.Problem
+    }
+    if ($controlLog.Count -gt 0) { $controlBlocked = $controlLog.Count; $controlReport = $controlLog.Paths }
+    $rows += [pscustomobject]@{ Case='00-guard-control'; Result=$controlResult; Blocked=$controlBlocked; Detail=$controlDetail; StrictReport=$controlReport; BlockedSites=$controlLog.Sites; Evidence=$controlOutput }
     Write-Host "$controlResult 00-guard-control"
     if ($controlResult -ne 'PASS') {
         foreach ($planned in @($wpfCases) + @($sqlCases)) {
-            $rows += [pscustomobject]@{ Case=$planned.Case; Result='NOT_RUN'; Blocked=$null; Detail='Positive guard control failed'; StrictReport=''; Evidence='' }
+            $rows += [pscustomobject]@{ Case=$planned.Case; Result='NOT_RUN'; Blocked=$null; Detail='Positive guard control failed'; StrictReport=''; BlockedSites=''; Evidence='' }
         }
         Write-RunSummary $rows $runRoot
         $rows | Export-Csv -LiteralPath (Join-Path $runRoot 'auto-tests.csv') -NoTypeInformation -Encoding UTF8
@@ -302,6 +335,7 @@ if ($AutoTests) {
 
     foreach ($planned in $wpfCases) {
             $document = $planned.Document; $tab = $planned.Tab; $case = $planned.Case
+            $caseId = [guid]::NewGuid().ToString('N')
             $output = Join-Path $runRoot $case
             New-Item -ItemType Directory -Path $output -Force | Out-Null
             $result = 'OTHER_FAILURE'; $evidence = $null
@@ -311,6 +345,7 @@ if ($AutoTests) {
             $process = $null
             try {
                 $start = New-TestProcess $testExe '--s01-owned-tab-check'
+                $start.EnvironmentVariables['GMC_S01_DIAGNOSTIC_CASE_ID'] = $caseId
                 $start.RedirectStandardOutput = $true
                 $start.RedirectStandardError = $true
                 $start.EnvironmentVariables['GMC_SMETA_SQL_CONNECTION'] = "Data Source=(localdb)\$($fixture.Instance);Initial Catalog=$($fixture.Database);Integrated Security=True;Encrypt=False;Pooling=False"
@@ -343,23 +378,34 @@ if ($AutoTests) {
                 } elseif ([string]::IsNullOrWhiteSpace($detail)) { $detail = "Failed or incomplete evidence, exit $($process.ExitCode)" }
             } catch { $detail = $_.Exception.Message }
             finally { if ($process) { $process.Dispose() } }
-            $result = Get-FunctionalResult $evidence $result
-            $rows += [pscustomobject]@{ Case=$case; Result=$result; Blocked=$blocked; Detail=$detail; StrictReport=$strictReport; Evidence=$output }
+            $correlated = Get-CaseBlocks $caseId
+            if ($correlated.Count -gt 0) {
+                $blocked = [Math]::Max([int]$blocked, [int]$correlated.Count)
+                $strictReport = $correlated.Paths
+            }
+            if ($correlated.Problem -or ($null -ne $blocked -and $blocked -ne $correlated.Count)) {
+                $detail += '; Incomplete correlated guard evidence: ' + $correlated.Problem
+                if ($result -eq 'PASS') { $result = 'OTHER_FAILURE' }
+            }
+            $result = Get-FunctionalResult $evidence $result $blocked
+            $rows += [pscustomobject]@{ Case=$case; Result=$result; Blocked=$blocked; Detail=$detail; StrictReport=$strictReport; BlockedSites=$correlated.Sites; Evidence=$output }
             Write-Host "$result $case"
     }
     foreach ($planned in $sqlCases) {
             $document = $planned.Document; $phase = $planned.Phase; $case = $planned.Case
+            $caseId = [guid]::NewGuid().ToString('N')
             $output = Join-Path $runRoot $case
             New-Item -ItemType Directory -Path $output -Force | Out-Null
             $result = 'OTHER_FAILURE'; $detail = ''; $blocked = $null; $strictReport = ''; $process = $null; $evidence = $null
             $isWrite = $planned.Write
             if ($writeUncertain) {
-                $rows += [pscustomobject]@{ Case=$case; Result='NOT_RUN'; Blocked=$null; Detail='Previous writer outcome uncertain; inspect retained fixture'; StrictReport=''; Evidence=$output }
+                $rows += [pscustomobject]@{ Case=$case; Result='NOT_RUN'; Blocked=$null; Detail='Previous writer outcome uncertain; inspect retained fixture'; StrictReport=''; BlockedSites=''; Evidence=$output }
                 continue
             }
             try {
                 $selector = if ($isWrite) { '--s01-strict-note-case' } elseif ($planned.Extended) { '--s01-strict-extended-read-case' } else { '--s01-strict-read-case' }
                 $start = New-TestProcess $sqlExe $selector
+                $start.EnvironmentVariables['GMC_S01_DIAGNOSTIC_CASE_ID'] = $caseId
                 $start.RedirectStandardOutput = $true
                 $start.RedirectStandardError = $true
                 $start.EnvironmentVariables['GMC_S1_STRICT_CHECK_CS'] = "Data Source=(localdb)\$($fixture.Instance);Initial Catalog=$($fixture.Database);Integrated Security=True;Encrypt=False;Pooling=False"
@@ -395,14 +441,23 @@ if ($AutoTests) {
                 } elseif ([string]::IsNullOrWhiteSpace($detail)) { $detail = "Failed SQL case, exit $($process.ExitCode)" }
             } catch { $detail = $_.Exception.Message }
             finally { if ($process) { $process.Dispose() } }
-            $result = Get-FunctionalResult $evidence $result
+            $correlated = Get-CaseBlocks $caseId
+            if ($correlated.Count -gt 0) {
+                $blocked = [Math]::Max([int]$blocked, [int]$correlated.Count)
+                $strictReport = $correlated.Paths
+            }
+            if ($correlated.Problem -or ($null -ne $blocked -and $blocked -ne $correlated.Count)) {
+                $detail += '; Incomplete correlated guard evidence: ' + $correlated.Problem
+                if ($result -eq 'PASS') { $result = 'OTHER_FAILURE' }
+            }
+            $result = Get-FunctionalResult $evidence $result $blocked
             if ($isWrite) {
                 if ($result -eq 'PASS') {
                     try { Remove-Item -LiteralPath $dirtyPath -ErrorAction Stop }
                     catch { $writeUncertain = $true; $result = 'OTHER_FAILURE'; $detail = 'Verified writer but pending marker could not be cleared: ' + $_.Exception.Message }
                 } else { $writeUncertain = $true }
             }
-            $rows += [pscustomobject]@{ Case=$case; Result=$result; Blocked=$blocked; Detail=$detail; StrictReport=$strictReport; Evidence=$output }
+            $rows += [pscustomobject]@{ Case=$case; Result=$result; Blocked=$blocked; Detail=$detail; StrictReport=$strictReport; BlockedSites=$correlated.Sites; Evidence=$output }
             Write-Host "$result $case"
     }
     Write-RunSummary $rows $runRoot
@@ -410,11 +465,12 @@ if ($AutoTests) {
         [pscustomobject]@{ Scenario='Positive guard control (1 intentional block; not an app error)'; Coverage='AUTOMATED'; Cases=1 },
         [pscustomobject]@{ Scenario='All registered owned writers enabled (manual access, not automatic acceptance)'; Coverage='AVAILABLE_FOR_DIAGNOSTICS'; Cases=0 },
         [pscustomobject]@{ Scenario='Estimate / Materials / Summary / Totals WPF read'; Coverage='AUTOMATED'; Cases=8 },
+        [pscustomobject]@{ Scenario='Contract estimate / three cost tabs / procurement / shipment / KS acts / KS summary WPF'; Coverage='AUTOMATED'; Cases=8 },
         [pscustomobject]@{ Scenario='Estimate / Materials / Summary / Totals SQL read'; Coverage='AUTOMATED'; Cases=8 },
         [pscustomobject]@{ Scenario='Procurement / shipment / stage allocation / KS summary / KS group SQL read'; Coverage='AUTOMATED'; Cases=5 },
         [pscustomobject]@{ Scenario='Note save / stale peer rejection / receipt Undo / Redo / exact restore (Core, not UI)'; Coverage='AUTOMATED'; Cases=2 }
     )
-    foreach ($gap in @('Objects and agreement create/edit/delete','Contract estimate / stage writes and WPF allocation','All other cell fields and numeric saves','Row/system insert/delete/reorder/copy/paste','Procurement and shipment writes / WPF','KS-2 / KS-3 WPF / write / sign / export','Import and commercial offer export','Financial / discount / transport / SMR writes','WPF Undo / Redo / FIFO / conflict recovery outside the tested Core note case','Directories / letters / passports / people / reports','Server-side trigger/view/function indirect dependencies','Two-client concurrency / network / physical DPI / performance')) {
+    foreach ($gap in @('Objects and agreement create/edit/delete','Stage writes and WPF allocation','All other cell fields and numeric saves','Row/system insert/delete/reorder/copy/paste','Procurement and shipment writes','KS-2 / KS-3 individual act editing / write / sign / export','Import and commercial offer export','Financial / discount / transport / SMR writes','WPF Undo / Redo / FIFO / conflict recovery outside the tested Core note case','Directories / letters / passports / people / reports','Server-side trigger/view/function indirect dependencies','Two-client concurrency / network / physical DPI / performance')) {
         $coverage += [pscustomobject]@{ Scenario=$gap; Coverage='NOT_COVERED'; Cases=0 }
     }
     $coverage | Export-Csv -LiteralPath (Join-Path $runRoot 'coverage.csv') -NoTypeInformation -Encoding UTF8
