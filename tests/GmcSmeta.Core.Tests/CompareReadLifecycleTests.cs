@@ -73,8 +73,9 @@ public sealed class CompareReadLifecycleTests
         var scoped = sql[sql.IndexOf("CompareOwnedSchema32(string connectionString", StringComparison.Ordinal)..];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
-        Assert.Contains("return (A: a, B: b, Cursor: cursor);", scoped);
-        Assert.Contains("return (result, documents.Cursor);", scoped);
+        Assert.Contains("return (A: a, B: b, Cursor: cursor, Kinds: kinds);", scoped);
+        Assert.Contains("SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct)", scoped);
+        Assert.Contains("return (result, documents.Cursor, documents.Kinds);", scoped);
         Assert.Contains("WHERE object_id=@object AND id IN (@a,@b)", scoped);
         Assert.Contains("LoadSqlAsync(conn, idA, ct, tx, includeDiscount: true)", scoped);
         Assert.Contains("LoadSqlAsync(conn, idB, ct, tx, includeDiscount: true)", scoped);
@@ -116,5 +117,16 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("Closing += (_, e) => { if (_publishingExport) e.Cancel = true; };", ui);
         Assert.Contains("if (_closed || _publishingExport) return;", ui);
         Assert.Contains("await Task.Run(prepared.Dispose)", ui);
+        var probe = ui.IndexOf("await SqlFeedSnapshot.RunOwnedSchema32Async(_connectionString, nonce", stage, StringComparison.Ordinal);
+        var proof = ui.IndexOf("if (!checkpoint.Unchanged || checkpoint.HistoryLost)", stage, StringComparison.Ordinal);
+        Assert.True(probe > stage && proof > probe && proof < fence);
+        Assert.Contains("probeCursor: cursor, probeKinds: kinds", ui);
+        Assert.Contains("ReferenceEquals(cursor, _displayedCursor)", ui);
+        Assert.Contains("ReferenceEquals(kinds, _displayedKinds)", ui);
+        Assert.Contains("_displayedKinds = snapshot.Kinds;", ui);
+        Assert.Contains("request == _requestGeneration && pair is { } selected && _displayedPair == pair", ui);
+        Assert.Contains("!proved.IsCompletedContinuationOf(_scopedCursor?.Invoke())", ui[finalGuard..publish]);
+        Assert.Contains("prepared.Publish();", ui[finalGuard..publish]);
+        Assert.DoesNotContain("SqlServerDatabase.Revision", ui);
     }
 }
