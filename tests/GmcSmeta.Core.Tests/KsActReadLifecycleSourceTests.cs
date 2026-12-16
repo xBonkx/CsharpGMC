@@ -29,18 +29,19 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.False(GmcSmeta.Core.Db.SqlActReceiptReadback.TryLogicalField(field,out _,out _));
 
     [Fact]
-    public void CreationWithImportedOpeningRequiresProtectedIdentityAndHoldsItsExactMarker()
+    public void CreationWithOpeningOrInitialCostsRequiresProtectedIdentityAndHoldsExactMarkers()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db")))
             root=root.Parent;
         Assert.NotNull(root);
         var source=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActLifecycleCommand.cs"));
-        Assert.Contains("scope.Opening is not null && !protectedIdentity",source);
+        Assert.Contains("(scope.Opening is not null || scope.InitialCosts is not null) && !protectedIdentity",source);
         Assert.Contains("dbo.meta WITH (HOLDLOCK) WHERE [key]=@key",source);
-        Assert.Contains("RequireCreationOpening(conn,tx,current);",source);
+        Assert.Contains("RequireCreationMetadata(conn,tx,current);",source);
         Assert.Contains("after.Storage!=current.Scope.Storage",source);
-        Assert.DoesNotContain("scope.Opening is not null || scope.InitialCosts",source);
+        Assert.Contains("RequireCreationMarker(conn,tx,SqlServerKsInitialCosts.Key(original.AgreementId),",source);
+        Assert.Contains("original.Scope.Storage?.Initial",source);
     }
 
     [Fact]

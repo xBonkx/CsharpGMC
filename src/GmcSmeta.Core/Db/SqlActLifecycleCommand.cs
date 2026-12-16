@@ -227,8 +227,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         var scope=SqlServerKsContractScope.Read(conn,contractId,32,token,tx,requireOverview:true);
         var protectedIdentity=SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token);
         if(scope.LegalAgreementId!=identity.Agreement || scope.Storage is null ||
-            scope.Opening is not null && !protectedIdentity ||
-            scope.InitialCosts is not null || scope.OptionalDeductionsActIds.Count!=0)
+            (scope.Opening is not null || scope.InitialCosts is not null) && !protectedIdentity ||
+            scope.Opening is not null && scope.InitialCosts is not null || scope.OptionalDeductionsActIds.Count!=0)
             throw new SqlWriteDependencyException("Неподдерживаемый состав КС-3.");
         var forms=ReadCreationForms(conn,tx,identity.Agreement,scope,token);
         if(forms.SingleOrDefault(form=>form.ContractId==contractId)?.Evidence!=identity.Form)
@@ -249,22 +249,32 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         };
     }
 
-    // Existing opening is read-only for creation. Recheck and hold the exact
-    // keyed marker under the writer transaction through the terminal proof.
-    private static void RequireCreationOpening(SqlConnection conn,SqlTransaction tx,CreationOriginal original)
+    // Existing opening/initial costs are read-only for creation. Recheck
+    // and hold the exact legal marker through the terminal proof.
+    private static void RequireCreationMetadata(SqlConnection conn,SqlTransaction tx,CreationOriginal original)
     {
-        if(original.Scope.Opening is null) return;
-        var document=original.Scope.Documents.Single(d=>d.Id==original.ContractId);
-        var key=SqlServerKsContractScope.OpeningKey(document.ObjectId,original.Scope.AgreementNumber);
-        if(key.Length>512 || original.Scope.Storage?.Opening is not { } expected)
-            throw new SqlWriteDependencyException("Нет точного исходного остатка КС-3.");
+        if(original.Scope.Opening is not null)
+        {
+            var document=original.Scope.Documents.Single(d=>d.Id==original.ContractId);
+            RequireCreationMarker(conn,tx,SqlServerKsContractScope.OpeningKey(document.ObjectId,original.Scope.AgreementNumber),
+                original.Scope.Storage?.Opening);
+        }
+        if(original.Scope.InitialCosts is not null)
+            RequireCreationMarker(conn,tx,SqlServerKsInitialCosts.Key(original.AgreementId),
+                original.Scope.Storage?.Initial);
+    }
+
+    private static void RequireCreationMarker(SqlConnection conn,SqlTransaction tx,string key,string? expected)
+    {
+        if(key.Length>512 || expected is null)
+            throw new SqlWriteDependencyException("Нет точных исходных стоимостей КС-3.");
         using var cmd=new SqlCommand("SELECT [value] FROM dbo.meta WITH (HOLDLOCK) WHERE [key]=@key",conn,tx);
         cmd.Parameters.Add("@key",SqlDbType.NVarChar,512).Value=key;
         using var reader=cmd.ExecuteReader();
         if(!reader.Read() || reader.IsDBNull(0) ||
             !string.Equals(reader.GetString(0),expected,StringComparison.Ordinal) ||
             reader.Read() || reader.NextResult())
-            throw new SqlWriteDependencyException("Исходный остаток КС-3 изменился.");
+            throw new SqlWriteDependencyException("Исходные стоимости КС-3 изменились.");
     }
 
     internal static Task<CreationOriginal> CaptureCreationAsync(string cs,string nonce,long contractId,
@@ -584,7 +594,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 !current.Forms.SequenceEqual(creation.Forms) ||
                 !SqlServerKsContractScope.MatchesGroupWrite(creation.Scope,current.Scope))
                 throw new SqlWriteDependencyException("Состав КС изменился после выбора периода.");
-            RequireCreationOpening(conn,tx,current);
+            RequireCreationMetadata(conn,tx,current);
             var numbering=current.Scope.Acts.Select(a=>a with { ExplicitKs3Group=null,ExplicitKs3Date=null,
                 Ks3OrderGroup=null,Ks3OrderIndex=null }).ToArray();
             var local=numbering.Where(a=>a.ContractId==creation.ContractId).ToArray();

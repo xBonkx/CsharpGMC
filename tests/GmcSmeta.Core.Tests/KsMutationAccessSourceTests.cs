@@ -128,8 +128,8 @@ public sealed class KsMutationAccessSourceTests
 
         var lifecycle=Source("Db/SqlActLifecycleCommand.cs","GmcSmeta.Core");
         Assert.Contains("SqlActChargeOriginal.RequireSpecialForm(form",lifecycle);
-        Assert.Contains("scope.Opening is not null && !protectedIdentity",lifecycle);
-        Assert.Contains("scope.InitialCosts is not null || scope.OptionalDeductionsActIds.Count!=0",lifecycle);
+        Assert.Contains("(scope.Opening is not null || scope.InitialCosts is not null) && !protectedIdentity",lifecycle);
+        Assert.Contains("scope.OptionalDeductionsActIds.Count!=0",lifecycle);
         Assert.Contains("SqlActChargeOriginal.DirectChargeEligibility",lifecycle);
         Assert.Contains("@unstaged",lifecycle);
         var owner=Source("Db/SqlActChargeCommand.cs","GmcSmeta.Core");

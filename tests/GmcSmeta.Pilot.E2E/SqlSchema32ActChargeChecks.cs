@@ -2591,7 +2591,29 @@ internal static class SqlSchema32ActChargeChecks
             var openingRestored=SqlActLifecycleCommand.ReadCreation(conn,tx,linked[1]);
             Check(SqlServerKsContractScope.MatchesGroupWrite(withOpening.Scope,openingRestored.Scope),
                 "Rejected creation changed the opening or act list.");
-            Enter(openingFault.Intent,openingFault);
+            SqlServerKsExplicitGroups.WriteMeta(conn,tx,openingKey,null);
+            var initialKey=SqlServerKsInitialCosts.Key(withOpening.AgreementId);
+            var rawInitial=System.Text.Json.JsonSerializer.Serialize(new Ks3InitialCosts(2026,123m,100m));
+            SqlServerKsExplicitGroups.WriteMeta(conn,tx,initialKey,rawInitial);
+            var withInitial=SqlActLifecycleCommand.ReadCreation(conn,tx,linked[1]);
+            Check(withInitial.RequiresProtectedIdentity && withInitial.Scope.Storage?.Initial==rawInitial &&
+                withInitial.Scope.InitialCosts is { StartNet:123m,YearNet:100m } &&
+                withInitial.Scope.Opening is null,"Creation did not bind the exact initial net costs.");
+            tx.Save("with_initial_costs");
+            var initialCreate=Create(withInitial,session);
+            Enter(initialCreate.Intent,initialCreate);
+            SqlServerKsExplicitGroups.WriteMeta(conn,tx,initialKey,rawInitial+" ");
+            Refuse(()=>initialCreate.ApplyAndRecordCreation(conn,tx,initialCreate.Intent));
+            SqlServerKsExplicitGroups.WriteMeta(conn,tx,initialKey,rawInitial);
+            var initialReceipt=initialCreate.ApplyAndRecordCreation(conn,tx,initialCreate.Intent);
+            var initialActId=initialCreate.ReadReceiptCreatedId(conn,tx,default,initialReceipt.GeneratedIdentity);
+            var initialAfter=SqlActLifecycleCommand.ReadCreation(conn,tx,linked[1]);
+            Check(initialAfter.Scope.Storage?.Initial==rawInitial &&
+                initialAfter.Scope.InitialCosts==withInitial.Scope.InitialCosts &&
+                initialAfter.Scope.Acts.Single(a=>a.Id==initialActId) is { Lines:0, Total:0m },
+                "Created act changed the exact initial costs or was not empty.");
+            tx.Rollback("with_initial_costs");
+            Enter(initialCreate.Intent,initialCreate);
             tx.Rollback();
         }
         Check(AdjustmentBasis().GrossAdjustmentCents==0 && AdjustmentBasis().Identity.Form=="",
