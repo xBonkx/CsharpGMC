@@ -67,7 +67,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private readonly string name,unit,quantityFormula;
     private readonly decimal requestedQty,requestedPrice;
     private readonly double? inverseLinePrice,restoredPrivateAggregate;
-    private readonly bool nativeInverseEdit;
+    private readonly bool nativeInverseEdit,preservePrice;
     private readonly double qty,price,linePrice;
     private readonly double expectedSmr,expectedPositionQty;
     private readonly bool shared,clone,retainProtected;
@@ -82,11 +82,21 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private static bool ValidNativePrice(double value) =>
         double.IsFinite(value) && value>=0d && value<=(double)NumberText.MaxNumber;
 
+    // Metadata-only edits retain the exact SQL FLOAT, not the rounded dialog text.
+    internal static (double Price,double? LinePrice) RetainedEditPrices(Position position,Line line)
+    {
+        var desired=position.Shared?line.Price:position.Price;
+        if(line.PositionId!=position.Id || !ValidNativePrice(desired) || !ValidNativePrice(line.Price))
+            throw new SqlWriteDependencyException("Исходные цены доппозиции не подтверждены.");
+        return (desired,position.Shared?null:line.Price);
+    }
+
     private SqlActExtraCommand(string nonce,Original original,Action action,long positionId,
         string name,string unit,decimal qty,decimal price,Guid operation,Guid session,
         int direction=0,long? anchorId=null,bool before=false,IReadOnlyDictionary<long,int>? inverseOrder=null,
         string quantityFormula="",(double Price,double? LinePrice)? nativeInverse=null,bool recalculateDeletion=false,
-        double? nativeInverseAggregate=null,SqlActExtraCommand? reverseClone=null,byte[]? reverseCloneIdentity=null)
+        double? nativeInverseAggregate=null,SqlActExtraCommand? reverseClone=null,byte[]? reverseCloneIdentity=null,
+        bool preservePrice=false)
     {
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Exact owned fixture nonce required.");
         if(original.LinkedDeletionTarget is long deletionTarget &&
@@ -107,7 +117,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         this.name=nativeInverse.HasValue?name:name.Trim(); this.unit=nativeInverse.HasValue?unit:unit.Trim();
         this.quantityFormula=quantityFormula;
         requestedQty=qty; requestedPrice=price; this.qty=(double)qty; this.price=nativeInverse?.Price??(double)price;
-        nativeInverseEdit=nativeInverse.HasValue;
+        if(preservePrice && (action!=Action.Edit || nativeInverse.HasValue))
+            throw new ArgumentException("Сохранение исходной цены допустимо только при прямом редактировании.");
+        this.preservePrice=preservePrice;
+        nativeInverseEdit=nativeInverse.HasValue || preservePrice;
         if(nativeInverseAggregate.HasValue && action!=Action.Quantity)
             throw new ArgumentException("Нативный агрегат допустим только при обратном изменении количества.");
         inverseLinePrice=nativeInverse?.LinePrice; linePrice=inverseLinePrice??this.price;
@@ -168,6 +181,13 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             clone=action==Action.Edit && shared && (p.Name!=this.name || p.Unit!=this.unit);
             if(action==Action.Edit)
             {
+                if(preservePrice)
+                {
+                    var retained=RetainedEditPrices(p,line);
+                    this.price=retained.Price;
+                    inverseLinePrice=retained.LinePrice;
+                    linePrice=inverseLinePrice??this.price;
+                }
                 if(inverseLinePrice.HasValue && shared)
                     throw new ArgumentException("Раздельная обратная цена допустима только для собственной доппозиции.");
                 if(clone)
@@ -914,8 +934,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
 
     internal static SqlActExtraCommand Add(string nonce,Original original,string name,string unit,decimal qty,decimal price,Guid operation,Guid session)
         =>new(nonce,original,Action.Add,0,name,unit,qty,price,operation,session);
-    internal static SqlActExtraCommand Edit(string nonce,Original original,long positionId,string name,string unit,decimal price,Guid operation,Guid session)
-        =>new(nonce,original,Action.Edit,positionId,name,unit,0m,price,operation,session);
+    internal static SqlActExtraCommand Edit(string nonce,Original original,long positionId,string name,string unit,decimal price,Guid operation,Guid session,
+        bool preservePrice=false)
+        =>new(nonce,original,Action.Edit,positionId,name,unit,0m,price,operation,session,preservePrice:preservePrice);
     internal static SqlActExtraCommand Move(string nonce,Original original,long positionId,int direction,
         long? anchorId,bool before,Guid operation,Guid session)
         =>new(nonce,original,Action.Move,positionId,"","",0m,0m,operation,session,direction,anchorId,before);
@@ -1269,7 +1290,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                     reverseClone:this,reverseCloneIdentity:confirmed.GeneratedIdentity);
             var forward=cloneSource!;
             var redo=new SqlActExtraCommand(FixtureNonce,after,Action.Edit,positionId,forward.name,forward.unit,
-                0m,forward.requestedPrice,operation,owner);
+                0m,forward.requestedPrice,operation,owner,preservePrice:forward.preservePrice);
             if(!redo.clone) throw new InvalidOperationException("Исходный маршрут копирования не восстановлен.");
             return redo;
         }

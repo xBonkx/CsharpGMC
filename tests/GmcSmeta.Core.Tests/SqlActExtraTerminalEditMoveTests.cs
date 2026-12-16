@@ -4,6 +4,48 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlActExtraTerminalEditMoveTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MetadataOnlyEditRetainsNativeHistoricalPrice(bool shared)
+    {
+        var positionPrice=Math.BitIncrement(30d);
+        var historicalPrice=Math.BitIncrement(15d);
+        var position=new SqlActExtraCommand.Position(7,0,"Старое","шт",4d,positionPrice,
+            true,true,false,false,true,"",shared,shared?2d:0d,"",false);
+        var line=new SqlActExtraCommand.Line(8,7,2d,"=2",historicalPrice,0d);
+        var retained=SqlActExtraCommand.RetainedEditPrices(position,line);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(shared?historicalPrice:positionPrice),
+            BitConverter.DoubleToInt64Bits(retained.Price));
+        Assert.Equal(BitConverter.DoubleToInt64Bits(historicalPrice),
+            BitConverter.DoubleToInt64Bits(retained.LinePrice??retained.Price));
+        Assert.Equal(shared,!retained.LinePrice.HasValue);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActExtraCommand.RetainedEditPrices(position,line with {PositionId=9}));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActExtraCommand.RetainedEditPrices(position,line with {Price=double.NaN}));
+    }
+
+    [Fact]
+    public void MetadataOnlyEditUsesNativePriceThroughDialogSqlAndRedo()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        string Read(string path)=>File.ReadAllText(Path.Combine(root!.FullName,"src",path));
+        var ui=Read("GmcSmeta.App/ActsEditorView.xaml.cs");
+        Assert.Contains("string.Equals(priceBox.Text,displayedPriceText,StringComparison.Ordinal)",ui);
+        Assert.Contains("preservePrice:values.PreservePrice",ui);
+        var command=Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
+        Assert.Contains("RetainedEditPrices(p,line)",command);
+        Assert.Contains("nativeInverseEdit?price:null",command);
+        Assert.Contains("preservePrice:forward.preservePrice",command);
+        var sql=Read("GmcSmeta.Core/Db/SqlServerActs.Extras.cs");
+        Assert.Contains("row.NativePrice is not double oldNative",sql);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(native)!=BitConverter.DoubleToInt64Bits(oldNative)",sql);
+        Assert.Contains("clone.Parameters.Add(\"@price\",SqlDbType.Float).Value=nativeInversePrice??(double)price;",sql);
+        Assert.Contains("relink.Parameters.Add(\"@price\",SqlDbType.Float).Value=nativeInversePrice??(double)price;",sql);
+    }
+
     [Fact]
     public void ExecutorUsesSingleTerminalScanForReversibleExtraEditAndMove()
     {

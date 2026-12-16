@@ -1856,6 +1856,7 @@ public partial class ActsEditorView : UserControl
             Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap") };
         var priceBox = new TextBox { Text = line.LinePrice.ToString("0.######", CultureInfo.CurrentCulture),
             Margin = LayoutSpacing.Get("LayoutFormLabelFieldGap") };
+        var displayedPriceText=priceBox.Text;
         panel.Children.Add(new TextBlock { Text = "Наименование", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
         panel.Children.Add(nameBox);
         panel.Children.Add(new TextBlock { Text = "Единица", Margin = LayoutSpacing.Get("LayoutFormFooterGap") });
@@ -1880,7 +1881,7 @@ public partial class ActsEditorView : UserControl
         buttons.Children.Add(cancel);
         panel.Children.Add(buttons);
         dialog.Content = panel;
-        (string Name, string Unit, decimal Price)? edit = null;
+        (string Name, string Unit, decimal Price, bool PreservePrice)? edit = null;
         cancel.IsCancel = true;
         ModalFormKeyboard.Configure(dialog, nameBox, cancel, nameBox, unitBox, priceBox, ok, cancel);
         ok.Click += (_, _) =>
@@ -1897,7 +1898,8 @@ public partial class ActsEditorView : UserControl
                     throw new InvalidOperationException("Цена вне допустимого диапазона");
                 if (!CurrentExtra())
                     throw new InvalidOperationException("Выбор или состояние акта изменились. Откройте команду снова.");
-                edit = (nameBox.Text.Trim(), unitBox.Text.Trim(), price);
+                edit = (nameBox.Text.Trim(), unitBox.Text.Trim(), price,
+                    string.Equals(priceBox.Text,displayedPriceText,StringComparison.Ordinal));
                 dialog.DialogResult = true;
             }
             catch (Exception ex)
@@ -1917,7 +1919,8 @@ public partial class ActsEditorView : UserControl
             {
                 if(scopedBasis is null) return;
                 await SubmitScopedExtraAsync(SqlActExtraCommand.Edit(target.ScopedNonce,scopedBasis,positionId,
-                    values.Name,values.Unit,values.Price,Guid.NewGuid(),_scopedSession),values.Name);
+                    values.Name,values.Unit,values.Price,Guid.NewGuid(),_scopedSession,
+                    preservePrice:values.PreservePrice),values.Name);
             }
             catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); }
             return;
