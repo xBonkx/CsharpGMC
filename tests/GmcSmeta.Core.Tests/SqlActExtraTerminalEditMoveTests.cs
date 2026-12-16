@@ -131,10 +131,11 @@ public sealed class SqlActExtraTerminalEditMoveTests
             root=root.Parent;
         Assert.NotNull(root);
         var code=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActExtraCommand.cs"));
-        Assert.Contains("requireUnstaged:!protectedEditTarget.HasValue || expectedGrossAdjustmentCents!=0",code);
+        Assert.Contains("requireUnstaged:!protectedEditTarget.HasValue,",code);
         Assert.Contains("allowSpecialForms:protectedEditTarget.HasValue",code);
         var ui=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.App","ActsEditorView.ScopedWrites.cs"));
-        Assert.Contains("requireUnstaged:extraGrossAdjustment!=0,allowExtras:true,allowSpecialForms:true",ui);
+        Assert.Contains("requireUnstaged:false,allowExtras:true,allowSpecialForms:true",ui);
+        Assert.Contains("allowAdjustedSpecialForms:extraGrossAdjustment!=0",ui);
         var header=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActChargeCommand.cs"));
         Assert.Contains("c.stage_of IS NULL AND c.stage_rest=0",header);
         Assert.Contains("OR p.stage_src IS NOT NULL",header);
