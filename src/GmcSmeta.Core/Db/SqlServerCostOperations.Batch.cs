@@ -32,7 +32,7 @@ public static partial class SqlServerCostOperations
         if (supplierName.Length != 0)
         {
             using (var read = new SqlCommand(
-                "SELECT TOP(1) id FROM dbo.suppliers WITH(UPDLOCK,HOLDLOCK) WHERE name=@name",
+                SqlServerSuppliers.FindByNameSql("id"),
                 conn, tx))
             {
                 read.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = supplierName;
@@ -43,7 +43,7 @@ public static partial class SqlServerCostOperations
             if (supplierId is null)
             {
                 using var create = new SqlCommand(
-                    "INSERT dbo.suppliers(name, note) OUTPUT inserted.id VALUES(@name, N'')", conn, tx);
+                    SqlServerSuppliers.InsertSql("inserted.id"), conn, tx);
                 create.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = supplierName;
                 supplierId = SqlInteger.RequireInt64(create.ExecuteScalar());
             }

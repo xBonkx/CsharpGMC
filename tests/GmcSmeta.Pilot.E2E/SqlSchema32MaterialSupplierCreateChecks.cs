@@ -50,6 +50,53 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
             enable.Parameters.Add("@fields", SqlDbType.NVarChar, 64).Value = SqlProcurementFieldCommand.FixtureKind;
             Check(enable.ExecuteNonQuery() == 2, "Missing supplier creation or procurement field adapter.");
         }
+        var newName = "Поставщик S01 " + Guid.NewGuid().ToString("N");
+        SqlMaterialSupplierCreateCommand Typed(string name) =>
+            SqlMaterialSupplierCreateCommand.CreateByName(nonce, basis.Item1, name, Guid.NewGuid(), owner);
+        long? DirectoryId(string name)
+        {
+            using var read = new SqlCommand("SELECT id FROM dbo.suppliers WHERE name=@name", conn);
+            read.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = name;
+            return read.ExecuteScalar() is { } value ? SqlInteger.RequireInt64(value) : null;
+        }
+        long? AssignedSupplierId()
+        {
+            using var read = new SqlCommand("SELECT supplier_id FROM dbo.procurement WHERE position_id=@position", conn);
+            read.Parameters.Add("@position", SqlDbType.BigInt).Value = position;
+            return read.ExecuteScalar() is { } value ? SqlInteger.RequireInt64(value) : null;
+        }
+        var typed = Typed("  " + newName + "  ");
+        var refusedName = newName + " refused";
+        var typedResult = Execute(typed);
+        var directoryId = DirectoryId(newName);
+        Check(SqlWriteReceipt.IsConfirmed(owner, typed.Intent, typedResult) && Confirmed(typed) &&
+            directoryId > 0 && AssignedSupplierId() == directoryId, "Typed name did not atomically create and assign.");
+        var createdId = CurrentId();
+        Check(SqlWriteReceipt.IsConfirmed(owner, typed.Intent, Execute(typed)) && CurrentId() == createdId &&
+            DirectoryId(newName) == directoryId, "A confirmed request did not reconcile the same IDs.");
+        var refused = Typed(refusedName);
+        Check(!SqlWriteReceipt.IsConfirmed(owner, refused.Intent, Execute(refused)) &&
+            DirectoryId(refusedName) is null && AssignedSupplierId() == directoryId,
+            "An absent-row conflict left a directory row or replaced the assignment.");
+        var typedUndo = typed.CreateInverse(owner, typedResult, Guid.NewGuid());
+        var typedUndone = Execute(typedUndo);
+        Check(SqlWriteReceipt.IsConfirmed(owner, typedUndo.Intent, typedUndone) && Confirmed(typedUndo) &&
+            CurrentId() is null && DirectoryId(newName) == directoryId, "Undo removed the retained directory identity.");
+        var typedRedo = typedUndo.CreateInverse(owner, typedUndone, Guid.NewGuid());
+        var typedRedone = Execute(typedRedo);
+        Check(SqlWriteReceipt.IsConfirmed(owner, typedRedo.Intent, typedRedone) && Confirmed(typedRedo) &&
+            AssignedSupplierId() == directoryId, "Redo did not use the protected supplier identity.");
+        var cleanup = typedRedo.CreateInverse(owner, typedRedone, Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(owner, cleanup.Intent, Execute(cleanup)) && CurrentId() is null,
+            "Typed fixture could not restore absent procurement.");
+        var reuse = Typed(newName);
+        var reused = Execute(reuse);
+        Check(SqlWriteReceipt.IsConfirmed(owner, reuse.Intent, reused) && Confirmed(reuse) &&
+            AssignedSupplierId() == directoryId, "Typed assignment did not reuse the existing native ID.");
+        var undoReuse = reuse.CreateInverse(owner, reused, Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(owner, undoReuse.Intent, Execute(undoReuse)) && CurrentId() is null,
+            "Reused fixture could not restore absent procurement.");
+
         var create = Create();
         var stale = Create();
         var result = Execute(create);
