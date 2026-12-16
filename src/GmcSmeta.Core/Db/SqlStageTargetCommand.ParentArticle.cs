@@ -61,15 +61,20 @@ internal sealed partial class SqlStageTargetCommand
             throw new SqlWriteDependencyException("Состав этапов или защищённые документы полного КП изменились.");
         // Percent is calculated on the full KP. The stage calculator owns
         // its own percent/pos mode; only sum, transport and PNR are shared.
-        var ids = article == SqlTotalsArticle.SmrPercent ? new[] { fullId } :
-            money.Stages.Select(s => s.Id).Append(fullId).Order().ToArray();
+        var ids = money.Stages.Where(s => EligibleParentShare(s, article)).Select(s => s.Id)
+            .Append(fullId).Order().ToArray();
         var tags = ReadContractMaterialTags(conn, tx, ids, token);
         var basis = SqlServerStages.ReadExactMaterialBasis(conn, tx, ids, token);
         var materials = Array.AsReadOnly(ids.Select(id =>
             new ParentArticleMaterial(id, basis[id].Amount, basis[id].Evidence)).ToArray());
         var digest = SqlActSignatureCommand.Digest(new
         {
-            articles.LegalOwner, articles.Locked, money, money.ParentPnr, money.ParentPercent, tags, materials
+            articles.LegalOwner, articles.Locked, money.Mode, Selected = articles.Value(article),
+            Stages = money.Stages.Select(s => new
+            {
+                s.Id, s.Rest, s.Locked, s.Form, s.Target, s.Mode,
+                Selected = EligibleParentShare(s, article) ? ParentStageValue(s, article) : null
+            }), tags, materials
         });
         return new(articles, money, tags, materials, digest);
     }
@@ -114,6 +119,42 @@ internal sealed partial class SqlStageTargetCommand
         before.PreservesIndependentParentMoney(after) && before.HasProtectedDocuments == after.HasProtectedDocuments &&
         before.Stages.SequenceEqual(after.Stages);
 
+    // Compare only the actual selected dependency, not an earlier unrelated
+    // article. The exact predecessor of unselected money is captured inside
+    // the group transaction and must survive the terminal proof.
+    private static bool SameParentSelection(ParentArticleOriginal before, ParentArticleOriginal current,
+        SqlTotalsArticle article)
+    {
+        if (before.Digest != current.Digest || !before.Articles.SameIdentity(current.Articles) ||
+            !before.Money.Mode.Equals(current.Money.Mode) ||
+            !before.Articles.Value(article).Equals(current.Articles.Value(article)) ||
+            before.Money.Stages.Count != current.Money.Stages.Count ||
+            !before.Tags.SequenceEqual(current.Tags) || !before.Materials.SequenceEqual(current.Materials))
+            return false;
+        for (var i = 0; i < before.Money.Stages.Count; i++)
+        {
+            var a = before.Money.Stages[i];
+            var b = current.Money.Stages[i];
+            if (a.Id != b.Id || a.Rest != b.Rest || a.Locked != b.Locked || a.Form != b.Form ||
+                !a.Target.Equals(b.Target) || !a.Mode.Equals(b.Mode) ||
+                EligibleParentShare(a, article) && !ParentStageValue(a, article).Equals(ParentStageValue(b, article)))
+                return false;
+        }
+        return true;
+    }
+
+    private static NativeMoney ProjectParentNative(NativeMoney current, long fullId,
+        SqlTotalsArticle article, IReadOnlyList<SqlWriteChange> changes)
+    {
+        var parent = changes.Single(c => c.Target.Id == fullId);
+        var planned = changes.Where(c => c.Target.Id != fullId).ToDictionary(c => c.Target.Id, c => c.Desired);
+        return SetParentSourceValue(current, article, parent.Desired) with
+        {
+            Stages = Array.AsReadOnly(current.Stages.Select(s => planned.TryGetValue(s.Id, out var after)
+                ? SetParentStageValue(s, article, after) : s).ToArray())
+        };
+    }
+
     // One concrete group operation behind the already admitted stage adapter.
     // It owns just the chosen parent scalar and its dependent native shares.
     private sealed class ParentArticlePlan
@@ -121,7 +162,6 @@ internal sealed partial class SqlStageTargetCommand
         private readonly ParentArticleOriginal original;
         private readonly SqlTotalsArticle article;
         private readonly SqlTotalsArticleCommand part;
-        private readonly NativeMoney expected;
         private readonly bool canonicalAfter;
         private ParentArticleOriginal? confirmed;
 
@@ -166,11 +206,6 @@ internal sealed partial class SqlStageTargetCommand
                 planned.Add(member.Id, after);
                 changes.Add(new(target, before, after));
             }
-            expected = SetParentSourceValue(original.Money, article, desired) with
-            {
-                Stages = Array.AsReadOnly(original.Money.Stages.Select(s => planned.TryGetValue(s.Id, out var after)
-                    ? SetParentStageValue(s, article, after) : s).ToArray())
-            };
             canonicalAfter = !parent.Expected.Equals(parent.Desired) &&
                 members.All(s => planned[s.Id].Equals(ProjectParentShare(desired, materials[fullId], materials[s.Id])));
             Intent = new(operation, session, FixtureKind, changes,
@@ -195,10 +230,9 @@ internal sealed partial class SqlStageTargetCommand
         {
             var fullId = original.Articles.ContractId;
             var current = ReadParentArticleOriginal(conn, tx, fullId, article, default);
-            if (current.Digest != original.Digest || !original.Articles.SameIdentity(current.Articles) ||
-                !SameParentNative(original.Money, current.Money) ||
-                !original.Tags.SequenceEqual(current.Tags) || !original.Materials.SequenceEqual(current.Materials))
+            if (!SameParentSelection(original, current, article))
                 throw new SqlWriteDependencyException("Исходные суммы или материалы полного КП изменились.");
+            var expected = ProjectParentNative(current.Money, fullId, article, intent.Changes);
             var written = part.ApplyParentArticlePart(conn, tx);
             WriteDependentShares(conn, tx, fullId, article, intent.Changes);
             if (recordTerminal)

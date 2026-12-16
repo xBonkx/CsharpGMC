@@ -178,7 +178,7 @@ public sealed class StageProportionalTerminalTests
     public void ParentArticleUsesCanonicalStageShare(double? native, int materials, int stageMaterials, double expected)
     {
         Assert.Equal(SqlWriteValue.From(expected), SqlStageTargetCommand.ProjectParentShare(
-            SqlWriteValue.From(native is double number ? number : null), materials, stageMaterials));
+            SqlWriteValue.From(native.HasValue ? (object)native.Value : null), materials, stageMaterials));
     }
 
     [Fact]
@@ -199,6 +199,9 @@ public sealed class StageProportionalTerminalTests
         Assert.Contains("protectWholeGroup: true", source);
         Assert.Contains("ReadExactMaterialBasis(conn, tx, ids, token)", source);
         Assert.Contains("!current.Materials.SequenceEqual(after.Materials)", apply);
+        Assert.Contains("SameParentSelection(original, current, article)", apply);
+        Assert.Contains("ProjectParentNative(current.Money, fullId, article, intent.Changes)", apply);
+        Assert.DoesNotContain("SameParentNative(original.Money, current.Money)", apply);
         Assert.Contains("stage.Target.Value is null && (stage.Rest || !stage.Locked)", source);
         Assert.Contains("!c.Expected.Equals(c.Desired)).Chunk(128)", source);
         Assert.Contains("inverse.Changes", source);

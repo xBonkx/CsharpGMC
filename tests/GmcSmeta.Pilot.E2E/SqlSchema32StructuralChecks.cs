@@ -694,6 +694,22 @@ internal static class SqlSchema32StructuralChecks
             throw new Exception("Proportional stage PNR admitted as independent.");
         }
         catch(SqlWriteDependencyException) { }
+        var percentParentBasis=Await(SqlStageTargetCommand.CaptureOwnedParentMoneyAsync(cs,nonce,
+            stages[0].Full,SqlTotalsArticle.SmrPercent));
+        var parentPercent=SqlStageTargetCommand.CreateParentArticleOwnedSchema32(nonce,percentParentBasis,
+            percentParentBasis.Articles,SqlTotalsArticle.SmrPercent,35m,Guid.NewGuid(),session);
+        var parentPercentAck=Applied(parentPercent.Intent,parentPercent);
+        var percentParentAfter=Await(SqlStageTargetCommand.CaptureOwnedParentMoneyAsync(cs,nonce,
+            stages[0].Full,SqlTotalsArticle.SmrPercent));
+        Check(parentPercentAck.Receipt?.Changes.Count==1 &&
+            percentParentAfter.Articles.Value(SqlTotalsArticle.SmrPercent).Equals(SqlWriteValue.From(35d)) &&
+            percentParentAfter.Money.Stages.SequenceEqual(percentParentBasis.Money.Stages),
+            "Parent percent incorrectly overwrote the stage's own calculation.");
+        var percentUndo=parentPercent.CreateInverse(session,parentPercentAck,Guid.NewGuid());
+        Applied(percentUndo.Intent,percentUndo);
+        Check(Await(SqlStageTargetCommand.CaptureOwnedParentMoneyAsync(cs,nonce,
+            stages[0].Full,SqlTotalsArticle.SmrPercent)).Digest==percentParentBasis.Digest,
+            "Parent percent inverse did not restore native source.");
         var targetBasis=StageTargetBasis(0);
         Check(targetBasis.Money.Mode.Equals(SqlWriteValue.From("percent")) &&
             targetBasis.ParentSmr==100m && targetBasis.ParentTransport==14m,"Incorrect prospective stage parent money.");
@@ -1478,6 +1494,26 @@ internal static class SqlSchema32StructuralChecks
             Applied(parentReset.Intent,parentReset);
             Check(ParentArticleBasis(article).Digest==parentOriginal.Digest,"Parent article reset did not restore native group.");
         }
+        // A prior independent PNR commit must not invalidate an already
+        // displayed transport input or be overwritten by its own inverse.
+        var sourcePnr=ParentArticleBasis(SqlTotalsArticle.PnrAmount);
+        var sourceTransport=ParentArticleBasis(SqlTotalsArticle.TransportAmount);
+        var pendingTransport=ParentArticle(SqlTotalsArticle.TransportAmount,50m,session);
+        var peerPnr=ParentArticle(SqlTotalsArticle.PnrAmount,20m,peer);
+        var peerPnrAck=Applied(peerPnr.Intent,peerPnr);
+        var peerPnrAfter=ParentArticleBasis(SqlTotalsArticle.PnrAmount);
+        var pendingTransportAck=Applied(pendingTransport.Intent,pendingTransport);
+        Check(ParentArticleBasis(SqlTotalsArticle.PnrAmount).Digest==peerPnrAfter.Digest,
+            "Independent PNR changed during a transport article save.");
+        var transportUndo=pendingTransport.CreateInverse(session,pendingTransportAck,Guid.NewGuid());
+        Applied(transportUndo.Intent,transportUndo);
+        Check(ParentArticleBasis(SqlTotalsArticle.PnrAmount).Digest==peerPnrAfter.Digest &&
+            ParentArticleBasis(SqlTotalsArticle.TransportAmount).Digest==sourceTransport.Digest,
+            "Own transport inverse overwrote another user's PNR.");
+        var peerPnrUndo=peerPnr.CreateInverse(peer,peerPnrAck,Guid.NewGuid());
+        Applied(peerPnrUndo.Intent,peerPnrUndo);
+        Check(ParentArticleBasis(SqlTotalsArticle.PnrAmount).Digest==sourcePnr.Digest,
+            "Peer PNR inverse did not restore source.");
         var parentFaultBasis=ParentArticleBasis(SqlTotalsArticle.TransportAmount);
         var parentFault=ParentArticle(SqlTotalsArticle.TransportAmount,50m,session);
         var parentPrepared=SqlWriteExecutor.Prepare(parentFault.Intent,parentFault);
