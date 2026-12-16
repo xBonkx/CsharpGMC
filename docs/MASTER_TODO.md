@@ -1,3 +1,5 @@
+16.12.2026 — S-01 R03 (№ 000) PARTIAL: восстановлена компиляция проекта xUnit (`CS0103` в тесте копии доппозиции), 73/73 адресных теста. Продуктовый код и статус не менялись. [Доказательства](S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026 — R25.05 (№ 015) PARTIAL / RELEASED: [0a142c2e](https://github.com/xBonkx/CsharpGMC/commit/0a142c2e59eca7bc64bc8b2cd5853709fbfc3e8d) — существующий SupplierTransition подключен к явно выбранному подмножеству независимых корней одной группы поставщика; состав обеих групп проверяется, DML и Undo сохранены. Разные ключи/группы и зависимые маршруты остаются открыты; 20 static, 741 JS model, 3/3 main blobs; SDK/xUnit/SQL/WPF не выполнены. Claim снят, №000 не затронут. [Доказательства](S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026 — S-01 R03 (№ 000) PARTIAL: [aff0cef8](https://github.com/xBonkx/CsharpGMC/commit/aff0cef890e78a42f6078272a84bf9d9a569e0a4) — допуск независимого edit/move особой формы с gross adjustment и дочерним этапом без новых DML или SQL round trips. Статус и счётчики не изменены. [Доказательства](S1_REMAINING_STEPS_20261214.md).
