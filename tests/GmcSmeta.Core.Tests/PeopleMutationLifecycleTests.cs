@@ -103,7 +103,7 @@ public sealed class PeopleMutationLifecycleTests
         if(scenario!="missing")
             table.Rows.Add(scenario=="new-is-old-id" ? 12L : scenario=="zero-id" ? 0L : 31L,
                 scenario=="changed-native-key" ? "петров петр" : "Петров Пётр",scenario!="inactive");
-        if(scenario=="duplicate") table.Rows.Add(32L,"Петров Петр",true);
+        if(scenario=="duplicate") table.Rows.Add(32L,"Петров Пётр",true);
         table.Rows.Add(99L,"Сидоров Сидор",false);
         var expected=new Dictionary<string,(long? Id,string? NativeText)>(StringComparer.Ordinal)
         {
