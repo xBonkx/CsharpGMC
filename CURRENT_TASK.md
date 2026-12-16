@@ -1,3 +1,5 @@
+16.12.2026 — IN PROGRESS / CLAIM: S01-STRICT-META-REV (прямая команда владельца) — codex/s01-test-minimum; src/GmcSmeta.Core/Db/SqlStrictMetaRevGuard.cs, src/GmcSmeta.App/StartupEntryPoint.cs, tests/GmcSmeta.Core.Tests/SqlStrictMetaRevGuardTests.cs, tests/GmcSmeta.Pilot.E2E/SqlStrictMetaRevChecks.cs и Program.cs, Start-S01Test.ps1; строгий opt-in только owned test, блокировка до SQL, адресные unit/live проверки. Без релиза/рабочей БД.
+
 16.12.2026 — IN PROGRESS / CLAIM: S01 минимальная тестовая сборка — codex/s01-test-minimum; область: tests/GmcSmeta.Pilot.E2E/SqlConcurrencyBaselineChecks.cs (безопасная диагностика места отказа), tools/sql-concurrency/Start-S01Test.ps1 и Invoke-Baseline.ps1 (явная версия LocalDB ≥13; найден выбор SQL 2012 по PATH), документация и отдельная локальная установка. Только synthetic owned LocalDB, без релиза/рабочей БД; R66 не закрывается.
 
 16.12.2026 — S-01 R08 (№ 005) PARTIAL: обновлены проверки повторного чтения КС и открытия выбранного документа, 43/43 адресных xUnit. Код приложения и статус не менялись. [Доказательства](docs/S1_REMAINING_STEPS_20261214.md).
