@@ -88,7 +88,8 @@ internal static class SqlSchema32FinancialFieldsChecks
         var legacyHistory=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
             (conn,tx,ct)=>SqlServerProcurement.MovementsForPosition(conn,contract,id,ct,tx),default)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
-        Check(history.SequenceEqual(legacyHistory),"Batched movement history differs from shared standalone reader.");
+        Check(history.Rows.SequenceEqual(legacyHistory),"Batched movement history differs from shared standalone reader.");
+        Check(history.Cursor.IsCompletedContinuationOf(screen.Cursor),"Movement history lost snapshot continuity.");
         Refuse<SqlWriteDependencyException>(()=>SqlServerProcurement.ReadMovementHistoryOwnedSchema32Async(
             cs,nonce,contract,historyRow with { Qty=historyRow.Qty+1m },screen.Cursor)
             .WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult());
