@@ -2,13 +2,7 @@ name: S-01 strict test build (not a release)
 
 on:
   workflow_dispatch:
-  # Only changes to this test workflow itself trigger CI automatically.
-  # Normal application commits do not consume the Actions quota.
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s01-strict-test.yml'
-      - 'tools/sql-concurrency/Start-S01Test.ps1'
+  # Explicit owner command only: never publish an archive on push.
 
 permissions:
   contents: read
