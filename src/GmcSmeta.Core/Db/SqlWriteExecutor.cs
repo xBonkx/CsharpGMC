@@ -149,6 +149,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(summarySupplier.ApplyAndRecordOwnedSummarySupplier(conn, tx, intent)), false);
             if (adapter is SqlServerProcurement.OwnedSheetInvoiceWrite invoice)
                 return (SqlWriteJournalResult.Recorded(invoice.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerProcurement.OwnedExtraDelete deletion)
+                return (SqlWriteJournalResult.Recorded(deletion.ApplyAndRecord(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (adapter is SqlProcurementFieldCommand procurement)
@@ -157,8 +159,6 @@ public static class SqlWriteExecutor
                 mixedProcurement.VerifyTerminalOwnedProcurement(conn, tx);
             if (adapter is SqlSchema32NoteCommand { IsMaterialNote: true } materialNote)
                 materialNote.VerifyTerminalMaterialNote(conn, tx, receipt);
-            if (adapter is SqlServerProcurement.OwnedExtraDelete deletion)
-                deletion.VerifyTerminalDeletion(conn, tx);
             return (SqlWriteJournalResult.Recorded(receipt), false);
         }, reconciling: false, requiredKinds: (adapter as SqlMixedCellWriteCommand)?.RequiredKinds,
             schema32FixtureNonce: prepared.FixtureNonce);

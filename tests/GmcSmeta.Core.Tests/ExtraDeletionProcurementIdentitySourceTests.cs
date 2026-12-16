@@ -32,14 +32,16 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relativePath));
         var replay = source.IndexOf("if (prior.State != SqlWriteJournalState.NotRecorded)", StringComparison.Ordinal);
-        var record = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
-        var check = source.IndexOf("deletion.VerifyTerminalDeletion(conn, tx)", StringComparison.Ordinal);
-        var success = source.IndexOf("return (SqlWriteJournalResult.Recorded(receipt), false)", StringComparison.Ordinal);
-        Assert.True(replay >= 0 && record > replay && check > record && success > check);
+        var dispatch = source.IndexOf("deletion.ApplyAndRecord(conn, tx, intent)", StringComparison.Ordinal);
+        var fallback = source.IndexOf("var receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        Assert.True(replay >= 0 && dispatch > replay && fallback > dispatch);
 
         var deletion = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraDelete.cs"));
-        Assert.Contains("internal void VerifyTerminalDeletion(", deletion);
-        var proof = deletion[deletion.IndexOf("internal void VerifyTerminalDeletion(", StringComparison.Ordinal)..
+        var execute = deletion.IndexOf("internal SqlWriteReceipt ApplyAndRecord(", StringComparison.Ordinal);
+        var record = deletion.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        var check = deletion.IndexOf("VerifyTerminalDeletion(conn, tx, excluded, survivorAmounts)", StringComparison.Ordinal);
+        Assert.True(execute >= 0 && record > execute && check > record);
+        var proof = deletion[deletion.IndexOf("private void VerifyTerminalDeletion(", StringComparison.Ordinal)..
             deletion.IndexOf("internal bool CaptureConfirmedAbsence(", StringComparison.Ordinal)];
         Assert.Contains("ReadIndependentExtraDeleteOwner(", proof);
         Assert.Contains("SequenceEqual(expectedOrders)", proof);
@@ -51,7 +53,7 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains("positions && !reader.IsDBNull(reader.GetOrdinal(\"stage_src\"))", deletion);
         Assert.Contains("ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner", proof);
         var apply = deletion[deletion.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)..
-            deletion.IndexOf("internal void VerifyTerminalDeletion(", StringComparison.Ordinal)];
+            deletion.IndexOf("private void VerifyTerminalDeletion(", StringComparison.Ordinal)];
         Assert.Contains("ReadIndependentExtraDeleteOwner(conn, tx, contract, default) != owner", apply);
         Assert.Contains("new(SqlWriteEntity.Contract, identity.ContractId, \"stage_sum\"), owner.StageTarget", deletion);
         Assert.Contains("!MatchesSignedHistory(conn, tx, contract)", apply);
@@ -70,7 +72,7 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains("a.signed<>0 OR c.kind=N'kp'", general);
         Assert.DoesNotContain("c.stage_of IS NULL OR c.stage_sum IS NULL", extra);
         Assert.DoesNotContain("a.signed<>0 OR c.kind=N'kp'", extra);
-        Assert.Contains(",c.stage_sum ", extra);
+        Assert.Contains(",c.stage_sum,CONVERT(bit", extra);
         Assert.Contains("AND c.locked=0", extra);
         Assert.Contains("WHERE a.contract_id=c.id AND a.signed<>0) THEN 1 ELSE 0 END) AS has_signed_acts", extra);
         Assert.Contains("al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0)", general);
@@ -83,6 +85,21 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Equal(general[general.IndexOf(graph, StringComparison.Ordinal)..]
                 .Replace("a.contract_id<>c.id OR a.signed<>0", "a.contract_id<>c.id", StringComparison.Ordinal),
             extra[extra.IndexOf(graph, StringComparison.Ordinal)..]);
+    }
+
+    [Fact]
+    public void TerminalDeletionBindsNativeAmountsOfRetainedSiblings()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "GmcSmeta.Core", "Db", "SqlServerProcurement.OwnedExtraDelete.cs");
+        var source = File.ReadAllText(path);
+        Assert.Contains("p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost", source);
+        Assert.Contains("extra-delete-survivor-amounts-v1", source);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(reader.GetDouble(field))", source);
+        var apply = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var terminal = source.IndexOf("private void VerifyTerminalDeletion(", StringComparison.Ordinal);
+        Assert.Contains("excluded, out var survivorAmounts", source[apply..terminal]);
+        Assert.Contains("string.Equals(survivorAmounts, actualSurvivorAmounts, StringComparison.Ordinal)", source[terminal..]);
     }
 
     [Fact]
