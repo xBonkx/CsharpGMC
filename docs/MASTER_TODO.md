@@ -1,3 +1,5 @@
+16.12.2026 — S-01 R03 (№ 000) PARTIAL: [PR #225 / 9d2f3620](https://github.com/xBonkx/CsharpGMC/pull/225) — edit/move с сохранёнными initial net/optional deductions/opening, исходный SQL core без изменений. Прямые stage_src зависимости остаются. Статус и счётчики не изменены. [Доказательства](S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026 — R59.07 (№ 041) PARTIAL / RELEASED: [315df302](https://github.com/xBonkx/CsharpGMC/commit/315df3021a68c81847cf45c021aeeb64a6db5c70) — полный fallback КП защищает живой редактор, отказ публикации не очищает квитанцию и не возобновляет очередь; прежние selection/viewport, SQL/FIFO/Undo сохранены. 12/12 static, 7/7 main blobs; SDK/xUnit/SQL/WPF не выполнены. Остаток — КС и сквозная проверка всех owners; статус и счётчики не изменены, №000 не затронут, claim снят. [Доказательства](S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026 — S-01 R03 (№ 000) PARTIAL: восстановлена компиляция проекта xUnit (`CS0103` в тесте копии доппозиции), 73/73 адресных теста. Продуктовый код и статус не менялись. [Доказательства](S1_REMAINING_STEPS_20261214.md).
