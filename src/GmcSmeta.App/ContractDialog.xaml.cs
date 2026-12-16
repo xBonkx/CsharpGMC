@@ -308,7 +308,9 @@ public partial class ContractDialog : Window
     private static long? SelectedId(ComboBox combo) =>
         combo.SelectedItem is IdItem item ? item.Id : null;
 
-    private decimal? VatValue()
+    internal long? SelectedCompanyId => SelectedId(CompanyCombo);
+
+    internal decimal? VatValue()
     {
         var text = VatBox.Text.Trim().Replace(',', '.');
         return decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out var value)

@@ -8,7 +8,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private bool _scopedContractHeaderOpening;
-    private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string VatText)? _scopedContractHeaderDraft;
+    private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string? VatText, long? BasisCompany, long BasisVatBits)? _scopedContractHeaderDraft;
 
     private bool ScopedContractHeaderCurrent(EstimateDocument snapshot) =>
         _scopedReadNonce is not null && !snapshot.Locked &&
@@ -67,20 +67,38 @@ public partial class EstimateView
             // an implicit assignment by the dialog's new-document default.
             if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;
             dialog.KindCombo.IsEnabled = dialog.TagCombo.IsEnabled = false;
-            dialog.NumberBox.IsReadOnly = dialog.DateBox.IsReadOnly = dialog.VatBox.IsReadOnly = true;
+            dialog.NumberBox.IsReadOnly = dialog.DateBox.IsReadOnly = true;
+            var initialVatText = dialog.VatBox.Text;
+            var initialVatValue = dialog.VatValue();
+            dialog.CompanyCombo.SelectionChanged += (_, _) =>
+            {
+                var sameCompany = dialog.SelectedCompanyId == info.CompanyId;
+                dialog.VatBox.IsReadOnly = !sameCompany;
+                if (sameCompany) dialog.VatBox.Text = initialVatText;
+            };
             if (_scopedContractHeaderDraft is { } draft && draft.Connection == connection &&
                 draft.Nonce == nonce && draft.Session == session && draft.Id == id)
             {
                 dialog.NameBox.Text = draft.Name;
                 dialog.NoteBox.Text = draft.Note;
-                if (!dialog.RestoreScopedCompanyDraft(draft.CompanyId, draft.VatText))
-                    dialog.VatHint.Text = "Организация из черновика больше недоступна. Выберите организацию заново.";
+                if (draft.VatText is { } vatText)
+                {
+                    if (draft.BasisCompany != info.CompanyId || draft.BasisVatBits != BitConverter.DoubleToInt64Bits(info.VatRate))
+                        dialog.VatHint.Text = $"Организация или НДС изменились. НДС из черновика: {vatText}. Проверьте и введите нужную ставку.";
+                    else if (!dialog.RestoreScopedCompanyDraft(draft.CompanyId, vatText))
+                        dialog.VatHint.Text = "Организация из черновика больше недоступна. Выберите организацию заново.";
+                }
             }
             if (dialog.ShowDialog() != true || dialog.Result is not { } value) return;
-            _scopedContractHeaderDraft = (connection, nonce, session, id, value.Name, value.Note, value.CompanyId, dialog.VatBox.Text);
+            var changedCompany = value.CompanyId != info.CompanyId;
+            var changedVat = value.VatRate != initialVatValue;
+            // Do not write the rounded display of an untouched native FLOAT, including a name/note retry.
+            var submittedVat = changedCompany || changedVat ? value.VatRate : null;
+            _scopedContractHeaderDraft = (connection, nonce, session, id, value.Name, value.Note, value.CompanyId,
+                changedCompany || changedVat ? dialog.VatBox.Text : null, info.CompanyId, BitConverter.DoubleToInt64Bits(info.VatRate));
             if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
             var command = ContractHeaderCommand.Create(nonce, basis, new(Number: info.Number, Date: info.Date,
-                Name: value.Name, CompanyId: value.CompanyId, VatRate: value.CompanyId != info.CompanyId ? value.VatRate : null,
+                Name: value.Name, CompanyId: value.CompanyId, VatRate: submittedVat,
                 Note: value.Note, Form: info.Form), Guid.NewGuid(), session);
             if (command is null) { _scopedContractHeaderDraft = null; return; }
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),

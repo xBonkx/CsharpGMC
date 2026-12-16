@@ -35,6 +35,63 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Null(Assert.Single(inverse.Intent.Changes).Desired.Value);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(17.347125)]
+    [InlineData(100)]
+    public void Direct_vat_writes_one_native_field_without_directory_and_undo_restores_exact_bits(double rate)
+    {
+        var native = Math.BitIncrement(20d);
+        var original = Original(" КП ") with { Identity = Original().Identity with { CompanyId = 2L, VatRate = native } };
+        var command = Create(original, new(Name: "КП", CompanyId: 2L, VatRate: (decimal)rate))!;
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal("vat_rate", change.Target.Field);
+        Assert.Equal(SqlWriteValue.From(native), change.Expected);
+        Assert.Equal(SqlWriteValue.From(rate), change.Desired);
+        var receipt = new SqlWriteReceipt(command.Intent, [new(change.Target, change.Expected, change.Desired)]);
+        Assert.True(command.MatchesReadback(original with { Identity = original.Identity with { VatRate = rate } }, receipt));
+        Assert.False(command.MatchesReadback(original with { Identity = original.Identity with { VatRate = rate, CompanyId = 3L } }, receipt));
+        var inverse = command.CreateInverse(command.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.Equal(SqlWriteValue.From(native), Assert.Single(inverse.Intent.Changes).Desired);
+    }
+
+    [Fact]
+    public void Direct_vat_keeps_existing_bounds_and_noop()
+    {
+        Assert.Null(Create(Original(), new(Name: "КП", VatRate: 20m)));
+        Assert.Throws<ArgumentException>(() => Create(Original(), new(Name: "КП", VatRate: -0.01m)));
+        Assert.Throws<ArgumentException>(() => Create(Original(), new(Name: "КП", VatRate: 100.01m)));
+    }
+
+    [Theory]
+    [InlineData(false, 720, 720, 120, 144)]
+    [InlineData(true, 864, 900, 144, 180)]
+    public void Direct_vat_keeps_existing_gross_or_net_calculation(bool vatTop, int oldTotal, int newTotal,
+        int oldVat, int newVat)
+    {
+        using var table = new System.Data.DataTable();
+        table.Columns.Add("key", typeof(string));
+        table.Columns.Add("rules", typeof(string));
+        table.Rows.Add("qa", vatTop ? "{\"vat_top\":true}" : "{}");
+        using var reader = table.CreateDataReader();
+        var rules = TagRules.Read(reader);
+        var owner = Original() with { Identity = Original().Identity with { Form = "qa" } };
+        var command = Create(owner, new(Name: "КП", Form: "qa", VatRate: 25m))!;
+        var change = Assert.Single(command.Intent.Changes);
+        ContractTotals Calculate(decimal rate) => Totals.CalculateOne(rules,
+            new(10, "kp", "qa", rate, "sum", 80m, 0m, 30m, 10m),
+            [new(1, 0m)], [new(1, 2m, 300m, 0m, false, false)], 1);
+        var before = Calculate((decimal)(double)change.Expected.Value!);
+        var after = Calculate((decimal)(double)change.Desired.Value!);
+        Assert.Equal(720m, before.Net);
+        Assert.Equal(before.Net, after.Net);
+        Assert.Equal((decimal)oldTotal, before.Total);
+        Assert.Equal((decimal)newTotal, after.Total);
+        Assert.Equal((decimal)oldVat, before.Vat);
+        Assert.Equal((decimal)newVat, after.Vat);
+    }
+
     [Fact]
     public void Company_change_uses_native_vat_without_explicit_value_and_clear_uses_displayed_override()
     {
@@ -60,11 +117,16 @@ public sealed class SqlContractHeaderCommandTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, path));
         Assert.Contains("includeCompanies: true", source);
-        Assert.Contains("dialog.RestoreScopedCompanyDraft(draft.CompanyId, draft.VatText)", source);
-        Assert.Contains("value.Note, value.CompanyId, dialog.VatBox.Text", source);
+        Assert.Contains("dialog.RestoreScopedCompanyDraft(draft.CompanyId, vatText)", source);
+        Assert.Contains("changedCompany || changedVat ? dialog.VatBox.Text : null", source);
         Assert.Contains("if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;", source);
         Assert.DoesNotContain("dialog.CompanyCombo.IsEnabled = ", source);
-        Assert.Contains("CompanyId: value.CompanyId, VatRate: value.CompanyId != info.CompanyId ? value.VatRate : null", source);
+        Assert.Contains("dialog.VatBox.IsReadOnly = !sameCompany;", source);
+        Assert.Contains("if (sameCompany) dialog.VatBox.Text = initialVatText;", source);
+        Assert.Contains("draft.BasisCompany != info.CompanyId || draft.BasisVatBits != BitConverter.DoubleToInt64Bits(info.VatRate)", source);
+        Assert.Contains("var changedVat = value.VatRate != initialVatValue;", source);
+        Assert.Contains("var submittedVat = changedCompany || changedVat ? value.VatRate : null;", source);
+        Assert.Contains("CompanyId: value.CompanyId, VatRate: submittedVat", source);
     }
 
     [Fact]

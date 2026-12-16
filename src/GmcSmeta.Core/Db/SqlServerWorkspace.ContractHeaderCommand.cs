@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Db;
 public static partial class SqlServerWorkspace
 {
     // One opt-in properties shape: existing independent, unsigned parent KP.
-    // Agreement, finance, form, and stage mutations remain outside this owner.
+    // Agreement, other financial fields, form, and stage mutations remain outside this owner.
     internal sealed class SqlContractHeaderCommand : ISqlWriteAdapter
     {
         internal const string FixtureKind = "fixture32_contract_header";
@@ -63,9 +63,8 @@ public static partial class SqlServerWorkspace
             if (input.Kind != "kp" || input.BaseContractId.HasValue || input.AgreementId.HasValue ||
                 !string.IsNullOrEmpty(input.AnnexNumber) || input.Number != owner.Number ||
                 input.Date != owner.Date ||
-                input.CompanyId == owner.CompanyId && input.VatRate is decimal vat && (double)vat != owner.VatRate ||
                 input.Form != (owner.Form ?? ""))
-                throw new SqlWriteDependencyException("Для этого режима доступны название, организация и примечание КП.");
+                throw new SqlWriteDependencyException("Для этого режима доступны название, организация, НДС и примечание КП.");
             var value = NormalizeContractProperties(basis.Id, input);
             var changes = new List<SqlWriteChange>(4);
             NativeCompany? selected = null;
@@ -83,13 +82,20 @@ public static partial class SqlServerWorkspace
                 if (value.CompanyId is long company)
                     selected = basis.Companies.SingleOrDefault(c => c.Display.Id == company) ??
                         throw new SqlWriteDependencyException("Выбранная организация отсутствует в исходном справочнике.");
-                var nextVat = ResolveContractCompanyVat(owner.CompanyId, value.CompanyId, owner.VatRate,
-                    value.VatRate, _ => selected?.Vat);
                 changes.Add(new(Target(basis.Id, "company_id"), SqlWriteValue.From(owner.CompanyId),
                     SqlWriteValue.From(value.CompanyId)));
+            }
+            if (value.CompanyId != owner.CompanyId || value.VatRate.HasValue)
+            {
+                var nextVat = ResolveContractCompanyVat(owner.CompanyId, value.CompanyId, owner.VatRate,
+                    value.VatRate, _ => selected?.Vat);
                 if (BitConverter.DoubleToInt64Bits(nextVat) != BitConverter.DoubleToInt64Bits(owner.VatRate))
+                {
+                    if (value.CompanyId == owner.CompanyId && changes.Count != 0)
+                        throw new SqlWriteDependencyException("Ручной НДС КП сохраняется отдельно от других реквизитов.");
                     changes.Add(new(Target(basis.Id, "vat_rate"), SqlWriteValue.From(owner.VatRate),
                         SqlWriteValue.From(nextVat)));
+                }
             }
             return changes.Count == 0 ? null : new(nonce, basis, operation, session, changes, selected);
         }
