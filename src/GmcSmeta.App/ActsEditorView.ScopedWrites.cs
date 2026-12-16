@@ -393,9 +393,14 @@ public partial class ActsEditorView
                     throw new InvalidOperationException("Появился новый ввод или изменился контекст; объём доппозиции не отправлен.");
                 var formulaCommand=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
                     Guid.NewGuid(),_scopedSession,[new(row.PositionId,parsed.Quantity,parsed.Formula,false)],Guid.NewGuid());
-                // Structural changes require the separate deletion admission;
-                // special-form positive quantities still use the full graph.
-                if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))
+                // An adjusted positional special form already owns the exact
+                // terminal quantity/SMR/DS graph. Allow its zero-input plan,
+                // without granting the narrow menu/delete or add capability.
+                var adjustedPositionalZero=parsed.Quantity<=0.000001m &&
+                    graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null,
+                        Header.Identity.SmrMode:"pos",Header.Identity.GrossAdjustmentCents:not 0L,
+                        HasManualFinancialSettings:false,AllowExtraFinancialMetadata:false,AllowChildStage:false};
+                if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row) && !adjustedPositionalZero)
                     throw new InvalidOperationException("Удаление доппозиции в этой финансовой форме пока недоступно.");
                 await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),row.Name+": "+input);
                 return;
