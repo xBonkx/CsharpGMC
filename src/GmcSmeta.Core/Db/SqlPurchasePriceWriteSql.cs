@@ -56,10 +56,10 @@ internal static class SqlPurchasePriceWriteSql
             terminalGroup?.Mode == SqlCostGroupMode.EstimateCatalog && edits[0].Original.Identity.Schema32Fixture;
         if (terminalGroup is not null && (!logicalKey ||
             !markup && !estimatePriceLike && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
-            !(field == SqlPositionNumericField.WorkCost && terminalGroup.IsOwnedSummarySupplierWorkCost)))
+            !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
         if (recordTerminalGroup && !estimatePriceLike && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
-            !(field == SqlPositionNumericField.WorkCost && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
+            !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
             throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
             "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";

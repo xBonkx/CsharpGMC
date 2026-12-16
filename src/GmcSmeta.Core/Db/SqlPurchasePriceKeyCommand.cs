@@ -204,6 +204,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             null, null, null, nonce, requireInEstimate: true, materialFact: fact);
     }
 
+    // Historical route name used by the executor and the Summary reconciliation.
+    // The same owned supplier monetary proof now also covers direct WorkSell.
     internal bool IsOwnedSummarySupplierWorkCost => displayGroup?.IsOwnedSummarySupplierWorkCost == true;
 
     internal bool MatchesSummarySupplierWorkCostReadback(SqlConnection conn, SqlTransaction tx,
@@ -213,8 +215,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         try
         {
             displayGroup!.RequireCurrent(conn, tx);
-            var cells = ReadCurrentSummarySupplierWorkCosts(conn, tx, token)
-                .ToDictionary(row => (row.PositionId, "work_cost"), SqlScopedNumericCell.From);
+            var cells = ReadCurrentSummarySupplierWork(conn, tx, token)
+                .ToDictionary(row => (row.PositionId, SqlPositionNumericPolicy.Column(row.Field)), SqlScopedNumericCell.From);
             return MatchesOwnedReadback(receipt, cells);
         }
         catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
@@ -223,11 +225,11 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         }
     }
 
-    private IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSummarySupplierWorkCosts(
+    private IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSummarySupplierWork(
         SqlConnection conn, SqlTransaction tx, CancellationToken token = default) =>
-        SqlPlainPositionRead.ReadSummarySupplierWorkCosts(conn, tx,
+        SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,
             originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray(),
-            token, new SqlFeedProjectionBudget());
+            token, new SqlFeedProjectionBudget(), Field);
 
     internal bool HasMaterialFactMarkupDependency => Intent.Expectations.Any(e =>
         e.Target.Entity == SqlWriteEntity.Procurement && e.Target.Field == "cost_price");
@@ -405,6 +407,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (originals.Any(o => o.Identity.ComponentNumeric) &&
             (fixtureNonce is null || displayGroup is not null && field != SqlPositionNumericField.PurchasePrice))
             throw new SqlWriteDependencyException("Component numeric writes require owned material scope.");
+        if (markupPercent is not null && displayGroup?.IsOwnedSummarySupplierWorkCost == true)
+            throw new SqlWriteDependencyException("Supplier group markup requires separate native cost proof.");
         requireInEstimate |= originals.Any(o => o.Identity.ComponentNumeric);
         var column = SqlPositionNumericPolicy.Column(field);
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
@@ -429,7 +433,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (requireInEstimate && hasFormula)
             dependencies = dependencies.Concat(originals.Select(o => new SqlWriteExpectation(Target(o, "out_of_kp"), SqlWriteValue.From(false))));
         if (displayGroup is not null) dependencies = dependencies.Append(displayGroup.Evidence);
-        if (displayGroup?.RequiresUnsigned == true)
+        if (displayGroup?.RequiresUnsigned == true && !SqlPositionNumericPolicy.RequiresUnsigned(field))
             dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, displayGroup.ContractId, "locked"),
                 SqlWriteValue.From(false)));
         if (markupPercent is not null)
@@ -537,7 +541,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) =>
         IsOwnedSummarySupplierWorkCost
-            ? throw new InvalidOperationException("Exact scoped supplier WorkCost requires terminal journal proof.")
+            ? throw new InvalidOperationException("Exact scoped supplier work scalar requires terminal journal proof.")
             : RequiresOwnedEstimatePriceLikeJournalProof
                 ? throw new InvalidOperationException("Exact scoped estimate price transfer requires terminal journal proof.")
                 : ApplyCore(connection, transaction, intent, record: false);
@@ -545,7 +549,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecordOwnedSummarySupplier(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         if (!IsOwnedSummarySupplierWorkCost)
-            throw new InvalidOperationException("Exact scoped supplier WorkCost group required.");
+            throw new InvalidOperationException("Exact scoped supplier work scalar group required.");
         return ApplyCore(connection, transaction, intent, record: true);
     }
 
@@ -565,7 +569,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var targets = originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray();
         IReadOnlyList<SqlPurchasePriceOriginal> current = HasMaterialFactMarkupDependency
             ? [ReadCurrentMaterialFactMarkup(connection, transaction).Sale]
-            : IsOwnedSummarySupplierWorkCost ? ReadCurrentSummarySupplierWorkCosts(connection, transaction)
+            : IsOwnedSummarySupplierWorkCost ? ReadCurrentSummarySupplierWork(connection, transaction)
             : FixtureNonce is not null
             ? SqlPurchasePriceOriginal.ReadCurrentSchema32(connection, transaction, targets, Field,
                 requireInEstimate: RequiresInEstimate, includeMarkupCost: markup,
