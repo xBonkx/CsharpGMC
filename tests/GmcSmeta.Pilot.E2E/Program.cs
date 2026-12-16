@@ -19,6 +19,7 @@ internal static class Program
         if (args is ["--s01-strict-read-case"]) return SqlStrictOwnedReadChecks.Run(strictCase: true);
         if (args is ["--s01-strict-note-case"]) return SqlStrictOwnedNoteChecks.Run();
         if (args is ["--s01-strict-extended-read-case"]) return SqlStrictOwnedExtendedReadChecks.Run();
+        if (args is ["--s01-strict-extended-write-case"]) return SqlStrictOwnedExtendedWriteChecks.Run();
         if (args is ["--s01-strict-guard-control"]) return SqlStrictMetaRevChecks.RunPackagedControl();
         if (args is ["--s01-package-self-check"]) return 0;
         Console.Error.WriteLine("S01 package: only isolated provisioning and strict functional cases are allowed.");
