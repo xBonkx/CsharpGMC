@@ -16,7 +16,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
     public string Kind=>FixtureKind;
 
     internal sealed record AdjustedEvidence(int LineCount,string Lines,string ProtectedHeader,
-        long? TagId,SqlActAdjustmentCommand.ContractBudget Budget,long Smr,long Transport,long Pnr);
+        long? TagId,SqlActAdjustmentCommand.ContractBudget Budget,long Smr,long Transport,long Pnr,
+        [property:System.Text.Json.Serialization.JsonIgnore]string? OrdinaryTaggedPeers=null);
     internal sealed record Native(SqlActChargeOriginal.Scope Identity,long ActId,string DsNo,string DsDate,string DsExtra,
         AdjustedEvidence? Adjusted=null);
     internal sealed record Original(Native Native,SqlServerKsContractScope.Scope Scope,string ScopeDigest);
@@ -52,6 +53,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         if(n.Adjusted is { } adjusted)
             deps.Add(new(new(SqlWriteEntity.Act,n.ActId,"adjusted_properties_snapshot"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(new { Adjusted=adjusted,h.GrossAdjustmentCents }))));
+        if(n.Adjusted?.OrdinaryTaggedPeers is { } peers)
+            deps.Add(new(new(SqlWriteEntity.Act,n.ActId,"ordinary_tagged_properties_peers"),SqlWriteValue.From(peers)));
         if(structural)
             deps.Add(new(new(SqlWriteEntity.Agreement,h.AgreementId,"ks3_properties_snapshot"),
                 SqlWriteValue.From(original.ScopeDigest)));
@@ -64,6 +67,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
             if(n.Adjusted.TagId is long tagId && h.SpecialForm is null)
                 requests=requests.Append(new(new(SqlWriteEntity.Tag,tagId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared));
         }
+        if(!structural && n.Adjusted?.OrdinaryTaggedPeers is not null)
+            requests=requests.Append(new(new(SqlWriteEntity.Agreement,h.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive));
         if(structural)
             requests=requests
                 .Append(new(new(SqlWriteEntity.Agreement,h.AgreementId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive))
@@ -85,28 +90,31 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
     }
 
     internal static Native ReadNative(SqlConnection conn,SqlTransaction tx,long contract,long act,
-        CancellationToken token=default,SqlServerActs.ActInfo? displayedAct=null)
+        CancellationToken token=default,SqlServerActs.ActInfo? displayedAct=null,string displayedForm="")
     {
         if(displayedAct is not null && (displayedAct.Id!=act || displayedAct.ContractId!=contract || displayedAct.Signed))
             throw new SqlWriteDependencyException("Изменился исходный акт для реквизитов.");
         var adjusted=displayedAct is not null && (displayedAct.ManualTotalCents>=0 || displayedAct.GrossAdjustmentCents!=0);
-        var result=ReadNativeCore(conn,tx,contract,act,token,false,out _,adjusted,displayedAct?.GrossAdjustmentCents??0);
-        if(adjusted && (result.Adjusted!.LineCount!=displayedAct!.Lines ||
+        var tagged=!adjusted && displayedAct is not null && displayedForm.Length!=0;
+        var result=ReadNativeCore(conn,tx,contract,act,token,false,out _,adjusted,displayedAct?.GrossAdjustmentCents??0,tagged);
+        if(tagged && result.Identity.Form!=displayedForm)
+            throw new SqlWriteDependencyException("Изменилась форма отображённого КС-2.");
+        if((adjusted || tagged) && (result.Adjusted!.LineCount!=displayedAct!.Lines ||
             result.Identity.ManualTotalCents!=displayedAct.ManualTotalCents))
             throw new SqlWriteDependencyException("Изменились строки или ручной итог отображённого КС-2.");
         return result;
     }
 
     private static Native ReadNativeCore(SqlConnection conn,SqlTransaction tx,long contract,long act,
-        CancellationToken token,bool captureAmounts,out SqlActChargeOriginal header,bool adjusted=false,long gross=0)
+        CancellationToken token,bool captureAmounts,out SqlActChargeOriginal header,bool adjusted=false,long gross=0,bool ordinaryTagged=false)
     {
         header=SqlActChargeOriginal.ReadGroup(conn,tx,contract,act,[SqlActChargeField.Pnr],token,
-            requireUnstaged:true,captureUnselected:captureAmounts || adjusted,allowSpecialForms:adjusted,
-            captureNativeLineCount:adjusted,expectedGrossAdjustmentCents:gross,allowAdjustedSpecialForms:adjusted).Single();
+            requireUnstaged:true,captureUnselected:captureAmounts || adjusted || ordinaryTagged,allowSpecialForms:adjusted || ordinaryTagged,
+            captureNativeLineCount:adjusted || ordinaryTagged,expectedGrossAdjustmentCents:gross,allowAdjustedSpecialForms:adjusted).Single();
         AdjustedEvidence? evidence=null;
-        if(adjusted)
+        if(adjusted || ordinaryTagged)
         {
-            if((gross==0 && header.Identity.ManualTotalCents<0) || header.NativeLineCount is not int count)
+            if((adjusted && gross==0 && header.Identity.ManualTotalCents<0) || header.NativeLineCount is not int count)
                 throw new SqlWriteDependencyException("Нет точной корректировки итоговой суммы КС-2.");
             long Bits(SqlWriteValue value)=>value.Value is double amount && double.IsFinite(amount) && amount is >=0 and <=1e12
                 ? BitConverter.DoubleToInt64Bits(amount)
@@ -116,7 +124,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
                 out var tag,out var budget,token,propertiesEdit:true);
             evidence=new(count,SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,count,token),
                 protectedHeader,tag,budget,Bits(header.UnselectedAmounts[Array.IndexOf(fields,SqlActChargeField.Smr)]),
-                Bits(header.UnselectedAmounts[Array.IndexOf(fields,SqlActChargeField.Transport)]),Bits(header.Value));
+                Bits(header.UnselectedAmounts[Array.IndexOf(fields,SqlActChargeField.Transport)]),Bits(header.Value),
+                ordinaryTagged?ReadOrdinaryTaggedPeers(conn,tx,header.Identity,act,token):null);
         }
         else if(header.Identity.ManualTotalCents>=0)
             throw new SqlWriteDependencyException("Для ручного итога КС-2 требуется точный исходный снимок.");
@@ -132,6 +141,25 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         return result;
     }
 
+    private static string ReadOrdinaryTaggedPeers(SqlConnection conn,SqlTransaction tx,
+        SqlActChargeOriginal.Scope h,long act,CancellationToken token)
+    {
+        if(h.SpecialForm is null || h.ManualTotalCents!=-1 || h.GrossAdjustmentCents!=0 || h.DocumentKind!="main")
+            throw new SqlWriteDependencyException("Нет точной формы обычного КС-2.");
+        var legal=SqlServerKsContractScope.Read(conn,h.ContractId,32,token,tx,requireOverview:true);
+        if(legal.LegalAgreementId!=h.AgreementId || legal.Documents.Count!=1 ||
+            legal.Documents[0].Id!=h.ContractId || !legal.Acts.Any(a=>a.Id==act && a.ContractId==h.ContractId))
+            throw new SqlWriteDependencyException("Изменился состав договора для реквизитов КС-2.");
+        var peers=legal.Acts.Where(a=>a.Id!=act).ToArray();
+        var rows=peers.Sum(a=>(long)a.Lines);
+        if(peers.Length>128 || rows>4096L || peers.Any(a=>a.Lines<0 || a.ContractId!=h.ContractId))
+            throw new SqlWriteDependencyException("Состав соседних КС-2 превышает допустимый объём.");
+        // The rounded overview cannot detect native money/line drift (including
+        // changes made by a journal trigger). Reuse the exact peer witness.
+        return SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,
+            (int)rows,token,agreementId:h.AgreementId,expectedPeerActs:peers.Length);
+    }
+
     private static string Digest(SqlServerKsContractScope.Scope scope)=>SqlActSignatureCommand.Digest(new {
         scope.SelectedDocumentId,scope.LegalAgreementId,scope.AgreementNumber,scope.Documents,scope.Acts,
         scope.Storage,scope.Opening,scope.InitialCosts,Optional=scope.OptionalDeductionsActIds.OrderBy(x=>x) });
@@ -142,7 +170,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         {
             _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             var native=ReadNativeCore(conn,tx,contract,act,ct,false,out _,
-                displayedNative?.Adjusted is not null,displayedNative?.Identity.GrossAdjustmentCents??0);
+                displayedNative?.Adjusted is { OrdinaryTaggedPeers:null },displayedNative?.Identity.GrossAdjustmentCents??0,
+                displayedNative?.Adjusted?.OrdinaryTaggedPeers is not null);
             var legal=SqlServerKsContractScope.Read(conn,contract,32,ct,tx,requireOverview:true);
             if(legal.LegalAgreementId!=native.Identity.AgreementId || legal.Storage is null ||
                 !legal.Acts.Any(a=>a.Id==act && a.ContractId==contract))
@@ -206,7 +235,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var n=original.Native;
         var h=n.Identity;
-        var current=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var beforeCharges,n.Adjusted is not null,h.GrossAdjustmentCents);
+        var current=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var beforeCharges,n.Adjusted is { OrdinaryTaggedPeers:null },h.GrossAdjustmentCents,
+            n.Adjusted?.OrdinaryTaggedPeers is not null);
         if(current!=n || !current.Identity.SameNative(h)) throw new SqlWriteDependencyException("Реквизиты КС-2 изменились.");
         SqlServerKsContractScope.Scope? legal=null;
         SqlServerKsExplicitGroups.DraftTransferPlan? groupPlan=null;
@@ -237,7 +267,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         var receipt=new SqlWriteReceipt(intent,
             intent.Changes.Select(ch=>new SqlWriteAppliedChange(ch.Target,ch.Expected,ch.Desired)));
         if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
-        var readback=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var afterCharges,n.Adjusted is not null,h.GrossAdjustmentCents);
+        var readback=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var afterCharges,n.Adjusted is { OrdinaryTaggedPeers:null },h.GrossAdjustmentCents,
+            n.Adjusted?.OrdinaryTaggedPeers is not null);
         if(readback.Adjusted!=n.Adjusted || !afterCharges.Value.Equals(beforeCharges.Value) ||
             !afterCharges.UnselectedAmounts.SequenceEqual(beforeCharges.UnselectedAmounts))
             throw new SqlWriteDependencyException("Изменились точные финансовые суммы при сохранении реквизитов КС-2.");
