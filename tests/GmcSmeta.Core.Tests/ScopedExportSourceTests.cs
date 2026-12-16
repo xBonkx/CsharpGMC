@@ -121,7 +121,7 @@ public sealed class ScopedExportSourceTests
         foreach (var route in new[] { control, shop })
         {
             Assert.Contains("if (!await PublishBuyReportAsync(", route);
-            Assert.Contains("nonce is null ? null : IsCurrent)) return;", route);
+            Assert.Contains("nonce is null ? null : IsCurrent, _connectionString, nonce,", route);
             Assert.Contains("visit == _controlExportVisibilityGeneration", route);
             Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot)", route);
             Assert.Contains("ReferenceEquals(observed, _scopedBuyHistoryCursor)", route);
@@ -129,14 +129,28 @@ public sealed class ScopedExportSourceTests
         }
         Assert.Contains("selectionVersion == _scopedBuySelectionVersion", shop);
         var helper = source[helperStart..helperEnd];
-        Assert.Contains("if (isCurrent is null)", helper);
+        Assert.Contains("if (nonce is null)", helper);
+        Assert.Contains("if (isCurrent is null) throw", helper);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Write(destination, render));", helper);
         var stage = helper.IndexOf("using var prepared = await Task.Run(() => ExportFilePublication.Stage(destination, render));", StringComparison.Ordinal);
         var check = helper.IndexOf("if (!isCurrent()) return false;", StringComparison.Ordinal);
+        var freshness = helper.IndexOf("await ProcurementRequestPlanner.RequireOwnedReportCurrentAsync(connectionString, nonce, cursor, kinds);", StringComparison.Ordinal);
+        var finalCheck = helper.IndexOf("if (!isCurrent()) return false;", check + 1, StringComparison.Ordinal);
         var publish = helper.IndexOf("prepared.Publish();", StringComparison.Ordinal);
-        Assert.True(stage >= 0 && check > stage && publish > check);
-        Assert.DoesNotContain("await ", helper[check..publish]);
-        Assert.DoesNotContain("Task.Run", helper[check..]);
+        Assert.True(stage >= 0 && check > stage && freshness > check && finalCheck > freshness && publish > finalCheck);
+        Assert.DoesNotContain("await ", helper[finalCheck..publish]);
+        Assert.DoesNotContain("Task.Run", helper[finalCheck..]);
+        Assert.Contains("snapshot.ReadCursor, snapshot.ReadKinds", control);
+        Assert.Contains("cursor: report.ReadCursor, kinds: report.ReadKinds", shop);
+        Assert.Contains("snapshot.cursor, snapshot.kinds", shop);
+        Assert.Contains("ReadCursor = report.ReadCursor, ReadKinds = report.ReadKinds", Source("ProcurementControlExport.cs"));
+    }
+
+    [Fact]
+    public async Task ProcurementFreshnessRequiresCompleteReportBasisBeforeConnecting()
+    {
+        await Assert.ThrowsAsync<SqlWriteDependencyException>(() =>
+            ProcurementRequestPlanner.RequireOwnedReportCurrentAsync("invalid", "invalid", null, null));
     }
 
     [Fact]
