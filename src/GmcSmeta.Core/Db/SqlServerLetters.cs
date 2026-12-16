@@ -354,6 +354,8 @@ END;
         // very same transaction as the letter revision and history update.
         if (useAgreementRecipient && (!validateContext || existing is not null || release is not null))
             throw new InvalidOperationException("Автозаполнение получателя допустимо только для нового письма.");
+        long? validatedObjectId = null;
+        long? validatedContractId = null;
         AgreementOwner? agreementOwner = null;
         if (validateContext)
         {
@@ -362,13 +364,13 @@ END;
             if (existing is not null && (!attach || !LetterContext.CanAttach(existing)))
                 throw new InvalidOperationException("Письмо уже привязано или опубликовано.");
             using var scope = new SqlCommand(
-                "SELECT COUNT_BIG(*) FROM dbo.objects WITH(HOLDLOCK) WHERE id=@obj AND " +
-                "(@contract IS NULL OR EXISTS(SELECT 1 FROM dbo.contracts WITH(HOLDLOCK) " +
-                "WHERE id=@contract AND object_id=@obj AND kind IN(N'main',N'dop')))", conn, tx);
-            scope.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
+                "SELECT COUNT_BIG(*) " + ValidatedLetterOwner, conn, tx);
+            scope.Parameters.Add("@object_id", SqlDbType.BigInt).Value = objectId;
             scope.Parameters.Add("@contract", SqlDbType.BigInt).Value = document.ContractId is long contractId ? contractId : DBNull.Value;
             if (SqlInteger.RequireInt64(scope.ExecuteScalar()) != 1)
                 throw new InvalidOperationException("Объект или договор больше не существует либо не соответствует привязке.");
+            validatedObjectId = objectId;
+            validatedContractId = document.ContractId;
             agreementOwner = ApplyAgreementContext(conn, tx, document, objectId, useAgreementRecipient);
         }
         if (existing is not null && !existing.Releases.SequenceEqual(document.Releases))
@@ -498,7 +500,8 @@ END;
         }
         // Release and first sending status are mutually exclusive above.
         // On the release route, its former final INSERT is now in the verifier batch.
-        VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release, copyBefore, agreementOwner);
+        VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release, copyBefore, agreementOwner,
+            validatedObjectId, validatedContractId);
         CommitPreservingArchive(tx);
         document.Revision = rev;
         original.AcceptSaved(document);
@@ -517,11 +520,17 @@ END;
         cmd.Parameters.Add("@rev", SqlDbType.BigInt).Value = rev;
     }
 
+    private const string ValidatedLetterOwner =
+        "FROM dbo.objects WITH(HOLDLOCK) WHERE id=@object_id AND " +
+        "(@contract IS NULL OR EXISTS(SELECT 1 FROM dbo.contracts WITH(HOLDLOCK) " +
+        "WHERE id=@contract AND object_id=@object_id AND kind IN(N'main',N'dop')))";
+
     private sealed record CopySourceEvidence(Guid Id, long Revision, string Json);
 
     private static void VerifySavedLetterAfterImage(SqlConnection conn, SqlTransaction tx,
         LetterDocument document, DateTime day, long rev, long historyId, string json, LetterRelease? release = null,
-        CopySourceEvidence? copyBefore = null, AgreementOwner? agreementOwner = null)
+        CopySourceEvidence? copyBefore = null, AgreementOwner? agreementOwner = null,
+        long? validatedObjectId = null, long? validatedContractId = null)
     {
         // OUTPUT establishes identity, not proof: triggers can still modify
         // the release, letter or history before the final native checks.
@@ -555,8 +564,9 @@ END;
             """;
         // A DML trigger can change the legal owner within our transaction
         // without changing the saved letter JSON. Check the original IDs after all writes.
+        const string verifyValidatedOwner = " AND EXISTS (SELECT 1 " + ValidatedLetterOwner + ")";
         const string verifyAgreementOwner = " AND EXISTS (SELECT 1 " + ActiveAgreementOwner +
-            " AND a.id=@agreement_id AND EXISTS (SELECT 1 FROM dbo.objects WITH(HOLDLOCK) WHERE id=@object_id))";
+            " AND a.id=@agreement_id)";
         using var cmd = new SqlCommand((release is null ? "" : insertRelease + "\n") + """
             SELECT CONVERT(bit, CASE WHEN EXISTS (
                 SELECT 1 FROM dbo.gmc_letters WHERE id=@id AND revision=@rev AND letter_date=@date
@@ -578,6 +588,7 @@ END;
                   AND CONVERT(varbinary(max),payload_json)=CONVERT(varbinary(max),@json)
             )
             """ + (release is null ? "" : verifyRelease) + (copyBefore is null ? "" : verifyCopySource) +
+                (validatedObjectId is null ? "" : verifyValidatedOwner) +
                 (agreementOwner is null ? "" : verifyAgreementOwner) +
                 " THEN 1 ELSE 0 END) AS letter_after_image;", conn, tx);
         BindLetterAfterImage(cmd, document, day, rev, json);
@@ -588,12 +599,14 @@ END;
             cmd.Parameters.Add("@source_rev", SqlDbType.BigInt).Value = copy.Revision;
             cmd.Parameters.Add("@source_json", SqlDbType.NVarChar, -1).Value = copy.Json;
         }
-        if (agreementOwner is { } owner)
+        if (validatedObjectId is long objectId)
         {
-            cmd.Parameters.Add("@object_id", SqlDbType.BigInt).Value = owner.ObjectId;
-            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = owner.ContractId;
-            cmd.Parameters.Add("@agreement_id", SqlDbType.BigInt).Value = owner.AgreementId;
+            cmd.Parameters.Add("@object_id", SqlDbType.BigInt).Value = objectId;
+            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value =
+                validatedContractId is long contractId ? contractId : DBNull.Value;
         }
+        if (agreementOwner is { } owner)
+            cmd.Parameters.Add("@agreement_id", SqlDbType.BigInt).Value = owner.AgreementId;
         if (release is not null)
         {
             cmd.Parameters.Add("@path", SqlDbType.NVarChar, 450).Value = release.Path;
@@ -603,7 +616,7 @@ END;
         }
         using var reader = cmd.ExecuteReader();
         if (!HasExactLetterAfterImage(reader))
-            throw new DBConcurrencyException(agreementOwner is not null
+            throw new DBConcurrencyException(validatedObjectId is not null
                 ? "Письмо, его журнал или юридическая привязка не подтверждены. Запись отменена."
                 : copyBefore is not null
                 ? "Исходное письмо, копия или её история не совпали с проверенными данными. Запись отменена."
