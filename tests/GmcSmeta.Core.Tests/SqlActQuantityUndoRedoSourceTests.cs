@@ -150,6 +150,30 @@ public sealed class SqlActQuantityUndoRedoSourceTests
     }
 
     [Fact]
+    public void AdjustedPositionalZeroUsesOnlyTheExistingTerminalQuantityGraph()
+    {
+        var scoped=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        var gate=scoped.IndexOf("var adjustedPositionalZero=parsed.Quantity<=0.000001m",StringComparison.Ordinal);
+        Assert.True(gate>=0);
+        var refusal=scoped.IndexOf("if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row) && !adjustedPositionalZero)",gate,StringComparison.Ordinal);
+        Assert.True(refusal>gate);
+        var predicate=scoped[gate..refusal];
+        Assert.Contains("FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null",predicate);
+        Assert.Contains("Header.Identity.SmrMode:\"pos\",Header.Identity.GrossAdjustmentCents:not 0L",predicate);
+        Assert.Contains("HasManualFinancialSettings:false,AllowExtraFinancialMetadata:false,AllowChildStage:false",predicate);
+        Assert.Contains("var extraDeletion=extraAdapter && extraGrossAdjustment==0",scoped);
+        Assert.Contains("var extras=extraDeletion && extraFormulas && sheet.Form.Length==0",scoped);
+        var capture=scoped.LastIndexOf("SqlActQuantityCommand.CaptureForExtraSheetAsync",gate,StringComparison.Ordinal);
+        var plan=scoped.LastIndexOf("SqlActQuantityCommand.CreateFormulaOwnedSchema32",gate,StringComparison.Ordinal);
+        var submit=scoped.IndexOf("await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand)",refusal,StringComparison.Ordinal);
+        Assert.True(capture>=0 && plan>capture && gate>plan && submit>refusal);
+        var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        Assert.Contains("original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!=\"pos\"",quantity);
+        Assert.Contains("plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true",quantity);
+        Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof",quantity);
+    }
+
+    [Fact]
     public void ExistingExtraChildStageUsesOnlyTheCompleteNonStructuralGraph()
     {
         var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
