@@ -85,7 +85,17 @@ internal sealed class SqlActChargeOriginal
     internal string? ExtraFinancialStorageDigest { get; private set; }
     // These grouped originals belong only to the outer quantity transaction.
     internal bool FullRestOnly { get; private set; }
+    internal string? OrdinaryInitialSignedPeer { get; private set; }
     internal SqlActChargeCommand.LinkedInitialNativeGraph? DisplayedOpeningGraph { get; private set; }
+
+    internal SqlActChargeOriginal WithOrdinaryInitialSignedPeer(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    {
+        if(Identity.LinkedInitialNet is null || Identity.Signed || AllowExtras)
+            throw new SqlWriteDependencyException("Нет исходных реквизитов обычной КС-2 для подписанного соседа.");
+        OrdinaryInitialSignedPeer=SqlActLifecycleCommand.ReadOrdinaryInitialSignedPeer(
+            conn,tx,Identity.ContractId,Identity.AgreementId,token);
+        return this;
+    }
 
     private static readonly SqlActChargeField[] ChargeFields = Enum.GetValues<SqlActChargeField>();
 
@@ -203,7 +213,18 @@ internal sealed class SqlActChargeOriginal
         AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
             AND d.kind IN (N'main',N'dop') AND d.id<>c.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.acts peer WHERE peer.contract_id=c.id
-            AND (peer.signed IS NULL OR peer.signed<>0 OR peer.gross_adjustment_cents<>0))
+            AND (peer.signed IS NULL OR peer.gross_adjustment_cents<>0))
+        """ + OrdinaryInitialSignedPeerEligibility;
+    internal const string OrdinaryInitialSignedPeerEligibility = """
+        AND NOT EXISTS(SELECT 1 FROM dbo.acts history WHERE history.contract_id=c.id AND history.signed=1
+            AND (c.smr_mode<>N'sum' OR (SELECT COUNT(*) FROM (SELECT TOP (4097) id
+                    FROM dbo.act_lines WHERE act_id=history.id) bounded_history)>4096
+              OR EXISTS(SELECT 1 FROM dbo.acts other
+                WHERE other.contract_id=c.id AND other.signed=1 AND other.id<>history.id)
+              OR EXISTS(SELECT 1 FROM dbo.act_lines l
+                  LEFT JOIN dbo.positions p ON p.id=l.position_id LEFT JOIN dbo.systems sy ON sy.id=p.system_id
+                  WHERE l.act_id=history.id AND (sy.contract_id IS NULL OR sy.contract_id<>c.id
+                      OR p.parent_id IS NOT NULL OR p.stage_src IS NOT NULL OR p.out_of_kp IS NULL OR p.out_of_kp<>0))))
         """;
     internal const string OrdinaryInitialValue = """
         initial_net.[value] IS NOT NULL AND DATALENGTH(initial_net.[value]) BETWEEN 2 AND @maxTextBytes

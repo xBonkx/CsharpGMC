@@ -406,9 +406,11 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             .Append(new(new(SqlWriteEntity.Act,original.Header.ActId,SqlWriteScopeRole.Aggregate,"quantity_graph"),
                 original.FullFormulaScope ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared))
             // Closing the entire remainder depends on the whole contract,
-            // not on the rest of the database. Normal direct writes keep
-            // their existing shared contract gates.
-            .Concat(fullRest is null ? Array.Empty<SqlWriteScopeRequest>() : new SqlWriteScopeRequest[]
+            // not on the rest of the database. The historical signed peer
+            // proof also spans lines outside the selected position set.
+            // Other direct writes keep their existing shared contract gates.
+            .Concat(fullRest is null && original.Header.OrdinaryInitialSignedPeer is null
+                ? Array.Empty<SqlWriteScopeRequest>() : new SqlWriteScopeRequest[]
             {
                 new(new(SqlWriteEntity.Contract,original.Header.Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
                 new(new(SqlWriteEntity.Contract,original.Header.Identity.ContractId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
@@ -649,7 +651,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         SqlActChargeOriginal? currentInTransaction=null) =>
         SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
             requireUnstaged:true,currentInTransaction:currentInTransaction,captureUnselected:captureUnselected,
-            allowOrdinaryInitialOnly:true).Single();
+            allowOrdinaryInitialOnly:true).Single().WithOrdinaryInitialSignedPeer(conn,tx,token);
 
     // Large formula-free sheets use one reviewed header on the same owned
     // Snapshot, rather than recapturing legal/group membership per batch.
@@ -962,6 +964,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         }
         // One fingerprint target, no extra SQL lock per historical field.
         // Existing position Aggregate and exact peer reread remain authoritative.
+        if(original.Header.OrdinaryInitialSignedPeer is string signedPeer)
+            yield return new(new(SqlWriteEntity.Act,original.Header.ActId,"ordinary_initial_signed_peer"),
+                SqlWriteValue.From(signedPeer));
         if(original.OtherLines.Length!=0)
             yield return new(new(SqlWriteEntity.Act,original.Header.ActId,"quantity_peer_native_fields"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(original.OtherLines.Select(l=>new
@@ -1251,6 +1256,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata,allowChildStage:original.AllowChildStage,
             requireOrdinaryInitialOnly:initialOnly);
         if(!current.Header.Identity.SameNative(header.Identity) || !current.OtherLines.SequenceEqual(original.OtherLines) ||
+            current.Header.OrdinaryInitialSignedPeer!=header.OrdinaryInitialSignedPeer ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
             !SqlActExtraCommand.SameFormulaEvidence(current.LinkedExtraEvidence,original.LinkedExtraEvidence) ||
             !Equals(current.PositionalSmr,original.PositionalSmr))
@@ -1365,8 +1371,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt(intent,
                 intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,change.Desired))));
         // Group membership was rechecked before DML under the shared legal
-        // fence. Recheck native header/target group without reading every
-        // peer act header again while holding this act's SQL write locks.
+        // fence. Recheck native header, and the complete historical signed
+        // peer only on the ordinary initial-cost path.
         var afterHeader=initialOnly
             ? ReadOrdinaryInitialOnlyHeader(conn,tx,header.Identity.ContractId,header.ActId,default,captureCharges,current.Header)
             : SqlActChargeOriginal.ReadGroup(conn,tx,header.Identity.ContractId,header.ActId,
@@ -1375,6 +1381,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents,
             allowAdjustedSpecialForms:header.Identity.GrossAdjustmentCents!=0,
             allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata).Single();
+        if(afterHeader.OrdinaryInitialSignedPeer!=current.Header.OrdinaryInitialSignedPeer)
+            throw new SqlWriteDependencyException("Изменились точные строки или реквизиты подписанной КС-2.");
         // Compare only the transaction's current preimage, not the displayed
         // metadata or Undo's old header. Earlier independent KS-3 edits survive.
         if(afterHeader.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest)

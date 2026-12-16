@@ -150,7 +150,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             try { return ReadIdentity(conn,tx,contractId,token,requireEnabled); }
             catch(SqlWriteDependencyException) { /* Exact initial-only admission below. */ }
         var eligibility=verifyInitialCostsDeletionOwner
-            ? SqlActChargeOriginal.DocumentOwnerEligibility+" AND DATALENGTH(c.form)=0 "
+            ? SqlActChargeOriginal.DocumentOwnerEligibility+" AND DATALENGTH(c.form)=0 "+
+                SqlActChargeOriginal.OrdinaryInitialSignedPeerEligibility
             : allowOrdinaryInitialOnly
                 ? SqlActChargeOriginal.DocumentOwnerEligibility+SqlActChargeOriginal.OrdinaryInitialOnlyOwner+
                     " AND "+SqlActChargeOriginal.OrdinaryInitialValue+
@@ -258,7 +259,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         if(scope.InitialCosts is not null)
         {
             if(scope.Documents.Count!=1 || scope.Documents[0].Id!=contractId || scope.Documents[0].Kind!="main" ||
-                scope.Documents[0].Form.Length!=0 || scope.Acts.Any(a=>a.Signed || a.GrossAdjustmentCents!=0) ||
+                scope.Documents[0].Form.Length!=0 || scope.Acts.Count(a=>a.Signed)>1 || scope.Acts.Any(a=>a.GrossAdjustmentCents!=0) ||
                 scope.Storage is not { Initial: { } raw, Opening:null, OptionalDeductions:null, Ledger:null, Order:null })
                 throw new SqlWriteDependencyException("Создание КС-2 требует обычного состава только с начальными стоимостями.");
             SqlActChargeOriginal.RequireOrdinaryInitialStorage(conn,tx,identity.Agreement,scope.Documents[0].ObjectId,
@@ -329,16 +330,17 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     // normal sheet rounds doubles to six decimals and is not sufficient for
     // an irreversible removal. Stream through the shared bounded codec.
     internal static string ReadNativeDeletionLines(SqlConnection conn,SqlTransaction tx,long actId,int expectedCount,
-        CancellationToken token=default,long? agreementId=null,int? expectedPeerActs=null)
+        CancellationToken token=default,long? agreementId=null,int? expectedPeerActs=null,
+        bool signedPeersOnly=false)
     {
-        if(expectedPeerActs.HasValue && !agreementId.HasValue)
+        if((expectedPeerActs.HasValue || signedPeersOnly) && !agreementId.HasValue)
             throw new ArgumentException("Native peer headers require an agreement scope.");
         using var cmd=new SqlCommand(agreementId.HasValue ? """
             SELECT l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,l.act_id
             FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
             JOIN dbo.contracts c ON c.id=a.contract_id
-            WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act ORDER BY l.id
-            """ : """
+            WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act
+            """+(signedPeersOnly ? " AND a.signed=1" : "")+" ORDER BY l.id" : """
             SELECT id,position_id,qty,qty_formula,price,work_price
             FROM dbo.act_lines WHERE act_id=@act ORDER BY id
             """,conn,tx);
@@ -353,8 +355,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                     a.rows_exact,a.gross_adjustment_cents,a.note,a.smr_by_system,a.created_at,
                     a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json
                 FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
-                WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act ORDER BY a.id
-                """;
+                WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act
+                """+(signedPeersOnly ? " AND a.signed=1" : "")+" ORDER BY a.id";
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
         if(agreementId.HasValue) cmd.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreementId.Value;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
@@ -412,6 +414,37 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         }
     }
 
+    internal static string? ReadOrdinaryInitialSignedPeer(SqlConnection conn,SqlTransaction tx,
+        long contractId,long agreementId,CancellationToken token)
+    {
+        const int maxLines=4096;
+        using var count=new SqlCommand("""
+            SELECT (SELECT COUNT(*) FROM (SELECT TOP (2) a.id FROM dbo.acts a
+                    WHERE a.contract_id=@cid AND a.signed=1) historical),
+                (SELECT COUNT(*) FROM (SELECT TOP (@lineLimit+1) l.id FROM dbo.act_lines l
+                    JOIN dbo.acts a ON a.id=l.act_id WHERE a.contract_id=@cid AND a.signed=1) historical_lines),
+                c.vat_rate FROM dbo.contracts c WHERE c.id=@cid AND c.agreement_id=@agreement
+            """,conn,tx);
+        count.Parameters.Add("@lineLimit",SqlDbType.Int).Value=maxLines;
+        count.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
+        count.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreementId;
+        int lines;
+        long? vatRateBits;
+        using var cancellation=SqlReadCancellation.Register(count,token);
+        using(var reader=SqlReadCancellation.ExecuteReader(count,token))
+        {
+            if(!reader.Read()) throw new SqlWriteDependencyException("Нет точного состава подписанной КС-2.");
+            var acts=reader.GetInt32(0);
+            lines=reader.GetInt32(1);
+            vatRateBits=NativeVatRateBits(reader,2);
+            if(acts==0 && lines==0) return null;
+            if(acts!=1 || lines>maxLines || reader.Read())
+                throw new SqlWriteDependencyException("Состав подписанной КС-2 превышает допустимый объём.");
+        }
+        var native=ReadNativeDeletionLines(conn,tx,0,lines,token,agreementId,1,signedPeersOnly:true);
+        return SqlActSignatureCommand.Digest(new { VatRateBits=vatRateBits,Native=native });
+    }
+
     internal static SqlActSignatureCommand.Original CaptureDeletionEvidence(SqlConnection conn,SqlTransaction tx,
         SqlActSignatureCommand.Original original,CancellationToken token=default)
     {
@@ -426,7 +459,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     }
 
     // A linked projection provides read evidence only; it is not permission
-    // to delete arbitrary linked forms, signed peers, or saved groups.
+    // to delete arbitrary linked forms, a signed target, or saved groups.
     internal static SqlActSignatureCommand.Original CaptureInitialCostsDeletionEvidence(
         SqlConnection conn,SqlTransaction tx,long contractId,long actId,SqlServerActs.ActInfo act,
         SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,CancellationToken token)=>
@@ -439,8 +472,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         if(scope.LegalAgreementId!=agreementId || scope.SelectedDocumentId!=contractId ||
             scope.Documents.Count!=1 || scope.Documents[0].Id!=contractId ||
             scope.Documents[0].Kind!="main" || scope.Documents[0].Form.Length!=0 ||
-            scope.Acts.Count(a=>a.Id==actId)!=1 ||
-            scope.Acts.Any(a=>a.Signed || a.ContractId!=contractId || a.GrossAdjustmentCents!=0) ||
+            scope.Acts.Count(a=>a.Id==actId && !a.Signed)!=1 || scope.Acts.Count(a=>a.Signed)>1 ||
+            scope.Acts.Any(a=>a.ContractId!=contractId || a.GrossAdjustmentCents!=0) ||
             scope.Opening is not null || scope.OptionalDeductionsActIds.Count!=0 ||
             scope.Storage is not { Initial: { } raw, Ledger:null, Order:null, Opening:null, OptionalDeductions:null } ||
             raw.Length>SqlWriteBinaryCodec.MaxTextLength || scope.InitialCosts is null ||
@@ -457,8 +490,8 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         if(h.ExtraFinancialStorageDigest!=SqlActChargeOriginal.ReadExtraFinancialStorage(
                 conn,tx,h.Identity,default,holdLock))
             throw new SqlWriteDependencyException("Изменились точные исходные стоимости КС-3.");
-        if(holdLock) return;
-        // The target act is gone; the legal overview alone cannot prove
+        if(holdLock && !original.SignatureLegalScope.Acts.Any(a=>a.Signed)) return;
+        // The target act may be gone; the legal overview alone cannot prove
         // native VAT/discount or the surviving active, unstaged owner.
         var owner=ReadIdentity(conn,tx,h.Identity.ContractId,default,verifyInitialCostsDeletionOwner:true);
         if(owner.Epoch!=h.Identity.Epoch || owner.Agreement!=h.Identity.AgreementId ||

@@ -1823,7 +1823,28 @@ internal static class SqlSchema32ActChargeChecks
             EnterInitial(correct,correct.Intent);
             _=correct.ApplyAndRecord(conn,tx,correct.Intent);
 
+            var historicalBasis=SqlActSignatureCommand.Read(conn,tx,contract,earlierSigned,captureDeletion:false,
+                captureSignatureLinkedFinancial:true);
+            var resignPeer=Signature(historicalBasis,true);
+            EnterInitial(resignPeer,resignPeer.Intent);
+            _=resignPeer.ApplyAndRecord(conn,tx,resignPeer.Intent);
+
             var createBasis=SqlActLifecycleCommand.ReadCreation(conn,tx,contract);
+            var historical=createBasis.Scope.Acts.Single(a=>a.Id==earlierSigned);
+            var historicalNative=SqlActLifecycleCommand.ReadOrdinaryInitialSignedPeer(
+                conn,tx,contract,createBasis.AgreementId,default);
+            Check(historical is { Signed:true, Lines:>0, Total:>0m } && historicalNative is not null,
+                "This workflow must keep a real signed historical quantity and amount, not an empty act.");
+            void HistoricalPreserved()
+            {
+                var history=SqlServerKsContractScope.Read(conn,contract,32,transaction:tx,requireOverview:true)
+                    .Acts.Single(a=>a.Id==earlierSigned);
+                Check(history.Signed && history.Lines==historical.Lines && history.Total==historical.Total &&
+                    history.Vat==historical.Vat && history.Ks3Net==historical.Ks3Net &&
+                    SqlActLifecycleCommand.ReadOrdinaryInitialSignedPeer(
+                        conn,tx,contract,createBasis.AgreementId,default)==historicalNative,
+                    "A new draft operation changed the exact native signed peer or its amounts.");
+            }
             var raw=SqlServerKsExplicitGroups.ReadMeta(conn,tx,SqlServerKsInitialCosts.Key(createBasis.AgreementId));
             Check(createBasis.RequiresProtectedIdentity && raw is not null &&
                 createBasis.Scope.Storage?.Initial==raw && createBasis.Scope.InitialCosts is { StartNet:123m,YearNet:123m } &&
@@ -1836,22 +1857,28 @@ internal static class SqlSchema32ActChargeChecks
             var initialCreated=SqlServerKsContractScope.Read(conn,contract,32,transaction:tx,requireOverview:true);
             Check(initialCreated.Acts.Single(a=>a.Id==draftId) is { Signed:false,Lines:0,Total:0m } &&
                 initialCreated.Storage==createBasis.Scope.Storage,"Expected the exact empty draft with unchanged initial costs.");
+            HistoricalPreserved();
 
             var initialQty=SqlActQuantityCommand.Read(conn,tx,contract,draftId,positions,fullFormulaScope:true,
                 tryOrdinaryInitialOnly:true);
             var row=initialQty.Rows.Single();
             var remaining=Convert.ToDecimal(row.Limit.Value)-initialQty.ClosedElsewhere(row.PositionId);
-            Check(remaining>=0.1m && row.Quantity.Value is null,"Fixture must provide an editable remaining ordinary quantity.");
+            Check(remaining>=0.1m && row.Quantity.Value is null &&
+                initialQty.OtherLines.Single(l=>l.ActId==earlierSigned).Quantity.MatchesNative(3d) &&
+                initialQty.Header.OrdinaryInitialSignedPeer==historicalNative,
+                "The draft must be editable and include the actual signed historical quantity in the remaining balance.");
             var plain=new SqlActQuantityCommand.Original(initialQty.Header,[row],initialQty.OtherLines);
             var set=Quantity(plain,0.1m,session);
             EnterInitial(set,set.Intent);
             var applied=set.ApplyAndRecord(conn,tx,set.Intent);
             Check(applied.Changes.Single(c=>c.Target==row.Target).After.MatchesNative(0.1d),
                 "The draft's ordinary quantity was not updated.");
+            HistoricalPreserved();
             var initialUndo=set.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,applied),Guid.NewGuid());
             EnterInitial(initialUndo,initialUndo.Intent);
             Check(initialUndo.ApplyAndRecord(conn,tx,initialUndo.Intent).Changes.Single(c=>c.Target==row.Target).After.Value is null,
                 "Undo must restore the original absent line, not a persisted zero.");
+            HistoricalPreserved();
             var initialRedo=Quantity(plain,0.1m,session);
             EnterInitial(initialRedo,initialRedo.Intent);
             _=initialRedo.ApplyAndRecord(conn,tx,initialRedo.Intent);
@@ -1875,6 +1902,7 @@ internal static class SqlSchema32ActChargeChecks
             var after=SqlServerKsContractScope.Read(conn,contract,32,transaction:tx,requireOverview:true);
             Check(SqlServerKsContractScope.MatchesGroupWrite(createBasis.Scope,after) &&
                 after.Storage?.Initial==raw,"Creation/edit/deletion must preserve exact initial storage and existing peers.");
+            HistoricalPreserved();
             tx.Rollback();
         }
         Pass("s1_schema32_act_ordinary_initial_cost_create_edit_undo_sign_delete");

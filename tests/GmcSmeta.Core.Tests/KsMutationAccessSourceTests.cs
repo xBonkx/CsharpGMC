@@ -143,12 +143,14 @@ public sealed class KsMutationAccessSourceTests
         Assert.Equal((decimal)20d,(decimal)Math.BitIncrement(20d));
         Assert.NotEqual(BitConverter.DoubleToInt64Bits(20d),BitConverter.DoubleToInt64Bits(Math.BitIncrement(20d)));
         var lifecycle=Source("Db/SqlActLifecycleCommand.cs","GmcSmeta.Core");
-        Assert.Contains("(requireEnabled ? \"\" : \",c.vat_rate\")",lifecycle);
+        Assert.Contains("c.vat_rate,c.form,o.name",lifecycle);
+        Assert.Contains("NativeVatRateBits(reader,4),evidence",lifecycle);
         Assert.Contains("reader.IsDBNull(ordinal)?null:BitConverter.DoubleToInt64Bits(reader.GetDouble(ordinal))",lifecycle);
         Assert.Contains("identity.Discount,identity.VatRateBits",lifecycle);
         var insert=lifecycle.IndexOf("var id=SqlServerActs.ApplyCreate",StringComparison.Ordinal);
+        var receipt=lifecycle.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",insert,StringComparison.Ordinal);
         var verify=lifecycle.IndexOf("contractVatRateBits:current.ContractVatRateBits",StringComparison.Ordinal);
-        Assert.True(insert>=0 && verify>insert);
+        Assert.True(insert>=0 && insert<receipt && receipt<verify);
         Assert.Contains("SELECT c.vat_rate FROM dbo.contracts c WHERE c.id=@cid",lifecycle);
         Assert.Contains("verifyCreatedFields && NativeVatRateBits(reader,2)!=contractVatRateBits",lifecycle);
         Assert.Contains("bool verifyCreatedFields=false",lifecycle);

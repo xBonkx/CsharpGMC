@@ -56,6 +56,29 @@ public sealed class KsActReadLifecycleSourceTests
     }
 
     [Fact]
+    public void OrdinaryInitialSignedPeerHasNativeCasAndPostJournalProof()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        var db=Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db");
+        var charge=File.ReadAllText(Path.Combine(db,"SqlActChargeCommand.cs"));
+        var quantity=File.ReadAllText(Path.Combine(db,"SqlActQuantityCommand.cs"));
+        var lifecycle=File.ReadAllText(Path.Combine(db,"SqlActLifecycleCommand.cs"));
+        Assert.Contains("AND a.signed=@signed",charge);
+        Assert.Contains("p.stage_src IS NOT NULL OR p.out_of_kp IS NULL OR p.out_of_kp<>0",charge);
+        Assert.Contains("if(allowOrdinaryInitialOnly)",charge);
+        Assert.Contains("signedPeersOnly:true",lifecycle);
+        Assert.Contains("ordinary_initial_signed_peer",quantity);
+        var baseline=quantity.IndexOf("current.Header.OrdinaryInitialSignedPeer!=header.OrdinaryInitialSignedPeer",StringComparison.Ordinal);
+        var receipt=quantity.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent",baseline,StringComparison.Ordinal);
+        var terminal=quantity.IndexOf("afterHeader.OrdinaryInitialSignedPeer!=current.Header.OrdinaryInitialSignedPeer",
+            receipt,StringComparison.Ordinal);
+        Assert.True(baseline>=0 && baseline<receipt && receipt<terminal);
+    }
+
+    [Fact]
     public void PropertiesReceiptUsesTerminalNativeAndLegalProofInsideExecutor()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

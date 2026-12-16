@@ -357,6 +357,28 @@ public sealed class ProcurementReadLifecycleTests
     }
 
     [Fact]
+    public void OwnedProcurementFilterKeepsNewDetailDraftWhenItsRowWouldBeHidden()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementPane.Filtering.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var filter = File.ReadAllText(Path.Combine(app, "ProcurementPane.Filtering.cs"));
+        var worker = filter[filter.IndexOf("private async void RequestBuyFilter()", StringComparison.Ordinal)..];
+        var afterAwait = worker[worker.IndexOf("var plan = await Task.Run", StringComparison.Ordinal)..
+            worker.IndexOf("PublishBuyFilterPlan(plan, filter);", StringComparison.Ordinal)];
+        Assert.Contains("_scopedBuyNonce is not null && HasUnsubmittedBuyDetails()", afterAwait);
+        Assert.Contains("!plan.Any(entry => entry.PositionId == draftRow.PositionId)", afterAwait);
+        Assert.Contains("return;", afterAwait[afterAwait.IndexOf("!plan.Any", StringComparison.Ordinal)..]);
+        Assert.DoesNotContain("_categoryRefreshPending = false", afterAwait);
+
+        var scoped = File.ReadAllText(Path.Combine(app, "ProcurementPane.ScopedCells.cs"));
+        var completion = scoped[scoped.IndexOf("private async Task CompleteScopedBuyAsync", StringComparison.Ordinal)..];
+        Assert.Contains("if (_categoryRefreshPending && _pendingScopedBuy is null) RequestBuyFilter();", completion);
+    }
+
+    [Fact]
     public void OwnedProcurementSettlesDispatchedQueueEvenIfEditorPresentationFails()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

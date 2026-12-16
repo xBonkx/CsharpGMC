@@ -26,7 +26,10 @@ public sealed class SqlActInitialCostsDeletionTests
     [InlineData("physical empty opening",false)]
     [InlineData("same amount different bytes",false)]
     [InlineData("wrong owner",false)]
-    [InlineData("signed peer",false)]
+    [InlineData("signed peer",true)]
+    [InlineData("signed target",false)]
+    [InlineData("second signed peer",false)]
+    [InlineData("adjusted signed peer",false)]
     [InlineData("annex",false)]
     [InlineData("saved order",false)]
     public void InitialCostsOnlyUsesExactLiveStorageAndLegalScope(string scenario,bool admitted)
@@ -52,6 +55,9 @@ public sealed class SqlActInitialCostsDeletionTests
             case "same amount different bytes": keys[initial]=raw+" "; break;
             case "wrong owner": scope=scope with { LegalAgreementId=99 }; break;
             case "signed peer": scope=scope with { Acts=[selected,selected with { Id=52,Signed=true }] }; break;
+            case "signed target": scope=scope with { Acts=[selected with { Signed=true }] }; break;
+            case "second signed peer": scope=scope with { Acts=[selected,selected with { Id=52,Signed=true },selected with { Id=53,Signed=true }] }; break;
+            case "adjusted signed peer": scope=scope with { Acts=[selected,selected with { Id=52,Signed=true,GrossAdjustmentCents=1 }] }; break;
             case "annex": scope=scope with { Documents=[documents[0],documents[0] with { Id=42,Kind="dop" }] }; break;
             case "saved order": scope=scope with { Storage=new(null,"{}",raw) }; break;
         }

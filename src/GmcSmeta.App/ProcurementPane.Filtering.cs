@@ -133,6 +133,15 @@ public partial class ProcurementPane
                 reload != _reloadGeneration || revision != _revision || !ReferenceEquals(scoped, _scopedBuySnapshot) || !IsLoaded || !IsVisible ||
                 _batchBusy || !ReferenceEquals(liveRows, _allRows) || filter != CurrentBuyFilter() ||
                 GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;
+            // Detail input can start while the view plan runs off the Dispatcher.
+            // Regrouping the same row retains its draft; hiding it would clear it.
+            if (_scopedBuyNonce is not null && HasUnsubmittedBuyDetails() &&
+                _detailTarget is { } draftRow && ReferenceEquals(SelectedHistoryRow(), draftRow) &&
+                !plan.Any(entry => entry.PositionId == draftRow.PositionId))
+            {
+                SetStatus("Сохраните изменения в деталях закупки перед применением фильтра.");
+                return;
+            }
             PublishBuyFilterPlan(plan, filter);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
