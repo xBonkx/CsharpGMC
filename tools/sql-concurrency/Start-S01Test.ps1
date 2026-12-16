@@ -6,7 +6,11 @@ if (([int]$CheckOnly.IsPresent + [int]$Report.IsPresent + [int]$AutoTests.IsPres
 $exe = Join-Path $PSScriptRoot 'app/GMC-Smeta-Next.exe'
 $ownedRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'GMC-Smeta-Demo/CSharp/owned-s01/'
 if (-not ([IO.Path]::GetFullPath($exe)).StartsWith([IO.Path]::GetFullPath($ownedRoot), [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Extract the package into a new folder under %LOCALAPPDATA%/GMC-Smeta-Demo/CSharp/owned-s01/'
+    Write-Host 'Тестовый архив распакован вне изолированной папки.' -ForegroundColor Yellow
+    Write-Host ('Текущая папка: ' + $PSScriptRoot)
+    Write-Host ('Создайте папку: ' + $ownedRoot)
+    Write-Host 'Перенесите туда всю распакованную папку сборки и повторно запустите CMD.'
+    throw 'Запуск остановлен до подключения к SQL. Не отключайте защиту.'
 }
 for ($path = Get-Item -LiteralPath $PSScriptRoot; $null -ne $path; $path = $path.Parent) {
     if (($path.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Redirected test installation is forbidden' }
@@ -142,7 +146,11 @@ if ($AutoTests) {
     $rows = @()
     $sqlExe = Join-Path $PSScriptRoot 'sql-checks/GmcSmeta.Pilot.E2E.exe'
     if (!(Test-Path -LiteralPath $sqlExe -PathType Leaf)) { throw 'Strict SQL checks are not installed' }
-    $writeUncertain = $false
+    $dirtyPath = Join-Path $PSScriptRoot 'auto-writer-pending.json'
+    $autoLock = [IO.File]::Open((Join-Path $PSScriptRoot 'auto-tests.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+    $writeUncertain = Test-Path -LiteralPath $dirtyPath
+    if ($writeUncertain) { Write-Warning 'Previous writer outcome uncertain. Read-only WPF checks only; inspect auto-writer-pending.json before any further writes.' }
     foreach ($document in @(0,1)) {
         foreach ($tab in @('Estimate','Materials','Summary','Totals')) {
             $case = 'doc' + ($document + 1) + '-' + $tab
@@ -213,6 +221,16 @@ if ($AutoTests) {
                 $start.EnvironmentVariables['GMC_S01_SQL_DOCUMENT_INDEX'] = [string]$document
                 $evidencePath = Join-Path $output 'sql-check.json'
                 $start.EnvironmentVariables['GMC_S01_SQL_EVIDENCE'] = $evidencePath
+                if ($isWrite) {
+                    # Create durable fail-closed marker before starting the process.
+                    $pending = [pscustomobject]@{ Case=$case; StartedUtc=[DateTime]::UtcNow.ToString('o'); Evidence=$output; Nonce=$fixture.Nonce }
+                    $stream = [IO.File]::Open($dirtyPath, 'CreateNew', 'Write', 'None')
+                    try {
+                        $bytes = [Text.Encoding]::UTF8.GetBytes(($pending | ConvertTo-Json -Compress))
+                        $stream.Write($bytes, 0, $bytes.Length)
+                        $stream.Flush($true)
+                    } finally { $stream.Dispose() }
+                }
                 $process = [Diagnostics.Process]::Start($start)
                 $stdout = $process.StandardOutput.ReadToEndAsync()
                 $stderr = $process.StandardError.ReadToEndAsync()
@@ -230,7 +248,12 @@ if ($AutoTests) {
                 } elseif ([string]::IsNullOrWhiteSpace($detail)) { $detail = "Failed SQL case, exit $($process.ExitCode)" }
             } catch { $detail = $_.Exception.Message }
             finally { if ($process) { $process.Dispose() } }
-            if ($isWrite -and $result -ne 'PASS') { $writeUncertain = $true }
+            if ($isWrite) {
+                if ($result -eq 'PASS') {
+                    try { Remove-Item -LiteralPath $dirtyPath -ErrorAction Stop }
+                    catch { $writeUncertain = $true; $result = 'FAIL'; $detail = 'Verified writer but pending marker could not be cleared: ' + $_.Exception.Message }
+                } else { $writeUncertain = $true }
+            }
             $rows += [pscustomobject]@{ Case=$case; Result=$result; Blocked=$blocked; Detail=$detail; StrictReport=$strictReport; Evidence=$output }
             Write-Host "$result $case"
         }
@@ -249,6 +272,7 @@ if ($AutoTests) {
     Write-Host ('Automatic test report: ' + $runRoot)
     if (@($rows | Where-Object Result -ne 'PASS').Count -ne 0) { exit 1 }
     return
+    } finally { $autoLock.Dispose() }
 }
 $start = New-TestProcess $exe ''
 if ($CheckOnly) {
