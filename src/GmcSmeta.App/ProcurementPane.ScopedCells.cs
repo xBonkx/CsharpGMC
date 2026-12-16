@@ -16,7 +16,7 @@ public partial class ProcurementPane
     private readonly OrderedWriteGate _scopedBuyOrder = new();
     private sealed record ScopedBuyPending(SqlWritePreparedCommand Command, SqlWriteFeedCursor Cursor,
         Window Owner, int Direction = 0, SqlWriteExecutionResult? Result = null, ScopedBuyHistory? HistorySource = null,
-        bool Inline = false);
+        bool Inline = false, int InlineVisit = 0, bool JournalRecovery = false);
     private sealed record ScopedBuyHistory(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result,
         SqlWriteFeedCursor Cursor);
     private readonly List<ScopedBuyHistory> _scopedBuyUndo = new();
@@ -25,7 +25,7 @@ public partial class ProcurementPane
     // Keep at most one independent cell's original intent while the first
     // write owns the SQL queue. It is not a second outstanding SQL operation.
     private sealed record DeferredScopedBuyInline(SqlWritePreparedCommand Predecessor,
-        SqlProcurementFieldOriginal Original, SqlWritePreparedCommand Command, string Input, int Attachment, bool PredecessorVerified = false);
+        SqlProcurementFieldOriginal Original, SqlWritePreparedCommand Command, string Input, int Attachment, int Visit, bool PredecessorVerified = false);
     private DeferredScopedBuyInline? _deferredScopedBuyInline;
     private SqlWritePreparedCommand? _scopedBuyInlineEditorAfter;
     private bool _awaitingScopedBuyInlineAck;
@@ -43,7 +43,7 @@ public partial class ProcurementPane
         !GridEditInteraction.HasPendingEdit(BuyGrid);
 
     private bool CanOpenDeferredScopedBuyInline => _awaitingScopedBuyInlineAck && _deferredScopedBuyInline is null &&
-        _pendingScopedBuy is { Inline: true } && IsLoaded && IsVisible && IsEnabled &&
+        _pendingScopedBuy is { Inline: true } pending && pending.InlineVisit == _controlExportVisibilityGeneration && IsLoaded && IsVisible && IsEnabled &&
         !_buyFilterPending && !_needsReloadAfterAttach && _ordinaryReloadCancellation is null &&
         _snapshotDay == DateTime.Today && _scopedBuySnapshot is { Originals.Count: > 0 };
 
@@ -121,6 +121,12 @@ public partial class ProcurementPane
         SqlWritePreparedCommand predecessor)
     {
         if (!ReferenceEquals(predecessor, _scopedBuyInlineEditorAfter)) return false;
+        if (_pendingScopedBuy is { JournalRecovery: true } pending &&
+            ReferenceEquals(predecessor, pending.Command))
+        {
+            QueueUnsentScopedBuyInline(original, input, "Исход первой записи потребовал сверки.");
+            return true;
+        }
         if (_pendingScopedBuy is not null)
             return TryPrepareScopedBuyCell(original, input, inline: true, predecessor: predecessor);
         // A terminal refusal can settle the first operation while WPF still
@@ -159,7 +165,8 @@ public partial class ProcurementPane
                 SetStatus("Правка затрагивает те же данные. Дождитесь сверки первой записи.");
                 return false;
             }
-            _deferredScopedBuyInline = new(predecessor, original, prepared, input, _attachmentGeneration);
+            _deferredScopedBuyInline = new(predecessor, original, prepared, input, _attachmentGeneration,
+                _pendingScopedBuy!.InlineVisit);
             return true;
         }
         catch (Exception ex) { SetStatus("Неверная правка: " + ex.Message); return false; }
@@ -199,7 +206,7 @@ public partial class ProcurementPane
         catch (Exception ex) { SetStatus("Запись не отправлена: " + ex.Message); return false; }
 
         var pending = new ScopedBuyPending(command, basis.Cursor, owner, direction, HistorySource: historySource,
-            Inline: inline);
+            Inline: inline, InlineVisit: _controlExportVisibilityGeneration);
         _pendingScopedBuy = pending;
         owner.Closing += ScopedBuyOwnerClosing;
         _scopedBuyAncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(owner, ScopedBuyOwnerClosing);
@@ -543,7 +550,7 @@ public partial class ProcurementPane
         }
         if (!historyRetained || irreversible)
             ClearScopedBuyHistory();
-        if (continuation && matches && _deferredScopedBuyInline is { } deferred &&
+        if (!pending.JournalRecovery && continuation && matches && _deferredScopedBuyInline is { } deferred &&
             ReferenceEquals(deferred.Predecessor, pending.Command))
             _deferredScopedBuyInline = deferred with { PredecessorVerified = true };
         ClearScopedBuyPending();
@@ -580,14 +587,22 @@ public partial class ProcurementPane
 
     private void AdvanceDeferredScopedBuyInline()
     {
-        if (_pendingScopedBuy is not null) return;
         if (_deferredScopedBuyInline is not { } deferred) return;
+        if (_pendingScopedBuy is { JournalRecovery: true } pending &&
+            ReferenceEquals(deferred.Predecessor, pending.Command))
+        {
+            _deferredScopedBuyInline = null;
+            QueueUnsentScopedBuyInline(deferred.Original, deferred.Input, "Исход первой записи потребовал сверки.");
+            return;
+        }
+        if (_pendingScopedBuy is not null) return;
         _deferredScopedBuyInline = null;
         // No rebase, reparse or retry: the successor keeps the exact intent
         // captured in the editor even when the first readback refreshed it.
         try
         {
             if (deferred.PredecessorVerified && deferred.Attachment == _attachmentGeneration &&
+                deferred.Visit == _controlExportVisibilityGeneration &&
                 _scopedBuySnapshot is { } basis && basis.ContractId == _contractId &&
                 basis.Originals.TryGetValue((deferred.Original.PositionId, deferred.Original.Field), out var current) &&
                 deferred.Original.SameEvidence(current) &&
@@ -610,8 +625,11 @@ public partial class ProcurementPane
     private void RecoverUnsentScopedBuyInline(SqlProcurementFieldOriginal original, string input, string reason)
     {
         SetStatus($"Вторая правка закупок не отправлена (позиция {original.PositionId}).");
-        QueueScopedBuyRecovery($"{original.PositionId} · {original.Field}: {input}", reason);
+        QueueUnsentScopedBuyInline(original, input, reason);
     }
+
+    private void QueueUnsentScopedBuyInline(SqlProcurementFieldOriginal original, string input, string reason) =>
+        QueueScopedBuyRecovery($"{original.PositionId} · {original.Field}: {input}", reason);
 
     private void ScopedBuyOwnerClosing(object? sender, CancelEventArgs e)
     {
@@ -671,6 +689,11 @@ public partial class ProcurementPane
     private async Task CompleteScopedBuyAsync(ScopedBuyPending pending, Task<ContractCellSaveQueue.Receipt>? dispatch = null)
     {
         var nonce = _scopedBuyNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
+        var attachment = _attachmentGeneration;
+        var visit = _controlExportVisibilityGeneration;
+        bool RecoveryVisitCurrent() => IsLoaded && IsVisible &&
+            attachment == _attachmentGeneration && visit == _controlExportVisibilityGeneration &&
+            ReferenceEquals(pending.Owner, Window.GetWindow(this));
         _batchBusy = true;
         try
         {
@@ -709,11 +732,22 @@ public partial class ProcurementPane
             var queriedJournal = !SqlWriteReceipt.IsConfirmed(_scopedBuySession, pending.Command.Intent, result) &&
                 !SqlWriteReceipt.IsConfirmedNonApplication(_scopedBuySession, pending.Command.Intent, result, journalOnly: dispatch is null);
             if (queriedJournal)
+            {
+                if (pending.Inline)
+                {
+                    // Journal proof can settle A, but it does not authorize submitting B.
+                    pending = pending with { JournalRecovery = true };
+                    _pendingScopedBuy = pending;
+                    if (!RecoveryVisitCurrent()) return;
+                }
                 result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
+            }
+            if (!ReferenceEquals(pending, _pendingScopedBuy)) return;
             if (SqlWriteReceipt.IsConfirmed(_scopedBuySession, pending.Command.Intent, result))
             {
                 var confirmed = pending with { Result = result };
                 _pendingScopedBuy = confirmed;
+                if (confirmed.JournalRecovery && !RecoveryVisitCurrent()) return;
                 if (ReferenceEquals(_scopedBuyInlineEditorAfter, confirmed.Command) &&
                     GridEditInteraction.EditingCellContent(BuyGrid) is not null)
                 {
@@ -730,13 +764,15 @@ public partial class ProcurementPane
                     // undo SQL's confirmed inverse. Try the normal full read,
                     // which still demands continuation of the admitted journal.
                 }
-                if (!published && ReferenceEquals(confirmed, _pendingScopedBuy) &&
+                if (!published && (!confirmed.JournalRecovery || RecoveryVisitCurrent()) &&
+                    ReferenceEquals(confirmed, _pendingScopedBuy) &&
                     !await ReloadAsync(preserveStatus: true))
                     SetStatus("SQL подтвердил запись. Используйте «Сверить запись закупок».");
             }
             else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedBuySession, pending.Command.Intent, result,
                 journalOnly: dispatch is null || queriedJournal))
             {
+                if (pending.JournalRecovery && !RecoveryVisitCurrent()) return;
                 // A rejected journal query does not prove that the earlier COMMIT failed.
                 // Only a proven direct CAS conflict invalidates this exact inverse chain.
                 // Keep history on unrelated refusals; never rebase an inverse on peer data.
@@ -754,7 +790,12 @@ public partial class ProcurementPane
         }
         catch (Exception ex)
         {
-            if (dispatch is not null) _awaitingScopedBuyInlineAck = false;
+            if (dispatch is not null)
+            {
+                if (_awaitingScopedBuyInlineAck && ReferenceEquals(pending, _pendingScopedBuy))
+                    _pendingScopedBuy = pending with { JournalRecovery = true };
+                _awaitingScopedBuyInlineAck = false;
+            }
             SetStatus(_pendingScopedBuy is { Result: not null }
                 ? "SQL подтвердил запись. Не повторяйте ввод; используйте «Сверить запись закупок»: " + ex.Message
                 : ex.Message + (_pendingScopedBuy is not null ? " Используйте «Сверить запись закупок»." : ""));

@@ -80,11 +80,13 @@ public sealed class SqlSmrModeOriginal
 
     internal bool SameEvidence(SqlSmrModeOriginal other) =>
         Identity.SameIdentity(other.Identity) &&
-        (Evidence with { NativeCollateralProof = null }) == (other.Evidence with { NativeCollateralProof = null });
+        (Evidence with { NativeCollateralProof = null, NativeRootMaterialProof = null }) == (other.Evidence with { NativeCollateralProof = null, NativeRootMaterialProof = null });
 
     internal bool SameCollateral(SqlSmrModeOriginal other) =>
         Evidence.NativeCollateralProof is { } proof &&
-        string.Equals(proof, other.Evidence.NativeCollateralProof, StringComparison.Ordinal);
+        string.Equals(proof, other.Evidence.NativeCollateralProof, StringComparison.Ordinal) &&
+        Evidence.NativeRootMaterialProof is { } material &&
+        string.Equals(material, other.Evidence.NativeRootMaterialProof, StringComparison.Ordinal);
 
     internal SqlSmrModeOriginal WithConfirmedMode(string mode) =>
         new(Identity, Evidence with { RawMode = SqlWriteValue.From(mode),

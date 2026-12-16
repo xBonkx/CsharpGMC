@@ -238,6 +238,9 @@ public partial class EstimateView
 
     private void PublishScopedTotals(SqlServerCostTotals.OwnedTotals financial, SqlWriteFeedCursor owner, string revision)
     {
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
+        var nonce = _scopedReadNonce;
         var visit = _totalsFeedVisit;
         var load = _totalsLoadVersion;
         var document = _estimate;
@@ -245,6 +248,7 @@ public partial class EstimateView
         var original = _scopedTotalsGridOriginal;
         var data = _costTotalsData;
         bool PublicationCurrent() => !_detached && _visibleEstimateMode == "totals" &&
+            _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             _totalsFeedVisit == visit && _totalsLoadVersion == load && _serverRevision == revision &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
             ReferenceEquals(observed, _totalsFeedObserved) && ReferenceEquals(original, _scopedTotalsGridOriginal) &&
@@ -257,7 +261,7 @@ public partial class EstimateView
             _scopedTotalsGridOriginal = original = financial.Original;
             _costTotalsData = data = financial.Totals;
             _totalsSourceSummary = null;
-            TotalsShow(preserveRows: true);
+            TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);
             if (!PublicationCurrent()) return;
             if (financial.HistoryLost) ClearScopedEstimateHistory();
             _totalsFeedOwner = owner;
@@ -271,8 +275,9 @@ public partial class EstimateView
         {
             if (!PublicationCurrent()) return;
             _totalsRevision = "";
-            _scopedTotalsGridOriginal = null;
+            _scopedTotalsGridOriginal = original = null;
             SyncTotalsEditAvailability();
+            if (!PublicationCurrent()) return;
             SetStatus("Итоги: ошибка публикации данных — " + ex.Message, true);
             throw;
         }
@@ -352,15 +357,15 @@ public partial class EstimateView
     private static (string MarginText, string PctText, bool Neg) TotalsMargin(decimal? cost, decimal? sell) =>
         GmcSmeta.Core.Domain.TotalsDisplayPolicy.Margin(cost, sell);
 
-    private void TotalsShow(bool preserveRows = false)
+    private void TotalsShow(bool preserveRows = false, Func<bool>? publicationCurrent = null)
     {
         var d = _costTotalsData;
         var view = TotalsView;
         if (d is null || view is null) return;
-        _totalsProjection.PublishNow(() => TotalsShowCurrent(d, view, preserveRows));
+        _totalsProjection.PublishNow(() => TotalsShowCurrent(d, view, preserveRows, publicationCurrent));
     }
 
-    private void TotalsShowCurrent(CostTotalsData d, EstimateTotalsPanel view, bool preserveRows)
+    private void TotalsShowCurrent(CostTotalsData d, EstimateTotalsPanel view, bool preserveRows, Func<bool>? publicationCurrent)
     {
         var rows = new List<TotalsRow>();
         var (costSum, sellSum) = d.ArticleSubtotals();
@@ -415,20 +420,34 @@ public partial class EstimateView
         if (preserveRows && view.TotalsGrid.ItemsSource is ObservableCollection<TotalsRow> source &&
             source.Select(row => row.Key).SequenceEqual(rows.Select(row => row.Key)))
         {
-            for (var i = 0; i < rows.Count; i++) source[i].ApplyPresentation(rows[i]);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (publicationCurrent?.Invoke() == false) return;
+                source[i].ApplyPresentation(rows[i]);
+            }
         }
         else
+        {
+            if (publicationCurrent?.Invoke() == false) return;
             view.TotalsGrid.ItemsSource = new ObservableCollection<TotalsRow>(rows);
+        }
 
+        // ItemsSource, row notifications and each tile setter can synchronously re-enter navigation.
+        // Never resume an obsolete scoped projection on the reused panel.
         // плитки (cost_totals_view._show)
+        if (publicationCurrent?.Invoke() == false) return;
         view.TotalsTileCostValue.Text = Money.Format(costSum);
+        if (publicationCurrent?.Invoke() == false) return;
         view.TotalsTileSellCaption.Text = d.VatTop ? "Розница — всего с НДС" : "Розница — всего";
+        if (publicationCurrent?.Invoke() == false) return;
         view.TotalsTileSellValue.Text = Money.Format(d.VatTop ? d.Total : sellSum);
         var marg = sellSum - costSum;
         var pct = TotalsPct(costSum, sellSum);
+        if (publicationCurrent?.Invoke() == false) return;
         view.TotalsTileMarginValue.Text = pct.Length > 0
             ? $"{Money.Format(marg)}  ·  {pct}"
             : sellSum != 0m ? Money.Format(marg) : "—";
+        if (publicationCurrent?.Invoke() == false) return;
         view.TotalsTileMarginValue.Foreground = marg < 0m
             ? CellRenderBrushes.Danger : CellRenderBrushes.Text;
     }

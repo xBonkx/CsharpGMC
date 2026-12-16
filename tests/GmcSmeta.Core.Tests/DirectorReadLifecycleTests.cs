@@ -55,12 +55,12 @@ public sealed class DirectorReadLifecycleTests
         Assert.Contains("_snapshots[mode] = data;", code);
         Assert.Contains("_ownedCursor = data.Cursor", code);
         var rebind = code.IndexOf("DirectorGrid.ItemsSource = data.Rows;", StringComparison.Ordinal);
-        var restoreSelection = code.IndexOf("DirectorGrid.SelectedItem = data.Rows.FirstOrDefault", rebind, StringComparison.Ordinal);
+        var restoreSelection = code.IndexOf("DirectorGrid.SelectedItem = selectedRow", rebind, StringComparison.Ordinal);
         var publish = code.IndexOf("_snapshots[mode] = data;", restoreSelection, StringComparison.Ordinal);
         var ready = code.IndexOf("_snapshotReady = true;", publish, StringComparison.Ordinal);
         const string generationGuard = "if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;";
         Assert.True(rebind > 0 && restoreSelection > rebind && publish > restoreSelection && ready > publish);
-        Assert.Contains("_snapshotReady = false;", code[code.LastIndexOf("var selected = poll", rebind, StringComparison.Ordinal)..rebind]);
+        Assert.Contains("_snapshotReady = false;", code[code.LastIndexOf("if (poll) selection = CaptureSelection(mode);", rebind, StringComparison.Ordinal)..rebind]);
         Assert.Contains(generationGuard, code[rebind..restoreSelection]);
         Assert.Contains(generationGuard, code[restoreSelection..publish]);
         var enableExport = code.IndexOf("ExportButton.IsEnabled = _exportCancellation is null;", restoreSelection, StringComparison.Ordinal);
@@ -105,6 +105,27 @@ public sealed class DirectorReadLifecycleTests
         Assert.Contains("if (ReferenceEquals(_exportCancellation, cancellation))", export);
         Assert.Contains("_exportCancellation?.Cancel();", code);
         Assert.DoesNotContain("foreach (var rowItem in DirectorGrid.Items", code);
+    }
+
+    [Fact]
+    public void OwnedRefreshRestoresCurrentCellOnlyOnItsOwnReboundSnapshot()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/DirectorView.xaml.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var rebind = code.IndexOf("DirectorGrid.ItemsSource = data.Rows;", StringComparison.Ordinal);
+        Assert.Contains("CaptureSelection(mode)", code[..rebind]);
+        var end = code.IndexOf("TileTotalValue.Text = Money.Format", rebind, StringComparison.Ordinal);
+        var restore = code[rebind..end];
+        Assert.Contains("ReferenceEquals(DirectorGrid.ItemsSource, data.Rows)", restore);
+        Assert.Contains("OwnsCurrentProjection(data.Cursor)", restore);
+        Assert.Contains("row.ObjectId == currentId", restore);
+        Assert.Contains("DirectorGrid.Columns.Contains(column)", restore);
+        Assert.Contains("DirectorGrid.CurrentCell = new DataGridCellInfo", restore);
+        Assert.DoesNotContain(".Focus(", restore);
     }
 
     [Fact]

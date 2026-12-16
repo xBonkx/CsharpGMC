@@ -16,6 +16,20 @@ public sealed class EstimateTotalsVisualSourceTests
         return AppResourceSource.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
     }
 
+    [Fact]
+    public void ScopedTotalsRetestsOwnerBetweenSynchronousNotifications()
+    {
+        var code = Source("EstimateView.CostTotals.cs");
+        Assert.Contains("TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);", code);
+        Assert.Contains("TotalsShowCurrent(d, view, preserveRows, publicationCurrent)", code);
+        const string guard = "if (publicationCurrent?.Invoke() == false) return;";
+        Assert.Contains(guard + "\n                source[i].ApplyPresentation(rows[i]);", code);
+        Assert.Contains(guard + "\n            view.TotalsGrid.ItemsSource =", code);
+        foreach (var target in new[] { "TotalsTileCostValue.Text", "TotalsTileSellCaption.Text",
+            "TotalsTileSellValue.Text", "TotalsTileMarginValue.Text", "TotalsTileMarginValue.Foreground" })
+            Assert.Contains(guard + "\n        view." + target + " =", code);
+    }
+
     private static XElement Named(XDocument doc, string name) =>
         Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(X + "Name") == name));
 

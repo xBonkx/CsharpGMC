@@ -117,14 +117,34 @@ public static partial class SqlServerActs
         DiscountPolicy.ActDiscount old,DiscountPolicy.ActDiscount proposed)
     {
         if(old==proposed) return true;
+        return ApplyDiscountCore(conn,tx,actId,contractId,proposed.Override,proposed.ManualTotalCents,
+            (double)proposed.Percent,
+            $"Корректировка КС: {old.Percent}% / {old.ManualTotalCents} коп. → {proposed.Percent}% / {proposed.ManualTotalCents} коп.");
+    }
+
+    // Undo restores stored SQL FLOAT, not the nearest round-trippable
+    // decimal. Keep one DML/audit body for the legacy and owned paths.
+    internal static bool RestoreNativeDiscount(SqlConnection conn,SqlTransaction tx,long actId,long contractId,
+        SqlActAdjustmentCommand.Native old,SqlActAdjustmentCommand.Native proposed)
+    {
+        if(old.Override==proposed.Override && old.Cents==proposed.Cents &&
+            BitConverter.DoubleToInt64Bits(old.Percent)==BitConverter.DoubleToInt64Bits(proposed.Percent))
+            return true;
+        return ApplyDiscountCore(conn,tx,actId,contractId,proposed.Override,proposed.Cents,proposed.Percent,
+            $"Корректировка КС: {old.Percent:R}% / {old.Cents} коп. → {proposed.Percent:R}% / {proposed.Cents} коп.");
+    }
+
+    private static bool ApplyDiscountCore(SqlConnection conn,SqlTransaction tx,long actId,long contractId,
+        bool discountOverride,long manualTotalCents,double percent,string details)
+    {
         using (var update = new SqlCommand("""
             UPDATE dbo.acts SET discount_override=@override,manual_total_cents=@cents,discount_percent=@percent
             WHERE id=@id AND contract_id=@cid AND signed=0
             """,conn,tx))
         {
-            update.Parameters.Add("@override",SqlDbType.Bit).Value=proposed.Override;
-            update.Parameters.Add("@cents",SqlDbType.BigInt).Value=proposed.ManualTotalCents;
-            update.Parameters.Add("@percent",SqlDbType.Float).Value=(double)proposed.Percent;
+            update.Parameters.Add("@override",SqlDbType.Bit).Value=discountOverride;
+            update.Parameters.Add("@cents",SqlDbType.BigInt).Value=manualTotalCents;
+            update.Parameters.Add("@percent",SqlDbType.Float).Value=percent;
             update.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
             update.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
             if (SqlDmlCount.Execute(update)!=1) return false;
@@ -138,8 +158,7 @@ public static partial class SqlServerActs
             log.Parameters.AddWithValue("@user",ChangeLog.CurrentUser);
             log.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
             log.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
-            log.Parameters.Add("@details",SqlDbType.NVarChar,-1).Value=
-                $"Корректировка КС: {old.Percent}% / {old.ManualTotalCents} коп. → {proposed.Percent}% / {proposed.ManualTotalCents} коп.";
+            log.Parameters.Add("@details",SqlDbType.NVarChar,-1).Value=details;
             if(SqlDmlCount.Execute(log)!=1) throw new InvalidDataException("Журнал корректировки КС не подтверждён.");
         }
         return true;

@@ -135,6 +135,17 @@ public sealed class SmrModeSwitchPlanTests
         Assert.NotEqual(original,Proof(11,2,0,null,"{}",null));
     }
 
+    [Fact]
+    public void RootMaterialPriceProofDistinguishesNullZeroAndSubKopeckValues()
+    {
+        static string Proof(long id, double? price) =>
+            SqlWriteFingerprint.ComputeEvidence(w => SqlServerSmrMode.WriteNativeRootMaterialProof(w, id, price));
+        Assert.Equal(Proof(11, 0), Proof(11, 0));
+        Assert.NotEqual(Proof(11, null), Proof(11, 0));
+        Assert.NotEqual(Proof(11, 100.001), Proof(11, 100.002));
+        Assert.NotEqual(Proof(11, 0), Proof(12, 0));
+    }
+
     // DataTableReader.GetChars requires a char[]-typed column, while the
     // production SqlDataReader exposes SQL nvarchar through both GetChars
     // and GetString. SqlDataRecord models that same SQL type without a server.
@@ -203,12 +214,12 @@ public sealed class SmrModeSwitchPlanTests
         Assert.Contains("if (outsideKp is false) legacyRootCount++;", source);
         Assert.Contains("proveCanonical && ++legacyRows > legacyRootCount", source);
         Assert.Contains("proveCanonical && legacyRows != legacyRootCount", source);
-        var start = source.IndexOf("void ReadRows(BinaryWriter? witness)", StringComparison.Ordinal);
+        var start = source.IndexOf("void ReadRows(BinaryWriter? witness, BinaryWriter? material = null)", StringComparison.Ordinal);
         var bound = source.IndexOf("++rootCount > SqlFeedSnapshot.MaxLargeRows", start, StringComparison.Ordinal);
         var materialize = source.IndexOf("var rawPrice", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && bound > start && materialize > bound);
         Assert.Contains("sum += qty * work;", source);
-        Assert.Contains("try { nativeRootProof = SqlWriteFingerprint.ComputeEvidence(ReadRows); }", source);
+        Assert.Contains("nativeRootProof = SqlWriteFingerprint.ComputeEvidence(work => ReadRows(work));", source);
         Assert.Contains("CancelRejectedEvidence();", source);
         Assert.Contains("try { cmd.Cancel(); }", source);
     }
@@ -275,7 +286,10 @@ public sealed class SmrModeSwitchPlanTests
         var reader=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerSmrMode.cs"));
         Assert.Contains("SqlTotalsArticleOriginal.ReadSql(schema32Fixture, includeTransportNote: captureCollateral)",reader);
         Assert.Contains("includeTransportNote: captureCollateral);",reader);
-        Assert.Contains("(Evidence with { NativeCollateralProof = null }) == (other.Evidence with { NativeCollateralProof = null })",command);
+        Assert.Contains("(Evidence with { NativeCollateralProof = null, NativeRootMaterialProof = null })",command);
+        Assert.Contains("(other.Evidence with { NativeCollateralProof = null, NativeRootMaterialProof = null })",command);
+        Assert.Contains("string.Equals(material, other.Evidence.NativeRootMaterialProof, StringComparison.Ordinal)",command);
+        Assert.Contains("(captureCollateral ? \",p.price\" : \"\")",reader);
         Assert.DoesNotContain("NativeCollateralProof",command[command.IndexOf("internal IEnumerable<SqlWriteExpectation> Dependencies()",StringComparison.Ordinal)..command.IndexOf("internal bool SameEvidence",StringComparison.Ordinal)]);
         Assert.True(apply.IndexOf("if (plan.IsNoOp)",StringComparison.Ordinal)<apply.IndexOf("var actual = ApplyModeAndAudit",StringComparison.Ordinal));
     }

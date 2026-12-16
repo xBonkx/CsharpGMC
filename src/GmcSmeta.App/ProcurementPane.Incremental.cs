@@ -303,9 +303,13 @@ public partial class ProcurementPane
         }).Distinct().ToArray();
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
+        var visit = _controlExportVisibilityGeneration;
+        bool RecoveryVisitLost() => pending.JournalRecovery && (!IsVisible ||
+            visit != _controlExportVisibilityGeneration || !ReferenceEquals(pending.Owner, Window.GetWindow(this)));
+        if (RecoveryVisitLost()) return false;
         bool Superseded() => attachment != _attachmentGeneration || generation != _reloadGeneration ||
             !ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(pending, _pendingScopedBuy) ||
-            !ReferenceEquals(observed, _scopedBuyHistoryCursor);
+            !ReferenceEquals(observed, _scopedBuyHistoryCursor) || RecoveryVisitLost();
         var delta = await SqlServerProcurement.ReadBuyDeltaOwnedSchema32Async(_connectionString, nonce,
             _contractId, ids, observed, _snapshotDay, historyBasis: basis.Cursor);
         if (!IsLoaded || Superseded() ||

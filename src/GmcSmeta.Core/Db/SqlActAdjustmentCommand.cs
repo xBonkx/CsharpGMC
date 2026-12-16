@@ -29,28 +29,34 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     private readonly KsSectionEditPolicy.Validated? allocation;
     private readonly bool? bySystem;
     private readonly SqlWriteScopePlan scope;
+    private readonly ContractBudget? inverseBudget;
+    private (Original Basis,ContractBudget Budget)? discountPostimage;
+    internal bool IsDiscount => discount is not null || IsDiscountInverse;
+    internal bool IsDiscountInverse => inverseBudget.HasValue;
 
     private SqlActAdjustmentCommand(string nonce,Original original,DiscountPolicy.ActDiscount? discount,
-        SectionOriginal? sections,KsSectionEditPolicy.Validated? allocation,bool? bySystem,Guid operation,Guid session)
+        SectionOriginal? sections,KsSectionEditPolicy.Validated? allocation,bool? bySystem,Guid operation,Guid session,ContractBudget? inverseBudget=null,Native? restoreDiscount=null)
     {
-        var modes=(discount is null?0:1)+(allocation is null?0:1)+(bySystem is null?0:1);
-        if(!Guid.TryParseExact(nonce,"N",out _) || original.Identity.Signed || modes!=1)
+        var modes=(discount is null?0:1)+(allocation is null?0:1)+(bySystem is null?0:1)+(restoreDiscount is null?0:1);
+        if(!Guid.TryParseExact(nonce,"N",out _) || original.Identity.Signed || modes!=1 || inverseBudget.HasValue!=(restoreDiscount is not null))
             throw new ArgumentException("Exact adjustment required.");
         FixtureNonce=nonce; this.original=original; this.discount=discount; this.sections=sections; this.allocation=allocation;
-        this.bySystem=bySystem;
+        this.bySystem=bySystem; this.inverseBudget=inverseBudget;
         if(original.LineCount<0 || string.IsNullOrEmpty(original.NativeLinesDigest) ||
             string.IsNullOrEmpty(original.ProtectedHeaderDigest))
             throw new ArgumentException("Exact adjustment line witness required.");
         var h=original.Identity; var n=original.Values;
-        desired=discount is not null ? n with { Override=discount.Override,Cents=discount.ManualTotalCents,Percent=(double)discount.Percent } :
+        desired=restoreDiscount is not null ? n with { Override=restoreDiscount.Override,Cents=restoreDiscount.Cents,Percent=restoreDiscount.Percent } :
+            discount is not null ? n with { Override=discount.Override,Cents=discount.ManualTotalCents,Percent=(double)discount.Percent } :
             allocation is not null ? n with { Smr=h.SmrMode=="pos"?n.Smr:(double)allocation.Smr,
                 Transport=(double)allocation.Transport,BySystem=h.SmrMode=="pos"?n.BySystem:true,Json=allocation.Json } :
             n with { BySystem=bySystem!.Value };
-        Intent=new(operation,session,FixtureKind,Changes(original.ActId,n,desired,discount is not null,bySystem is not null),
+        Intent=new(operation,session,FixtureKind,Changes(original.ActId,n,desired,IsDiscount,bySystem is not null),
             new SqlWriteExpectation[]
             {
                 new(new(SqlWriteEntity.Act,original.ActId,"adjustment_snapshot"),SqlWriteValue.From(
-                    SqlActSignatureCommand.Digest(original))),
+                    inverseBudget.HasValue ? SqlActSignatureCommand.Digest(new { Original=original,Budget=inverseBudget.Value }) :
+                        SqlActSignatureCommand.Digest(original))),
                 new(new(SqlWriteEntity.Contract,h.ContractId,"discount_percent"),SqlWriteValue.From(n.ContractRate))
             }.Concat(sections is null?Array.Empty<SqlWriteExpectation>():new[]{new SqlWriteExpectation(
                 new(SqlWriteEntity.Act,original.ActId,"section_limits"),SqlWriteValue.From(sections.Digest))}),
@@ -219,6 +225,18 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             SqlServerActs.ActSheet(conn,act,contract,token,transaction:tx),out budget,token);
     }
 
+    private Original ReadDiscountInverseBasis(SqlConnection conn,SqlTransaction tx,out ContractBudget budget)
+    {
+        // Unlike a new edit this is not approving a displayed calculation.
+        // Its CAS is against the prior command's exact native postimage:
+        // same legal identity, rates, amounts, historical lines and form.
+        var act=original.ActId;
+        var current=ReadBasis(conn,tx,original.Identity.ContractId,act,original.GrossAdjustmentCents);
+        var header=ReadProtectedHeader(conn,tx,current.Identity,act,out var tagId,out budget);
+        var lines=SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,original.LineCount);
+        return new(current.Identity,act,current.Values,"",original.LineCount,lines,header,tagId,original.GrossAdjustmentCents);
+    }
+
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contract,long act)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>Read(conn,tx,contract,act,ct),default);
 
@@ -255,6 +273,18 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         return new(nonce,original,null,null,null,value,operation,session);
     }
 
+    internal SqlActAdjustmentCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
+    {
+        var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+        if(!IsDiscount || discountPostimage is not { } postimage ||
+            !receipt.Changes.Any(change=>!change.Before.Equals(change.After)) || operation==Intent.OperationId)
+            throw new InvalidOperationException("Нет точного подтверждённого результата своей корректировки КС.");
+        var prior=original.Values;
+        // Do not normalize the historical mode through the current contract
+        // rate. Restore the exact three values actually replaced by this edit.
+        return new(FixtureNonce,postimage.Basis,null,null,null,null,operation,owner,postimage.Budget,prior);
+    }
+
     private static decimal Rate(double value)=>decimal.Parse(value.ToString("R",System.Globalization.CultureInfo.InvariantCulture),
         System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture);
     private void RequireIntent(SqlWriteIntent intent)
@@ -274,11 +304,18 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var h=original.Identity; var act=original.ActId;
-        var current=Read(conn,tx,h.ContractId,act,out var initialBudget);
-        if(current!=original || !current.Identity.SameNative(h) || !MatchesNative(original.Values,current.Values))
+        var current=IsDiscountInverse ? ReadDiscountInverseBasis(conn,tx,out var initialBudget) :
+            Read(conn,tx,h.ContractId,act,out initialBudget);
+        if(current!=original || !current.Identity.SameNative(h) || !MatchesNative(original.Values,current.Values) ||
+            inverseBudget is { } reviewedBudget && initialBudget!=reviewedBudget)
             throw new SqlWriteDependencyException("Суммы или реквизиты КС изменились после проверки.");
         var n=current.Values;
-        if(discount is not null)
+        if(IsDiscountInverse)
+        {
+            if(!SqlServerActs.RestoreNativeDiscount(conn,tx,act,h.ContractId,n,desired))
+                throw new SqlWriteDependencyException("Отмена корректировки не подтверждена.");
+        }
+        else if(discount is not null)
         {
             if(!SqlServerActs.ApplyDiscount(conn,tx,act,h.ContractId,new(n.Override,n.Cents,Rate(n.Percent)),discount))
                 throw new SqlWriteDependencyException("Корректировка не подтверждена.");
@@ -301,7 +338,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         // The journal payload is provisional until the exact native proof
         // succeeds after DML, business audit and journal INSERT triggers.
         // A failure rolls back both the adjustment and its journal record.
-        var receipt=new SqlWriteReceipt(intent,Changes(act,n,desired,discount is not null,bySystem is not null)
+        var receipt=new SqlWriteReceipt(intent,Changes(act,n,desired,IsDiscount,bySystem is not null)
             .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         var persisted=ReadBasis(conn,tx,h.ContractId,act,original.GrossAdjustmentCents);
@@ -313,6 +350,14 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         RequirePersistedHeader(original.ProtectedHeaderDigest,
             ReadProtectedHeader(conn,tx,persisted.Identity,act,out _,out var persistedBudget));
         RequirePersistedBudget(initialBudget,persistedBudget);
+        if(record && IsDiscount && receipt.Changes.Any(change=>!change.Before.Equals(change.After)))
+        {
+            // Terminal proofs above already validated these immutable
+            // witnesses. Reuse them without loading any contract list or
+            // displayed sheet under the write lock.
+            discountPostimage=(original with
+            { Identity=persisted.Identity, Values=actual, Projection="" },persistedBudget);
+        }
         return receipt;
     }
 

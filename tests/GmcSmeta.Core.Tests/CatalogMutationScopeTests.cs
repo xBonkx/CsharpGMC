@@ -35,7 +35,7 @@ public sealed class CatalogMutationScopeTests
         var ui = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "WorkspaceQueryWindows.cs"));
         Assert.Contains("UpdateCatalogItem(_connectionString, item.Id, newName, newUnit, revision, item.Uses, preview)", ui);
         Assert.Contains("DeleteCatalogItem(_connectionString, item.Id, revision, item.Uses)", ui);
-        Assert.Contains("_writablePilot && !string.IsNullOrWhiteSpace(_revision)", ui);
+        Assert.Contains("_writablePilot && _catalogRouteCurrent() && !string.IsNullOrWhiteSpace(_revision)", ui);
         var sql = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCatalog.cs"));
         Assert.Equal(2, sql.Split("RequireUsageCount(conn, tx, itemId, expectedUses);").Length - 1);
         Assert.Equal(2, sql.Split("DeleteRoot(conn, tx, itemId);").Length - 1);

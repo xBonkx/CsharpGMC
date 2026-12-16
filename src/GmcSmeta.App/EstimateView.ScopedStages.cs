@@ -409,19 +409,29 @@ public partial class EstimateView
             var epoch = session.Snapshot.ScopedCursor?.ProtocolEpoch ??
                 throw new InvalidOperationException("Нет курсора распределения.");
             var connection = _sqlConnectionString;
+            var contract = _contractId;
+            var objectId = _objectId;
+            var shell = Window.GetWindow(this);
+            // The legacy editability check is disabled in the scoped shell.
+            // Reuse its active-page ownership check, leaving authoritative
+            // archive/lock and exact target admission to the scoped writer.
+            bool Current() => StageCellContextCurrent(session) && !_doc.IsKpArchived &&
+                _contractId == contract && _objectId == objectId && shell is MainWindow main &&
+                ReferenceEquals(main, Window.GetWindow(this)) && main.IsCurrentEstimatePage(_contractId, _objectId, this);
             while (session.Waiting.Count > 0)
             {
                 await WaitForStageCellConfirmationAsync();
-                if (!StageCellContextCurrent(session))
+                if (!Current())
                     throw new SqlWriteDependencyException("Распределение изменилось; оставшиеся правки не отправлены.");
                 var edit = session.Waiting.Dequeue();
                 active = edit;
                 var original = await SqlStageAllocationCommand.CaptureOwnedSchema32Async(
-                    connection, nonce, _contractId, edit.StageId, [edit.Before.SrcId], displayed: session.Snapshot.ScopedCursor);
+                    connection, nonce, contract, edit.StageId, [edit.Before.SrcId], displayed: session.Snapshot.ScopedCursor);
                 // A modal confirmation can run a nested Dispatcher loop while
                 // capture is outstanding. Do not send until it has resolved.
                 await WaitForStageCellConfirmationAsync();
-                if (!StageCellContextCurrent(session) || original.Group.Epoch != epoch ||
+                if (!Current() || original.Group.Epoch != epoch ||
+                    original.Group.ObjectId != objectId ||
                     !MatchesScopedAllocation(session.Snapshot, original, [edit.Before.SrcId], edit.Before) ||
                     !MatchesFrozenStageSource(edit, original))
                     throw new SqlWriteDependencyException("Исходные количества или формулы изменились.");
@@ -434,7 +444,7 @@ public partial class EstimateView
                     [new(edit.StageId, edit.Before.SrcId, edit.Change.Quantity, edit.Change.Formula)],
                     Guid.NewGuid(), _scopedSession);
                 var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
-                var outcome = await DispatchScopedEstimateAsync(prepared, connection, nonce, epoch);
+                var outcome = await DispatchScopedEstimateAsync(prepared, connection, nonce, epoch, Current);
                 if (outcome.Confirmed is null)
                 {
                     if (outcome.Unknown)

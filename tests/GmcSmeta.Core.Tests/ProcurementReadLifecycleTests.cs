@@ -7,6 +7,20 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ProcurementReadLifecycleTests
 {
     [Fact]
+    public void RecoveredInlineReceiptCannotSendTheRetainedRightHandDraft()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var owner = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ProcurementPane.ScopedCells.cs"));
+        Assert.Contains("pending = pending with { JournalRecovery = true };", owner);
+        Assert.Contains("if (!pending.JournalRecovery && continuation && matches", owner);
+        Assert.Contains("deferred.Visit == _controlExportVisibilityGeneration", owner);
+        Assert.Contains("RecoverUnsentScopedBuyInline(deferred.Original, deferred.Input, reason);", owner);
+    }
+
+    [Fact]
     public void PreCancelledReadsDoNotOpenOrExecuteSql()
     {
         using var cancellation = new CancellationTokenSource();

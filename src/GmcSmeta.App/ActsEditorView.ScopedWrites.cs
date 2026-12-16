@@ -615,6 +615,7 @@ public partial class ActsEditorView
         var operation=Guid.NewGuid();
         var prepared=step.Command.Adapter switch
         {
+            SqlActAdjustmentCommand adjustment => PrepareInverse(adjustment.CreateInverse(_scopedSession,step.Result,operation)),
             SqlActChargeCommand charge => PrepareInverse(charge.CreateInverse(_scopedSession,step.Result,operation)),
             SqlActQuantityCommand quantity => PrepareInverse(quantity.CreateInverse(_scopedSession,step.Result,operation)),
             SqlActPropertiesCommand properties => PrepareInverse(properties.CreateInverse(_scopedSession,step.Result,operation)),
@@ -626,10 +627,22 @@ public partial class ActsEditorView
         static SqlWritePreparedCommand PrepareInverse(ISqlWriteAdapter adapter) =>
             SqlWriteExecutor.Prepare(adapter switch
             {
-                SqlActChargeCommand c=>c.Intent, SqlActQuantityCommand q=>q.Intent,
+                SqlActAdjustmentCommand a=>a.Intent, SqlActChargeCommand c=>c.Intent, SqlActQuantityCommand q=>q.Intent,
                 SqlActPropertiesCommand p=>p.Intent, SqlActExtraCommand e=>e.Intent,
                 _=>throw new InvalidOperationException("Unsupported KS inverse.")
             },adapter);
+    }
+
+    private bool CanRetainScopedDiscountHistory(SqlActAdjustmentCommand command,SqlWriteExecutionResult result)
+    {
+        try
+        {
+            _=command.CreateInverse(_scopedSession,result,Guid.NewGuid());
+            return true;
+        }
+        catch(InvalidOperationException) { return false; }
+        catch(ArgumentException) { return false; }
+        catch(OverflowException) { return false; }
     }
 
     // Extra metadata/order/quantity inverses require the command's exact
@@ -807,7 +820,8 @@ public partial class ActsEditorView
                 directInverseConflict=pending.Direction!=0 && !unknown && !receipt.Saved &&
                     result is { State:SqlWriteExecutionState.Rejected } &&
                     (result is { Conflict:not null } ||
-                     pending.Command.Adapter is SqlActExtraCommand { IsMoveInverse:true } &&
+                     (pending.Command.Adapter is SqlActExtraCommand { IsMoveInverse:true } ||
+                      pending.Command.Adapter is SqlActAdjustmentCommand { IsDiscountInverse:true }) &&
                      result.ErrorType==nameof(SqlWriteDependencyException));
                 applied=receipt.Saved && !unknown;
                 if(!receipt.Saved || unknown)
@@ -843,7 +857,7 @@ public partial class ActsEditorView
                 // Signing is an explicit lifecycle barrier, not a cell undo.
                 // Reopen only through the confirmed checkbox, with fresh evidence.
                 if(pending.Command.Adapter is SqlActSignatureCommand or SqlActLifecycleCommand or
-                    SqlActPropertiesCommand { IsStructural:true } or SqlActAdjustmentCommand or
+                    SqlActPropertiesCommand { IsStructural:true } or SqlActAdjustmentCommand { IsDiscount:false } or
                     SqlActExtraCommand { IsStructural:true, SupportsStructuralHistory:false } or
                     SqlActQuantityCommand { IsStructural:true })
                 {
@@ -873,7 +887,9 @@ public partial class ActsEditorView
                         !ScopedHistorySourceCurrent(pending.Direction,pending.HistorySource) ||
                         _scopedHistoryActId!=actId || !pending.Cursor.IsCompletedContinuationOf(previousHistory) ||
                         !ReferenceEquals(previousHistory,_scopedHistoryCursor) ||
-                        pending.Command.Adapter is not (SqlActChargeCommand or SqlActQuantityCommand or SqlActPropertiesCommand or SqlActExtraCommand) ||
+                        (pending.Command.Adapter is not (SqlActChargeCommand or SqlActQuantityCommand or SqlActPropertiesCommand or SqlActExtraCommand) &&
+                         pending.Command.Adapter is not SqlActAdjustmentCommand) ||
+                        pending.Command.Adapter is SqlActAdjustmentCommand adjustment && !CanRetainScopedDiscountHistory(adjustment,result) ||
                         pending.Command.Adapter is SqlActExtraCommand candidateExtra && !CanRetainScopedActExtraHistory(candidateExtra,result))
                     {
                         _scopedUndo.Clear(); _scopedRedo.Clear();

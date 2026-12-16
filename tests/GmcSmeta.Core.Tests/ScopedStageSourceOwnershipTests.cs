@@ -3,6 +3,27 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedStageSourceOwnershipTests
 {
     [Fact]
+    public void ScopedCellAllocationChecksCurrentEditablePageBeforeCaptureAndFifoAdmission()
+    {
+        const string relative = "src/GmcSmeta.App/EstimateView.ScopedStages.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var drain = source[source.IndexOf("private async Task DrainScopedStageCellsAsync", StringComparison.Ordinal)..
+            source.IndexOf("private async Task RunScopedStageBatchAsync", StringComparison.Ordinal)];
+        var capture = drain.IndexOf("CaptureOwnedSchema32Async(", StringComparison.Ordinal);
+        Assert.True(capture > 0);
+        Assert.Contains("if (!Current())", drain[..capture]);
+        Assert.Contains("StageCellContextCurrent(session)", drain[..capture]);
+        Assert.Contains("!_doc.IsKpArchived", drain[..capture]);
+        Assert.Contains("main.IsCurrentEstimatePage(_contractId, _objectId, this)", drain[..capture]);
+        Assert.Contains("if (!Current() || original.Group.Epoch != epoch", drain[capture..]);
+        Assert.Contains("original.Group.ObjectId != objectId", drain[capture..]);
+        Assert.Contains("DispatchScopedEstimateAsync(prepared, connection, nonce, epoch, Current)", drain[capture..]);
+    }
+
+    [Fact]
     public void InPlaceQuantityAndFormulaCheckSectionTopologyBeforeDmlAndBeforeReceipt()
     {
         const string relative = "src/GmcSmeta.Core/Db/SqlStageAllocationCommand.cs";
@@ -105,7 +126,7 @@ public sealed class ScopedStageSourceOwnershipTests
         Assert.Contains("string.Equals(n.RawFormulas ?? \"\", row.Formulas, StringComparison.Ordinal)", scoped);
         var capture = scoped.IndexOf("var original = await SqlStageAllocationCommand.CaptureOwnedSchema32Async(", StringComparison.Ordinal);
         var exact = scoped.IndexOf("!MatchesFrozenStageSource(edit, original)", capture, StringComparison.Ordinal);
-        var enqueue = scoped.IndexOf("await DispatchScopedEstimateAsync(prepared, connection, nonce, epoch)", exact, StringComparison.Ordinal);
+        var enqueue = scoped.IndexOf("await DispatchScopedEstimateAsync(prepared, connection, nonce, epoch, Current)", exact, StringComparison.Ordinal);
         Assert.True(capture >= 0 && exact > capture && enqueue > exact);
 
         // Bulk and whole-stage actions use the same graph matcher as a cell.

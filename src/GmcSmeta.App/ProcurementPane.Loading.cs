@@ -260,10 +260,15 @@ public partial class ProcurementPane
         var fullCursor = _scopedBuyFullCursor;
         var displayed = observed ?? _scopedBuyLaunchCursor;
         var attachment = _attachmentGeneration;
+        var recoveryVisit = _controlExportVisibilityGeneration;
+        bool RecoveryVisitCurrent() => pending is not { JournalRecovery: true } ||
+            (IsVisible && recoveryVisit == _controlExportVisibilityGeneration &&
+                ReferenceEquals(pending.Owner, Window.GetWindow(this)));
+        if (!RecoveryVisitCurrent()) return false;
         bool ScopedReloadVisitCurrent() => !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) &&
             (_scopedBuyNonce is null || !token.IsCancellationRequested && generation == _reloadGeneration &&
                 attachment == _attachmentGeneration && IsLoaded && (requiredReadback || IsVisible) &&
-                ReferenceEquals(pending, _pendingScopedBuy));
+                ReferenceEquals(pending, _pendingScopedBuy) && RecoveryVisitCurrent());
         bool CanPublishScopedReload() => ScopedReloadVisitCurrent() &&
             (_scopedBuyNonce is null || ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
                 ReferenceEquals(fullCursor, _scopedBuyFullCursor));

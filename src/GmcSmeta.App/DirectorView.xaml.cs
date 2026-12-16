@@ -147,6 +147,18 @@ public partial class DirectorView : UserControl
         OwnedNonce is null || (_currentOwnerCursor?.Invoke() is { IsPartial: false } current &&
             projection?.IsCompletedContinuationOf(current) == true);
 
+    private (long? Selected, long? Current, DataGridColumn? Column) CaptureSelection(string mode)
+    {
+        if (OwnedNonce is null || !_snapshotReady || !IsVisible ||
+            _snapshots.GetValueOrDefault(mode) is not { } shown ||
+            !ReferenceEquals(DirectorGrid.ItemsSource, shown.Rows))
+            return default;
+
+        var cell = DirectorGrid.CurrentCell;
+        return ((DirectorGrid.SelectedItem as DirectorPreviewRow)?.ObjectId,
+            (cell.Item as DirectorPreviewRow)?.ObjectId, cell.Column);
+    }
+
     private async Task ReloadAsync(bool poll = false)
     {
         if (poll && (_readCancellation is not null || !CanPublishOwnedPoll())) return;
@@ -157,6 +169,7 @@ public partial class DirectorView : UserControl
         _readCancellation = cancellation;
         var token = cancellation.Token;
         var mode = (ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "contracts";
+        var selection = poll ? default : CaptureSelection(mode);
         var kp = mode == "kp";
         var entered = false;
         try
@@ -219,17 +232,40 @@ public partial class DirectorView : UserControl
                 StartupTrace.Mark("director_load_end");
                 return;
             }
-            var selected = poll ? (DirectorGrid.SelectedItem as DirectorPreviewRow)?.ObjectId : null;
+            if (poll) selection = CaptureSelection(mode);
             // WPF binding and selection changes can synchronously re-enter navigation.
             // Do not admit exports/open actions or publish a stale generation mid-rebind.
             _snapshotReady = false;
             ExportButton.IsEnabled = false;
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+            if (!OwnsCurrentProjection(data.Cursor))
+                throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
             DirectorGrid.ItemsSource = data.Rows;
+            bool SameBoundProjection() => ReferenceEquals(DirectorGrid.ItemsSource, data.Rows) &&
+                OwnsCurrentProjection(data.Cursor);
+
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
-            if (selected is long id)
-                DirectorGrid.SelectedItem = data.Rows.FirstOrDefault(row => row.ObjectId == id);
+            if (!SameBoundProjection())
+                throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
+            if (IsVisible && data.Cursor?.IsCompletedContinuationOf(cached?.Cursor) == true)
+            {
+                var selectedRow = selection.Selected is long selectedId
+                    ? data.Rows.FirstOrDefault(row => row.ObjectId == selectedId) : null;
+                if (selection.Selected is not null)
+                    DirectorGrid.SelectedItem = selectedRow;
+                if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+                if (!SameBoundProjection())
+                    throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
+                if (IsVisible && selection.Current is long currentId &&
+                    selection.Column is { Visibility: Visibility.Visible } column &&
+                    DirectorGrid.Columns.Contains(column) &&
+                    ReferenceEquals(DirectorGrid.SelectedItem, selectedRow) &&
+                    data.Rows.FirstOrDefault(row => row.ObjectId == currentId) is { } currentRow)
+                    DirectorGrid.CurrentCell = new DataGridCellInfo(currentRow, column);
+            }
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+            if (!SameBoundProjection())
+                throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
             TileTotalValue.Text = Money.Format(data.Total);
             TileClosedValue.Text = $"{Money.Format(data.Closed)}  ·  {Pct(data.Total != 0m ? data.Closed / data.Total * 100m : null)}";
             TileExtraValue.Text = data.Out != 0m ? Money.Format(data.Out) : "нет";

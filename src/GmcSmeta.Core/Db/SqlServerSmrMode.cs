@@ -162,7 +162,7 @@ public static class SqlServerSmrMode
 
     internal sealed record ModeEvidence(long ObjectId, SqlWriteValue RawMode, SqlWriteValue RawStored,
         SmrModeSwitchSnapshot Snapshot, decimal? CanonicalPositionSmr, string? NativeRootProof,
-        string? NativeCollateralProof = null);
+        string? NativeCollateralProof = null, string? NativeRootMaterialProof = null);
 
     // One command, three result sets. Retain the old separate floating-point
     // WorkSum SELECT and its exact NULL predicate; changing accumulation order
@@ -221,6 +221,7 @@ public static class SqlServerSmrMode
                   "p.qty,p.id,p.system_id,p.out_of_kp," +
                   "CONVERT(bit,CASE WHEN DATALENGTH(p.formulas)>@formulaByteLimit THEN 1 ELSE 0 END)"
                 : "SELECT p.work_price,p.work_sell,p.formulas") +
+            (captureCollateral ? ",p.price" : "") +
             " FROM dbo.positions p" + hold + " JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE sy.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0" +
             (proveCanonical ? " ORDER BY p.system_id,p.[order],p.id;" : ";") +
@@ -273,9 +274,17 @@ public static class SqlServerSmrMode
         // No retained row collection, no second projection and no additional
         // SELECT during preview. Legacy still uses the original calculations.
         string? nativeRootProof = null;
+        string? nativeRootMaterialProof = null;
         if (proveCanonical)
         {
-            try { nativeRootProof = SqlWriteFingerprint.ComputeEvidence(ReadRows); }
+            try
+            {
+                if (captureCollateral)
+                    nativeRootMaterialProof = SqlWriteFingerprint.ComputeEvidence(material =>
+                        nativeRootProof = SqlWriteFingerprint.ComputeEvidence(work => ReadRows(work, material)));
+                else
+                    nativeRootProof = SqlWriteFingerprint.ComputeEvidence(work => ReadRows(work));
+            }
             catch
             {
                 CancelRejectedEvidence();
@@ -285,7 +294,7 @@ public static class SqlServerSmrMode
         else
             ReadRows(null);
 
-        void ReadRows(BinaryWriter? witness)
+        void ReadRows(BinaryWriter? witness, BinaryWriter? material = null)
         {
             while (r.Read())
             {
@@ -305,8 +314,13 @@ public static class SqlServerSmrMode
                     canonicalWork += Money.FromDouble(rawQty ?? 0d) * Money.FromDouble(price);
                     bool? outsideKp = r.IsDBNull(6) ? null : SqlFlag.Read(r, 6);
                     if (outsideKp is false) legacyRootCount++;
-                    WriteNativeRootProof(witness, SqlInteger.ReadInt64(r, 4), SqlInteger.ReadInt64(r, 5),
+                    var position = SqlInteger.ReadInt64(r, 4);
+                    WriteNativeRootProof(witness, position, SqlInteger.ReadInt64(r, 5),
                         rawQty, rawPrice, rawSell, formulas, outsideKp);
+                    // Same protected root stream; the material price affects
+                    // net/VAT but is not an input to the SMR mode or its Undo.
+                    if (material is not null)
+                        WriteNativeRootMaterialProof(material, position, r.IsDBNull(8) ? null : r.GetDouble(8));
                 }
                 if (string.IsNullOrWhiteSpace(formulas)) continue;
                 try
@@ -358,7 +372,7 @@ public static class SqlServerSmrMode
             revision ?? throw new InvalidDataException("Missing SMR evidence revision marker."), locked, stageChild, stageMoney,
             acts, linkedDs, stored, Convert.ToDecimal(FinanceReader.PythonRound(sum)), reprices, formulaRisks);
         return (identity, new ModeEvidence(objectId, rawMode, rawStored, state,
-            proveCanonical ? Money.Round2(canonicalWork) : null, nativeRootProof, collateral));
+            proveCanonical ? Money.Round2(canonicalWork) : null, nativeRootProof, collateral, nativeRootMaterialProof));
 
         void Next()
         {
@@ -423,6 +437,12 @@ public static class SqlServerSmrMode
         // canonical root predicate includes it. Preserve the native flag
         // even when a zero-valued root makes both sums unchanged.
         SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(outsideKp));
+    }
+
+    internal static void WriteNativeRootMaterialProof(BinaryWriter witness, long position, double? price)
+    {
+        witness.Write(position);
+        SqlWriteBinaryCodec.Scalar(witness, SqlWriteValue.From(price));
     }
 
     private static void Log(SqlConnection conn, SqlTransaction tx, long contractId,

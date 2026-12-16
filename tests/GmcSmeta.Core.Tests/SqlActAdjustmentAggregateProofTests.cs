@@ -4,6 +4,62 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlActAdjustmentAggregateProofTests
 {
+    [Theory]
+    [InlineData(0x4000000000000000L)]
+    [InlineData(0x4000000000000001L)]
+    [InlineData(long.MinValue)]
+    public void DiscountInverseRequiresExactConfirmedOwnTransactionPostimage(long rateBits)
+    {
+        var priorRate=BitConverter.Int64BitsToDouble(rateBits);
+        var date=new DateTime(2026,12,16);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"version","DS-1","",
+            "A-1",date,date,date,"sum","dop",4,"1","MAIN",false,Discount:priorRate);
+        var original=new SqlActAdjustmentCommand.Original(scope,5,
+            new(false,-1,priorRate,2d,10,5,false,"",1),"before",0,"lines","header",null);
+        var session=Guid.NewGuid();
+        var command=SqlActAdjustmentCommand.Discount(Guid.NewGuid().ToString("N"),original,
+            "total",25m,Guid.NewGuid(),session);
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>
+            new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(session,ack,Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
+        // Model the executor-owned postimage without executing SQL. The
+        // existing pilot separately exercises native transaction/trigger reads.
+        var after=original with
+        {
+            Identity=scope with { DiscountOverride=true,ManualTotalCents=2500,Discount=0d },
+            Values=original.Values with { Override=true,Cents=2500,Percent=0 },
+            Projection=""
+        };
+        var budget=new SqlActAdjustmentCommand.ContractBudget(123L,null,456L);
+        var witness=typeof(SqlActAdjustmentCommand).GetField("discountPostimage",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(witness);
+        witness!.SetValue(command,(after,budget));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(session,ack,command.Intent.OperationId));
+        var inverse=command.CreateInverse(session,ack,Guid.NewGuid());
+        Assert.True(inverse.IsDiscountInverse);
+        Assert.Equal(command.Intent.Changes.Count,inverse.Intent.Changes.Count);
+        foreach(var changed in command.Intent.Changes)
+        {
+            var reverse=Assert.Single(inverse.Intent.Changes,c=>c.Target==changed.Target);
+            Assert.Equal(changed.Desired,reverse.Expected);
+            Assert.Equal(changed.Expected,reverse.Desired);
+        }
+        var rate=Assert.Single(inverse.Intent.Changes,c=>c.Target.Field=="discount_percent");
+        Assert.Equal(rateBits,BitConverter.DoubleToInt64Bits(Assert.IsType<double>(rate.Desired.Value)));
+        var oppositeReceipt=new SqlWriteReceipt(inverse.Intent,inverse.Intent.Changes.Select(c=>
+            new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        witness.SetValue(inverse,(original,budget));
+        var redo=inverse.CreateInverse(session,
+            new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,oppositeReceipt),Guid.NewGuid());
+        foreach(var changed in command.Intent.Changes)
+            Assert.Equal(changed,Assert.Single(redo.Intent.Changes,c=>c.Target==changed.Target));
+
+    }
+
     [Fact]
     public void DirectDiscountAndSectionValuesAreExact()
     {
@@ -124,9 +180,14 @@ public sealed class SqlActAdjustmentAggregateProofTests
         var journal=route.IndexOf("if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);",StringComparison.Ordinal);
         var receipt=route.IndexOf("return receipt;",StringComparison.Ordinal);
         Assert.True(discount>=0 && section>discount && bySystem>section && journal>bySystem && proof>journal && receipt>proof);
-        Assert.Contains("Read(conn,tx,h.ContractId,act,out var initialBudget)",route);
+        Assert.Contains("Read(conn,tx,h.ContractId,act,out initialBudget)",route);
         Assert.Contains("ReadProtectedHeader(conn,tx,persisted.Identity,act,out _,out var persistedBudget)",route);
         Assert.Contains("column<headerColumns",source);
+        Assert.Contains("initialBudget!=reviewedBudget",route);
+        Assert.True(route.IndexOf("discountPostimage=(",StringComparison.Ordinal)>proof);
+        Assert.True(route.IndexOf("discountPostimage=(",StringComparison.Ordinal)<receipt);
+        Assert.DoesNotContain("ActsOfVersion",route);
+        Assert.DoesNotContain("ActSheet",route);
 
         static long Bits(double amount)=>BitConverter.DoubleToInt64Bits(amount);
         var original=new SqlActAdjustmentCommand.ContractBudget(Bits(25000d),null,Bits(5d));
