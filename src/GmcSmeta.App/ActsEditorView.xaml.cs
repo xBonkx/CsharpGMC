@@ -60,7 +60,8 @@ public partial class ActsEditorView : UserControl
     private int _pendingActWrites;
     private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
     internal bool HasCacheActivity => ActWritePending || _loadingAct || _exportInProgress ||
-        GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput() || _scopedPending is not null;
+        (ActGrid is not null && GridEditInteraction.HasLayoutBlockingEdit(ActGrid)) ||
+        ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
     // Only the explicit recovery path may read while an owned write or charge draft is unresolved.
     private bool ScopedActReadBlocked => _scopedReadNonce is not null &&
@@ -251,7 +252,7 @@ public partial class ActsEditorView : UserControl
     // can contain unsaved input. Only signed acts and a confirmed empty list
     // have no such mutable fields.
     private bool CleanReadOnlyAct => !_loadFailed && !ActWritePending && !_exportInProgress &&
-        !GridEditInteraction.HasPendingEdit(ActGrid) &&
+        !GridEditInteraction.HasLayoutBlockingEdit(ActGrid) &&
         (_actId == 0 ? _acts.Count == 0 && _sheet is null :
             Current is { Signed: true } && _signed && _sheet is not null &&
             _details is not null && _totals is not null && SignedCheck.IsChecked == true);
@@ -259,6 +260,8 @@ public partial class ActsEditorView : UserControl
     internal async void RefreshOnTabReturn()
     {
         if (_contractId == 0 || _building || _loadingAct || ActWritePending || ScopedActReadBlocked) return;
+        // Passive refresh must not commit or discard an editor that survived focus loss.
+        if (GridEditInteraction.HasLayoutBlockingEdit(ActGrid)) return;
         if (_resumeActId.HasValue)
         {
             ResumeActReadIfNeeded();
