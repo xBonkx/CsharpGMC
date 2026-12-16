@@ -733,13 +733,11 @@ public partial class ProcurementPane
                 !SqlWriteReceipt.IsConfirmedNonApplication(_scopedBuySession, pending.Command.Intent, result, journalOnly: dispatch is null);
             if (queriedJournal)
             {
-                if (pending.Inline)
-                {
-                    // Journal proof can settle A, but it does not authorize submitting B.
-                    pending = pending with { JournalRecovery = true };
-                    _pendingScopedBuy = pending;
-                    if (!RecoveryVisitCurrent()) return;
-                }
+                // Journal proof belongs to this visit, including non-inline writes.
+                // It cannot settle another visit or authorize a retained second edit.
+                pending = pending with { JournalRecovery = true };
+                _pendingScopedBuy = pending;
+                if (!RecoveryVisitCurrent()) return;
                 result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
             }
             if (!ReferenceEquals(pending, _pendingScopedBuy)) return;

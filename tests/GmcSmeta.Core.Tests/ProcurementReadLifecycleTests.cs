@@ -21,6 +21,32 @@ public sealed class ProcurementReadLifecycleTests
     }
 
     [Fact]
+    public void NonInlineJournalRecoveryCannotSettleOrPublishFromAnEarlierVisibleVisit()
+    {
+        var source = AppResourceSource.ReadSource("ProcurementPane.ScopedCells.cs");
+        var queryAt = source.IndexOf("if (queriedJournal)", StringComparison.Ordinal);
+        var lookupAt = source.IndexOf("result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32", queryAt, StringComparison.Ordinal);
+        var query = source[queryAt..lookupAt];
+        Assert.DoesNotContain("pending.Inline", query);
+        var latch = query.IndexOf("pending = pending with { JournalRecovery = true };", StringComparison.Ordinal);
+        var retain = query.IndexOf("_pendingScopedBuy = pending;", StringComparison.Ordinal);
+        var visit = query.IndexOf("if (!RecoveryVisitCurrent()) return;", StringComparison.Ordinal);
+        Assert.True(latch >= 0 && retain > latch && visit > retain);
+        Assert.Contains("attachment == _attachmentGeneration && visit == _controlExportVisibilityGeneration", source);
+        Assert.Contains("ReferenceEquals(pending.Owner, Window.GetWindow(this))", source);
+
+        var confirmed = source.IndexOf("_pendingScopedBuy = confirmed;", lookupAt, StringComparison.Ordinal);
+        var beforePublish = source.IndexOf("if (confirmed.JournalRecovery && !RecoveryVisitCurrent()) return;", confirmed, StringComparison.Ordinal);
+        var publish = source.IndexOf("await TryPatchScopedBuyRowsAsync(confirmed)", confirmed, StringComparison.Ordinal);
+        Assert.True(confirmed > lookupAt && beforePublish > confirmed && publish > beforePublish);
+        var fenced = source.IndexOf("else if (SqlWriteReceipt.IsConfirmedNonApplication", publish, StringComparison.Ordinal);
+        var beforeClear = source.IndexOf("if (pending.JournalRecovery && !RecoveryVisitCurrent()) return;", fenced, StringComparison.Ordinal);
+        var clear = source.IndexOf("ClearScopedBuyPending();", fenced, StringComparison.Ordinal);
+        Assert.True(fenced > publish && beforeClear > fenced && clear > beforeClear);
+        Assert.Contains("if (pending.Result is not null) _ = RecoverScopedBuyAsync();", source);
+    }
+
+    [Fact]
     public void PreCancelledReadsDoNotOpenOrExecuteSql()
     {
         using var cancellation = new CancellationTokenSource();
