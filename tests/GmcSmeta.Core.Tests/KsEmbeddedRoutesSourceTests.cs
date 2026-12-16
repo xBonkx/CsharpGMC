@@ -137,6 +137,23 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("cursor.IsPartial || contractId<=0", report);
         Assert.Contains("KsWorkspaceProjection.GroupKey(member),key,StringComparison.Ordinal", report);
         Assert.Contains("forceGroup:true,expectedGroup:key", report);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(cursor,live)", report);
+        Assert.Contains("var floor = ReadFloor();", report);
+        Assert.Contains("ReadOwnedActAsync(cs,nonce,floor,contractId,member.Id", report);
+        Assert.Contains("ReadOwnedGroupAsync(cs,nonce,floor,contractId,key,selected,token)", report);
+        Assert.Contains("if (_closed || !ReferenceEquals(cursor,_scopedCursor)) return null;", overview);
+        Assert.Contains("RequiredOverviewCursor(cursor,_scopedOverviewFeedCursor,launch)", overview);
+        Assert.Contains("member:member,liveCursor:CurrentReportFloor", overview);
+        Assert.Contains("liveCursor: () => IsCurrentReadCommand(target) ? _scopedActFeedCursor : null",
+            Source("ActsEditorView.Export.cs"));
+        var load = report[report.IndexOf("private async void OnLoaded(", StringComparison.Ordinal)..
+            report.IndexOf("private static void ShowDeduction(", StringComparison.Ordinal)];
+        const string floorGuard = "!package.ReadCursor!.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())";
+        var firstFloor = load.IndexOf(floorGuard, StringComparison.Ordinal);
+        var bind = load.IndexOf("ActGrid.ItemsSource=r.Acts;", StringComparison.Ordinal);
+        var lastFloor = load.LastIndexOf(floorGuard, StringComparison.Ordinal);
+        var publishPackage = load.IndexOf("_package=package;", StringComparison.Ordinal);
+        Assert.True(firstFloor >= 0 && firstFloor < bind && bind < lastFloor && lastFloor < publishPackage);
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerKsPrintData.cs")))
             root = root.Parent;

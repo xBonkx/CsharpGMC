@@ -22,6 +22,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly long? _memberActId;
     private readonly Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? _scopedRead;
     private readonly string? _scopedNonce;
+    private readonly Func<SqlWriteFeedCursor>? _scopedReadFloor;
     private long _visibilityGeneration;
     internal bool IsScopedReadOnly => _scopedRead is not null;
     internal Func<SqlServerActs.ActInfo, IReadOnlyList<SqlServerKsPrintData.Line>, SqlWriteFeedCursor, bool>? OpenOwnedReadOnlyAct { get; set; }
@@ -47,7 +48,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         : this(connectionString,contractId,groupKey,expectedRevision,selectedActIds,memberActId,null) { }
 
     internal static KsGroupReportWindow CreateOwnedSchema32(string cs,string nonce,SqlWriteFeedCursor cursor,
-        long contractId,string key,IReadOnlyList<long>? selectedActIds=null,SqlServerActs.ActInfo? member=null)
+        long contractId,string key,IReadOnlyList<long>? selectedActIds=null,SqlServerActs.ActInfo? member=null,
+        Func<SqlWriteFeedCursor?>? liveCursor=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
         ArgumentNullException.ThrowIfNull(cursor);
@@ -56,18 +58,31 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 !string.Equals(KsWorkspaceProjection.GroupKey(member),key,StringComparison.Ordinal)))
             throw new ArgumentException("Exact scoped group target required.");
         var selected=selectedActIds?.ToArray();
-        return new(cs,contractId,key,null,selected,member?.Id,token=>member is not null
-            ? SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,cursor,contractId,member.Id,
-                member.Number,member.Date,single:false,token:token,forceGroup:true,expectedGroup:key)
-            : SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,cursor,contractId,key,selected,token),nonce);
+        SqlWriteFeedCursor ReadFloor()
+        {
+            var live = liveCursor is null ? cursor : liveCursor();
+            if (live is null)
+                throw new SqlWriteDependencyException("Исходный список КС изменился. Откройте отчёт заново.");
+            return SqlFeedSnapshot.RequireRecoveryBasis(cursor,live)!;
+        }
+        return new(cs,contractId,key,null,selected,member?.Id,token=>
+        {
+            var floor = ReadFloor();
+            return member is not null
+                ? SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,floor,contractId,member.Id,
+                    member.Number,member.Date,single:false,token:token,forceGroup:true,expectedGroup:key)
+                : SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,floor,contractId,key,selected,token);
+        },nonce,ReadFloor);
     }
 
     private KsGroupReportWindow(string connectionString,long contractId,string groupKey,string? expectedRevision,
         IReadOnlyList<long>? selectedActIds,long? memberActId,
-        Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? scopedRead,string? scopedNonce=null)
+        Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? scopedRead,string? scopedNonce=null,
+        Func<SqlWriteFeedCursor>? scopedReadFloor=null)
     {
         _scopedRead=scopedRead;
         _scopedNonce=scopedNonce;
+        _scopedReadFloor=scopedReadFloor;
         _connectionString=connectionString;
         _contractId=contractId;
         _groupKey=groupKey;
@@ -101,6 +116,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             if (_closed || !IsLoaded || token.IsCancellationRequested) return;
             if (IsScopedReadOnly && (package.ReadCursor is not { IsPartial:false } || package.ReadKinds is null))
                 throw new SqlWriteDependencyException("Нет полного снимка отчёта КС-3.");
+            if (IsScopedReadOnly && !package.ReadCursor!.IsCompletedContinuationOf(_scopedReadFloor!.Invoke()))
+                throw new SqlWriteDependencyException("Снимок КС-3 устарел. Откройте отчёт заново.");
             var r=package.Report;
             TitleText.Text=DraftPrefix + "КС-3 № " + r.Key;
             SubtitleText.Text="Договор № " + r.AgreementNumber +
@@ -139,6 +156,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 StatusText.Text += $" · Начальная корректировка без НДС: с начала работ +{Money.Format(applied.StartNet)} ₽; с начала года +{Money.Format(applied.YearNet)} ₽.";
             }
             if (_closed || !IsLoaded || token.IsCancellationRequested) return;
+            if (IsScopedReadOnly && !package.ReadCursor!.IsCompletedContinuationOf(_scopedReadFloor!.Invoke()))
+                throw new SqlWriteDependencyException("Снимок КС-3 устарел. Откройте отчёт заново.");
             _package=package;
             SetExportButtons(true);
             UpdateCardCommands();

@@ -269,7 +269,8 @@ public partial class ActsEditorView
         {
             if(GroupReportRequested is not { } open) return;
             var report=KsGroupReportWindow.CreateOwnedSchema32(target.ConnectionString,target.ScopedNonce,
-                target.ScopedCursor!,target.ContractId,KsWorkspaceProjection.GroupKey(current),member:current);
+                target.ScopedCursor!,target.ContractId,KsWorkspaceProjection.GroupKey(current),member:current,
+                liveCursor: () => IsCurrentReadCommand(target) ? _scopedActFeedCursor : null);
             try { open(this,report); }
             catch(Exception ex) { report.Dispose(); SetStatus("Ошибка расчёта КС-3: "+ex.Message,true); }
             return;

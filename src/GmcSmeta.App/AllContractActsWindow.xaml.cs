@@ -528,8 +528,15 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 if(_scopedCursor is not { } cursor) return false;
                 var member=memberActId is long id ? _scope.Acts.SingleOrDefault(a=>a.Id==id) : null;
                 if(memberActId.HasValue && member is null) return false;
+                SqlWriteFeedCursor? CurrentReportFloor()
+                {
+                    if (_closed || !ReferenceEquals(cursor,_scopedCursor)) return null;
+                    var launch = OwnedLaunchCursor?.Invoke();
+                    return OwnedLaunchCursor is not null && launch is null ? null :
+                        RequiredOverviewCursor(cursor,_scopedOverviewFeedCursor,launch);
+                }
                 report=KsGroupReportWindow.CreateOwnedSchema32(_connectionString,nonce,cursor,
-                    sourceDocumentId??_contractId,key,member:member);
+                    sourceDocumentId??_contractId,key,member:member,liveCursor:CurrentReportFloor);
                 report.OpenOwnedReadOnlyAct = (requested, lines, printCursor) => TryOpenOwnedAct(requested, cursor, key, lines, printCursor);
             }
             else report = new KsGroupReportWindow(_connectionString, sourceDocumentId ?? _contractId, key, _scope.Revision,
