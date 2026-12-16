@@ -147,7 +147,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("displayed: mayReuse ? null : recoveryBasis", loader);
         Assert.Contains("ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null", loader);
         Assert.Contains("loaded.ScopedCursor!.IsCompletedContinuationOf(_scopedActFeedCursor)", loader);
-        Assert.Contains("var loaded = prefetched ??", loader);
+        Assert.Contains("loaded = prefetched ??", loader);
         var captureOwner = loader.IndexOf("var ownerCursor = _scopedActFeedCursor ?? ScopedReadCursor ?? _scopedActLaunchCursor;", StringComparison.Ordinal);
         var clearCursor = loader.IndexOf("ScopedReadCursor = null;", captureOwner, StringComparison.Ordinal);
         var read = loader.IndexOf("displayed:ownerCursor,linked:linked", clearCursor, StringComparison.Ordinal);
@@ -253,7 +253,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if(failure is null && !_loadFailed && !readbackContinuous)", scoped);
         var write = scoped[scoped.IndexOf("private async Task RunScopedActWriteAsync", StringComparison.Ordinal)..];
         Assert.Contains("var unknown=reconcileOnly;", write);
-        var ownerGuard=scoped[scoped.IndexOf("private bool ScopedPendingOwnerCurrent",StringComparison.Ordinal)..
+        var ownerGuard=scoped[scoped.IndexOf("private bool ScopedPendingDocumentCurrent",StringComparison.Ordinal)..
             scoped.IndexOf("private async Task RunScopedActWriteAsync",StringComparison.Ordinal)];
         Assert.Contains("pending.ConnectionString==_connectionString",ownerGuard);
         Assert.Contains("pending.Nonce==_scopedReadNonce",ownerGuard);
@@ -287,7 +287,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.DoesNotContain("EnqueueScoped",write[reconcile..]);
         Assert.Contains("await queue!.SealScopedAndDrainAsync();",write[transfer..reconcile]);
         Assert.Contains("if(ReferenceEquals(_scopedQueue,queue)) _scopedQueue=null;",write);
-        var publication=write.LastIndexOf("if(!ScopedPendingOwnerCurrent(pending)) return;",StringComparison.Ordinal);
+        var publication=write.LastIndexOf("if(confirmedReceipt is null && !ScopedPendingOwnerCurrent(pending)) return;",StringComparison.Ordinal);
         var unresolved=write.IndexOf("if(unknown)",publication,StringComparison.Ordinal);
         var readback=write.IndexOf("var matches=await ReloadAsync(reloadId,reuseList:false,requiredReadback:true,confirmedReadback:confirmed);",unresolved,StringComparison.Ordinal);
         Assert.True(publication>reconcile && unresolved>publication && readback>unresolved);
@@ -321,9 +321,28 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("confirmedReadback:confirmedReadback",loader);
         Assert.Contains("publishedTargetsMatch = loaded.ConfirmedTargetsMatch;",loader);
         Assert.Contains("if(_actLoadGeneration!=readbackGeneration",write[readback..]);
-        Assert.Contains("if(applied && matches!=true)",write[readback..]);
+        Assert.Contains("if(applied && matches==false)",write[readback..]);
         Assert.Contains("_scopedUndo.Clear(); _scopedRedo.Clear();",write[readback..]);
         Assert.Contains("selectPosition=0;",write[readback..]);
         Assert.DoesNotContain("EnqueueScoped",write[readback..]);
     }
+    [Fact]
+    public void ConfirmedReadback_DistinguishesTemporaryAttachmentLossFromChangedOwner()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var scoped = File.ReadAllText(Path.Combine(app, "ActsEditorView.ScopedWrites.cs"));
+        var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
+        Assert.Contains("if(!ScopedPendingDocumentCurrent(pending)) return;", scoped);
+        Assert.Contains("await WaitForConfirmedActAttachmentAsync(confirmed.Pending)", loader);
+        Assert.Contains("attachment == _exportAttachmentGeneration", loader);
+        Assert.Contains("if (ConfirmedAttachmentCurrent()) break;", loader);
+        Assert.Contains("pending.Owner.Closed -= OwnerClosed;", loader);
+        Assert.Contains("_confirmedActAttachmentWait?.TrySetResult(true);", loader);
+        Assert.Contains("if(applied && matches==false)", scoped);
+    }
+
 }

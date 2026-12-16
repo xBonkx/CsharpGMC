@@ -291,11 +291,36 @@ public partial class ActsEditorView
     private bool _actLoadRequired;
     private long _activeReadActId;
     private long? _resumeActId;
+    private TaskCompletionSource<bool>? _confirmedActAttachmentWait;
 
+    private async Task<bool> WaitForConfirmedActAttachmentAsync(ScopedPending pending)
+    {
+        while (ScopedPendingDocumentCurrent(pending))
+        {
+            if (Window.GetWindow(this) is { } host && !ReferenceEquals(host, pending.Owner))
+                return false;
+            if (ScopedPendingOwnerCurrent(pending) && IsVisible) return true;
+            var wait = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _confirmedActAttachmentWait = wait;
+            void OwnerClosed(object? sender, EventArgs args) => wait.TrySetResult(false);
+            pending.Owner.Closed += OwnerClosed;
+            try
+            {
+                if (!await wait.Task) return false;
+            }
+            finally
+            {
+                pending.Owner.Closed -= OwnerClosed;
+                _confirmedActAttachmentWait = null;
+            }
+        }
+        return false;
+    }
 
     private void UpdateActReadVisibility()
     {
         UpdateScopedActPolling();
+        if (IsLoaded && IsVisible) _confirmedActAttachmentWait?.TrySetResult(true);
         if (!IsLoaded || !IsVisible)
         {
             _actExportCancellation?.Cancel();
@@ -392,7 +417,12 @@ public partial class ActsEditorView
         bool SameLoadOwner() => !(contractId != _contractId ||
             connectionString != _connectionString || scopedNonce != _scopedReadNonce ||
             scopedEditable != _scopedEditable || !ReferenceEquals(linked, _ownedLinkedAct));
-        bool LoadOwnerCurrent() => !(token.IsCancellationRequested || generation != _actLoadGeneration) && SameLoadOwner();
+        var attachment = _exportAttachmentGeneration;
+        bool LogicalLoadCurrent() => !(token.IsCancellationRequested || generation != _actLoadGeneration) && SameLoadOwner();
+        bool ConfirmedAttachmentCurrent() => confirmedReadback is null ||
+            attachment == _exportAttachmentGeneration && IsLoaded && IsVisible &&
+            ReferenceEquals(confirmedReadback.Pending.Owner, Window.GetWindow(this));
+        bool LoadOwnerCurrent() => LogicalLoadCurrent() && ConfirmedAttachmentCurrent();
         ScopedReadCursor = null;
         _scopedInputs = null;
         _scopedCreationEnabled=false;
@@ -407,14 +437,36 @@ public partial class ActsEditorView
 
         try
         {
-            if (!LoadOwnerCurrent()) return null;
-            var loaded = prefetched ?? (scopedNonce is null
-                ? await Task.Run(() => ReadActSnapshot(connectionString, contractId,
-                    requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
-                : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,displayed:ownerCursor,linked:linked,
-                    requiredDisplayed:publishedCursor,launchCursor:launchCursor,
-                    requireLinkedReportProof:linked?.ExpectedReportLines is not null && _publishedActId == 0,
-                    confirmedReadback:confirmedReadback));
+            ActLoadSnapshot loaded;
+            do
+            {
+                if (!LogicalLoadCurrent()) return null;
+                if (confirmedReadback is { } confirmed)
+                {
+                    if (!await WaitForConfirmedActAttachmentAsync(confirmed.Pending) || !LogicalLoadCurrent())
+                        return null;
+                    attachment = _exportAttachmentGeneration;
+                }
+                try
+                {
+                    loaded = prefetched ?? (scopedNonce is null
+                        ? await Task.Run(() => ReadActSnapshot(connectionString, contractId,
+                            requested, cachedActs, cachedRevision, token, cachedContext, exactRequested), token)
+                        : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,displayed:ownerCursor,linked:linked,
+                            requiredDisplayed:publishedCursor,launchCursor:launchCursor,
+                            requireLinkedReportProof:linked?.ExpectedReportLines is not null && _publishedActId == 0,
+                            confirmedReadback:confirmedReadback));
+                }
+                catch (Exception ex) when (ex is not SqlWriteDependencyException &&
+                    LogicalLoadCurrent() && !ConfirmedAttachmentCurrent())
+                {
+                    // Ignore only a read that lost its visual attachment.
+                    // Retry the same receipt, never the write, on reattachment.
+                    continue;
+                }
+                if (!LogicalLoadCurrent()) return null;
+                if (ConfirmedAttachmentCurrent()) break;
+            } while (true);
             if (!LoadOwnerCurrent()) return null;
             if (scopedNonce is not null && (loaded.ScopedCursor is not { IsPartial:false } next ||
                 ownerCursor is not null && !next.IsCompletedContinuationOf(ownerCursor) ||

@@ -704,16 +704,21 @@ public partial class ActsEditorView
 
     private void ScopedWriteClosing(object? sender,CancelEventArgs e)
     {
+        // The SQL intent is already confirmed when readback is parked.
+        // Closing the original window now abandons display, not SQL recovery.
+        if (_confirmedActAttachmentWait is not null) return;
         e.Cancel=true;
         SetStatus(_scopedPending is not null && !_inSave
             ? "Сначала нажмите «Обновить» для сверки операции S-01."
             : "Дождитесь подтверждения и перечитывания операции S-01.",true);
     }
 
-    private bool ScopedPendingOwnerCurrent(ScopedPending pending) =>
+    private bool ScopedPendingDocumentCurrent(ScopedPending pending) =>
         pending.ConnectionString==_connectionString && pending.Nonce==_scopedReadNonce &&
-        pending.ContractId==_contractId && pending.ActId==_actId &&
-        IsLoaded && pending.Owner.IsLoaded && ReferenceEquals(pending.Owner,Window.GetWindow(this));
+        pending.ContractId==_contractId && pending.ActId==_actId;
+
+    private bool ScopedPendingOwnerCurrent(ScopedPending pending) =>
+        ScopedPendingDocumentCurrent(pending) && IsLoaded && pending.Owner.IsLoaded && ReferenceEquals(pending.Owner,Window.GetWindow(this));
 
     private async Task RunScopedActWriteAsync(ScopedPending pending,bool reconcileOnly)
     {
@@ -826,9 +831,9 @@ public partial class ActsEditorView
                 unknown=false;
                 confirmedReceipt=result.Receipt!;
                 _scopedPending=null;
-                // A detached editor must not publish the terminal result into
-                // another act's history. The completed intent stays retired.
-                if(!ScopedPendingOwnerCurrent(pending)) return;
+                // Attachment is not SQL ownership. Keep the exact inverse on
+                // the original document; publication waits for its window.
+                if(!ScopedPendingDocumentCurrent(pending)) return;
                 failure=null;
                 // Signing is an explicit lifecycle barrier, not a cell undo.
                 // Reopen only through the confirmed checkbox, with fresh evidence.
@@ -942,7 +947,8 @@ public partial class ActsEditorView
         // Do not publish a new selection for an unresolved creation or
         // deletion: the original pending owner must remain recoverable.
         // RetryAct_Click uses the same journal-only RefreshFromServer path.
-        if(!ScopedPendingOwnerCurrent(pending)) return;
+        if(confirmedReceipt is null && !ScopedPendingOwnerCurrent(pending)) return;
+        if(confirmedReceipt is not null && !ScopedPendingDocumentCurrent(pending)) return;
         if(unknown)
         {
             _loadFailed=true;
@@ -961,10 +967,11 @@ public partial class ActsEditorView
             var matches=await ReloadAsync(reloadId,reuseList:false,requiredReadback:true,confirmedReadback:confirmed);
             if(_actLoadGeneration!=readbackGeneration || pending.ConnectionString!=_connectionString ||
                 pending.Nonce!=_scopedReadNonce || pending.ContractId!=_contractId ||
-                !ReferenceEquals(pending.Owner,Window.GetWindow(this))) return;
+                !ReferenceEquals(pending.Owner,Window.GetWindow(this)) ||
+                confirmed is not null && matches is null && !_loadFailed) return;
             // Historical COMMIT evidence survives supersession. Do not retain
             // an inverse whose actual targets are no longer the own postimage.
-            if(applied && matches!=true)
+            if(applied && matches==false)
             {
                 _scopedUndo.Clear(); _scopedRedo.Clear();
                 selectPosition=0;
