@@ -19,7 +19,13 @@ public sealed record PeopleCar(long Id, string Model, string Plate, string Note,
 public sealed record PeopleImportRow(string Fio, string Post = "", string Birth = "");
 public sealed record CarImportRow(string Model, string Plate);
 public sealed record PeopleImportPreview(IReadOnlyList<PeopleImportRow> People, IReadOnlyList<CarImportRow> Cars);
-public sealed record PeopleImportResult(int NewPeople, int ExistingPeople, int NewCars, int ExistingCars);
+public sealed record PeopleImportResult(int NewPeople, int ExistingPeople, int NewCars, int ExistingCars)
+{
+    // Physical identities confirmed in the import transaction, never
+    // inferred again from a newer directory snapshot.
+    public IReadOnlyList<long> PeopleIds { get; init; } = [];
+    public IReadOnlyList<long> CarIds { get; init; } = [];
+}
 public sealed record AccessHistory(long Id, long ObjectId, string Kind, DateTime CreatedAt,
     string File, string User, string Data);
 public sealed record AccessPerson(long Id, string Fio, string Post, string Birth);
