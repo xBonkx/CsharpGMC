@@ -25,6 +25,13 @@ if ($R66PairedNoteObservation) {
 $taskRun = Join-Path $taskRoot ('artifacts/sql-concurrency/baseline-' + $taskStamp)
 New-Item -ItemType Directory -Path $taskRun | Out-Null
 $taskLocalDb = Get-Command SqlLocalDB.exe -ErrorAction Stop
+$taskVersionLines = @(& $taskLocalDb.Source versions)
+if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate installed LocalDB versions' }
+$taskLocalDbVersion = @($taskVersionLines | ForEach-Object {
+    if ($_ -match '\((\d+\.\d+\.\d+\.\d+)\)') { [version]$Matches[1] }
+} | Where-Object { $_.Major -ge 13 } | Sort-Object -Descending | Select-Object -First 1)
+if ($taskLocalDbVersion.Count -ne 1) { throw 'SQL Server LocalDB 2016 or later required; no fixture created' }
+$taskEngineVersion = '{0}.{1}' -f $taskLocalDbVersion[0].Major, $taskLocalDbVersion[0].Minor
 $taskInstance = 'GmcSqlConcur_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $taskState = [ordered]@{ Instance = $taskInstance; Created = $false; Retained = $true; Stopped = $false; Deleted = $false; HostsTouched = $false }
 $taskPreviousAdmin = $env:GMC_SQL_CONCUR_ADMIN
@@ -57,7 +64,7 @@ try {
     if ($R66PairedNoteObservation -and ((Get-R66CleanSourceCommit) -ne $taskSha)) {
         throw 'R66 checkout changed while building; no LocalDB fixture was created'
     }
-    & $taskLocalDb.Source create $taskInstance
+    & $taskLocalDb.Source create $taskInstance $taskEngineVersion
     if ($LASTEXITCODE -ne 0) { throw 'Dedicated LocalDB creation failed' }
     $taskState.Created = $true
     & $taskLocalDb.Source start $taskInstance
