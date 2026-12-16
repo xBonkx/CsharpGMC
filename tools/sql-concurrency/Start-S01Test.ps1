@@ -240,6 +240,9 @@ if ($AutoTests) {
     $sqlCases += @(foreach ($document in @(0,1)) {
         [pscustomobject]@{ Case=('sql-doc' + ($document + 1) + '-note'); Document=$document; Phase='note'; Extended=$false; Write=$true }
     })
+    $sqlCases += @(foreach ($phase in @('numeric-quantity','numeric-sale-price','numeric-purchase-price','numeric-work-price','procurement-note','procurement-fact-cost','ks-quantity')) {
+        [pscustomobject]@{ Case=('sql-write-' + $phase); Document=0; Phase=$phase; Extended=$true; Write=$true }
+    })
     function Get-CaseBlocks([string]$id) {
         $logs = @(); $events = @(); $problem = ''
         try {
@@ -403,7 +406,7 @@ if ($AutoTests) {
                 continue
             }
             try {
-                $selector = if ($isWrite) { '--s01-strict-note-case' } elseif ($planned.Extended) { '--s01-strict-extended-read-case' } else { '--s01-strict-read-case' }
+                $selector = if ($isWrite -and $planned.Extended) { '--s01-strict-extended-write-case' } elseif ($isWrite) { '--s01-strict-note-case' } elseif ($planned.Extended) { '--s01-strict-extended-read-case' } else { '--s01-strict-read-case' }
                 $start = New-TestProcess $sqlExe $selector
                 $start.EnvironmentVariables['GMC_S01_DIAGNOSTIC_CASE_ID'] = $caseId
                 $start.RedirectStandardOutput = $true
@@ -468,9 +471,10 @@ if ($AutoTests) {
         [pscustomobject]@{ Scenario='Contract estimate / three cost tabs / procurement / shipment / KS acts / KS summary WPF'; Coverage='AUTOMATED'; Cases=8 },
         [pscustomobject]@{ Scenario='Estimate / Materials / Summary / Totals SQL read'; Coverage='AUTOMATED'; Cases=8 },
         [pscustomobject]@{ Scenario='Procurement / shipment / stage allocation / KS summary / KS group SQL read'; Coverage='AUTOMATED'; Cases=5 },
-        [pscustomobject]@{ Scenario='Note save / stale peer rejection / receipt Undo / Redo / exact restore (Core, not UI)'; Coverage='AUTOMATED'; Cases=2 }
+        [pscustomobject]@{ Scenario='Note save / stale peer rejection / receipt Undo / Redo / exact restore (Core, not UI)'; Coverage='AUTOMATED'; Cases=2 },
+        [pscustomobject]@{ Scenario='Quantity / sale / purchase / work price formulas, procurement note / fact cost, KS draft quantity (save / stale peer / receipt history / restore)'; Coverage='AUTOMATED'; Cases=7 }
     )
-    foreach ($gap in @('Objects and agreement create/edit/delete','Stage writes and WPF allocation','All other cell fields and numeric saves','Row/system insert/delete/reorder/copy/paste','Procurement and shipment writes','KS-2 / KS-3 individual act editing / write / sign / export','Import and commercial offer export','Financial / discount / transport / SMR writes','WPF Undo / Redo / FIFO / conflict recovery outside the tested Core note case','Directories / letters / passports / people / reports','Server-side trigger/view/function indirect dependencies','Two-client concurrency / network / physical DPI / performance')) {
+    foreach ($gap in @('Objects and agreement create/edit/delete','Stage writes and WPF allocation','Other cell fields / numeric saves beyond four covered fields','Row/system insert/delete/reorder/copy/paste','Other procurement writes / shipment writes','KS-2 / KS-3 other act edits / signature / export','Import and commercial offer export','Financial / discount / transport / SMR writes','WPF Undo / Redo / FIFO / conflict recovery outside the tested Core note case','Directories / letters / passports / people / reports','Server-side trigger/view/function indirect dependencies','Two-client concurrency / network / physical DPI / performance')) {
         $coverage += [pscustomobject]@{ Scenario=$gap; Coverage='NOT_COVERED'; Cases=0 }
     }
     $coverage | Export-Csv -LiteralPath (Join-Path $runRoot 'coverage.csv') -NoTypeInformation -Encoding UTF8
