@@ -454,7 +454,7 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
             // Reuse the owned rollback-only Pilot transaction and terminal graph
             // dispatch. A positive source edit can compute an extra's quantity
             // to zero; known purchase references retain the position at zero.
-            void VerifyClear(bool retained,bool source)
+            void VerifyClear(bool retained,bool source,bool fullRest=false)
             {
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
                 using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
@@ -472,17 +472,36 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                 }
                 try
                 {
+                    var stagePreimage=StageNativeIn(conn,tx);
                     if(source)
                     {
                         var linked=SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,Graph(),Guid.NewGuid(),session,
-                            [new SqlServerActs.ActQuantityEdit(extra,2m,$"3-@{position}",false)],Guid.NewGuid());
+                            [new SqlServerActs.ActQuantityEdit(extra,fullRest?9m:2m,
+                                fullRest?$"10-@{position}":$"3-@{position}",false)],Guid.NewGuid());
                         _=ExecuteGraph(linked);
                     }
-                    var clear=SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,Graph(),Guid.NewGuid(),session,
+                    SqlActQuantityCommand clear;
+                    if(fullRest)
+                    {
+                        var graph=Graph();
+                        var (totals,_)=GmcSmeta.Core.Domain.Totals.ReadOneWithRules(conn,checked((int)annex),default,tx,32);
+                        var acts=SqlServerActs.ActsOfVersion(conn,annex,tx,32);
+                        var charges=SqlActChargeOriginal.ReadGroup(conn,tx,annex,act,
+                            SqlActQuantityCommand.FullRestFields(graph),requireUnstaged:false,allowExtras:true,
+                            allowSpecialForms:true,fullRestGraph:graph);
+                        var balance=SqlActQuantityCommand.CaptureFullRest(graph,totals!,acts,charges);
+                        clear=SqlActQuantityCommand.CreateFullRestOwnedSchema32(nonce,graph,balance,
+                            Guid.NewGuid(),session,Guid.NewGuid());
+                    }
+                    else clear=SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,Graph(),Guid.NewGuid(),session,
                         [new SqlServerActs.ActQuantityEdit(source?position:extra,source?3m:0m,"",false)],Guid.NewGuid());
                     if(!clear.IsStructural)
                         throw new InvalidOperationException("Dependent zero lost structural history barrier.");
                     var receipt=ExecuteGraph(clear);
+                    if(!stagePreimage.SequenceEqual(StageNativeIn(conn,tx)) ||
+                        fullRest && !clear.Intent.Changes.All(change=>receipt.Changes.Any(actual=>
+                            actual.Target==change.Target && actual.After.Equals(change.Desired))))
+                        throw new InvalidOperationException("Child-stage full-rest changed stage data or omitted a receipt target.");
                     if(!receipt.Changes.Any(change=>change.Target.Entity==SqlWriteEntity.ActLine &&
                         change.Target.Id==line && change.Target.Field=="line_exists" &&
                         change.After.Equals(SqlWriteValue.From(false))))
@@ -502,7 +521,7 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                     var expected=retained?1L:0L;
                     if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=0L ||
                         SqlInteger.ReadInt64(reader,1)!=expected || SqlInteger.ReadInt64(reader,2)!=expected ||
-                        SqlInteger.ReadInt64(reader,3)!=expected || reader.GetDouble(4)!=(source?3d:1d) ||
+                        SqlInteger.ReadInt64(reader,3)!=expected || reader.GetDouble(4)!=(fullRest?10d:source?3d:1d) ||
                         reader.Read() || reader.NextResult())
                         throw new InvalidOperationException("Child-stage clear diverged from native cascade.");
                 }
@@ -521,11 +540,15 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                     throw new InvalidOperationException("Legal staged extra operation was not confirmed.");
                 return ack;
             }
-            SqlWriteValue[] StageNative()=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            SqlWriteValue[] StageNative()=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+                (conn,tx,ct)=>StageNativeIn(conn,tx),default).GetAwaiter().GetResult();
+            SqlWriteValue[] StageNativeIn(SqlConnection conn,SqlTransaction tx)
             {
                 using var cmd=new SqlCommand("""
-                    SELECT p.stage_src,p.qty,p.price,p.[order],l.qty,l.price,l.qty_formula,l.work_price
+                    SELECT p.stage_src,p.qty,p.price,p.[order],l.qty,l.price,l.qty_formula,l.work_price,
+                        a.smr_amount,a.transport_amount,a.pnr_amount,c.smr_amount,c.transport_amount,c.pnr_amount
                     FROM dbo.positions p JOIN dbo.act_lines l ON l.position_id=p.id
+                    JOIN dbo.acts a ON a.id=l.act_id JOIN dbo.contracts c ON c.id=a.contract_id
                     WHERE p.id=@row AND l.act_id=@act;
                     """,conn,tx);
                 cmd.Parameters.Add("@row",SqlDbType.BigInt).Value=stageRow;
@@ -536,7 +559,7 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                     .Select(i=>SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i))).ToArray();
                 if(reader.Read() || reader.NextResult()) throw new InvalidOperationException("Ambiguous stage line.");
                 return result;
-            },default).GetAwaiter().GetResult();
+            }
             try
             {
                 var basis=Basis();
@@ -621,6 +644,7 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                 }
                 VerifyClear(retained:false,source:false);
                 VerifyClear(retained:false,source:true);
+                VerifyClear(retained:false,source:true,fullRest:true);
                 if(Basis().Digest!=basis.Digest || !stageBefore.SequenceEqual(StageNative()))
                     throw new InvalidOperationException("Child-stage clear rehearsal escaped rollback.");
 
@@ -661,6 +685,7 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                         throw new InvalidOperationException("Retained purchase quantity redo inverse diverged.");
                     VerifyClear(retained:true,source:false);
                     VerifyClear(retained:true,source:true);
+                    VerifyClear(retained:true,source:true,fullRest:true);
                     if(Basis().Digest!=retained.Digest || !stageBefore.SequenceEqual(StageNative()))
                         throw new InvalidOperationException("Retained child-stage clear rehearsal escaped rollback.");
                     // A true stage reference remains unsafe even with a purchase.
