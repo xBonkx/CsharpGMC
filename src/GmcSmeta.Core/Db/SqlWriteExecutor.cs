@@ -141,8 +141,10 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(directSystem.ApplyAndRecordDirect(conn, tx, intent)), false);
             if (adapter is SqlPositionTransferCommand transfer)
                 return (SqlWriteJournalResult.Recorded(transfer.ApplyAndRecord(conn, tx, intent)), false);
-            if (adapter is SqlPurchasePriceKeyCommand { RequiresOwnedMaterialsJournalProof: true } purchaseGroup)
-                return (SqlWriteJournalResult.Recorded(purchaseGroup.ApplyAndRecordOwnedMaterials(conn, tx, intent)), false);
+            if (adapter is SqlPurchasePriceKeyCommand { RequiresOwnedMaterialsJournalProof: true } or
+                SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true })
+                return (SqlWriteJournalResult.Recorded(((SqlPurchasePriceKeyCommand)adapter)
+                    .ApplyAndRecordOwnedPurchaseGroup(conn, tx, intent)), false);
             if (adapter is SqlStageTargetCommand stageTarget)
                 return (SqlWriteJournalResult.Recorded(stageTarget.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlPurchasePriceKeyCommand { IsOwnedSummarySupplierWorkCost: true } summarySupplier)

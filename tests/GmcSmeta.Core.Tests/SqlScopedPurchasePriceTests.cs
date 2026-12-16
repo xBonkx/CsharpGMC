@@ -9,6 +9,27 @@ public sealed class SqlScopedPurchasePriceTests
         SqlServerDatabase.PrepareScopedPurchasePrice(SqlWriteValue.From(price), SqlWriteValue.From(map), input);
 
     [Fact]
+    public void EstimatePurchasePriceTransferAndInverseUseTerminalJournalProof()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", name));
+
+        var command = Read("SqlPurchasePriceKeyCommand.cs");
+        Assert.Contains("FixtureNonce is not null && Field == SqlPositionNumericField.PurchasePrice &&", command);
+        Assert.Contains("displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog", command);
+        Assert.Contains("Field, displayGroup, FixtureNonce);", command);
+        Assert.Contains("SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true }", Read("SqlWriteExecutor.cs"));
+        var writer = Read("SqlPurchasePriceWriteSql.cs");
+        Assert.Contains("terminalGroup?.Mode == SqlCostGroupMode.EstimateCatalog", writer);
+        var journal = writer.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
+        var terminal = writer.IndexOf("finalRead + terminalGroup!.BindCurrent(cmd)", StringComparison.Ordinal);
+        Assert.True(journal >= 0 && terminal > journal);
+    }
+
+    [Fact]
     public void MaterialSaleUndoKeepsTheRawReadOnlyFactDependency()
     {
         var owner = Guid.NewGuid();

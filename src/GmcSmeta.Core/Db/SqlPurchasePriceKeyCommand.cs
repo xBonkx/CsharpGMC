@@ -531,10 +531,16 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool RequiresOwnedMaterialsJournalProof =>
         Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true;
 
+    internal bool RequiresOwnedEstimatePriceLikeJournalProof =>
+        FixtureNonce is not null && Field == SqlPositionNumericField.PurchasePrice &&
+        displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog;
+
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) =>
         IsOwnedSummarySupplierWorkCost
             ? throw new InvalidOperationException("Exact scoped supplier WorkCost requires terminal journal proof.")
-            : ApplyCore(connection, transaction, intent, record: false);
+            : RequiresOwnedEstimatePriceLikeJournalProof
+                ? throw new InvalidOperationException("Exact scoped estimate purchase-price transfer requires terminal journal proof.")
+                : ApplyCore(connection, transaction, intent, record: false);
 
     internal SqlWriteReceipt ApplyAndRecordOwnedSummarySupplier(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
@@ -543,10 +549,10 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         return ApplyCore(connection, transaction, intent, record: true);
     }
 
-    internal SqlWriteReceipt ApplyAndRecordOwnedMaterials(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    internal SqlWriteReceipt ApplyAndRecordOwnedPurchaseGroup(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
-        if (!RequiresOwnedMaterialsJournalProof)
-            throw new InvalidOperationException("Exact owned Materials purchase-price group required.");
+        if (!RequiresOwnedMaterialsJournalProof && !RequiresOwnedEstimatePriceLikeJournalProof)
+            throw new InvalidOperationException("Exact owned purchase-price group required.");
         return ApplyCore(connection, transaction, intent, record: true);
     }
 
@@ -600,6 +606,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (firstConflict is not null)
             throw new SqlWriteConflictException(firstConflict with { Isolated = conflicts == 1 });
         return SqlPurchasePriceWriteSql.ApplyPhysical(connection, transaction, Intent, edits, logicalKey: true,
-            terminalGroup: markup || RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record);
+            terminalGroup: markup || RequiresOwnedEstimatePriceLikeJournalProof ||
+                RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record);
     }
 }

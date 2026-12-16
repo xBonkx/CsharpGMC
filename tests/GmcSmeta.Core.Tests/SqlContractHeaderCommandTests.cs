@@ -17,6 +17,32 @@ public sealed class SqlContractHeaderCommandTests
         Command.Create(Guid.NewGuid().ToString("N"), basis, properties, Guid.NewGuid(), Guid.NewGuid());
 
     [Fact]
+    public void Main_number_change_alone_reprojects_linked_and_unlinked_supplements_and_opening_key()
+    {
+        SqlServerKsContractScope.Document Doc(long id, string kind, string number, long? owner = null)
+            => new(id, 4, kind, number, "", owner, "", 20m, "");
+        var main = Doc(10, "main", " 101 ");
+        var peerMain = Doc(11, "main", "101");
+        var linked = Doc(12, "dop", "7", main.Id);
+        var unlinked = Doc(13, "dop", "8");
+        var renamed = main with { Number = "202" };
+        var before = new[] { main, peerMain, linked, unlinked };
+        var after = new[] { renamed, peerMain, linked, unlinked };
+
+        Assert.Equal("101", SqlServerKsContractScope.EffectiveNumber(linked, before));
+        Assert.Equal("202", SqlServerKsContractScope.EffectiveNumber(linked, after));
+        Assert.Equal("101", SqlServerKsContractScope.EffectiveNumber(unlinked, before));
+        Assert.Equal("8", SqlServerKsContractScope.EffectiveNumber(unlinked, after));
+        Assert.Equal(new long[] { 10, 11, 12, 13 },
+            SqlServerKsContractScope.ResolveDocuments(main.Id, before).Select(x => x.Id));
+        Assert.Equal(new long[] { 10, 12 },
+            SqlServerKsContractScope.ResolveDocuments(main.Id, after).Select(x => x.Id));
+        Assert.NotEqual(
+            SqlServerKsContractScope.OpeningKey(main.ObjectId, SqlServerKsContractScope.EffectiveNumber(main, before)),
+            SqlServerKsContractScope.OpeningKey(main.ObjectId, SqlServerKsContractScope.EffectiveNumber(renamed, after)));
+    }
+
+    [Fact]
     public void Executor_places_single_exact_header_proof_after_provisional_journal_record()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
