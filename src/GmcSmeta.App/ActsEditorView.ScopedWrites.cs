@@ -224,14 +224,17 @@ public partial class ActsEditorView
         // No per-section SQL reads in the ordinary load. Capture the selected
         // section only when the corresponding modal command is requested.
         var extraAdapter=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind);
-        var extraDeletion=extraAdapter && sheet.Form.Length==0 && extraGrossAdjustment==0 &&
+        // A special form already owns its complete native line, tag and DS graph.
+        // Admit deletion only in the same unadjusted, unallocated scope.
+        var extraDeletion=extraAdapter && extraGrossAdjustment==0 &&
+            (sheet.Form.Length==0 || graph is {FullFormulaScope:true,SpecialWork:not null,Header.Identity.SpecialForm:not null}) &&
             !details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
             graph?.AllowExtraFinancialMetadata!=true && graph?.AllowChildStage!=true;
         // Keep the existing linked-formula graph admission for ordinary
         // extra operations. Metadata edit never grants Add/Delete/Quantity.
         var extraFormulas=graph is not null ||
             !sheet.Positions.Any(row=>row.OutOfKp && row.LineFormula?.Contains('@')==true);
-        var extras=extraDeletion && extraFormulas;
+        var extras=extraDeletion && extraFormulas && sheet.Form.Length==0;
         SqlActChargeOriginal? extraEditHeader=null;
         // Name/price/order never rewrite the quantity graph. The selected
         // section reader validates stored references and every native act
@@ -370,7 +373,7 @@ public partial class ActsEditorView
             // Finish WPF's current edit before the asynchronous capture. Do
             // not retain an editor that may belong to a newer cell afterward.
             var displayedGraph=_scopedInputs?.FormulaGraph;
-            var graphOnly=!ScopedExtraRowAvailable(row);
+            var graphOnly=!ScopedExtraRowAvailable(row) || sheet.Form.Length!=0;
             await Task.Yield();
             // A linked input (or any existing linked extra) needs the same
             // complete graph as an ordinary source edit. Capture only the
@@ -390,10 +393,10 @@ public partial class ActsEditorView
                     throw new InvalidOperationException("Появился новый ввод или изменился контекст; объём доппозиции не отправлен.");
                 var formulaCommand=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
                     Guid.NewGuid(),_scopedSession,[new(row.PositionId,parsed.Quantity,parsed.Formula,false)],Guid.NewGuid());
-                // The new capability is for reversible quantity/formula edits,
-                // not the separately admitted structural deletion route.
-                if(graphOnly && formulaCommand.IsStructural)
-                    throw new InvalidOperationException("Удаление доппозиции в особой форме пока недоступно.");
+                // Structural changes require the separate deletion admission;
+                // special-form positive quantities still use the full graph.
+                if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))
+                    throw new InvalidOperationException("Удаление доппозиции в этой финансовой форме пока недоступно.");
                 await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),row.Name+": "+input);
                 return;
             }
