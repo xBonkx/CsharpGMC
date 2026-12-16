@@ -343,6 +343,7 @@ public static class TableColumnMenu
                 // original identities, widths and protection metadata for the
                 // surviving instances; never reclassify a user-hidden column.
                 // Mode-controlled columns (Excluded) remain untouched.
+                var wasApplying = _applying;
                 _applying = true;
                 try
                 {
@@ -356,7 +357,7 @@ public static class TableColumnMenu
                     if (sameColumns && grid.CanUserReorderColumns)
                         ApplyOrder(Array.Empty<string>());
                 }
-                finally { _applying = false; }
+                finally { _applying = wasApplying; }
             }
             _initialized = false;
             _resizeStart = null;
@@ -516,22 +517,34 @@ public static class TableColumnMenu
 
         private void ApplyProfile(Preferences latest, bool restoreDefaults)
         {
-            ++_profileGeneration;
+            var snapshot = _entries;
+            var generation = ++_profileGeneration;
+            bool Current() => ProfileStillBound(snapshot, generation);
             _prefs = latest;
+            var wasApplying = _applying;
             _applying = true;
             try
             {
-                // Show desired columns first so the last-visible-column guard
-                // cannot strand an old hidden state during a profile reset.
-                var entries = _entries.Where(x => !x.Excluded).ToArray();
+                // A column setter can synchronously switch the bound profile.
+                // Keep the new profile's state instead of resuming the old loop.
+                var entries = snapshot.Where(x => !x.Excluded).ToArray();
                 bool Hidden(Entry entry) => latest.Hidden.Contains(entry.Id) ||
                     GetDefaultHidden(entry.Column) && !latest.Shown.Contains(entry.Id);
+                // Show desired columns first so the last-visible-column guard
+                // cannot strand an old hidden state during a profile reset.
                 foreach (var entry in entries.Where(x => !x.Protected && !Hidden(x)))
+                {
+                    if (!Current()) return;
                     entry.Column.Visibility = Visibility.Visible;
+                }
                 foreach (var entry in entries.Where(x => !x.Protected && Hidden(x)))
+                {
+                    if (!Current()) return;
                     if (CanHide(entry.Column)) entry.Column.Visibility = Visibility.Collapsed;
+                }
                 foreach (var entry in entries)
                 {
+                    if (!Current()) return;
                     if (latest.Widths.TryGetValue(entry.Id, out var width) &&
                         double.IsFinite(width) && width is >= 36 and <= 2000)
                         entry.Column.Width = new DataGridLength(Math.Clamp(width, entry.Column.MinWidth,
@@ -541,12 +554,15 @@ public static class TableColumnMenu
                 }
                 if (grid.CanUserReorderColumns)
                 {
-                    foreach (var entry in _entries.Where(x => x.FixedOrder))
+                    foreach (var entry in snapshot.Where(x => x.FixedOrder))
+                    {
+                        if (!Current()) return;
                         entry.Column.CanUserReorder = false;
-                    ApplyOrder(latest.Order);
+                    }
+                    ApplyOrder(latest.Order, Current);
                 }
             }
-            finally { _applying = false; }
+            finally { _applying = wasApplying; }
         }
 
         private bool CanHide(DataGridColumn column) => column.Visibility != Visibility.Visible ||
@@ -571,9 +587,11 @@ public static class TableColumnMenu
 
         private bool Ready() => !_applying && CanChange(grid) && SameColumns();
 
+        private bool ProfileStillBound(Entry[] snapshot, long generation) =>
+            ReferenceEquals(snapshot, _entries) && generation == _profileGeneration && SameColumns();
+
         private bool MatchesProfile(Entry[] snapshot, long generation) =>
-            ReferenceEquals(snapshot, _entries) && generation == _profileGeneration &&
-            CanChange(grid) && SameColumns();
+            ProfileStillBound(snapshot, generation) && CanChange(grid);
 
         internal void Show(FrameworkElement anchor)
         {

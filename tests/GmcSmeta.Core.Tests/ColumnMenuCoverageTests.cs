@@ -68,11 +68,11 @@ public sealed class ColumnMenuCoverageTests
         Assert.Contains("grid.Loaded += (_, _) => layout.OnLoaded();", code);
         Assert.Contains("ApplyProfile(Read(), restoreDefaults: true);", code);
         Assert.Contains("entry.Column.Width = entry.Width;", code);
-        Assert.Contains("ApplyOrder(latest.Order);", code);
+        Assert.Contains("ApplyOrder(latest.Order, Current);", code);
         Assert.Contains("generation == _profileGeneration", code);
         Assert.Contains("grid.IsEnabled &&", code);
         Assert.Contains("private bool Ready() => !_applying && CanChange(grid) && SameColumns();", code);
-        Assert.Contains("_entries.Where(x => !x.Excluded)", code);
+        Assert.Contains("snapshot.Where(x => !x.Excluded)", code);
         Assert.Contains("if (!protectedColumn && canSet(item.IsChecked))", code);
         Assert.Contains("visible => Current() && (visible || CanHide(entry.Column))", code);
         Assert.Contains("var retained = _entries.Where(e => grid.Columns.Contains(e.Column)).ToArray();", code);
@@ -277,6 +277,21 @@ public sealed class ColumnMenuCoverageTests
         var check = common.IndexOf("if (!ApplyOrder(Array.Empty<string>(), SameProfile)) return;", reset, StringComparison.Ordinal);
         var save = common.IndexOf("Save(prefs => prefs.Order.Clear());", reset, StringComparison.Ordinal);
         Assert.True(check > reset && save > check);
+    }
+
+    [Fact]
+    public void ApplyingPersistedProfileCannotContinueAfterAProfileRebind()
+    {
+        var common = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "TableColumnMenu.cs"));
+        var start = common.IndexOf("private void ApplyProfile(Preferences latest", StringComparison.Ordinal);
+        var end = common.IndexOf("private bool CanHide(", start, StringComparison.Ordinal);
+        var apply = common[start..end];
+        Assert.Contains("var snapshot = _entries;", apply);
+        Assert.Contains("var generation = ++_profileGeneration;", apply);
+        Assert.Contains("bool Current() => ProfileStillBound(snapshot, generation);", apply);
+        Assert.Equal(4, apply.Split("if (!Current()) return;", StringSplitOptions.None).Length - 1);
+        Assert.Contains("ApplyOrder(latest.Order, Current);", apply);
+        Assert.Contains("finally { _applying = wasApplying; }", apply);
     }
 
 }
