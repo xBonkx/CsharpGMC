@@ -283,8 +283,13 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     {
         if(reverse is { Delete:true } || createdId<=0 || operation==Intent.OperationId)
             throw new ArgumentException("Expected a confirmed new own root and a fresh operation.");
-        _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-        return new(FixtureNonce,original,operation,owner,new(new SqlWriteGeneratedIds.RequestIdentity(Intent),createdId,Delete:true),afterId,parentPositionId);
+        var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+        var identity=new SqlWriteGeneratedIds.RequestIdentity(Intent);
+        // Direct ACK carries the generated ID. A journal-only ACK omits the
+        // separate payload; native recovery and the locked inverse recheck it.
+        if(receipt.GeneratedIdentity is { } payload)
+            VerifyProtectedCreatedId(identity,payload,null,createdId);
+        return new(FixtureNonce,original,operation,owner,new(identity,createdId,Delete:true),afterId,parentPositionId);
     }
 
     internal SqlRootPositionInsertCommand CreateRedo(Guid owner,SqlWriteExecutionResult result,Guid operation)

@@ -12,6 +12,9 @@ namespace GmcSmeta.App;
 public partial class ShipmentsPane
 {
     private CancellationTokenSource? _ordinaryShipmentCancellation;
+    // Unlike the worker read, synchronous WPF binding must unwind before another
+    // scoped load can own the same controls (hide and show can both occur in a callback).
+    private bool _bindingOrdinaryScopedShipment;
     private long _activeShipmentReadId;
     private long? _resumeShipmentId;
     // Keep write outcome and exact target on this pane, independently of the visible visit.
@@ -133,8 +136,11 @@ public partial class ShipmentsPane
         _resumeShipmentId = _activeShipmentReadId;
         _needsReloadAfterAttach = true;
         ++_loadGeneration;
-        _building = false;
-        IsEnabled = ReadAdmissionCurrent;
+        if (!_bindingOrdinaryScopedShipment)
+        {
+            _building = false;
+            IsEnabled = ReadAdmissionCurrent;
+        }
         cancellation.Cancel();
     }
 
@@ -302,7 +308,7 @@ public partial class ShipmentsPane
     private async Task ReloadAsync(bool preserveStatus = false, long? requestedId = null,
         bool reuseObject = false, bool allowUnchanged = false, bool requiredReadback = true)
     {
-        if (!IsLoaded || _building) return;
+        if (!IsLoaded || _building || _bindingOrdinaryScopedShipment) return;
         if (!requiredReadback && (HasShipmentGridEdit() || _scopedNonce is not null && HasHeaderDraft())) return;
         // Never finish a live cell to unblock a mandatory receipt. A completed
         // cell can leave an idle WPF row transaction; settle only that row.
@@ -375,6 +381,7 @@ public partial class ShipmentsPane
         // Do not cancel a queued viewport restoration for a revision-only hit.
         if (reusableRevision.Length == 0) ++_viewportGeneration;
         SetStatus("Загрузка ведомости из SQL Server…");
+        var bindingOrdinaryScopedShipment = false;
         try
         {
             StartupTrace.Mark("shipment_load_begin");
@@ -427,6 +434,7 @@ public partial class ShipmentsPane
                 IsLoaded && (IsVisible || requiredReadback && readback is null && nonce is null) &&
                 ReadAdmissionCurrent && ReceiptVisitCurrent() && !HasShipmentGridEdit() &&
                 ReferenceEquals(displayed, _scopedShipmentCursor);
+            _bindingOrdinaryScopedShipment = bindingOrdinaryScopedShipment = nonce is not null && cancellation is not null;
             if (!PublishShipmentSnapshot(snapshot, gridState, targetId, CurrentVisit)) return;
             if (readback is not null && CurrentVisit() && ReferenceEquals(_shipmentReadback, readback))
             {
@@ -467,10 +475,15 @@ public partial class ShipmentsPane
         finally
         {
             if (ReferenceEquals(_ordinaryShipmentCancellation, cancellation)) _ordinaryShipmentCancellation = null;
-            if (generation == _loadGeneration)
+            if (bindingOrdinaryScopedShipment) _bindingOrdinaryScopedShipment = false;
+            if (generation == _loadGeneration || bindingOrdinaryScopedShipment)
             {
                 _building = false;
                 if (!_quantityBusy) IsEnabled = ReadAdmissionCurrent;
+            }
+            if (bindingOrdinaryScopedShipment)
+            {
+                if (token.IsCancellationRequested) ResumeShipmentReadIfNeeded();
             }
         }
     }

@@ -801,9 +801,14 @@ public partial class ActsEditorView
                 result=receipt.ScopedResult;
                 unknown=receipt.RequiresScopedReconciliation(_scopedSession,pending.Command.Intent);
                 // The exact FIFO ACK already checks owner, intent and terminal conflict evidence.
-                // A journal response cannot stand in for that direct CAS refusal.
+                // A journal response cannot stand in for that direct refusal.
+                // Move history also has a graph CAS: its predecessor can become
+                // invalid without any submitted order value changing.
                 directInverseConflict=pending.Direction!=0 && !unknown && !receipt.Saved &&
-                    result is { State:SqlWriteExecutionState.Rejected, Conflict:not null };
+                    result is { State:SqlWriteExecutionState.Rejected } &&
+                    (result is { Conflict:not null } ||
+                     pending.Command.Adapter is SqlActExtraCommand { IsMoveInverse:true } &&
+                     result.ErrorType==nameof(SqlWriteDependencyException));
                 applied=receipt.Saved && !unknown;
                 if(!receipt.Saved || unknown)
                 {

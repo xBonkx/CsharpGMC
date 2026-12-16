@@ -137,6 +137,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(smrMode.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlObjectHeaderCommand { IsEmptyMode: true } emptyMode)
                 return (SqlWriteJournalResult.Recorded(emptyMode.ApplyAndRecordEmptyMode(conn, tx, intent)), false);
+            if (adapter is SqlServerWorkspace.SqlObjectHeaderCommand objectHeader)
+                return (SqlWriteJournalResult.Recorded(objectHeader.ApplyAndRecordHeader(conn, tx, intent)), false);
             if (adapter is SqlSystemSmrTransferCommand { DirectSystemId: not null } directSystem)
                 return (SqlWriteJournalResult.Recorded(directSystem.ApplyAndRecordDirect(conn, tx, intent)), false);
             if (adapter is SqlPositionTransferCommand transfer)

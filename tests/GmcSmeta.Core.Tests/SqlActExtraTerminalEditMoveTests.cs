@@ -25,6 +25,66 @@ public sealed class SqlActExtraTerminalEditMoveTests
     }
 
     [Fact]
+    public void MoveHistoryRestoresExactNativeOrdersAndRequiresOwnConfirmedPostimage()
+    {
+        const System.Reflection.BindingFlags privateInstance=
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var day=new DateTime(2026,12,16);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v1","C","",
+            "1",day,day,day,"pos","main",null,"",null,false);
+        var header=(SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(privateInstance).Single()
+            .Invoke([scope,4L,SqlActChargeField.Pnr,SqlWriteValue.From(0d),true,
+                Array.Empty<SqlWriteValue>(),null,null]);
+        var regular=new SqlActExtraCommand.Position(7,4,"Работа","шт",3d,30d,
+            false,true,false,false,true,"regular",false,0d,"",false,SystemId:5);
+        var extra=regular with {Id=8,Order=17,Extra=true,Other="extra"};
+        var line=new SqlActExtraCommand.Line(9,8,3d,"=1+2",30d,0d);
+        var original=new SqlActExtraCommand.Original(header,5,"system",0d,0d,
+            [regular,extra],[line],[],ProtectedEditTarget:8);
+        var owner=Guid.NewGuid();
+        var move=SqlActExtraCommand.Move(Guid.NewGuid().ToString("N"),original,8,-1,null,false,Guid.NewGuid(),owner);
+        var inverseOperation=Guid.NewGuid();
+        var receipt=new SqlWriteReceipt(move.Intent,move.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var confirmed=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        Assert.False(move.IsMoveInverse);
+        Assert.Throws<InvalidOperationException>(()=>move.CreateInverse(owner,confirmed,inverseOperation));
+
+        // Seed only the transaction-local postimage. SQL turnover/readback itself
+        // stays covered by the terminal dispatch test and live acceptance.
+        typeof(SqlActExtraCommand).GetField("confirmedReadback",privateInstance)!.SetValue(move,
+            original with {Positions=[regular with {Order=1},extra with {Order=0}]});
+        Assert.Throws<InvalidOperationException>(()=>move.CreateInverse(Guid.NewGuid(),confirmed,inverseOperation));
+        var inverse=move.CreateInverse(owner,confirmed,inverseOperation);
+        Assert.True(inverse.IsMoveInverse);
+        Assert.Equal(move.ReceiptLineOwners,inverse.ReceiptLineOwners);
+        Assert.Collection(inverse.Intent.Changes,
+            change=>Check(change,7,1,4),
+            change=>Check(change,8,0,17));
+
+        static void Check(SqlWriteChange change,long id,int before,int after)
+        {
+            Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Position,id,"order"),change.Target);
+            Assert.Equal(SqlWriteValue.From(before),change.Expected);
+            Assert.Equal(SqlWriteValue.From(after),change.Desired);
+        }
+    }
+
+    [Fact]
+    public void ConfirmedMoveInverseDependencyRefusalCannotLeaveAnUnusableHistoryHead()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        var code=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.App","ActsEditorView.ScopedWrites.cs"));
+        var ack=code[code.IndexOf("directInverseConflict=pending.Direction!=0",StringComparison.Ordinal)..];
+        Assert.Contains("pending.Command.Adapter is SqlActExtraCommand { IsMoveInverse:true }",ack);
+        Assert.Contains("result.ErrorType==nameof(SqlWriteDependencyException)",ack);
+        Assert.Contains("if(directInverseConflict && ScopedPendingOwnerCurrent(pending)",ack);
+        Assert.Contains("ScopedHistorySourceCurrent(pending.Direction,pending.HistorySource)",ack);
+    }
+
+    [Fact]
     public void DisplayedSheetWithoutQuantityGraphMatchesExactNativeLineNotRoundedDisplay()
     {
         var line=new SqlActExtraCommand.Line(8,7,2.123456789d,"@42*2",15.123456789d,3.123456789d);

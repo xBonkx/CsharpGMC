@@ -100,6 +100,26 @@ public sealed class ShipmentCommittedReadbackSourceTests
     }
 
     [Fact]
+    public void ScopedOrdinaryReadDefersTabReturnUntilInterruptedBindingUnwinds()
+    {
+        var loading = Source("ShipmentsPane.Loading.cs");
+        var cancel = loading[loading.IndexOf("private void CancelOrdinaryShipmentRead()", StringComparison.Ordinal)..
+            loading.IndexOf("private void ResumeShipmentReadIfNeeded()", StringComparison.Ordinal)];
+        Assert.Contains("_resumeShipmentId = _activeShipmentReadId;", cancel);
+        Assert.Contains("if (!_bindingOrdinaryScopedShipment)", cancel);
+        Assert.Contains("cancellation.Cancel();", cancel);
+        var reload = loading[loading.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal)..
+            loading.IndexOf("private bool PublishShipmentSnapshot", StringComparison.Ordinal)];
+        Assert.Contains("if (!IsLoaded || _building || _bindingOrdinaryScopedShipment) return;", reload);
+        var begin = reload.IndexOf("_bindingOrdinaryScopedShipment = bindingOrdinaryScopedShipment = nonce is not null && cancellation is not null;", StringComparison.Ordinal);
+        var publish = reload.IndexOf("PublishShipmentSnapshot(snapshot, gridState, targetId, CurrentVisit)", StringComparison.Ordinal);
+        var release = reload.IndexOf("_bindingOrdinaryScopedShipment = false;", StringComparison.Ordinal);
+        var resume = reload.IndexOf("ResumeShipmentReadIfNeeded();", StringComparison.Ordinal);
+        Assert.True(begin >= 0 && publish > begin && release > publish && resume > release);
+        Assert.Contains("if (token.IsCancellationRequested) ResumeShipmentReadIfNeeded();", reload);
+    }
+
+    [Fact]
     public void UnknownWriteNeedsExplicitVerificationOnTheSameVisit()
     {
         var source = Source("ShipmentsPane.xaml.cs");

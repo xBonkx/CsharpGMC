@@ -244,11 +244,33 @@ public static partial class SqlServerWorkspace
 
         public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) => RequireExact(intent);
 
-        public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+        internal SqlWriteReceipt ApplyAndRecordHeader(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+        {
+            var receipt=Apply(conn,tx,intent,out var archivedOn);
+            SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+            // The original UPDLOCK/HOLDLOCK is still held, but this transaction's
+            // journal/effect triggers may have changed the object's lifecycle.
+            using var cmd=new SqlCommand("SELECT archived_on FROM dbo.objects WHERE id=@id AND archived=0",conn,tx);
+            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=ObjectId;
+            var after=cmd.ExecuteScalar() switch
+            {
+                DBNull => (DateTime?)null,
+                DateTime date => date,
+                _ => throw new DBConcurrencyException("Объект исчез или архивирован. Запись отменена.")
+            };
+            if(after!=archivedOn)
+                throw new DBConcurrencyException("Изменена дата архива объекта. Запись отменена.");
+            return receipt;
+        }
+
+        public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+            Apply(conn,tx,intent,out _);
+
+        private SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,out DateTime? archivedOn)
         {
             RequireExact(intent);
             if(IsEmptyMode) throw new InvalidOperationException("Empty folder metadata requires the executor's terminal journal proof.");
-            var current=Read(conn,tx,ObjectId,true,out var archivedOn);
+            var current=Read(conn,tx,ObjectId,true,out archivedOn);
             if(original is not null) RequireTags(conn,tx);
             var count=original is null ? 1 : Fields.Length;
             var changes=Fields.Take(count).Select(f=>Intent.Changes.Single(c=>c.Target.Field==f)).ToArray();
