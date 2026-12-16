@@ -369,7 +369,7 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         var record=apply.IndexOf("SqlWriteReceiptStore.Record(conn,tx,Intent,receipt)",StringComparison.Ordinal);
         var values=apply.IndexOf("var values=ReadInvoiceOriginals(",StringComparison.Ordinal);
         var proof=apply.IndexOf("MatchesInvoiceAfterImage(writer.Intent",StringComparison.Ordinal);
-        var other=apply.IndexOf("ReadOwnedSheetNativeProof(",before+1,StringComparison.Ordinal);
+        var other=apply.IndexOf("!string.Equals(protectedBefore,ReadOwnedSheetNativeProof(",StringComparison.Ordinal);
         Assert.True(before>=0 && write>before && record>write && values>record && proof>values && other>proof);
         var executor=File.ReadAllText(Path.Combine(db,"SqlWriteExecutor.cs"));
         var route=executor.IndexOf("if (adapter is SqlServerProcurement.OwnedSheetInvoiceWrite invoice)",StringComparison.Ordinal);
