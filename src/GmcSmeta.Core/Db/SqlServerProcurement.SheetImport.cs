@@ -326,26 +326,33 @@ public static partial class SqlServerProcurement
 
     private static OwnedSheetPlan CaptureOwnedSheetPlan(SqlConnection conn, SqlTransaction tx, int contractId,
         SqlWriteFeedCursor cursor, IReadOnlyList<SheetRow> rows, CancellationToken token,
-        IReadOnlySet<long>? explicitInvoiceTargets = null)
+        IReadOnlySet<long>? expectedInvoiceTargets = null)
     {
         token.ThrowIfCancellationRequested();
         var budget = CreateOwnedSheetTextBudget(rows, token);
-        // Missing explicit IDs are row-level diagnostics during preview, but
-        // must reject an already prepared invoice operation during revalidation.
-        var targetsForRead=explicitInvoiceTargets is null ? ExplicitSheetPreviewIds(rows) :
-            RequireInvoiceCandidateIds(rows,explicitInvoiceTargets);
+        // Explicit sheets keep the bounded ID read. For a composite key the
+        // previously resolved ID alone cannot prove uniqueness: rerun the
+        // original full bounded matcher under the existing contract State fence.
+        var targetsForRead=ExplicitSheetPreviewIds(rows);
+        if(expectedInvoiceTargets is not null && targetsForRead is not null)
+            targetsForRead=RequireInvoiceCandidateIds(rows,expectedInvoiceTargets);
         var limit=targetsForRead is null ? MaxOwnedSheetCandidates + 1 : targetsForRead.Length + 1;
         var snapshot = SheetSnapshot(conn, tx, contractId, limit, ownedSnapshot: true, token:token,
-            invoiceTargets:targetsForRead, requireExactTargets:explicitInvoiceTargets is not null, budget:budget);
-        if(explicitInvoiceTargets is not null &&
-            (snapshot.Candidates.Count!=explicitInvoiceTargets.Count ||
-                !explicitInvoiceTargets.SetEquals(snapshot.Candidates.Select(c=>c.Id))))
+            invoiceTargets:targetsForRead, requireExactTargets:expectedInvoiceTargets is not null && targetsForRead is not null, budget:budget);
+        if(expectedInvoiceTargets is not null && targetsForRead is not null &&
+            (snapshot.Candidates.Count!=expectedInvoiceTargets.Count ||
+                !expectedInvoiceTargets.SetEquals(snapshot.Candidates.Select(c=>c.Id))))
             throw new SqlWriteDependencyException("Изменился исходный состав счетов импорта.");
         if (snapshot.Candidates.Count > MaxOwnedSheetCandidates)
             throw new SqlWriteDependencyException("Слишком много позиций для атомарного предпросмотра импорта.");
         var decisions = PlanSheet(rows, snapshot.Candidates, snapshot.Locked);
         var ids = decisions.Where(d => d.PositionId.HasValue)
             .Select(d => d.PositionId!.Value).ToHashSet();
+        // Revalidation may not retarget a unique match or accept a now
+        // ambiguous/unchanged row, even if every original physical ID exists.
+        if(expectedInvoiceTargets is not null &&
+            (!expectedInvoiceTargets.SetEquals(ids) || decisions.Any(d=>d.State!="READY")))
+            throw new SqlWriteDependencyException("Изменился исходный состав счетов импорта.");
         var targets = snapshot.Candidates.Where(c => ids.Contains(c.Id)).OrderBy(c => c.Id).ToArray();
         // A blocked sheet is diagnostic only. Its rejected explicit IDs
         // may not exist in this contract, so never include them in a SQL
