@@ -117,6 +117,30 @@ public sealed class StageProportionalTerminalTests
     }
 
     [Fact]
+    public void IndependentStageFinanceUsesExactMaterialBasisBeforeAndAfterJournal()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlStageTargetCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var finance = source[source.IndexOf("private static FinancialOriginal ReadFinance(", StringComparison.Ordinal)..
+            source.IndexOf("internal static Original Read(", StringComparison.Ordinal)];
+        Assert.Contains("ReadExactMaterialBasis(conn, tx, [stageId], token)[stageId]", finance);
+        Assert.Contains("ReadStageMoneyCore(conn, tx, stageId, token, materials.Amount)", finance);
+        Assert.Contains("display, materials.Evidence", finance);
+        Assert.Contains("parts, finance, proportional, money.MaterialTags", source);
+        var apply = source[source.IndexOf("private SqlWriteReceipt ApplyCore(", StringComparison.Ordinal)..
+            source.IndexOf("internal static void RequireCanonicalParentMoney(", StringComparison.Ordinal)];
+        var record = apply.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, provisional);", StringComparison.Ordinal);
+        var proof = apply.IndexOf("confirmed.MaterialEvidence != finance.MaterialEvidence", StringComparison.Ordinal);
+        var receipt = apply.IndexOf("var receipt = new SqlWriteReceipt", StringComparison.Ordinal);
+        Assert.True(record >= 0 && proof > record && receipt > proof);
+        var money = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlServerStages.Money.cs"));
+        Assert.Contains("exactMaterials ?? MaterialsOf(conn, tx, stageId)", money);
+    }
+
+    [Fact]
     public void ExecutorUsesSingleStagePostimageAfterProvisionalJournal()
     {
         const string relative = "src/GmcSmeta.Core/Db/SqlStageTargetCommand.cs";

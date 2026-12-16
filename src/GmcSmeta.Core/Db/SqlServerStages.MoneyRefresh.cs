@@ -486,17 +486,18 @@ public static partial class SqlServerStages
         "JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id IN (" + names + ") " +
         "AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY sy.contract_id,p.id;";
 
-    private static Dictionary<long, (decimal Amount, string Evidence)> ReadExactMaterialBasis(
-        SqlConnection conn, SqlTransaction tx, long[] ids)
+    internal static Dictionary<long, (decimal Amount, string Evidence)> ReadExactMaterialBasis(
+        SqlConnection conn, SqlTransaction tx, long[] ids, CancellationToken token = default)
     {
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         cmd.CommandText = MaterialBasisSql(AddStageMoneyIds(cmd, ids));
-        using var reader = cmd.ExecuteReader();
-        return ReadExactMaterialBasis(reader, ids, calculate: true);
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadExactMaterialBasis(reader, ids, calculate: true, token: token);
     }
 
     internal static Dictionary<long, (decimal Amount, string Evidence)> ReadExactMaterialBasis(
-        System.Data.Common.DbDataReader reader, IEnumerable<long> ids, bool calculate)
+        System.Data.Common.DbDataReader reader, IEnumerable<long> ids, bool calculate, CancellationToken token = default)
     {
         var documents = ids.Distinct().Order().ToArray();
         var tags = new Dictionary<long, (SqlWriteValue Form, SqlWriteValue Tag, SqlWriteValue Key, SqlWriteValue Rules)>();
@@ -515,6 +516,7 @@ public static partial class SqlServerStages
         if (reader.FieldCount != 6) throw InvalidBasis();
         while (reader.Read())
         {
+            token.ThrowIfCancellationRequested();
             if (tags.Count >= documents.Length || reader.GetInt32(5) != 0 ||
                 !tags.TryAdd(SqlInteger.ReadInt64(reader, 0), (RawText(1), Native(2), RawText(3), RawText(4))))
                 throw InvalidBasis();
@@ -525,6 +527,7 @@ public static partial class SqlServerStages
         var result = new Dictionary<long, (decimal Amount, string Evidence)>(documents.Length);
         foreach (var id in documents)
         {
+            token.ThrowIfCancellationRequested();
             if (!tags.TryGetValue(id, out var tag)) throw InvalidBasis();
             bool roundRows;
             try { roundRows = calculate && KsFinancialPolicy.HasRule(tag.Rules.Value as string, "round_rows"); }
@@ -543,6 +546,7 @@ public static partial class SqlServerStages
                 var previous = 0L;
                 while (hasRow && SqlInteger.ReadInt64(reader, 0) <= id)
                 {
+                    token.ThrowIfCancellationRequested();
                     var position = SqlInteger.ReadInt64(reader, 1);
                     var system = SqlInteger.ReadInt64(reader, 2);
                     if (SqlInteger.ReadInt64(reader, 0) != id || position <= previous || system <= 0)

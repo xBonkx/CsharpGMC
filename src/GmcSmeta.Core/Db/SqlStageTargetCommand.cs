@@ -32,7 +32,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             ParentPnr.Equals(before.ParentPnr) && ParentPercent.Equals(before.ParentPercent);
     }
     internal sealed record FinancialOriginal(IReadOnlyList<SqlServerStages.StageSystemMoneyOriginal> Systems,
-        SqlServerStages.StageMoneyInfo Display);
+        SqlServerStages.StageMoneyInfo Display, string MaterialEvidence);
     internal sealed record DialogOriginal(Original Original, SqlWriteFeedCursor Cursor)
     {
         internal SqlServerStages.StageMoneyInfo Money => Original.Finance!.Display;
@@ -405,10 +405,14 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     private static FinancialOriginal ReadFinance(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, CancellationToken token)
     {
-        var display = SqlServerStages.ReadStageMoneyCore(conn, tx, stageId, token);
+        // Use the exact native material basis for both the displayed total and
+        // the transaction witness. Equal totals can hide compensating row changes.
+        var materials = SqlServerStages.ReadExactMaterialBasis(conn, tx, [stageId], token)[stageId];
+        var display = SqlServerStages.ReadStageMoneyCore(conn, tx, stageId, token, materials.Amount);
         if (display.StageId != stageId || display.FullId != fullId)
             throw new SqlWriteDependencyException("Этап изменил принадлежность.");
-        return new(SqlServerStages.ReadNativeStageSystems(conn, tx, stageId, token, limit: MaxSystems), display);
+        return new(SqlServerStages.ReadNativeStageSystems(conn, tx, stageId, token, limit: MaxSystems),
+            display, materials.Evidence);
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
@@ -622,7 +626,8 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                 ? s with { Amount = restoreSystems[s.Id] }
                 : amounts is not null && amounts.TryGetValue(s.Id, out var amount)
                     ? s with { Amount = SqlWriteValue.From((double)amount) } : s);
-            if (confirmed.Display.Materials != finance.Display.Materials || !confirmed.Systems.SequenceEqual(expectedSystems))
+            if (confirmed.MaterialEvidence != finance.MaterialEvidence ||
+                confirmed.Display.Materials != finance.Display.Materials || !confirmed.Systems.SequenceEqual(expectedSystems))
                 throw new InvalidDataException("Не подтверждены суммы систем или зависимые документы этапа.");
             savedSystems = confirmed.Systems.ToDictionary(s => s.Id, s => s.Amount);
         }
