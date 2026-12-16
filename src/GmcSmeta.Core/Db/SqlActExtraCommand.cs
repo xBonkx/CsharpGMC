@@ -692,9 +692,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         // metadata DML never assigns saved manual amounts or gross.
         // A child stage alone does not make an unlinked extra unsafe.
         // Keep physical stage/stage_src, exact dependency and protected-link
-        // guards; quantity-changing commands and adjusted forms remain narrow.
+        // guards; quantity-changing commands remain narrow. Adjusted forms
+        // already bind the exact gross, tag and financial header separately.
         var h=SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
-            requireUnstaged:!protectedEditTarget.HasValue || expectedGrossAdjustmentCents!=0,
+            requireUnstaged:!protectedEditTarget.HasValue,
             allowExtras:true,allowSpecialForms:protectedEditTarget.HasValue,
             expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:protectedEditTarget.HasValue && expectedGrossAdjustmentCents!=0).Single();
