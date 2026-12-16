@@ -376,16 +376,7 @@ public static partial class SqlServerExcelExistingUpdate
                 old_purchase_price FLOAT NULL, old_work_price FLOAT NULL,
                 old_note NVARCHAR(MAX) NOT NULL,
                 old_formula NVARCHAR(MAX) NOT NULL, old_extra NVARCHAR(MAX) NOT NULL, new_extra NVARCHAR(MAX) NOT NULL,
-                old_source_row INT NULL);
-              CREATE TABLE #excel_new(
-                idx INT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, min_order INT NOT NULL, [key] NVARCHAR(600) NOT NULL,
-                num NVARCHAR(32) NOT NULL, basis NVARCHAR(64) NOT NULL,
-                name NVARCHAR(2000) NOT NULL,
-                unit NVARCHAR(32) NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL,
-                purchase_price FLOAT NULL, work_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL,
-                source_row INT NOT NULL, extra_json NVARCHAR(MAX) NOT NULL);
-              CREATE TABLE #excel_new_ids(idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE,
-                source_order INT NOT NULL,catalog_id BIGINT NOT NULL);", conn, tx))
+                old_source_row INT NULL);" + InsertAdditionStagingSql, conn, tx))
             create.ExecuteNonQuery();
 
         if (additionalPreservedIds.Length > 0)
@@ -495,112 +486,8 @@ public static partial class SqlServerExcelExistingUpdate
                 if (freshAdds.Differences.Count(d => d.Kind == ExcelExistingChangeKind.Added && d.SafeToApply) != adds.Length)
                     throw new DBConcurrencyException("Новые детали или группы м² изменились. Повтори сравнение.");
             }
-            // One unique existing section per incoming system; never create or rename systems.
-            var sectionMap = new Dictionary<string, long>(StringComparer.Ordinal);
-            using (var section = new SqlCommand(
-                @"SELECT s.id,s.name,ISNULL(parent.name,N'')
-                  FROM dbo.systems s WITH (UPDLOCK,HOLDLOCK)
-                  LEFT JOIN dbo.systems parent ON parent.id=s.parent_id
-                  WHERE s.contract_id=@contract", conn, tx))
-            {
-                section.Parameters.Add("@contract", SqlDbType.BigInt).Value = plan.ContractId;
-                using var r = section.ExecuteReader();
-                while (r.Read())
-                {
-                    var path = r.GetString(2).Length == 0 ? r.GetString(1) :
-                        r.GetString(2) + " / " + r.GetString(1);
-                    var key = ExcelExistingUpdatePlan.Normalize(path);
-                    if (!sectionMap.TryAdd(key, SqlInteger.ReadInt64(r, 0))) sectionMap[key] = -1;
-                }
-            }
-            // In a whole-KP collapse the physical source section may
-            // have lost its highest order values to another section.
-            // Append all new source rows after the saved original orders,
-            // including ordinary circular rows that will never be moved.
-            var minOrders = new Dictionary<long, int>();
-            if (additionProjection is not null)
-                foreach (var row in additionProjection.Rows)
-                    if (AreaCollapsePlan.OriginalLocation(row.ExtraJson) is { } location)
-                        minOrders[location.System] = Math.Max(minOrders.GetValueOrDefault(location.System),
-                            checked(location.Order + 1));
-            var table = new DataTable();
-            foreach (var (name, type) in new (string, Type)[] {
-                ("idx",typeof(int)),("sy",typeof(long)),("min_order",typeof(int)),("key",typeof(string)),
-                ("num",typeof(string)),("basis",typeof(string)),
-                ("name",typeof(string)),("unit",typeof(string)),
-                ("qty",typeof(double)),("price",typeof(double)),
-                ("purchase_price",typeof(double)),("work_price",typeof(double)),
-                ("note",typeof(string)),("source_row",typeof(int)),("extra_json",typeof(string))
-                }) table.Columns.Add(name, type);
-            foreach (var d in adds)
-            {
-                var source = d.Source!;
-                if (source.ParentOrdinal is not null ||
-                    !sectionMap.TryGetValue(ExcelExistingUpdatePlan.Normalize(source.SectionPath), out var sy) ||
-                    sy <= 0)
-                    throw new DBConcurrencyException("Раздел неоднозначен или отсутствует.");
-                var key = Catalog.Key(source.Name, source.Unit);
-                if (key.Length > 600) throw new ArgumentException("Слишком длинный ключ каталога.");
-                var extra = string.IsNullOrWhiteSpace(source.ExtraJson)
-                    ? new Dictionary<string, string>()
-                    : JsonSerializer.Deserialize<Dictionary<string, string>>(source.ExtraJson)
-                        ?? throw new InvalidOperationException("Некорректные данные источника Excel.");
-                if (extra.ContainsKey("m2") || extra.ContainsKey("m2_sys") || extra.ContainsKey("m2_order"))
-                    throw new InvalidOperationException("Служебные поля свёртки м² в Excel не допускаются.");
-                extra["excel_source_sha256"] = plan.FileSha256;
-                var extraText = ExcelSourceIdentity.Initial(JsonSerializer.Serialize(extra), source.Name, source.Quantity);
-                table.Rows.Add(source.Ordinal, sy, minOrders.GetValueOrDefault(sy), key, source.Number, source.Basis, source.Name,
-                    source.Unit, (double)source.Quantity, (double)source.Price,
-                    source.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
-                    source.WorkPrice is decimal work ? (double)work : DBNull.Value,
-                    source.Note, source.SourceRow, extraText);
-            }
-            BulkCopy(conn, tx, "#excel_new", table);
-            cancellationToken.ThrowIfCancellationRequested();
-            using (var duplicates = new SqlCommand(
-                @"SELECT COUNT_BIG(*) FROM #excel_new n
-                  WHERE EXISTS(
-                    SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
-                    WHERE p.system_id=n.sy AND p.parent_id IS NULL
-                        AND p.name=n.name AND p.unit=n.unit)", conn, tx))
-            {
-                if (SqlInteger.RequireInt64(duplicates.ExecuteScalar()) != 0)
-                    throw new DBConcurrencyException("Новая позиция уже существует. Повтори сравнение.");
-            }
-            using (var catalog = new SqlCommand(
-                @"WITH src AS (SELECT [key],MIN(name) name,MIN(unit) unit
-                  FROM #excel_new GROUP BY [key])
-                  INSERT dbo.catalog_items([key],name,unit)
-                  SELECT src.[key],src.name,src.unit FROM src
-                  WHERE NOT EXISTS(SELECT 1 FROM dbo.catalog_items c WITH (UPDLOCK,HOLDLOCK)
-                      WHERE c.[key]=src.[key])", conn, tx))
-                catalog.ExecuteNonQuery();
-            using (var insert = new SqlCommand(
-                @"MERGE dbo.positions AS target
-                  USING (
-                    SELECT n.*,c.id AS catalog_id,
-                      CASE WHEN ord.physical_order>n.min_order THEN ord.physical_order ELSE n.min_order END +
-                      ROW_NUMBER() OVER(PARTITION BY n.sy ORDER BY n.idx)-1 AS new_order
-                    FROM #excel_new n JOIN dbo.catalog_items c ON c.[key]=n.[key]
-                    CROSS APPLY (SELECT COALESCE(MAX(p.[order])+1,0) AS physical_order
-                         FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
-                         WHERE p.system_id=n.sy) ord
-                  ) AS source ON 1=0
-                  WHEN NOT MATCHED THEN INSERT
-                    (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,purchase_price,
-                     note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual,
-                     work_price,cost_note,cost_color,work_sell,work_cost)
-                  VALUES (source.sy,NULL,source.catalog_id,source.num,source.basis,source.name,source.unit,
-                    source.qty,source.price,source.purchase_price,source.note,source.extra_json,
-                    source.source_row,source.new_order,0,N'',NULL,NULL,source.work_price,
-                    N'',N'',NULL,NULL)
-                  OUTPUT source.idx,INSERTED.id,INSERTED.[order],source.catalog_id
-                  INTO #excel_new_ids(idx,id,source_order,catalog_id);", conn, tx))
-            {
-                insert.CommandTimeout = 180;
-                if (insert.ExecuteNonQuery() != adds.Length)
-                    throw new DBConcurrencyException("Не все новые позиции записаны.");
-            }
+            InsertAdditionsInTransaction(conn, tx, plan.ContractId, plan.FileSha256,
+                adds, additionProjection, cancellationToken);
             if (additionProjection is not null)
                 quantitySnapshot = AttachNewAreaRows(conn, tx, plan, areaMode, additionProjection,
                     adds, quantitySnapshot, createdAreaIds, cancellationToken, out hasAreaMoves);
@@ -696,6 +583,135 @@ public static partial class SqlServerExcelExistingUpdate
         return new SqlServerDatabase.SaveResult(true, null, appliedRevision)
         { MergedConcurrentChanges = lockedRevision != plan.Revision };
     }
+
+    // Caller owns admission, scope, area placement, receipt, commit and inverse.
+    // Caller runs InsertAdditionStagingSql before DML and retains both temp tables for those steps.
+    internal static void InsertAdditionsInTransaction(SqlConnection conn, SqlTransaction tx,
+        long contractId, string fileSha256, IReadOnlyList<ExcelExistingDifference> adds,
+        ExcelExistingAreaProjection? additionProjection, CancellationToken cancellationToken)
+    {
+        if (adds.Count == 0) return;
+        // One unique existing section per incoming system; never create or rename systems.
+        var sectionMap = new Dictionary<string, long>(StringComparer.Ordinal);
+        using (var section = new SqlCommand(
+            @"SELECT s.id,s.name,ISNULL(parent.name,N'')
+              FROM dbo.systems s WITH (UPDLOCK,HOLDLOCK)
+              LEFT JOIN dbo.systems parent ON parent.id=s.parent_id
+              WHERE s.contract_id=@contract", conn, tx))
+        {
+            section.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            using var r = section.ExecuteReader();
+            while (r.Read())
+            {
+                var path = r.GetString(2).Length == 0 ? r.GetString(1) :
+                    r.GetString(2) + " / " + r.GetString(1);
+                var key = ExcelExistingUpdatePlan.Normalize(path);
+                if (!sectionMap.TryAdd(key, SqlInteger.ReadInt64(r, 0))) sectionMap[key] = -1;
+            }
+        }
+        // In a whole-KP collapse the physical source section may
+        // have lost its highest order values to another section.
+        // Append all new source rows after the saved original orders,
+        // including ordinary circular rows that will never be moved.
+        var minOrders = new Dictionary<long, int>();
+        if (additionProjection is not null)
+            foreach (var row in additionProjection.Rows)
+                if (AreaCollapsePlan.OriginalLocation(row.ExtraJson) is { } location)
+                    minOrders[location.System] = Math.Max(minOrders.GetValueOrDefault(location.System),
+                        checked(location.Order + 1));
+        var table = new DataTable();
+        foreach (var (name, type) in new (string, Type)[] {
+            ("idx",typeof(int)),("sy",typeof(long)),("min_order",typeof(int)),("key",typeof(string)),
+            ("num",typeof(string)),("basis",typeof(string)),
+            ("name",typeof(string)),("unit",typeof(string)),
+            ("qty",typeof(double)),("price",typeof(double)),
+            ("purchase_price",typeof(double)),("work_price",typeof(double)),
+            ("note",typeof(string)),("source_row",typeof(int)),("extra_json",typeof(string))
+            }) table.Columns.Add(name, type);
+        foreach (var d in adds)
+        {
+            var source = d.Source!;
+            if (source.ParentOrdinal is not null ||
+                !sectionMap.TryGetValue(ExcelExistingUpdatePlan.Normalize(source.SectionPath), out var sy) ||
+                sy <= 0)
+                throw new DBConcurrencyException("Раздел неоднозначен или отсутствует.");
+            var key = Catalog.Key(source.Name, source.Unit);
+            if (key.Length > 600) throw new ArgumentException("Слишком длинный ключ каталога.");
+            var extra = string.IsNullOrWhiteSpace(source.ExtraJson)
+                ? new Dictionary<string, string>()
+                : JsonSerializer.Deserialize<Dictionary<string, string>>(source.ExtraJson)
+                    ?? throw new InvalidOperationException("Некорректные данные источника Excel.");
+            if (extra.ContainsKey("m2") || extra.ContainsKey("m2_sys") || extra.ContainsKey("m2_order"))
+                throw new InvalidOperationException("Служебные поля свёртки м² в Excel не допускаются.");
+            extra["excel_source_sha256"] = fileSha256;
+            var extraText = ExcelSourceIdentity.Initial(JsonSerializer.Serialize(extra), source.Name, source.Quantity);
+            table.Rows.Add(source.Ordinal, sy, minOrders.GetValueOrDefault(sy), key, source.Number, source.Basis, source.Name,
+                source.Unit, (double)source.Quantity, (double)source.Price,
+                source.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
+                source.WorkPrice is decimal work ? (double)work : DBNull.Value,
+                source.Note, source.SourceRow, extraText);
+        }
+        BulkCopy(conn, tx, "#excel_new", table);
+        cancellationToken.ThrowIfCancellationRequested();
+        using (var duplicates = new SqlCommand(
+            @"SELECT COUNT_BIG(*) FROM #excel_new n
+              WHERE EXISTS(
+                SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
+                WHERE p.system_id=n.sy AND p.parent_id IS NULL
+                    AND p.name=n.name AND p.unit=n.unit)", conn, tx))
+        {
+            if (SqlInteger.RequireInt64(duplicates.ExecuteScalar()) != 0)
+                throw new DBConcurrencyException("Новая позиция уже существует. Повтори сравнение.");
+        }
+        using (var catalog = new SqlCommand(
+            @"WITH src AS (SELECT [key],MIN(name) name,MIN(unit) unit
+              FROM #excel_new GROUP BY [key])
+              INSERT dbo.catalog_items([key],name,unit)
+              SELECT src.[key],src.name,src.unit FROM src
+              WHERE NOT EXISTS(SELECT 1 FROM dbo.catalog_items c WITH (UPDLOCK,HOLDLOCK)
+                  WHERE c.[key]=src.[key])", conn, tx))
+            catalog.ExecuteNonQuery();
+        using (var insert = new SqlCommand(
+            @"MERGE dbo.positions AS target
+              USING (
+                SELECT n.*,c.id AS catalog_id,
+                  CASE WHEN ord.physical_order>n.min_order THEN ord.physical_order ELSE n.min_order END +
+                  ROW_NUMBER() OVER(PARTITION BY n.sy ORDER BY n.idx)-1 AS new_order
+                FROM #excel_new n JOIN dbo.catalog_items c ON c.[key]=n.[key]
+                CROSS APPLY (SELECT COALESCE(MAX(p.[order])+1,0) AS physical_order
+                     FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
+                     WHERE p.system_id=n.sy) ord
+              ) AS source ON 1=0
+              WHEN NOT MATCHED THEN INSERT
+                (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,purchase_price,
+                 note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual,
+                 work_price,cost_note,cost_color,work_sell,work_cost)
+              VALUES (source.sy,NULL,source.catalog_id,source.num,source.basis,source.name,source.unit,
+                source.qty,source.price,source.purchase_price,source.note,source.extra_json,
+                source.source_row,source.new_order,0,N'',NULL,NULL,source.work_price,
+                N'',N'',NULL,NULL)
+              OUTPUT source.idx,INSERTED.id,INSERTED.[order],source.catalog_id
+              INTO #excel_new_ids(idx,id,source_order,catalog_id);", conn, tx))
+        {
+            insert.CommandTimeout = 180;
+            if (insert.ExecuteNonQuery() != adds.Count)
+                throw new DBConcurrencyException("Не все новые позиции записаны.");
+        }
+    }
+
+    // Can also be appended to the scoped caller's temp-table setup without another round trip.
+    internal const string InsertAdditionStagingSql = """
+
+        CREATE TABLE #excel_new(
+          idx INT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, min_order INT NOT NULL, [key] NVARCHAR(600) NOT NULL,
+          num NVARCHAR(32) NOT NULL, basis NVARCHAR(64) NOT NULL,
+          name NVARCHAR(2000) NOT NULL,
+          unit NVARCHAR(32) NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL,
+          purchase_price FLOAT NULL, work_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL,
+          source_row INT NOT NULL, extra_json NVARCHAR(MAX) NOT NULL);
+        CREATE TABLE #excel_new_ids(idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE,
+          source_order INT NOT NULL,catalog_id BIGINT NOT NULL);
+        """;
 
     private static Dictionary<int, (long Home, string Key, long? SummaryId)> AreaAdditionTargets(
         ExcelExistingAreaProjection projection, IReadOnlyList<ExcelExistingDifference> adds)

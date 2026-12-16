@@ -68,6 +68,16 @@ internal sealed class SqlActChargeOriginal
     internal IReadOnlyList<SqlWriteValue> UnselectedAmounts { get; }
     // Transaction-local witness count, never a displayed CAS or Undo dependency.
     internal int? NativeLineCount { get; }
+    internal static readonly IReadOnlyList<string> RequisiteColumns=Array.AsReadOnly(new[] { "ds_no","ds_date","ds_extra" });
+    internal byte[]?[]? NativeRequisites { get; private set; }
+
+    internal static byte[]? ReadRequisite(SqlDataReader reader,int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : reader.GetFieldValue<byte[]>(ordinal);
+
+    internal static bool SameRequisites(byte[]?[] expected,byte[]?[]? actual) =>
+        actual is not null && expected.Length==actual.Length &&
+        expected.Zip(actual).All(pair=>pair.First is null ? pair.Second is null :
+            pair.Second is not null && pair.First.AsSpan().SequenceEqual(pair.Second));
     // Only signing binds these already selected native values to its reviewed snapshot.
     internal (long? VatRateBits,bool? RowsExact)? SignatureFinancialSettings { get; }
     // Like the DS witness, this describes only collateral storage. Do not
@@ -232,14 +242,14 @@ internal sealed class SqlActChargeOriginal
         bool allowSpecialForms=false,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
         bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false,
         SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false,
-        bool captureSignatureLinkedFinancial=false) =>
+        bool captureSignatureLinkedFinancial=false,bool captureNativeRequisites=false) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged,expectedSigned,currentInTransaction,
             allowExtras,captureUnselected,independentEditors:false,allowSpecialForms:allowSpecialForms,
             captureNativeLineCount:captureNativeLineCount,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:allowAdjustedSpecialForms,allowLinkedInitialNet:allowLinkedInitialNet,
             allowExtraFinancialMetadata:allowExtraFinancialMetadata,fullRestGraph:fullRestGraph,
             captureSignatureFinancialSettings:captureSignatureFinancialSettings,
-            captureSignatureLinkedFinancial:captureSignatureLinkedFinancial);
+            captureSignatureLinkedFinancial:captureSignatureLinkedFinancial,captureNativeRequisites:captureNativeRequisites);
 
     private static SqlActChargeOriginal[] ReadGroupCore(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token,bool requireUnstaged,
@@ -247,7 +257,7 @@ internal sealed class SqlActChargeOriginal
         bool independentEditors,bool allowSpecialForms,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
         bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false,
         SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false,
-        bool captureSignatureLinkedFinancial=false)
+        bool captureSignatureLinkedFinancial=false,bool captureNativeRequisites=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
@@ -302,6 +312,8 @@ internal sealed class SqlActChargeOriginal
                 " AND DATALENGTH(c.form)=0 ") + LinkedInitialNetEligibility
             : allowSpecialForms ? DirectChargeEligibility : DocumentEligibility;
         if(linkedInitialNet) formProjection+=",initial_net.[value]";
+        if(captureNativeRequisites)
+            formProjection+=string.Concat(RequisiteColumns.Select(column=>$",CONVERT(varbinary(max),a.{column}) AS {column}_native"));
         using var cmd=new SqlCommand("""
             SELECT pm.epoch,c.object_id,c.agreement_id,CONVERT(varchar(16),g.row_version,2),
                    c.number,c.form,a.number,a.[date],a.period_from,a.period_to,
@@ -391,6 +403,8 @@ internal sealed class SqlActChargeOriginal
                 var column=financial+6+i;
                 unselectedAmounts[i]=SqlWriteValue.From(reader.IsDBNull(column) ? null : reader.GetDouble(column));
             }
+            var nativeRequisites=captureNativeRequisites
+                ? RequisiteColumns.Select(column=>ReadRequisite(reader,reader.GetOrdinal(column+"_native"))).ToArray() : null;
             for(var i=0;i<selection.Length;i++)
             {
                 if(scope.LinkedInitialNet is not null && selection[i]!=SqlActChargeField.Pnr) continue;
@@ -401,7 +415,8 @@ internal sealed class SqlActChargeOriginal
                     if(independentEditors) continue;
                     throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
                 }
-                result[resultCount++]=new(scope,actId,selection[i],SqlWriteValue.From(amount),allowExtras,unselectedAmounts,nativeLineCount,signatureFinancialSettings);
+                result[resultCount++]=new(scope,actId,selection[i],SqlWriteValue.From(amount),allowExtras,unselectedAmounts,nativeLineCount,signatureFinancialSettings)
+                    { NativeRequisites=nativeRequisites };
             }
             ledger=reader.IsDBNull(15+selection.Length)?null:reader.GetString(15+selection.Length);
             if(reader.Read() || reader.NextResult())
@@ -448,7 +463,8 @@ internal sealed class SqlActChargeOriginal
                     GroupFingerprint=SqlActSignatureCommand.Digest(group) };
                 for(var i=0;i<resultCount;i++)
                     result[i]=new(identity,actId,result[i].Field,result[i].Value,allowExtras,result[i].UnselectedAmounts,
-                        result[i].NativeLineCount,result[i].SignatureFinancialSettings);
+                        result[i].NativeLineCount,result[i].SignatureFinancialSettings)
+                        { NativeRequisites=result[i].NativeRequisites };
             }
         }
         if(currentInTransaction is not null && !result[0].Identity.SameNative(currentInTransaction.Identity))
@@ -720,6 +736,8 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         var allowSpecialForms=original.Identity.SpecialForm is not null;
         var grossAdjustment=original.Identity.GrossAdjustmentCents;
         var linkedInitialNet=original.Identity.LinkedInitialNet is not null;
+        var proveManualRequisites=allowSpecialForms && record is not null &&
+            originals.Any(row=>row.Field==SqlActChargeField.Smr);
         if(originals.Any(o=>o.FullRestOnly!=(fullRestGraph is not null)) || fullRestGraph is not null && record is not null)
             throw new SqlWriteDependencyException("Full-rest charges require their outer quantity transaction.");
         if(linkedInitialNet && (record is null || originals.Length!=1 || original.Field!=SqlActChargeField.Pnr))
@@ -729,7 +747,8 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),allowSpecialForms:allowSpecialForms || fullRestGraph is not null,
             captureNativeLineCount:allowSpecialForms,captureUnselected:linkedInitialNet,requireUnstaged:fullRestGraph is null ? grossAdjustment!=0 : !fullRestGraph.AllowChildStage,
             expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,allowLinkedInitialNet:linkedInitialNet,
-            fullRestGraph:fullRestGraph);
+            fullRestGraph:fullRestGraph,captureNativeRequisites:proveManualRequisites &&
+                intent.Changes.All(change=>change.Expected.Equals(change.Desired)));
         if(current.Any(o=>!o.Identity.SameNative(original.Identity)))
             throw new SqlWriteDependencyException("Act or legal identity changed.");
         var actual=new List<SqlWriteAppliedChange>(originals.Length);
@@ -754,7 +773,10 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
                 var verified=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
                     originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),
                     allowSpecialForms:allowSpecialForms,requireUnstaged:grossAdjustment!=0,captureUnselected:linkedInitialNet,
-                    expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,allowLinkedInitialNet:linkedInitialNet);
+                    expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,allowLinkedInitialNet:linkedInitialNet,
+                    captureNativeRequisites:proveManualRequisites);
+                if(proveManualRequisites && !SqlActChargeOriginal.SameRequisites(current[0].NativeRequisites!,verified[0].NativeRequisites))
+                    throw new SqlWriteDependencyException("Реквизиты ДС особой формы изменились при записи журнала.");
                 if(verified.Any(row=>!row.Identity.SameNative(original.Identity) ||
                     !row.Value.Equals(actual.Single(change=>change.Target==Target(row)).After)) ||
                     linkedInitialNet && !verified[0].UnselectedAmounts.SequenceEqual(current[0].UnselectedAmounts))
@@ -784,7 +806,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         var untouchedIndexes=Enumerable.Range(0,untouchedFields.Length).ToArray();
         // Direct charges do not own the saved DS requisites used by special
         // forms. Capture the real predecessor in OUTPUT, not from stale UI.
-        var requisites=allowSpecialForms ? new[] { "ds_no", "ds_date", "ds_extra" } : Array.Empty<string>();
+        var requisites=allowSpecialForms ? SqlActChargeOriginal.RequisiteColumns : Array.Empty<string>();
         IEnumerable<string> NativeRequisites(string alias) =>
             requisites.Select(field=>$"CONVERT(varbinary(max),{alias}.{field}),DATALENGTH({alias}.{field})");
         var declarations=string.Join(",",indexes.Select(i=>$"b{i} float,a{i} float")
@@ -796,7 +818,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             .Concat(NativeRequisites("deleted")));
         // EXCEPT treats two NULLs as equal; bytes plus length also distinguish
         // empty text, spaces and differences masked by the database collation.
-        var verifyRequisites=requisites.Length==0 ? "" :
+        var verifyRequisites=requisites.Count==0 ? "" :
             "IF NOT EXISTS (SELECT 1 FROM dbo.acts a CROSS JOIN @actual orig "+
             "WHERE a.id=@act AND a.contract_id=@contract AND NOT EXISTS (SELECT "+
             string.Join(",",NativeRequisites("a"))+" EXCEPT SELECT "+
@@ -811,7 +833,8 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             "INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES "+auditValues+"; "+
             "IF @@ROWCOUNT<>"+changed.Count+" THROW 51007,'Act charge audit incomplete',1; "+
             verifyRequisites+
-            "SELECT "+string.Join(",",indexes.Select(i=>$"b{i},a{i}").Concat(untouchedIndexes.Select(i=>$"u{i}")))+" FROM @actual;",conn,tx);
+            "SELECT "+string.Join(",",indexes.Select(i=>$"b{i},a{i}").Concat(untouchedIndexes.Select(i=>$"u{i}"))
+                .Concat(proveManualRequisites?requisites:Array.Empty<string>()))+" FROM @actual;",conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=original.ActId;
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.Identity.ObjectId;
@@ -834,6 +857,10 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             var ordinal=indexes.Length*2+i;
             return SqlWriteValue.From(reader.IsDBNull(ordinal)?null:reader.GetDouble(ordinal));
         }).ToArray();
+        // Preserve the actual UPDATE predecessor, not the editor's old DS
+        // text. Undo may run after an independent requisites edit.
+        var priorRequisites=proveManualRequisites ? Enumerable.Range(0,requisites.Count)
+            .Select(i=>SqlActChargeOriginal.ReadRequisite(reader,indexes.Length*2+untouchedIndexes.Length+i)).ToArray() : null;
         if(reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous act charge receipt.");
 
         // OUTPUT precedes AFTER triggers. Confirm both selected values and
@@ -848,7 +875,9 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),captureUnselected:true,
             allowSpecialForms:allowSpecialForms || fullRestGraph is not null,requireUnstaged:fullRestGraph is null ? grossAdjustment!=0 : !fullRestGraph.AllowChildStage,
             expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,allowLinkedInitialNet:linkedInitialNet,
-            fullRestGraph:fullRestGraph);
+            fullRestGraph:fullRestGraph,captureNativeRequisites:proveManualRequisites);
+        if(priorRequisites is not null && !SqlActChargeOriginal.SameRequisites(priorRequisites,persisted[0].NativeRequisites))
+            throw new SqlWriteDependencyException("Реквизиты ДС особой формы изменились при записи журнала.");
         foreach(var row in persisted)
         {
             var receipt=actual.Single(change=>change.Target==Target(row));

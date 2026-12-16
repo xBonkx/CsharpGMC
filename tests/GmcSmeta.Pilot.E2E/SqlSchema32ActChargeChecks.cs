@@ -1037,7 +1037,8 @@ internal static class SqlSchema32ActChargeChecks
         // A rollback-only rehearsal of the same positional graph with a
         // real exact tag and historical work price. The ordinary fixture
         // is restored even if the terminal journal is deliberately faulty.
-        foreach(var fault in new[]{"","ds","transport","noop-ds","hidden-line","gross","noop-gross","direct-gross","direct-noop-gross"})
+        foreach(var fault in new[]{"","ds","transport","noop-ds","hidden-line","gross","noop-gross","direct-gross","direct-noop-gross",
+            "manual-sum","manual-percent","manual-systems","manual-ds","manual-noop-ds"})
         {
             var setup=Formula(PosGraph(),session,new SqlServerActs.ActQuantityEdit(posRow.PositionId,3m,"=1+2",false));
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -1087,6 +1088,79 @@ internal static class SqlSchema32ActChargeChecks
                 catch(SqlWriteDependencyException ex) when(ex.Message=="Incomplete native special-form work graph.")
                 { refused=true; }
                 Check(refused,"Zero-work foreign act line was hidden by the positional aggregate.");
+                tx.Rollback();
+                continue;
+            }
+            if(fault.StartsWith("manual-",StringComparison.Ordinal))
+            {
+                var mode=fault is "manual-percent" ? "percent" : fault is "manual-systems" ? "systems" : "sum";
+                using(var manualSeed=new SqlCommand("""
+                    UPDATE dbo.contracts SET smr_mode=@mode WHERE id=@doc;
+                    UPDATE dbo.acts SET smr_amount=19.25 WHERE id=@act;
+                    """,conn,tx))
+                {
+                    manualSeed.Parameters.Add("@mode",SqlDbType.NVarChar,16).Value=mode;
+                    manualSeed.Parameters.Add("@doc",SqlDbType.BigInt).Value=signedContract;
+                    manualSeed.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+                    manualSeed.ExecuteNonQuery();
+                }
+                SqlActChargeOriginal ManualBasis()=>SqlActChargeOriginal.ReadGroup(conn,tx,signedContract,
+                    positionalAct,[SqlActChargeField.Smr],requireUnstaged:true,allowExtras:true,captureUnselected:true,
+                    allowSpecialForms:true,captureNativeLineCount:true,expectedGrossAdjustmentCents:specialGross,
+                    allowAdjustedSpecialForms:true,captureNativeRequisites:true).Single();
+                var manualBefore=ManualBasis();
+                var originalLines=SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,positionalAct,manualBefore.NativeLineCount!.Value);
+                var manualEdit=SqlActChargeCommand.CreateOwnedSchema32(nonce,manualBefore,Guid.NewGuid(),session,
+                    fault=="manual-noop-ds"?19.25m:21.5m);
+                SqlWriteReceipt ApplyManual(SqlActChargeCommand command)
+                {
+                    var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                    Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                        admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                        "Special manual charge requires exact admission.");
+                    return command.ApplyAndRecord(conn,tx,command.Intent);
+                }
+                void SetDs(string value)
+                {
+                    using var update=new SqlCommand("UPDATE dbo.acts SET ds_no=@ds WHERE id=@act",conn,tx);
+                    update.Parameters.Add("@ds",SqlDbType.NVarChar,32).Value=value;
+                    update.Parameters.Add("@act",SqlDbType.BigInt).Value=positionalAct;
+                    Check(SqlDmlCount.Execute(update)==1,"Manual charge DS fixture target missing.");
+                }
+                if(fault is "manual-ds" or "manual-noop-ds")
+                {
+                    using var trigger=new SqlCommand(
+                        "CREATE TRIGGER dbo.s1_fixture_special_manual_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
+                        "BEGIN SET NOCOUNT ON; UPDATE dbo.acts SET ds_no=N'QA' WHERE id="+
+                        positionalAct.ToString(System.Globalization.CultureInfo.InvariantCulture)+"; END;",conn,tx);
+                    trigger.ExecuteNonQuery();
+                    var refused=false;
+                    try { _=ApplyManual(manualEdit); }
+                    catch(SqlWriteDependencyException ex) when(ex.Message=="Реквизиты ДС особой формы изменились при записи журнала.")
+                    { refused=true; }
+                    Check(refused,"Manual charge journal accepted native DS trailing-space loss: "+fault);
+                }
+                else
+                {
+                    var manualReceipt=ApplyManual(manualEdit);
+                    var manualAfter=ManualBasis();
+                    Check(manualAfter.Identity.SameNative(manualBefore.Identity) &&
+                        manualAfter.Value.Equals(SqlWriteValue.From(21.5d)) &&
+                        manualAfter.UnselectedAmounts.SequenceEqual(manualBefore.UnselectedAmounts) &&
+                        SqlActChargeOriginal.SameRequisites(manualBefore.NativeRequisites!,manualAfter.NativeRequisites),
+                        "Special manual charge changed protected native header values.");
+                    SetDs("Independent ");
+                    var independent=ManualBasis();
+                    var inverse=manualEdit.CreateInverse(session,
+                        new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,manualReceipt),Guid.NewGuid());
+                    _=ApplyManual(inverse);
+                    var restored=ManualBasis();
+                    Check(restored.Value.Equals(manualBefore.Value) &&
+                        restored.UnselectedAmounts.SequenceEqual(manualBefore.UnselectedAmounts) &&
+                        SqlActChargeOriginal.SameRequisites(independent.NativeRequisites!,restored.NativeRequisites) &&
+                        originalLines==SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,positionalAct,restored.NativeLineCount!.Value),
+                        "Special manual inverse did not preserve the independent DS, native line graph or amounts.");
+                }
                 tx.Rollback();
                 continue;
             }
