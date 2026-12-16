@@ -102,7 +102,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
             source.IndexOf("private bool CanPollScopedTotals()", StringComparison.Ordinal)];
         Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor)", publication);
         Assert.Contains("_totalsFeedVisit == visit && _totalsLoadVersion == load", publication);
-        var bind = publication.IndexOf("TotalsShow(preserveRows: true);", StringComparison.Ordinal);
+        var bind = publication.IndexOf("TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);", StringComparison.Ordinal);
         var settled = publication.IndexOf("if (!PublicationCurrent()) return;", bind, StringComparison.Ordinal);
         var fence = publication.IndexOf("if (financial.HistoryLost) ClearScopedEstimateHistory();", StringComparison.Ordinal);
         var admit = publication.IndexOf("_totalsFeedObserved = observed = financial.Cursor;", StringComparison.Ordinal);
