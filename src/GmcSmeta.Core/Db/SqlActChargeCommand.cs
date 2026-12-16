@@ -68,6 +68,8 @@ internal sealed class SqlActChargeOriginal
     internal IReadOnlyList<SqlWriteValue> UnselectedAmounts { get; }
     // Transaction-local witness count, never a displayed CAS or Undo dependency.
     internal int? NativeLineCount { get; }
+    // Only signing binds these already selected native values to its reviewed snapshot.
+    internal (long? VatRateBits,bool? RowsExact)? SignatureFinancialSettings { get; }
     // Like the DS witness, this describes only collateral storage. Do not
     // bind another editor's KS-3 correction into the extra's CAS or Undo.
     internal string? ExtraFinancialStorageDigest { get; private set; }
@@ -77,10 +79,12 @@ internal sealed class SqlActChargeOriginal
     private static readonly SqlActChargeField[] ChargeFields = Enum.GetValues<SqlActChargeField>();
 
     private SqlActChargeOriginal(Scope identity,long actId,SqlActChargeField field,SqlWriteValue value,
-        bool allowExtras,IReadOnlyList<SqlWriteValue> unselectedAmounts,int? nativeLineCount=null)
+        bool allowExtras,IReadOnlyList<SqlWriteValue> unselectedAmounts,int? nativeLineCount=null,
+        (long? VatRateBits,bool? RowsExact)? signatureFinancialSettings=null)
     {
         Identity=identity; ActId=actId; Field=field; Value=value; AllowExtras=allowExtras;
         UnselectedAmounts=unselectedAmounts; NativeLineCount=nativeLineCount;
+        SignatureFinancialSettings=signatureFinancialSettings;
     }
 
     internal static string Column(SqlActChargeField field)=>SqlServerActs.ChargeColumn(field.ToString());
@@ -227,23 +231,26 @@ internal sealed class SqlActChargeOriginal
         SqlActChargeOriginal? currentInTransaction=null,bool allowExtras=false,bool captureUnselected=false,
         bool allowSpecialForms=false,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
         bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false,
-        SqlActQuantityCommand.Original? fullRestGraph=null) =>
+        SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged,expectedSigned,currentInTransaction,
             allowExtras,captureUnselected,independentEditors:false,allowSpecialForms:allowSpecialForms,
             captureNativeLineCount:captureNativeLineCount,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:allowAdjustedSpecialForms,allowLinkedInitialNet:allowLinkedInitialNet,
-            allowExtraFinancialMetadata:allowExtraFinancialMetadata,fullRestGraph:fullRestGraph);
+            allowExtraFinancialMetadata:allowExtraFinancialMetadata,fullRestGraph:fullRestGraph,
+            captureSignatureFinancialSettings:captureSignatureFinancialSettings);
 
     private static SqlActChargeOriginal[] ReadGroupCore(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token,bool requireUnstaged,
         bool expectedSigned,SqlActChargeOriginal? currentInTransaction,bool allowExtras,bool captureUnselected,
         bool independentEditors,bool allowSpecialForms,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
         bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false,
-        SqlActQuantityCommand.Original? fullRestGraph=null)
+        SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
         var selection=RequireFields(fields);
+        if(captureSignatureFinancialSettings && !allowSpecialForms)
+            throw new ArgumentException("Signature financial settings require the native form projection.");
         if(fullRestGraph is not null)
         {
             var h=fullRestGraph.Header;
@@ -355,6 +362,8 @@ internal sealed class SqlActChargeOriginal
                 scope=scope with { SpecialForm=RequireSpecialForm(scope.Form,SqlInteger.ReadInt64(reader,tag),
                     reader.GetString(tag+1),reader.GetString(tag+2),reader.GetDouble(tag+3),reader.GetBoolean(tag+4)) };
             }
+            (long? VatRateBits,bool? RowsExact)? signatureFinancialSettings=captureSignatureFinancialSettings
+                ? SqlActSignatureCommand.ReadNativeFinancialSettingsValues(reader,financial+6+unselected.Length+3) : null;
             var initialOrdinal=financial+6+unselected.Length+(allowSpecialForms?5:0)+(captureNativeLineCount?1:0);
             if(linkedInitialNet && !reader.IsDBNull(initialOrdinal))
                 scope=scope with { LinkedInitialNet=RequireLinkedInitialNet(reader.GetString(initialOrdinal)) };
@@ -385,7 +394,7 @@ internal sealed class SqlActChargeOriginal
                     if(independentEditors) continue;
                     throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
                 }
-                result[resultCount++]=new(scope,actId,selection[i],SqlWriteValue.From(amount),allowExtras,unselectedAmounts,nativeLineCount);
+                result[resultCount++]=new(scope,actId,selection[i],SqlWriteValue.From(amount),allowExtras,unselectedAmounts,nativeLineCount,signatureFinancialSettings);
             }
             ledger=reader.IsDBNull(15+selection.Length)?null:reader.GetString(15+selection.Length);
             if(reader.Read() || reader.NextResult())
@@ -431,7 +440,8 @@ internal sealed class SqlActChargeOriginal
                 var identity=result[0].Identity with { ExplicitGroup=group.Number,
                     GroupFingerprint=SqlActSignatureCommand.Digest(group) };
                 for(var i=0;i<resultCount;i++)
-                    result[i]=new(identity,actId,result[i].Field,result[i].Value,allowExtras,result[i].UnselectedAmounts,result[i].NativeLineCount);
+                    result[i]=new(identity,actId,result[i].Field,result[i].Value,allowExtras,result[i].UnselectedAmounts,
+                        result[i].NativeLineCount,result[i].SignatureFinancialSettings);
             }
         }
         if(currentInTransaction is not null && !result[0].Identity.SameNative(currentInTransaction.Identity))

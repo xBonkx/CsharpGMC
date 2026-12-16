@@ -59,6 +59,26 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
     }
 
     [Fact]
+    public void SignatureBindsExactFinancialSettingsFromReviewedSnapshotBeforeDml()
+    {
+        var signature = Source("SqlActSignatureCommand");
+        var charge = Source("SqlActChargeCommand");
+        var captureStart = signature.IndexOf("internal static Original FromProjection(", StringComparison.Ordinal);
+        var capture = signature.IndexOf("var header=ReadHeader(conn,tx,contractId,actId,", captureStart, StringComparison.Ordinal);
+        var captureEnd = signature.IndexOf("private static SqlActChargeOriginal ReadHeader(", StringComparison.Ordinal);
+        Assert.True(captureStart >= 0 && captureEnd > captureStart && capture > captureStart && capture < captureEnd);
+        Assert.Contains("captureSignatureFinancialSettings:true).Single()", signature[captureEnd..]);
+        Assert.Contains("c.vat_rate,a.rows_exact", charge);
+        Assert.Contains("? SqlActSignatureCommand.ReadNativeFinancialSettingsValues(reader,financial+6+unselected.Length+3) : null;", charge);
+        Assert.Contains("result[i].NativeLineCount,result[i].SignatureFinancialSettings", charge);
+        Assert.Contains("SqlWriteValue.From(Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact }))", signature);
+        var before = signature.IndexOf("var financialSettings=ReadNativeFinancialSettings(conn,tx,h.Identity.ContractId,h.ActId);", StringComparison.Ordinal);
+        var compare = signature.IndexOf("financialSettings!=reviewedSettings", StringComparison.Ordinal);
+        var dml = signature.IndexOf("SqlServerActs.ApplySignature(", StringComparison.Ordinal);
+        Assert.True(before >= 0 && compare > before && dml > compare);
+    }
+
+    [Fact]
     public void SignAndUnsignUseSameExactGrossAdjustmentBeforeReceipt()
     {
         var signature = Source("SqlActSignatureCommand");
@@ -81,14 +101,19 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         // support. Other callers must retain their original stage boundary.
         Assert.Contains("allowAdjustedSpecialForms && allowSpecialForms;", charge);
         Assert.Contains("requireUnstaged:expectedGrossAdjustmentCents!=0", charge);
-        Assert.Equal(3, charge.Split("requireUnstaged:grossAdjustment!=0", StringSplitOptions.None).Length-1);
+        Assert.Contains("requireUnstaged:grossAdjustment!=0", charge);
+        Assert.Equal(2, charge.Split("requireUnstaged:fullRestGraph is null ? grossAdjustment!=0 : !fullRestGraph.AllowChildStage",
+            StringSplitOptions.None).Length-1);
         var quantity=Source("SqlActQuantityCommand");
-        Assert.Contains("requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges", quantity);
-        Assert.Contains("requireUnstaged:true,currentInTransaction:current.Header", quantity);
+        Assert.Contains("bool allowChildStage=false", quantity);
+        Assert.Contains("(allowExtraFinancialMetadata || tryExtraFinancialMetadata || allowChildStage) && !fullFormulaScope", quantity);
+        Assert.Contains("(allowExtraFinancialMetadata || allowChildStage) && graph.FixedExtras.Count==0", quantity);
+        Assert.Contains("requireUnstaged:!childStage,allowExtras:true,captureUnselected:captureUnselectedCharges", quantity);
+        Assert.Contains("requireUnstaged:!original.AllowChildStage,currentInTransaction:current.Header", quantity);
         Assert.Contains("requireUnstaged:true,expectedSigned:signed", Source("SqlActSignatureCommand"));
         Assert.Contains("requireUnstaged:true,captureUnselected:true,allowSpecialForms:true", Source("SqlActAdjustmentCommand"));
         Assert.Contains("@grossAdjustment=0 OR DATALENGTH(c.form)=0 OR @adjustedSpecialForm=1", charge);
-        Assert.Contains("if(original.GrossAdjustmentCents!=0)", Source("SqlActLifecycleCommand"));
+        Assert.Contains("else if(identity.Form.Length!=0 || original.GrossAdjustmentCents!=0)", Source("SqlActLifecycleCommand"));
     }
 
     [Fact]
