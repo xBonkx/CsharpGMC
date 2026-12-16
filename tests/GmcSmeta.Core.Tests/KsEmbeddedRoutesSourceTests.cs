@@ -191,7 +191,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("cursor.IsCompletedContinuationOf(target.Cursor)", gate);
         Assert.Contains("scope.LegalAgreementId != target.AgreementId", gate);
         Assert.Contains("a.ContractId == target.SourceDocumentId && a.Id == target.ActId", gate);
-        var readResult = source.IndexOf("var loaded = prefetched ??", StringComparison.Ordinal);
+        var readResult = source.IndexOf("loaded = prefetched ??", StringComparison.Ordinal);
         var exactOriginal = source.IndexOf("loaded.Acts.SingleOrDefault(a => a.Id == linked.ExpectedAct.Id) != linked.ExpectedAct",
             StringComparison.Ordinal);
         var publish = source.IndexOf("ApplyActSnapshot(loaded);", StringComparison.Ordinal);
