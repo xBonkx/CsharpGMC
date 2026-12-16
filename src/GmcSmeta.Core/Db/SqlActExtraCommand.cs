@@ -690,9 +690,12 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Корректировка требует точного оригинала редактирования доппозиции.");
         // Edit/move use the existing native financial header. The legacy
         // metadata DML never assigns saved manual amounts or gross.
-        // Add/delete/quantity keep their narrower eligibility.
+        // A child stage alone does not make an unlinked extra unsafe.
+        // Keep physical stage/stage_src, exact dependency and protected-link
+        // guards; quantity-changing commands and adjusted forms remain narrow.
         var h=SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
-            requireUnstaged:true,allowExtras:true,allowSpecialForms:protectedEditTarget.HasValue,
+            requireUnstaged:!protectedEditTarget.HasValue || expectedGrossAdjustmentCents!=0,
+            allowExtras:true,allowSpecialForms:protectedEditTarget.HasValue,
             expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:protectedEditTarget.HasValue && expectedGrossAdjustmentCents!=0).Single();
         if(expectedGrossAdjustmentCents!=0 && h.Identity.SpecialForm is null ||
