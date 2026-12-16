@@ -8,11 +8,12 @@ using Microsoft.Data.SqlClient;
 /// <summary>Bounded differential check of the actual owned tab readers, not WPF acceptance.</summary>
 internal static class SqlStrictOwnedReadChecks
 {
-    internal static int Run()
+    internal static int Run(bool strictCase = false)
     {
         var cs = Environment.GetEnvironmentVariable("GMC_S1_STRICT_CHECK_CS") ?? throw new InvalidOperationException("Explicit fixture required");
         var nonce = Environment.GetEnvironmentVariable("GMC_S1_STRICT_CHECK_NONCE") ?? "";
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
+        using var caseGuard = strictCase ? SqlStrictMetaRevGuard.BeginOwned(cs, nonce) : null;
         var documents = SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs, nonce, (conn, tx, ct) =>
         {
             using var command = new SqlCommand("SELECT TOP(3) id FROM dbo.contracts ORDER BY id", conn, tx);
@@ -62,6 +63,18 @@ internal static class SqlStrictOwnedReadChecks
             return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value,
                 new JsonSerializerOptions { IncludeFields = true }))));
         }, default);
+        if (strictCase)
+        {
+            var phase = Environment.GetEnvironmentVariable("GMC_S01_SQL_PHASE");
+            var documentIndex = Environment.GetEnvironmentVariable("GMC_S01_SQL_DOCUMENT_INDEX");
+            if (phase is not ("estimate" or "materials" or "summary" or "totals") ||
+                documentIndex is not ("0" or "1"))
+                throw new InvalidOperationException("Explicit owned SQL case required.");
+            return SqlStrictOwnedNoteChecks.Evidence(caseGuard!, () =>
+            {
+                _ = Read(documents[int.Parse(documentIndex)], phase);
+            });
+        }
         var expected = new Dictionary<(int, string), string>();
         string[] phases = ["estimate", "materials", "summary", "totals"];
         foreach (var doc in documents)

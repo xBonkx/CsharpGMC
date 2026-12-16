@@ -47,6 +47,11 @@ jobs:
           foreach ($file in @('GmcSmeta.App.Checks.exe','GmcSmeta.App.Checks.pdb','GMC-Smeta-Next.pdb','GmcSmeta.Core.pdb')) {
             if (!(Test-Path -LiteralPath (Join-Path $root ('checks/' + $file)) -PathType Leaf)) { throw "Missing checks/$file" }
           }
+          dotnet publish tests/GmcSmeta.Pilot.E2E/GmcSmeta.Pilot.E2E.csproj -c Release -r win-x64 --self-contained false -p:F61Portable=true -p:S01StrictTest=true -p:DebugType=portable -p:DebugSymbols=true -o (Join-Path $root 'sql-checks') --nologo
+          if ($LASTEXITCODE -ne 0) { throw 'Strict SQL diagnostic publish failed' }
+          foreach ($file in @('GmcSmeta.Pilot.E2E.exe','GmcSmeta.Pilot.E2E.pdb','GmcSmeta.Core.pdb')) {
+            if (!(Test-Path -LiteralPath (Join-Path $root ('sql-checks/' + $file)) -PathType Leaf)) { throw "Missing sql-checks/$file" }
+          }
           $resources = Join-Path $root 'src/GmcSmeta.App'
           New-Item -ItemType Directory -Path $resources -Force | Out-Null
           Copy-Item -LiteralPath src/GmcSmeta.App/App.xaml -Destination $resources
@@ -69,12 +74,12 @@ jobs:
           ) | Set-Content -LiteralPath (Join-Path $root 'RUN-AUTO-TESTS.cmd') -Encoding ascii
           @(
             'S-01 STRICT TEST ONLY. NOT A RELEASE.'
-            'Requires .NET 10 Desktop Runtime x64 and an existing owned S01 LocalDB fixture.'
+            'Requires .NET 10 Desktop Runtime x64 and SQL Server Express LocalDB (SqlLocalDB.exe on PATH).'
             'Extract into a NEW subfolder of %LOCALAPPDATA%/GMC-Smeta-Demo/CSharp/owned-s01/.'
-            'Copy fixture.json from your existing successful owned S01 installation into this folder. Never use office credentials or a production database.'
-            'Run START-S01.cmd for manual tests. Run RUN-AUTO-TESTS.cmd for eight independent read-only WPF checks: Estimate, Materials, Summary, Totals on two existing 2500-row documents.'
+            'No office database or copied fixture needed: the first START-S01.cmd or RUN-AUTO-TESTS.cmd creates its own fresh synthetic local instance and two 2500-row KP documents. Existing valid fixture.json is retained.'
+            'Run START-S01.cmd for manual tests. RUN-AUTO-TESTS.cmd runs 8 WPF reads, 8 strict SQL reads and 2 note save/readback/restore cases, independently reported.'
             'Close other test clients before automatic checks. See auto-tests.csv, per-case logs/evidence and REPORT-META-REV.cmd for blocked calls (JSONL -> CSV/Markdown).'
-            'Automatic checks do not cover writers, KS, Undo, all other tabs or arbitrary fixture shapes.'
+            'coverage.csv lists NOT_COVERED scenarios; no whole-program acceptance. Note writes are limited to owned synthetic fixture, no retries after uncertain outcome. Setup uses legacy SQL only for initial synthetic seeding, outside strict functional tests.'
             'Direct/legacy startup is refused even when GMC_S01_STRICT_META_REV=0.'
             'Only the exact pinned local synthetic fixture is allowed; foreign SQL opens are refused before opening.'
             'No fixture data or credentials are distributed. No updater, release or production install.'
@@ -107,6 +112,11 @@ jobs:
           $exe = Join-Path $root 'checks/GmcSmeta.App.Checks.exe'
           & $exe --offline-check
           if ($LASTEXITCODE -ne 2) { throw 'Unrelated check mode was not refused' }
+          $pilot = Join-Path $root 'sql-checks/GmcSmeta.Pilot.E2E.exe'
+          & $pilot --f61-network
+          if ($LASTEXITCODE -ne 2) { throw 'Network Pilot mode was not refused' }
+          & $pilot --s01-package-self-check
+          if ($LASTEXITCODE -ne 0) { throw 'SQL package self-check failed' }
           # Use a separate Windows PowerShell process to catch BOM/parser regressions.
           $env:S01_LAUNCHER_PARSE = Join-Path $root 'Start-S01Test.ps1'
           powershell.exe -NoProfile -Command '$t=$null; $e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:S01_LAUNCHER_PARSE,[ref]$t,[ref]$e); if($e.Count){$e;exit 1}'

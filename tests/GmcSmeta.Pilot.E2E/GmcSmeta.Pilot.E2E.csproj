@@ -9,6 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DefineConstants Condition="'$(S01StrictTest)' == 'true'">$(DefineConstants);S01_STRICT_TEST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Using Include="System.IO" Condition="'$(F61Portable)' == 'true'" />

@@ -15,70 +15,8 @@ internal static class SqlR66OwnedPairedNote
         int LeftObservedWriteConnections,int RightObservedWriteConnections,long StopwatchFrequency,WriteTransport[] WriteTransports);
     internal static Evidence Run(string initialCs,string nonce,SqlConnection seed,bool scoped)
     {
-        SqlWriteClientAdmission.RequireOwnedFixtureTarget(initialCs,nonce);
+        var targets=PrepareTargets(initialCs,nonce,seed,scoped,out _);
         var cs=new SqlConnectionStringBuilder(initialCs){Pooling=false}.ConnectionString;
-        using(var tx=seed.BeginTransaction(IsolationLevel.ReadCommitted))
-        {
-            SqlWriteClientAdmission.RequireOwnedFixture(seed,tx,nonce);
-            tx.Rollback();
-        }
-        var targets=Enumerable.Range(0,2).Select(i=>
-        {
-            var obj=SqlServerWorkspace.CreateObject(cs,new ObjectProperties("R66 isolated client "+i),SqlServerDatabase.Revision(seed));
-            var doc=SqlServerWorkspace.CreateEmptyContract(cs,obj,
-                new("kp","R66 isolated draft "+i,"13.12.2026","R66 "+i,null,null),SqlServerDatabase.Revision(seed));
-            var section=SqlServerDatabase.AddSection(cs,doc,"R66 exact rows",false,null,SqlServerDatabase.Revision(seed)).SystemId!.Value;
-            using var seedRows=new SqlCommand("""
-                ;WITH n AS(SELECT TOP(2500) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i
-                    FROM sys.all_objects a CROSS JOIN sys.all_objects b)
-                INSERT dbo.positions(system_id,name,qty,price,[order])
-                SELECT @system,N'Row '+CONVERT(nvarchar(16),i),2,17.5,i FROM n;
-                IF @@ROWCOUNT<>2500 THROW 51007,'Unexpected R66 fixture row count',1;
-                SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-                WHERE sy.contract_id=@doc AND p.system_id=@system AND p.parent_id IS NULL
-                    AND p.[order]=2500 AND p.name=N'Row 2500' AND DATALENGTH(p.note)=0;
-                """,seed);
-            seedRows.Parameters.Add("@system",SqlDbType.BigInt).Value=section;
-            seedRows.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
-            using var reader=seedRows.ExecuteReader();
-            if(!reader.Read()) throw new InvalidOperationException("R66 exact target missing.");
-            var position=SqlInteger.ReadInt64(reader,0);
-            if(position<=0 || reader.Read() || reader.NextResult()) throw new InvalidOperationException("R66 target is ambiguous.");
-            return new SqlR66PairedController.Target(doc,position);
-        }).ToArray();
-
-        if(scoped)
-        {
-            // Exact catalog name comes from the already admitted fresh fixture.
-            var catalog=seed.Database;
-            using(var master=new SqlConnection(new SqlConnectionStringBuilder(cs){InitialCatalog="master"}.ConnectionString))
-            {
-                master.Open();
-                using var enable=new SqlCommand("ALTER DATABASE ["+catalog+"] SET ALLOW_SNAPSHOT_ISOLATION ON; "+
-                    "ALTER DATABASE ["+catalog+"] SET CHANGE_TRACKING = ON (CHANGE_RETENTION=2 DAYS,AUTO_CLEANUP=ON);",master);
-                enable.ExecuteNonQuery();
-            }
-            using(var tx=seed.BeginTransaction(IsolationLevel.ReadCommitted))
-            {
-                SqlWriteClientAdmission.RequireOwnedFixture(seed,tx,nonce);
-                using var shape=new SqlCommand(SqlSchema32ReviewChecks.SyntheticShapeDdl,seed,tx);
-                shape.ExecuteNonQuery();
-                using var journal=new SqlCommand(SqlWriteProtocolSchema.JournalDdl+
-                    "\nALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;",seed,tx);
-                journal.ExecuteNonQuery();
-                tx.Commit();
-            }
-            _=SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs,nonce);
-            using var setup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
-            using var lockTx=setup.BeginTransaction(IsolationLevel.ReadCommitted);
-            SqlWriteClientAdmission.RequireOwnedFixture(setup,lockTx,nonce);
-            SqlWriteScopeLocks.Acquire(setup,lockTx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
-            using var admit=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 "+
-                "WHERE kind=@kind AND protocol_version=2 AND enabled=0;",setup,lockTx);
-            admit.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlSchema32NoteCommand.CommandKind;
-            if(admit.ExecuteNonQuery()!=1) throw new InvalidOperationException("R66 exact note adapter unavailable.");
-            lockTx.Commit();
-        }
         using var leases=new WriteConnections(seed.Database);
         var identity=Guid.ParseExact(nonce,"N");
         SqlR66PairedController.Client<object> Client(int index)
@@ -141,6 +79,77 @@ internal static class SqlR66OwnedPairedNote
         var observed=leases.RequireDistinct();
         return new("gmc-s01-owned-two-note-probe-v2",scoped?"scoped":"legacy",2,pairs,31,31,
             Stopwatch.Frequency,observed);
+    }
+
+    // Shared fresh synthetic seed; preparation is not a strict functional test.
+    internal static SqlR66PairedController.Target[] PrepareTargets(string initialCs,string nonce,SqlConnection seed,bool scoped,out Guid epoch)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(initialCs,nonce);
+        var cs=new SqlConnectionStringBuilder(initialCs){Pooling=false}.ConnectionString;
+        using(var tx=seed.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(seed,tx,nonce);
+            tx.Rollback();
+        }
+        var targets=Enumerable.Range(0,2).Select(i=>
+        {
+            var obj=SqlServerWorkspace.CreateObject(cs,new ObjectProperties("R66 isolated client "+i),SqlServerDatabase.Revision(seed));
+            var doc=SqlServerWorkspace.CreateEmptyContract(cs,obj,
+                new("kp","R66 isolated draft "+i,"13.12.2026","R66 "+i,null,null),SqlServerDatabase.Revision(seed));
+            var section=SqlServerDatabase.AddSection(cs,doc,"R66 exact rows",false,null,SqlServerDatabase.Revision(seed)).SystemId!.Value;
+            using var seedRows=new SqlCommand("""
+                ;WITH n AS(SELECT TOP(2500) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i
+                    FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+                INSERT dbo.positions(system_id,name,qty,price,[order])
+                SELECT @system,N'Row '+CONVERT(nvarchar(16),i),2,17.5,i FROM n;
+                IF @@ROWCOUNT<>2500 THROW 51007,'Unexpected R66 fixture row count',1;
+                SELECT p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE sy.contract_id=@doc AND p.system_id=@system AND p.parent_id IS NULL
+                    AND p.[order]=2500 AND p.name=N'Row 2500' AND DATALENGTH(p.note)=0;
+                """,seed);
+            seedRows.Parameters.Add("@system",SqlDbType.BigInt).Value=section;
+            seedRows.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
+            using var reader=seedRows.ExecuteReader();
+            if(!reader.Read()) throw new InvalidOperationException("R66 exact target missing.");
+            var position=SqlInteger.ReadInt64(reader,0);
+            if(position<=0 || reader.Read() || reader.NextResult()) throw new InvalidOperationException("R66 target is ambiguous.");
+            return new SqlR66PairedController.Target(doc,position);
+        }).ToArray();
+
+        epoch = Guid.Empty;
+        if(scoped)
+        {
+            // Exact catalog name comes from the already admitted fresh fixture.
+            var catalog=seed.Database;
+            using(var master=new SqlConnection(new SqlConnectionStringBuilder(cs){InitialCatalog="master"}.ConnectionString))
+            {
+                master.Open();
+                using var enable=new SqlCommand("ALTER DATABASE ["+catalog+"] SET ALLOW_SNAPSHOT_ISOLATION ON; "+
+                    "ALTER DATABASE ["+catalog+"] SET CHANGE_TRACKING = ON (CHANGE_RETENTION=2 DAYS,AUTO_CLEANUP=ON);",master);
+                enable.ExecuteNonQuery();
+            }
+            using(var tx=seed.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(seed,tx,nonce);
+                using var shape=new SqlCommand(SqlSchema32ReviewChecks.SyntheticShapeDdl,seed,tx);
+                shape.ExecuteNonQuery();
+                using var journal=new SqlCommand(SqlWriteProtocolSchema.JournalDdl+
+                    "\nALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;",seed,tx);
+                journal.ExecuteNonQuery();
+                tx.Commit();
+            }
+            epoch=SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs,nonce);
+            using var setup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var lockTx=setup.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(setup,lockTx,nonce);
+            SqlWriteScopeLocks.Acquire(setup,lockTx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            using var admit=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 "+
+                "WHERE kind=@kind AND protocol_version=2 AND enabled=0;",setup,lockTx);
+            admit.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlSchema32NoteCommand.CommandKind;
+            if(admit.ExecuteNonQuery()!=1) throw new InvalidOperationException("R66 exact note adapter unavailable.");
+            lockTx.Commit();
+        }
+        return targets;
     }
 
     private sealed class WriteConnections : IObserver<DiagnosticListener>,IObserver<KeyValuePair<string,object?>>,IDisposable

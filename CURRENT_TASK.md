@@ -1,3 +1,5 @@
+16.12.2026 — S01-STRICT-ONECLICK: диагностический архив расширен fresh owned LocalDB provisioning + 8 WPF/8 SQL read/2 Core note roundtrip + coverage.csv. CI и local acceptance ожидаются; полный функционал ещё не покрыт. Обычный релиз запрещён этим поручением; RELEASE_VERSION и рабочая БД без изменений. [Документация](docs/S01_STRICT_META_REV_20261216.md).
+
 16.12.2026 — S01-STRICT-ISOLATION: дополнительный guard перед SQL Open/OpenAsync, pin exact owned LocalDB и каталог; отрицательная sync/async проверка на loopback:1 до выдачи артефакта. CI/owned приёмка новой сборки ожидается. [Документация](docs/S01_STRICT_META_REV_20261216.md).
 
 16.12.2026 — S01-STRICT-AUTOCHECK: первая CI-сборка PASS (run 49742467503); в новый тестовый архив добавлены отдельные строгие read-only WPF проверки четырёх вкладок на двух synthetic КП, отчёт auto-tests.csv + существующий meta.rev отчёт, CMD. Новая CI/owned приёмка ожидается, полноценные writers/КС/Undo не покрыты. [Инструкция](docs/S01_STRICT_META_REV_20261216.md).

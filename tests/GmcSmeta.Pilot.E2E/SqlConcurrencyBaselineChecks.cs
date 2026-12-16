@@ -14,7 +14,7 @@ internal static class SqlConcurrencyBaselineChecks
     private sealed record Sample(string Scenario, int Client, int Iteration, string Phase,
         double Ms, long AllocatedBytes);
 
-    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false)
+    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false)
     {
         if ((observeSingleNote || observePairedNote) && (protocolProbe || schemaReview) || (observeSingleNote && observePairedNote))
             return 1;
@@ -37,7 +37,18 @@ internal static class SqlConcurrencyBaselineChecks
         using var trace = new F61NetworkSqlTrace(database, () => commandPhase.Value ?? phase);
         try
         {
-            var admin = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_ADMIN") ?? "");
+            SqlConnectionStringBuilder admin;
+            if (strictFixtureOnly)
+            {
+                var instance = Environment.GetEnvironmentVariable("GMC_S01_NEW_INSTANCE") ?? "";
+                if (!Regex.IsMatch(instance, @"\AGmcSqlConcur_[0-9a-f]{8}\z", RegexOptions.CultureInvariant))
+                    throw new InvalidOperationException("Explicit newly created LocalDB instance required.");
+                // Never accept a raw connection string from the environment in the packaged setup.
+                admin = new SqlConnectionStringBuilder { DataSource = @"(localdb)\" + instance,
+                    InitialCatalog = "master", IntegratedSecurity = true, Encrypt = false,
+                    Pooling = false, Enlist = false, ConnectRetryCount = 0 };
+            }
+            else admin = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_ADMIN") ?? "");
             if (!Regex.IsMatch(admin.DataSource, @"\A\(localdb\)\\GmcSqlConcur_[0-9a-f]{8}\z", RegexOptions.IgnoreCase)
                 || !admin.IntegratedSecurity || !string.Equals(admin.InitialCatalog, "master", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Dedicated owned SQL-CONCUR LocalDB instance required.");
@@ -66,6 +77,21 @@ internal static class SqlConcurrencyBaselineChecks
             {
                 provenance.Parameters.Add("@token", SqlDbType.NVarChar, 40).Value = nonce;
                 provenance.ExecuteNonQuery();
+            }
+            if (strictFixtureOnly)
+            {
+                phase = "strict_fixture_setup";
+                _ = SqlR66OwnedPairedNote.PrepareTargets(cs, nonce, seed, scoped: true, out var epoch);
+                using var proof = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME)", seed);
+                var identity = proof.ExecuteScalar() as string;
+                if (epoch == Guid.Empty || string.IsNullOrWhiteSpace(identity))
+                    throw new InvalidOperationException("Incomplete synthetic fixture proof.");
+                var manifest = new { Status = "PASS", Instance = admin.DataSource[@"(localdb)\".Length..],
+                    Database = database, Nonce = nonce, Epoch = epoch.ToString("N"), ServerIdentity = identity };
+                File.WriteAllText(Path.Combine(output, "fixture.json"), JsonSerializer.Serialize(manifest,
+                    new JsonSerializerOptions { WriteIndented = true }));
+                status = "PASS";
+                return 0;
             }
             if(observePairedNote)
             {
@@ -265,10 +291,10 @@ internal static class SqlConcurrencyBaselineChecks
             var report = new
             {
                 Status = status, FailureType = failure, Database = database, Nonce = nonce,
-                ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, ProtocolResults = protocolResults,
+                ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, StrictFixtureOnly = strictFixtureOnly, ProtocolResults = protocolResults,
                 DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
                 RowsPerDocument = rowsPerDocument, Documents = schema32Writer && !observePairedNote ? 8 : 2, AdditionalKsDocuments = schema32Writer && !observePairedNote ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer && !observePairedNote ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
-                Scope = observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
+                Scope = strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, NoteObservation=noteObservation, PairedNote=pairedNote,
                 NoteTraceContract = noteObservation is null ? null : "gmc-s01-serial-provider-handoff-v1",
                 NoteUnfinishedProviderPhases = noteObservation is null ? null : unfinishedProviderPhases

@@ -19,26 +19,7 @@ internal static class SqlStrictMetaRevChecks
             reportPath = strict.ReportPath;
             using var schema = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=N'schema_version'", connection);
             if (!Equals(schema.ExecuteScalar(), "32")) throw new InvalidOperationException("Schema read changed");
-            using var target = new SqlCommand("SELECT TOP(1) sy.contract_id,p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE p.parent_id IS NULL ORDER BY p.id", connection);
-            long document, position;
-            using (var row = target.ExecuteReader())
-            { if (!row.Read()) throw new Exception("Missing note target"); document = row.GetInt64(0); position = row.GetInt64(1); }
-            var baseline = SqlSchema32NoteCommand.CaptureOwned(cs, nonce, [(document, position)]).Single();
-            var oldNote = (string)baseline.OriginalNote.Value!;
-            var session = Guid.NewGuid();
-            void SaveNote(SqlNoteWriteBaseline basis, string text)
-            {
-                var command = SqlSchema32NoteCommand.Create(nonce, basis, Guid.NewGuid(), session, text);
-                var result = SqlWriteExecutor.Execute(cs, command.Intent, command);
-                if (!SqlWriteReceipt.IsConfirmed(session, command.Intent, result))
-                    throw new Exception("Scoped note not confirmed; inspect fixture, no retry");
-            }
-            SaveNote(baseline, "S01 strict smoke");
-            var saved = SqlSchema32NoteCommand.CaptureOwned(cs, nonce, [(document, position)]).Single();
-            if (!Equals(saved.OriginalNote.Value, "S01 strict smoke")) throw new Exception("Scoped readback changed");
-            SaveNote(saved, oldNote);
-            if (!Equals(SqlSchema32NoteCommand.CaptureOwned(cs, nonce, [(document, position)]).Single().OriginalNote.Value, oldNote))
-                throw new Exception("Scoped original not restored");
+            SqlStrictOwnedNoteChecks.Roundtrip(cs, nonce, connection);
             void Block(SqlCommand command, bool async)
             {
                 try
