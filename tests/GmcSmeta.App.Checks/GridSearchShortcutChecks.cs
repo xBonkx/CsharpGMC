@@ -59,6 +59,23 @@ internal static class GridSearchShortcutChecks
                 Require(trigger.Focus() && !GridSearchShortcut.TryFocus(target.Search, target.Grid, trigger),
                     "disabled search accepted the shortcut");
                 target.Search.IsEnabled = true;
+
+                target.Search.Text = "Обычная очистка";
+                Require(trigger.Focus(), "could not focus clear trigger");
+                GridSearchDebounce.ClearAndFocus(target.Search);
+                Require(target.Search.Text.Length == 0 && target.Search.IsKeyboardFocused,
+                    "clear did not return focus to the same search");
+                target.Search.Text = "Очистка переключит фокус";
+                TextChangedEventHandler changeFocus = (_, _) => editor.Focus();
+                target.Search.TextChanged += changeFocus;
+                try
+                {
+                    Require(trigger.Focus(), "could not focus clear trigger");
+                    GridSearchDebounce.ClearAndFocus(target.Search);
+                    Require(target.Search.Text.Length == 0 && editor.IsKeyboardFocused,
+                        "clear stole focus moved by its synchronous TextChanged handler");
+                }
+                finally { target.Search.TextChanged -= changeFocus; }
             }
         }
         finally { window.Close(); }

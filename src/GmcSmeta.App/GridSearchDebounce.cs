@@ -1,4 +1,5 @@
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 
 namespace GmcSmeta.App;
@@ -66,7 +67,12 @@ internal sealed class GridSearchDebounce
 
     internal static void ClearAndFocus(TextBox search)
     {
+        var focusedBefore = Keyboard.FocusedElement;
         search.Clear();
-        search.Focus();
+        // Clear raises TextChanged inline. Respect a focus handoff or a removed field.
+        var focusedAfter = Keyboard.FocusedElement;
+        if (search is { IsLoaded: true, IsVisible: true, IsEnabled: true } &&
+            (focusedAfter is null || ReferenceEquals(focusedAfter, focusedBefore)))
+            search.Focus();
     }
 }
