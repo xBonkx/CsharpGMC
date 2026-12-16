@@ -16,7 +16,7 @@ internal static class SqlStrictOwnedReadChecks
         using var caseGuard = strictCase ? SqlStrictMetaRevGuard.BeginOwned(cs, nonce) : null;
         var documents = SqlFeedSnapshot.RunOwnedSchema32OnWorker(cs, nonce, (conn, tx, ct) =>
         {
-            using var command = new SqlCommand("SELECT TOP(3) id FROM dbo.contracts ORDER BY id", conn, tx);
+            using var command = new SqlCommand(strictCase ? "SELECT TOP(3) id FROM dbo.contracts WHERE kind=N'kp' AND stage_of IS NULL AND number IN (N'R66 isolated draft 0',N'R66 isolated draft 1') ORDER BY number,id" : "SELECT TOP(3) id FROM dbo.contracts ORDER BY id", conn, tx);
             using var reader = command.ExecuteReader();
             var ids = new List<int>();
             while (reader.Read()) ids.Add(checked((int)reader.GetInt64(0)));
