@@ -330,6 +330,8 @@ public sealed class CatalogWindow : Window
     private readonly bool _writablePilot;
     private readonly string? _catalogNonce;
     private SqlWriteFeedCursor? _catalogCursor;
+    // History may observe a newer snapshot without refreshing the displayed page.
+    private SqlWriteFeedCursor? _catalogObservedCursor;
     private readonly Func<bool> _catalogRouteCurrent;
 
     private void InvalidatePage()
@@ -350,6 +352,7 @@ public sealed class CatalogWindow : Window
         _connectionString = connectionString;
         _catalogNonce=ownedNonce;
         _catalogCursor=displayed;
+        _catalogObservedCursor=displayed;
         _catalogRouteCurrent=routeCurrent ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));
         if(ownedNonce is not null) SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString,ownedNonce);
         var builder = new SqlConnectionStringBuilder(connectionString);
@@ -475,10 +478,15 @@ public sealed class CatalogWindow : Window
             IReadOnlyList<SqlServerWorkspaceNavigation.CatalogEntry> rows;
             if(_catalogNonce is { } nonce)
             {
+                var floor=_catalogObservedCursor ?? _catalogCursor;
                 var result=await SqlServerWorkspaceNavigation.CatalogOwnedPageAsync(
-                    _connectionString,nonce,search,skip,201,_catalogCursor,token);
+                    _connectionString,nonce,search,skip,201,floor,token);
                 if(_closed || !request.IsCurrent || !_catalogRouteCurrent()) return;
-                _catalogCursor=result.Cursor;
+                if(result.Cursor.IsPartial ||
+                    (_catalogObservedCursor is { } observed && !result.Cursor.IsCompletedContinuationOf(observed)) ||
+                    (floor is not null && !result.Cursor.IsCompletedContinuationOf(floor)))
+                    throw new System.Data.DBConcurrencyException("Снимок справочника устарел.");
+                _catalogObservedCursor=_catalogCursor=result.Cursor;
                 rows=result.Rows;
             }
             else
@@ -512,19 +520,34 @@ public sealed class CatalogWindow : Window
         _history.ItemsSource = null;
         if(_closed || _writing || !_catalogRouteCurrent() || Selected is not { } entry) return;
         var cursor=_catalogCursor;
+        var observed=_catalogObservedCursor;
+        var floor=observed ?? cursor;
         if(_catalogNonce is null ? string.IsNullOrWhiteSpace(_revision) : cursor is null) return;
         var id = entry.Id;
         var revision = _revision;
         using var request = _historyRequest.Begin();
         var token = request.Token;
         bool IsCurrent() => !_closed && !_writing && request.IsCurrent &&
-            _catalogRouteCurrent() && revision == _revision && ReferenceEquals(cursor,_catalogCursor) && ReferenceEquals(Selected,entry);
+            _catalogRouteCurrent() && revision == _revision && ReferenceEquals(cursor,_catalogCursor) &&
+            ReferenceEquals(observed,_catalogObservedCursor) && ReferenceEquals(Selected,entry);
         try
         {
-            var rows=_catalogNonce is { } nonce
-                ? await SqlServerWorkspaceNavigation.CatalogOwnedHistoryAsync(_connectionString,nonce,entry,cursor!,token)
-                : await Task.Run(()=>SqlServerWorkspaceNavigation.PriceHistory(_connectionString, id, revision, token), token);
-            if (IsCurrent()) _history.ItemsSource = rows;
+            if (_catalogNonce is { } nonce)
+            {
+                var result=await SqlServerWorkspaceNavigation.CatalogOwnedHistoryAsync(
+                    _connectionString,nonce,entry,floor!,token);
+                if (!IsCurrent()) return;
+                if (!result.Cursor.IsCompletedContinuationOf(cursor!) ||
+                    !result.Cursor.IsCompletedContinuationOf(floor!))
+                    throw new System.Data.DBConcurrencyException("Снимок истории цен устарел.");
+                _catalogObservedCursor=result.Cursor;
+                _history.ItemsSource=result.Rows;
+            }
+            else
+            {
+                var rows=await Task.Run(()=>SqlServerWorkspaceNavigation.PriceHistory(_connectionString, id, revision, token), token);
+                if (IsCurrent()) _history.ItemsSource = rows;
+            }
         }
         catch (System.Data.DBConcurrencyException)
         {
