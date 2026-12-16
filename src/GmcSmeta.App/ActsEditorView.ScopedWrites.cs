@@ -207,7 +207,8 @@ public partial class ActsEditorView
         // Special-form name/price/order edits capture their exact legal original
         // on demand. Do not grant Add/Delete/Quantity through this admission.
         var extraEdit=extras || (!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind) &&
-            sheet.Form.Length!=0 && grossAdjustment==0 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
+            sheet.Form.Length!=0 && grossAdjustment==0 && !details.SmrBySystem && details.ManualTotalCents==-1 &&
+            string.IsNullOrEmpty(details.SectionAmountsJson) &&
             (graph is not null || !sheet.Positions.Any(row=>row.OutOfKp && row.LineFormula?.Contains('@')==true)));
         return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,extras,extraDeletion,extraEdit);
     }
