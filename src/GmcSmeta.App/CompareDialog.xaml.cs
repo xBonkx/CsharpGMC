@@ -19,6 +19,7 @@ public partial class CompareDialog : Window
     private readonly string? _scopedNonce;
     private readonly int _objectId;
     private SqlWriteFeedCursor? _displayedCursor;
+    private IReadOnlySet<string>? _displayedKinds;
     private readonly Func<SqlWriteFeedCursor?>? _scopedCursor;
     private readonly Func<int, int, bool>? _scopedSelectionCurrent;
     private readonly List<(int Id, string Title)> _docs = new();
@@ -122,6 +123,7 @@ public partial class CompareDialog : Window
         if (!CurrentRequest()) return;
         _loadCancellation = null;
         _displayedPair = null;
+        _displayedKinds = null;
         _result = null;
         _display = null;
         ExportButton.IsEnabled = false;
@@ -171,18 +173,18 @@ public partial class CompareDialog : Window
                 await _readGate.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    var (result, cursor) = _scopedNonce is { } nonce
+                    var (result, cursor, kinds) = _scopedNonce is { } nonce
                         ? SqlServerCompare.CompareOwnedSchema32(_connectionString, nonce, _objectId,
                             a.Id, b.Id, displayed, token)
-                        : (SqlServerCompare.Compare(_connectionString, a.Id, b.Id, token), (SqlWriteFeedCursor?)null);
-                    return (Result: result, Display: CompareDisplayProjection.Build(result, token), Cursor: cursor);
+                        : (SqlServerCompare.Compare(_connectionString, a.Id, b.Id, token), (SqlWriteFeedCursor?)null, (IReadOnlySet<string>?)null);
+                    return (Result: result, Display: CompareDisplayProjection.Build(result, token), Cursor: cursor, Kinds: kinds);
                 }
                 finally { _readGate.Release(); }
             }, token);
             bool PublicationCurrent() => CurrentRequest() && !token.IsCancellationRequested &&
                 ReferenceEquals(_loadCancellation, cancellation) &&
                 PairCurrent(a.Id, b.Id) &&
-                (_scopedNonce is null || snapshot.Cursor?.IsCompletedContinuationOf(displayed) == true &&
+                (_scopedNonce is null || snapshot.Kinds is not null && snapshot.Cursor?.IsCompletedContinuationOf(displayed) == true &&
                     snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke()));
             if (!CurrentRequest() || token.IsCancellationRequested || !ReferenceEquals(_loadCancellation, cancellation)) return;
             if (!PublicationCurrent())
@@ -192,6 +194,7 @@ public partial class CompareDialog : Window
             }
             _initialPublicationCurrent = PublicationCurrent;
             _displayedCursor = snapshot.Cursor; // observed floor also constrains a reentrant refresh
+            _displayedKinds = snapshot.Kinds;
             _result = snapshot.Result;
             _display = snapshot.Display;
             _displayedPair = (a.Id, b.Id);
@@ -241,6 +244,7 @@ public partial class CompareDialog : Window
         if (!Current()) return;
         _displayReady = false;
         _displayedPair = null;
+        _displayedKinds = null;
         _result = null;
         _display = null;
         ExportButton.IsEnabled = false;
@@ -282,6 +286,16 @@ public partial class CompareDialog : Window
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
         if (_closed || _exportBusy || !_displayReady || _result is not { } res || !RequireCurrentDisplayedScope()) return;
+        var cursor = _displayedCursor;
+        var kinds = _displayedKinds;
+        var pair = _displayedPair;
+        var request = _requestGeneration;
+        bool CurrentOwnedBasis() => _scopedNonce is null ||
+            request == _requestGeneration && pair is { } selected && _displayedPair == pair &&
+            PairCurrent(selected.A, selected.B) && ReferenceEquals(res, _result) &&
+            cursor is { IsPartial: false } && ReferenceEquals(cursor, _displayedCursor) &&
+            kinds is not null && ReferenceEquals(kinds, _displayedKinds);
+        if (!CurrentOwnedBasis()) return;
         var picker = new SaveFileDialog
         {
             Title = "Сохранить в Excel",
@@ -289,7 +303,7 @@ public partial class CompareDialog : Window
             FileName = XlsxExport.SanitizeFileName($"Сравнение — {res.TitleB}")
         };
         if (picker.ShowDialog(this) != true || _closed || !_displayReady || !ReferenceEquals(res, _result) ||
-            !RequireCurrentDisplayedScope()) return;
+            !RequireCurrentDisplayedScope() || !CurrentOwnedBasis()) return;
         var path = picker.FileName;
         _exportBusy = true;
         using var cancellation = new CancellationTokenSource();
@@ -314,13 +328,36 @@ public partial class CompareDialog : Window
             }), token);
             if (_closed || token.IsCancellationRequested || !_displayReady || !ReferenceEquals(res, _result) ||
                 !RequireCurrentDisplayedScope()) return;
+            if (!CurrentOwnedBasis()) return;
+            SqlWriteFeedCursor? proved = null;
+            if (_scopedNonce is { } nonce)
+            {
+                // Both documents and capability kinds were captured in one
+                // Snapshot. A modal window need not observe peer commits
+                // while the workbook is rendering; prove the staged bytes
+                // from that exact basis before authorizing publication.
+                var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(_connectionString, nonce, (conn, tx, ct) =>
+                    SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                        probeCursor: cursor, probeKinds: kinds), token);
+                if (!checkpoint.Unchanged || checkpoint.HistoryLost)
+                    throw new SqlWriteDependencyException("Документы изменились. Обновите сравнение и повторите экспорт.");
+                proved = checkpoint.Cursor;
+                if (!CurrentOwnedBasis() || token.IsCancellationRequested ||
+                    !_displayReady || !proved.IsCompletedContinuationOf(_scopedCursor?.Invoke())) return;
+            }
             // Publication is the commit boundary. Keep the captured comparison
             // and window alive until the potentially slow UNC rename completes.
             _publishingExport = true;
             ComboA.IsEnabled = ComboB.IsEnabled = SwapButton.IsEnabled = false;
             if (_closed || token.IsCancellationRequested || !_displayReady || !ReferenceEquals(res, _result) ||
                 !RequireCurrentDisplayedScope()) return;
-            await Task.Run(() => prepared.Publish());
+            if (_scopedNonce is not null)
+            {
+                if (!CurrentOwnedBasis() || proved is null ||
+                    !proved.IsCompletedContinuationOf(_scopedCursor?.Invoke())) return;
+                prepared.Publish();
+            }
+            else await Task.Run(() => prepared.Publish());
             try
             {
                 if (!_closed && _displayReady && ReferenceEquals(res, _result) && RequireCurrentDisplayedScope())
