@@ -55,7 +55,10 @@ internal static class OwnedS01TabChecks
             Program.PumpUntil(() => init.IsCompleted || uiError is not null, "owned tab workspace");
             if (uiError is not null) throw new InvalidOperationException("Unhandled UI startup exception", uiError);
             if (!init.GetAwaiter().GetResult()) throw new InvalidOperationException("Owned workspace failed");
-            var documents = window.RetentionDocumentIds();
+            var documents = selectedDocument is null ? window.RetentionDocumentIds() :
+                lease.Documents.Where(d => d.Kind == "kp" && !d.IsStage && !d.StageRest &&
+                    d.Number is "R66 isolated draft 0" or "R66 isolated draft 1")
+                    .OrderBy(d => d.Number, StringComparer.Ordinal).Select(d => d.Id).ToArray();
             if (documents.Length != 2) throw new InvalidOperationException("Expected retained two-document fixture");
             var host = (ContentControl)window.FindName("PageHost");
             foreach (var document in selectedDocument is null ? documents : new[] { documents[int.Parse(selectedDocument)] })
