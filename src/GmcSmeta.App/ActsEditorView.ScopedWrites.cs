@@ -229,7 +229,7 @@ public partial class ActsEditorView
                 extraEditHeader=graph is { } captured &&
                     captured.Header.Identity.GrossAdjustmentCents==extraGrossAdjustment ? captured.Header :
                     SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
-                        requireUnstaged:extraGrossAdjustment!=0,allowExtras:true,allowSpecialForms:true,
+                        requireUnstaged:false,allowExtras:true,allowSpecialForms:true,
                         expectedGrossAdjustmentCents:extraGrossAdjustment,
                         allowAdjustedSpecialForms:extraGrossAdjustment!=0).Single();
             }
