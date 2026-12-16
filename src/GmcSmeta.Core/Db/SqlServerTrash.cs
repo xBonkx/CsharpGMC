@@ -28,7 +28,7 @@ public static partial class SqlServerTrash
         var name = ScalarText(conn, tx,
             "SELECT name FROM dbo.objects WHERE id=@id", objectId) ?? "";
         var dump = BuildObjectDump(conn, tx, objectId);
-        return Store(conn, tx, "object", name, name, dump);
+        return Store(conn, tx, "object", name, name, dump).Id;
     }
 
     internal static IReadOnlyList<string> ValidateObjectDeletion(SqlConnection conn, SqlTransaction tx, long objectId) =>
@@ -73,7 +73,11 @@ public static partial class SqlServerTrash
     /// <summary>Полная копия документа перед удалением (trash.keep_contract). Возвращает id записи корзины.</summary>
     public static long KeepContract(SqlConnection conn, SqlTransaction tx, long contractId, bool allowStage = false,
         long? expectedObjectId = null, string? confirmedDiscard = null) =>
-        KeepContractCore(conn, tx, contractId, allowStage, expectedObjectId, confirmedDiscard, null);
+        KeepContractCore(conn, tx, contractId, allowStage, expectedObjectId, confirmedDiscard, null).Id;
+
+    internal static (long Id, string Payload) KeepContractWithPayload(SqlConnection conn, SqlTransaction tx,
+        long contractId, long? expectedObjectId, string? confirmedDiscard) =>
+        KeepContractCore(conn, tx, contractId, false, expectedObjectId, confirmedDiscard, null);
 
     internal sealed record StageDeletionProof(string Digest, int Systems, int Positions);
 
@@ -82,14 +86,14 @@ public static partial class SqlServerTrash
             checkExternal: false, allowStageAgreement: true));
 
     internal static long KeepStageContract(SqlConnection conn, SqlTransaction tx, long stageId, StageDeletionProof expected) =>
-        KeepContractCore(conn, tx, stageId, true, null, null, expected);
+        KeepContractCore(conn, tx, stageId, true, null, null, expected).Id;
 
     private static StageDeletionProof StageProof(Dictionary<string, object?> dump) =>
         new(SqlActSignatureCommand.Digest(dump),
             ((List<Dictionary<string, object?>>)dump["systems"]!).Count,
             ((List<Dictionary<string, object?>>)dump["positions"]!).Count);
 
-    private static long KeepContractCore(SqlConnection conn, SqlTransaction tx, long contractId, bool allowStage,
+    private static (long Id, string Payload) KeepContractCore(SqlConnection conn, SqlTransaction tx, long contractId, bool allowStage,
         long? expectedObjectId, string? confirmedDiscard, StageDeletionProof? stageProof)
     {
         string title, objectName;
@@ -197,7 +201,7 @@ public static partial class SqlServerTrash
     }
 
     /// <summary>Записать снимок в корзину (trash._store): число позиций и пользователь — как в Python.</summary>
-    private static long Store(SqlConnection conn, SqlTransaction tx, string kind, string title,
+    private static (long Id, string Payload) Store(SqlConnection conn, SqlTransaction tx, string kind, string title,
         string objectName, Dictionary<string, object?> dump, StageDeletionProof? stageProof = null)
     {
         var payload = JsonSerializer.Serialize(dump, JsonOptions);
@@ -226,7 +230,7 @@ public static partial class SqlServerTrash
         cmd.Parameters.Add("@at", SqlDbType.DateTime2).Value = DateTime.Now;
         cmd.Parameters.Add("@by", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
         cmd.Parameters.Add("@data", SqlDbType.NVarChar, -1).Value = payload;
-        return SqlInteger.RequireInt64(cmd.ExecuteScalar());
+        return (SqlInteger.RequireInt64(cmd.ExecuteScalar()), payload);
     }
 
     // Keep the existing SHA-256 of exact UTF-8 JSON bytes. A stateful writer

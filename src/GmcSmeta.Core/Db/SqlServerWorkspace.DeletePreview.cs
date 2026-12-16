@@ -236,12 +236,15 @@ public static partial class SqlServerWorkspace
     }
 
     private static void VerifyContractDeletion(SqlConnection conn, SqlTransaction tx, long contractId,
-        long trashId, ContractDeleteInfo original)
+        long trashId, string trashPayload, ContractDeleteInfo original)
     {
         // Check the former keys without using their *current* parents: a
         // relocated row or a trigger recreation under the same ID is not a deletion.
         using var proof = new SqlCommand("""
-            SELECT t.id,t.kind,t.title,t.object_name,DATALENGTH(t.data),
+            SELECT t.id,t.kind,t.title,t.object_name,
+                CASE WHEN DATALENGTH(t.data)=DATALENGTH(@payload)
+                   AND CONVERT(varbinary(max),t.data)=CONVERT(varbinary(max),@payload)
+                  THEN CONVERT(bit,1) ELSE CONVERT(bit,0) END,
                 CASE WHEN EXISTS(SELECT 1 FROM dbo.objects o WHERE o.id=@object AND o.archived=0)
                   AND NOT EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=@id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.stage_of=@id)
@@ -267,6 +270,7 @@ public static partial class SqlServerWorkspace
             FROM dbo.trash t WHERE t.id=@trash;
             """, conn, tx);
         proof.Parameters.Add("@trash", SqlDbType.BigInt).Value = trashId;
+        proof.Parameters.Add("@payload", SqlDbType.NVarChar, -1).Value = trashPayload;
         proof.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         proof.Parameters.Add("@object", SqlDbType.BigInt).Value = original.ObjectId;
         using var reader = proof.ExecuteReader();
@@ -279,7 +283,7 @@ public static partial class SqlServerWorkspace
         if (row.FieldCount != 6 || !row.Read() || trashId <= 0 ||
             SqlInteger.ReadInt64(row,0) != trashId || Text(1) != "contract" ||
             Text(2) != title || Text(3) != objectName || row.IsDBNull(4) ||
-            SqlInteger.ReadInt64(row,4) <= 0 || !SqlFlag.Read(row,5) ||
+            !SqlFlag.Read(row,4) || !SqlFlag.Read(row,5) ||
             row.Read() || row.NextResult())
             throw new DBConcurrencyException("Удаление документа или его запись в корзине не подтверждены.");
     }

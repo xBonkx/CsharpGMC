@@ -1205,7 +1205,7 @@ public static partial class SqlServerWorkspace
             throw new DBConcurrencyException("Документ больше не принадлежит выбранной карточке.");
         SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, contractId);
         CaptureContractDeletionKeys(conn, tx, contractId);
-        var trashId = SqlServerTrash.KeepContract(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard);
+        var (trashId, trashPayload) = SqlServerTrash.KeepContractWithPayload(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard);
         SqlServerTrash.DetachKpSourceLinks(conn, tx, contractId);
         Log(conn, tx, "contract", contractId, "delete", $"{info.ObjectName}: {info.Title}", contractId, null);
 
@@ -1232,7 +1232,7 @@ public static partial class SqlServerWorkspace
         Execute(conn, tx, "DELETE dbo.spec_revisions WHERE contract_id=@id", contractId);
         RequireSingleDeletion(conn, tx, "contracts", contractId);
         BumpRevision(conn, tx);
-        VerifyContractDeletion(conn, tx, contractId, trashId, info);
+        VerifyContractDeletion(conn, tx, contractId, trashId, trashPayload, info);
         CommitDeletion(tx);
     }
 
