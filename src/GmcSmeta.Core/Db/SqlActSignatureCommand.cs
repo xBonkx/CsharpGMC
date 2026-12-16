@@ -156,6 +156,14 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             allowSpecialForms:true,expectedGrossAdjustmentCents:grossAdjustmentCents,allowAdjustedSpecialForms:true,
             captureSignatureFinancialSettings:true,captureSignatureLinkedFinancial:captureSignatureLinkedFinancial).Single();
 
+    // Explicit membership affects the legal report even when there are no
+    // opening/deduction keys. The strict header proves the selected membership,
+    // but not the reviewed peer amounts after a signature/journal trigger.
+    internal static bool NeedsLinkedSignatureGraph(SqlConnection conn,SqlTransaction tx,
+        SqlActChargeOriginal.Scope header,CancellationToken token=default) =>
+        (header.Form.Length==0 && header.ExplicitGroup is not null) ||
+        HasHistoricalSignatureOpening(conn,tx,header,token);
+
     internal static bool HasHistoricalSignatureOpening(SqlConnection conn,SqlTransaction tx,
         SqlActChargeOriginal.Scope header,CancellationToken token=default)
     {
@@ -251,7 +259,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             try
             {
                 var strict=Read(conn,tx,contractId,actId,ct);
-                if(!HasHistoricalSignatureOpening(conn,tx,strict.Header.Identity,ct)) return strict;
+                if(!NeedsLinkedSignatureGraph(conn,tx,strict.Header.Identity,ct)) return strict;
             }
             catch(SqlWriteDependencyException) { /* try only exact linked signature admission */ }
             return Read(conn,tx,contractId,actId,ct,captureDeletion:false,captureSignatureLinkedFinancial:true);
@@ -331,8 +339,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             original.NativeLinesDigest!=SqlActLifecycleCommand.ReadNativeDeletionLines(
                 conn,tx,h.ActId,original.LineCount))
             throw new SqlWriteDependencyException("КС-2 изменилась после проверки. Обновите акт и подтвердите подпись заново.");
-        if(linked is null && HasHistoricalSignatureOpening(conn,tx,h.Identity))
-            throw new SqlWriteDependencyException("Перед подписью нужен исходный начальный остаток КС-3.");
+        if(linked is null && NeedsLinkedSignatureGraph(conn,tx,h.Identity))
+            throw new SqlWriteDependencyException("Перед подписью нужен проверенный связанный состав КС-3.");
         if(linked is not null && (current.SignatureLegalScope is not { } currentLegal ||
             h.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest ||
             !SqlServerKsContractScope.MatchesGroupWrite(linked,currentLegal)))

@@ -68,6 +68,48 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
     }
 
     [Fact]
+    public void OrdinaryExplicitGroupSigningUsesTheReviewedLegalGraphOnBothCapturePaths()
+    {
+        var signature=Source("SqlActSignatureCommand");
+        var explicitRouting=signature.IndexOf("header.Form.Length==0 && header.ExplicitGroup is not null",
+            StringComparison.Ordinal);
+        Assert.True(explicitRouting>=0);
+        Assert.Contains("!NeedsLinkedSignatureGraph(conn,tx,strict.Header.Identity,ct)",signature);
+        Assert.Contains("linked is null && NeedsLinkedSignatureGraph(conn,tx,h.Identity)",signature);
+
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        const string appPath="src/GmcSmeta.App/ActsEditorView.ScopedWrites.cs";
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,appPath))) root=root.Parent;
+        Assert.NotNull(root);
+        var app=File.ReadAllText(Path.Combine(root!.FullName,appPath));
+        Assert.Contains("!SqlActSignatureCommand.NeedsLinkedSignatureGraph(conn,tx,strict.Header.Identity,token)",app);
+    }
+
+    [Fact]
+    public void ExplicitGroupSignAndReopenPreserveTheLedgerAndRejectPeerChanges()
+    {
+        var date=new DateTime(2026,12,16);
+        var selected=new SqlServerActs.ActInfo(7,"1",date,date,date,false,1,900m,21,
+            Vat:150m,Ks3Net:750m,Materials:1000m,VatRate:20m,DiscountPercent:10m);
+        var peer=new SqlServerActs.ActInfo(8,"2",date,date,date,true,1,300m,22);
+        var group=new KsExplicitGroup("1",[new(7,21),new(8,22)]);
+        var before=new SqlServerKsContractScope.Scope(21,"42",[],[selected,peer],null)
+        {
+            LegalAgreementId=3,ExplicitGroups=new(1,[group]),Storage=new("reviewed ledger",null,null)
+        };
+        var signed=SqlActSignatureCommand.ProjectLinkedSignature(before,7,true,10m);
+        Assert.Equal(selected with { Signed=true },signed.Acts[0]);
+        Assert.Same(before.ExplicitGroups,signed.ExplicitGroups);
+        Assert.Same(before.Storage,signed.Storage);
+        Assert.False(SqlServerKsContractScope.MatchesGroupWrite(signed,
+            signed with { Acts=[signed.Acts[0],peer with { Total=301m }] }));
+        Assert.False(SqlServerKsContractScope.MatchesGroupWrite(signed,
+            signed with { ExplicitGroups=new(1,[group with { Members=[new(7,21)] }]) }));
+        var reopened=SqlActSignatureCommand.ProjectLinkedSignature(signed,7,false,10m);
+        Assert.True(SqlServerKsContractScope.MatchesGroupWrite(before,reopened));
+    }
+
+    [Fact]
     public void ExecutorRecordsAdjustmentBeforeSingleExactNativeProof()
     {
         var executor = Source("SqlWriteExecutor");

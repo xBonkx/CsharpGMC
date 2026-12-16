@@ -2004,7 +2004,10 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteReceipt.IsConfirmed(session,groupedQtyUndo.Intent,
             SqlWriteExecutor.Execute(cs,groupedQtyUndo.Intent,groupedQtyUndo)) &&
             LinkedBasis(true).Rows.SequenceEqual(groupedQtyBefore.Rows),"Grouped quantity inverse failed.");
-        var groupedSign=Signature(Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2])),true);
+        var groupedSignBasis=Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2]));
+        Check(groupedSignBasis.SignatureLegalScope?.Storage?.Ledger is not null &&
+            groupedSignBasis.DeletionLinesDigest is null,"Grouped signature must use the exact legal owner, not the delete basis.");
+        var groupedSign=Signature(groupedSignBasis,true);
         Check(SqlWriteReceipt.IsConfirmed(session,groupedSign.Intent,ExecuteSignature(groupedSign)),
             "Grouped draft signature failed.");
         Refuse(()=>Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[0],linked[2],SqlActChargeField.Pnr)));
@@ -2044,8 +2047,12 @@ internal static class SqlSchema32ActChargeChecks
             linked[0],groupCreatedId,[mainRoot])),1m,session);
         Check(SqlWriteReceipt.IsConfirmed(session,groupNewQty.Intent,
             SqlWriteExecutor.Execute(cs,groupNewQty.Intent,groupNewQty)),"Grouped new act quantity failed.");
+        // Capture deletion by its pre-existing strict route, not via the
+        // new explicit-group signature-only legal original.
+        SqlActSignatureCommand.Original GroupedDeletionBasis()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(
+            cs,nonce,(conn,tx,ct)=>SqlActSignatureCommand.Read(conn,tx,linked[0],groupCreatedId,ct),default));
         var staleGroupDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
-            Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],groupCreatedId)),Guid.NewGuid(),session);
+            GroupedDeletionBasis(),Guid.NewGuid(),session);
         var peerGroupEdit=Make(Await(SqlActChargeOriginal.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[3],
             SqlActChargeField.Pnr)),27m,peer);
         var peerGroupEditAck=Applied(peerGroupEdit);
@@ -2053,7 +2060,7 @@ internal static class SqlSchema32ActChargeChecks
             "Grouped deletion ignored changed peer financial evidence.");
         Applied(peerGroupEdit.CreateInverse(peer,peerGroupEditAck,Guid.NewGuid()));
         var groupDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,
-            Await(SqlActSignatureCommand.CaptureOwnedSchema32Async(cs,nonce,linked[0],groupCreatedId)),Guid.NewGuid(),session);
+            GroupedDeletionBasis(),Guid.NewGuid(),session);
         var groupDeleteAck=Lifecycle(groupDelete);
         Check(MatchesActReceipt(groupDelete,groupDelete.Intent,groupDeleteAck,linked[0],groupCreatedId),
             "Grouped deletion receipt mismatch.");

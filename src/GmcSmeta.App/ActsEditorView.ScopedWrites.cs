@@ -141,7 +141,7 @@ public partial class ActsEditorView
             try
             {
                 if(strict is not null &&
-                    !SqlActSignatureCommand.HasHistoricalSignatureOpening(conn,tx,strict.Header.Identity,token))
+                    !SqlActSignatureCommand.NeedsLinkedSignatureGraph(conn,tx,strict.Header.Identity,token))
                     return strict;
                 return SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
                     acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false,
