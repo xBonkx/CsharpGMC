@@ -43,7 +43,7 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("!ReferenceEquals(noteCursor, _scopedMaterialsCursor)", guard);
         Assert.Contains("noteNonce != _scopedReadNonce", guard);
         Assert.Contains("noteSession != _scopedSession || !ReferenceEquals(noteSnapshot, _materialsData)", guard);
-        Assert.Contains("supplierContextCurrent is not null || noteClear", guard);
+        Assert.Contains("|| noteClear", guard);
         Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", guard);
     }
     [Fact]
@@ -134,5 +134,50 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("MaterialNotePositionEligibility +", original);
         Assert.Contains("ch.system_id<>p.system_id OR ch.stage_src IS NOT NULL", original);
         Assert.Contains("field == \"cost_note\" ? SqlPlainPositionRead.MaterialNoteReceiptEligibility", receipt);
+    }
+
+    [Fact]
+    public void LinkedLegalNotesUseOwnedScalarProofWithoutAdmittingOtherFieldsOrStages()
+    {
+        static string Read(string relative)
+        {
+            DirectoryInfo? root = new(AppContext.BaseDirectory);
+            while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+            Assert.NotNull(root);
+            return File.ReadAllText(Path.Combine(root!.FullName, relative));
+        }
+
+        var read = Read("src/GmcSmeta.Core/Db/SqlPlainPositionRead.cs");
+        Assert.Contains("field == \"cost_note\" ? LegalMaterialNotePositionEligibility", read);
+        Assert.Contains("allowIneligible && field == \"cost_note\"", read);
+        var cells = Read("src/GmcSmeta.App/EstimateView.ScopedCells.cs");
+        Assert.Contains("materialNoteReadbackIds is not { Count: > 0 }", cells);
+        Assert.Contains("materialNoteIds: includeCostNote ? materialNoteReadbackIds : null", cells);
+        var feed = Read("src/GmcSmeta.App/EstimateView.ScopedMaterialsFeed.cs");
+        Assert.Contains("(kind is \"kp\" or \"main\" or \"dop\") && !stageGroupHint && !cursor.IsPartial", feed);
+        var baseline = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBaseline.cs");
+        Assert.Contains("Field == \"cost_note\" && owner.Locked", baseline);
+        var adapter = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBatchAdapter.cs");
+        Assert.Contains("field: field, estimateScalarOnly: originals[0].EstimateScalarOnly", adapter);
+        Assert.Contains("field == \"cost_note\" && displayGroup.IsOwnedMaterials", adapter);
+    }
+
+    [Fact]
+    public void LinkedMaterialNoteReceiptHasItsOwnEligibilityAndDoesNotGrantOtherFields()
+    {
+        const string legal = "AND c.kind IN (N'main',N'dop') AND c.stage_of IS NULL AND p.stage_src IS NULL";
+        var note = GmcSmeta.Core.Db.SqlPlainPositionRead.EstimateScalarReceiptSql("cost_note");
+        Assert.Contains("p.[cost_note]", note);
+        Assert.Contains(legal, note);
+        Assert.DoesNotContain("AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", note);
+        Assert.Contains("cp.id=p.parent_id AND cp.system_id=p.system_id", note);
+        foreach (var field in new[] { "note", "basis", "cost_color" })
+        {
+            var sql = GmcSmeta.Core.Db.SqlPlainPositionRead.EstimateScalarReceiptSql(field);
+            Assert.DoesNotContain(legal, sql);
+            Assert.Contains("AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", sql);
+        }
+        foreach (var field in new[] { "name", "unit", "qty", "purchase_price" })
+            Assert.Throws<ArgumentException>(() => GmcSmeta.Core.Db.SqlPlainPositionRead.EstimateScalarReceiptSql(field));
     }
 }

@@ -53,9 +53,10 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
             throw new ArgumentException("Only the owned estimate palette may use the extended color selection.");
         var expanded = this.originals[0].EstimateScalarOnly;
         if (this.originals.Any(o => o.EstimateScalarOnly != expanded) ||
-            expanded && (displayGroup is not null && !displayGroup.IsOwnedEstimateColor ||
+            expanded && (displayGroup is not null && !displayGroup.IsOwnedEstimateColor &&
+                    !(field == "cost_note" && displayGroup.IsOwnedMaterials) ||
                 field is ("note" or "basis") && this.originals.Length != 1 ||
-                field == "cost_color" && this.originals.Select(o => o.ContractId).Distinct().Count() != 1))
+                field is ("cost_color" or "cost_note") && this.originals.Select(o => o.ContractId).Distinct().Count() != 1))
             throw new ArgumentException("Expanded estimate scalar admission requires one exact owner/field route.");
         if (this.originals.Any(o => o.Field != field))
             throw new ArgumentException("A text group requires one exact field.");
@@ -256,7 +257,8 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         // Reuse the bounded reader and all original domain locks, without
         // another mutation or transaction. At most 32 target rows.
         var current = SqlPlainPositionRead.ReadSchema32Notes(connection, transaction,
-            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), field: field)
+            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(),
+            field: field, estimateScalarOnly: originals[0].EstimateScalarOnly)
             .ToDictionary(o => (o.PositionId, o.Field));
         if (!MatchesMaterialNoteReadback(intent, receipt, current))
             throw new SqlWriteDependencyException("Изменились исходные строки или пометки после записи журнала.");

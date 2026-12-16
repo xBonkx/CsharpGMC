@@ -35,7 +35,7 @@ public partial class EstimateView
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
             includeTransportNote: true, stageGroupHint: stageGroupHint); }
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
-        var materialNoteFallback = kind == "kp" && !stageGroupHint && !cursor.IsPartial &&
+        var materialNoteFallback = (kind is "kp" or "main" or "dop") && !stageGroupHint && !cursor.IsPartial &&
             enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind);
         return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token,
             materialNoteFallback), articles, enabledKinds,

@@ -36,7 +36,7 @@ public sealed class SqlNoteWriteBaseline
         field == "note" || schema32Fixture && field is ("cost_color" or "cost_note" or "basis" or "name" or "unit")
             ? field : throw new ArgumentException("Unsupported scoped text field.", nameof(field));
 
-    internal static bool IsEstimateScalarField(string field) => field is "note" or "cost_color" or "basis";
+    internal static bool IsEstimateScalarField(string field) => field is "note" or "cost_color" or "basis" or "cost_note";
 
     internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
         string field = "note", int valueOrdinal = 6, int? parentOrdinal = null, bool estimateScalarOnly = false,
@@ -70,10 +70,11 @@ public sealed class SqlNoteWriteBaseline
         SystemName = reader.IsDBNull(8) ? "" : reader.GetString(8);
         Form = Value(reader, 9);
         if (NoteOwner is { } owner &&
-            (!owner.Schema32Fixture || owner.Locked || owner.ContractId != ContractId ||
+            (!owner.Schema32Fixture || owner.Locked && Field != "cost_note" || owner.ContractId != ContractId ||
              owner.ObjectId != ObjectId || owner.ProtocolEpoch != ProtocolEpoch ||
              !Form.Equals(SqlWriteValue.From(owner.Form)) || StageSourceId == PositionId ||
-             Field == "cost_color" && (owner.StageOf is not null || StageSourceId is not null)))
+             Field == "cost_color" && (owner.StageOf is not null || StageSourceId is not null) ||
+             Field == "cost_note" && (owner.Kind is not ("main" or "dop") || owner.StageOf is not null)))
             throw new SqlWriteDependencyException("Estimate scalar document identity is inconsistent.");
     }
 
@@ -241,7 +242,7 @@ public sealed class SqlNoteWriteBaseline
         if (NoteOwner is { } owner)
         {
             foreach (var dependency in owner.Dependencies()) yield return dependency;
-            yield return Expected(SqlWriteEntity.Contract, ContractId, "locked", false);
+            yield return Expected(SqlWriteEntity.Contract, ContractId, "locked", Field == "cost_note" && owner.Locked);
             yield break;
         }
         yield return Expected(SqlWriteEntity.Contract, ContractId, "object_id", ObjectId);
