@@ -192,6 +192,7 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                 if(Exact(stage,ids[2]).ContractId!=stage)
                     throw new InvalidOperationException("Stage act read lost its owner.");
                 Reject(annex,ids[2]);
+                VerifyExtraEditMove(ids[0],ids[1],ids[2]);
 
                 // A stage parent must itself be a full document, not another stage or its remainder.
                 void ParentLink(long? parentId,bool rest) => _=Fixture("""
@@ -266,6 +267,146 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                         cmd.Parameters.Add("@annex",SqlDbType.BigInt).Value=annex;
                     },1);
             }
+        }
+
+        // The existing stage fixture has an actual copied ordinary row.
+        // An independent extra uses the old edit/move DML and must not
+        // change that row, its historical act line or contract charges.
+        void VerifyExtraEditMove(long stageSystem,long stageRow,long stageAct)
+        {
+            var ids=Fixture("""
+                DECLARE @sys bigint=(SELECT system_id FROM dbo.positions WHERE id=@pos);
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order],out_of_kp)
+                    VALUES(@sys,N'S1 boundary extra',N'шт',2,10,0,1,1);
+                DECLARE @extra bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.act_lines(act_id,position_id,qty,price,work_price) VALUES(@act,@extra,2,10,0);
+                SELECT @sys,@extra,CONVERT(bigint,SCOPE_IDENTITY());
+                """,cmd=>
+                {
+                    cmd.Parameters.Add("@pos",SqlDbType.BigInt).Value=position;
+                    cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+                },3);
+            var (system,extra,line)=(ids[0],ids[1],ids[2]);
+            SqlActExtraCommand.Original Basis()=>SqlActExtraCommand.CaptureOwnedSchema32Async(
+                cs,nonce,annex,act,system,protectedEditTarget:extra).GetAwaiter().GetResult();
+            void Refuse(Action attempt)
+            {
+                try { attempt(); }
+                catch(SqlWriteDependencyException) { return; }
+                throw new InvalidOperationException("Unsupported extra stage route was admitted.");
+            }
+            SqlWriteExecutionResult Apply(SqlActExtraCommand command)
+            {
+                var ack=SqlWriteExecutor.Execute(cs,command.Intent,command);
+                if(!SqlWriteReceipt.IsConfirmed(session,command.Intent,ack))
+                    throw new InvalidOperationException("Legal staged extra operation was not confirmed.");
+                return ack;
+            }
+            SqlWriteValue[] StageNative()=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                using var cmd=new SqlCommand("""
+                    SELECT p.stage_src,p.qty,p.price,p.[order],l.qty,l.price,l.qty_formula,l.work_price
+                    FROM dbo.positions p JOIN dbo.act_lines l ON l.position_id=p.id
+                    WHERE p.id=@row AND l.act_id=@act;
+                    """,conn,tx);
+                cmd.Parameters.Add("@row",SqlDbType.BigInt).Value=stageRow;
+                cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=stageAct;
+                using var reader=cmd.ExecuteReader();
+                if(!reader.Read()) throw new InvalidOperationException("Stage line disappeared.");
+                var result=Enumerable.Range(0,reader.FieldCount)
+                    .Select(i=>SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i))).ToArray();
+                if(reader.Read() || reader.NextResult()) throw new InvalidOperationException("Ambiguous stage line.");
+                return result;
+            },default).GetAwaiter().GetResult();
+            try
+            {
+                var basis=Basis();
+                var stageBefore=StageNative();
+                var moneyBefore=ReadDependentAmounts();
+                Refuse(()=>SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,annex,act,system)
+                    .GetAwaiter().GetResult());
+                Refuse(()=>SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,stage,stageAct,stageSystem,
+                    protectedEditTarget:stageRow).GetAwaiter().GetResult());
+                Refuse(()=>SqlActExtraCommand.Add(nonce,basis,"No add","шт",1m,1m,Guid.NewGuid(),session));
+                Refuse(()=>SqlActExtraCommand.Delete(nonce,basis,extra,Guid.NewGuid(),session));
+                Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,basis,extra,3m,Guid.NewGuid(),session));
+                var edit=SqlActExtraCommand.Edit(nonce,basis,extra,"S1 boundary edited","шт",12.5m,Guid.NewGuid(),session);
+                var stale=SqlActExtraCommand.Edit(nonce,basis,extra,"S1 boundary stale","шт",99m,Guid.NewGuid(),Guid.NewGuid());
+                var ack=Apply(edit);
+                var edited=Basis();
+                var moneyAfter=ReadDependentAmounts();
+                var expected=GmcSmeta.Core.Domain.KsFinancialPolicy.Calculate(moneyBefore.Act.Materials+5m,
+                    moneyBefore.Act.Smr,moneyBefore.Act.Transport,moneyBefore.Act.Pnr,moneyBefore.Act.VatRate,
+                    moneyBefore.Act.VatOnTop,moneyBefore.Act.GrossAdjustmentCents,moneyBefore.Act.DiscountPercent,
+                    moneyBefore.Act.ManualTotalCents);
+                if(edited.Lines.Single(l=>l.Id==line).Price!=12.5d ||
+                    edited.Positions.Single(p=>p.Id==extra).Name!="S1 boundary edited" ||
+                    moneyAfter.Act.Total!=expected.Gross || moneyAfter.Act.Ks3Net!=expected.Ks3Net ||
+                    moneyAfter.Act.Vat!=expected.Vat || !moneyBefore.ContractMoney.SequenceEqual(moneyAfter.ContractMoney) ||
+                    !stageBefore.SequenceEqual(StageNative()) || !SqlWriteExecutor.Execute(cs,edit.Intent,edit).AlreadyRecorded)
+                    throw new InvalidOperationException("Extra edit changed a stage copy or diverged from canonical amounts.");
+                var staleAck=SqlWriteExecutor.Execute(cs,stale.Intent,stale);
+                if(staleAck.State!=SqlWriteExecutionState.Rejected || staleAck.Receipt is not null)
+                    throw new InvalidOperationException("Stale staged extra edit was accepted.");
+                var move=SqlActExtraCommand.Move(nonce,edited,extra,-1,null,false,Guid.NewGuid(),session);
+                var moveAck=Apply(move);
+                if(Basis().Positions.Single(p=>p.Id==extra).Order!=0 ||
+                    !stageBefore.SequenceEqual(StageNative()) || ReadDependentAmounts().Act!=moneyAfter.Act)
+                    throw new InvalidOperationException("Extra move altered the stage or act money.");
+                _=Apply(move.CreateInverse(session,moveAck,Guid.NewGuid()));
+                if(Basis().Digest!=edited.Digest) throw new InvalidOperationException("Extra move inverse diverged.");
+                var inverse=edit.CreateInverse(session,ack,Guid.NewGuid());
+                var inverseAck=Apply(inverse);
+                if(Basis().Digest!=basis.Digest || ReadDependentAmounts().Act!=moneyBefore.Act ||
+                    !stageBefore.SequenceEqual(StageNative()))
+                    throw new InvalidOperationException("Extra edit inverse diverged.");
+                var redo=inverse.CreateInverse(session,inverseAck,Guid.NewGuid());
+                var redoAck=Apply(redo);
+                if(Basis().Digest!=edited.Digest) throw new InvalidOperationException("Extra edit redo diverged.");
+                _=Apply(redo.CreateInverse(session,redoAck,Guid.NewGuid()));
+                if(Basis().Digest!=basis.Digest || !stageBefore.SequenceEqual(StageNative()))
+                    throw new InvalidOperationException("Extra redo inverse diverged.");
+
+                // A new physical reference changes the exact original.
+                var pending=SqlActExtraCommand.Edit(nonce,Basis(),extra,"Blocked source","шт",15m,Guid.NewGuid(),session);
+                try
+                {
+                    SetStageSource(extra);
+                    var conflict=SqlWriteExecutor.Execute(cs,pending.Intent,pending);
+                    if(conflict.State!=SqlWriteExecutionState.Rejected || conflict.Receipt is not null)
+                        throw new InvalidOperationException("New stage reference did not reject pending extra.");
+                    Refuse(()=>SqlActExtraCommand.Edit(nonce,Basis(),extra,"Blocked source","шт",15m,Guid.NewGuid(),session));
+                }
+                finally { SetStageSource(position); }
+                if(Basis().Digest!=basis.Digest || !stageBefore.SequenceEqual(StageNative()))
+                    throw new InvalidOperationException("Rejected stage dependency changed native originals.");
+            }
+            finally
+            {
+                _=Fixture("""
+                    DELETE dbo.act_lines WHERE id=@line AND act_id=@act AND position_id=@extra;
+                    IF @@ROWCOUNT<>1 THROW 51007,'Unexpected extra line cleanup',1;
+                    DELETE dbo.positions WHERE id=@extra AND system_id=@sys;
+                    IF @@ROWCOUNT<>1 THROW 51007,'Unexpected extra cleanup',1;
+                    SELECT @extra;
+                    """,cmd=>
+                    {
+                        cmd.Parameters.Add("@line",SqlDbType.BigInt).Value=line;
+                        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+                        cmd.Parameters.Add("@extra",SqlDbType.BigInt).Value=extra;
+                        cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=system;
+                    },1);
+            }
+            void SetStageSource(long source)=>_=Fixture("""
+                UPDATE dbo.positions SET stage_src=@source WHERE id=@row AND system_id=@sys;
+                IF @@ROWCOUNT<>1 THROW 51007,'Unexpected stage source update',1;
+                SELECT @row;
+                """,cmd=>
+                {
+                    cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=source;
+                    cmd.Parameters.Add("@row",SqlDbType.BigInt).Value=stageRow;
+                    cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=stageSystem;
+                },1);
         }
 
         (SqlServerActs.ActInfo Act,SqlWriteValue[] ContractMoney) ReadDependentAmounts()=>
