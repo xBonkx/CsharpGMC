@@ -243,10 +243,27 @@ public sealed class ColumnMenuCoverageTests
         Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors));
     }
     [Fact]
+    public void ManualReorderDoesNotPersistAReboundProfile()
+    {
+        var common = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "TableColumnMenu.cs"));
+        var start = common.IndexOf("internal void SaveOrder()", StringComparison.Ordinal);
+        var end = common.IndexOf("internal void ResizeStarted(", start, StringComparison.Ordinal);
+        var save = common[start..end];
+        var capture = save.IndexOf("var snapshot = _entries;", StringComparison.Ordinal);
+        var generation = save.IndexOf("var generation = _profileGeneration;", StringComparison.Ordinal);
+        var guard = save.IndexOf("bool SameProfile() => MatchesProfile(snapshot, generation);", StringComparison.Ordinal);
+        var apply = save.IndexOf("if (!ApplyOrder(preferred, SameProfile)) return;", StringComparison.Ordinal);
+        var persist = save.IndexOf("Save(prefs => prefs.Order = order);", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && generation > capture && guard > generation && apply > guard && persist > apply);
+        Assert.Contains("ReferenceEquals(snapshot, _entries) && generation == _profileGeneration", common);
+    }
+
+    [Fact]
     public void OrdinaryOrderResetStopsBetweenDisplayIndexWritesAndDoesNotSaveAnotherProfile()
     {
         var common = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "TableColumnMenu.cs"));
-        Assert.Contains("bool SameProfile() => ReferenceEquals(snapshot, _entries) && generation == _profileGeneration", common);
+        Assert.Contains("bool SameProfile() => MatchesProfile(snapshot, generation);", common);
+        Assert.Contains("ReferenceEquals(snapshot, _entries) && generation == _profileGeneration", common);
         var apply = common.IndexOf("private bool ApplyOrder", StringComparison.Ordinal);
         Assert.True(apply >= 0);
         var end = common.IndexOf("private bool SameColumns()", apply, StringComparison.Ordinal);

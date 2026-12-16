@@ -571,6 +571,10 @@ public static class TableColumnMenu
 
         private bool Ready() => !_applying && CanChange(grid) && SameColumns();
 
+        private bool MatchesProfile(Entry[] snapshot, long generation) =>
+            ReferenceEquals(snapshot, _entries) && generation == _profileGeneration &&
+            CanChange(grid) && SameColumns();
+
         internal void Show(FrameworkElement anchor)
         {
             Initialize();
@@ -585,8 +589,7 @@ public static class TableColumnMenu
             if (!Ready()) return false;
             var snapshot = _entries;
             var generation = _profileGeneration;
-            bool SameProfile() => ReferenceEquals(snapshot, _entries) && generation == _profileGeneration &&
-                CanChange(grid) && SameColumns();
+            bool SameProfile() => MatchesProfile(snapshot, generation);
             bool Current() => !_applying && SameProfile();
             AddVisibilityHeading(menu);
             var items = new List<(Entry Entry, MenuItem Item)>();
@@ -683,11 +686,16 @@ public static class TableColumnMenu
         internal void SaveOrder()
         {
             if (!Ready() || !grid.CanUserReorderColumns) return;
+            var snapshot = _entries;
+            var generation = _profileGeneration;
+            bool SameProfile() => MatchesProfile(snapshot, generation);
             _applying = true;
             try
             {
-                ApplyOrder(_entries.OrderBy(x => x.Column.DisplayIndex).Select(x => x.Id).ToArray());
-                var order = _entries.OrderBy(x => x.Column.DisplayIndex).Select(x => x.Id).ToList();
+                var preferred = snapshot.OrderBy(x => x.Column.DisplayIndex).Select(x => x.Id).ToArray();
+                // Normalizing fixed columns may synchronously load a new profile.
+                if (!ApplyOrder(preferred, SameProfile)) return;
+                var order = snapshot.OrderBy(x => x.Column.DisplayIndex).Select(x => x.Id).ToList();
                 Save(prefs => prefs.Order = order);
             }
             finally { _applying = false; }
