@@ -488,8 +488,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     }
 
     // The narrow extra reader already contains all native act lines. Use
-    // the cached full graph when it exists; the displayed decimal projection
-    // alone cannot distinguish two SQL FLOAT values rounded to six places.
+    // the cached full graph when it exists, otherwise the native operands
+    // captured with the displayed sheet. Never reconstruct SQL FLOATs from UI decimals.
     internal static void RequireDisplayedExtraLines(Original? displayedGraph,SqlServerActs.ActSheetData displayed,
         SqlActExtraCommand.Original current)
     {
@@ -517,9 +517,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     SameNativeAmount(ordinary.HistoricalWorkPrice??(double)ordinary.WorkPrice.Value!,line.WorkPrice))
                     continue;
             }
-            else if(displayedGraph is null &&
-                SameNativeAmount((double)row.LineQty,line.Qty) && (row.LineFormula??"")==line.Formula &&
-                SameNativeAmount((double)row.LinePrice,line.Price) && SameNativeAmount((double)row.LineWorkPrice,line.WorkPrice))
+            else if(displayedGraph is null && row.MatchesNativeActLine(line))
                 continue;
             throw new SqlWriteDependencyException("Нативные исходные строки КС изменились. Обновите КС перед правкой.");
         }

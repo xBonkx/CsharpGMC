@@ -216,7 +216,10 @@ public partial class ActsEditorView
             !sheet.Positions.Any(row=>row.OutOfKp && row.LineFormula?.Contains('@')==true);
         var extras=extraDeletion && extraFormulas;
         SqlActChargeOriginal? extraEditHeader=null;
-        if(extraAdapter && !extraDeletion && extraFormulas && (extraGrossAdjustment==0 || sheet.Form.Length!=0) &&
+        // Name/price/order never rewrite the quantity graph. The selected
+        // section reader validates stored references and every native act
+        // line, even when the full quantity writer is not available.
+        if(extraAdapter && !extras && (extraGrossAdjustment==0 || sheet.Form.Length!=0) &&
             sheet.Positions.Any(row=>row.OutOfKp && row.LineId.HasValue))
             try
             {

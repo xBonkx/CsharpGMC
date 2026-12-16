@@ -25,6 +25,58 @@ public sealed class SqlActExtraTerminalEditMoveTests
     }
 
     [Fact]
+    public void DisplayedSheetWithoutQuantityGraphMatchesExactNativeLineNotRoundedDisplay()
+    {
+        var line=new SqlActExtraCommand.Line(8,7,2.123456789d,"@42*2",15.123456789d,3.123456789d);
+        var row=new SqlServerActs.ActSheetRow(7,3,"1.1","Доппозиция","шт",2.123457m,15.123457m,
+            3.123457m,true,"",8,2.123457m,line.Formula,15.123457m,3.123457m,0m,0m,false)
+        {
+            NativeLineBits=(BitConverter.DoubleToInt64Bits(line.Qty),BitConverter.DoubleToInt64Bits(line.Price),
+                BitConverter.DoubleToInt64Bits(line.WorkPrice))
+        };
+        Assert.True(row.MatchesNativeActLine(line));
+        Assert.True((row with {NumText="2.1"}).MatchesNativeActLine(line));
+        Assert.False((row with {NativeLineBits=null}).MatchesNativeActLine(line));
+        Assert.False(row.MatchesNativeActLine(line with {Qty=Math.BitIncrement(line.Qty)}));
+        Assert.False(row.MatchesNativeActLine(line with {Price=Math.BitIncrement(line.Price)}));
+        Assert.False(row.MatchesNativeActLine(line with {WorkPrice=Math.BitIncrement(line.WorkPrice)}));
+        Assert.False(row.MatchesNativeActLine(line with {Formula="@42+2"}));
+        Assert.False(row.MatchesNativeActLine(line with {PositionId=9}));
+        Assert.False(row.MatchesNativeActLine(line with {Id=10}));
+    }
+
+    [Fact]
+    public void MetadataOnlyEditUsesNativeSheetWhenFullFormulaGraphIsUnavailable()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core")))
+            root=root.Parent;
+        Assert.NotNull(root);
+        string Read(string path)=>File.ReadAllText(Path.Combine(root!.FullName,"src",path));
+        var sheet=Read("GmcSmeta.Core/Db/SqlServerActs.Grid.cs");
+        Assert.Contains("NativeLineBits = transaction?.IsolationLevel == IsolationLevel.Snapshot",sheet);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(r.GetDouble(11))",sheet);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(r.GetDouble(13))",sheet);
+        Assert.Contains("BitConverter.DoubleToInt64Bits(r.GetDouble(14))",sheet);
+        var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
+        var proof=quantity[quantity.IndexOf("internal static void RequireDisplayedExtraLines(",StringComparison.Ordinal)..
+            quantity.IndexOf("private static Original CaptureExtraEvidence(",StringComparison.Ordinal)];
+        Assert.Contains("displayedGraph is null && row.MatchesNativeActLine(line)",proof);
+        Assert.DoesNotContain("(double)row.LineQty",proof);
+        Assert.DoesNotContain("(double)row.LinePrice",proof);
+        Assert.DoesNotContain("(double)row.LineWorkPrice",proof);
+        var ui=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        Assert.Contains("if(extraAdapter && !extras && (extraGrossAdjustment==0 || sheet.Form.Length!=0)",ui);
+        Assert.Contains("extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader",ui);
+        Assert.Contains("SqlActQuantityCommand.RequireDisplayedExtraLines(displayedGraph,sheet,basis)",ui);
+        var command=Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
+        Assert.Contains("ActQuantityFormulas.Calculate(formulaLines,formulaLines.ToDictionary",command);
+        Assert.Contains("ActQuantityFormulas.RequireAllowedStoredReferences(peer.Line.Formula,sources)",command);
+        Assert.Contains("original.ProtectedEditTarget is long editTarget",command);
+        Assert.Contains("RequireEditedPostimage(saved,expected,line,oldLine with {PositionId=id,Price=linePrice})",command);
+    }
+
+    [Fact]
     public void MetadataOnlyEditUsesNativePriceThroughDialogSqlAndRedo()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
