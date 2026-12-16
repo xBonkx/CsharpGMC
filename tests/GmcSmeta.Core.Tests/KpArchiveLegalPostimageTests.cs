@@ -59,6 +59,30 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.Equal(18,Header(null,null,legal:false).Length);
     }
 
+    [Fact]
+    public void ArchiveMutationCoreLeavesGlobalRevisionAndCommitToLegacyWrapper()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        const string relative="src/GmcSmeta.Core/Db/SqlServerWorkspace.KpArchive.cs";
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relative))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
+        var apply=source.IndexOf("ApplyKpArchiveMarker(conn, tx, documentId, key, archived, marker, before);",StringComparison.Ordinal);
+        var bump=source.IndexOf("BumpRevision(conn, tx);",StringComparison.Ordinal);
+        var helper=source.IndexOf("private static void ApplyKpArchiveMarker(",StringComparison.Ordinal);
+        var end=source.IndexOf("private sealed record KpArchiveState",StringComparison.Ordinal);
+        Assert.True(apply>=0 && apply<bump && bump<helper && helper<end);
+        var body=source[helper..end];
+        Assert.Contains("UPDATE dbo.meta",body);
+        Assert.Contains("INSERT dbo.meta",body);
+        Assert.Contains("DELETE dbo.meta",body);
+        Assert.Contains("write.ExecuteNonQuery() != 1",body);
+        Assert.Contains("Log(conn, tx,",body);
+        Assert.DoesNotContain("BumpRevision",body);
+        Assert.DoesNotContain("BeginTransaction",body);
+        Assert.DoesNotContain("Commit(",body);
+    }
+
     private static SqlWriteValue[] Header(long? agreementId,string? annex,bool legal=true)
     {
         using var table=new DataTable();

@@ -39,6 +39,18 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.Contains("COMMIT импорта не подтверждён", route[commit..]);
     }
 
+    [Fact]
+    public void NewImportRejectsAStampedAnnexNumberOnlyOnTheLegalSchema()
+    {
+        var headers = Source("SqlServerExcelImport.Headers.cs");
+        var legal = headers.IndexOf("+ (legalSchema ? ", StringComparison.Ordinal);
+        var agreement = headers.IndexOf("agreement_id=@agreement", legal, StringComparison.Ordinal);
+        var annex = headers.IndexOf("AND DATALENGTH(annex_number)=0", agreement, StringComparison.Ordinal);
+        var reject = headers.IndexOf("THROW 51007", agreement, StringComparison.Ordinal);
+        Assert.True(legal >= 0 && agreement > legal && annex > agreement && reject > annex);
+        Assert.DoesNotContain("annex_number", headers[..legal]);
+    }
+
     [Theory]
     [InlineData("#excel_ids")]
     [InlineData("#excel_child_ids")]

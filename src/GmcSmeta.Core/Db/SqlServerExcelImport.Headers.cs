@@ -136,7 +136,8 @@ public static partial class SqlServerExcelImport
                 THROW 51007,'Excel base document lost its expected membership',1;
             """ + (legalSchema ? """
             IF NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@id
-                AND (agreement_id=@agreement OR (agreement_id IS NULL AND @agreement IS NULL)))
+                AND (agreement_id=@agreement OR (agreement_id IS NULL AND @agreement IS NULL))
+                AND DATALENGTH(annex_number)=0)
                 THROW 51007,'Excel legal document link differs from its selected identity',1;
             IF @agreement IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM dbo.agreements a WHERE a.id=@agreement AND a.object_id=@obj AND a.archived=0
