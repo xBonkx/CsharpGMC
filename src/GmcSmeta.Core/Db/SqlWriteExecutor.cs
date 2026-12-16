@@ -153,6 +153,8 @@ public static class SqlWriteExecutor
                 SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true })
                 return (SqlWriteJournalResult.Recorded(((SqlPurchasePriceKeyCommand)adapter)
                     .ApplyAndRecordOwnedPurchaseGroup(conn, tx, intent)), false);
+            if (adapter is SqlStageCreationCommand { RequiresRestTagProof: true } stageRest)
+                return (SqlWriteJournalResult.Recorded(stageRest.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlStageTargetCommand stageTarget)
                 return (SqlWriteJournalResult.Recorded(stageTarget.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlPurchasePriceKeyCommand { IsOwnedSummarySupplierWorkCost: true } summarySupplier)

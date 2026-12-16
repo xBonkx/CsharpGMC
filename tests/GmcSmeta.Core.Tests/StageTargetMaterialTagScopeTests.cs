@@ -39,6 +39,36 @@ public sealed class StageTargetMaterialTagScopeTests
         Assert.Contains("!after.MaterialTags.SequenceEqual(current.Money.MaterialTags)", apply);
     }
 
+    [Fact]
+    public void RestCreationFencesNativeTagBeforeDmlAndRechecksAfterProvisionalReceipt()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        string Source(string file) => File.ReadAllText(Path.Combine(root!.FullName, relative, file + ".cs"));
+        Assert.Contains("adapter is SqlStageCreationCommand { RequiresRestTagProof: true }", Source("SqlWriteExecutor"));
+        var creation = Source("SqlStageCreationCommand");
+        var apply = creation[creation.IndexOf("private SqlWriteReceipt ApplyCore", StringComparison.Ordinal)..];
+        var journal = apply.IndexOf("SqlWriteReceiptStore.Record", StringComparison.Ordinal);
+        Assert.Contains("VerifyRestTag(conn, tx, id);", apply[..journal]);
+        Assert.Contains("VerifyRestTag(conn, tx, id);", apply[journal..]);
+        Assert.Contains("exactNativeText: true, protectNativeKeys: protectRestTag", creation);
+        Assert.Contains("[original.FullId, restId], default, exactNativeText: true", creation);
+        Assert.Contains("WITH (HOLDLOCK,FORCESEEK)", Source("SqlStageTargetCommand"));
+    }
+
+    [Fact]
+    public void RemainderTagDecodesNativeUtf16WithoutNormalizingOrReplacingCodePoints()
+    {
+        const string key = " ДНС𐐷 ";
+        Assert.Equal(key, SqlStageTargetCommand.DecodeRestTagText(System.Text.Encoding.Unicode.GetBytes(key)));
+        Assert.Equal("", SqlStageTargetCommand.DecodeRestTagText([]));
+        Assert.Throws<InvalidDataException>(() => SqlStageTargetCommand.DecodeRestTagText([0, 0xD8]));
+        Assert.Throws<InvalidDataException>(() => SqlStageTargetCommand.DecodeRestTagText([0x41]));
+        Assert.Throws<InvalidDataException>(() => SqlStageTargetCommand.DecodeRestTagText(new byte[32002]));
+    }
+
     [Theory]
     [InlineData("unknown", null, null, false)]
     [InlineData("invalid", 0L, "invalid", false)]

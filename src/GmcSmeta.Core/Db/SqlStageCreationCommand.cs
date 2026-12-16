@@ -67,6 +67,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         ICollection<SqlStageTargetCommand.StageMoney>? allocationMoney = null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, fullId, token);
+        var protectRestTag = rest && allocationMoney is not null;
         using var cmd = new SqlCommand("""
             SELECT pm.epoch,f.object_id,f.agreement_id,f.name,f.number,f.[date],f.vat_rate,
                    f.company_id,f.smr_mode,f.smr_percent,f.kp_phase,f.form,f.m2_mode,
@@ -74,7 +75,9 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
                    CASE WHEN @rest=1 THEN f.smr_amount END,
                    CASE WHEN @rest=1 THEN f.transport_amount END,
                    CASE WHEN @rest=1 THEN f.pnr_amount END
-            FROM dbo.contracts f JOIN dbo.objects o ON o.id=f.object_id
+            FROM dbo.contracts f
+            """ + (protectRestTag ? " WITH (HOLDLOCK,FORCESEEK) " : " ") + """
+            JOIN dbo.objects o ON o.id=f.object_id
             LEFT JOIN dbo.agreements g ON g.id=f.agreement_id AND g.object_id=f.object_id
             CROSS JOIN dbo.gmc_write_protocol pm
             WHERE f.id=@full AND f.kind=N'kp' AND f.stage_of IS NULL AND f.stage_rest=0
@@ -154,11 +157,15 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         // Rest clones source metadata and components and uses current stage
         // quantities and money. Hash native SQL values in bounded row order,
         // not an additional retained full-document Undo snapshot.
+        // Hold the exact SQL tag row or key gap before scanning RestDigest or
+        // running money DML. Snapshot capture remains an unhinted read.
+        var restTag = rest
+            ? SqlStageTargetCommand.ReadContractMaterialTags(conn, tx, [fullId], token,
+                exactNativeText: true, protectNativeKeys: protectRestTag).Single() : null;
         var restDigest = rest ? ReadRestDigest(conn, tx, fullId, token) : null;
         return new(epoch, fullId, objectId, agreement, name, digest, members.AsReadOnly(), rest, restDigest)
         {
-            RestMaterialTag = rest
-                ? SqlStageTargetCommand.ReadContractMaterialTags(conn, tx, [fullId], token).Single() : null
+            RestMaterialTag = restTag
         };
     }
 
@@ -298,7 +305,15 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    internal bool RequiresRestTagProof => original.Rest;
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordTerminal: false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordTerminal: true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool recordTerminal)
     {
         RequireIntent(intent);
         var beforeMoney = new List<SqlStageTargetCommand.StageMoney>();
@@ -326,14 +341,25 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
             ReadCreatedId(conn, tx, original.FullId, intent.OperationId) != id)
             throw new InvalidDataException("Созданный этап не соответствует операции.");
         SqlServerStages.VerifyCreatedStage(conn, tx, original.FullId, id, original.Rest, distribution, beforeMoney);
-        if (current.RestMaterialTag is { } tag)
-        {
-            var forms = SqlStageTargetCommand.ReadContractMaterialTags(conn, tx, [current.FullId, id], default);
-            if (forms.Single(t => t.ContractId == current.FullId) != tag ||
-                forms.Single(t => t.ContractId == id) != (tag with { ContractId = id }))
-                throw new InvalidDataException("Изменены формы полного КП или созданного остатка.");
-        }
+        VerifyRestTag(conn, tx, id);
         var change = intent.Changes.Single();
-        return new(intent, [new(change.Target, change.Expected, change.Desired)]);
+        var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)]);
+        if (recordTerminal)
+        {
+            SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            // The journal trigger runs inside this transaction and can write
+            // through its own locks. Recheck only the exact tag dependency.
+            VerifyRestTag(conn, tx, id);
+        }
+        return receipt;
+    }
+
+    private void VerifyRestTag(SqlConnection conn, SqlTransaction tx, long restId)
+    {
+        if (original.RestMaterialTag is not { } expected) return;
+        var forms = SqlStageTargetCommand.ReadContractMaterialTags(conn, tx, [original.FullId, restId], default, exactNativeText: true);
+        if (forms.Single(t => t.ContractId == original.FullId) != expected ||
+            forms.Single(t => t.ContractId == restId) != (expected with { ContractId = restId }))
+            throw new InvalidDataException("Изменены формы полного КП или созданного остатка.");
     }
 }

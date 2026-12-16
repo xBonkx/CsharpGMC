@@ -253,11 +253,14 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     // One bounded, set-based lookup by selected contract PKs; retain
     // the same SQL form collation and raw tag payload as the native reader.
     internal static IReadOnlyList<TagWitness> ReadContractMaterialTags(SqlConnection conn, SqlTransaction tx,
-        IEnumerable<long> contracts, CancellationToken token)
+        IEnumerable<long> contracts, CancellationToken token, bool exactNativeText = false, bool protectNativeKeys = false)
     {
         var ids = contracts.Distinct().OrderBy(id => id).ToArray();
         if (ids.Length is < 1 or > 201 || ids[0] <= 0)
             throw new SqlWriteDependencyException("Некорректный состав форм этапов.");
+        if (exactNativeText && ids.Length > 2 ||
+            protectNativeKeys && (!exactNativeText || ids.Length != 1 || tx.IsolationLevel != IsolationLevel.ReadCommitted))
+            throw new InvalidOperationException("The native tag fence requires one parent in an active write transaction.");
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         var parameters = new string[ids.Length];
         for (var i = 0; i < ids.Length; i++)
@@ -265,9 +268,17 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
             parameters[i] = $"@contract{i}";
             cmd.Parameters.Add(parameters[i], SqlDbType.BigInt).Value = ids[i];
         }
-        cmd.CommandText = "SELECT c.id,c.form" + MaterialTagColumns +
-            " FROM dbo.contracts c LEFT JOIN dbo.tags t ON t.[key]=c.form WHERE c.id IN (" +
-            string.Join(",", parameters) + ") ORDER BY c.id";
+        // The reviewed, unfiltered unique tags.key supports a seek under the
+        // calculator's native collation, including an absent blank-form key.
+        var projection = exactNativeText
+            ? "CONVERT(varbinary(max),c.form),t.id,CONVERT(varbinary(max),t.[key])," +
+              "CASE WHEN DATALENGTH(t.rules)<=32000 THEN CONVERT(varbinary(max),t.rules) END," +
+              "CASE WHEN DATALENGTH(t.rules)>32000 THEN 1 ELSE 0 END"
+            : "c.form" + MaterialTagColumns;
+        cmd.CommandText = "SELECT c.id," + projection +
+            " FROM dbo.contracts c LEFT JOIN dbo.tags t" +
+            (protectNativeKeys ? " WITH (HOLDLOCK,FORCESEEK)" : "") +
+            " ON t.[key]=c.form WHERE c.id IN (" + string.Join(",", parameters) + ") ORDER BY c.id";
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         var result = new TagWitness[ids.Length];
@@ -276,7 +287,7 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
             token.ThrowIfCancellationRequested();
             if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != ids[i])
                 throw new SqlWriteDependencyException("Не подтверждён состав форм этапов.");
-            result[i] = ReadMaterialTag(reader, ids[i], reader.IsDBNull(1) ? null : reader.GetString(1), 2);
+            result[i] = ReadMaterialTag(reader, ids[i], ReadTagText(reader, 1, exactNativeText), 2, exactNativeText);
         }
         if (reader.Read() || reader.NextResult())
             throw new SqlWriteDependencyException("Неоднозначный состав форм этапов.");
@@ -299,10 +310,26 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     }
 
     private static TagWitness ReadMaterialTag(System.Data.Common.DbDataReader reader, long contractId,
-        string? form, int start) => new(contractId, form,
+        string? form, int start, bool exactNativeText = false) => new(contractId, form,
         reader.IsDBNull(start) ? null : SqlInteger.ReadInt64(reader, start),
-        reader.IsDBNull(start + 1) ? null : reader.GetString(start + 1),
-        reader.IsDBNull(start + 2) ? null : reader.GetString(start + 2), reader.GetInt32(start + 3) != 0);
+        ReadTagText(reader, start + 1, exactNativeText), ReadTagText(reader, start + 2, exactNativeText),
+        reader.GetInt32(start + 3) != 0);
+
+    private static string? ReadTagText(System.Data.Common.DbDataReader reader, int ordinal, bool exactNativeText) =>
+        reader.IsDBNull(ordinal) ? null : exactNativeText
+            ? DecodeRestTagText(reader.GetFieldValue<byte[]>(ordinal)) : reader.GetString(ordinal);
+
+    private static readonly System.Text.UnicodeEncoding StrictTagEncoding = new(false, false, true);
+
+    internal static string DecodeRestTagText(byte[] bytes)
+    {
+        if (bytes.Length > 32000) throw new InvalidDataException("Слишком длинное значение тега остатка.");
+        try { return StrictTagEncoding.GetString(bytes); }
+        catch (System.Text.DecoderFallbackException ex)
+        {
+            throw new InvalidDataException("Некорректный UTF-16 в форме или теге остатка.", ex);
+        }
+    }
 
     private static SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Contract, id, field);
 

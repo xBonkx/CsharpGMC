@@ -1289,6 +1289,41 @@ internal static class SqlSchema32StructuralChecks
         var createdId=Await(createStage.ReadConfirmedCreatedIdAsync(cs,session,createAck));
         Check(Execute(staleCreate.Intent,staleCreate).State==SqlWriteExecutionState.Rejected,
             "Stale stage numbering accepted.");
+        using(var tagConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tagTx=tagConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(tagConn,tagTx,SqlStageCreationCommand.FixtureKind,creationParent);
+            using var seedTag=new SqlCommand("""
+                INSERT dbo.tags([key],name,rules) VALUES(N's1-rest-tag-proof',N'Rest tag proof',N'{}');
+                UPDATE dbo.contracts SET form=N's1-rest-tag-proof' WHERE id=@full;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing remainder parent',1;
+                """,tagConn,tagTx);
+            seedTag.Parameters.Add("@full",SqlDbType.BigInt).Value=creationParent;
+            seedTag.ExecuteNonQuery();
+            var taggedOriginal=SqlStageCreationCommand.Read(tagConn,tagTx,creationParent,true);
+            var taggedRest=SqlStageCreationCommand.CreateOwnedSchema32(nonce,taggedOriginal,Guid.NewGuid(),session);
+            var preparedRest=SqlWriteExecutor.Prepare(taggedRest.Intent,taggedRest);
+            var priorRest=SqlWritePreparation.Read(tagConn,tagTx,preparedRest.ExecutionScope,preparedRest.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(priorRest.State==SqlWriteJournalState.NotRecorded,"Rest tag fault requires fresh intent.");
+            using var tagTrigger=new SqlCommand("""
+                CREATE TRIGGER dbo.s1_fixture_rest_tag_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.tags SET rules=N'{"round_rows":true}' WHERE [key]=N's1-rest-tag-proof';
+                END;
+                """,tagConn,tagTx);
+            tagTrigger.ExecuteNonQuery();
+            var refusedRestTag=false;
+            try { _=taggedRest.ApplyAndRecord(tagConn,tagTx,taggedRest.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Изменены формы полного КП или созданного остатка.")
+            {
+                refusedRestTag=SqlWriteReceiptStore.Lookup(tagConn,tagTx,taggedRest.Intent).State==
+                    SqlWriteJournalState.Recorded;
+            }
+            finally { tagTx.Rollback(); }
+            Check(refusedRestTag,"Rest creation accepted changed tag rules after provisional journal INSERT.");
+        }
         var createRest=CreateStage(true,session);
         var staleRest=CreateStage(true,peer);
         var restAck=Applied(createRest.Intent,createRest);
