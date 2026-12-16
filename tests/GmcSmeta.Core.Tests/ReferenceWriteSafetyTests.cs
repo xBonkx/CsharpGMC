@@ -43,7 +43,7 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("connection == _sqlConnectionString", nav);
         Assert.Contains(window == "CompanyWindow"
             ? "new CompanyWindow(connection, () => LegacyReferenceCurrent(connection))"
-            : "new TagsWindow(connection, null, () => LegacyReferenceCurrent(connection))", nav);
+            : "new TagsWindow(connection, nonce, () => LegacyReferenceCurrent(connection),", nav);
         Assert.Contains("_legacyAdmission = legacyAdmission;", source);
         Assert.Contains("if (LegacyAdmissionCurrent && !string.IsNullOrWhiteSpace(_revision)) return true;", source);
         Assert.Contains("if (!LegacyAdmissionCurrent || revision != _revision || _editingId != item.Id) return;", source);
@@ -182,6 +182,22 @@ public sealed class ReferenceWriteSafetyTests
         var ui = Source("GmcSmeta.App/WorkspaceReferenceWindows.cs");
         ui = ui[ui.IndexOf("public sealed class TagsWindow",StringComparison.Ordinal)..];
         Assert.Contains("SqlTagUpdateCommand.CaptureOwnedSchema32Async",ui);
+        var load=ui[ui.IndexOf("private async Task LoadCoreAsync",StringComparison.Ordinal)..
+            ui.IndexOf("private void PublishTagRows",StringComparison.Ordinal)];
+        var floor=load.IndexOf("var floor = RequireTagReadFloor();",StringComparison.Ordinal);
+        var read=load.IndexOf("CaptureOwnedSchema32Async(_connectionString, nonce, token, floor)",StringComparison.Ordinal);
+        var guard=load.IndexOf("!scoped.Cursor.IsCompletedContinuationOf(RequireTagReadFloor())",StringComparison.Ordinal);
+        var publish=load.IndexOf("PublishTagRows(scoped.Rows",StringComparison.Ordinal);
+        var observe=load.IndexOf("_scopedObservedCursor = scoped.Cursor;",StringComparison.Ordinal);
+        Assert.True(floor>=0 && read>floor && guard>read && publish>guard && observe>publish);
+        Assert.Contains("!scoped.Cursor.IsCompletedContinuationOf(floor)",load);
+        Assert.DoesNotContain("_scopedObservedCursor = null",load);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(retained, live)",ui);
+        Assert.Contains("var live = _liveTagCursor?.Invoke();",ui);
+        Assert.Contains("_scopedObservedCursor = displayed;",ui);
+        Assert.Contains("_scopedObservedCursor = fresh.Cursor;",ui);
+        Assert.Contains("SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed)",scoped);
+        Assert.Contains("displayed, () => Current() ? ScopedShellCursor : null)",Source("GmcSmeta.App/MainWindow.Navigation.cs"));
         Assert.Contains("SqlTagUpdateCommand.Create(nonce",ui);
         Assert.Contains("reservation = _tagOrder.Reserve();", ui);
         Assert.Contains("queue.EnqueueScoped(prepared, reservation)", ui);

@@ -26,10 +26,10 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
         IReadOnlyList<TagObject> Objects);
 
     internal static Task<Snapshot> CaptureOwnedSchema32Async(string connection,string nonce,
-        CancellationToken token=default) =>
+        CancellationToken token=default, SqlWriteFeedCursor? displayed=null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
         {
-            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             return new Snapshot(cursor,SqlServerWorkspaceNavigation.ReadTags(conn,tx,ct));
         },token);
 

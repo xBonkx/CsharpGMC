@@ -86,8 +86,10 @@ public partial class MainWindow
                 var nonce = ScopedShellNonce;
                 if (_sqlConnectionString is not { } connection ||
                     (nonce is null && !LegacyReferenceCurrent(connection))) return;
-                if (nonce is not null) _ = RequireScopedShellCursor();
-                new TagsWindow(connection, nonce, () => LegacyReferenceCurrent(connection)) { Owner = this }.ShowDialog();
+                var displayed = nonce is null ? null : RequireScopedShellCursor();
+                bool Current() => !_startupClosed && connection == _sqlConnectionString && nonce == ScopedShellNonce;
+                new TagsWindow(connection, nonce, () => LegacyReferenceCurrent(connection),
+                    displayed, () => Current() ? ScopedShellCursor : null) { Owner = this }.ShowDialog();
             }, "Layers");
             tags.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(tags);
