@@ -96,6 +96,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Оригинал связан с удалением другой доппозиции.");
         if(original.ProtectedEditTarget is long editTarget && (action is not (Action.Edit or Action.Move or Action.UndoClone) || editTarget!=positionId))
             throw new SqlWriteDependencyException("Оригинал связан с редактированием другой доппозиции.");
+        if((original.Header.Identity.GrossAdjustmentCents!=0 || original.Header.Identity.SectionJson.Length!=0 ||
+            original.Header.Identity.SmrBySystem || original.Header.Identity.ManualTotalCents!=-1) &&
+            (original.ProtectedEditTarget!=positionId || action is not (Action.Edit or Action.Move or Action.UndoClone)))
+            throw new SqlWriteDependencyException("Финансовая форма требует точного оригинала редактирования доппозиции.");
         if(original.Header.Identity.Form.Length!=0 &&
             (original.Header.Identity.SpecialForm is null || original.ProtectedEditTarget!=positionId ||
                 original.SpecialRequisites is null ||
@@ -277,7 +281,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 .Select(l=>(action==Action.Quantity && l.PositionId==positionId ? this.qty : l.Qty,l.WorkPrice))) : original.Smr;
         if(h.Identity.SmrMode=="pos" && (action is Action.Add or Action.Delete or Action.Quantity))
             changes.Add(new(new(SqlWriteEntity.Act,h.ActId,"smr_amount"),SqlWriteValue.From(original.Smr),SqlWriteValue.From(expectedSmr)));
-        Intent=new(operation,session,FixtureKind,changes,h.Dependencies()
+        Intent=new(operation,session,FixtureKind,changes,h.Dependencies(bindGrossAdjustment:true)
             .Append(new(new(SqlWriteEntity.Act,h.ActId,"extra_original"),SqlWriteValue.From(original.Digest))),
             protocolEpoch:h.Identity.Epoch);
         // The large dependent cascade already owns the same contract-local
@@ -304,6 +308,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal bool RequiresTerminalEditMove => action is Action.Move or Action.UndoClone || action==Action.Edit && !clone;
     internal bool IsCloneUndo => action==Action.UndoClone;
     internal bool IsMetadataEdit => action is Action.Edit or Action.Move or Action.UndoClone;
+    internal long ReceiptGrossAdjustmentCents => original.Header.Identity.GrossAdjustmentCents;
     internal bool IsStructural => action is Action.Add or Action.Delete or Action.UndoClone || clone;
     internal bool SupportsStructuralHistory => clone || IsCloneUndo;
     internal long SelectionId => action==Action.Delete ? 0 : positionId;
@@ -718,7 +723,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
 
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,long systemId,
         CancellationToken token=default,DeletionProof? deletionProof=null,long? linkedDeletionTarget=null,
-        bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null)
+        bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null,
+        long expectedGrossAdjustmentCents=0)
     {
         if(linkedDeletionTarget.HasValue && protectedEditTarget.HasValue)
             throw new SqlWriteDependencyException("Неоднозначный владелец защищённых ссылок доппозиции.");
@@ -726,10 +732,19 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(deletionInputFormula.Length!=0 && (!captureFormulaEffects || !linkedDeletionTarget.HasValue ||
             deletionInputFormula.Length>1024 || !deletionInputFormula.Contains('@')))
             throw new SqlWriteDependencyException("Нужна точная формула нулевого ввода.");
-        var h=SqlActChargeOriginal.Read(conn,tx,contractId,actId,SqlActChargeField.Pnr,token,requireUnstaged:true,allowExtras:true,
-            allowSpecialForms:protectedEditTarget.HasValue);
-        if(h.Identity.SectionJson.Length!=0 || h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1)
-            throw new SqlWriteDependencyException("Доппозиции с ручным итогом или разбивкой требуют отдельной проверки.");
+        if(expectedGrossAdjustmentCents!=0 && !protectedEditTarget.HasValue)
+            throw new SqlWriteDependencyException("Корректировка требует точного оригинала редактирования доппозиции.");
+        // Edit/move use the existing native financial header. The legacy
+        // metadata DML never assigns saved manual amounts or gross.
+        // Add/delete/quantity keep their narrower eligibility.
+        var h=SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
+            requireUnstaged:true,allowExtras:true,allowSpecialForms:protectedEditTarget.HasValue,
+            expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
+            allowAdjustedSpecialForms:protectedEditTarget.HasValue && expectedGrossAdjustmentCents!=0).Single();
+        if(expectedGrossAdjustmentCents!=0 && h.Identity.SpecialForm is null ||
+            !protectedEditTarget.HasValue && (h.Identity.SectionJson.Length!=0 ||
+                h.Identity.SmrBySystem || h.Identity.ManualTotalCents!=-1))
+            throw new SqlWriteDependencyException("Доппозиции с ручным итогом, корректировкой или разбивкой требуют оригинала редактирования.");
         var specialFields=h.Identity.SpecialForm is null ? "" : ",ds_no,ds_date,ds_extra";
         var specialGuard=h.Identity.SpecialForm is null ? "" : """
             AND (ds_no IS NULL OR DATALENGTH(ds_no)<=@specialTextBytes)
@@ -892,14 +907,15 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
-        CancellationToken token=default,long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null)
+        CancellationToken token=default,long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null,
+        long expectedGrossAdjustmentCents=0)
         =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
         (conn,tx,ct)=>
         {
             _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
             return Read(conn,tx,contractId,actId,systemId,ct,linkedDeletionTarget:linkedDeletionTarget,
                 captureFormulaEffects:captureFormulaEffects,deletionInputFormula:deletionInputFormula,
-                protectedEditTarget:protectedEditTarget);
+                protectedEditTarget:protectedEditTarget,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents);
         },token);
 
     // Capture only the section the user is about to edit. The already
@@ -907,7 +923,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     // newer baseline. Native originals and the cursor share this Snapshot.
     internal static Task<Original> CaptureForSheetAsync(string cs,string nonce,long contractId,long actId,
         long systemId,SqlServerActs.ActSheetData displayed,Guid epoch,CancellationToken token=default,
-        long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null)
+        long? linkedDeletionTarget=null,bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null,
+        long expectedGrossAdjustmentCents=0)
         =>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             if(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=epoch)
@@ -917,7 +934,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Отображаемая КС изменилась. Обновите её перед правкой.");
             return Read(conn,tx,contractId,actId,systemId,ct,linkedDeletionTarget:linkedDeletionTarget,
                 captureFormulaEffects:captureFormulaEffects,deletionInputFormula:deletionInputFormula,
-                protectedEditTarget:protectedEditTarget);
+                protectedEditTarget:protectedEditTarget,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents);
         },token);
 
     internal static SqlActExtraCommand Add(string nonce,Original original,string name,string unit,decimal qty,decimal price,Guid operation,Guid session)
@@ -1093,7 +1110,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         var current=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId,
             linkedDeletionTarget:original.LinkedDeletionTarget,
             captureFormulaEffects:original.FormulaDeletion is not null || original.DeletionInputFormula.Length!=0,
-            deletionInputFormula:original.DeletionInputFormula,protectedEditTarget:original.ProtectedEditTarget);
+            deletionInputFormula:original.DeletionInputFormula,protectedEditTarget:original.ProtectedEditTarget,
+            expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents);
         if(current.Digest!=original.Digest || !current.Header.Identity.SameNative(h.Identity) ||
             h.Identity.SpecialForm is not null && current.SpecialRequisites is null ||
             !SameNativeSequence(current.Positions,original.Positions,SameNative) ||
@@ -1167,7 +1185,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(clone && ReadExactCloneId(conn,tx,emitted:cloneIdentity)!=id)
             throw new InvalidDataException("Не подтверждён ID созданной копии после журнала.");
         var after=Read(conn,tx,h.Identity.ContractId,h.ActId,original.SystemId,deletionProof:deletionProof,
-            linkedDeletionTarget:original.LinkedDeletionTarget,protectedEditTarget:original.ProtectedEditTarget);
+            linkedDeletionTarget:original.LinkedDeletionTarget,protectedEditTarget:original.ProtectedEditTarget,
+            expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents);
         var formulaAfter=formulaDeletion?.VerifyAfter(conn,tx,h);
         var samePositions=IsCloneUndo ? SameNativeSequence(after.Positions,cloneSource!.original.Positions,SameNative) :
             action==Action.Move || clone
