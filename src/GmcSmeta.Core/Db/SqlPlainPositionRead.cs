@@ -481,11 +481,6 @@ internal static class SqlPlainPositionRead
     internal static readonly string SummarySupplierWorkCostReceiptEligibility =
         SummarySupplierWorkCostEligibility + " " + ActiveKpArchive + " " + NoAgreementMapping;
 
-    internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadSummarySupplierWorkCosts(
-        SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
-        CancellationToken token, SqlFeedProjectionBudget budget, bool allowIneligible = false) =>
-        ReadSummarySupplierWork(conn, tx, targets, token, budget, SqlPositionNumericField.WorkCost, allowIneligible);
-
     // One bounded query for the mounted feed; transaction/readback callers
     // request only their own field. Nullable SQL floats never pass through UI conversion.
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadSummarySupplierWork(

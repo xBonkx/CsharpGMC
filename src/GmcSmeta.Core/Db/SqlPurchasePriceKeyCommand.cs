@@ -537,13 +537,13 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) =>
         IsOwnedSummarySupplierWorkCost
-            ? throw new InvalidOperationException("Exact scoped supplier WorkCost requires terminal journal proof.")
+            ? throw new InvalidOperationException("Exact scoped supplier work scalar requires terminal journal proof.")
             : ApplyCore(connection, transaction, intent, record: false);
 
     internal SqlWriteReceipt ApplyAndRecordOwnedSummarySupplier(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         if (!IsOwnedSummarySupplierWorkCost)
-            throw new InvalidOperationException("Exact scoped supplier WorkCost group required.");
+            throw new InvalidOperationException("Exact scoped supplier work scalar group required.");
         return ApplyCore(connection, transaction, intent, record: true);
     }
 

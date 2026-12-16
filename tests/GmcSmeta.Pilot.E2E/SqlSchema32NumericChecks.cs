@@ -1156,84 +1156,90 @@ internal static class SqlSchema32NumericChecks
             seed.ExecuteNonQuery();
             vendorTx.Commit();
         }
-        var (vendorNumbers, vendorMembers) = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        VerifySupplierWorkScalar(SqlPositionNumericField.WorkCost);
+        VerifySupplierWorkScalar(SqlPositionNumericField.WorkSell);
+
+        void VerifySupplierWorkScalar(SqlPositionNumericField supplierField)
         {
-            var witnesses = new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>();
-            var displayedSummary = SqlServerCostSummary.Summary(conn, contract, out _, out _, ct,
-                transaction: tx, rehearsalSchema: 32, supplierWitnesses: witnesses);
-            var members = displayedSummary.Rows.Where(r => r.Supplier == supplierName).ToDictionary(r => r.Id, r =>
+            var (vendorNumbers, vendorMembers) = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
             {
-                var witness = witnesses[r.Id];
-                return new SqlCostGroupOriginal.SummarySupplierMember(witness.ProcurementId, witness.SupplierId!.Value, witness.Source);
-            });
-            return (SqlPlainPositionRead.ReadSummarySupplierWorkCosts(conn, tx, vendorTargets, ct,
-                new SqlFeedProjectionBudget()), members);
-        }, CancellationToken.None).GetAwaiter().GetResult();
-        var vendorVisible = SqlScopedNumericCell.From(vendorNumbers[0]);
-        var vendorProof = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([vendorVisible], supplierName, vendorMembers);
-        Refuse<SqlWriteDependencyException>(() => SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([vendorVisible], supplierName,
-            vendorMembers.ToDictionary(p => p.Key, p => p.Key == vendorVisible.PositionId ? p.Value : p.Value with { SupplierId = p.Value.SupplierId + 1 })));
-        var vendorEdit = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, [vendorVisible], Guid.NewGuid(), session,
-            new Dictionary<long,string> { [vendorVisible.PositionId] = "-119.25" }, Guid.NewGuid(), vendorProof, requireInEstimate:true);
-        // Inject the fault only AFTER exact admission in a transaction which
-        // is always rolled back. The normal manifest forbids such triggers.
-        var vendorPrepared = SqlWriteExecutor.Prepare(vendorEdit.Intent, vendorEdit);
-        using (var faultConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce))
-        using (var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
-        {
-            SqlWriteClientAdmission.RequireOwnedFixture(faultConn, faultTx, nonce);
-            var prior = SqlWritePreparation.Read(faultConn, faultTx, vendorPrepared.ExecutionScope,
-                vendorEdit.Intent, admitMissing: true, schema32FixtureNonce: nonce);
-            Check(prior.State == SqlWriteJournalState.NotRecorded, "Supplier WorkCost fault needs a fresh operation.");
-            vendorEdit.Validate(faultConn, faultTx, vendorEdit.Intent);
-            using var trigger = new SqlCommand(FormattableString.Invariant($"""
-                CREATE TRIGGER dbo.s1_fixture_summary_supplier_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
-                BEGIN
-                    SET NOCOUNT ON;
-                    UPDATE dbo.procurement SET source=N'shop' WHERE position_id={vendorTargets[1].position}
-                        AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{vendorEdit.Intent.OperationId:D}');
-                END;
-                """), faultConn, faultTx);
-            trigger.ExecuteNonQuery();
-            var refused = false;
-            try { _ = vendorEdit.ApplyAndRecordOwnedSummarySupplier(faultConn, faultTx, vendorEdit.Intent); }
-            catch (SqlWriteDependencyException ex) when (ex.Message == "Displayed native supplier evidence changed.")
+                var witnesses = new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>();
+                var displayedSummary = SqlServerCostSummary.Summary(conn, contract, out _, out _, ct,
+                    transaction: tx, rehearsalSchema: 32, supplierWitnesses: witnesses);
+                var members = displayedSummary.Rows.Where(r => r.Supplier == supplierName).ToDictionary(r => r.Id, r =>
+                {
+                    var witness = witnesses[r.Id];
+                    return new SqlCostGroupOriginal.SummarySupplierMember(witness.ProcurementId, witness.SupplierId!.Value, witness.Source);
+                });
+                return (SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx, vendorTargets, ct,
+                    new SqlFeedProjectionBudget(), supplierField), members);
+            }, CancellationToken.None).GetAwaiter().GetResult();
+            var vendorVisible = SqlScopedNumericCell.From(vendorNumbers[0]);
+            var vendorProof = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([vendorVisible], supplierName, vendorMembers);
+            Refuse<SqlWriteDependencyException>(() => SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([vendorVisible], supplierName,
+                vendorMembers.ToDictionary(p => p.Key, p => p.Key == vendorVisible.PositionId ? p.Value : p.Value with { SupplierId = p.Value.SupplierId + 1 })));
+            var vendorEdit = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, [vendorVisible], Guid.NewGuid(), session,
+                new Dictionary<long,string> { [vendorVisible.PositionId] = "-119.25" }, Guid.NewGuid(), vendorProof, requireInEstimate:true);
+            // Inject the fault only AFTER exact admission in a transaction which
+            // is always rolled back. The normal manifest forbids such triggers.
+            var vendorPrepared = SqlWriteExecutor.Prepare(vendorEdit.Intent, vendorEdit);
+            using (var faultConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce))
+            using (var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
             {
-                refused = SqlWriteReceiptStore.Lookup(faultConn, faultTx, vendorEdit.Intent).State == SqlWriteJournalState.Recorded;
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn, faultTx, nonce);
+                var prior = SqlWritePreparation.Read(faultConn, faultTx, vendorPrepared.ExecutionScope,
+                    vendorEdit.Intent, admitMissing: true, schema32FixtureNonce: nonce);
+                Check(prior.State == SqlWriteJournalState.NotRecorded, "Supplier work scalar fault needs a fresh operation.");
+                vendorEdit.Validate(faultConn, faultTx, vendorEdit.Intent);
+                using var trigger = new SqlCommand(FormattableString.Invariant($"""
+                    CREATE TRIGGER dbo.s1_fixture_summary_supplier_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE dbo.procurement SET source=N'shop' WHERE position_id={vendorTargets[1].position}
+                            AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{vendorEdit.Intent.OperationId:D}');
+                    END;
+                    """), faultConn, faultTx);
+                trigger.ExecuteNonQuery();
+                var refused = false;
+                try { _ = vendorEdit.ApplyAndRecordOwnedSummarySupplier(faultConn, faultTx, vendorEdit.Intent); }
+                catch (SqlWriteDependencyException ex) when (ex.Message == "Displayed native supplier evidence changed.")
+                {
+                    refused = SqlWriteReceiptStore.Lookup(faultConn, faultTx, vendorEdit.Intent).State == SqlWriteJournalState.Recorded;
+                }
+                finally { faultTx.Rollback(); }
+                Check(refused, "Supplier work scalar accepted changed native source after provisional journal insert.");
             }
-            finally { faultTx.Rollback(); }
-            Check(refused, "Supplier WorkCost accepted changed native source after provisional journal insert.");
+            var vendorAck = Applied(vendorEdit);
+            Check(!vendorAck.AlreadyRecorded, "Faulted supplier work scalar left a durable receipt.");
+            Check(vendorAck.Receipt!.Changes.Single().Target == new SqlWriteTarget(SqlWriteEntity.Position, vendorVisible.PositionId, SqlPositionNumericPolicy.Column(supplierField)),
+                "Filtered Summary supplier receipt included a hidden member.");
+            Check(SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+                vendorEdit.MatchesSummarySupplierWorkCostReadback(conn, tx, vendorAck.Receipt!, ct), CancellationToken.None).GetAwaiter().GetResult(),
+                "Filtered Summary supplier did not reconcile authoritative native work scalar.");
+            void SetHiddenSource(string source)
+            {
+                using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
+                using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+                SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+                using var change = new SqlCommand("UPDATE dbo.procurement SET source=@source WHERE position_id=@id", conn, tx);
+                change.Parameters.Add("@source", SqlDbType.NVarChar, 8).Value = source;
+                change.Parameters.Add("@id", SqlDbType.BigInt).Value = vendorTargets[1].position;
+                Check(change.ExecuteNonQuery() == 1, "Missing hidden supplier fixture member.");
+                tx.Commit();
+            }
+            SetHiddenSource("shop");
+            Check(Execute(vendorEdit.CreateInverse(session, vendorAck, Guid.NewGuid())).State == SqlWriteExecutionState.Rejected,
+                "Filtered Summary supplier inverse ignored a hidden native source change.");
+            SetHiddenSource("buy");
+            var vendorUndo = vendorEdit.CreateInverse(session, vendorAck, Guid.NewGuid());
+            var vendorUndoAck = Applied(vendorUndo);
+            Check(vendorUndoAck.Receipt!.Changes.Single().After.Equals(vendorVisible.Value),
+                "Filtered Summary supplier inverse lost the original native work scalar.");
+            Check(SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+                SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx, vendorTargets, ct, new SqlFeedProjectionBudget(), supplierField)[1].Price, CancellationToken.None)
+                .GetAwaiter().GetResult().Equals(vendorNumbers[1].Price), "Hidden supplier member was overwritten.");
+            Pass("s1_schema32_summary_supplier_" + SqlPositionNumericPolicy.Column(supplierField) + "_filtered_receipt_readback_and_inverse");
         }
-        var vendorAck = Applied(vendorEdit);
-        Check(!vendorAck.AlreadyRecorded, "Faulted supplier WorkCost left a durable receipt.");
-        Check(vendorAck.Receipt!.Changes.Single().Target.Id == vendorVisible.PositionId,
-            "Filtered Summary supplier receipt included a hidden member.");
-        Check(SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
-            vendorEdit.MatchesSummarySupplierWorkCostReadback(conn, tx, vendorAck.Receipt!, ct), CancellationToken.None).GetAwaiter().GetResult(),
-            "Filtered Summary supplier did not reconcile authoritative native work cost.");
-        void SetHiddenSource(string source)
-        {
-            using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
-            using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
-            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
-            using var change = new SqlCommand("UPDATE dbo.procurement SET source=@source WHERE position_id=@id", conn, tx);
-            change.Parameters.Add("@source", SqlDbType.NVarChar, 8).Value = source;
-            change.Parameters.Add("@id", SqlDbType.BigInt).Value = vendorTargets[1].position;
-            Check(change.ExecuteNonQuery() == 1, "Missing hidden supplier fixture member.");
-            tx.Commit();
-        }
-        SetHiddenSource("shop");
-        Check(Execute(vendorEdit.CreateInverse(session, vendorAck, Guid.NewGuid())).State == SqlWriteExecutionState.Rejected,
-            "Filtered Summary supplier inverse ignored a hidden native source change.");
-        SetHiddenSource("buy");
-        var vendorUndo = vendorEdit.CreateInverse(session, vendorAck, Guid.NewGuid());
-        var vendorUndoAck = Applied(vendorUndo);
-        Check(vendorUndoAck.Receipt!.Changes.Single().After.Equals(vendorVisible.Value),
-            "Filtered Summary supplier inverse lost the original native work cost.");
-        Check(SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
-            SqlPlainPositionRead.ReadSummarySupplierWorkCosts(conn, tx, vendorTargets, ct, new SqlFeedProjectionBudget())[1].Price, CancellationToken.None)
-            .GetAwaiter().GetResult().Equals(vendorNumbers[1].Price), "Hidden supplier member was overwritten.");
-        Pass("s1_schema32_summary_supplier_work_cost_filtered_receipt_readback_and_inverse");
 
         var delayed=Make(Read(id,SqlPositionNumericField.WorkSell),"81");
         return new(outcomes.ToArray(),groupRedo,delayed);
