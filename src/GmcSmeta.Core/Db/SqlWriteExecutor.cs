@@ -159,6 +159,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(summarySupplier.ApplyAndRecordOwnedSummarySupplier(conn, tx, intent)), false);
             if (adapter is SqlServerProcurement.OwnedSheetInvoiceWrite invoice)
                 return (SqlWriteJournalResult.Recorded(invoice.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerProcurement.OwnedExtraCreate extraCreation)
+                return (SqlWriteJournalResult.Recorded(extraCreation.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerProcurement.OwnedExtraDelete deletion)
                 return (SqlWriteJournalResult.Recorded(deletion.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerProcurement.OwnedLinkedNoteCreate linkedNote)

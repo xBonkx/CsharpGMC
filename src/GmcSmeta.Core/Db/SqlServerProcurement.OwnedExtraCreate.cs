@@ -184,7 +184,13 @@ public static partial class SqlServerProcurement
 
         public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-        public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+        public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+            ApplyCore(conn, tx, intent, record: false);
+
+        internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+            ApplyCore(conn, tx, intent, record: true);
+
+        private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool record)
         {
             RequireIntent(intent);
             var contract = checked((int)identity.ContractId);
@@ -194,10 +200,8 @@ public static partial class SqlServerProcurement
             var result = ApplyAddExtra(conn, tx, contract, destination.System?.Id,
                 name, unit, quantity, cost, intent.OperationId);
             if (!result.Saved || result.Id is not > 0) throw new SqlWriteDependencyException(result.Error ?? "Строка не создана.");
-            if (result.CreatedSystemId is not > 0 || cost.HasValue != (result.CreatedProcurementId is > 0) ||
-                ReadCreatedId(conn, tx, default, result.CreatedSystemId, result.CreatedProcurementId) != result.Id ||
-                ReadExtraDeleteOwner(conn, tx, contract, default) != identity)
-                throw new InvalidDataException("Созданная строка не соответствует точным исходным реквизитам.");
+            if (result.CreatedSystemId is not > 0 || cost.HasValue != (result.CreatedProcurementId is > 0))
+                throw new InvalidDataException("Нет точных ключей созданной строки закупки.");
             var change = intent.Changes.Single();
             var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
             {
@@ -206,6 +210,13 @@ public static partial class SqlServerProcurement
                         .Encode(intent, FixtureNonce)
                     : null
             };
+            if (record)
+                SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            // The provisional journal can fire triggers too. Verify just once, after
+            // the last write, so rollback includes both the creation and its receipt.
+            if (ReadCreatedId(conn, tx, default, result.CreatedSystemId, result.CreatedProcurementId) != result.Id ||
+                ReadExtraDeleteOwner(conn, tx, contract, default) != identity)
+                throw new InvalidDataException("Созданная строка не соответствует точным исходным реквизитам.");
             confirmedPositionId = result.Id;
             confirmedSystemId = result.CreatedSystemId;
             confirmedProcurementId = result.CreatedProcurementId;

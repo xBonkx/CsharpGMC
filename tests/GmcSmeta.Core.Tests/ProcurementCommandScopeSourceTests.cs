@@ -729,6 +729,23 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("CONVERT(nvarchar(20),pr.id)+N']'+@marker", creation);
     }
     [Fact]
+    public void OwnedExtraCreationChecksExactNativePostimageAfterProvisionalJournal()
+    {
+        var executor = Source("GmcSmeta.Core/Db/SqlWriteExecutor.cs");
+        var branch = executor.IndexOf("if (adapter is SqlServerProcurement.OwnedExtraCreate extraCreation)", StringComparison.Ordinal);
+        Assert.True(branch >= 0);
+        Assert.Contains("extraCreation.ApplyAndRecord(conn, tx, intent)", executor[branch..]);
+        var creation = Source("GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraCreate.cs");
+        var write = creation.IndexOf("var result = ApplyAddExtra(", StringComparison.Ordinal);
+        var journal = creation.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", StringComparison.Ordinal);
+        var proof = creation.IndexOf("ReadCreatedId(conn, tx, default, result.CreatedSystemId, result.CreatedProcurementId)", StringComparison.Ordinal);
+        var owner = creation.IndexOf("ReadExtraDeleteOwner(conn, tx, contract, default)", proof, StringComparison.Ordinal);
+        var publish = creation.IndexOf("confirmedPositionId = result.Id;", StringComparison.Ordinal);
+        Assert.True(write >= 0 && write < journal && journal < proof && proof < owner && owner < publish);
+        Assert.Contains("throw new InvalidDataException", creation[owner..publish]);
+    }
+
+    [Fact]
     public void OwnedExtraCreationBindsProtectedIdentityToIntentAndNeverFallsBackForThatIntent()
     {
         var creation = Source("GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraCreate.cs");
