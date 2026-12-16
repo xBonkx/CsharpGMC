@@ -217,6 +217,15 @@ public partial class EstimateView
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid) ||
             (section ? context is null || !ScopedSectionContextCurrent(context, reorder: true)
                      : positionBasis is null || !ScopedPositionOrderBasisCurrent(positionBasis))) return;
+        if (context is not null)
+        {
+            var sections = snapshot.Rows.Where(r => r.IsSystem)
+                .Select(r => new EstimateDragPlan.Section(r.SystemId, r.ParentSystemId, r.SortKey, r.Name)).ToArray();
+            var sectionStep = EstimateDragPlan.PlanSectionStep(sections, context.Row.Source.SystemId, direction);
+            if (sectionStep is not null)
+                await ApplyScopedSiblingSectionPlacementAsync(context, sectionStep.ParentId, sectionStep.AfterId);
+            return;
+        }
         var step = EstimateMovePreview.TryPlanArrowStep(snapshot, selection.Select(r => r.Source).ToArray(), direction);
         if (step is null) return;
         await ApplyScopedOrderAsync(snapshot, selection, step.Preview);
@@ -238,9 +247,7 @@ public partial class EstimateView
             !ScopedSectionContextCurrent(context, reorder: true)) return;
         var after = choice == 0 ? (long?)null : choice;
         if (!choices.Any(c => c.AfterId == after)) return;
-        var preview = EstimateMovePreview.TryCreateSection(snapshot, row.Source.SystemId, row.ParentSystemId,
-            after, allowReparent: false, out var moneyPending);
-        if (preview is not null && !moneyPending) await ApplyScopedOrderAsync(snapshot, new[] { row }, preview);
+        await ApplyScopedSiblingSectionPlacementAsync(context, row.Source.ParentSystemId, after);
     }
 
     private async Task ApplyScopedOrderAsync(EstimateDocument snapshot, EditableEstimateRow[] selection, EstimateDocument preview)
