@@ -319,6 +319,17 @@ public sealed class GlobalSearchWindow : Window
     {
         if (!CheckContext() || _searchRequest.IsPending || _delay.IsEnabled ||
             _results.SelectedItem is not SqlServerWorkspaceNavigation.SearchHit hit) return;
+        // The shell can observe a newer commit while the user is choosing a hit.
+        // Refresh through the existing request slot instead of opening a stale result.
+        if (_scopedNonce is not null &&
+            (SearchCursor is not { IsPartial: false } shown ||
+             _liveSearchCursor?.Invoke() is not { IsPartial: false } latest ||
+             !shown.IsCompletedContinuationOf(latest)))
+        {
+            _results.ItemsSource = null;
+            _ = SearchAsync();
+            return;
+        }
         SelectedResult = hit;
         DialogResult = true;
     }

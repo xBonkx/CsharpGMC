@@ -77,6 +77,20 @@ public sealed class SearchAndExcelPreviewCancellationTests
         Assert.Contains("if (live.IsCompletedContinuationOf(cursor)) cursor = live;", search);
         Assert.Contains("else if (!cursor.IsCompletedContinuationOf(live))", search);
         Assert.Contains("!cursor.IsCompletedContinuationOf(previous)", search);
+        var open = ui[ui.IndexOf("private void OpenSelected()", StringComparison.Ordinal)..
+            ui.IndexOf("/// <summary>Catalog manage mode", StringComparison.Ordinal)];
+        var owner = open.IndexOf("if (!CheckContext() || _searchRequest.IsPending", StringComparison.Ordinal);
+        var scoped = open.IndexOf("if (_scopedNonce is not null &&", StringComparison.Ordinal);
+        var shown = open.IndexOf("SearchCursor is not { IsPartial: false } shown", StringComparison.Ordinal);
+        var live = open.IndexOf("_liveSearchCursor?.Invoke() is not { IsPartial: false } latest", StringComparison.Ordinal);
+        var current = open.IndexOf("!shown.IsCompletedContinuationOf(latest)", StringComparison.Ordinal);
+        var clear = open.IndexOf("_results.ItemsSource = null;", StringComparison.Ordinal);
+        var retry = open.IndexOf("_ = SearchAsync();", StringComparison.Ordinal);
+        var selected = open.IndexOf("SelectedResult = hit;", StringComparison.Ordinal);
+        var reject = open.IndexOf("return;", Math.Max(0, retry), StringComparison.Ordinal);
+        var close = open.IndexOf("DialogResult = true;", StringComparison.Ordinal);
+        Assert.True(owner >= 0 && owner < scoped && scoped < shown && shown < live && live < current &&
+            current < clear && clear < retry && retry < reject && reject < selected && selected < close);
         var shell = Source("GmcSmeta.App/MainWindow.Navigation.cs");
         Assert.Contains("DocumentFileRouteCurrent(route) &&", shell);
         Assert.Contains("ReferenceEquals(PageHost.Content, host) &&", shell);
