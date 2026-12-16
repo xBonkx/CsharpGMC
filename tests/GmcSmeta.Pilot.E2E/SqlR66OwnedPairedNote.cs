@@ -117,6 +117,33 @@ internal static class SqlR66OwnedPairedNote
             return new SqlR66PairedController.Target(doc,position);
         }).ToArray();
 
+        // Separate small manual scenarios; keep the two 2500-row KP probes intact.
+        // Only the fresh isolated diagnostic package gets these extra documents.
+        long[] manualDocs = [];
+        if (strictFullAccess)
+        {
+            manualDocs = Enumerable.Range(0, 2).Select(i =>
+            {
+                var obj = SqlServerWorkspace.CreateObject(cs,
+                    new ObjectProperties(i == 0 ? "S01: договор и КС" : "S01: договор и этапы"),
+                    SqlServerDatabase.Revision(seed));
+                var doc = SqlServerWorkspace.CreateEmptyContract(cs, obj,
+                    new("kp", "S01-DIAG-" + (i + 1), "16.12.2026", "Вентиляция и монтаж", null, null),
+                    SqlServerDatabase.Revision(seed));
+                var section = SqlServerDatabase.AddSection(cs, doc, "Вентиляция", false, null,
+                    SqlServerDatabase.Revision(seed)).SystemId!.Value;
+                using var rows = new SqlCommand("""
+                    INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@system,N'Воздуховод',10,1750,500,0),
+                          (@system,N'Клапан',4,2500,750,1),
+                          (@system,N'Решётка',6,900,250,2);
+                    """, seed);
+                rows.Parameters.Add("@system", SqlDbType.BigInt).Value = section;
+                if (rows.ExecuteNonQuery() != 3) throw new InvalidOperationException("Manual diagnostic rows missing.");
+                return Convert.ToInt64(doc, CultureInfo.InvariantCulture);
+            }).ToArray();
+        }
+
         epoch = Guid.Empty;
         if(scoped)
         {
@@ -134,6 +161,7 @@ internal static class SqlR66OwnedPairedNote
                 SqlWriteClientAdmission.RequireOwnedFixture(seed,tx,nonce);
                 using var shape=new SqlCommand(SqlSchema32ReviewChecks.SyntheticShapeDdl,seed,tx);
                 shape.ExecuteNonQuery();
+                if (strictFullAccess) SeedStrictManualDocuments(seed, tx, manualDocs);
                 using var journal=new SqlCommand(SqlWriteProtocolSchema.JournalDdl+
                     "\nALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;",seed,tx);
                 journal.ExecuteNonQuery();
@@ -178,6 +206,53 @@ internal static class SqlR66OwnedPairedNote
             lockTx.Commit();
         }
         return targets;
+    }
+
+    // Existing schema32 rehearsal uses the same legal mapping, procurement and stage source
+    // columns. This is data preparation before guards, not a bypass for functional operations.
+    private static void SeedStrictManualDocuments(SqlConnection connection, SqlTransaction tx, long[] docs)
+    {
+        if (docs.Length != 2 || docs[0] == docs[1]) throw new InvalidOperationException("Exact manual fixture identities required.");
+        using var command = new SqlCommand("""
+            INSERT dbo.agreements(object_id,number,subject)
+                SELECT object_id,number,N'Синтетический договор' FROM dbo.contracts WHERE id IN (@ks,@main);
+            IF @@ROWCOUNT<>2 THROW 51007,'Missing manual agreements',1;
+            UPDATE c SET kind=N'main',agreement_id=g.id,smr_mode=N'sum'
+                FROM dbo.contracts c JOIN dbo.agreements g ON g.object_id=c.object_id AND g.number=c.number
+                WHERE c.id IN (@ks,@main);
+            IF @@ROWCOUNT<>2 THROW 51007,'Missing manual contracts',1;
+            INSERT dbo.agreement_migration_links(document_id,agreement_id)
+                SELECT id,agreement_id FROM dbo.contracts WHERE id IN (@ks,@main);
+            INSERT dbo.procurement(position_id,stage)
+                SELECT p.id,N'plan' FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+                WHERE s.contract_id IN (@ks,@main);
+            IF @@ROWCOUNT<>6 THROW 51007,'Missing manual procurement rows',1;
+            INSERT dbo.acts(contract_id,number,[date],period_from,period_to,signed)
+                VALUES(@ks,N'1',CONVERT(date,'20261130'),CONVERT(date,'20261101'),CONVERT(date,'20261130'),1),
+                      (@ks,N'2',CONVERT(date,'20261216'),CONVERT(date,'20261201'),CONVERT(date,'20261216'),0);
+            INSERT dbo.act_lines(act_id,position_id,qty,price,work_price)
+                SELECT a.id,p.id,1,p.price,COALESCE(p.work_price,0)
+                FROM dbo.acts a JOIN dbo.systems s ON s.contract_id=a.contract_id
+                JOIN dbo.positions p ON p.system_id=s.id WHERE a.contract_id=@ks;
+            IF @@ROWCOUNT<>6 THROW 51007,'Missing manual act lines',1;
+            DECLARE @obj bigint=(SELECT object_id FROM dbo.contracts WHERE id=@main);
+            INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number,stage_of,stage_no,stage_sum)
+                VALUES(@obj,N'kp',N'Этап 1',N'',N'',N'',22,0,0,N'',N'',1,
+                SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',NULL,N'',@main,1,NULL);
+            DECLARE @stage bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            DECLARE @sourceSystem bigint=(SELECT id FROM dbo.systems WHERE contract_id=@main);
+            INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                VALUES(@stage,N'Вентиляция',0,N'',N'',@sourceSystem);
+            DECLARE @stageSystem bigint=CONVERT(bigint,SCOPE_IDENTITY());
+            INSERT dbo.positions(system_id,name,qty,price,work_price,[order],stage_src)
+                SELECT @stageSystem,name,qty/2,price,work_price,[order],id FROM dbo.positions WHERE system_id=@sourceSystem;
+            IF @@ROWCOUNT<>3 THROW 51007,'Missing manual stage rows',1;
+            """, connection, tx);
+        command.Parameters.Add("@ks", SqlDbType.BigInt).Value = docs[0];
+        command.Parameters.Add("@main", SqlDbType.BigInt).Value = docs[1];
+        command.ExecuteNonQuery();
     }
 
     private sealed class WriteConnections : IObserver<DiagnosticListener>,IObserver<KeyValuePair<string,object?>>,IDisposable
