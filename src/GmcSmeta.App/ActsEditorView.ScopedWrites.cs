@@ -245,8 +245,9 @@ public partial class ActsEditorView
             }
             catch(SqlWriteDependencyException) { /* incomplete balance: do not enable full-rest */ }
         SqlActPropertiesCommand.Native? properties=null;
-        if(!details.Signed && enabled.Contains(SqlActPropertiesCommand.FixtureKind))
-            try { properties=SqlActPropertiesCommand.ReadNative(conn,tx,contractId,actId,token); }
+        if(!details.Signed && enabled.Contains(SqlActPropertiesCommand.FixtureKind) &&
+            acts.SingleOrDefault(a=>a.Id==actId) is { } propertiesAct)
+            try { properties=SqlActPropertiesCommand.ReadNative(conn,tx,contractId,actId,token,propertiesAct); }
             catch(SqlWriteDependencyException) { /* unsupported properties scope */ }
         SqlActAdjustmentCommand.Original? adjustment=null;
         if(!details.Signed && details.SupportsAdjustment && enabled.Contains(SqlActAdjustmentCommand.FixtureKind))

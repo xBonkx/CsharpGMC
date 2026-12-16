@@ -59,7 +59,7 @@ public sealed class KsActReadLifecycleSourceTests
         var native=properties.IndexOf("var readback=ReadNativeCore",StringComparison.Ordinal);
         var legal=properties.IndexOf("var legalAfter=SqlServerKsContractScope.Read",StringComparison.Ordinal);
         Assert.True(audit>=0 && journal>audit && native>journal && legal>native);
-        Assert.Contains("readback.Identity!=expectedIdentity",properties);
+        Assert.Contains("!readback.Identity.SameNative(expectedIdentity)",properties);
         Assert.Contains("legalAfter.Storage!=expectedStorage",properties);
         Assert.Contains("!afterCharges.UnselectedAmounts.SequenceEqual(beforeCharges.UnselectedAmounts)",properties);
     }

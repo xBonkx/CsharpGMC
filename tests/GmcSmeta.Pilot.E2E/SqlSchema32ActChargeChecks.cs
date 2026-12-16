@@ -2110,6 +2110,67 @@ internal static class SqlSchema32ActChargeChecks
             GroupTransfer=new SqlServerActs.Ks3Transfer("7","1",false) });
         Check(SqlWriteReceipt.IsConfirmed(session,moveBack.Intent,PropsWrite(moveBack)),"Combined move restore failed.");
         GroupApplied(GroupEdit(GroupBasis(linked[0]),SqlServerKsExplicitGroups.GroupOperation.Dissolve,"1",members,session));
+        // Rollback-owned rehearsal of the existing legacy properties dialog
+        // on a manual total + gross-adjusted draft. Never commit its setup.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            void Enter(SqlActPropertiesCommand command)
+            {
+                var ready=SqlWriteExecutor.Prepare(command.Intent,command);
+                Check(SqlWritePreparation.Read(conn,tx,ready.ExecutionScope,ready.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "Adjusted properties rehearsal requires exact admission.");
+            }
+            Enter(Props(propsOriginal,Draft(propsOriginal) with { DsExtra="adjustment setup" }));
+            const long gross=137;
+            const long adjustedManual=1500;
+            using(var setup=new SqlCommand("""
+                UPDATE dbo.acts SET gross_adjustment_cents=@gross,manual_total_cents=@manual,discount_override=1
+                WHERE id=@act AND contract_id=@contract AND signed=0;
+                """,conn,tx))
+            {
+                setup.Parameters.Add("@gross",SqlDbType.BigInt).Value=gross;
+                setup.Parameters.Add("@manual",SqlDbType.BigInt).Value=adjustedManual;
+                setup.Parameters.Add("@act",SqlDbType.BigInt).Value=linked[2];
+                setup.Parameters.Add("@contract",SqlDbType.BigInt).Value=linked[0];
+                setup.ExecuteNonQuery();
+            }
+            var displayedAdjusted=SqlServerActs.ActsOfVersion(conn,linked[0],tx,32).Single(a=>a.Id==linked[2]);
+            SqlActPropertiesCommand.Native ReadAdjusted()=>
+                SqlActPropertiesCommand.ReadNative(conn,tx,linked[0],linked[2],displayedAct:displayedAdjusted);
+            var originalAdjusted=ReadAdjusted();
+            Check(originalAdjusted.Adjusted is not null && originalAdjusted.Identity.GrossAdjustmentCents==gross &&
+                originalAdjusted.Identity.ManualTotalCents==adjustedManual,"Adjusted original was not captured exactly.");
+            var basis=propsOriginal with { Native=originalAdjusted };
+            var editAdjusted=Props(basis,Draft(basis) with { DsExtra="Реквизиты без смены итога" });
+            Enter(editAdjusted);
+            var adjReceipt=editAdjusted.ApplyAndRecord(conn,tx,editAdjusted.Intent);
+            var afterAdjusted=ReadAdjusted();
+            Check(afterAdjusted==originalAdjusted with { DsExtra="Реквизиты без смены итога" },
+                "Adjusted requisites changed the financial basis.");
+            var undoAdjusted=editAdjusted.CreateInverse(session,
+                new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,adjReceipt),Guid.NewGuid());
+            Enter(undoAdjusted);
+            _=undoAdjusted.ApplyAndRecord(conn,tx,undoAdjusted.Intent);
+            Check(ReadAdjusted()==originalAdjusted,"Adjusted requisites Undo changed the financial basis.");
+            var fault=Props(basis,Draft(basis) with { DsExtra="must roll back" });
+            Enter(fault);
+            using(var trigger=new SqlCommand("""
+                CREATE TRIGGER dbo.s1_fixture_adjusted_properties_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.acts SET note=N'changed after journal' WHERE id=
+                """+linked[2].ToString(System.Globalization.CultureInfo.InvariantCulture)+"; END;",conn,tx))
+                trigger.ExecuteNonQuery();
+            var rejected=false;
+            try { _=fault.ApplyAndRecord(conn,tx,fault.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Изменились точные финансовые суммы при сохранении реквизитов КС-2.")
+            { rejected=true; }
+            Check(rejected,"Adjusted properties published a receipt despite a changed protected header.");
+            tx.Rollback();
+        }
         var delayedPropsBasis=PropertiesBasis();
         var delayedProps=Props(delayedPropsBasis,Draft(delayedPropsBasis) with { DsExtra="delayed properties" });
         Pass("s1_schema32_act_properties_preserve_peer_charges_stale_header_combined_group_move");

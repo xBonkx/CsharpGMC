@@ -123,9 +123,9 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     // Only the protected header fields not already covered by ReadBasis.
     // The native witness distinguishes NULL, exact FLOAT and untrimmed text,
     // including the object name used by the existing discount policy.
-    private static string ReadProtectedHeader(SqlConnection conn,SqlTransaction tx,
+    internal static string ReadProtectedHeader(SqlConnection conn,SqlTransaction tx,
         SqlActChargeOriginal.Scope identity,long act,out long? tagId,out ContractBudget budget,
-        CancellationToken token=default)
+        CancellationToken token=default,bool propertiesEdit=false)
     {
         using var cmd=new SqlCommand("""
             SELECT o.name,c.vat_rate,a.rows_exact,a.ds_no,a.ds_date,a.ds_extra,
@@ -176,8 +176,13 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             {
                 SqlWriteBinaryCodec.Text(writer,"act-adjustment-protected-header-v1");
                 for(var column=0;column<headerColumns;column++)
+                {
+                    // The properties writer proves these three fields separately
+                    // against its exact expected and desired native requisites.
+                    if(propertiesEdit && column is >=3 and <=5) continue;
                     SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(
                         reader.IsDBNull(column)?null:reader.GetValue(column)));
+                }
             });
         }
         catch(ArgumentException)

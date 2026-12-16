@@ -2018,7 +2018,7 @@ public partial class ActsEditorView : UserControl
         {
             SetStatus("Загрузка списка КС-3…");
             var basis=await SqlActPropertiesCommand.CaptureOwnedSchema32Async(target.ConnectionString,
-                target.ScopedNonce!,target.ContractId,target.ActId,target.ScopedCursor);
+                target.ScopedNonce!,target.ContractId,target.ActId,target.ScopedCursor,displayedNative:native);
             bool StillCurrent()=>ScopedPropertiesCanSubmit && IsCurrentReadCommand(target) &&
                 ReferenceEquals(native,_scopedInputs?.Properties) && ReferenceEquals(details,_details);
             if(!StillCurrent() || basis.Native!=native)

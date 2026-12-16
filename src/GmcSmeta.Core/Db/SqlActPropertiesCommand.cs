@@ -15,7 +15,10 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind=>FixtureKind;
 
-    internal sealed record Native(SqlActChargeOriginal.Scope Identity,long ActId,string DsNo,string DsDate,string DsExtra);
+    internal sealed record AdjustedEvidence(int LineCount,string Lines,string ProtectedHeader,
+        long? TagId,SqlActAdjustmentCommand.ContractBudget Budget,long Smr,long Transport,long Pnr);
+    internal sealed record Native(SqlActChargeOriginal.Scope Identity,long ActId,string DsNo,string DsDate,string DsExtra,
+        AdjustedEvidence? Adjusted=null);
     internal sealed record Original(Native Native,SqlServerKsContractScope.Scope Scope,string ScopeDigest);
     private readonly Original original;
     private readonly SqlServerActs.ActDraftEdit edit;
@@ -46,12 +49,21 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
             new(new(SqlWriteEntity.Act,n.ActId,"properties_identity"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(h)))
         };
+        if(n.Adjusted is { } adjusted)
+            deps.Add(new(new(SqlWriteEntity.Act,n.ActId,"adjusted_properties_snapshot"),
+                SqlWriteValue.From(SqlActSignatureCommand.Digest(new { Adjusted=adjusted,h.GrossAdjustmentCents }))));
         if(structural)
             deps.Add(new(new(SqlWriteEntity.Agreement,h.AgreementId,"ks3_properties_snapshot"),
                 SqlWriteValue.From(original.ScopeDigest)));
         Intent=new(operation,session,FixtureKind,changes,deps,protocolEpoch:h.Epoch);
         var requests=SqlActChargeCommand.SharedScopeRequests(h,n.ActId)
             .Append(new(new(SqlWriteEntity.Act,n.ActId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive));
+        if(n.Adjusted is not null)
+        {
+            requests=requests.Append(new(new(SqlWriteEntity.Object,h.ObjectId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared));
+            if(n.Adjusted.TagId is long tagId && h.SpecialForm is null)
+                requests=requests.Append(new(new(SqlWriteEntity.Tag,tagId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared));
+        }
         if(structural)
             requests=requests
                 .Append(new(new(SqlWriteEntity.Agreement,h.AgreementId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive))
@@ -73,14 +85,41 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
     }
 
     internal static Native ReadNative(SqlConnection conn,SqlTransaction tx,long contract,long act,
-        CancellationToken token=default) =>
-        ReadNativeCore(conn,tx,contract,act,token,false,out _);
+        CancellationToken token=default,SqlServerActs.ActInfo? displayedAct=null)
+    {
+        if(displayedAct is not null && (displayedAct.Id!=act || displayedAct.ContractId!=contract || displayedAct.Signed))
+            throw new SqlWriteDependencyException("Изменился исходный акт для реквизитов.");
+        var adjusted=displayedAct is not null && (displayedAct.ManualTotalCents>=0 || displayedAct.GrossAdjustmentCents!=0);
+        var result=ReadNativeCore(conn,tx,contract,act,token,false,out _,adjusted,displayedAct?.GrossAdjustmentCents??0);
+        if(adjusted && (result.Adjusted!.LineCount!=displayedAct!.Lines ||
+            result.Identity.ManualTotalCents!=displayedAct.ManualTotalCents))
+            throw new SqlWriteDependencyException("Изменились строки или ручной итог отображённого КС-2.");
+        return result;
+    }
 
     private static Native ReadNativeCore(SqlConnection conn,SqlTransaction tx,long contract,long act,
-        CancellationToken token,bool captureAmounts,out SqlActChargeOriginal header)
+        CancellationToken token,bool captureAmounts,out SqlActChargeOriginal header,bool adjusted=false,long gross=0)
     {
         header=SqlActChargeOriginal.ReadGroup(conn,tx,contract,act,[SqlActChargeField.Pnr],token,
-            requireUnstaged:true,captureUnselected:captureAmounts).Single();
+            requireUnstaged:true,captureUnselected:captureAmounts || adjusted,allowSpecialForms:adjusted,
+            captureNativeLineCount:adjusted,expectedGrossAdjustmentCents:gross,allowAdjustedSpecialForms:adjusted).Single();
+        AdjustedEvidence? evidence=null;
+        if(adjusted)
+        {
+            if((gross==0 && header.Identity.ManualTotalCents<0) || header.NativeLineCount is not int count)
+                throw new SqlWriteDependencyException("Нет точной корректировки итоговой суммы КС-2.");
+            long Bits(SqlWriteValue value)=>value.Value is double amount && double.IsFinite(amount) && amount is >=0 and <=1e12
+                ? BitConverter.DoubleToInt64Bits(amount)
+                : throw new SqlWriteDependencyException("Нет точных финансовых реквизитов КС-2.");
+            var fields=SqlActChargeOriginal.UnselectedFields([SqlActChargeField.Pnr]);
+            var protectedHeader=SqlActAdjustmentCommand.ReadProtectedHeader(conn,tx,header.Identity,act,
+                out var tag,out var budget,token,propertiesEdit:true);
+            evidence=new(count,SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,count,token),
+                protectedHeader,tag,budget,Bits(header.UnselectedAmounts[Array.IndexOf(fields,SqlActChargeField.Smr)]),
+                Bits(header.UnselectedAmounts[Array.IndexOf(fields,SqlActChargeField.Transport)]),Bits(header.Value));
+        }
+        else if(header.Identity.ManualTotalCents>=0)
+            throw new SqlWriteDependencyException("Для ручного итога КС-2 требуется точный исходный снимок.");
         using var cmd=new SqlCommand("SELECT ds_no,ds_date,ds_extra FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0",conn,tx);
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contract;
@@ -88,7 +127,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!reader.Read() || Enumerable.Range(0,3).Any(reader.IsDBNull))
             throw new SqlWriteDependencyException("Нет точных исходных реквизитов КС-2.");
-        var result=new Native(header.Identity,act,reader.GetString(0),reader.GetString(1),reader.GetString(2));
+        var result=new Native(header.Identity,act,reader.GetString(0),reader.GetString(1),reader.GetString(2),evidence);
         if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Неоднозначные реквизиты КС-2.");
         return result;
     }
@@ -98,11 +137,12 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         scope.Storage,scope.Opening,scope.InitialCosts,Optional=scope.OptionalDeductionsActIds.OrderBy(x=>x) });
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contract,long act,
-        SqlWriteFeedCursor? displayed=null,CancellationToken token=default)=>
+        SqlWriteFeedCursor? displayed=null,CancellationToken token=default,Native? displayedNative=null)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
-            var native=ReadNative(conn,tx,contract,act,ct);
+            var native=ReadNativeCore(conn,tx,contract,act,ct,false,out _,
+                displayedNative?.Adjusted is not null,displayedNative?.Identity.GrossAdjustmentCents??0);
             var legal=SqlServerKsContractScope.Read(conn,contract,32,ct,tx,requireOverview:true);
             if(legal.LegalAgreementId!=native.Identity.AgreementId || legal.Storage is null ||
                 !legal.Acts.Any(a=>a.Id==act && a.ContractId==contract))
@@ -166,8 +206,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var n=original.Native;
         var h=n.Identity;
-        var current=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var beforeCharges);
-        if(current!=n) throw new SqlWriteDependencyException("Реквизиты КС-2 изменились.");
+        var current=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var beforeCharges,n.Adjusted is not null,h.GrossAdjustmentCents);
+        if(current!=n || !current.Identity.SameNative(h)) throw new SqlWriteDependencyException("Реквизиты КС-2 изменились.");
         SqlServerKsContractScope.Scope? legal=null;
         SqlServerKsExplicitGroups.DraftTransferPlan? groupPlan=null;
         if(structural)
@@ -197,8 +237,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         var receipt=new SqlWriteReceipt(intent,
             intent.Changes.Select(ch=>new SqlWriteAppliedChange(ch.Target,ch.Expected,ch.Desired)));
         if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
-        var readback=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var afterCharges);
-        if(!afterCharges.Value.Equals(beforeCharges.Value) ||
+        var readback=ReadNativeCore(conn,tx,h.ContractId,n.ActId,default,true,out var afterCharges,n.Adjusted is not null,h.GrossAdjustmentCents);
+        if(readback.Adjusted!=n.Adjusted || !afterCharges.Value.Equals(beforeCharges.Value) ||
             !afterCharges.UnselectedAmounts.SequenceEqual(beforeCharges.UnselectedAmounts))
             throw new SqlWriteDependencyException("Изменились точные финансовые суммы при сохранении реквизитов КС-2.");
         var after=SqlServerActs.ReadDetails(conn,n.ActId,transaction:tx,rehearsalSchema:32);
@@ -210,7 +250,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
             expectedIdentity=expectedIdentity with { ExplicitGroup=readback.Identity.ExplicitGroup,
                 GroupFingerprint=readback.Identity.GroupFingerprint };
         if(readback.DsNo!=edit.DsNo || readback.DsDate!=edit.DsDate || readback.DsExtra!=edit.DsExtra ||
-            readback.Identity!=expectedIdentity)
+            !readback.Identity.SameNative(expectedIdentity))
             throw new InvalidDataException("Точные реквизиты КС-2 не подтверждены.");
         if(legal is not null)
         {
