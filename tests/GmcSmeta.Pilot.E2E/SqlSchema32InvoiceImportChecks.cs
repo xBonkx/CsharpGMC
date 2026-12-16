@@ -309,6 +309,24 @@ internal static class SqlSchema32InvoiceImportChecks
                 Check(ids.All(id=>Equals(Original(id,SqlProcurementField.InvoiceRef).Value.Value,"")) &&
                     Equals(Original(first,SqlProcurementField.Note).Value.Value,"fixture peer invoice note"),
                     "Own inverse did not preserve the later peer note.");
+                // A full Excel row can also carry a matching manual note on
+                // a READY target. It must not be rewritten or owned by Undo.
+                var fullRows=new[]{seed.Rows[0] with { PositionId=null,Note="fixture peer invoice note" },seed.Rows[1]};
+                var fullPreview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,fullRows,seed.Cursor,default));
+                Check(fullPreview.Decisions.All(d=>d.State=="READY"),"Expected READY full Excel rows.");
+                var full=Prepare(fullPreview);
+                var fullSaved=Confirm(full);
+                Check(fullSaved.Receipt?.Changes.Count==2 &&
+                    ids.All(id=>Equals(Original(id,SqlProcurementField.InvoiceRef).Value.Value,
+                        seed.Rows.Single(r=>r.PositionId==id).InvoiceRef)) &&
+                    Equals(Original(first,SqlProcurementField.Note).Value.Value,"fixture peer invoice note"),
+                    "Full Excel import wrote a matching manual note or lost an invoice.");
+                var fullUndo=full.CreateInverse(session,fullSaved,Guid.NewGuid());
+                var fullUndone=Confirm(fullUndo);
+                Check(fullUndone.Receipt?.Changes.Count==2 &&
+                    ids.All(id=>Equals(Original(id,SqlProcurementField.InvoiceRef).Value.Value,"")) &&
+                    Equals(Original(first,SqlProcurementField.Note).Value.Value,"fixture peer invoice note"),
+                    "Full Excel own inverse did not preserve the matching note.");
                 var redo=undo.CreateInverse(session,undone,Guid.NewGuid());
                 Check(redo.Kind==kind,"Invoice redo escaped its adapter kind.");
                 Enable(false);
