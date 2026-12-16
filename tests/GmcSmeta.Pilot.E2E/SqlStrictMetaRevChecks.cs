@@ -3,6 +3,47 @@ using Microsoft.Data.SqlClient;
 
 internal static class SqlStrictMetaRevChecks
 {
+    // Packaged control: deliberately attempt a read only, never disable the guard.
+    // The control report is separate from application defects.
+    internal static int RunPackagedControl()
+    {
+        var cs = Environment.GetEnvironmentVariable("GMC_S1_STRICT_CHECK_CS") ?? throw new InvalidOperationException("Explicit fixture required");
+        var nonce = Environment.GetEnvironmentVariable("GMC_S1_STRICT_CHECK_NONCE") ?? "";
+        var output = Environment.GetEnvironmentVariable("GMC_S01_SQL_EVIDENCE")
+            ?? throw new InvalidOperationException("Explicit evidence path required.");
+        using var guard = SqlStrictMetaRevGuard.BeginOwned(cs, nonce);
+        var failure = "";
+        var caught = false;
+        int enabled = 0;
+        try
+        {
+            using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
+            using var tx = conn.BeginTransaction();
+            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+            using var schema = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=N'schema_version'", conn, tx);
+            if (!Equals(schema.ExecuteScalar(), "32")) throw new InvalidOperationException("Unexpected schema");
+            using var registry = new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1", conn, tx);
+            enabled = (int)registry.ExecuteScalar()!;
+            if (enabled != SqlWriteProtocolAdmission.Fixture32Kinds.Count() + 2)
+                throw new InvalidOperationException("Full diagnostic adapter registry is not enabled");
+            using var blockedRead = new SqlCommand("SELECT [value] FROM dbo.meta WHERE [key]=N'rev'", conn, tx);
+            try { blockedRead.ExecuteScalar(); }
+            catch (InvalidOperationException ex) when (ex.Message.StartsWith(SqlStrictMetaRevGuard.Error, StringComparison.Ordinal))
+            { caught = true; }
+            if (!caught) throw new InvalidOperationException("Guard did not stop deliberate revision read");
+            tx.Rollback();
+        }
+        catch (Exception ex) { failure = ex.GetType().Name + ": " + ex.Message; }
+        var blocked = File.Exists(guard.ReportPath) ? File.ReadLines(guard.ReportPath).Count() : 0;
+        var pass = caught && blocked == 1 && failure.Length == 0;
+        File.WriteAllText(output, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Status = pass ? "PASS" : "FAIL", Failure = failure, Blocked = blocked,
+            StrictReportPath = guard.ReportPath, EnabledAdapters = enabled
+        }));
+        return pass ? 0 : 1;
+    }
+
     internal static int Run()
     {
         var cs = Environment.GetEnvironmentVariable("GMC_S1_STRICT_CHECK_CS") ?? throw new InvalidOperationException("Explicit fixture required");
