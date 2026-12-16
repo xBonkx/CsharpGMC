@@ -58,6 +58,24 @@ public partial class EstimateView
             after, "Перемещение раздела", revealSection: true, allowFollowupSteps: true);
     }
 
+    private async Task ApplyScopedSiblingSectionPlacementAsync(ScopedSectionContext context,
+        long? parentId, long? afterId)
+    {
+        if (!ScopedSectionContextCurrent(context, reorder: true)) return;
+        try
+        {
+            var original = SqlSectionOrderOriginal.FromDisplayed(context.Identity, context.Snapshot);
+            var order = SqlSectionOrderOriginal.PlanSiblingPlacement(original.Entries,
+                context.Row.Source.SystemId, parentId, afterId);
+            var command = SqlSectionOrderCommand.CreateOwnedSchema32(context.Nonce, original,
+                Guid.NewGuid(), context.Owner, Guid.NewGuid(), order);
+            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            if (!ScopedSectionContextCurrent(context, reorder: true)) return;
+            await SubmitScopedEstimateAsync(prepared, "Перестановка", "order", context.Row.Name);
+        }
+        catch (Exception ex) { SetStatus(ex.Message, true); }
+    }
+
     private void QueueSectionJumpFromPicker()
     {
         if (EstimateGrid.SelectedItem is not EditableEstimateRow { IsSystem: true } row ||

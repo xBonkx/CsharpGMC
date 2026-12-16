@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -24,6 +25,55 @@ public sealed class SqlScopedOrderTests
         // Renumbering native gaps without changing visible siblings is harmless
         // at capture, but the new exact order values are fenced by the command.
         Assert.True(SqlSectionOrderOriginal.MatchesDisplayedTree(Tree().Select(x=>x with { Order=x.Order+100 }).ToArray(), displayed));
+    }
+
+    [Fact]
+    public void SiblingPlacementKeepsLinkedNativeParentsAndRefusesForeignAnchors()
+    {
+        var tree = Tree().Select(e => e with { StageSource = e.Id + 100 }).ToArray();
+        Assert.Equal(new long[] { 13,10,11,12 },
+            SqlSectionOrderOriginal.PlanSiblingPlacement(tree, 10, null, 13));
+        Assert.Equal(new long[] { 10,12,11,13 },
+            SqlSectionOrderOriginal.PlanSiblingPlacement(tree, 12, 10, null));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlSectionOrderOriginal.PlanSiblingPlacement(tree, 11, 13, null));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlSectionOrderOriginal.PlanSiblingPlacement(tree, 13, null, 11));
+    }
+
+    [Fact]
+    public void LargeLinkedEstimatePreparesOnlyExactNativeSectionChanges()
+    {
+        const int contract = 42;
+        var count = EstimateDragPlan.MaxPositions + 1;
+        var identity = new SqlSectionIdentity(contract, 8, Guid.NewGuid(), "", "kp", 5, 6, null,
+            "", "0000000000000001", "", null, false, true, StageOf: 41, ParentKind: "main");
+        var first = new EstimateRow(RowKind.System, 0, 0, 0, false, "", "First", "",
+            0, 0, 0, null, false, "") { SystemId = 10 };
+        var second = first with { SystemId = 13, SortKey = count + 1, Name = "Second" };
+        var positions = Enumerable.Range(1, count).Select(i => first with
+        { Kind = RowKind.Position, Id = i, SortKey = i }).ToArray();
+        var rows = new[] { first }.Concat(positions).Append(second).ToArray();
+        var document = new EstimateDocument(contract, "", "", "", "", "", 22, false, false,
+            "", 2, count, rows, positions, new(contract, "kp", "", 22, 0, 0, 0, 0, 0, count))
+        {
+            PrintManualNumbering = true,
+            NativeSectionOrders = new Dictionary<int, int?> { [10] = 7, [13] = 30 },
+            NativeSectionSources = new Dictionary<int, long?> { [10] = 110, [13] = 113 }
+        };
+        Assert.Null(EstimateMovePreview.TryCreateSection(document, 13, null, null, false, out _));
+
+        var original = SqlSectionOrderOriginal.FromDisplayed(identity, document);
+        var order = SqlSectionOrderOriginal.PlanSiblingPlacement(original.Entries, 13, null, null);
+        var command = SqlSectionOrderCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"), original,
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), order);
+        Assert.Equal(new long[] { 13, 10 }, order);
+        Assert.Equal(2, command.Intent.Changes.Count);
+        Assert.All(command.Intent.Changes, change =>
+        {
+            Assert.Equal(SqlWriteEntity.System, change.Target.Entity);
+            Assert.Equal("order", change.Target.Field);
+        });
     }
 
     [Fact]

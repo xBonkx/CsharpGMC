@@ -101,6 +101,22 @@ internal sealed class SqlSectionOrderOriginal
         return ids;
     }
 
+    // Same-parent placement depends only on the exact native section tree.
+    // Position order/membership is neither an input nor a write target.
+    internal static IReadOnlyList<long> PlanSiblingPlacement(IReadOnlyList<Entry> entries,
+        long sectionId, long? parentId, long? afterId)
+    {
+        RequireTree(entries);
+        if (!entries.Any(e => e.Id == sectionId && e.ParentId == parentId) ||
+            afterId is long anchor && !entries.Any(e => e.Id == anchor && e.ParentId == parentId))
+            throw new SqlWriteDependencyException("Exact sibling section destination required.");
+        var sections = entries.Select(e => new EstimateDragPlan.Section(e.Id, e.ParentId, e.Order, "")).ToArray();
+        var result = parentId is long parent
+            ? EstimateDragPlan.PlaceSubsection(sections, sectionId, parent, afterId)
+            : EstimateDragPlan.PlaceGroup(sections, sectionId, afterId);
+        return result.Assignments.Select(e => e.Id).ToArray();
+    }
+
     internal static Task<SqlSectionOrderOriginal> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,
         CancellationToken token=default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
             (conn,tx,ct)=>Read(conn,tx,contractId,ct),token);
