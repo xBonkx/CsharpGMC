@@ -16,6 +16,9 @@ for ($path = Get-Item -LiteralPath $PSScriptRoot; $null -ne $path; $path = $path
     if (($path.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Redirected test installation is forbidden' }
 }
 function Assert-Fixture($f) {
+    if ($f.FixtureProfile -cne 'strict-full-v1') {
+        throw 'Старая тестовая база не подходит. Распакуйте новый архив в новую папку; прежние данные не изменяются.'
+    }
     if ($f.Instance -cnotmatch '^GmcSqlConcur_[0-9a-f]{8}$' -or
         $f.Nonce -cnotmatch '^[0-9a-f]{32}$' -or $f.Nonce -ceq ('0' * 32) -or
         $f.Epoch -cnotmatch '^[0-9a-f]{32}$' -or $f.Epoch -ceq ('0' * 32) -or
@@ -151,6 +154,45 @@ if ($AutoTests) {
     try {
     $writeUncertain = Test-Path -LiteralPath $dirtyPath
     if ($writeUncertain) { Write-Warning 'Previous writer outcome uncertain. Read-only WPF checks only; inspect auto-writer-pending.json before any further writes.' }
+    # A deliberate read-only blocked call proves that an empty application
+    # report really means no observed calls, not an inactive detector.
+    $controlOutput = Join-Path $runRoot '00-guard-control'
+    New-Item -ItemType Directory -Path $controlOutput | Out-Null
+    $controlResult = 'FAIL'; $controlDetail = ''; $controlBlocked = $null; $controlReport = ''; $process = $null
+    try {
+        $start = New-TestProcess $sqlExe '--s01-strict-guard-control'
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.EnvironmentVariables['GMC_S1_STRICT_CHECK_CS'] = "Data Source=(localdb)\$($fixture.Instance);Initial Catalog=$($fixture.Database);Integrated Security=True;Encrypt=False;Pooling=False"
+        $start.EnvironmentVariables['GMC_S1_STRICT_CHECK_NONCE'] = [string]$fixture.Nonce
+        $controlEvidence = Join-Path $controlOutput 'sql-check.json'
+        $start.EnvironmentVariables['GMC_S01_SQL_EVIDENCE'] = $controlEvidence
+        $process = [Diagnostics.Process]::Start($start)
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit(60000)) { $process.Kill(); $process.WaitForExit(); throw 'Read-only guard control timed out' }
+        $stdout.GetAwaiter().GetResult() | Set-Content -LiteralPath (Join-Path $controlOutput 'stdout.log') -Encoding UTF8
+        $stderr.GetAwaiter().GetResult() | Set-Content -LiteralPath (Join-Path $controlOutput 'stderr.log') -Encoding UTF8
+        $ev = Get-Content -LiteralPath $controlEvidence -Raw -Encoding UTF8 | ConvertFrom-Json
+        $controlBlocked = $ev.Blocked; $controlReport = $ev.StrictReportPath; $controlDetail = $ev.Failure
+        if ($process.ExitCode -eq 0 -and $ev.Status -ceq 'PASS' -and $controlBlocked -eq 1 -and $ev.EnabledAdapters -gt 1) {
+            $controlResult = 'PASS'
+            $controlDetail = ('Expected block; enabled adapters: ' + $ev.EnabledAdapters)
+        }
+    } catch { $controlDetail = $_.Exception.Message }
+    finally { if ($process) { $process.Dispose() } }
+    $rows += [pscustomobject]@{ Case='00-guard-control'; Result=$controlResult; Blocked=$controlBlocked; Detail=$controlDetail; StrictReport=$controlReport; Evidence=$controlOutput }
+    Write-Host "$controlResult 00-guard-control"
+    if ($controlResult -ne 'PASS') {
+        $rows | Export-Csv -LiteralPath (Join-Path $runRoot 'auto-tests.csv') -NoTypeInformation -Encoding UTF8
+        [pscustomobject]@{ Scenario='Functional checks'; Coverage='NOT_RUN_CONTROL_FAILED'; Cases=0 } |
+            Export-Csv -LiteralPath (Join-Path $runRoot 'coverage.csv') -NoTypeInformation -Encoding UTF8
+        & $PSCommandPath -Report
+        Write-Host ('Automatic test report: ' + $runRoot)
+        Invoke-Item -LiteralPath $runRoot -ErrorAction SilentlyContinue
+        exit 1
+    }
+
     foreach ($document in @(0,1)) {
         foreach ($tab in @('Estimate','Materials','Summary','Totals')) {
             $case = 'doc' + ($document + 1) + '-' + $tab
@@ -259,6 +301,8 @@ if ($AutoTests) {
         }
     }
     $coverage = @(
+        [pscustomobject]@{ Scenario='Positive guard control (1 intentional block; not an app error)'; Coverage='AUTOMATED'; Cases=1 },
+        [pscustomobject]@{ Scenario='All registered owned writers enabled (manual access, not automatic acceptance)'; Coverage='AVAILABLE_FOR_DIAGNOSTICS'; Cases=0 },
         [pscustomobject]@{ Scenario='Estimate / Materials / Summary / Totals WPF read'; Coverage='AUTOMATED'; Cases=8 },
         [pscustomobject]@{ Scenario='Estimate / Materials / Summary / Totals SQL read'; Coverage='AUTOMATED'; Cases=8 },
         [pscustomobject]@{ Scenario='Note save / stale peer rejection / receipt Undo / Redo / exact restore (Core, not UI)'; Coverage='AUTOMATED'; Cases=2 }
@@ -270,6 +314,7 @@ if ($AutoTests) {
     $rows | Export-Csv -LiteralPath (Join-Path $runRoot 'auto-tests.csv') -NoTypeInformation -Encoding UTF8
     & $PSCommandPath -Report
     Write-Host ('Automatic test report: ' + $runRoot)
+    Invoke-Item -LiteralPath $runRoot -ErrorAction SilentlyContinue
     if (@($rows | Where-Object Result -ne 'PASS').Count -ne 0) { exit 1 }
     return
     } finally { $autoLock.Dispose() }
