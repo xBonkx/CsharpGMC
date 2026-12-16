@@ -94,7 +94,16 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("reader.NextResult()!=(positional||specialGraph||captureRestMoney)",quantity);
         Assert.Contains("double? stored=positional ? reader.GetDouble(0) : null;",quantity);
         Assert.Contains("if(stored is double nativeSmr)",quantity);
-        Assert.Contains("(original.Header.Identity.SmrMode==\"pos\" || original.LinkedExtraEvidence is not null)",quantity);
+        Assert.Contains("(original.Header.Identity.SmrMode==\"pos\" || original.LinkedExtraEvidence is not null ||",quantity);
+        Assert.Contains("original.FullFormulaScope && original.Header.Identity.GrossAdjustmentCents!=0);",quantity);
+        Assert.Contains("(!fullFormulaScope || header.Identity.SpecialForm is null ||",quantity);
+        Assert.Contains("header.Identity.SmrBySystem || header.Identity.ManualTotalCents!=-1",quantity);
+        Assert.Contains("plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true",quantity);
+        var scoped=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        Assert.Contains("var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!=\"pos\" && hasExistingExtra",scoped);
+        Assert.Contains("expectedGrossAdjustmentCents:details.SmrMode==\"pos\" || adjustedExtraGraph ? grossAdjustment : 0L",scoped);
+        Assert.Contains("if(graph is {Rows.Length:>0} && charges.Count>0 && !adjustedExtraGraph)",scoped);
+        Assert.Contains("_scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L}",scoped);
         Assert.Contains("!(positional && fullFormulaScope)",quantity);
         Assert.Contains("SELECT COUNT_BIG(*) FROM dbo.act_lines nl WHERE nl.act_id=a.id",quantity);
         Assert.Contains("SqlInteger.ReadInt64(reader,4)!=rows.Count(row=>row.Quantity.Value is not null)+extras.Count",quantity);
