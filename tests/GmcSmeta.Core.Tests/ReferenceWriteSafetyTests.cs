@@ -182,16 +182,16 @@ public sealed class ReferenceWriteSafetyTests
         var ui = Source("GmcSmeta.App/WorkspaceReferenceWindows.cs");
         ui = ui[ui.IndexOf("public sealed class TagsWindow",StringComparison.Ordinal)..];
         Assert.Contains("SqlTagUpdateCommand.CaptureOwnedSchema32Async",ui);
-        var load=ui[ui.IndexOf("private async Task LoadCoreAsync",StringComparison.Ordinal)..
+        var tagLoad=ui[ui.IndexOf("private async Task LoadCoreAsync",StringComparison.Ordinal)..
             ui.IndexOf("private void PublishTagRows",StringComparison.Ordinal)];
-        var floor=load.IndexOf("var floor = RequireTagReadFloor();",StringComparison.Ordinal);
-        var read=load.IndexOf("CaptureOwnedSchema32Async(_connectionString, nonce, token, floor)",StringComparison.Ordinal);
-        var guard=load.IndexOf("!scoped.Cursor.IsCompletedContinuationOf(RequireTagReadFloor())",StringComparison.Ordinal);
-        var publish=load.IndexOf("PublishTagRows(scoped.Rows",StringComparison.Ordinal);
-        var observe=load.IndexOf("_scopedObservedCursor = scoped.Cursor;",StringComparison.Ordinal);
-        Assert.True(floor>=0 && read>floor && guard>read && publish>guard && observe>publish);
-        Assert.Contains("!scoped.Cursor.IsCompletedContinuationOf(floor)",load);
-        Assert.DoesNotContain("_scopedObservedCursor = null",load);
+        var tagFloor=tagLoad.IndexOf("var floor = RequireTagReadFloor();",StringComparison.Ordinal);
+        var tagRead=tagLoad.IndexOf("CaptureOwnedSchema32Async(_connectionString, nonce, token, floor)",StringComparison.Ordinal);
+        var tagGuard=tagLoad.IndexOf("!scoped.Cursor.IsCompletedContinuationOf(RequireTagReadFloor())",StringComparison.Ordinal);
+        var tagPublish=tagLoad.IndexOf("PublishTagRows(scoped.Rows",StringComparison.Ordinal);
+        var tagObserve=tagLoad.IndexOf("_scopedObservedCursor = scoped.Cursor;",StringComparison.Ordinal);
+        Assert.True(tagFloor>=0 && tagRead>tagFloor && tagGuard>tagRead && tagPublish>tagGuard && tagObserve>tagPublish);
+        Assert.Contains("!scoped.Cursor.IsCompletedContinuationOf(floor)",tagLoad);
+        Assert.DoesNotContain("_scopedObservedCursor = null",tagLoad);
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(retained, live)",ui);
         Assert.Contains("var live = _liveTagCursor?.Invoke();",ui);
         Assert.Contains("_scopedObservedCursor = displayed;",ui);
