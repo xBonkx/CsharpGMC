@@ -77,7 +77,7 @@ internal static class SqlTotalsArticlePolicy
 
 /// <summary>Exact nine small SQL-native values and editability, captured with document identity.
 /// Not a document total or the transport calculator (which also owns its note).</summary>
-public sealed class SqlTotalsArticleOriginal
+public sealed partial class SqlTotalsArticleOriginal
 {
     public long ContractId { get; }
     public long ObjectId { get; }
@@ -477,7 +477,7 @@ public sealed class SqlTotalsArticleOriginal
 /// <summary>Single or explicit atomic direct article edit, with one guarded
 /// update and exact receipt. A change to another article or position is not
 /// an expected-value dependency. Existing legacy writers are not switched.</summary>
-public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
+public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
 {
     public const string CommandKind = "totals_internal_articles";
     public const string HistoryKind = "totals_internal_articles_history";
@@ -495,10 +495,11 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         original.SameIdentity(observed);
 
     private SqlTotalsArticleCommand(SqlTotalsArticleOriginal original, SqlWriteIntent intent, string? fixtureNonce = null,
-        bool stageTransportPart = false)
+        bool stageTransportPart = false, bool parentArticlePart = false)
     {
         FixtureNonce = fixtureNonce;
         this.stageTransportPart = stageTransportPart;
+        this.parentArticlePart = parentArticlePart;
         this.original = original;
         Intent = intent;
         // Legal lifecycle already takes the same Agreement Membership /
@@ -563,7 +564,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     private static SqlTotalsArticleCommand CreateTransportCore(string nonce, SqlTotalsArticleOriginal original,
         Guid operationId, Guid session, decimal? cost, decimal customer, string calculationNote,
         IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, Guid atomicGroupId,
-        bool preserveCalculationNote, bool stageTransportPart)
+        bool preserveCalculationNote, bool stageTransportPart, bool parentArticlePart = false)
     {
         ArgumentNullException.ThrowIfNull(original);
         ArgumentNullException.ThrowIfNull(calculationNote);
@@ -583,10 +584,11 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             desiredCost = beforeCost;
         if (customer == (beforeSale.Value is double rawSale ? Convert.ToDecimal(rawSale) : 0m))
             desiredSale = beforeSale;
-        if (stageTransportPart)
+        if (stageTransportPart || parentArticlePart)
         {
-            if (beforeSale.Equals(desiredSale) || !original.CanUseStageMoneyArticle(saleArticle))
-                throw new SqlWriteDependencyException("Изменение транспорта этапа требует независимого денежного режима.");
+            if (beforeSale.Equals(desiredSale) || !(stageTransportPart
+                ? original.CanUseStageMoneyArticle(saleArticle) : original.CanUseParentMoneyArticle(saleArticle)))
+                throw new SqlWriteDependencyException("Изменение транспорта требует допустимого денежного режима группы этапов.");
             original.RequireEditable([costArticle]);
         }
         else if (!beforeSale.Equals(desiredSale)) original.RequireEditable([saleArticle]);
@@ -602,15 +604,16 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             [new(original.Target(costArticle), beforeCost, desiredCost),
              new(original.Target(saleArticle), beforeSale, desiredSale),
              new(original.TransportNoteTarget, note, desiredNote)],
-            dependencies, atomicGroupId, original.ProtocolEpoch), nonce, stageTransportPart);
+            dependencies, atomicGroupId, original.ProtocolEpoch), nonce, stageTransportPart, parentArticlePart);
     }
 
     // Only the combined receipt supplies the exact native inverse.
     internal SqlTotalsArticleCommand CreateStageTransportInverse(SqlTotalsArticleOriginal current, SqlWriteIntent inverse)
     {
-        if (!stageTransportPart || !original.SameIdentity(current) ||
-            !current.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount))
-            throw new InvalidOperationException("Нет обратимого подтверждённого транспорта этапа.");
+        if ((!stageTransportPart && !parentArticlePart) || !original.SameIdentity(current) ||
+            !(stageTransportPart ? current.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount) :
+                current.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount)))
+            throw new InvalidOperationException("Нет обратимого подтверждённого транспорта группы этапов.");
         var cost = current.Target(SqlTotalsArticle.TransportCost);
         var sale = current.Target(SqlTotalsArticle.TransportAmount);
         var note = current.TransportNoteTarget;
@@ -622,7 +625,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             throw new InvalidOperationException("Нет точных исходных значений транспорта этапа.");
         return new(current, new(inverse.OperationId, inverse.ClientSessionId, FixtureKind, changes,
             current.Dependencies([SqlTotalsArticle.TransportCost, SqlTotalsArticle.TransportAmount]),
-            inverse.AtomicGroupId, current.ProtocolEpoch), FixtureNonce, stageTransportPart: true);
+            inverse.AtomicGroupId, current.ProtocolEpoch), FixtureNonce, stageTransportPart, parentArticlePart);
     }
 
     private static SqlTotalsArticleCommand CreateCore(SqlTotalsArticleOriginal original, Guid operationId, Guid session,
@@ -646,6 +649,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     public SqlTotalsArticleCommand CreateInverse(Guid ownerSession, SqlWriteExecutionResult result, Guid operationId)
     {
         if (stageTransportPart) throw new InvalidOperationException("Транспорт этапа отменяется только общей операцией.");
+        if (parentArticlePart) throw new InvalidOperationException("Статья полного КП отменяется только общей операцией.");
         var inverse = SqlWriteUndoStep.FromConfirmed(ownerSession, Intent, result).CreateInverse(operationId,
             FixtureNonce is not null ? FixtureKind : Intent.Kind is ClientKind or ClientHistoryKind ? ClientHistoryKind : HistoryKind);
         // Undo/redo restores confirmed native values; it never recalculates
@@ -707,6 +711,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     {
         if (stageTransportPart)
             throw new InvalidOperationException("Транспорт этапа требует атомарного пересчёта полного КП.");
+        if (parentArticlePart) throw new InvalidOperationException("Статья полного КП требует атомарного пересчёта этапов.");
         return ApplyCore(conn, tx, intent, out _);
     }
 
@@ -723,10 +728,11 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         postimage = null;
         RequireIntent(intent);
         var note = intent.Changes.SingleOrDefault(change => change.Target == original.TransportNoteTarget);
+        var readNote = note is not null || parentArticlePart;
         var current = SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId,
-            schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null,
+            schema32Fixture: FixtureNonce is not null, includeTransportNote: readNote,
             legalDocument: original.LegalOwner is not null && !original.ExtendedOwner, stageGroup: original.ExtendedOwner,
-            requireStageTransportKind: stageTransportPart);
+            requireStageTransportKind: stageTransportPart || parentArticlePart);
         if (!original.SameIdentity(current)) throw new SqlWriteDependencyException("Totals document identity changed.");
         SqlWriteConflict? conflict = null;
         var conflicts = 0;
@@ -741,6 +747,17 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             if (!transportGroup || !current.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount))
                 throw new SqlWriteDependencyException("Денежный режим транспорта этапа изменился.");
             current.RequireEditable([SqlTotalsArticle.TransportCost]);
+        }
+        else if (parentArticlePart)
+        {
+            if (transportGroup)
+            {
+                if (!current.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount))
+                    throw new SqlWriteDependencyException("Денежный режим полного КП изменился.");
+                current.RequireEditable([SqlTotalsArticle.TransportCost]);
+            }
+            else if (note is not null || articles.Length != 1 || !current.CanUseParentMoneyArticle(articles[0]))
+                throw new SqlWriteDependencyException("Денежный режим полного КП изменился.");
         }
         else
             current.RequireEditable(transportGroup
@@ -798,7 +815,10 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         }
         RequireSupplierBasis();
         if (noChange)
+        {
+            if (parentArticlePart) postimage = ReadStageTransportPostimage(conn, tx);
             return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        }
 
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 30 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.ContractId;
@@ -872,7 +892,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             string.Join(",", audit) + "; IF @@ROWCOUNT<>" + audit.Count.ToString(CultureInfo.InvariantCulture) +
             " THROW 51007,'Totals audit incomplete',1; SELECT " + string.Join(",", actualColumns) + ",locked_before,mode_before" + noteSelect +
             ",a.discount_before" + discountSelect + protectedNote + " FROM @actual a JOIN dbo.contracts c ON c.id=@id;" +
-            SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, note is not null,
+            SqlTotalsArticleOriginal.ReadSql(FixtureNonce is not null, readNote,
                 original.LegalOwner is not null && !original.ExtendedOwner, original.ExtendedOwner) +
             (verifyActs ? SqlContractDiscountCommand.RatesSql(includeArticleDetails: verifyActDetails) : "") +
             (verifyStorage ? LegalStorageSql(lockForWrite: false) : "");
@@ -896,7 +916,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         // OUTPUT reflects the UPDATE, not later writes by contract or audit triggers.
         // Reuse the same bounded eligibility/identity projection after all DML.
         var final = SqlTotalsArticleOriginal.ReadCurrentResult(reader, original.ContractId, default,
-            schema32Fixture: FixtureNonce is not null, includeTransportNote: note is not null,
+            schema32Fixture: FixtureNonce is not null, includeTransportNote: readNote,
             legalDocument: original.LegalOwner is not null && !original.ExtendedOwner, stageGroup: original.ExtendedOwner);
         if (verifyActs)
         {
@@ -935,7 +955,7 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
         reader.Close();
         // The group route performs the same second supplier verification
         // after its parent UPDATE and journal, not once here and again later.
-        if (stageTransportPart) postimage = new(final, discountAfter);
+        if (stageTransportPart || parentArticlePart) postimage = new(final, discountAfter);
         else RequireSupplierBasis();
         return new(intent, actualNote is null ? actual : actual.Append(actualNote));
 
@@ -965,7 +985,8 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
     internal StageTransportPostimage ReadStageTransportPostimage(SqlConnection conn, SqlTransaction tx,
         CancellationToken token = default)
     {
-        if (!stageTransportPart) throw new InvalidOperationException("Ожидалась часть транспорта этапа.");
+        if (!stageTransportPart && !parentArticlePart)
+            throw new InvalidOperationException("Ожидалась часть денежной операции этапов.");
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, original.ContractId, token);
         using var cmd = new SqlCommand(SqlTotalsArticleOriginal.ReadSql(true, true, stageGroup: true) +
             "SELECT discount_percent FROM dbo.contracts WHERE id=@id;", conn, tx);
@@ -992,7 +1013,9 @@ public sealed class SqlTotalsArticleCommand : ISqlWriteAdapter
             !before.SmrMode.Equals(after.SmrMode) || !Equals(before.TransportNote, after.TransportNote) ||
             !written.Discount.Equals(observed.Discount) ||
             SqlTotalsArticlePolicy.Articles.Any(article => !before.Value(article).Equals(after.Value(article))))
-            throw new SqlWriteDependencyException("Транспорт этапа или его финансовые данные изменились после записи полного КП.");
+            throw new SqlWriteDependencyException(parentArticlePart
+                ? "Статьи полного КП изменились после записи пропорциональных сумм."
+                : "Транспорт этапа или его финансовые данные изменились после записи полного КП.");
         VerifyTransportSupplierBasis(conn, tx);
         return after;
     }

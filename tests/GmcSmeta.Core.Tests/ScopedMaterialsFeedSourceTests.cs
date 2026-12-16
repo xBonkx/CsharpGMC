@@ -87,10 +87,16 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("SqlTotalsArticleCommand.CreateOwnedTransport(nonce, original", scoped);
         Assert.Contains("await SubmitScopedEstimateAsync", scoped);
         Assert.Contains("new CostTransportDialog(current, suppliers, original.Locked.Value is true,", scoped);
-        Assert.Contains("original.StageGroup && !stageTransport ?", scoped);
+        Assert.Contains("original.StageGroup && !groupTransport ?", scoped);
+        Assert.Contains("original.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount)", scoped);
+        Assert.Contains("var groupTransport = stageTransport || parentTransport;", scoped);
         Assert.Contains("original.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount)", scoped);
         Assert.Contains("_scopedFeedKinds?.Contains(SqlStageTargetCommand.FixtureKind) == true", scoped);
-        Assert.Contains("stageTransport && dialog.CustomerAmount != current.Customer", scoped);
+        Assert.Contains("groupTransport && dialog.CustomerAmount != current.Customer", scoped);
+        Assert.Contains("SqlStageTargetCommand.CaptureOwnedParentMoneyAsync(connection, nonce,", scoped);
+        Assert.Contains("SqlStageTargetCommand.CreateParentTransportOwnedSchema32(nonce, parent, original,", scoped);
+        Assert.True(scoped.IndexOf("Контекст транспорта полного КП изменился.", StringComparison.Ordinal) <
+            scoped.IndexOf("SqlStageTargetCommand.CreateParentTransportOwnedSchema32", StringComparison.Ordinal));
         Assert.Contains("SqlTotalsArticlePolicy.Prepare(SqlTotalsArticle.TransportAmount, dialog.CustomerAmount)", scoped);
         Assert.Contains("SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,", scoped);
         Assert.Contains("SqlStageTargetCommand.CreateTransportOwnedSchema32(nonce, stage, original,", scoped);

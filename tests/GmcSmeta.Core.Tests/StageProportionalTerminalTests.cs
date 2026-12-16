@@ -170,6 +170,59 @@ public sealed class StageProportionalTerminalTests
         Assert.Contains("VerifyTransportSupplierBasis(conn, tx);", totals);
     }
 
+    [Theory]
+    [InlineData(100d, 10, 3, 30d)]
+    [InlineData(null, 10, 3, 0d)]
+    [InlineData(100d, 0, 3, 0d)]
+    [InlineData(10d, 3, 1, 3.33d)]
+    public void ParentArticleUsesCanonicalStageShare(double? native, int materials, int stageMaterials, double expected)
+    {
+        Assert.Equal(SqlWriteValue.From(expected), SqlStageTargetCommand.ProjectParentShare(
+            SqlWriteValue.From(native.HasValue ? (object)native.Value : null), materials, stageMaterials));
+    }
+
+    [Fact]
+    public void ParentArticleHasOneGroupAndExactTerminalProof()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlStageTargetCommand.ParentArticle.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var apply = source[source.IndexOf("internal SqlWriteReceipt Apply(", StringComparison.Ordinal)..
+            source.IndexOf("internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(", StringComparison.Ordinal)];
+        var parent = apply.IndexOf("part.ApplyParentArticlePart(conn, tx)", StringComparison.Ordinal);
+        var children = apply.IndexOf("WriteDependentShares(conn, tx, fullId, article", StringComparison.Ordinal);
+        var journal = apply.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent", StringComparison.Ordinal);
+        var proof = apply.IndexOf("part.RequireStageTransportPostimage(conn, tx, written)", StringComparison.Ordinal);
+        Assert.True(parent >= 0 && children > parent && journal > children && proof > journal);
+        Assert.Contains("protectWholeGroup: true", source);
+        Assert.Contains("ReadExactMaterialBasis(conn, tx, ids, token)", source);
+        Assert.Contains("!current.Materials.SequenceEqual(after.Materials)", apply);
+        Assert.Contains("SameParentSelection(original, current, article)", apply);
+        Assert.Contains("ProjectParentNative(current.Money, fullId, article, intent.Changes)", apply);
+        Assert.DoesNotContain("SameParentNative(original.Money, current.Money)", apply);
+        Assert.Contains("stage.Target.Value is null && (stage.Rest || !stage.Locked)", source);
+        Assert.Contains("!c.Expected.Equals(c.Desired)).Chunk(128)", source);
+        Assert.Contains("inverse.Changes", source);
+        Assert.Contains("SqlWriteScopeRole.Aggregate", source);
+        var db = Path.GetDirectoryName(Path.Combine(root.FullName, relative))!;
+        var totals = File.ReadAllText(Path.Combine(db, "SqlTotalsArticleCommand.ParentGroup.cs"));
+        Assert.Contains("StageGroup && !StageGroupAllocated && !StageHasTarget && !LegalHasActs", totals);
+        Assert.Contains("parentArticlePart: true", totals);
+        Assert.Contains("CreateParentTransportPart", totals);
+        Assert.Contains("part.CreateStageTransportInverse(after.Articles, inverse)", source);
+        Assert.Contains("ParentReceiptValue(current.Articles, c.Target)", source);
+        var dispatcher = File.ReadAllText(Path.Combine(db, "SqlStageTargetCommand.cs"));
+        Assert.Contains("parentArticlePlan.Apply(conn, tx, intent, recordTerminal)", dispatcher);
+        Assert.Contains("parentArticlePlan.ReadReceiptValues(conn, tx, token)", dispatcher);
+        Assert.Contains("parentArticlePlan.CreateInverse(inverse)", dispatcher);
+        var ui = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs"));
+        Assert.Contains("original.CanUseParentMoneyArticle(article)", ui);
+        Assert.Contains("SqlStageTargetCommand.CaptureOwnedParentMoneyAsync(connection, nonce, contract, article)", ui);
+        Assert.Contains("SqlStageTargetCommand.CreateParentArticleOwnedSchema32(nonce, parent, original,", ui);
+    }
+
     [Fact]
     public void ExecutorUsesSingleStagePostimageAfterProvisionalJournal()
     {
