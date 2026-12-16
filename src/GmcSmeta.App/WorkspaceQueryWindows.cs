@@ -146,19 +146,23 @@ public sealed class GlobalSearchWindow : Window
     internal SqlWriteFeedCursor? SearchCursor { get; private set; }
     private bool _contextLost;
     private readonly Func<bool>? _contextCurrent;
+    private readonly Func<SqlWriteFeedCursor?>? _liveSearchCursor;
 
     public SqlServerWorkspaceNavigation.SearchHit? SelectedResult { get; private set; }
 
     public GlobalSearchWindow(string connectionString) : this(connectionString, null, null, null) { }
 
     internal GlobalSearchWindow(string connectionString, string? nonce, SqlWriteFeedCursor? displayed,
-        Func<bool>? contextCurrent)
+        Func<bool>? contextCurrent, Func<SqlWriteFeedCursor?>? liveSearchCursor = null)
     {
         if (nonce is not null && contextCurrent is null)
             throw new ArgumentNullException(nameof(contextCurrent));
+        if (nonce is not null && liveSearchCursor is null)
+            throw new ArgumentNullException(nameof(liveSearchCursor));
         _scopedNonce = nonce;
         SearchCursor = displayed;
         _contextCurrent = contextCurrent;
+        _liveSearchCursor = liveSearchCursor;
         _connectionString = connectionString;
         Title = "Найти везде"; Width = 720; Height = 520;
         MinWidth = 520; MinHeight = 360; WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -267,13 +271,29 @@ public sealed class GlobalSearchWindow : Window
                 ct.ThrowIfCancellationRequested();
                 if (!CheckContext()) return;
                 if (_scopedNonce is { } nonce)
+                {
+                    cursor = SearchCursor;
+                    var live = _liveSearchCursor?.Invoke();
+                    if (live is not { IsPartial: false } || cursor is not { IsPartial: false })
+                        throw new System.Data.DBConcurrencyException("Снимок поиска недоступен.");
+                    if (live.IsCompletedContinuationOf(cursor)) cursor = live;
+                    else if (!cursor.IsCompletedContinuationOf(live))
+                        throw new System.Data.DBConcurrencyException("Изменилось поколение протокола поиска.");
                     (hits, cursor) = await SqlServerWorkspaceNavigation.SearchOwnedAsync(_connectionString, nonce, cursor, query, ct);
+                }
                 else
                     hits = await SqlServerWorkspaceNavigation.SearchAsync(_connectionString, query, ct);
             }
             finally { _searchGate.Release(); }
             if (_closed || !request.IsCurrent) return;
             if (!CheckContext()) return;
+            if (_scopedNonce is not null &&
+                (cursor is not { IsPartial: false } ||
+                 SearchCursor is not { IsPartial: false } previous ||
+                 _liveSearchCursor?.Invoke() is not { IsPartial: false } live ||
+                 !cursor.IsCompletedContinuationOf(previous) ||
+                 !cursor.IsCompletedContinuationOf(live)))
+                throw new System.Data.DBConcurrencyException("Снимок поиска устарел. Повторите поиск.");
             SearchCursor = cursor;
             _results.ItemsSource = hits;
             var view = CollectionViewSource.GetDefaultView(_results.ItemsSource);
