@@ -35,7 +35,8 @@ public partial class ProcurementPane
         if (_controlExportBusy || !BuyReadAdmissionCurrent || !IsLoaded) return;
         if (!IsVisible) return;
         var nonce = _scopedBuyNonce;
-        if (nonce is not null && !ScopedBuyReportReady)
+        var filter = nonce is null ? null : _publishedBuyFilter;
+        if (nonce is not null && (!ScopedBuyReportReady || filter is null || filter != CurrentBuyFilter()))
         {
             SetStatus("Сначала завершите ввод и обновите закупки.");
             return;
@@ -49,7 +50,9 @@ public partial class ProcurementPane
         bool IsCurrent() => IsLoaded && IsVisible && visit == _controlExportVisibilityGeneration &&
             attachment == _attachmentGeneration &&
             (nonce is null ? LegacyBuyAdmissionCurrent : ScopedBuyReportReady && generation == _reloadGeneration &&
-                ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor));
+                ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
+                // Keep the published view, not just its values: A → B → A invalidates A's pending export.
+                ReferenceEquals(filter, _publishedBuyFilter) && filter == CurrentBuyFilter());
         SetStatus("Подготовка выгрузки контроля…");
         try
         {

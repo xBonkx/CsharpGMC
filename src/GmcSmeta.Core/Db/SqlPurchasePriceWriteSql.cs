@@ -52,7 +52,7 @@ internal static class SqlPurchasePriceWriteSql
         if (edits.Any(edit => (edit.Original.MarkupCost is not null) != markup) ||
             markup && field != SqlPositionNumericField.WorkSell)
             throw new ArgumentException("Exact homogeneous markup cost evidence required.");
-        var estimatePriceLike = field == SqlPositionNumericField.PurchasePrice &&
+        var estimatePriceLike = (field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&
             terminalGroup?.Mode == SqlCostGroupMode.EstimateCatalog && edits[0].Original.Identity.Schema32Fixture;
         if (terminalGroup is not null && (!logicalKey ||
             !markup && !estimatePriceLike && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&

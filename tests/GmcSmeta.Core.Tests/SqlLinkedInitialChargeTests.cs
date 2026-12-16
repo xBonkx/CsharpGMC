@@ -17,6 +17,20 @@ public sealed class SqlLinkedInitialChargeTests
     }
 
     [Fact]
+    public void LinkedSpecialSmrNoOpProvesHistoricalLinesAfterJournal()
+    {
+        var app=AppResourceSource.AppDirectory();
+        var db=Path.Combine(Directory.GetParent(app)!.FullName,"GmcSmeta.Core","Db");
+        var charge=File.ReadAllText(Path.Combine(db,"SqlActChargeCommand.cs"));
+        var apply=charge[(charge.IndexOf("private static IReadOnlyList<SqlWriteAppliedChange> ApplySelectedCore",StringComparison.Ordinal))..];
+        var noOp=apply.IndexOf("if(changed.Count==0)",StringComparison.Ordinal);
+        var journal=apply.IndexOf("record?.Invoke(actual);",noOp,StringComparison.Ordinal);
+        var returned=apply.IndexOf("return actual;",journal,StringComparison.Ordinal);
+        Assert.Contains("ReadNativeDeletionLines",apply[..noOp]);
+        Assert.Contains("nativeLines!=SqlActLifecycleCommand.ReadNativeDeletionLines",apply[journal..returned]);
+    }
+
+    [Fact]
     public void OnlyOwnedPnrUsesNarrowOpeningWitnessBeforeAndAfterJournal()
     {
         var app=AppResourceSource.AppDirectory();

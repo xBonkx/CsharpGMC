@@ -55,15 +55,17 @@ public static class SqlServerHistory
     }
 
     internal static (HistorySnapshot Snapshot, SqlWriteFeedCursor Cursor) ReadOwnedSchema32OnWorker(string connectionString, string nonce,
-        long? contractId, SqlWriteFeedCursor? displayed, int limit = Limit, CancellationToken token = default)
+        long? contractId, long? expectedObjectId, SqlWriteFeedCursor? displayed, int limit = Limit, CancellationToken token = default)
     {
         ValidateLimit(limit);
         token.ThrowIfCancellationRequested();
+        if (contractId.HasValue != expectedObjectId.HasValue)
+            throw new ArgumentException("Expected history document owner required.", nameof(expectedObjectId));
         return SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
             var snapshot = contractId is long id
-                ? ReadDocumentProjection(conn, tx, id, limit, ct)
+                ? ReadDocumentProjection(conn, tx, id, expectedObjectId!.Value, limit, ct)
                 : new HistorySnapshot(null, List(conn, null, limit, ct, tx));
             return (snapshot, cursor);
         }, token);
@@ -96,14 +98,16 @@ public static class SqlServerHistory
         "JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@contractId";
 
     private static HistorySnapshot ReadDocumentProjection(SqlConnection conn, SqlTransaction tx,
-        long contractId, int limit, CancellationToken token)
+        long contractId, long expectedObjectId, int limit, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         // The heading and log belong to the same Snapshot. Skip the log for
-        // a missing document, as in the original two-command route.
-        using var cmd = new SqlCommand(ScopeSql + "; IF @@ROWCOUNT = 0 RETURN; " + ListSql,
+        // a missing document, as in the original two-command route, or
+        // a moved document whose new parent does not match the modal owner.
+        using var cmd = new SqlCommand(ScopeSql + " AND c.object_id=@expectedObjectId; IF @@ROWCOUNT = 0 RETURN; " + ListSql,
             conn, tx) { CommandTimeout = 20 };
         AddListParameters(cmd, contractId, limit);
+        cmd.Parameters.Add("@expectedObjectId", SqlDbType.BigInt).Value = expectedObjectId;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         var scope = reader.Read() ? ReadScope(reader) : null;

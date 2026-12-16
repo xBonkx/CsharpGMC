@@ -532,14 +532,14 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true;
 
     internal bool RequiresOwnedEstimatePriceLikeJournalProof =>
-        FixtureNonce is not null && Field == SqlPositionNumericField.PurchasePrice &&
+        FixtureNonce is not null && (Field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&
         displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog;
 
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) =>
         IsOwnedSummarySupplierWorkCost
             ? throw new InvalidOperationException("Exact scoped supplier WorkCost requires terminal journal proof.")
             : RequiresOwnedEstimatePriceLikeJournalProof
-                ? throw new InvalidOperationException("Exact scoped estimate purchase-price transfer requires terminal journal proof.")
+                ? throw new InvalidOperationException("Exact scoped estimate price transfer requires terminal journal proof.")
                 : ApplyCore(connection, transaction, intent, record: false);
 
     internal SqlWriteReceipt ApplyAndRecordOwnedSummarySupplier(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
@@ -552,7 +552,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecordOwnedPurchaseGroup(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         if (!RequiresOwnedMaterialsJournalProof && !RequiresOwnedEstimatePriceLikeJournalProof)
-            throw new InvalidOperationException("Exact owned purchase-price group required.");
+            throw new InvalidOperationException("Exact owned price group required.");
         return ApplyCore(connection, transaction, intent, record: true);
     }
 

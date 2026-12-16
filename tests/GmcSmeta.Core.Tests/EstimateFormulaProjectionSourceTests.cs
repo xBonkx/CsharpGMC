@@ -87,6 +87,29 @@ public sealed class EstimateFormulaProjectionSourceTests
     }
 
     [Fact]
+    public void ScopedFirstEqualsDoesNotWriteIntoReplacementEditor()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Formulas.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Formulas.cs"));
+        var activation = code[code.IndexOf("private void EstimateFormula_PreviewTextInput(", StringComparison.Ordinal)..
+            code.IndexOf("private void EstimateFormula_PreviewMouseDown(", StringComparison.Ordinal)];
+        var begin = activation.IndexOf("nonce is null ? EstimateGrid.BeginEdit(e) : EstimateGrid.BeginEdit()", StringComparison.Ordinal);
+        var insert = activation.IndexOf("editor.Text = \"=\";", StringComparison.Ordinal);
+        Assert.True(begin >= 0 && insert > begin);
+        Assert.Contains("var expectedGeneration = _formulaEditGeneration + 1;", activation[..begin]);
+        Assert.Contains("var item = EstimateGrid.CurrentCell.Item;", activation[..begin]);
+        Assert.Contains("if (!TriggerCurrent()) return;", activation[begin..insert]);
+        Assert.Contains("expectedGeneration == _formulaEditGeneration", activation[begin..insert]);
+        Assert.Contains("ReferenceEquals(pinned.Row, item)", activation[begin..insert]);
+        Assert.Contains("ReferenceEquals(pinned.Column, column)", activation[begin..insert]);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", activation[begin..insert]);
+        Assert.Contains("if (!TriggerCurrent()", activation[insert..]);
+    }
+
+    [Fact]
     public void FormulaAdornerReusesFrozenPaletteAndSkipsUnchangedReferences()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

@@ -19,10 +19,10 @@ public sealed class HistoryReadLifecycleTests
             SqlServerHistory.ReadSnapshot("invalid connection", token: cancellation.Token));
         Assert.Throws<OperationCanceledException>(() =>
             SqlServerHistory.ReadOwnedSchema32OnWorker("invalid connection", "invalid nonce",
-                1, null, token: cancellation.Token));
+                1, 2, null, token: cancellation.Token));
         Assert.Throws<OperationCanceledException>(() =>
             SqlServerHistory.ReadOwnedSchema32OnWorker("invalid connection", "invalid nonce",
-                null, null, token: cancellation.Token));
+                null, null, null, token: cancellation.Token));
     }
 
     [Theory]
@@ -33,7 +33,18 @@ public sealed class HistoryReadLifecycleTests
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             SqlServerHistory.ReadSnapshot("invalid connection", 1, limit));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            SqlServerHistory.ReadOwnedSchema32OnWorker("invalid connection", "invalid nonce", 1, null, limit));
+            SqlServerHistory.ReadOwnedSchema32OnWorker("invalid connection", "invalid nonce", 1, 2, null, limit));
+    }
+
+    [Theory]
+    [InlineData(1L, null)]
+    [InlineData(null, 2L)]
+    public void OwnedHistoryRejectsAnUnpairedDocumentAndObjectBeforeOpeningSql(long? contractId, long? objectId)
+    {
+        var error = Assert.Throws<ArgumentException>(() =>
+            SqlServerHistory.ReadOwnedSchema32OnWorker("invalid connection", "invalid nonce",
+                contractId, objectId, displayed: null));
+        Assert.Equal("expectedObjectId", error.ParamName);
     }
 
     [Fact]
@@ -65,12 +76,13 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", owned);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", owned);
         Assert.Contains("return (snapshot, cursor);", owned);
-        Assert.Contains("ReadDocumentProjection(conn, tx, id, limit, ct)", owned);
+        Assert.Contains("ReadDocumentProjection(conn, tx, id, expectedObjectId!.Value, limit, ct)", owned);
         Assert.Contains("List(conn, null, limit, ct, tx)", owned);
         var projection = source[source.IndexOf("private static HistorySnapshot ReadDocumentProjection", StringComparison.Ordinal)..
             source.IndexOf("private static HistoryScope? ContractScope(SqlConnection", StringComparison.Ordinal)];
-        Assert.Contains("ScopeSql + \"; IF @@ROWCOUNT = 0 RETURN; \" + ListSql", projection);
         Assert.Contains("AddListParameters(cmd, contractId, limit)", projection);
+        Assert.Contains("ScopeSql + \" AND c.object_id=@expectedObjectId; IF @@ROWCOUNT = 0 RETURN; \" + ListSql", projection);
+        Assert.Contains("cmd.Parameters.Add(\"@expectedObjectId\", SqlDbType.BigInt).Value = expectedObjectId;", projection);
         Assert.Contains("reader.Read() ? ReadScope(reader) : null", projection);
         Assert.Contains("entries = ReadEntries(reader, token)", projection);
         Assert.Contains("if (!reader.NextResult())", projection);
@@ -92,14 +104,14 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("Closed += (_, _) => { _closed = true; _loadCancellation?.Cancel(); _searchTimer.Stop(); }", source);
         Assert.Contains("await Task.Run", source);
         Assert.Contains("SqlServerHistory.ReadSnapshot(connectionString, contractId, token: token)", source);
-        Assert.Contains("SqlServerHistory.ReadOwnedSchema32OnWorker(connectionString, nonce, contractId, displayed, token: token)", source);
+        Assert.Contains("SqlServerHistory.ReadOwnedSchema32OnWorker(connectionString, nonce, contractId, expectedObjectId, displayed, token: token)", source);
         Assert.Contains("_scopedContextCurrent?.Invoke() != false", source);
         Assert.Contains("live?.IsCompletedContinuationOf(displayed) != true", source);
         Assert.Contains("!snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke())", source);
         Assert.Contains("Rows: rows, Cursor: cursor", source);
         var app = Path.Combine(root.FullName, "src", "GmcSmeta.App");
         var shell = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
-        Assert.Contains("new HistoryWindow(connection, contractId, route.Nonce, route.Cursor,", shell);
+        Assert.Contains("new HistoryWindow(connection, contractId, target?.ObjectId, route.Nonce, route.Cursor,", shell);
         Assert.Contains("route.Nonce is null ? null : ContextCurrent", shell);
         Assert.Contains("route.Nonce is null ? null : () => ScopedShellCursor", shell);
         var editor = File.ReadAllText(Path.Combine(app, "EstimateView.Header.cs"));

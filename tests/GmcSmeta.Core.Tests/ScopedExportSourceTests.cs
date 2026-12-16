@@ -118,6 +118,20 @@ public sealed class ScopedExportSourceTests
     }
 
     [Fact]
+    public void OwnedControlReportPinsPublishedFilterVisitWithoutFilteringReportRows()
+    {
+        var pane = Source("ProcurementPane.Exports.cs");
+        var control = pane[pane.IndexOf("private async void ProcurementExport_Click", StringComparison.Ordinal)..
+            pane.IndexOf("private async void ProcurementShopOrder_Click", StringComparison.Ordinal)];
+        var capture = control.IndexOf("var filter = nonce is null ? null : _publishedBuyFilter;", StringComparison.Ordinal);
+        var guard = control.IndexOf("ReferenceEquals(filter, _publishedBuyFilter) && filter == CurrentBuyFilter()", StringComparison.Ordinal);
+        var worker = control.IndexOf("await Task.Run", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && guard > capture && worker > guard);
+        Assert.Contains("filter is null || filter != CurrentBuyFilter()", control);
+        Assert.Contains("ProcurementControlExport.ReadOwned(_connectionString, nonce, _contractId, observed!)", control);
+    }
+
+    [Fact]
     public void OwnedProcurementReportsStageBeforeCheckingOwnerAndPublishing()
     {
         var source = Source("ProcurementPane.Exports.cs");

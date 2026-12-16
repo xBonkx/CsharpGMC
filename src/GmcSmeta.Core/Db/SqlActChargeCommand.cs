@@ -762,12 +762,19 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             else changed.Add(change);
         }
         var initialGraph=linkedInitialNet ? ReadLinkedInitialNativeGraph(conn,tx,original) : null;
+        // A linked special-form SMR no-op can still fire journal triggers.
+        // Reuse the native line witness under the already held quantity-graph fence.
+        var lineCount=current[0].NativeLineCount;
+        var nativeLines=allowSpecialForms && (changed.Count!=0 || linked && proveManualRequisites)
+            ? SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,original.ActId,
+                lineCount??throw new InvalidDataException("Missing native act line count."))
+            : null;
         if(changed.Count==0)
         {
             record?.Invoke(actual);
             // A linked no-op still writes a journal receipt. Verify the selected
             // amounts and legal owner after that DML, without acquiring a write
-            // lock on unrelated charge fields or reloading historical lines.
+            // lock on unrelated charge fields.
             if((linked || allowSpecialForms) && record is not null)
             {
                 var verified=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
@@ -782,20 +789,13 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
                     linkedInitialNet && !verified[0].UnselectedAmounts.SequenceEqual(current[0].UnselectedAmounts))
                     throw new InvalidDataException("Изменились привязка или фактические суммы КС приложения.");
             }
+            if(nativeLines is not null && nativeLines!=SqlActLifecycleCommand.ReadNativeDeletionLines(
+                conn,tx,original.ActId,lineCount!.Value))
+                throw new SqlWriteDependencyException("При записи журнала начисления изменились исторические строки КС.");
             if(initialGraph is not null && initialGraph!=ReadLinkedInitialNativeGraph(conn,tx,original))
                 throw new SqlWriteDependencyException("Изменились исторические строки КС приложения или соседние акты.");
             return actual;
         }
-
-        // A direct charge is not a historical line edit. Reuse the existing
-        // exact streaming native-line witness (including qty/formula and both
-        // historical prices), using the transaction's current preimage rather
-        // than a stale displayed sheet. Only real special-form DML needs it.
-        var lineCount=current[0].NativeLineCount;
-        var nativeLines=allowSpecialForms
-            ? SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,original.ActId,
-                lineCount??throw new InvalidDataException("Missing native act line count."))
-            : null;
 
         // Only changed whitelisted columns are assigned; unchanged selected
         // fields remain exact original guards. One SQL row/OUTPUT, one audit

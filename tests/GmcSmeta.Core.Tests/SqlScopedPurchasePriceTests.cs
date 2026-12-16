@@ -9,7 +9,7 @@ public sealed class SqlScopedPurchasePriceTests
         SqlServerDatabase.PrepareScopedPurchasePrice(SqlWriteValue.From(price), SqlWriteValue.From(map), input);
 
     [Fact]
-    public void EstimatePurchasePriceTransferAndInverseUseTerminalJournalProof()
+    public void EstimatePurchaseAndSalePriceTransferAndInverseUseTerminalJournalProof()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core")))
@@ -18,11 +18,12 @@ public sealed class SqlScopedPurchasePriceTests
         string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", name));
 
         var command = Read("SqlPurchasePriceKeyCommand.cs");
-        Assert.Contains("FixtureNonce is not null && Field == SqlPositionNumericField.PurchasePrice &&", command);
+        Assert.Contains("FixtureNonce is not null && (Field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&", command);
         Assert.Contains("displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog", command);
         Assert.Contains("Field, displayGroup, FixtureNonce);", command);
         Assert.Contains("SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true }", Read("SqlWriteExecutor.cs"));
         var writer = Read("SqlPurchasePriceWriteSql.cs");
+        Assert.Contains("var estimatePriceLike = (field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&", writer);
         Assert.Contains("terminalGroup?.Mode == SqlCostGroupMode.EstimateCatalog", writer);
         var journal = writer.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
         var terminal = writer.IndexOf("finalRead + terminalGroup!.BindCurrent(cmd)", StringComparison.Ordinal);

@@ -33,9 +33,9 @@ public partial class HistoryWindow : Window
     private readonly Func<SqlWriteFeedCursor?>? _scopedCursor;
 
     public HistoryWindow(string connectionString, long? contractId = null)
-        : this(connectionString, contractId, null, null, null, null) { }
+        : this(connectionString, contractId, null, null, null, null, null) { }
 
-    internal HistoryWindow(string connectionString, long? contractId, string? nonce,
+    internal HistoryWindow(string connectionString, long? contractId, long? expectedObjectId, string? nonce,
         SqlWriteFeedCursor? displayed, Func<bool>? scopedContextCurrent, Func<SqlWriteFeedCursor?>? scopedCursor)
     {
         if (nonce is not null)
@@ -53,13 +53,13 @@ public partial class HistoryWindow : Window
         TitleText.Text = Title;
         SubtitleText.Text = "Загрузка истории…";
         Loaded += async (_, _) => await LoadHistoryAsync(connectionString, contractId,
-            nonce, displayed);
+            expectedObjectId, nonce, displayed);
         Activated += (_, _) => { if (_historyLoaded) CheckHistoryContext(); };
         Closed += (_, _) => { _closed = true; _loadCancellation?.Cancel(); _searchTimer.Stop(); };
     }
 
     private async Task LoadHistoryAsync(string connectionString, long? contractId,
-        string? nonce, SqlWriteFeedCursor? displayed)
+        long? expectedObjectId, string? nonce, SqlWriteFeedCursor? displayed)
     {
         if (_closed || !IsLoaded || _historyLoaded || _loadCancellation is not null || !CheckHistoryContext()) return;
         if (nonce is not null)
@@ -82,7 +82,7 @@ public partial class HistoryWindow : Window
             var snapshot = await Task.Run(() =>
             {
                 var (data, cursor) = nonce is not null
-                    ? SqlServerHistory.ReadOwnedSchema32OnWorker(connectionString, nonce, contractId, displayed, token: token)
+                    ? SqlServerHistory.ReadOwnedSchema32OnWorker(connectionString, nonce, contractId, expectedObjectId, displayed, token: token)
                     : (SqlServerHistory.ReadSnapshot(connectionString, contractId, token: token), (SqlWriteFeedCursor?)null);
                 var scope = data.Scope;
                 if (contractId.HasValue && scope is null)

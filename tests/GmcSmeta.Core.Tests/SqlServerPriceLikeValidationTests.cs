@@ -47,6 +47,26 @@ public sealed class SqlServerPriceLikeValidationTests
     }
 
     [Fact]
+    public void SalePricePreparationAndInversePatchOnlyTheSaleFormula()
+    {
+        const SqlPositionNumericField field = SqlPositionNumericField.SalePrice;
+        var column = SqlPositionNumericPolicy.Column(field);
+        Assert.Equal("price", column);
+        Assert.Equal("formula_price", SqlPositionNumericPolicy.FormulaTarget(field));
+        var stored = SqlWriteValue.From("""{"price":"=10+1","purchase_price":"=5*3","qty":"=2*4"}""");
+        var oldFormula = SqlFormulaKeyEvidence.Read(stored, column);
+        var desired = SqlPositionNumericPolicy.Prepare(field, SqlWriteValue.From(11d), oldFormula, "86");
+        Assert.Equal(86d, Assert.IsType<double>(desired.Value.Value));
+        Assert.Null(desired.Formula.Value);
+        var applied = SqlFormulaKeyEvidence.Patch(stored, column, oldFormula, desired.Formula);
+        Assert.Equal("""{"purchase_price":"=5*3","qty":"=2*4"}""", applied.Value);
+        var reverted = SqlFormulaKeyEvidence.Patch(applied, column, desired.Formula, oldFormula);
+        Assert.Equal(oldFormula, SqlFormulaKeyEvidence.Read(reverted, column));
+        foreach (var other in new[] { "purchase_price", "qty" })
+            Assert.Equal(SqlFormulaKeyEvidence.Read(stored, other), SqlFormulaKeyEvidence.Read(reverted, other));
+    }
+
+    [Fact]
     public void CandidateReadRestrictsRowsWithoutRelaxingTransactionGuards()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

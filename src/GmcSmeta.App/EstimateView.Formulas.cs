@@ -123,15 +123,36 @@ public partial class EstimateView
         if (e.Text != "=" || !EstimateGrid.IsKeyboardFocusWithin ||
             Keyboard.FocusedElement is TextBox || _formulaEditor is not null || _scopedFormulaEdit is not null ||
             EstimateGrid.CurrentCell.Column is not { } column || !IsEstimateFormulaColumn(column)) return;
-        if (!EstimateGrid.BeginEdit(e)) return;
+        var item = EstimateGrid.CurrentCell.Item;
+        var nonce = item is EditableEstimateRow { IsPendingInsert: false } && !_inlineStageColumns.Contains(column)
+            ? _scopedReadNonce : null;
+        var cursor = _scopedCursor;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        var session = _scopedSession;
+        // BeginEdit synchronously runs focus/selection handlers. The first
+        // '=' belongs to this cell, not a second editor opened by a handler.
+        var expectedGeneration = _formulaEditGeneration + 1;
+        // For an owned cell, WPF must not apply the original input to a
+        // text column before the selected cell and editor are verified.
+        if (!(nonce is null ? EstimateGrid.BeginEdit(e) : EstimateGrid.BeginEdit())) return;
+        if (nonce is not null) e.Handled = true;
         var editor = _formulaEditor ?? _scopedFormulaEdit?.Editor;
         if (editor is null) return;
+        bool TriggerCurrent() => nonce is null ? !_formulaWasScoped :
+            (expectedGeneration == _formulaEditGeneration && _scopedFormulaEdit is { } pinned &&
+             ReferenceEquals(pinned.Editor, editor) && ReferenceEquals(pinned.Row, item) &&
+             ReferenceEquals(pinned.Column, column) && ReferenceEquals(EstimateGrid.CurrentCell.Item, item) &&
+             ReferenceEquals(EstimateGrid.CurrentCell.Column, column) && nonce == _scopedReadNonce &&
+             connection == _sqlConnectionString && contract == _contractId && session == _scopedSession &&
+             ReferenceEquals(cursor, _scopedCursor));
+        if (!TriggerCurrent()) return;
         var generation = _formulaEditGeneration;
         e.Handled = true;
         editor.Text = "=";
-        if (!EstimateFormulaEditorCurrent(editor, generation)) return;
+        if (!TriggerCurrent() || !EstimateFormulaEditorCurrent(editor, generation)) return;
         editor.CaretIndex = 1;
-        if (EstimateFormulaEditorCurrent(editor, generation)) editor.Focus();
+        if (TriggerCurrent() && EstimateFormulaEditorCurrent(editor, generation)) editor.Focus();
     }
 
     private void EstimateFormula_PreviewMouseDown(object sender, MouseButtonEventArgs e)
