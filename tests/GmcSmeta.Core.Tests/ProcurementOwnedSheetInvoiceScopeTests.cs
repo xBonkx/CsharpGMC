@@ -86,6 +86,38 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Fact]
+    public void UnchangedRowCanContainMatchingAncillaryFieldsButNeverWriteThem()
+    {
+        var plan=Plan();
+        var due=new DateTime(2026,12,16);
+        var retained=plan.Targets[0] with { Id=12,Name="Other",SupplierId=7,
+            Supplier="  Поставщик  ",Stage="shop_work",OrderRef="ORDER-12",InvoiceRef="IN-12",
+            CostPrice=12.34m,DueDate=due,Replacement="Valve",Note=" Existing note " };
+        var row=plan.Rows[0] with { PositionId=12,Name="Other",Supplier="поставщик",
+            Stage="shop_work",OrderRef="order-12",InvoiceRef="in-12",
+            CostPrice=12.34m,DueDate=due,Replacement="valve",Note="existing NOTE" };
+        var rows=new[]{plan.Rows[0],row};
+        var targets=new[]{plan.Targets[0],retained};
+        var decisions=PlanSheet(rows,targets,false);
+        Assert.Equal("READY",decisions[0].State);
+        Assert.Equal("UNCHANGED",decisions[1].State);
+        var mixed=plan with { Rows=rows,Targets=targets,Decisions=decisions };
+        Assert.Equal("IN-11",Assert.Single(RequireOwnedInvoiceInputs(mixed)).Value);
+        // Even a forged UNCHANGED decision must not admit a conflict or a new value.
+        foreach(var invalid in new[]{row with { Note="different" },row with { CostPrice=15m },
+            row with { Supplier="other" },row with { Stage="invalid-stage" },row with { DueDate=due.AddDays(1) }})
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(mixed with { Rows=[rows[0],invalid] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            mixed with { Targets=[targets[0],retained with { Replacement="" }] }));
+        // A READY row remains strictly invoice-only even if another field matches.
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(mixed with
+        {
+            Rows=[rows[0] with { Note="same" },row],
+            Targets=[targets[0] with { Note="same" },retained]
+        }));
+    }
+
+    [Fact]
     public void CompositeRevalidationReplansAllCandidatesBeforeAcceptingFrozenIds()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
