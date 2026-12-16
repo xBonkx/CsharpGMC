@@ -1935,6 +1935,32 @@ internal static class SqlSchema32ActChargeChecks
         Check(propsAfterFault.Native==propsBeforeFault.Native &&
             SqlServerKsContractScope.MatchesGroupWrite(propsBeforeFault.Scope,propsAfterFault.Scope),
             "Rejected property edit changed the legal scope.");
+        using(var propsConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var propsTx=propsConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(propsConn,propsTx,nonce);
+            var prepared=SqlWriteExecutor.Prepare(props.Intent,props);
+            var prior=SqlWritePreparation.Read(propsConn,propsTx,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Properties journal fault requires exact admission.");
+            var actId=linked[2].ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_act_properties_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.acts SET ds_extra=ds_extra+N' ' WHERE id={actId};
+                END;
+                """,propsConn,propsTx);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=props.ApplyAndRecord(propsConn,propsTx,props.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Свойства или финансовые поля не совпали с подтверждённой операцией." ||
+                ex.Message=="Точные реквизиты КС-2 не подтверждены.")
+            { refused=true; }
+            finally { propsTx.Rollback(); }
+            Check(refused,"Properties accepted changed native DS text after its journal.");
+        }
+        Check(PropertiesBasis().Native==propsBeforeFault.Native,"Journal fault leaked the property edit.");
         var propsAck=PropsWrite(props);
         Check(MatchesActReceipt(props,props.Intent,propsAck,linked[0],linked[2]),"Properties receipt mismatch.");
         Check(SqlWriteReceipt.IsConfirmed(session,props.Intent,propsAck) && PropsWrite(props).AlreadyRecorded &&
