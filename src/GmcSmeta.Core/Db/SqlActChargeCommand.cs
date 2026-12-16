@@ -231,26 +231,33 @@ internal sealed class SqlActChargeOriginal
         SqlActChargeOriginal? currentInTransaction=null,bool allowExtras=false,bool captureUnselected=false,
         bool allowSpecialForms=false,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
         bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false,
-        SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false) =>
+        SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false,
+        bool captureSignatureLinkedFinancial=false) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged,expectedSigned,currentInTransaction,
             allowExtras,captureUnselected,independentEditors:false,allowSpecialForms:allowSpecialForms,
             captureNativeLineCount:captureNativeLineCount,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:allowAdjustedSpecialForms,allowLinkedInitialNet:allowLinkedInitialNet,
             allowExtraFinancialMetadata:allowExtraFinancialMetadata,fullRestGraph:fullRestGraph,
-            captureSignatureFinancialSettings:captureSignatureFinancialSettings);
+            captureSignatureFinancialSettings:captureSignatureFinancialSettings,
+            captureSignatureLinkedFinancial:captureSignatureLinkedFinancial);
 
     private static SqlActChargeOriginal[] ReadGroupCore(SqlConnection conn,SqlTransaction tx,long contractId,
         long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token,bool requireUnstaged,
         bool expectedSigned,SqlActChargeOriginal? currentInTransaction,bool allowExtras,bool captureUnselected,
         bool independentEditors,bool allowSpecialForms,bool captureNativeLineCount=false,long expectedGrossAdjustmentCents=0,
         bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false,
-        SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false)
+        SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false,
+        bool captureSignatureLinkedFinancial=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
         var selection=RequireFields(fields);
         if(captureSignatureFinancialSettings && !allowSpecialForms)
             throw new ArgumentException("Signature financial settings require the native form projection.");
+        if(captureSignatureLinkedFinancial && (!captureSignatureFinancialSettings || !requireUnstaged ||
+            !captureUnselected || independentEditors || allowLinkedInitialNet || allowExtraFinancialMetadata ||
+            fullRestGraph is not null || selection.Length!=1 || selection[0]!=SqlActChargeField.Pnr))
+            throw new ArgumentException("Exact linked signature header required.");
         if(fullRestGraph is not null)
         {
             var h=fullRestGraph.Header;
@@ -288,7 +295,7 @@ internal sealed class SqlActChargeOriginal
             formProjection+=", (SELECT COUNT_BIG(*) FROM dbo.act_lines l WHERE l.act_id=a.id)";
         // Existing-extra writers and their reviewed full-rest constituent
         // may read through KS-3 markers, which are not inputs to this DML.
-        var eligibility=allowExtraFinancialMetadata
+        var eligibility=allowExtraFinancialMetadata || captureSignatureLinkedFinancial
             ? DocumentOwnerEligibility + " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) "
             : linkedInitialNet
             ? DocumentOwnerEligibility + (allowSpecialForms ? " AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) " :
@@ -454,7 +461,7 @@ internal sealed class SqlActChargeOriginal
             // after its journal. Do not duplicate those reads per constituent.
             for(var i=0;i<resultCount;i++) result[i].FullRestOnly=true;
         }
-        else if(allowExtraFinancialMetadata)
+        else if(allowExtraFinancialMetadata || captureSignatureLinkedFinancial)
             result[0].ExtraFinancialStorageDigest=ReadExtraFinancialStorage(conn,tx,result[0].Identity,token);
         token.ThrowIfCancellationRequested();
         return resultCount==result.Length? result : result[..resultCount];
