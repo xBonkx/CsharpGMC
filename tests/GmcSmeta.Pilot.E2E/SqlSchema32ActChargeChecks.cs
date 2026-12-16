@@ -2467,6 +2467,147 @@ internal static class SqlSchema32ActChargeChecks
             tx.Rollback();
         }
         Check(History().Digest==afterHistory.Digest,"Special extra rehearsal escaped rollback.");
+        // Reuse the historical extra and the real KS-3 storage keys. A
+        // preceding independent correction is not part of this extra's Undo.
+        foreach(var metaCase in new[]{(R4:false,Fault:""),(R4:true,Fault:""),
+            (R4:true,Fault:"initial"),(R4:true,Fault:"deductions"),
+            (R4:true,Fault:"opening"),(R4:true,Fault:"delete"),(R4:true,Fault:"insert")})
+        {
+            var metaOriginal=History();
+            var metaOwner=metaOriginal.Header.Identity;
+            using var metaConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var metaTx=metaConn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(metaConn,metaTx,nonce);
+            void EnterMetaExtra(SqlActExtraCommand command)
+            {
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                Check(SqlWritePreparation.Read(metaConn,metaTx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "KS-3 extra rehearsal requires exact admission.");
+            }
+            EnterMetaExtra(SqlActExtraCommand.Edit(nonce,metaOriginal,historyIds[3],"S1 metadata setup","шт",23.75m,
+                Guid.NewGuid(),session));
+            using(var metaSeed=new SqlCommand("""
+                IF @r4=1 BEGIN
+                    IF NOT EXISTS(SELECT 1 FROM dbo.tags WHERE [key]=N'r4')
+                        INSERT dbo.tags([key],name,rules,note) VALUES(N'r4',N'R4',N'{}',N'');
+                    UPDATE dbo.contracts SET form=(SELECT [key] FROM dbo.tags WHERE [key]=N'r4') WHERE id=@doc;
+                END;
+                INSERT dbo.positions(system_id,parent_id,name,unit,qty,price,out_of_kp,[order])
+                    SELECT system_id,NULL,N'R03 metadata anchor',N'шт',1,1,0,[order]+1
+                    FROM dbo.positions WHERE id=@pos;
+                """,metaConn,metaTx))
+            {
+                metaSeed.Parameters.Add("@r4",SqlDbType.Bit).Value=metaCase.R4;
+                metaSeed.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
+                metaSeed.Parameters.Add("@pos",SqlDbType.BigInt).Value=historyIds[3];
+                metaSeed.ExecuteNonQuery();
+            }
+            var metaInitialKey=SqlServerKsInitialCosts.Key(metaOwner.AgreementId);
+            var metaDeductionsKey=SqlServerKsExplicitGroups.OptionalDeductionsKey(metaOwner.AgreementId);
+            var metaOpeningKey=SqlServerKsContractScope.OpeningKey(metaOwner.ObjectId,
+                (metaOwner.BaseNumber??metaOwner.DocumentNumber).Trim());
+            var metaMarkers=new Dictionary<string,string?>
+            {
+                [metaInitialKey]="  {\"Year\":2026,\"StartNet\":101.24,\"YearNet\":1.02}  "
+            };
+            const string openingRaw="{\"through\":\"2026-01-01\",\"gross_cents\":12345}";
+            if(metaCase.R4) metaMarkers[metaDeductionsKey]="["+historyIds[1].ToString(System.Globalization.CultureInfo.InvariantCulture)+"]";
+            if(metaCase.Fault!="insert") metaMarkers[metaOpeningKey]=openingRaw;
+            foreach(var pair in metaMarkers)
+                SqlServerKsExplicitGroups.WriteMeta(metaConn,metaTx,pair.Key,pair.Value);
+            SqlActExtraCommand.Original MetaExtra()=>SqlActExtraCommand.Read(metaConn,metaTx,
+                historyIds[0],historyIds[1],historyIds[2],protectedEditTarget:historyIds[3]);
+            var metaBefore=MetaExtra();
+            Check(metaBefore.Header.ExtraFinancialStorageDigest==
+                SqlActChargeOriginal.ExtraFinancialStorageFingerprint(metaMarkers) &&
+                (!metaCase.R4 || string.Equals(metaBefore.Header.Identity.SpecialForm?.Key,"r4",StringComparison.OrdinalIgnoreCase)),
+                "Extra did not capture the exact independent KS-3 storage.");
+            Refuse(()=>SqlActExtraCommand.Read(metaConn,metaTx,historyIds[0],historyIds[1],historyIds[2]));
+            Refuse(()=>SqlActChargeOriginal.ReadGroup(metaConn,metaTx,historyIds[0],historyIds[1],
+                [SqlActChargeField.Pnr],allowExtras:true,allowSpecialForms:true));
+            Refuse(()=>SqlActExtraCommand.Add(nonce,metaBefore,"Forbidden add","шт",1m,1m,Guid.NewGuid(),session));
+            Refuse(()=>SqlActExtraCommand.Delete(nonce,metaBefore,historyIds[3],Guid.NewGuid(),session));
+            Refuse(()=>SqlActExtraCommand.SetQuantity(nonce,metaBefore,historyIds[3],2m,Guid.NewGuid(),session));
+            var metaEdit=SqlActExtraCommand.Edit(nonce,metaBefore,historyIds[3],"S1 KS3 metadata edit","шт",24.5m,
+                Guid.NewGuid(),session);
+            EnterMetaExtra(metaEdit);
+            Check(metaEdit.PrepareScope(metaEdit.Intent).TryGetMode(new(SqlWriteEntity.Agreement,
+                metaOwner.AgreementId,SqlWriteScopeRole.Aggregate),out var metaLock) && metaLock==SqlWriteLockMode.Shared,
+                "Extra lost the existing KS-3 aggregate fence.");
+            if(metaCase.Fault.Length==0)
+            {
+                // Model a correction completed before the extra transaction's
+                // real predecessor: the extra must preserve it, not rebase it.
+                metaMarkers[metaInitialKey]=metaMarkers[metaInitialKey]+" ";
+                SqlServerKsExplicitGroups.WriteMeta(metaConn,metaTx,metaInitialKey,metaMarkers[metaInitialKey]);
+                var metaCurrent=MetaExtra();
+                metaTx.Save("r03_metadata_legacy");
+                Check(SqlServerActs.UpdateExtraLineCore(metaConn,metaTx,historyIds[1],historyIds[3],
+                    "S1 KS3 metadata edit","шт",24.5m,historyIds[0])==historyIds[3],
+                    "Legacy extra core changed the independent position ID.");
+                var metaLegacy=MetaExtra();
+                metaTx.Rollback("r03_metadata_legacy");
+                var metaReceipt=metaEdit.ApplyAndRecordEditMove(metaConn,metaTx,metaEdit.Intent);
+                var metaEdited=MetaExtra();
+                Check(metaEdited.Digest==metaLegacy.Digest &&
+                    metaEdited.Header.ExtraFinancialStorageDigest==metaCurrent.Header.ExtraFinancialStorageDigest,
+                    "Scoped extra differs from legacy or overwrote the independent correction.");
+                var metaInverse=metaEdit.CreateInverse(session,
+                    new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,metaReceipt),Guid.NewGuid());
+                EnterMetaExtra(metaInverse);
+                metaMarkers[metaOpeningKey]=openingRaw+" ";
+                SqlServerKsExplicitGroups.WriteMeta(metaConn,metaTx,metaOpeningKey,metaMarkers[metaOpeningKey]);
+                var metaUndoReceipt=metaInverse.ApplyAndRecordEditMove(metaConn,metaTx,metaInverse.Intent);
+                var metaRestored=MetaExtra();
+                var metaExpected=SqlActChargeOriginal.ExtraFinancialStorageFingerprint(metaMarkers);
+                Check(metaRestored.Digest==metaCurrent.Digest && metaRestored.Header.ExtraFinancialStorageDigest==metaExpected,
+                    "Extra Undo lost its own prior values or reverted a peer KS-3 correction.");
+                var metaRedo=metaInverse.CreateInverse(session,
+                    new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,metaUndoReceipt),Guid.NewGuid());
+                EnterMetaExtra(metaRedo);
+                _=metaRedo.ApplyAndRecordEditMove(metaConn,metaTx,metaRedo.Intent);
+                var metaRedone=MetaExtra();
+                Check(metaRedone.Digest==metaEdited.Digest && metaRedone.Header.ExtraFinancialStorageDigest==metaExpected,
+                    "Extra Redo changed KS-3 storage.");
+                var metaAnchor=metaRedone.Positions.Single(p=>p.Name=="R03 metadata anchor");
+                var metaMove=SqlActExtraCommand.Move(nonce,metaRedone,historyIds[3],0,metaAnchor.Id,false,Guid.NewGuid(),session);
+                EnterMetaExtra(metaMove);
+                var metaMoveReceipt=metaMove.ApplyAndRecordEditMove(metaConn,metaTx,metaMove.Intent);
+                var metaMoved=MetaExtra();
+                Check(metaMoved.Positions.Single(p=>p.Id==historyIds[3]).Order>
+                    metaMoved.Positions.Single(p=>p.Id==metaAnchor.Id).Order &&
+                    metaMoved.Header.ExtraFinancialStorageDigest==metaExpected,"Extra move changed KS-3 storage.");
+                var metaMoveUndo=metaMove.CreateInverse(session,
+                    new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,metaMoveReceipt),Guid.NewGuid());
+                EnterMetaExtra(metaMoveUndo);
+                _=metaMoveUndo.ApplyAndRecordEditMove(metaConn,metaTx,metaMoveUndo.Intent);
+                Check(MetaExtra().Digest==metaRedone.Digest && MetaExtra().Header.ExtraFinancialStorageDigest==metaExpected,
+                    "Extra move inverse did not preserve the exact KS-3 markers.");
+            }
+            else
+            {
+                var metaKey=metaCase.Fault=="initial"?metaInitialKey:metaCase.Fault=="deductions"?metaDeductionsKey:metaOpeningKey;
+                var metaLiteral="N'"+metaKey.Replace("'","''")+"'";
+                var metaMutation=metaCase.Fault switch
+                {
+                    "delete"=>"DELETE dbo.meta WHERE [key]="+metaLiteral,
+                    "insert"=>"INSERT dbo.meta([key],[value]) VALUES("+metaLiteral+",N'"+openingRaw+"')",
+                    _=>"UPDATE dbo.meta SET [value]=[value]+N' ' WHERE [key]="+metaLiteral
+                };
+                using var metaTrigger=new SqlCommand(
+                    "CREATE TRIGGER dbo.s1_fixture_meta_extra_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
+                    "BEGIN SET NOCOUNT ON; "+metaMutation+"; END;",metaConn,metaTx);
+                metaTrigger.ExecuteNonQuery();
+                var metaRejected=false;
+                try { _=metaEdit.ApplyAndRecordEditMove(metaConn,metaTx,metaEdit.Intent); }
+                catch(InvalidDataException) { metaRejected=true; }
+                Check(metaRejected,"Extra journal collateral KS-3 mutation accepted: "+metaCase.Fault);
+            }
+            metaTx.Rollback();
+        }
+        Check(History().Digest==afterHistory.Digest,"Extra financial storage rehearsal escaped rollback.");
+        Pass("s1_schema32_act_extra_ks3_metadata_terminal_native_proof");
         Pass("s1_schema32_act_extra_special_edit_move_terminal_native_proof");
         Pass("s1_schema32_act_extra_native_float_and_padded_labels_undo_redo");
         Refuse(()=>Await(SqlActExtraCommand.CaptureOwnedSchema32Async(cs,nonce,linked[1],linked[4],sectionId)));
