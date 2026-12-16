@@ -82,8 +82,9 @@ internal static class SqlR66OwnedPairedNote
     }
 
     // Shared fresh synthetic seed; preparation is not a strict functional test.
-    internal static SqlR66PairedController.Target[] PrepareTargets(string initialCs,string nonce,SqlConnection seed,bool scoped,out Guid epoch)
+    internal static SqlR66PairedController.Target[] PrepareTargets(string initialCs,string nonce,SqlConnection seed,bool scoped,out Guid epoch, bool strictFullAccess = false)
     {
+        if (strictFullAccess && !scoped) throw new InvalidOperationException("Full diagnostics requires owned scoped fixture.");
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(initialCs,nonce);
         var cs=new SqlConnectionStringBuilder(initialCs){Pooling=false}.ConnectionString;
         using(var tx=seed.BeginTransaction(IsolationLevel.ReadCommitted))
@@ -138,15 +139,42 @@ internal static class SqlR66OwnedPairedNote
                 journal.ExecuteNonQuery();
                 tx.Commit();
             }
-            epoch=SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs,nonce);
+            epoch = strictFullAccess
+                ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32SystemCreateFixture(cs, nonce)
+                : SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs,nonce);
             using var setup=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var lockTx=setup.BeginTransaction(IsolationLevel.ReadCommitted);
             SqlWriteClientAdmission.RequireOwnedFixture(setup,lockTx,nonce);
             SqlWriteScopeLocks.Acquire(setup,lockTx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
-            using var admit=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 "+
-                "WHERE kind=@kind AND protocol_version=2 AND enabled=0;",setup,lockTx);
-            admit.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlSchema32NoteCommand.CommandKind;
-            if(admit.ExecuteNonQuery()!=1) throw new InvalidOperationException("R66 exact note adapter unavailable.");
+            if (strictFullAccess)
+            {
+                // Only fresh strict-package provisioning reaches this branch. Keep
+                // normal R66 probes and the shared installer disabled-by-default.
+                var kinds = SqlWriteProtocolAdmission.Fixture32Kinds
+                    .Append(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind)
+                    .Append(SqlSectionCreateCommand.FixtureKind).ToArray();
+                using var verify = new SqlCommand { Connection = setup, Transaction = lockTx };
+                verify.CommandText = "SELECT CASE WHEN " +
+                    SqlWriteProtocolAdmission.BindAdapterManifest(verify, kinds, requireDisabled: true) +
+                    " THEN 1 ELSE 0 END;";
+                if (!Equals(verify.ExecuteScalar(), 1))
+                    throw new InvalidOperationException("Fresh exact disabled adapter manifest required.");
+                using var admit = new SqlCommand(
+                    "UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE protocol_version=2 AND enabled=0;", setup, lockTx);
+                if (admit.ExecuteNonQuery() != kinds.Length)
+                    throw new InvalidOperationException("Incomplete strict diagnostic adapter enablement.");
+                using var confirmed = new SqlCommand(
+                    "SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1;", setup, lockTx);
+                if (!Equals(confirmed.ExecuteScalar(), kinds.Length))
+                    throw new InvalidOperationException("Incomplete strict diagnostic adapter proof.");
+            }
+            else
+            {
+                using var admit=new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 "+
+                    "WHERE kind=@kind AND protocol_version=2 AND enabled=0;",setup,lockTx);
+                admit.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=SqlSchema32NoteCommand.CommandKind;
+                if(admit.ExecuteNonQuery()!=1) throw new InvalidOperationException("R66 exact note adapter unavailable.");
+            }
             lockTx.Commit();
         }
         return targets;
