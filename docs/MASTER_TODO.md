@@ -1,3 +1,5 @@
+16.12.2026 — S-01 R03 (№ 000) PARTIAL: [a62e3d3b](https://github.com/xBonkx/CsharpGMC/commit/a62e3d3bfef8b95918b511ff622ef999eff6da01) — восстановлена legacy parity копирования raw metadata/position.formulas, без изменения DML и бизнес-правил; 38/38 static, claim снят, счётчики не изменены. [Доказательства](S1_REMAINING_STEPS_20261214.md).
+
 16.12.2026 — R09.05 (№ 006) PARTIAL / RELEASED: [d967d7df](https://github.com/xBonkx/CsharpGMC/commit/d967d7df8ec0cb8b6d52ca5eb08040924ac3ad71) — источник полного КП до первого target: СМР/процент/транспорт/ПНР и калькулятор Материалов, выбранные пропорциональные суммы в одной транзакции/receipt/Undo; чужая независимая статья сохраняется. 58/58 static, 9/9 main blobs; сборка/xUnit/SQL/WPF не выполнялись. Связанные/защищённые формы остаются кодовым остатком; claim снят. [Доказательства](S1_REMAINING_STEPS_20261214.md).
 
 16.12.2026 — S-01 R03 (№ 000) PARTIAL: [c26bf1b9](https://github.com/xBonkx/CsharpGMC/commit/c26bf1b9a071f22b3ae1fd7bf5253b65e60fb714) — native исходные строки листа при metadata-only edit/move без quantity graph; claim снят, статус/счётчики без изменения. [Доказательства](S1_REMAINING_STEPS_20261214.md).
