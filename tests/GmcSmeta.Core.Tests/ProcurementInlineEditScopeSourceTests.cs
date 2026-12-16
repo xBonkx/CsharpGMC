@@ -93,4 +93,33 @@ public sealed class ProcurementInlineEditScopeSourceTests
     {
         Assert.Contains("cost, due, original.Stage", Source());
     }
+
+    [Fact]
+    public void IndependentInlineInputUsesExactWitnessAfterFirstReconciliation()
+    {
+        var grid = Source();
+        Assert.Contains("allowDeferredInline: true", grid);
+        Assert.Contains("TryDeferScopedBuyInline(exact, rawInput", grid);
+        Assert.Contains("WakeScopedBuyAfterEditor()", grid);
+        var scoped = ScopedCells();
+        Assert.Contains("pending.Command.Adapter is SqlProcurementFieldCommand scalar", scoped);
+        Assert.Contains("positionId != scalar.PositionIds.Single()", scoped);
+        Assert.Contains("pending.Result is not null", scoped);
+        Assert.Contains("if (_pendingScopedBuy is not null) return;", scoped);
+        Assert.Contains("deferred.Original.SameEvidence(current)", scoped);
+        Assert.Contains("deferred.PredecessorVerified && deferred.Attachment == _attachmentGeneration", scoped);
+        Assert.Contains("SubmitScopedBuyPrepared(deferred.Command, basis", scoped);
+        Assert.Contains("prepared.DomainScope.ConflictsWith(predecessor.DomainScope)", scoped);
+        Assert.Contains("QueueScopedBuyRecovery", scoped);
+        Assert.Contains("deferred.Input", scoped);
+    }
+
+    private static string ScopedCells()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementPane.ScopedCells.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ProcurementPane.ScopedCells.cs"));
+    }
 }

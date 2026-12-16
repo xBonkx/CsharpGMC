@@ -962,20 +962,24 @@ public partial class ProcurementPane : UserControl
             return;
         }
         _buyEditSnapshot = null;
-        if (!(CanStartOperation || CanEditQueuedBuyCells || CanStartScopedBuyCell || CanStartLinkedNoteCell) ||
+        _scopedBuyInlineEditorAfter = null;
+        if (!(CanStartOperation || CanEditQueuedBuyCells || CanStartScopedBuyCell || CanStartLinkedNoteCell ||
+            CanOpenDeferredScopedBuyInline) ||
             e.Row.Item is not ProcurementPreviewRow row || !CurrentBuyingRow(row) || row.SnapshotRow is null)
         { e.Cancel = true; return; }
         var field = Field(e.Column);
         if (field is null) { e.Cancel = true; return; }
         SqlProcurementFieldOriginal? scopedOriginal = null;
         SqlServerProcurement.LinkedNoteOriginal? linkedNote = null;
-        if (_scopedBuyNonce is not null && !TryGetScopedBuyOriginal(row, field, out scopedOriginal) &&
+        if (_scopedBuyNonce is not null && !TryGetScopedBuyOriginal(row, field, out scopedOriginal, allowDeferredInline: true) &&
             !TryGetLinkedNoteOriginal(row, field, out linkedNote))
         {
             e.Cancel = true;
             SetStatus("S-01: эта строка или поле пока доступны только для чтения.");
             return;
         }
+        if (scopedOriginal is not null && CanOpenDeferredScopedBuyInline)
+            _scopedBuyInlineEditorAfter = _pendingScopedBuy?.Command;
         _buySnapshotMayReuse = false;
         var original = field switch
         {
@@ -1009,12 +1013,15 @@ public partial class ProcurementPane : UserControl
         {
             _buyEditSnapshot = null;
             _buyEditorElement = null;
+            _scopedBuyInlineEditorAfter = null;
+            WakeScopedBuyAfterEditor();
             return;
         }
         if (e.Row.Item is not ProcurementPreviewRow row) return;
         var field = Field(e.Column);
         if (field is null) return;
-        if (!(CanStartOperation || CanEditQueuedBuyCells || CanStartScopedBuyCell || CanStartLinkedNoteCell) || _buyEditSnapshot is not { } original ||
+        if (!(CanStartOperation || CanEditQueuedBuyCells || CanStartScopedBuyCell || CanStartLinkedNoteCell ||
+                _scopedBuyInlineEditorAfter is not null) || _buyEditSnapshot is not { } original ||
             !ReferenceEquals(original.Row, row) || !ReferenceEquals(original.Column, e.Column) ||
             original.Field != field || original.Revision != _revision ||
             original.Attachment != _attachmentGeneration || original.Generation != _reloadGeneration ||
@@ -1062,7 +1069,7 @@ public partial class ProcurementPane : UserControl
                 return;
             }
             if (original.ScopedOriginal is not { } exact ||
-                !TryGetScopedBuyOriginal(row, field, out var current) || !ReferenceEquals(exact, current))
+                !TryGetScopedBuyOriginal(row, field, out var current, allowDeferredInline: true) || !ReferenceEquals(exact, current))
             { e.Cancel = true; return; }
             try
             {
@@ -1075,7 +1082,9 @@ public partial class ProcurementPane : UserControl
                         original.Text, rawInput, _snapshotDay));
                 if (changed && field == "stage" && !StageOptions.Any(s => s.Code == input))
                     throw new ArgumentException("Неизвестный этап закупки: " + input);
-                if (changed && !TrySubmitScopedBuyCell(exact, rawInput))
+                if (changed && !(_scopedBuyInlineEditorAfter is { } predecessor
+                    ? TryDeferScopedBuyInline(exact, rawInput, predecessor)
+                    : TrySubmitScopedBuyCell(exact, rawInput)))
                 { e.Cancel = true; return; }
             }
             catch (Exception ex)
@@ -1086,6 +1095,8 @@ public partial class ProcurementPane : UserControl
             }
             _buyEditSnapshot = null;
             _buyEditorElement = null;
+            _scopedBuyInlineEditorAfter = null;
+            WakeScopedBuyAfterEditor();
             return;
         }
 
