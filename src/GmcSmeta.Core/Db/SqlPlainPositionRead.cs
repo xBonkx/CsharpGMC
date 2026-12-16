@@ -673,7 +673,7 @@ internal static class SqlPlainPositionRead
 
     internal static IReadOnlyList<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsence(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<long> positions, CancellationToken token = default,
-        SqlFeedProjectionBudget? budget = null)
+        SqlFeedProjectionBudget? budget = null, bool projectFirstAssignment = false)
     {
         if (contractId <= 0 || positions.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
             positions.Any(id => id <= 0) || positions.Distinct().Count() != positions.Count)
@@ -683,8 +683,9 @@ internal static class SqlPlainPositionRead
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         var template = OwnedMaterialSupplierAbsenceTemplate
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))", StringComparison.Ordinal)
-            .Replace("{{extra}}", ",p.parent_id,CASE WHEN 1=1 " + MaterialSupplierCreateOwner +
-                " THEN c.form ELSE NULL END", StringComparison.Ordinal)
+            .Replace("{{extra}}", projectFirstAssignment
+                ? ",p.parent_id,CASE WHEN 1=1 " + MaterialSupplierCreateOwner + " THEN c.form ELSE NULL END"
+                : ",p.parent_id", StringComparison.Ordinal)
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
         return ReadCore(conn, tx, positions.Select(id => (contractId, id)).ToArray(), template,
             (reader, contract, position) =>
@@ -696,7 +697,7 @@ internal static class SqlPlainPositionRead
                     SqlInteger.ReadInt64(reader, 1), SqlInteger.ReadInt64(reader, 2),
                     reader.IsDBNull(11) ? null : SqlInteger.ReadInt64(reader, 11),
                     reader.GetString(3), reader.GetString(4))
-                    { OrdinaryRootForm = reader.IsDBNull(12) ? null : reader.GetString(12) };
+                    { OrdinaryRootForm = !projectFirstAssignment || reader.IsDBNull(12) ? null : reader.GetString(12) };
             }, null, token, allowIneligible: true);
     }
 

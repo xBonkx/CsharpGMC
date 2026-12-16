@@ -20,4 +20,18 @@ public sealed class SqlMaterialSupplierCreateCommandTests
         var writer = Source("GmcSmeta.Core/Db", "SqlMaterialSupplierCreateCommand.cs");
         Assert.Contains("SqlServerCostOperations.MaterialSupplierInsertSql(", writer);
     }
+    [Fact]
+    public void OwnedSupplierCreationChecksClassificationAndNativeTouchBeforeUndoAndAfterJournal()
+    {
+        var writer = Source("GmcSmeta.Core/Db", "SqlMaterialSupplierCreateCommand.cs");
+        Assert.Contains("EstimateStatistics.IsWorkName(original.Name)", writer);
+        Assert.Contains("Area.IsSummary(reader.GetString(7))", writer);
+        Assert.Contains("OUTPUT inserted.id,inserted.updated_at,inserted.updated_by", writer);
+        Assert.Contains("ReadNative(conn, tx, delete ? prior : null, default, requireKeyShape: true)", writer);
+        var journal = writer.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        Assert.True(journal >= 0);
+        Assert.Contains("ReadNative(conn, tx, delete ? null : proof, default)", writer[journal..]);
+        Assert.Contains("reader.GetDateTime(14) == proof.UpdatedAt", writer[journal..]);
+        Assert.Contains("Exact(15, proof.UpdatedBy)", writer[journal..]);
+    }
 }

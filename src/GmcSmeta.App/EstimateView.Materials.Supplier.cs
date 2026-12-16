@@ -68,16 +68,18 @@ public partial class EstimateView
                         !invoiceFacts.TryAdd(original.PositionId, original))
                         throw new SqlWriteDependencyException("Изменился исходный состав факта по счёту.");
                 }
+            var projectFirstAssignment = !cursor.IsPartial &&
+                enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind);
             foreach (var batch in absentCandidates.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 foreach (var item in SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(
-                    conn, tx, contract, batch, token, budget))
+                    conn, tx, contract, batch, token, budget, projectFirstAssignment))
                 {
                     if (item.ProtocolEpoch != cursor.ProtocolEpoch || item.ContractId != contract ||
                         !absent.TryAdd(item.PositionId, item))
                         throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
                 }
             if (originals.Count == 0 && absent.Count == 0) return null;
-            var canCreate = !cursor.IsPartial && enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) &&
+            var canCreate = projectFirstAssignment &&
                 absent.Values.Any(item => item.OrdinaryRootForm is not null);
             return new(cursor, originals, absent,
                 originals.Count == 0 && !canCreate ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token),
@@ -248,8 +250,13 @@ public partial class EstimateView
         return rows;
     }
 
+    private static SqlMaterialSupplierAbsence? ScopedMaterialsSupplierFirstAssignment(ScopedMaterialsSupplierBasis basis, long[] ids) =>
+        basis.CanCreateSupplierRow && basis.Directory is not null && ids.Length == 1 &&
+        basis.Absent.TryGetValue(ids[0], out var absent) && absent is { ParentId: null, OrdinaryRootForm: not null }
+            ? absent : null;
+
     private static bool ScopedMaterialsSupplierClearOnly(ScopedMaterialsSupplierBasis basis, long[] ids) =>
-        ids.Length == 1 && (basis.Absent.ContainsKey(ids[0]) ||
+        ids.Length == 1 && (basis.Absent.ContainsKey(ids[0]) && ScopedMaterialsSupplierFirstAssignment(basis, ids) is null ||
             basis.Originals.TryGetValue(ids[0], out var original) &&
             original is { NativeParentId: not null, LegalOwner: not null });
 
@@ -322,12 +329,10 @@ public partial class EstimateView
             return;
         }
         // A missing row is writable only in the explicit one-root fixture.
-        var first = basis.CanCreateSupplierRow && basis.Directory is not null &&
-            ids.Length == 1 && selection is [{ IsGroup: false, IsSub: false }] &&
-            basis.Absent.TryGetValue(ids[0], out var absent) && absent.OrdinaryRootForm is not null
-            ? absent : null;
+        var first = selection is [{ IsGroup: false, IsSub: false }]
+            ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
         // An admitted legal component still only supports clearing.
-        if (first is null && ScopedMaterialsSupplierClearOnly(basis, ids))
+        if (ScopedMaterialsSupplierClearOnly(basis, ids))
         {
             await ClearMaterialsAsync("supplier", "поставщика", ids, _materialsRevision, null);
             return;

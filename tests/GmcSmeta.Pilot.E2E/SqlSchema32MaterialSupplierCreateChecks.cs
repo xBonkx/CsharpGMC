@@ -29,7 +29,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
 
         T Snapshot<T>(Func<SqlConnection, SqlTransaction, CancellationToken, T> action) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, action, default).GetAwaiter().GetResult();
-        var basis = Snapshot((c, tx, ct) => (SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(c, tx, contract, [position], ct).Single(),
+        var basis = Snapshot((c, tx, ct) => (SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(c, tx, contract, [position], ct, projectFirstAssignment: true).Single(),
             SqlSupplierChoice.Capture(c, tx, supplier, ct)));
         var owner = Guid.NewGuid();
         SqlMaterialSupplierCreateCommand Create() => SqlMaterialSupplierCreateCommand.Create(nonce, basis.Item1, basis.Item2, Guid.NewGuid(), owner);
@@ -44,10 +44,11 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         }
         Check(Execute(Create()).State == SqlWriteExecutionState.Rejected && CurrentId() is null,
             "The optional adapter was enabled by default.");
-        using (var enable = new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind", conn))
+        using (var enable = new SqlCommand("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind IN (@kind,@fields)", conn))
         {
             enable.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = SqlMaterialSupplierCreateCommand.FixtureKind;
-            Check(enable.ExecuteNonQuery() == 1, "Missing optional supplier creation adapter.");
+            enable.Parameters.Add("@fields", SqlDbType.NVarChar, 64).Value = SqlProcurementFieldCommand.FixtureKind;
+            Check(enable.ExecuteNonQuery() == 2, "Missing supplier creation or procurement field adapter.");
         }
         var create = Create();
         var stale = Create();
@@ -61,8 +62,26 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         Check(SqlWriteReceipt.IsConfirmed(owner, undo.Intent, undone) && Confirmed(undo) && CurrentId() is null,
             "Undo did not restore exact absence.");
         var redo = undo.CreateInverse(owner, undone, Guid.NewGuid());
-        Check(SqlWriteReceipt.IsConfirmed(owner, redo.Intent, Execute(redo)) && Confirmed(redo) &&
+        var redone = Execute(redo);
+        Check(SqlWriteReceipt.IsConfirmed(owner, redo.Intent, redone) && Confirmed(redo) &&
             CurrentId() is long fresh && fresh != firstId, "Redo did not create a fresh exact row.");
+
+        // The note is the same again, but a different client has used this exact row.
+        var peer = Guid.NewGuid();
+        void EditPeerNote(string note)
+        {
+            var prior = Snapshot((c, tx, ct) => SqlProcurementFeedProjection.CaptureEligibleOwned(c, tx,
+                contract, [position], ct, new SqlFeedProjectionBudget(), SqlPositionFeedFields.ProcurementNote).Single());
+            var edit = SqlProcurementFieldCommand.CreateOwnedSchema32(nonce, prior, Guid.NewGuid(), peer, note, DateTime.Today);
+            Check(SqlWriteReceipt.IsConfirmed(peer, edit.Intent, SqlWriteExecutor.Execute(cs, edit.Intent, edit)),
+                "Peer procurement edit was not confirmed.");
+        }
+        var secondId = CurrentId();
+        EditPeerNote("peer touch witness");
+        EditPeerNote("");
+        var staleUndo = redo.CreateInverse(owner, redone, Guid.NewGuid());
+        Check(!SqlWriteReceipt.IsConfirmed(owner, staleUndo.Intent, Execute(staleUndo)) && CurrentId() == secondId,
+            "Undo removed a procurement row used by a peer.");
         return "s1_material_supplier_create_exact_absence_owner_undo_redo";
     }
 

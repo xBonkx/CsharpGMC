@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.Data.SqlClient;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Db;
 
@@ -15,6 +16,10 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     private readonly SqlSupplierChoice supplier;
     private readonly SqlWriteGeneratedIds.RequestIdentity? previous;
     private readonly bool delete;
+    private const int TouchNameLimit = 64;
+    private static readonly int GeneratedIdBytes = SqlWriteGeneratedIds.PayloadBytes(1);
+    private static readonly int ProtectedBytes = GeneratedIdBytes + sizeof(long) + sizeof(int) + TouchNameLimit * sizeof(ushort);
+    private sealed record CreatedProof(long Id, DateTime UpdatedAt, string UpdatedBy);
 
     internal static SqlMaterialSupplierCreateCommand Create(string nonce, SqlMaterialSupplierAbsence original,
         SqlSupplierChoice choice, Guid operation, Guid session)
@@ -22,7 +27,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) ||
             original.OrdinaryRootForm is not ("" or "kp") || original.ParentId is not null ||
             original.ContractId <= 0 || original.ObjectId <= 0 || original.SystemId <= 0 || original.PositionId <= 0 ||
-            choice.ProtocolEpoch != original.ProtocolEpoch)
+            choice.ProtocolEpoch != original.ProtocolEpoch || EstimateStatistics.IsWorkName(original.Name))
             throw new SqlWriteDependencyException("Нет подтверждённого снимка позиции и поставщика.");
         return new(nonce, original, choice, operation, session, null, false);
     }
@@ -98,41 +103,48 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         RequireIntent(intent);
         if (tx.IsolationLevel != IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("Expected scoped writer transaction.");
-        var prior = previous is { } history ? ReadProtectedId(conn, tx, history, default) : (long?)null;
-        long? oldId = delete ? prior ?? throw new InvalidDataException("Отсутствует квитанция созданной закупки.") : null;
-        if (!ReadNative(conn, tx, oldId, default, requireKeyShape: true))
+        var prior = previous is { } history ? ReadProtectedProof(conn, tx, history, default) : null;
+        if (delete && prior is null)
+            throw new InvalidDataException("Отсутствует квитанция созданной закупки.");
+        if (!ReadNative(conn, tx, delete ? prior : null, default, requireKeyShape: true))
             throw new SqlWriteDependencyException("Позиция, поставщик или закупка изменились.");
         using var write = new SqlCommand(delete
             ? """
               DELETE dbo.procurement WHERE id=@procurement AND position_id=@position;
               IF @@ROWCOUNT<>1 THROW 51006,'Exact own procurement row required',1;
-              SELECT @procurement AS id;
               """
-            : "DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY); " +
-              SqlServerCostOperations.MaterialSupplierInsertSql("@position", "OUTPUT inserted.id INTO @created ") +
-              " SELECT id FROM @created;", conn, tx);
+            : "DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY,updated_at datetime2(7) NOT NULL,updated_by nvarchar(64) NOT NULL); " +
+              SqlServerCostOperations.MaterialSupplierInsertSql("@position",
+                  "OUTPUT inserted.id,inserted.updated_at,inserted.updated_by INTO @created ") +
+              " SELECT id,updated_at,updated_by FROM @created;", conn, tx);
         BindIdentity(write);
-        write.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-        write.Parameters.Add("@procurement", SqlDbType.BigInt).Value = (object?)oldId ?? DBNull.Value;
-        long id;
-        using (var reader = write.ExecuteReader())
+        write.Parameters.Add("@user", SqlDbType.NVarChar, TouchNameLimit).Value = Environment.UserName;
+        write.Parameters.Add("@procurement", SqlDbType.BigInt).Value = (object?)prior?.Id ?? DBNull.Value;
+        CreatedProof proof;
+        if (delete)
         {
-            if (reader.FieldCount != 1 || reader.GetName(0) != "id" || reader.GetFieldType(0) != typeof(long) ||
-                !reader.Read() || reader.IsDBNull(0))
-                throw new InvalidDataException("Нет точного ID изменённой закупки.");
-            id = reader.GetInt64(0);
-            if (id <= 0 || reader.Read() || reader.NextResult())
+            write.ExecuteNonQuery();
+            proof = prior!;
+        }
+        else
+        {
+            using var reader = write.ExecuteReader();
+            if (reader.FieldCount != 3 || reader.GetName(0) != "id" || reader.GetName(1) != "updated_at" ||
+                reader.GetName(2) != "updated_by" || reader.GetFieldType(0) != typeof(long) ||
+                !reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2))
+                throw new InvalidDataException("Нет точного ID и отметки изменения закупки.");
+            proof = new(reader.GetInt64(0), reader.GetDateTime(1), reader.GetString(2));
+            if (proof.Id <= 0 || reader.Read() || reader.NextResult())
                 throw new InvalidDataException("Нет единственного ID изменённой закупки.");
         }
         SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, delete);
         var change = intent.Changes.Single();
-        var payload = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [id]);
         var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
-        { GeneratedIdentity = payload };
+        { GeneratedIdentity = EncodeProof(intent, proof) };
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-        if (!ReadNative(conn, tx, delete ? null : id, default) ||
-            ReadProtectedId(conn, tx, new(intent), default) != id)
-            throw new SqlWriteDependencyException("После журнала строка закупки или её точный ID изменились.");
+        if (!ReadNative(conn, tx, delete ? null : proof, default) ||
+            ReadProtectedProof(conn, tx, new(intent), default) != proof)
+            throw new SqlWriteDependencyException("После журнала строка закупки или её точное подтверждение изменились.");
         return receipt;
     }
 
@@ -141,24 +153,48 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (contract != original.ContractId) return null;
-        var id = ReadProtectedId(conn, tx, new(Intent), token);
-        if (!ReadNative(conn, tx, delete ? null : id, token)) return null;
+        var proof = ReadProtectedProof(conn, tx, new(Intent), token);
+        if (!ReadNative(conn, tx, delete ? null : proof, token)) return null;
         var change = Intent.Changes.Single();
         return new Dictionary<SqlWriteTarget, SqlWriteValue> { [change.Target] = change.Desired };
     }
 
-    private long ReadProtectedId(SqlConnection conn, SqlTransaction tx,
+    // Reuse the protected generated-ID header (intent+epoch+nonce), with an exact fixed native touch tail.
+    private byte[] EncodeProof(SqlWriteIntent intent, CreatedProof proof)
+    {
+        if (proof.UpdatedBy.Length > TouchNameLimit) throw new InvalidDataException("Недопустимая отметка изменения закупки.");
+        var payload = new byte[ProtectedBytes];
+        SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [proof.Id]).CopyTo(payload, 0);
+        using var stream = new MemoryStream(payload, writable: true) { Position = GeneratedIdBytes };
+        using var writer = new BinaryWriter(stream);
+        writer.Write(proof.UpdatedAt.Ticks);
+        writer.Write(proof.UpdatedBy.Length);
+        foreach (var ch in proof.UpdatedBy) writer.Write((ushort)ch);
+        return payload;
+    }
+
+    private CreatedProof ReadProtectedProof(SqlConnection conn, SqlTransaction tx,
         SqlWriteGeneratedIds.RequestIdentity identity, CancellationToken token)
     {
         using var cmd = new SqlCommand(SqlWriteGeneratedIds.ReadPayloadSql, conn, tx);
-        var size = SqlWriteGeneratedIds.PayloadBytes(1);
-        SqlWriteGeneratedIds.BindPayloadRead(cmd, identity, size);
+        SqlWriteGeneratedIds.BindPayloadRead(cmd, identity, ProtectedBytes);
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        var payload = SqlWriteGeneratedIds.DecodePayloadRow(reader, size);
+        var payload = SqlWriteGeneratedIds.DecodePayloadRow(reader, ProtectedBytes);
         if (payload is null || reader.NextResult())
             throw new InvalidDataException("Отсутствует защищённый ID закупки.");
-        return SqlWriteGeneratedIds.Decode(payload, identity, FixtureNonce, 1).Single();
+        var id = SqlWriteGeneratedIds.Decode(payload[..GeneratedIdBytes], identity, FixtureNonce, 1).Single();
+        using var stream = new MemoryStream(payload, writable: false) { Position = GeneratedIdBytes };
+        using var proof = new BinaryReader(stream);
+        var ticks = proof.ReadInt64();
+        var length = proof.ReadInt32();
+        if (ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks || length is < 0 or > TouchNameLimit)
+            throw new InvalidDataException("Недопустимая отметка изменения закупки.");
+        Span<char> name = stackalloc char[length];
+        for (var i = 0; i < length; i++) name[i] = (char)proof.ReadUInt16();
+        for (var i = length; i < TouchNameLimit; i++)
+            if (proof.ReadUInt16() != 0) throw new InvalidDataException("Недопустимая отметка изменения закупки.");
+        return new(id, new DateTime(ticks), new string(name));
     }
 
     private void BindIdentity(SqlCommand cmd)
@@ -180,14 +216,15 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
           THROW 51006,'Native unique procurement position key is required',1;
         """;
 
-    private bool ReadNative(SqlConnection conn, SqlTransaction tx, long? id, CancellationToken token,
+    private bool ReadNative(SqlConnection conn, SqlTransaction tx, CreatedProof? proof, CancellationToken token,
         bool requireKeyShape = false)
     {
         var writing = tx.IsolationLevel == IsolationLevel.ReadCommitted;
         var ownerLock = writing ? " WITH (HOLDLOCK)" : "";
         var rowLock = writing ? " WITH (UPDLOCK,HOLDLOCK,FORCESEEK)" : "";
         using var cmd = new SqlCommand((requireKeyShape ? UniquePositionKeySql : "") +
-            " SELECT p.system_id,c.object_id,p.name,p.unit,c.form,s.name FROM dbo.positions p" + ownerLock +
+            " SELECT p.system_id,c.object_id,p.name,p.unit,c.form,s.name,DATALENGTH(p.extra_json)," +
+            "CASE WHEN DATALENGTH(p.extra_json)<=@metaBytes THEN p.extra_json END FROM dbo.positions p" + ownerLock +
             " JOIN dbo.systems sy" + ownerLock + " ON sy.id=p.system_id JOIN dbo.contracts c" + ownerLock +
             " ON c.id=sy.contract_id JOIN dbo.objects o" + ownerLock + " ON o.id=c.object_id" +
             " JOIN dbo.suppliers s" + ownerLock + " ON s.id=@supplier" +
@@ -196,24 +233,27 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
             // value (including NULL vs empty) makes the inverse ineligible.
             " SELECT id,supplier_id,source,stage,DATALENGTH(order_ref),DATALENGTH(invoice_ref),paid_date,due_date,cost_price," +
             "DATALENGTH(responsible),DATALENGTH(replacement),direct_to_site,DATALENGTH(note)," +
-            "CASE WHEN DATALENGTH(buy_name)=@bytes THEN buy_name END FROM dbo.procurement" + rowLock +
+            "CASE WHEN DATALENGTH(buy_name)=@bytes THEN buy_name END,updated_at,updated_by FROM dbo.procurement" + rowLock +
             " WHERE position_id=@position;", conn, tx);
         BindIdentity(cmd);
         cmd.Parameters.Add("@bytes", SqlDbType.BigInt).Value = 2L * original.Name.Length;
+        cmd.Parameters.Add("@metaBytes", SqlDbType.BigInt).Value = 2L * SqlWriteBinaryCodec.MaxTextLength;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         bool Exact(int i, string? expected) => !reader.IsDBNull(i) && string.Equals(reader.GetString(i), expected, StringComparison.Ordinal);
         if (!reader.Read() || SqlInteger.ReadInt64(reader, 0) != original.SystemId ||
             SqlInteger.ReadInt64(reader, 1) != original.ObjectId ||
             !Exact(2, original.Name) || !Exact(3, original.Unit) || !Exact(4, original.OrdinaryRootForm) ||
-            !Exact(5, supplier.Name) || reader.Read() || !reader.NextResult())
+            !Exact(5, supplier.Name) || !reader.IsDBNull(6) &&
+                (reader.IsDBNull(7) || Area.IsSummary(reader.GetString(7))) || reader.Read() || !reader.NextResult())
             return false;
-        if (id is null) return !reader.Read() && !reader.NextResult();
+        if (proof is null) return !reader.Read() && !reader.NextResult();
         bool Empty(int i) => !reader.IsDBNull(i) && SqlInteger.ReadInt64(reader, i) == 0;
-        return reader.Read() && SqlInteger.ReadInt64(reader, 0) == id && !reader.IsDBNull(1) &&
+        return reader.Read() && SqlInteger.ReadInt64(reader, 0) == proof.Id && !reader.IsDBNull(1) &&
             SqlInteger.ReadInt64(reader, 1) == supplier.Id && Exact(2, "buy") && Exact(3, "plan") &&
             Empty(4) && Empty(5) && reader.IsDBNull(6) && reader.IsDBNull(7) && reader.IsDBNull(8) &&
             Empty(9) && Empty(10) && !SqlFlag.Read(reader, 11) && Empty(12) && Exact(13, original.Name) &&
+            !reader.IsDBNull(14) && reader.GetDateTime(14) == proof.UpdatedAt && Exact(15, proof.UpdatedBy) &&
             !reader.Read() && !reader.NextResult();
     }
 }
