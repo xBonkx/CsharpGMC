@@ -514,4 +514,28 @@ public sealed class ExcelExistingUpdateTests
         Assert.Throws<InvalidOperationException>(() =>
             SqlServerExcelExistingUpdate.WasCommitted(cs, 1, Hash));
     }
+    [Fact]
+    public void RepeatAdditionSharesCallerOwnedInsertAndNativeGeneratedIds()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db",
+            "SqlServerExcelExistingUpdate.cs"));
+        var apply = sql.IndexOf("InsertAdditionsInTransaction(conn, tx, plan.ContractId, plan.FileSha256", StringComparison.Ordinal);
+        Assert.True(apply >= 0);
+        Assert.True(apply < sql.IndexOf("AttachNewAreaRows(conn, tx", StringComparison.Ordinal));
+        var start = sql.IndexOf("internal static void InsertAdditionsInTransaction(", StringComparison.Ordinal);
+        Assert.True(start > apply);
+        var core = sql[start..sql.IndexOf("private static Dictionary<int", start, StringComparison.Ordinal)];
+        Assert.Contains("CREATE TABLE #excel_new_ids", core);
+        Assert.Contains("extra[\"excel_source_sha256\"] = fileSha256", core);
+        Assert.Contains("ExcelSourceIdentity.Initial", core);
+        Assert.Contains("OUTPUT source.idx,INSERTED.id,INSERTED.[order],source.catalog_id", core);
+        Assert.DoesNotContain("BeginTransaction", core);
+        Assert.DoesNotContain("BumpRevision", core);
+        Assert.DoesNotContain("tx.Commit", core);
+    }
+
 }
