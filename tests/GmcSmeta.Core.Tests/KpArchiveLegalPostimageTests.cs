@@ -48,7 +48,7 @@ public sealed class KpArchiveLegalPostimageTests
     public void ArchiveHeaderPreservesNativeLinkAndAnnexIncludingNullAndPadding()
     {
         var before=Header(42L,"Annex ");
-        Assert.Equal(20,before.Length);
+        Assert.Equal(32,before.Length);
         Assert.Equal(42L,before[^2].Value);
         Assert.Equal("Annex ",before[^1].Value);
         Assert.True(before.SequenceEqual(Header(42L,"Annex ")));
@@ -56,7 +56,7 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.False(before.SequenceEqual(Header(null,"Annex ")));
         Assert.False(before.SequenceEqual(Header(42L,"Annex")));
         Assert.False(Header(null,null).SequenceEqual(Header(null,"")));
-        Assert.Equal(18,Header(null,null,legal:false).Length);
+        Assert.Equal(30,Header(null,null,legal:false).Length);
     }
 
     [Fact]
@@ -83,10 +83,29 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.DoesNotContain("Commit(",body);
     }
 
-    private static SqlWriteValue[] Header(long? agreementId,string? annex,bool legal=true)
+    [Fact]
+    public void ArchiveVerifiesRemainingNativeFinancialAndDocumentControls()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerWorkspace.KpArchive.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        Assert.Contains("c.declared_material,c.declared_total,c.stage_sum,c.pnr_cost,c.consumables_cost,c.other_cost,c.reserve_cost", source);
+        Assert.Contains("c.source_file,c.source_sheet,c.created_at,c.locked_by,c.locked_at", source);
+        var before = Header(null, null, legal: false, declaredTotal: 0.125d, lockedBy: "old ");
+        Assert.Equal(30, before.Length);
+        Assert.False(before.SequenceEqual(Header(null, null, false, 0.125000000000001d, "old ")));
+        Assert.False(before.SequenceEqual(Header(null, null, false, null, "old ")));
+        Assert.False(before.SequenceEqual(Header(null, null, false, 0.125d, "old")));
+    }
+
+    private static SqlWriteValue[] Header(long? agreementId,string? annex,bool legal=true, double? declaredTotal=null, string? lockedBy=null)
     {
         using var table=new DataTable();
-        var values=new object?[legal?31:29];
+        var values=new object?[legal?43:41];
+        values[30]=declaredTotal;
+        values[39]=lockedBy;
         if(legal)
         {
             values[^2]=agreementId;

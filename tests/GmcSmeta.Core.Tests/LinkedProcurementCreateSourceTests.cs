@@ -32,9 +32,15 @@ public sealed class LinkedProcurementCreateSourceTests
     {
         var source = Source("GmcSmeta.Core", "Db/SqlLinkedProcurementCreate.cs");
         var audit = source.IndexOf("INSERT dbo.change_log", StringComparison.Ordinal);
-        var native = source.IndexOf("RequirePostimage(conn, tx, generated", audit, StringComparison.Ordinal);
-        var artifact = source.IndexOf("GeneratedIdentity = SqlWriteGeneratedIds.Encode", native, StringComparison.Ordinal);
-        Assert.True(audit >= 0 && native > audit && artifact > native);
+        var artifact = source.IndexOf("GeneratedIdentity = protectedId", audit, StringComparison.Ordinal);
+        var journal = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        var native = source.IndexOf("ReadNative(conn, tx, generated, default, protectedId)", StringComparison.Ordinal);
+        Assert.True(audit >= 0 && artifact > audit && journal > artifact && native > journal);
+        Assert.Contains("SqlWriteGeneratedIds.ReadPayloadSql", source);
+        Assert.Contains("SqlWriteGeneratedIds.BindPayloadRead(cmd, Intent, expectedPayload.Length)", source);
+        Assert.Contains("expectedPayload.AsSpan().SequenceEqual(stored)", source);
+        Assert.Contains("linkedNote.ApplyAndRecord(conn, tx, intent)",
+            Source("GmcSmeta.Core", "Db/SqlWriteExecutor.cs"));
         Assert.Contains("SqlWriteGeneratedIds.Read(conn, tx, command.Intent, 1, ct)", source);
         Assert.Contains("SqlWriteGeneratedIds.Decode(payload, Intent, FixtureNonce, 1)", source);
         Assert.Contains("command.RequirePostimage(conn, tx, generated, ct)", source);

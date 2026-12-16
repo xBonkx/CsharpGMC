@@ -192,7 +192,13 @@ public static partial class SqlServerProcurement
 
         public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-        public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+        public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+            ApplyCore(conn, tx, intent, record: false);
+
+        internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+            ApplyCore(conn, tx, intent, record: true);
+
+        private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool record)
         {
             RequireIntent(intent);
             if (tx.IsolationLevel != IsolationLevel.ReadCommitted)
@@ -219,11 +225,17 @@ public static partial class SqlServerProcurement
             long generated;
             using (var reader = insert.ExecuteReader())
                 generated = ReadGeneratedId(reader);
-            if (!RequirePostimage(conn, tx, generated, default))
-                throw new InvalidDataException("Созданная закупка не совпадает с исходной позицией или примечанием.");
             var change = intent.Changes.Single();
-            return new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
-            { GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [generated]) };
+            var protectedId = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [generated]);
+            var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
+            { GeneratedIdentity = protectedId };
+            if (record) SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            // The journal and row must both survive its triggers, before COMMIT.
+            var matches = record ? ReadNative(conn, tx, generated, default, protectedId) :
+                RequirePostimage(conn, tx, generated, default);
+            if (!matches)
+                throw new InvalidDataException("Созданная закупка не совпадает с исходной позицией или примечанием.");
+            return receipt;
         }
 
         internal static long ReadGeneratedId(IDataReader reader)
@@ -258,7 +270,8 @@ public static partial class SqlServerProcurement
               THROW 51006,'Native unique procurement position key is required',1;
             """;
 
-        private bool ReadNative(SqlConnection conn, SqlTransaction tx, long? generated, CancellationToken token)
+        private bool ReadNative(SqlConnection conn, SqlTransaction tx, long? generated, CancellationToken token,
+            byte[]? expectedPayload = null)
         {
             var writing = tx.IsolationLevel == IsolationLevel.ReadCommitted;
             var ownerLock = writing ? " WITH (HOLDLOCK)" : "";
@@ -272,7 +285,10 @@ public static partial class SqlServerProcurement
                 "SELECT id,position_id,CASE WHEN DATALENGTH(note)<=@noteBytes THEN note END," +
                 "CASE WHEN DATALENGTH(buy_name)<=@nameBytes THEN buy_name END,supplier_id,cost_price,paid_date,due_date,source,stage," +
                 "order_ref,invoice_ref,CASE WHEN DATALENGTH(replacement)=0 THEN replacement END,responsible,direct_to_site FROM dbo.procurement" +
-                procurementLock + " WHERE position_id=@position;", conn, tx);
+                procurementLock + " WHERE position_id=@position;" +
+                (expectedPayload is null ? "" : "\n" + SqlWriteGeneratedIds.ReadPayloadSql), conn, tx);
+            if (expectedPayload is not null)
+                SqlWriteGeneratedIds.BindPayloadRead(cmd, Intent, expectedPayload.Length);
             BindPosition(cmd);
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = Original.ContractId;
             cmd.Parameters.Add("@noteBytes", SqlDbType.Int).Value = Note.Length * sizeof(char);
@@ -293,7 +309,14 @@ public static partial class SqlServerProcurement
             var hasRow = reader.Read();
             var nativeMatches = generated is null ? !hasRow : hasRow &&
                 MatchesNativeRow(reader, generated.Value, Original.Row.PositionId, Note, Original.Row.Name);
-            return ownerMatches && nativeMatches && (!hasRow || !reader.Read()) && !reader.NextResult();
+            if (!ownerMatches || !nativeMatches || hasRow && reader.Read()) return false;
+            if (expectedPayload is not null)
+            {
+                if (!reader.NextResult()) return false;
+                var stored = SqlWriteGeneratedIds.DecodePayloadRow(reader, expectedPayload.Length);
+                if (stored is null || !expectedPayload.AsSpan().SequenceEqual(stored)) return false;
+            }
+            return !reader.NextResult();
         }
 
         internal static bool MatchesNativeRow(IDataRecord reader, long generated, long position, string note, string name)

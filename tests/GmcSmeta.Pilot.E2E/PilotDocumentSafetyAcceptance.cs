@@ -119,6 +119,8 @@ internal static class PilotDocumentSafetyAcceptance
         ArchiveFault(true, $"UPDATE dbo.meta SET [key]=[key]+N' ' WHERE [key]=N'{key}';");
         ArchiveFault(true, $"UPDATE dbo.contracts SET note=N'Unexpected archive note' WHERE id={kp};");
         ArchiveFault(true, $"UPDATE dbo.contracts SET smr_amount=ISNULL(smr_amount,0)+0.01 WHERE id={kp};");
+        ArchiveFault(true, $"UPDATE dbo.contracts SET declared_total=CASE WHEN declared_total IS NULL THEN 0 END WHERE id={kp};");
+        ArchiveFault(true, $"UPDATE dbo.contracts SET locked_by=locked_by+N' ' WHERE id={kp};");
         var originalRevision = p.Revision();
         PilotRunner.Check(SqlServerWorkspace.SetKpArchived(cs, kp, true, originalRevision), "Archive one KP");
         PilotRunner.Check(Data() == originalData, "Archive must not change any original rows");

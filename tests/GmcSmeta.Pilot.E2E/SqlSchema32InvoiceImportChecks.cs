@@ -624,6 +624,39 @@ internal static class SqlSchema32InvoiceImportChecks
                 finally { tx.Rollback(); }
             }
             LinkedCheck(Evidence(fault.Intent.OperationId) == before, "Fault left business, audit or journal data.");
+            foreach (var corruptPayload in new[] { false, true })
+            {
+                var journalFault = Prepare(owner, "R31 journal rollback");
+                using (var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce))
+                using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
+                    var command = SqlWriteExecutor.Prepare(journalFault.Intent, journalFault);
+                    var prior = SqlWritePreparation.Read(conn, tx, command.ExecutionScope, command.Intent,
+                        admitMissing: true, schema32FixtureNonce: nonce);
+                    LinkedCheck(prior.State == SqlWriteJournalState.NotRecorded, "Journal fault requires exact admission.");
+                    var operation = journalFault.Intent.OperationId.ToString("D");
+                    var change = corruptPayload
+                        ? $"UPDATE dbo.gmc_write_operations SET generated_identity=CONVERT(varbinary(max),0x00)+SUBSTRING(generated_identity,2,DATALENGTH(generated_identity)) WHERE operation_id='{operation}'"
+                        : $"UPDATE dbo.procurement SET note=note+N' ' WHERE position_id={position.ToString(CultureInfo.InvariantCulture)}";
+                    using var trigger = new SqlCommand($"""
+                        CREATE TRIGGER dbo.gmc_fixture_r31_journal_note ON dbo.gmc_write_operations AFTER INSERT AS
+                        BEGIN
+                          SET NOCOUNT ON;
+                          IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{operation}') {change};
+                        END
+                        """, conn, tx);
+                    trigger.ExecuteNonQuery();
+                    var refused = false;
+                    try { _ = journalFault.ApplyAndRecord(conn, tx, journalFault.Intent); }
+                    catch (InvalidDataException ex) when (ex.Message ==
+                        "Созданная закупка не совпадает с исходной позицией или примечанием.") { refused = true; }
+                    finally { tx.Rollback(); }
+                    LinkedCheck(refused, "Terminal proof accepted journal-trigger changes.");
+                }
+                LinkedCheck(Evidence(journalFault.Intent.OperationId) == before, "Journal fault left a row or receipt.");
+            }
+
 
             var ack = Execute(op);
             var receipt = SqlWriteReceipt.RequireConfirmed(owner, op.Intent, ack);
