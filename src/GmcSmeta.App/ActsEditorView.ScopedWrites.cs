@@ -219,21 +219,27 @@ public partial class ActsEditorView
         // Name/price/order never rewrite the quantity graph. The selected
         // section reader validates stored references and every native act
         // line, even when the full quantity writer is not available.
-        if(extraAdapter && !extras && (extraGrossAdjustment==0 || sheet.Form.Length!=0) &&
-            sheet.Positions.Any(row=>row.OutOfKp && row.LineId.HasValue))
+        var hasExistingExtra=sheet.Positions.Any(row=>row.OutOfKp && row.LineId.HasValue);
+        if(extraAdapter && (extraGrossAdjustment==0 || sheet.Form.Length!=0) &&
+            (!extras && hasExistingExtra || graph is null && (extraDeletion || hasExistingExtra)))
             try
             {
                 // Capture the exact financial header in the displayed
                 // Snapshot, not for the first time after the user's click.
                 // Reuse a complete unstaged graph's header when available.
-                extraEditHeader=graph is { } captured &&
+                var header=graph is { } captured &&
                     captured.Header.Identity.GrossAdjustmentCents==extraGrossAdjustment ? captured.Header :
                     SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
                         requireUnstaged:false,allowExtras:true,allowSpecialForms:true,
                         expectedGrossAdjustmentCents:extraGrossAdjustment,
-                        allowAdjustedSpecialForms:extraGrossAdjustment!=0).Single();
+                        allowAdjustedSpecialForms:extraGrossAdjustment!=0,
+                        allowExtraFinancialMetadata:true).Single();
+                if(header.ExtraFinancialStorageDigest is not null)
+                    extras=extraDeletion=false;
+                if(hasExistingExtra) extraEditHeader=header;
             }
-            catch(SqlWriteDependencyException) { /* unsupported financial owner stays read-only */ }
+            catch(SqlWriteDependencyException)
+            { extras=extraDeletion=false; /* unsupported financial owner stays read-only */ }
         return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,
             extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader);
     }
