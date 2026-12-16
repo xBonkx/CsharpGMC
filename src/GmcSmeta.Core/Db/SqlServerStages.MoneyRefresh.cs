@@ -235,11 +235,19 @@ public static partial class SqlServerStages
         return plans.Count != 0;
     }
 
+    // Nullable native amounts are distinct from the projected accounting amounts.
+    // Includes PNR even when the previous stored value was SQL NULL.
+    internal sealed record LinkedStageNativeTotals(double? Smr, double? Transport, double? Pnr);
+
     internal sealed record StageMoneyRefresh(long StageId, double? Smr, double Transport, double Pnr,
         IReadOnlyDictionary<long, decimal>? Systems, StageMoneyRefreshHeader Header)
     {
         public IReadOnlyDictionary<long, StageSystemMoneyWitness>? TerminalSystems { get; init; }
         public IReadOnlyDictionary<long, StageSystemMoneyWitness>? SourceSystems { get; init; }
+        // Observed after linked-price DML. A future inverse caller must prove
+        // these against pre-operation originals, not treat them as originals.
+        public IReadOnlyDictionary<long, StageSystemMoneyWitness>? PreRefreshLinkedSystems { get; init; }
+        public LinkedStageNativeTotals? PreRefreshLinkedTotals { get; init; }
         public string? SourceMaterials { get; init; }
         public string? StageMaterials { get; init; }
     }
@@ -296,6 +304,7 @@ public static partial class SqlServerStages
     {
         var eligible = new List<long>();
         var headers = new Dictionary<long, StageMoneyRefreshHeader>();
+        var originals = priceWitnesses is null ? null : new Dictionary<long, LinkedStageNativeTotals>();
         string fullMode = "";
         decimal fullSmr = 0m, fullTransport = 0m, fullPnr = 0m;
         using (var read = new SqlCommand { Connection = conn, Transaction = tx })
@@ -303,6 +312,7 @@ public static partial class SqlServerStages
             read.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
             var names = AddStageMoneyIds(read, ids);
             read.CommandText = "SELECT s.id," + StageMoneyRefreshHeaderColumns +
+                (originals is null ? "" : ",s.transport_amount,s.pnr_amount") +
                 StageMoneyRefreshFrom + names + ") ORDER BY s.id";
             using var reader = read.ExecuteReader();
             while (reader.Read())
@@ -315,6 +325,9 @@ public static partial class SqlServerStages
                 fullPnr = Amount(reader, 10);
                 eligible.Add(id);
                 headers.Add(id, header);
+                originals?.Add(id, new((double?)header.Smr.Value,
+                    reader.IsDBNull(11) ? null : reader.GetDouble(11),
+                    reader.IsDBNull(12) ? null : reader.GetDouble(12)));
             }
         }
         if (priceWitnesses is not null)
@@ -329,8 +342,10 @@ public static partial class SqlServerStages
         var updateSmr = fullMode == "sum";
         var terminal = verify && fullMode == "systems" ? eligible.Prepend(fullId).ToDictionary(
             id => id, _ => new SortedDictionary<long, StageSystemMoneyWitness>()) : null;
+        var originalSystems = terminal is not null && originals is not null
+            ? new Dictionary<long, IReadOnlyDictionary<long, StageSystemMoneyWitness>>() : null;
         var systemAmounts = fullMode == "systems"
-            ? ReadSystemMoneyForStages(conn, tx, fullId, eligible, terminal) : null;
+            ? ReadSystemMoneyForStages(conn, tx, fullId, eligible, terminal, originalSystems) : null;
         var result = new List<StageMoneyRefresh>(eligible.Count);
         foreach (var stageId in eligible)
         {
@@ -341,6 +356,8 @@ public static partial class SqlServerStages
                 systemAmounts is null ? null : new SortedDictionary<long, decimal>(
                     systemAmounts[stageId].ToDictionary(p => p.Key, p => p.Value)), headers[stageId])
             {
+                PreRefreshLinkedTotals = originals?[stageId],
+                PreRefreshLinkedSystems = originalSystems?[stageId],
                 TerminalSystems = terminal?[stageId], SourceSystems = terminal?[fullId],
                 StageMaterials = basis?[stageId].Evidence, SourceMaterials = basis?[fullId].Evidence
             });
@@ -381,16 +398,8 @@ public static partial class SqlServerStages
                 FlushWrites();
                 WriteStageSystemAmounts(conn, tx, stageId, systems);
             }
-            var update = new SqlBatchCommand(
-                "UPDATE dbo.contracts SET " + (amounts.Smr is not null ? "smr_amount=@smr, " : "") +
-                "transport_amount=@tr, pnr_amount=@pnr WHERE id=@id2 AND stage_of=@full");
-            if (amounts.Smr is double smr)
-                update.Parameters.Add("@smr", SqlDbType.Float).Value = smr;
-            update.Parameters.Add("@tr", SqlDbType.Float).Value = amounts.Transport;
-            update.Parameters.Add("@pnr", SqlDbType.Float).Value = amounts.Pnr;
-            update.Parameters.Add("@id2", SqlDbType.BigInt).Value = stageId;
-            update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-            pending.Add(update);
+            pending.Add(CreateStageTotalsWrite(fullId, stageId,
+                new(amounts.Smr, amounts.Transport, amounts.Pnr), writeSmr: amounts.Smr is not null));
             if (pending.Count == 128) FlushWrites();
         }
         FlushWrites();
@@ -404,6 +413,23 @@ public static partial class SqlServerStages
                 throw new DBConcurrencyException("Этап больше не существует или изменил принадлежность.");
             pending.Clear();
         }
+    }
+
+    // Forward refresh and exact inverse share the same target and SET list.
+    // An included NULL SMR is not the same operation as leaving SMR untouched.
+    internal static SqlBatchCommand CreateStageTotalsWrite(long fullId, long stageId,
+        LinkedStageNativeTotals amounts, bool writeSmr)
+    {
+        var update = new SqlBatchCommand(
+            "UPDATE dbo.contracts SET " + (writeSmr ? "smr_amount=@smr, " : "") +
+            "transport_amount=@tr, pnr_amount=@pnr WHERE id=@id2 AND stage_of=@full");
+        if (writeSmr)
+            update.Parameters.Add("@smr", SqlDbType.Float).Value = (object?)amounts.Smr ?? DBNull.Value;
+        update.Parameters.Add("@tr", SqlDbType.Float).Value = (object?)amounts.Transport ?? DBNull.Value;
+        update.Parameters.Add("@pnr", SqlDbType.Float).Value = (object?)amounts.Pnr ?? DBNull.Value;
+        update.Parameters.Add("@id2", SqlDbType.BigInt).Value = stageId;
+        update.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        return update;
     }
 
     // Reuse the exact amounts already calculated for DML. The additional

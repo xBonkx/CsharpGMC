@@ -99,7 +99,8 @@ public static partial class SqlServerStages
     // per-line rule and per-system accumulation; retain no position snapshots.
     private static Dictionary<long, IReadOnlyDictionary<long, decimal>> ReadSystemMoneyForStages(
         SqlConnection conn, SqlTransaction tx, long fullId, IReadOnlyList<long> stageIds,
-        Dictionary<long, SortedDictionary<long, StageSystemMoneyWitness>>? terminal)
+        Dictionary<long, SortedDictionary<long, StageSystemMoneyWitness>>? terminal,
+        Dictionary<long, IReadOnlyDictionary<long, StageSystemMoneyWitness>>? originals = null)
     {
         if (stageIds.Count is < 1 or > 250 || stageIds.Contains(fullId))
             throw new ArgumentException("One to 250 distinct child stages required.");
@@ -162,6 +163,7 @@ public static partial class SqlServerStages
             foreach (var (stage, systems) in terminal)
             {
                 if (stage == fullId) continue;
+                originals?.Add(stage, new SortedDictionary<long, StageSystemMoneyWitness>(systems));
                 foreach (var id in systems.Keys.ToArray())
                     systems[id] = ProjectStageSystemMoneyWitness(systems[id],
                         amounts[stage].TryGetValue(id, out var value) ? value : null);
