@@ -5,6 +5,29 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlSystemSmrTransferTests
 {
+    [Fact]
+    public void TransferExecutorJournalsBothChangedAndNoOpBeforeTerminalRead()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlWriteExecutor.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var executor = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        Assert.Contains("if (adapter is SqlSystemSmrTransferCommand systemSmr)", executor);
+        Assert.Contains("systemSmr.ApplyAndRecordBulk(conn, tx, intent)", executor);
+        var command = File.ReadAllText(Path.Combine(root.FullName,
+            "src/GmcSmeta.Core/Db/SqlSystemSmrTransferCommand.cs"));
+        var bulk = command.Split("private SqlWriteReceipt ApplyCore", StringSplitOptions.None)[1]
+            .Split("private SqlWriteReceipt ApplyDirect", StringSplitOptions.None)[0];
+        var noOp = bulk.IndexOf("actual.Add(new(mode.Target, mode.Expected, mode.Expected));", StringComparison.Ordinal);
+        var journal = bulk.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", StringComparison.Ordinal);
+        var terminal = bulk.IndexOf("var final = SqlSystemSmrTransferOriginal.Read(conn, tx", StringComparison.Ordinal);
+        Assert.True(noOp >= 0 && noOp < journal && journal < terminal);
+        Assert.Contains("if (changed || recordReceipt)", bulk);
+        Assert.Contains("!value.Equals(change.After)", bulk);
+    }
+
     [Theory]
     [InlineData(null, -1, true)]
     [InlineData(null, 0, false)]

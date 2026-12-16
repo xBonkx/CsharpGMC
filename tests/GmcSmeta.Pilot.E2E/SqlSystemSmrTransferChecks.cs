@@ -66,6 +66,42 @@ internal static class SqlSystemSmrTransferChecks
             }
         }
 
+        void RejectJournalMutation(SqlSystemSmrTransferOriginal before, bool alreadyTransferred)
+        {
+            var disturbed = Create(before);
+            var system = before.Entries.Single().Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var refused = false;
+            using (var fault = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                var prepared = SqlWriteExecutor.Prepare(disturbed.Intent, disturbed);
+                var prior = SqlWritePreparation.Read(conn, fault, prepared.ExecutionScope, disturbed.Intent,
+                    admitMissing: true);
+                if (prior.State != SqlWriteJournalState.NotRecorded)
+                    throw new Exception("Fresh bulk SMR intent already had a receipt.");
+                using var trigger = new SqlCommand($"""
+                    CREATE TRIGGER dbo.s1_fixture_bulk_smr_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE dbo.systems SET smr_amount=smr_amount+1 WHERE id={system}
+                        AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{disturbed.Intent.OperationId:D}');
+                    END;
+                    """, conn, fault);
+                trigger.ExecuteNonQuery();
+                try { _ = disturbed.ApplyAndRecordBulk(conn, fault, disturbed.Intent); }
+                catch (SqlWriteDependencyException ex) when
+                    (ex.Message == "SMR transfer verification changed a selected system amount.")
+                { refused = true; }
+                finally { fault.Rollback(); }
+            }
+            CheckCurrent(before, alreadyTransferred);
+            using var journal = new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_operations WHERE operation_id=@operation", conn);
+            journal.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = disturbed.Intent.OperationId;
+            if (!refused || (int)journal.ExecuteScalar()! != 0)
+                throw new Exception("Bulk SMR did not reject post-journal drift or roll back the provisional receipt.");
+            Pass(alreadyTransferred ? "system_smr_transfer_noop_journal_drift_rejected"
+                : "system_smr_transfer_changed_journal_drift_rejected");
+        }
+
         var empty = Read();
         if (empty.Systems != 0 || empty.Identity.SmrMode.Value as string != "sum")
             throw new Exception("Expected unpriced second fixture after mode checks.");
@@ -121,6 +157,7 @@ internal static class SqlSystemSmrTransferChecks
         var financial = SqlFinancialArticleSnapshot.CaptureAsync(cs, checked((int)otherDocument),
             includePlanningRows: true, includeClientAmounts: true).GetAwaiter().GetResult();
         var gate = new SqlNoteFeedPublicationGate(financial.View, financial.Cursor);
+        RejectJournalMutation(basis, alreadyTransferred: false);
         var ack = Applied(Execute(transfer));
         CheckCurrent(basis, true);
         if (ack.Receipt?.Changes.Count != 2 || SqlServerDatabase.Revision(conn) != rev ||
@@ -137,6 +174,7 @@ internal static class SqlSystemSmrTransferChecks
         gate.Close();
         Pass("system_smr_transfer_atomic_mode_and_amount_receipt_no_revision_and_financial_resync");
 
+        RejectJournalMutation(Read(), alreadyTransferred: true);
         var repeat = Create(Read());
         var repeatAck = Applied(Execute(repeat));
         if (repeatAck.Receipt!.Changes.Any(c => !c.Before.Equals(c.After)))

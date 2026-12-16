@@ -9,13 +9,30 @@ namespace GmcSmeta.App;
 
 public partial class MainWindow
 {
+    private readonly Guid _excelCreateSession = Guid.NewGuid();
+    private sealed record PendingExcelCreate(string Connection, string Nonce, SqlExcelCreateCommand Command,
+        SqlWriteExecutionResult? Confirmed = null);
+    private PendingExcelCreate? _excelCreatePending;
+    private bool _excelCreateBusy;
+    private bool _excelCreateCloseGuardInstalled;
+    private bool CanOpenExcelImport => SqlWritesEnabled ||
+        (ScopedShellNonce is not null && (_excelCreatePending is not null ||
+            CurrentMode != NavigationMode.Archive && CommandObject() is { Archived: false }));
+
     /// <summary>Импорт Excel из главного окна или карточки объекта.</summary>
     private async void ImportExcelFromObject_Click(object sender, RoutedEventArgs e) =>
         await ImportExcelForObjectAsync(CommandObject() is { Archived: false } obj ? obj.Id : null);
 
     private async Task ImportExcelForObjectAsync(int? preferredObjectId)
     {
-        if (_sqlConnectionString is null || _serverConn is null || !SqlWritesEnabled) return;
+        if (_sqlConnectionString is null || _serverConn is null || _excelCreateBusy) return;
+        var scopedNonce = ScopedShellNonce;
+        if (scopedNonce is null && !SqlWritesEnabled) return;
+        if (scopedNonce is not null && _excelCreatePending is not null)
+        {
+            await RunOwnedExcelCreateAsync(scopedNonce, null, null, null, () => false);
+            return; // A recovery request never re-opens or resubmits the workbook.
+        }
         var preferred = preferredObjectId is int id ? _objects.FirstOrDefault(obj => obj.Id == id && !obj.Archived) : null;
         if (preferredObjectId is not null && preferred is null)
         {
@@ -27,7 +44,9 @@ public partial class MainWindow
         var server = _serverConn;
         var page = PageHost.Content;
         var visit = _estimateOpenGeneration;
-        bool ContextCurrent() => !_startupClosed && SqlWritesEnabled && connection == _sqlConnectionString &&
+        bool ContextCurrent() => !_startupClosed && (scopedNonce is null ? SqlWritesEnabled :
+            scopedNonce == ScopedShellNonce && (page is not EstimateView editor || editor.CanTransferDocument)) &&
+            connection == _sqlConnectionString &&
             ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content) &&
             visit == _estimateOpenGeneration && modeAtStart == CurrentMode &&
             (preferred is null || _objects.Any(obj => Equals(obj, preferred)));
@@ -84,6 +103,34 @@ public partial class MainWindow
             return false;
         }
         if (!ContextCurrent() || !FileCurrent()) return;
+
+        if (scopedNonce is not null)
+        {
+            if (preferred is null)
+            {
+                StatusText.Text = "S-01: сначала выберите существующий объект для новой сметы Excel.";
+                return;
+            }
+            try
+            {
+                var basis = await SqlExcelCreateCommand.CaptureAsync(connection, scopedNonce, preferred.Id,
+                    RequireScopedShellCursor());
+                if (!ContextCurrent() || ScopedShellCursor is not { } current ||
+                    !basis.Cursor.IsCompletedContinuationOf(current) || basis.Name != preferred.Name || !FileCurrent()) return;
+                var loaded = basis.Members.Where(m => !string.IsNullOrEmpty(m.File))
+                    .Select(m => Path.GetFileName(m.File!.Replace('\\', '/')) + "|" + (m.Sheet ?? ""))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var ownedPreview = new ExcelImportPreviewWindow(this, result, [preferred], [], preferred.Id,
+                    new Dictionary<long, IReadOnlySet<string>> { [preferred.Id] = loaded }, []);
+                if (ownedPreview.ShowDialog() != true || !ContextCurrent() || !FileCurrent()) return;
+                if (ownedPreview.ObjectId != preferred.Id)
+                    throw new SqlWriteDependencyException("Создание самого объекта из Excel ещё не подключено в S-01.");
+                await RunOwnedExcelCreateAsync(scopedNonce, basis, fileDialog.FileName, ownedPreview.Choices,
+                    () => ContextCurrent() && ScopedShellCursor is { } live && basis.Cursor.IsCompletedContinuationOf(live));
+            }
+            catch (Exception ex) { if (ContextCurrent()) StatusText.Text = "Импорт Excel: " + ex.Message; }
+            return;
+        }
 
         // Read only metadata once, not one network query for each preview block.
         Dictionary<long, IReadOnlySet<string>> existing;
@@ -166,6 +213,119 @@ public partial class MainWindow
                 "Ошибка импорта Excel", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally { progress.Close(); }
+    }
+
+    private async Task RunOwnedExcelCreateAsync(string nonce, SqlExcelCreateCommand.Basis? basis,
+        string? fileName, IReadOnlyList<ExcelImportChoice>? choices, Func<bool> admissionCurrent)
+    {
+        if (_excelCreateBusy || _shellTrashBusy || _startupClosed || _sqlConnectionString is not { } connection ||
+            ScopedShellNonce != nonce) return;
+        if (_excelCreatePending is { } pendingOwner &&
+            (pendingOwner.Connection != connection || pendingOwner.Nonce != nonce))
+        {
+            StatusText.Text = "Импорт относится к прежнему подключению. Повтор заблокирован до сверки.";
+            return;
+        }
+        var generation = _estimateOpenGeneration;
+        var dataGeneration = _navigationDataGeneration;
+        var server = _serverConn;
+        var mode = CurrentMode;
+        var page = PageHost.Content;
+        bool PublicationCurrent() => !_startupClosed && nonce == ScopedShellNonce && connection == _sqlConnectionString &&
+            generation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration &&
+            mode == CurrentMode && ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content);
+        _excelCreateBusy = true;
+        if (!_excelCreateCloseGuardInstalled)
+        {
+            Closing += (_, args) =>
+            {
+                if (!_excelCreateBusy && _excelCreatePending is null) return;
+                args.Cancel = true;
+                StatusText.Text = "Завершите запись или сверку импорта Excel перед закрытием.";
+            };
+            _excelCreateCloseGuardInstalled = true;
+        }
+        var enabled = RootLayout.IsEnabled;
+        var publishObject = (int?)null;
+        string? publishedStatus = null;
+        try
+        {
+            if (_excelCreatePending is null)
+            {
+                if (basis is null || fileName is null || choices is null || !admissionCurrent()) return;
+                var command = new SqlExcelCreateCommand(nonce, basis, fileName, choices, Guid.NewGuid(), _excelCreateSession);
+                var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                if (!admissionCurrent()) return;
+                CancelNavigationRefresh();
+                RootLayout.IsEnabled = false;
+                // Disabling the editor changes transient UI readiness; only the
+                // stable owner/connection may be used for this final guard.
+                if (!PublicationCurrent()) return;
+                StatusText.Text = "Запись сметы Excel…";
+                if (!PublicationCurrent() || ScopedShellCursor is not { IsPartial: false } live ||
+                    !basis.Cursor.IsCompletedContinuationOf(live)) return;
+                // Below there are no WPF setters before reservation/admission.
+                var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_excelCreateSession, basis.Cursor.ProtocolEpoch,
+                    submission => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, submission))));
+                var submitted = new PendingExcelCreate(connection, nonce, command);
+                _excelCreatePending = submitted;
+                OrderedWriteGate.Ticket? ticket = null;
+                try
+                {
+                    ticket = _shellTrashOrder.Reserve();
+                    var ack = await queue.EnqueueScoped(prepared, ticket);
+                    var uncertain = ack.RequiresScopedReconciliation(_excelCreateSession, command.Intent);
+                    if (!uncertain && !ack.Saved)
+                    {
+                        _excelCreatePending = null;
+                        throw new SqlWriteDependencyException(ack.Error ?? "Импорт Excel отклонён.");
+                    }
+                    if (!uncertain && ack.ScopedResult is { } result)
+                        _excelCreatePending = submitted with { Confirmed = result };
+                }
+                catch
+                {
+                    ticket?.DiscardIfUnused();
+                    if (ticket is null || !ticket.HasQueueAdmission) _excelCreatePending = null;
+                    throw;
+                }
+                finally { await queue.SealScopedAndDrainAsync(); }
+            }
+
+            RootLayout.IsEnabled = false;
+            if (!PublicationCurrent()) return;
+            var pending = _excelCreatePending!;
+            var outcome = pending.Confirmed ?? await Task.Run(() =>
+                SqlWriteExecutor.ReconcileOwnedSchema32(connection, nonce, pending.Command.Intent));
+            if (SqlWriteReceipt.IsConfirmedNonApplication(_excelCreateSession, pending.Command.Intent, outcome, journalOnly: true))
+            {
+                _excelCreatePending = null;
+                throw new SqlWriteDependencyException("Запись не выполнена. Для новой попытки заново откройте импорт.");
+            }
+            _ = SqlWriteReceipt.RequireConfirmed(_excelCreateSession, pending.Command.Intent, outcome);
+            _excelCreatePending = pending with { Confirmed = outcome };
+            var read = await pending.Command.ReadConfirmedAsync(connection, _excelCreateSession, outcome);
+            _excelCreatePending = null;
+            if (!PublicationCurrent()) return;
+            if (!read.Superseded) publishObject = checked((int)pending.Command.Intent.Changes.Single().Target.Id);
+            publishedStatus = read.Superseded
+                ? "Импорт подтверждён, но документы уже изменены или перемещены. Обновите список."
+                : $"Загружено документов: {read.Count}.";
+        }
+        catch (Exception ex)
+        {
+            if (PublicationCurrent())
+                StatusText.Text = _excelCreatePending is null ? "Импорт Excel: " + ex.Message :
+                    "Импорт Excel требует сверки. Откройте импорт снова, чтобы сверить результат, а не повторить запись. " + ex.Message;
+        }
+        finally
+        {
+            RootLayout.IsEnabled = enabled;
+            _excelCreateBusy = false;
+        }
+        if (!PublicationCurrent()) return;
+        if (publishedStatus is not null) StatusText.Text = publishedStatus;
+        if (publishObject is int objectId && PublicationCurrent()) ReloadAndSelect(objectId);
     }
 
     private Window ImportProgressWindow(string message, CancellationTokenSource cancellation)

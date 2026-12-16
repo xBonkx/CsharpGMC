@@ -200,22 +200,29 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
-        ApplyCore(conn, tx, intent, recordDirectReceipt: false);
+        ApplyCore(conn, tx, intent, recordReceipt: false);
 
     internal SqlWriteReceipt ApplyAndRecordDirect(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         if (DirectSystemId is null)
             throw new ArgumentException("Exact direct system amount required.");
-        return ApplyCore(conn, tx, intent, recordDirectReceipt: true);
+        return ApplyCore(conn, tx, intent, recordReceipt: true);
+    }
+
+    internal SqlWriteReceipt ApplyAndRecordBulk(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        if (DirectSystemId is not null)
+            throw new ArgumentException("Aggregate system transfer required.");
+        return ApplyCore(conn, tx, intent, recordReceipt: true);
     }
 
     private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
-        bool recordDirectReceipt)
+        bool recordReceipt)
     {
         RequireIntent(intent);
         var current = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId,
             schema32Fixture: FixtureNonce is not null, directSystemId: DirectSystemId, legalDirect: IsLegalDirect);
-        if (DirectSystemId is not null) return ApplyDirect(conn, tx, intent, current, recordDirectReceipt);
+        if (DirectSystemId is not null) return ApplyDirect(conn, tx, intent, current, recordReceipt);
         if (!original.SameSource(current))
             throw new SqlWriteDependencyException("Calculated system SMR or membership changed; refresh preview.");
         var amounts = current.Entries.ToDictionary(e => e.Id, e => e.Original);
@@ -234,14 +241,22 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
             else writes.Add(new(change.Target.Id, before, change.Desired));
         }
         if (writes.Count != 0) actual.AddRange(SqlSystemSmrTransfer.Apply(conn, tx, original.ContractId, writes));
-        if (writes.Count != 0 || !mode.Expected.Equals(mode.Desired))
-        {
+        var changed = writes.Count != 0 || !mode.Expected.Equals(mode.Desired);
+        if (changed)
             actual.Add(SqlSmrModeCommand.ApplyModeAndAudit(conn, tx, current.Identity, mode,
                 "SMR system transfer (" + original.Systems + "); " + intent.Kind +
                 "; op=" + intent.OperationId.ToString("N")));
-            // OUTPUT alone precedes AFTER triggers, including the later audit.
-            // Verify the exact selected amounts, mode and aggregate dependencies
-            // in the same still-protected transaction before returning a receipt.
+        else
+            actual.Add(new(mode.Target, mode.Expected, mode.Expected));
+        var receipt = new SqlWriteReceipt(intent, actual);
+        if (recordReceipt)
+            SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+
+        // OUTPUT precedes AFTER triggers, including those on the receipt.
+        // Reuse the changed write's verification after the last INSERT.
+        // A journaled no-op must also prove that INSERT changed nothing.
+        if (changed || recordReceipt)
+        {
             var final = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId,
                 schema32Fixture: FixtureNonce is not null);
             if (!current.SameSource(final) || !final.Identity.SmrMode.Equals(mode.Desired) ||
@@ -252,9 +267,7 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
                 (!finalAmounts.TryGetValue(change.Target.Id, out var value) || !value.Equals(change.After))))
                 throw new SqlWriteDependencyException("SMR transfer verification changed a selected system amount.");
         }
-        else
-            actual.Add(new(mode.Target, mode.Expected, mode.Expected));
-        return new(intent, actual);
+        return receipt;
     }
 
     private SqlWriteReceipt ApplyDirect(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,

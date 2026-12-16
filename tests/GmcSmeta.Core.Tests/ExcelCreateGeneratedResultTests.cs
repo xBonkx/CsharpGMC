@@ -1,0 +1,106 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ExcelCreateGeneratedResultTests
+{
+    private static SqlWriteIntent Intent() => new(Guid.NewGuid(), Guid.NewGuid(), "excel_create_test",
+        [new(new(SqlWriteEntity.Object, 15, "excel_create_test"), SqlWriteValue.From(null), SqlWriteValue.From(true))],
+        protocolEpoch: Guid.NewGuid());
+
+    [Fact]
+    public void LastWpfSetterIsFollowedByStableOwnerAndCursorFenceBeforeFifo()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.ExcelImport.cs"));
+        const string status = "StatusText.Text = \"Запись сметы Excel…\";";
+        var afterSetter = source.IndexOf(status, StringComparison.Ordinal) + status.Length;
+        var fifo = source.IndexOf("_shellTrashOrder.Reserve()", afterSetter, StringComparison.Ordinal);
+        Assert.True(afterSetter >= status.Length && fifo > afterSetter);
+        var guarded = source[afterSetter..fifo];
+        Assert.Contains("!PublicationCurrent() || ScopedShellCursor is not { IsPartial: false } live", guarded);
+        Assert.Contains("!basis.Cursor.IsCompletedContinuationOf(live)) return;", guarded);
+        Assert.True(guarded.IndexOf("return;", StringComparison.Ordinal) <
+                    guarded.IndexOf("_excelCreatePending = submitted;", StringComparison.Ordinal));
+        Assert.DoesNotContain("StatusText.", guarded);
+        Assert.DoesNotContain("RootLayout.", guarded);
+    }
+
+    [Fact]
+    public void ContractIdMayEqualObjectIdAndRecoveryPreservesInputOrder()
+    {
+        var intent = Intent();
+        var nonce = Guid.NewGuid().ToString("N");
+        var payload = SqlWriteGeneratedIds.Encode(intent, nonce, [15, 11]);
+        Assert.Equal(new long[] { 15, 11 }, SqlExcelCreateCommand.ReadContractIds(intent, nonce, payload, payload, 2));
+        Assert.Equal(new long[] { 15, 11 }, SqlExcelCreateCommand.ReadContractIds(intent, nonce, payload, null, 2));
+        Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Encode(intent, nonce, [15, 15]));
+    }
+
+    [Fact]
+    public void RejectsWrongOperationOwnerAndReceiptOrShape()
+    {
+        var intent = Intent();
+        var nonce = Guid.NewGuid().ToString("N");
+        var payload = SqlWriteGeneratedIds.Encode(intent, nonce, [11, 12]);
+        var other = SqlWriteGeneratedIds.Encode(intent, nonce, [12, 11]);
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadContractIds(Intent(), nonce, payload, null, 2));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadContractIds(intent, Guid.NewGuid().ToString("N"), payload, null, 2));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadContractIds(intent, nonce, payload, other, 2));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadContractIds(intent, nonce, payload, null, 1));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadContractIds(intent, nonce, payload[..^1], null, 2));
+    }
+
+    [Fact]
+    public void FreezePreservesNativeInputsAndDetachesMutableChildrenAndMetadata()
+    {
+        var block = new ExcelImportBlock { Sheet = "Лист", Smr = 8m, VatRate = 7m };
+        var section = new ExcelImportSection { Name = "Раздел", Smr = 8m };
+        var parent = new ExcelImportPosition { Name = "Позиция", Quantity = 5m, PurchasePrice = null };
+        var child = new ExcelImportPosition { Name = "Деталь", Quantity = 3m, PurchasePrice = 0m };
+        child.Extra["src"] = "source text ";
+        parent.Children.Add(child);
+        section.Positions.Add(parent);
+        block.Sections.Add(section);
+        var choices = new[] { new ExcelImportChoice(block, "kp", "", "", "Смета") };
+        var (frozen, _) = SqlExcelCreateCommand.Freeze(choices);
+        child.Extra["src"] = "changed";
+        parent.Children.Clear();
+        var copy = Assert.Single(frozen);
+        Assert.Equal(7m, copy.Block.VatRate);
+        var copiedSection = Assert.Single(copy.Block.Sections);
+        Assert.Equal(8m, copiedSection.Smr);
+        var copiedParent = Assert.Single(copiedSection.Positions);
+        Assert.Null(copiedParent.PurchasePrice);
+        var copiedChild = Assert.Single(copiedParent.Children);
+        Assert.Equal(0m, copiedChild.PurchasePrice);
+        Assert.Equal("source text ", copiedChild.Extra["src"]);
+        block.Sheet = "\ud800";
+        Assert.Throws<System.Text.EncoderFallbackException>(() => SqlExcelCreateCommand.Freeze(choices));
+    }
+
+    [Fact]
+    public void ConfirmedPeerSupersessionDoesNotInferAnIdFromSameFileAndSheet()
+    {
+        var member = new SqlExcelCreateCommand.Member(5, 1, "book.xlsx", "Лист");
+        Assert.True(SqlExcelCreateCommand.HasCurrentProvenance([5], [member], "book.xlsx", ["Лист"]));
+        Assert.False(SqlExcelCreateCommand.HasCurrentProvenance([5], [member with { Id = 7 }], "book.xlsx", ["Лист"]));
+        Assert.False(SqlExcelCreateCommand.HasCurrentProvenance([5], [member with { Sheet = "Лист " }], "book.xlsx", ["Лист"]));
+        Assert.False(SqlExcelCreateCommand.HasCurrentProvenance([5], [], "book.xlsx", ["Лист"]));
+    }
+
+    [Fact]
+    public void OwnerWitnessRejectsMembershipAndNativeVatDrift()
+    {
+        var member = new SqlExcelCreateCommand.Member(5, 1, "book.xlsx", "Лист");
+        var basis = new SqlExcelCreateCommand.Basis(15, "Object", "hex", 1, null, [member], null!);
+        Assert.True(SqlExcelCreateCommand.Matches(basis, basis with
+        { Members = [member, new(7, 2, "new.xlsx", "Лист")] }, new HashSet<long>{7}));
+        Assert.False(SqlExcelCreateCommand.Matches(basis, basis with { VatNative = "0000000000000000" }));
+        Assert.False(SqlExcelCreateCommand.Matches(basis, basis with { ObjectNative = "changed" }));
+        Assert.False(SqlExcelCreateCommand.Matches(basis, basis with { Members = [member with {Sheet = "Лист "}] }));
+    }
+}

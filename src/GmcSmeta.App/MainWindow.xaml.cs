@@ -1118,7 +1118,7 @@ public partial class MainWindow : Window
         {
             EditObjectProperties(null); e.Handled = true; return;
         }
-        if (SqlWritesEnabled && e.Key == Key.I && Keyboard.Modifiers == ModifierKeys.Control)
+        if (e.Key == Key.I && Keyboard.Modifiers == ModifierKeys.Control && CanOpenExcelImport)
         {
             e.Handled = true;
             ImportExcelFromObject_Click(this, e);
@@ -1242,7 +1242,7 @@ public partial class MainWindow : Window
                 return; // This branch contains only archived KP, not the whole active folder.
             }
             AddObjectCommand(CurrentMode == NavigationMode.Kp ? "Новое КП…" : "Добавить документ…", obj => NewContractFlow(obj.Id), "FilePlus", !selected.Archived);
-            AddObjectCommand("Импорт КП в эту папку…", obj => _ = ImportExcelForObjectAsync(obj.Id), "Upload", !selected.Archived);
+            AddObjectCommand("Импорт КП в эту папку…", obj => _ = ImportExcelForObjectAsync(obj.Id), "Upload", !selected.Archived, ownedHeader:true);
             menu.Items.Add(new Separator());
             AddObjectCommand("Переименовать", RenameObject, "Edit", !selected.Archived, "F2", ownedHeader:true);
             AddObjectCommand("Свойства объекта…", obj => EditObjectProperties(obj.Id), "Edit", !selected.Archived,

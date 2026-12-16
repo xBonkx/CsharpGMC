@@ -105,6 +105,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(fact.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlProcurementFieldCommand { IsMaterialSupplier: true } materialSupplier)
                 return (SqlWriteJournalResult.Recorded(materialSupplier.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlExcelCreateCommand excelCreate)
+                return (SqlWriteJournalResult.Recorded(excelCreate.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlExcelAppendCommand append)
                 return (SqlWriteJournalResult.Recorded(append.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActLifecycleCommand { IsCreation: true } actCreation)
@@ -141,6 +143,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(objectHeader.ApplyAndRecordHeader(conn, tx, intent)), false);
             if (adapter is SqlSystemSmrTransferCommand { DirectSystemId: not null } directSystem)
                 return (SqlWriteJournalResult.Recorded(directSystem.ApplyAndRecordDirect(conn, tx, intent)), false);
+            if (adapter is SqlSystemSmrTransferCommand systemSmr)
+                return (SqlWriteJournalResult.Recorded(systemSmr.ApplyAndRecordBulk(conn, tx, intent)), false);
             if (adapter is SqlPositionTransferCommand transfer)
                 return (SqlWriteJournalResult.Recorded(transfer.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlPurchasePriceKeyCommand { RequiresOwnedMaterialsJournalProof: true } or
