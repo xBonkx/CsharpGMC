@@ -487,10 +487,13 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.True(start >= 0 && coreStart > start);
         var wrapper = source[start..coreStart];
         var core = source[coreStart..];
-        Assert.Contains("ApplyCreateDopFromExtras(conn, tx, sourceContractId, expectedRoots)", wrapper);
+        Assert.Contains("ApplyCreateDopFromExtras(conn, tx, sourceContractId, expectedRoots,", wrapper);
         Assert.True(wrapper.IndexOf("if (!applied.Saved)", StringComparison.Ordinal) <
             wrapper.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal));
-        Assert.Contains("tx.Commit();", wrapper);
+        var bump = wrapper.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
+        var terminal = wrapper.IndexOf("VerifyExtraTransferRoots(conn, tx", StringComparison.Ordinal);
+        var commit = wrapper.IndexOf("tx.Commit();", StringComparison.Ordinal);
+        Assert.True(bump >= 0 && terminal > bump && commit > terminal);
         Assert.DoesNotContain("LockRevision", core);
         Assert.DoesNotContain("BumpPositionRevision", core);
         Assert.DoesNotContain("BeginTransaction", core);
