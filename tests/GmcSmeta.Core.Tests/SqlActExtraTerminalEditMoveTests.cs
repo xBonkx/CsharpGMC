@@ -135,7 +135,10 @@ public sealed class SqlActExtraTerminalEditMoveTests
         Assert.NotNull(root);
         var code=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActExtraCommand.cs"));
         Assert.Contains("requireUnstaged:!protectedEditTarget.HasValue,",code);
-        Assert.Contains("allowSpecialForms:protectedEditTarget.HasValue",code);
+        Assert.Contains("allowSpecialForms:protectedEditTarget.HasValue || linkedDeletionTarget.HasValue",code);
+        Assert.Contains("(original.LinkedDeletionTarget!=positionId || action!=Action.Delete)",code);
+        Assert.Contains("allowAdjustedSpecialForms:protectedEditTarget.HasValue && expectedGrossAdjustmentCents!=0",code);
+        Assert.Contains("allowExtraFinancialMetadata:protectedEditTarget.HasValue",code);
         var ui=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.App","ActsEditorView.ScopedWrites.cs"));
         Assert.Contains("requireUnstaged:false,allowExtras:true,allowSpecialForms:true",ui);
         Assert.Contains("allowAdjustedSpecialForms:extraGrossAdjustment!=0",ui);
