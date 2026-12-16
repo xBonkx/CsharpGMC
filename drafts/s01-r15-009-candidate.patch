@@ -1,0 +1,547 @@
+diff --git a/src/GmcSmeta.App/EstimateView.ScopedStages.cs b/src/GmcSmeta.App/EstimateView.ScopedStages.cs
+index 5dfbd7b..640150e 100644
+--- a/src/GmcSmeta.App/EstimateView.ScopedStages.cs
++++ b/src/GmcSmeta.App/EstimateView.ScopedStages.cs
+@@ -417,7 +417,8 @@ public partial class EstimateView
+                 var edit = session.Waiting.Dequeue();
+                 active = edit;
+                 var original = await SqlStageAllocationCommand.CaptureOwnedSchema32Async(
+-                    connection, nonce, _contractId, edit.StageId, [edit.Before.SrcId], displayed: session.Snapshot.ScopedCursor);
++                    connection, nonce, _contractId, edit.StageId, [edit.Before.SrcId], displayed: session.Snapshot.ScopedCursor,
++                    inlineZero: SqlStageAllocationCommand.Removes(new(edit.StageId, edit.Before.SrcId, edit.Change.Quantity)));
+                 // A modal confirmation can run a nested Dispatcher loop while
+                 // capture is outstanding. Do not send until it has resolved.
+                 await WaitForStageCellConfirmationAsync();
+@@ -430,8 +431,30 @@ public partial class EstimateView
+                 if (_scopedStageReadbacks.TryGetValue((edit.StageId, edit.Before.SrcId), out var prior) &&
+                     !prior.Matches(original, requireNativeIdentity: true))
+                     throw new SqlWriteDependencyException("Ранее подтверждённая строка этапа изменилась.");
++                var confirmedAuxiliary = false;
++                if (original.InlineAuxiliary is { Length: > 0 } auxiliary)
++                {
++                    var confirmation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
++                    _stageCellConfirmation = confirmation;
++                    try
++                    {
++                        confirmedAuxiliary = ConfirmStageCommand(
++                            $"Вместе с распределением будут удалены связанные записи закупок, движений " +
++                            $"или черновых выдач ({auxiliary.Length}). Это действие нельзя отменить. Продолжить?");
++                    }
++                    finally
++                    {
++                        _stageCellConfirmation = null;
++                        confirmation.TrySetResult(confirmedAuxiliary);
++                    }
++                    if (!confirmedAuxiliary)
++                        throw new SqlWriteDependencyException("Удаление связанных записей отменено до отправки.");
++                    if (!StageCellContextCurrent(session))
++                        throw new SqlWriteDependencyException("Распределение изменилось во время подтверждения удаления.");
++                }
+                 var command = SqlStageAllocationCommand.CreateOwnedSchema32(nonce, original,
+-                    [new(edit.StageId, edit.Before.SrcId, edit.Change.Quantity, edit.Change.Formula)],
++                    [new(edit.StageId, edit.Before.SrcId, edit.Change.Quantity, edit.Change.Formula,
++                        InlineAuxiliaryConfirmed: confirmedAuxiliary)],
+                     Guid.NewGuid(), _scopedSession);
+                 var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                 var outcome = await DispatchScopedEstimateAsync(prepared, connection, nonce, epoch);
+diff --git a/src/GmcSmeta.Core/Db/SqlServerStages.ScopedAllocation.cs b/src/GmcSmeta.Core/Db/SqlServerStages.ScopedAllocation.cs
+index 28b02f4..3038da2 100644
+--- a/src/GmcSmeta.Core/Db/SqlServerStages.ScopedAllocation.cs
++++ b/src/GmcSmeta.Core/Db/SqlServerStages.ScopedAllocation.cs
+@@ -14,7 +14,8 @@ public static partial class SqlServerStages
+     internal static IReadOnlyList<StageMoneyRefresh> ApplyScopedAllocations(SqlConnection conn, SqlTransaction tx,
+         long fullId, IReadOnlyList<SqlStageAllocationCommand.Edit> edits,
+         IReadOnlyList<SqlStageAllocationCommand.OwnedSectionRemoval>? prune = null,
+-        Action<long, long, long>? onCreated = null)
++        Action<long, long, long>? onCreated = null,
++        IReadOnlyList<SqlStageAllocationCommand.InlineAuxRow>? inlineAuxiliary = null)
+     {
+         var stages = edits.Select(edit => edit.Input.StageId).Distinct().OrderBy(id => id).ToArray();
+         foreach (var stage in stages)
+@@ -41,7 +42,7 @@ public static partial class SqlServerStages
+                 if (prior is null) continue;
+                 if (!bulkRemoval)
+                 {
+-                    DeleteScopedAllocationBatch(conn, tx, [edit]);
++                    DeleteScopedAllocationBatch(conn, tx, [edit], inlineAuxiliary);
+                     if (input.Inline)
+                         DropScopedEmptySystem(conn, tx, fullId, stageId, prior.SystemId);
+                 }
+@@ -200,7 +201,8 @@ public static partial class SqlServerStages
+     }
+ 
+     private static void DeleteScopedAllocationBatch(SqlConnection conn, SqlTransaction tx,
+-        IReadOnlyList<SqlStageAllocationCommand.Edit> edits)
++        IReadOnlyList<SqlStageAllocationCommand.Edit> edits,
++        IReadOnlyList<SqlStageAllocationCommand.InlineAuxRow>? auxiliary = null)
+     {
+         using var cmd = new SqlCommand("""
+             SET NOCOUNT ON;
+@@ -242,8 +244,8 @@ public static partial class SqlServerStages
+                     WHERE referenced_object_id=OBJECT_ID(N'dbo.positions')
+                       AND delete_referential_action<>0)
+                 THROW 51007,'Unexpected stage foreign-key cascade',1;
+-            -- No auxiliary row is approved for deletion. Do not execute a
+-            -- cascade DELETE even if it would currently match zero rows.
++            -- No auxiliary row remains after the exact inline-only cascade.
++            -- Other removal routes never perform auxiliary DML.
+             DELETE p FROM dbo.positions p JOIN @members m ON m.id=p.id
+                 WHERE m.parent_id IS NOT NULL AND p.parent_id=m.parent_id
+                   AND p.system_id=m.system_id AND p.stage_src=m.stage_src AND p.out_of_kp=0;
+@@ -255,11 +257,65 @@ public static partial class SqlServerStages
+             SELECT CAST(1 AS int) AS gmc_stage_proof;
+             """, conn, tx);
+         if (!BindScopedAllocationRemoval(cmd, edits)) return;
++        if (auxiliary is { Count: > 0 })
++            DeleteInlineAllocationAuxiliary(conn, tx, auxiliary);
+         using var reader = cmd.ExecuteReader();
+         if (!ReadScopedAllocationProof(reader))
+             throw new SqlWriteDependencyException("Не подтверждён состав удалённых строк этапов.");
+     }
+ 
++    private static void DeleteInlineAllocationAuxiliary(SqlConnection conn, SqlTransaction tx,
++        IReadOnlyList<SqlStageAllocationCommand.InlineAuxRow> rows)
++    {
++        using var cmd = new SqlCommand("""
++            SET NOCOUNT ON;
++            DECLARE @targets TABLE(kind int, id bigint, position_id bigint, shipment_id bigint NULL,
++                PRIMARY KEY(kind,id));
++            INSERT @targets SELECT n.value('(@kind)[1]','int'),n.value('(@id)[1]','bigint'),
++                n.value('(@position)[1]','bigint'),NULLIF(n.value('(@shipment)[1]','bigint'),0)
++                FROM @auxRows.nodes('/rows/r') AS x(n);
++            IF EXISTS (SELECT 1 FROM sys.foreign_keys
++                    WHERE referenced_object_id IN (OBJECT_ID(N'dbo.procurement'),OBJECT_ID(N'dbo.movements'),
++                        OBJECT_ID(N'dbo.shipment_lines')) AND delete_referential_action<>0)
++                THROW 51007,'Unexpected stage auxiliary foreign-key cascade',1;
++            IF EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) JOIN @targets t ON t.position_id=a.position_id)
++                THROW 51007,'Inline stage deletion is referenced by an act',1;
++            DECLARE @expected int;
++            SET @expected=(SELECT COUNT(*) FROM @targets WHERE kind=1);
++            IF @expected<>0
++            BEGIN
++                DELETE p FROM dbo.procurement p JOIN @targets t ON t.kind=1 AND p.id=t.id
++                    AND p.position_id=t.position_id;
++                IF @@ROWCOUNT<>@expected THROW 51007,'Stage procurement deletion mismatch',1;
++            END;
++            SET @expected=(SELECT COUNT(*) FROM @targets WHERE kind=2);
++            IF @expected<>0
++            BEGIN
++                DELETE m FROM dbo.movements m JOIN @targets t ON t.kind=2 AND m.id=t.id
++                    AND m.position_id=t.position_id WHERE m.shipment_id IS NULL;
++                IF @@ROWCOUNT<>@expected THROW 51007,'Stage movement deletion mismatch',1;
++            END;
++            SET @expected=(SELECT COUNT(*) FROM @targets WHERE kind=3);
++            IF @expected<>0
++            BEGIN
++                DELETE l FROM dbo.shipment_lines l JOIN @targets t ON t.kind=3 AND l.id=t.id
++                    AND l.position_id=t.position_id AND l.shipment_id=t.shipment_id
++                    JOIN dbo.shipments s ON s.id=l.shipment_id WHERE s.fixed=0;
++                IF @@ROWCOUNT<>@expected THROW 51007,'Stage shipment line deletion mismatch',1;
++            END;
++            SELECT CAST(1 AS int) AS gmc_stage_proof;
++            """, conn, tx);
++        cmd.Parameters.Add("@auxRows", SqlDbType.Xml).Value = InlineAuxiliaryIds(rows);
++        using var reader = cmd.ExecuteReader();
++        if (!ReadScopedAllocationProof(reader))
++            throw new SqlWriteDependencyException("Не подтверждено удаление связанных строк этапа.");
++    }
++
++    internal static string InlineAuxiliaryIds(IReadOnlyCollection<SqlStageAllocationCommand.InlineAuxRow> rows) =>
++        new XElement("rows", rows.Select(r => new XElement("r",
++            new XAttribute("kind", (int)r.Kind), new XAttribute("id", r.Id), new XAttribute("position", r.Position),
++            new XAttribute("shipment", r.Shipment ?? 0)))).ToString(SaveOptions.DisableFormatting);
++
+     // One typed XML parameter instead of thousands of SQL parameters. The
+     // input graph is already read under the caller's exact allocation scope.
+     internal static bool BindScopedAllocationRemoval(SqlCommand cmd,
+diff --git a/src/GmcSmeta.Core/Db/SqlStageAllocationCommand.Auxiliary.cs b/src/GmcSmeta.Core/Db/SqlStageAllocationCommand.Auxiliary.cs
+new file mode 100644
+index 0000000..c23beaf
+--- /dev/null
++++ b/src/GmcSmeta.Core/Db/SqlStageAllocationCommand.Auxiliary.cs
+@@ -0,0 +1,143 @@
++using System.Data;
++using System.Security.Cryptography;
++using System.Xml.Linq;
++using Microsoft.Data.SqlClient;
++
++namespace GmcSmeta.Core.Db;
++
++internal sealed partial class SqlStageAllocationCommand
++{
++    internal enum InlineAuxKind { Procurement = 1, Movement = 2, ShipmentLine = 3 }
++
++    // Content is a fingerprint of a native binary projection (NULL differs from
++    // empty, text is not compared by collation, and FLOAT is not rounded).
++    internal sealed record InlineAuxRow(InlineAuxKind Kind, long Id, long Position,
++        long? Shipment, string Content);
++
++    private static InlineAuxRow[] ReadInlineAuxiliary(SqlConnection conn, SqlTransaction tx,
++        long objectId, IReadOnlyCollection<long> physicalIds, CancellationToken token = default)
++    {
++        if (physicalIds.Count == 0) return [];
++        var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH (UPDLOCK,HOLDLOCK)";
++        using var cmd = new SqlCommand($"""
++            SET NOCOUNT ON;
++            DECLARE @positions TABLE(id bigint PRIMARY KEY);
++            INSERT @positions SELECT n.value('(@id)[1]','bigint') FROM @positionsXml.nodes('/rows/r') AS x(n);
++
++            SELECT TOP (@limit) kind,id,position_id,shipment_id,allowed,payload
++            FROM (
++                SELECT 1 AS kind,p.id,p.position_id,CAST(NULL AS bigint) AS shipment_id,
++                    CAST(1 AS int) AS allowed,
++                    CASE WHEN DATALENGTH(p.replacement)+DATALENGTH(p.note)+DATALENGTH(p.buy_name)<=@maxBytes
++                    THEN (SELECT p.supplier_id,CONVERT(varbinary(max),p.source) AS source_bytes,
++                        CONVERT(varbinary(max),p.stage) AS stage_bytes,CONVERT(varbinary(max),p.order_ref) AS order_ref,
++                        CONVERT(varbinary(max),p.invoice_ref) AS invoice_ref,p.paid_date,p.due_date,
++                        CONVERT(binary(8),p.cost_price) AS cost_price,
++                        CONVERT(varbinary(max),p.responsible) AS responsible,
++                        CONVERT(varbinary(max),p.replacement) AS replacement,p.direct_to_site,
++                        CONVERT(varbinary(max),p.note) AS note,CONVERT(varbinary(max),p.buy_name) AS buy_name,
++                        p.updated_at,CONVERT(varbinary(max),p.updated_by) AS updated_by
++                        FOR XML RAW, BINARY BASE64) END AS payload
++                FROM dbo.procurement p{hint} JOIN @positions ids ON ids.id=p.position_id
++                UNION ALL
++                SELECT 2,m.id,m.position_id,m.shipment_id,CASE WHEN m.shipment_id IS NULL THEN 1 ELSE 0 END,
++                    CASE WHEN DATALENGTH(m.note)<=@maxBytes
++                    THEN (SELECT CONVERT(varbinary(max),m.kind) AS kind,m.[date],
++                        CONVERT(binary(8),m.qty) AS qty,CONVERT(varbinary(max),m.doc) AS doc,
++                        CONVERT(varbinary(max),m.note) AS note,CONVERT(varbinary(max),m.[user]) AS editor,m.created_at
++                        FOR XML RAW, BINARY BASE64) END
++                FROM dbo.movements m{hint} JOIN @positions ids ON ids.id=m.position_id
++                UNION ALL
++                SELECT 3,l.id,l.position_id,l.shipment_id,
++                    CASE WHEN s.fixed=0 AND s.object_id=@object THEN 1 ELSE 0 END,
++                    CASE WHEN DATALENGTH(l.note)<=@maxBytes
++                    THEN (SELECT CONVERT(binary(8),l.qty) AS qty,CONVERT(varbinary(max),l.note) AS note
++                        FOR XML RAW, BINARY BASE64) END
++                FROM dbo.shipment_lines l{hint} JOIN @positions ids ON ids.id=l.position_id
++                LEFT JOIN dbo.shipments s{hint} ON s.id=l.shipment_id
++            ) AS links
++            ORDER BY kind,id;
++            """, conn, tx);
++        cmd.Parameters.Add("@positionsXml", SqlDbType.Xml).Value = new XElement("rows",
++            physicalIds.Select(id => new XElement("r", new XAttribute("id", id)))).ToString(SaveOptions.DisableFormatting);
++        cmd.Parameters.Add("@limit", SqlDbType.Int).Value = SqlWriteBinaryCodec.MaxItems + 1;
++        cmd.Parameters.Add("@maxBytes", SqlDbType.Int).Value = SqlWriteBinaryCodec.MaxTextLength;
++        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
++        using var cancel = SqlReadCancellation.Register(cmd, token);
++        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
++        if (reader.FieldCount != 6 || reader.GetName(5) != "payload")
++            throw new InvalidDataException("Unexpected inline stage auxiliary proof shape.");
++        var result = new List<InlineAuxRow>();
++        var priorKind = 0;
++        var priorId = 0L;
++        var positionSet = physicalIds.ToHashSet();
++        long bytes = 0;
++        while (reader.Read())
++        {
++            token.ThrowIfCancellationRequested();
++            var kind = SqlInteger.ReadInt32(reader, 0);
++            var id = SqlInteger.ReadInt64(reader, 1);
++            var position = SqlInteger.ReadInt64(reader, 2);
++            long? shipment = reader.IsDBNull(3) ? null : SqlInteger.ReadInt64(reader, 3);
++            if (kind is < 1 or > 3 || id <= 0 || kind < priorKind || kind == priorKind && id <= priorId ||
++                !positionSet.Contains(position) || SqlInteger.ReadInt32(reader, 4) != 1 || reader.IsDBNull(5) ||
++                result.Count == SqlWriteBinaryCodec.MaxItems ||
++                (kind == (int)InlineAuxKind.ShipmentLine ? shipment is not > 0 : shipment is not null))
++                throw new SqlWriteDependencyException("Не подтверждён состав закупок, движений или черновых выдач этапа.");
++            var payload = reader.GetString(5);
++            bytes += (long)payload.Length * sizeof(char);
++            if (bytes > SqlWriteBinaryCodec.MaxPayloadBytes)
++                throw new SqlWriteDependencyException("Состав связанных данных этапа превышает точный лимит.");
++            var digest = SHA256.HashData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(payload.AsSpan()));
++            result.Add(new((InlineAuxKind)kind, id, position, shipment, Convert.ToHexString(digest)));
++            priorKind = kind;
++            priorId = id;
++        }
++        if (reader.NextResult())
++            throw new InvalidDataException("Unexpected extra inline stage auxiliary result.");
++        return result.ToArray();
++    }
++
++    internal static SqlWriteTarget InlineAuxiliaryTarget(InlineAuxRow row) =>
++        new(SqlWriteEntity.Position, row.Position, FormattableString.Invariant($"stage_aux_{(int)row.Kind}_{row.Id}"));
++
++    internal void VerifyTerminalInlineAuxiliary(SqlConnection conn, SqlTransaction tx)
++    {
++        if (inlineAuxiliary is not { Length: > 0 }) return;
++        VerifyRemovedInlineAuxiliary(conn, tx, original.Group.ObjectId, inlineAuxiliary, requireDraftOwner: true);
++        SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds);
++        SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx, confirmedRemovedSections ?? []);
++    }
++
++    private void VerifyRemovedInlineAuxiliary(SqlConnection conn, SqlTransaction tx, CancellationToken token = default) =>
++        VerifyRemovedInlineAuxiliary(conn, tx, original.Group.ObjectId, inlineAuxiliary ?? [], token: token);
++
++    private static void VerifyRemovedInlineAuxiliary(SqlConnection conn, SqlTransaction tx, long objectId,
++        IReadOnlyCollection<InlineAuxRow> rows, bool requireDraftOwner = false, CancellationToken token = default)
++    {
++        if (rows.Count == 0) return;
++        var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH (HOLDLOCK)";
++        using var cmd = new SqlCommand($"""
++            SET NOCOUNT ON;
++            DECLARE @targets TABLE(kind int, id bigint, shipment_id bigint NULL, PRIMARY KEY(kind,id));
++            INSERT @targets SELECT n.value('(@kind)[1]','int'),n.value('(@id)[1]','bigint'),
++                 NULLIF(n.value('(@shipment)[1]','bigint'),0) FROM @auxRows.nodes('/rows/r') AS x(n);
++            SELECT CASE WHEN
++                EXISTS(SELECT 1 FROM dbo.procurement p{hint} JOIN @targets t ON t.kind=1 AND t.id=p.id) OR
++                EXISTS(SELECT 1 FROM dbo.movements m{hint} JOIN @targets t ON t.kind=2 AND t.id=m.id) OR
++                EXISTS(SELECT 1 FROM dbo.shipment_lines l{hint} JOIN @targets t ON t.kind=3 AND t.id=l.id) OR
++                (@wantDraft=1 AND EXISTS(SELECT 1 FROM @targets t
++                    LEFT JOIN dbo.shipments s{hint} ON s.id=t.shipment_id
++                    WHERE t.kind=3 AND (s.id IS NULL OR s.object_id<>@object OR s.fixed IS NULL OR s.fixed<>0)))
++                THEN 0 ELSE 1 END AS gmc_stage_proof;
++            """, conn, tx);
++        cmd.Parameters.Add("@auxRows", SqlDbType.Xml).Value = SqlServerStages.InlineAuxiliaryIds(rows);
++        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
++        cmd.Parameters.Add("@wantDraft", SqlDbType.Bit).Value = requireDraftOwner;
++        using var cancel = SqlReadCancellation.Register(cmd, token);
++        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
++        if (!SqlServerStages.ReadScopedAllocationProof(reader))
++            throw new SqlWriteDependencyException("Физические строки связанного удаления или их владельцы изменились.");
++        token.ThrowIfCancellationRequested();
++    }
++}
+diff --git a/src/GmcSmeta.Core/Db/SqlStageAllocationCommand.cs b/src/GmcSmeta.Core/Db/SqlStageAllocationCommand.cs
+index a9ffeaa..e18a860 100644
+--- a/src/GmcSmeta.Core/Db/SqlStageAllocationCommand.cs
++++ b/src/GmcSmeta.Core/Db/SqlStageAllocationCommand.cs
+@@ -9,7 +9,7 @@ namespace GmcSmeta.Core.Db;
+ /// document revision. A single cell and a batch use the same transaction,
+ /// existing domain mutation, derived refresh and journal. Deletion of
+ /// auxiliary user data is not admitted until its structural receipt exists.</summary>
+-internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
++internal sealed partial class SqlStageAllocationCommand : ISqlWriteAdapter
+ {
+     // The SQL projection has already bounded each MAX value; charge the
+     // retained native formula, not the transient copy-digest metadata.
+@@ -53,6 +53,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+         IReadOnlyList<long> TargetStages, IReadOnlyList<Row> Rows, bool WholeDocument,
+         IReadOnlyDictionary<(long Contract, long Source), Section> Sections)
+     {
++        internal InlineAuxRow[]? InlineAuxiliary { get; init; }
+         internal IReadOnlyList<SqlStageTargetCommand.TagWitness> MaterialTags { get; init; } =
+             Array.Empty<SqlStageTargetCommand.TagWitness>();
+         internal IEnumerable<SqlStageTargetCommand.TagWitness> TagsFor(IEnumerable<Input> edits)
+@@ -64,12 +65,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+         internal Section? SectionFor(long stage, long sourceSystem) =>
+             Sections.GetValueOrDefault((stage, sourceSystem));
+     }
+-    internal sealed record Input(long StageId, long SourceId, decimal Quantity, string? Formula = null, bool Inline = true);
++    internal sealed record Input(long StageId, long SourceId, decimal Quantity, string? Formula = null, bool Inline = true,
++        bool InlineAuxiliaryConfirmed = false);
+     internal sealed record Edit(Row Current, Input Input);
+     private readonly Original original;
+     private readonly Input[] inputs;
+     private readonly SqlWriteScopePlan scope;
+     private readonly long[] removedPhysicalIds;
++    private readonly InlineAuxRow[]? inlineAuxiliary;
+     private readonly OwnedSectionRemoval[] pruneSections;
+     private readonly bool preserveClearMembership;
+     private Original? confirmedReadback;
+@@ -110,7 +113,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+         var dependenciesCount=checked(original.Rows.Count+1);
+         foreach(var input in inputs)
+             targets=AddAllocationTargets(targets,rows[input.SourceId].Source.Count,dependenciesCount);
+-        var changes = new List<SqlWriteChange>(targets);
++        var auxiliaryCount = original.InlineAuxiliary?.Length ?? 0;
++        if (auxiliaryCount > SqlWriteBinaryCodec.MaxItems - dependenciesCount - targets)
++            throw new SqlWriteDependencyException("Связанные строки превышают лимит точной квитанции.");
++        var changes = new List<SqlWriteChange>(targets + auxiliaryCount);
+         var dependencies = new List<SqlWriteExpectation>();
+         for (var i = 0; i < inputs.Length; i++)
+         {
+@@ -150,11 +156,26 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+         if (removedPhysicalIds.Any(id => id <= 0) ||
+             removedPhysicalIds.Distinct().Count() != removedPhysicalIds.Length)
+             throw new SqlWriteDependencyException("Некорректный состав удаляемого распределения.");
++        inlineAuxiliary = original.InlineAuxiliary;
++        if (inlineAuxiliary is not null &&
++            (inputs.Length != 1 || !inputs[0].Inline || !Removes(inputs[0]) ||
++             !inlineAuxiliary.All(aux => Array.BinarySearch(removedPhysicalIds, aux.Position) >= 0)))
++            throw new SqlWriteDependencyException("Некорректный исходный состав каскада этапа.");
++        foreach (var row in inlineAuxiliary ?? [])
++            changes.Add(new(InlineAuxiliaryTarget(row), SqlWriteValue.From(row.Content), SqlWriteValue.From(null)));
++        if (inlineAuxiliary is { Length: > 0 } && !inputs[0].InlineAuxiliaryConfirmed)
++            throw new SqlWriteDependencyException("Удаление связанных закупок, движений и выдач не подтверждено.");
+         var perSource = inputs.ToLookup(x => x.SourceId);
+         var pathDigests = new Dictionary<(long Stage, long Source), string>();
+         foreach (var row in original.Rows)
+             dependencies.Add(new(new(SqlWriteEntity.Position, row.Id, "stage_allocation_original"),
+-                SqlWriteValue.From(Evidence(original, row, perSource[row.Id], pathDigests))));
++                SqlWriteValue.From(inlineAuxiliary is null
++                    ? Evidence(original, row, perSource[row.Id], pathDigests)
++                    : SqlActSignatureCommand.Digest(new
++                    {
++                        Row = Evidence(original, row, perSource[row.Id], pathDigests),
++                        InlineAuxiliary = inlineAuxiliary
++                    }))));
+         var groupEvidence = GroupEvidence(original, pruneSections);
+         var materialTags = original.TagsFor(inputs).ToArray();
+         if (materialTags.Length != 0)
+@@ -360,14 +381,15 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+     }
+ 
+     internal static Task<Original> CaptureOwnedSchema32Async(string cs, string nonce, long fullId, long stageId,
+-        IEnumerable<long> sourceIds, CancellationToken token = default, SqlWriteFeedCursor? displayed = null) =>
+-        CaptureOwnedSelectionAsync(cs, nonce, fullId, [stageId], sourceIds, token, displayed);
++        IEnumerable<long> sourceIds, CancellationToken token = default, SqlWriteFeedCursor? displayed = null,
++        bool inlineZero = false) =>
++        CaptureOwnedSelectionAsync(cs, nonce, fullId, [stageId], sourceIds, token, displayed, inlineZero);
+ 
+     // Empty target list means all normal stages; null selected IDs means
+     // the whole parent. Both memberships are captured in the same Snapshot.
+     internal static Task<Original> CaptureOwnedSelectionAsync(string cs, string nonce, long fullId,
+         IEnumerable<long> targetStages, IEnumerable<long>? sourceIds, CancellationToken token = default,
+-        SqlWriteFeedCursor? displayed = null)
++        SqlWriteFeedCursor? displayed = null, bool inlineZero = false)
+     {
+         var stages = targetStages.Take(201).OrderBy(id => id).ToArray();
+         if (stages.Length > 200 || stages.Any(id => id <= 0) || stages.Distinct().Count() != stages.Length)
+@@ -379,7 +401,12 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+         {
+             _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+-            return Read(conn, tx, fullId, stages, ids, ct);
++            var graph = Read(conn, tx, fullId, stages, ids, ct);
++            if (!inlineZero) return graph;
++            if (stages.Length != 1 || ids?.Length != 1 || graph.Rows.Count != 1)
++                throw new SqlWriteDependencyException("Требуется исходный снимок одной строки удаления этапа.");
++            var physical = graph.Rows[0].Destination(stages[0]).Select(n => n.Id).ToArray();
++            return graph with { InlineAuxiliary = ReadInlineAuxiliary(conn, tx, graph.Group.ObjectId, physical, ct) };
+         }, token);
+     }
+ 
+@@ -862,13 +889,16 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+         var clearBefore = preserveClearMembership ? ReadClearMembership(conn, tx, original.TargetStages[0]) : null;
+         var restoredPhysicalIds = clearBefore is null ? null : new List<long>();
+         var createdPhysicalIds = clearBefore is null ? null : new Dictionary<(long Stage, long Source), long>();
++        if (inlineAuxiliary is { Length: > 0 } originalAuxiliary && !originalAuxiliary.SequenceEqual(
++            ReadInlineAuxiliary(conn, tx, g.ObjectId, removedPhysicalIds)))
++            throw new SqlWriteDependencyException("Закупки, движения или черновые выдачи этапа изменились.");
+         var moneyPlans = SqlServerStages.ApplyScopedAllocations(conn, tx, g.FullId,
+             inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray(), pruneSections,
+             createdPhysicalIds is null ? null : (stage, source, physical) =>
+             {
+                 if (!createdPhysicalIds.TryAdd((stage, source), physical))
+                     throw new SqlWriteDependencyException("Неоднозначный ID восстановленной строки этапа.");
+-            });
++            }, inlineAuxiliary);
+         var afterMoney = new List<SqlStageTargetCommand.StageMoney>();
+         var after = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids,
+             allocationMoney: afterMoney);
+@@ -930,6 +960,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+             !MatchesClearMembership(clearBefore, ReadClearMembership(conn, tx, original.TargetStages[0]),
+                 removedPhysicalIds, restoredPhysicalIds))
+             throw new InvalidDataException("Очистка изменила посторонние строки или разделы этапа.");
++
++        VerifyRemovedInlineAuxiliary(conn, tx);
++        foreach (var row in inlineAuxiliary ?? [])
++            applied.Add(new(InlineAuxiliaryTarget(row), SqlWriteValue.From(row.Content), SqlWriteValue.From(null)));
+         var receipt = new SqlWriteReceipt(intent, applied);
+         // A private post-DML original becomes usable only with the exact
+         // confirmed receipt. Never substitute a later database snapshot.
+@@ -1036,12 +1070,15 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+         var before = original.Rows.ToDictionary(r => r.Id);
+         var committed = confirmedReadback?.Rows.ToDictionary(r => r.Id);
+         SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds, token);
++        VerifyRemovedInlineAuxiliary(conn, tx, token);
+         SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx,
+             confirmedRemovedSections ?? pruneSections.Select(s => s.Section.Id).ToArray(), token);
+         if (pruneSections.Any(s => current.SectionFor(s.StageId, s.SourceSystem) is not null))
+             throw new SqlWriteDependencyException("Связь собственного удалённого раздела уже изменилась.");
+         var values = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+         var missing = SqlWriteValue.From(null);
++        foreach (var row in inlineAuxiliary ?? [])
++            values.Add(InlineAuxiliaryTarget(row), missing);
+         var checkedPaths = new HashSet<(long Stage, long Source, bool Positive)>();
+         foreach (var input in inputs)
+         {
+@@ -1097,6 +1134,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+         (Guid Epoch, long FullId, long ObjectId, long? AgreementId) Owner,
+         bool HasCompleteDestinationIdentity, bool Removed)
+     {
++        internal IReadOnlyList<InlineAuxRow> RemovedAuxiliary { get; init; } = [];
+         internal bool Matches(Original current, bool requireNativeIdentity = false)
+         {
+             if (ReadbackOwner(current) != Owner || !current.TargetStages.Contains(StageId)) return false;
+@@ -1143,7 +1181,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+             receipt.Changes.ToDictionary(c => c.Target, c => c.After), destinationIds,
+             removedPhysicalIds, confirmedRemovedSections ?? pruneSections.Select(s => s.Section.Id).ToArray(),
+             DescribeSectionEdges(confirmedReadback ?? original, input.StageId, source[0].SystemId, !removed),
+-            ReadbackOwner(original), confirmedReadback is not null, removed);
++            ReadbackOwner(original), confirmedReadback is not null, removed)
++        { RemovedAuxiliary = inlineAuxiliary ?? [] };
+     }
+ 
+     internal static bool VerifyReadbackCells(SqlConnection conn, SqlTransaction tx, long fullId,
+@@ -1169,6 +1208,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+                     batch.SelectMany(cell => cell.RemovedPhysicalIds).Distinct().ToArray(), token);
+                 SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx,
+                     batch.SelectMany(cell => cell.RemovedPhysicalSectionIds).Distinct().ToArray(), token);
++                VerifyRemovedInlineAuxiliary(conn, tx, current.Group.ObjectId,
++                    batch.SelectMany(cell => cell.RemovedAuxiliary).ToArray(), token: token);
+                 return batch.All(cell => cell.Matches(current));
+             }
+             foreach (var row in group)
+@@ -1195,6 +1236,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+ 
+     internal SqlStageAllocationCommand CreateInverse(Guid owner, SqlWriteExecutionResult result, Guid operation)
+     {
++        if (inlineAuxiliary is { Length: > 0 })
++            throw new InvalidOperationException("Старая операция удаления связанных закупок и выдач не имеет обратного маршрута.");
+         var inverse = SqlWriteUndoStep.FromConfirmed(owner, Intent, result).CreateInverse(operation, FixtureKind);
+         var after = confirmedReadback ?? throw new InvalidOperationException("Нет собственного подтверждённого снимка распределения.");
+         var beforeRows = original.Rows.ToDictionary(r => r.Id);
+@@ -1233,7 +1276,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
+         }
+         var touchedRows = request.Select(x => x.SourceId).ToHashSet();
+         var command = new SqlStageAllocationCommand(FixtureNonce,
+-            after with { Rows = after.Rows.Where(r => touchedRows.Contains(r.Id)).ToArray(), WholeDocument = false },
++            after with { Rows = after.Rows.Where(r => touchedRows.Contains(r.Id)).ToArray(), WholeDocument = false, InlineAuxiliary = null },
+             request, operation, owner, prune, preserveClearMembership: preserveClearMembership);
+         if (!command.Intent.Changes.SequenceEqual(inverse.Changes))
+             throw new InvalidOperationException("Точное обратное распределение не подтверждено.");
+--- a/tests/GmcSmeta.Core.Tests/SqlStageAllocationBatchBudgetTests.cs
++++ b/tests/GmcSmeta.Core.Tests/SqlStageAllocationBatchBudgetTests.cs
+@@ -314,6 +314,28 @@
+                 [new(stage, source, quantity)], Guid.NewGuid(), session);
+         static SqlWriteReceipt Receipt(SqlStageAllocationCommand command) =>
+             new(command.Intent, command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
++        // A nonempty native cascade cannot be produced by the unconfirmed
++        // quantity editor, or register a partial quantity-only Undo.
++        var related = new SqlStageAllocationCommand.InlineAuxRow(
++            SqlStageAllocationCommand.InlineAuxKind.ShipmentLine, 92, allocated.Id, 17, "exact-native-original");
++        var cascade = readbackBasis with { InlineAuxiliary = [related] };
++        Assert.Throws<SqlWriteDependencyException>(() => Prepare(cascade, 0m));
++        Assert.Throws<SqlWriteDependencyException>(() => Prepare(cascade, 6m));
++        SqlStageAllocationCommand PrepareConfirmed(SqlStageAllocationCommand.Original basis) =>
++            SqlStageAllocationCommand.CreateOwnedSchema32(nonce, basis,
++                [new(stage, source, 0m, InlineAuxiliaryConfirmed: true)], Guid.NewGuid(), session);
++        var deletion = PrepareConfirmed(cascade);
++        var auxiliary = Assert.Single(deletion.Intent.Changes, c => c.Target.Field.StartsWith("stage_aux_"));
++        Assert.Equal(allocated.Id, auxiliary.Target.Id);
++        Assert.Equal("stage_aux_3_92", auxiliary.Target.Field);
++        Assert.Equal(related.Content, auxiliary.Expected.Value);
++        Assert.Null(auxiliary.Desired.Value);
++        var journalReceipt = SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(Receipt(deletion)), deletion.Intent);
++        var deletionProof = deletion.DescribeSingleCellReadback(journalReceipt);
++        Assert.Equal(related, Assert.Single(deletionProof.RemovedAuxiliary));
++        Assert.Throws<SqlWriteDependencyException>(() => PrepareConfirmed(cascade with
++            { InlineAuxiliary = [related with { Position = long.MaxValue }] }));
++
+         var journalOnly = Prepare(readbackBasis, 6m);
+         var receipt = Receipt(journalOnly);
+         var proof = journalOnly.DescribeSingleCellReadback(receipt);
+--- a/src/GmcSmeta.Core/Db/SqlWriteExecutor.cs
++++ b/src/GmcSmeta.Core/Db/SqlWriteExecutor.cs
+@@ -141,6 +141,8 @@
+                 return (SqlWriteJournalResult.Recorded(summarySupplier.ApplyAndRecordOwnedSummarySupplier(conn, tx, intent)), false);
+             var receipt = adapter.Apply(conn, tx, intent);
+             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
++            if (adapter is SqlStageAllocationCommand allocation)
++                allocation.VerifyTerminalInlineAuxiliary(conn, tx);
+             if (adapter is SqlProcurementFieldCommand procurement)
+                 procurement.VerifyTerminalOwnedFields(conn, tx);
+             if (adapter is SqlMixedCellWriteCommand mixedProcurement)
