@@ -146,29 +146,48 @@ internal static class GridEditInteraction
         var item = row.Item;
         var column = e.Column;
         var element = e.EditingElement;
-        // Template columns can enter edit without focusing their inner TextBox.
-        // Prefer synchronous focus so the very next Ctrl+V or keystroke is
-        // delivered to the editor. Retry once after template realization.
+        var itemsSource = grid.ItemsSource;
+        TextBox? pinnedEditor = null;
+        var ownershipLost = false;
+        bool OwnsSelection() => grid.IsEnabled && !grid.IsReadOnly &&
+            column is { IsReadOnly: false, Visibility: Visibility.Visible } &&
+            ReferenceEquals(grid.ItemsSource, itemsSource) &&
+            ReferenceEquals(grid.CurrentCell.Item, item) && grid.CurrentCell.Column == column &&
+            ReferenceEquals(row.Item, item);
+        bool OwnsEdit() => OwnsSelection() &&
+            Ancestor<DataGridCell>(element) is { IsEditing: true, IsEnabled: true, IsReadOnly: false } cell &&
+            cell.Column == column && Ancestor<DataGrid>(cell) == grid &&
+            ReferenceEquals(EditingCellContent(grid), element);
+        // Retry only while the same edit is realizing its template. Focus,
+        // like template creation, can synchronously replace its owner.
         bool FocusCurrentEditor(bool retry = false)
         {
-            if (!grid.IsLoaded || !grid.IsKeyboardFocusWithin ||
-                !ReferenceEquals(grid.CurrentCell.Item, item) || grid.CurrentCell.Column != column ||
-                !ReferenceEquals(row.Item, item) || Ancestor<DataGridCell>(element) is not { IsEditing: true } cell ||
-                cell.Column != column || Ancestor<DataGrid>(cell) != grid)
-                return false;
+            if (!OwnsSelection()) { ownershipLost = true; return false; }
+            if (!grid.IsLoaded || !grid.IsKeyboardFocusWithin || !OwnsEdit()) return false;
             if (element is ContentPresenter presenter) presenter.ApplyTemplate();
-            if (FindTextEditor(element) is not { IsLoaded: true } editor)
+            if (!OwnsEdit() || !grid.IsKeyboardFocusWithin) { ownershipLost = true; return false; }
+            if (FindTextEditor(element) is not { } editor) return false;
+            if (pinnedEditor is not null && !ReferenceEquals(pinnedEditor, editor))
+            { ownershipLost = true; return false; }
+            pinnedEditor = editor;
+            if (editor is not { IsLoaded: true, IsEnabled: true, IsVisible: true, IsReadOnly: false })
                 return false;
-            // The first keystroke may have already transferred focus while the
-            // template was being realized. A queued retry must not select that text.
+            // Do not reselect the first character if typing already focused it.
             if (retry && editor.IsKeyboardFocusWithin) return true;
-            if (!editor.IsKeyboardFocusWithin && !editor.Focus()) return false;
+            var focused = editor.IsKeyboardFocusWithin || editor.Focus();
+            if (!OwnsEdit() || !ReferenceEquals(FindTextEditor(element), editor) ||
+                !grid.IsKeyboardFocusWithin || (focused && !editor.IsKeyboardFocusWithin))
+            { ownershipLost = true; return false; }
+            if (!focused || !editor.IsKeyboardFocusWithin ||
+                editor is not { IsLoaded: true, IsEnabled: true, IsVisible: true, IsReadOnly: false })
+                return false;
             // Do not replace the first character or the '=' formula trigger.
             if (e.EditingEventArgs is not TextCompositionEventArgs) editor.SelectAll();
             return true;
         }
 
         if (FocusCurrentEditor()) return;
+        if (ownershipLost) return;
         grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
             FocusCurrentEditor(retry: true);

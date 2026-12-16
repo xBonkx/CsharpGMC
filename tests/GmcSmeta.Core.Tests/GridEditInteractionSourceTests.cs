@@ -115,6 +115,27 @@ public sealed class GridEditInteractionSourceTests
     }
 
     [Fact]
+    public void DeferredEditorFocusCannotSelectTextAfterSynchronousOwnershipChange()
+    {
+        var shared = Source("GridEditInteraction.cs");
+        var from = shared.IndexOf("internal static void FocusTextEditor", StringComparison.Ordinal);
+        var to = shared.IndexOf("internal static bool TryPasteInEditingCell", from, StringComparison.Ordinal);
+        var route = shared[from..to];
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, itemsSource)", route);
+        Assert.Contains("ReferenceEquals(EditingCellContent(grid), element)", route);
+        Assert.Contains("ReferenceEquals(pinnedEditor, editor)", route);
+        var template = route.IndexOf("presenter.ApplyTemplate();", StringComparison.Ordinal);
+        var focus = route.IndexOf("editor.Focus()", StringComparison.Ordinal);
+        var select = route.IndexOf("editor.SelectAll();", StringComparison.Ordinal);
+        var retry = route.IndexOf("DispatcherPriority.Loaded", StringComparison.Ordinal);
+        Assert.True(template >= 0 && template < focus && focus < select && select < retry);
+        Assert.Contains("!OwnsEdit()", route[template..focus]);
+        Assert.Contains("!OwnsEdit()", route[focus..select]);
+        Assert.Contains("!ReferenceEquals(FindTextEditor(element), editor)", route[focus..select]);
+        Assert.Contains("if (ownershipLost) return;", route[select..retry]);
+    }
+
+    [Fact]
     public void EstimateFocusesTemplateEditorAndRoutesPasteBeforeStructuralImport()
     {
         var cells = Source("EstimateView.Cells.cs");
