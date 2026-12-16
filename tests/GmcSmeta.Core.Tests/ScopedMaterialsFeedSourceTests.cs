@@ -87,7 +87,14 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("SqlTotalsArticleCommand.CreateOwnedTransport(nonce, original", scoped);
         Assert.Contains("await SubmitScopedEstimateAsync", scoped);
         Assert.Contains("new CostTransportDialog(current, suppliers, original.Locked.Value is true,", scoped);
-        Assert.Contains("original.StageGroup ?", scoped);
+        Assert.Contains("original.StageGroup && !stageTransport ?", scoped);
+        Assert.Contains("original.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount)", scoped);
+        Assert.Contains("_scopedFeedKinds?.Contains(SqlStageTargetCommand.FixtureKind) == true", scoped);
+        Assert.Contains("stageTransport && dialog.CustomerAmount != current.Customer", scoped);
+        Assert.Contains("SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,", scoped);
+        Assert.Contains("SqlStageTargetCommand.CreateTransportOwnedSchema32(nonce, stage, original,", scoped);
+        Assert.True(scoped.IndexOf("Контекст транспорта этапа изменился.", StringComparison.Ordinal) <
+            scoped.IndexOf("SqlStageTargetCommand.CreateTransportOwnedSchema32", StringComparison.Ordinal));
         Assert.Contains("dialog.PreserveCalculationNote", scoped);
         var dialog = Source("CostTransportDialog.cs");
         Assert.Contains("_customer.Text == initialCustomerText", dialog);

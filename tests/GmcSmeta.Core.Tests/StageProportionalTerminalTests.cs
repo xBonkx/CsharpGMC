@@ -141,6 +141,34 @@ public sealed class StageProportionalTerminalTests
     }
 
     [Fact]
+    public void StageTransportUsesOneOuterIntentAndVerifiesAfterJournal()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlStageTargetCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var apply = source[source.IndexOf("private SqlWriteReceipt ApplyCore(", StringComparison.Ordinal)..
+            source.IndexOf("internal static void RequireCanonicalParentMoney(", StringComparison.Ordinal)];
+        var part = apply.IndexOf("transportPart.ApplyStageTransportPart(conn, tx)", StringComparison.Ordinal);
+        var parent = apply.IndexOf("SqlServerStages.WriteParentMoney(conn, tx, h.FullId, expectedParent.Smr", StringComparison.Ordinal);
+        var record = apply.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, provisional);", StringComparison.Ordinal);
+        var proof = apply.IndexOf("RequireStageTransportPostimage(conn, tx, transportWritten)", StringComparison.Ordinal);
+        Assert.True(part >= 0 && parent > part && record > parent && proof > record);
+        Assert.Contains("else if (restoring)", apply);
+        Assert.Contains("changes.AddRange(transportPart.Intent.Changes.Where", source);
+        Assert.Contains("dependencies.Concat(transportPart.Intent.Expectations)", source);
+        Assert.Contains("transportPart.PrepareScope(transportPart.Intent).Requests", source);
+        Assert.Contains("transportPart?.CreateStageTransportInverse(confirmedTransport", source);
+        var totals = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlTotalsArticleCommand.cs"));
+        Assert.Contains("Транспорт этапа требует атомарного пересчёта полного КП.", totals);
+        Assert.Contains("!current.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount)", totals);
+        Assert.Contains("written.Discount.Equals(observed.Discount)", totals);
+        Assert.Contains("!before.Value(article).Equals(after.Value(article))", totals);
+        Assert.Contains("VerifyTransportSupplierBasis(conn, tx);", totals);
+    }
+
+    [Fact]
     public void ExecutorUsesSingleStagePostimageAfterProvisionalJournal()
     {
         const string relative = "src/GmcSmeta.Core/Db/SqlStageTargetCommand.cs";

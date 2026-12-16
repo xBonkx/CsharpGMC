@@ -907,6 +907,68 @@ internal static class SqlSchema32StructuralChecks
         Applied(directSmrReset.Intent,directSmrReset);
         Check(StageMoneyBasis().Digest==dialogBasis.Original.Digest,
             "Direct stage article history did not restore the original group.");
+        // One calculator action owns cost, sale, note and the parent
+        // transport, with exact native undo/redo.
+        SqlTotalsArticleOriginal StageTransportBasis()=>StageArticles(stages[1].Stage);
+        SqlStageTargetCommand CombinedTransport()=>SqlStageTargetCommand.CreateTransportOwnedSchema32(nonce,StageMoneyBasis(),
+            StageTransportBasis(),19.25m,17.5m,"",Array.Empty<SqlServerCostOperations.SupplierCost>(),
+            Guid.NewGuid(),session,Guid.NewGuid(),false);
+        var transportOriginal=StageTransportBasis();
+        var combined=CombinedTransport();
+        var combinedAck=Applied(combined.Intent,combined);
+        var combinedAfter=StageTransportBasis();
+        var combinedParent=StageMoneyBasis();
+        Check(combinedAck.Receipt!.Changes.Count==8 &&
+            combinedAfter.Value(SqlTotalsArticle.TransportCost).Equals(SqlWriteValue.From(19.25d)) &&
+            combinedAfter.Value(SqlTotalsArticle.TransportAmount).Equals(SqlWriteValue.From(17.5d)) &&
+            combinedAfter.TransportNote!.Equals(SqlWriteValue.From("")) &&
+            combinedParent.Money.Transport.Equals(SqlWriteValue.From((double)combinedParent.ParentTransport)),
+            "Combined stage transport or canonical parent not confirmed.");
+        var combinedReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>combined.ReadReceiptValues(conn,tx,ct),default));
+        Check(combinedAck.Receipt.Changes.All(c=>combinedReadback.TryGetValue(c.Target,out var value)&&value.Equals(c.After)),
+            "Combined transport receipt did not include native cost/note and parent money.");
+        var combinedUndo=combined.CreateInverse(session,combinedAck,Guid.NewGuid());
+        var combinedUndoAck=Applied(combinedUndo.Intent,combinedUndo);
+        Check(StageTransportBasis().SameTransportEvidence(transportOriginal) &&
+            StageMoneyBasis().Digest==dialogBasis.Original.Digest,"Combined transport inverse did not restore native evidence.");
+        var combinedRedo=combinedUndo.CreateInverse(session,combinedUndoAck,Guid.NewGuid());
+        var combinedRedoAck=Applied(combinedRedo.Intent,combinedRedo);
+        Check(StageTransportBasis().SameTransportEvidence(combinedAfter),"Combined transport redo changed native evidence.");
+        var combinedReset=combinedRedo.CreateInverse(session,combinedRedoAck,Guid.NewGuid());
+        Applied(combinedReset.Intent,combinedReset);
+        Check(StageTransportBasis().SameTransportEvidence(transportOriginal) &&
+            StageMoneyBasis().Digest==dialogBasis.Original.Digest,"Combined transport reset did not restore native evidence.");
+        var combinedFault=CombinedTransport();
+        var combinedPrepared=SqlWriteExecutor.Prepare(combinedFault.Intent,combinedFault);
+        using(var combinedConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var combinedTx=combinedConn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(combinedConn,combinedTx,nonce);
+            var priorCombined=SqlWritePreparation.Read(combinedConn,combinedTx,combinedPrepared.ExecutionScope,
+                combinedPrepared.Intent,admitMissing:true,schema32FixtureNonce:nonce);
+            Check(priorCombined.State==SqlWriteJournalState.NotRecorded,"Combined transport fault requires fresh intent.");
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_stage_transport_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.contracts SET transport_cost=ISNULL(transport_cost,0)+1
+                    WHERE id={stages[1].Stage.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+                END;
+                """,combinedConn,combinedTx);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=combinedFault.ApplyAndRecord(combinedConn,combinedTx,combinedFault.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Транспорт этапа или его финансовые данные изменились после записи полного КП.")
+            {
+                refused=SqlWriteReceiptStore.Lookup(combinedConn,combinedTx,combinedFault.Intent).State==SqlWriteJournalState.Recorded;
+            }
+            finally { combinedTx.Rollback(); }
+            Check(refused,"Combined stage transport accepted collateral journal mutation.");
+        }
+        Check(StageTransportBasis().SameTransportEvidence(transportOriginal) &&
+            StageMoneyBasis().Digest==dialogBasis.Original.Digest,"Faulted combined stage transport escaped rollback.");
+        Pass("s1_schema32_stage_combined_transport_and_undo_journal_rollback");
         var explicitBasis=dialogBasis.Original;
         var explicitMoney=SqlStageTargetCommand.CreateMoneyOwnedSchema32(nonce,explicitBasis,41.25m,8.75m,null,Guid.NewGuid(),session);
         var staleMoney=SetStageMoney(99m,99m,peer);

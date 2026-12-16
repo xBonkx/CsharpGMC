@@ -56,7 +56,9 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     private readonly bool restoring;
     private readonly IReadOnlyDictionary<long, SqlWriteValue>? restoreSystems;
     private readonly SqlWriteScopePlan scope;
+    private readonly SqlTotalsArticleCommand? transportPart;
     private Original? confirmedReadback;
+    private SqlTotalsArticleOriginal? confirmedTransport;
 
     private SqlStageTargetCommand(string nonce, Original original, decimal? sum, Guid operation, Guid session,
         (decimal Smr, decimal Transport)? moneyEdit = null, IReadOnlyDictionary<long, decimal>? systemEdit = null)
@@ -159,10 +161,12 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         scope = BuildScope(original, Intent);
     }
 
-    private SqlStageTargetCommand(string nonce, Original current, Original wanted, SqlWriteIntent inverse)
+    private SqlStageTargetCommand(string nonce, Original current, Original wanted, SqlWriteIntent inverse,
+        SqlTotalsArticleCommand? transportPart = null)
     {
         FixtureNonce = nonce;
         original = current;
+        this.transportPart = transportPart;
         var h = current.Identity;
         // A non-null target is a signature barrier. A previously inconsistent
         // parent total must not be restored merely because it was in a receipt.
@@ -188,13 +192,15 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         restoring = refreshParent = true;
         expectedParent = (wanted.ParentSmr, wanted.ParentTransport);
         expectedParts = wanted.Parts;
+        var dependencies = new[] { new SqlWriteExpectation(Target(h.FullId, "stage_target_snapshot"), SqlWriteValue.From(current.Digest)) };
         Intent = new(inverse.OperationId, inverse.ClientSessionId, FixtureKind, inverse.Changes,
-            [new(Target(h.FullId, "stage_target_snapshot"), SqlWriteValue.From(current.Digest))],
+            transportPart is null ? dependencies : dependencies.Concat(transportPart.Intent.Expectations),
             inverse.AtomicGroupId, h.Epoch);
-        scope = BuildScope(current, Intent);
+        scope = BuildScope(current, Intent, transportPart);
     }
 
-    private static SqlWriteScopePlan BuildScope(Original original, SqlWriteIntent intent)
+    private static SqlWriteScopePlan BuildScope(Original original, SqlWriteIntent intent,
+        SqlTotalsArticleCommand? transportPart = null)
     {
         var h = original.Identity;
         var money = original.Money;
@@ -214,6 +220,7 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         // on all of them. The exact system list and all native values remain
         // in the intent/readback; thousands of additional system field locks
         // are redundant under this fence. Future system writers must honor it.
+        if (transportPart is not null) requests.AddRange(transportPart.PrepareScope(transportPart.Intent).Requests);
         var scope = new SqlWriteScopePlan(requests
             .Concat(intent.Expectations.Where(e => e.Target.Entity != SqlWriteEntity.System)
                 .Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
@@ -469,7 +476,25 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     // of rounded dialog values and never the current SMR mode. Reuse the
     // exact native money restoration DML, parent calculation and history.
     internal static SqlStageTargetCommand CreateDirectArticleOwnedSchema32(string nonce, Original original,
-        SqlTotalsArticleOriginal displayed, SqlTotalsArticle article, decimal? amount, Guid operation, Guid session)
+        SqlTotalsArticleOriginal displayed, SqlTotalsArticle article, decimal? amount, Guid operation, Guid session) =>
+        CreateDirectArticleCore(nonce, original, displayed, article, SqlTotalsArticlePolicy.Prepare(article, amount),
+            operation, session);
+
+    internal static SqlStageTargetCommand CreateTransportOwnedSchema32(string nonce, Original original,
+        SqlTotalsArticleOriginal displayed, decimal? cost, decimal customer, string calculationNote,
+        IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, Guid operation, Guid session,
+        Guid atomicGroupId, bool preserveCalculationNote)
+    {
+        var transport = SqlTotalsArticleCommand.CreateStageTransportPart(nonce, displayed, operation, session,
+            cost, customer, calculationNote, suppliers, atomicGroupId, preserveCalculationNote);
+        var sale = transport.Intent.Changes.Single(c => c.Target == displayed.Target(SqlTotalsArticle.TransportAmount));
+        return CreateDirectArticleCore(nonce, original, displayed, SqlTotalsArticle.TransportAmount, sale.Desired,
+            operation, session, transport);
+    }
+
+    private static SqlStageTargetCommand CreateDirectArticleCore(string nonce, Original original,
+        SqlTotalsArticleOriginal displayed, SqlTotalsArticle article, SqlWriteValue desired, Guid operation, Guid session,
+        SqlTotalsArticleCommand? transportPart = null)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || !displayed.CanUseStageMoneyArticle(article) ||
             displayed.LegalOwner is not { } owner || original.Finance is not { } finance ||
@@ -494,7 +519,6 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             !original.Money.Smr.Equals(SqlWriteValue.From((double)original.ParentSmr)) ||
             !original.Money.Transport.Equals(SqlWriteValue.From((double)original.ParentTransport)))
             throw new SqlWriteDependencyException("Сначала сверить денежные итоги полного КП.");
-        var desired = SqlTotalsArticlePolicy.Prepare(article, amount);
         var wantedStage = article switch
         {
             SqlTotalsArticle.SmrAmount => stage with { Smr = desired },
@@ -530,8 +554,11 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             };
         if (article == SqlTotalsArticle.SmrPercent)
             changes.Add(new(Target(h.StageId, "smr_percent"), stage.Percent, wantedStage.Percent));
-        var intent = new SqlWriteIntent(operation, session, FixtureKind, changes, protocolEpoch: h.Epoch);
-        return new(nonce, original, wanted, intent);
+        if (transportPart is not null)
+            changes.AddRange(transportPart.Intent.Changes.Where(c => c.Target != Target(h.StageId, "transport_amount")));
+        var intent = new SqlWriteIntent(operation, session, FixtureKind, changes,
+            atomicGroupId: transportPart?.Intent.AtomicGroupId, protocolEpoch: h.Epoch);
+        return new(nonce, original, wanted, intent, transportPart);
     }
 
     internal static SqlStageTargetCommand CreateSystemsOwnedSchema32(string nonce, Original original,
@@ -562,7 +589,17 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
             !current.Money.Stages.SequenceEqual(original.Money.Stages))
             throw new SqlWriteDependencyException("Состав этапов или суммы изменились после подтверждения.");
         IReadOnlyList<SqlServerStages.ParentMoneyPart>? actualParts = null;
-        if (restoring)
+        SqlTotalsArticleCommand.StageTransportPostimage? transportWritten = null;
+        if (transportPart is not null)
+        {
+            // Existing calculator DML, no second FIFO or second stage UPDATE.
+            transportWritten = transportPart.ApplyStageTransportPart(conn, tx);
+            actualParts = SqlServerStages.ReadParentMoneyParts(conn, tx, h.FullId);
+            if (actualParts is null || !actualParts.SequenceEqual(expectedParts))
+                throw new InvalidDataException("Расчёт транспорта полного КП не подтверждён.");
+            SqlServerStages.WriteParentMoney(conn, tx, h.FullId, expectedParent.Smr, expectedParent.Transport);
+        }
+        else if (restoring)
             actualParts = SqlServerStages.RestoreStageMoneyCore(conn, tx, h.FullId, h.StageId, expectedStage, restoreSystems,
                 restorePercent: intent.Changes.Any(c => c.Target == Target(h.StageId, "smr_percent")));
         else if (proportional is not null)
@@ -631,19 +668,26 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
                 throw new InvalidDataException("Не подтверждены суммы систем или зависимые документы этапа.");
             savedSystems = confirmed.Systems.ToDictionary(s => s.Id, s => s.Amount);
         }
+        var transportAfter = transportWritten is not null
+            ? transportPart!.RequireStageTransportPostimage(conn, tx, transportWritten) : null;
         var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
             c.Target.Entity == SqlWriteEntity.System ? savedSystems![c.Target.Id] :
             c.Target.Id == h.StageId ? c.Target.Field switch
             {
                 "stage_sum" => savedStage.Target, "smr_mode" => savedStage.Mode, "smr_amount" => savedStage.Smr,
                 "transport_amount" => savedStage.Transport, "pnr_amount" => savedStage.Pnr, "smr_percent" => savedStage.Percent,
+                "transport_cost" => transportAfter!.Value(SqlTotalsArticle.TransportCost),
+                "transport_note" => transportAfter!.TransportNote!,
                 _ => throw new InvalidDataException("Unexpected stage receipt target.")
             } : c.Target.Field switch { "smr_mode" => after.Mode, "smr_amount" => after.Smr,
                 "transport_amount" => after.Transport, _ => throw new InvalidDataException("Unexpected parent receipt target.") })));
         // Keep only the transaction's actual post-write money projection.
         // Never reconstruct history from a later UI refresh or another user's read.
         if (confirmed is not null && actualParts is not null && sum is null)
+        {
             confirmedReadback = BuildOriginal(h, after, actualParts, confirmed);
+            confirmedTransport = transportAfter;
+        }
         return receipt;
     }
 
@@ -694,12 +738,15 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
         var systems = Intent.Changes.Any(c => c.Target.Entity == SqlWriteEntity.System)
             ? SqlServerStages.ReadNativeStageSystems(conn, tx, h.StageId, token, limit: MaxSystems)
                 .ToDictionary(s => s.Id, s => s.Amount) : null;
+        var transport = transportPart?.ReadStageTransportPostimage(conn, tx, token).Articles;
         return Intent.Changes.ToDictionary(c => c.Target, c => c.Target.Entity == SqlWriteEntity.System
             ? systems!.GetValueOrDefault(c.Target.Id) ?? throw new SqlWriteDependencyException("Система этапа исчезла.")
             : c.Target.Id == h.StageId ? c.Target.Field switch
             {
                 "stage_sum" => stage.Target, "smr_mode" => stage.Mode, "smr_amount" => stage.Smr,
                 "transport_amount" => stage.Transport, "pnr_amount" => stage.Pnr, "smr_percent" => stage.Percent,
+                "transport_cost" => transport!.Value(SqlTotalsArticle.TransportCost),
+                "transport_note" => transport!.TransportNote!,
                 _ => throw new InvalidDataException("Unexpected stage receipt target.")
             } : c.Target.Field switch
             {
@@ -712,6 +759,8 @@ internal sealed class SqlStageTargetCommand : ISqlWriteAdapter
     {
         var inverse = SqlWriteUndoStep.FromConfirmed(owner, Intent, result).CreateInverse(operation, FixtureKind);
         var after = confirmedReadback ?? throw new InvalidOperationException("Нет обратимого подтверждённого снимка денег этапа.");
-        return new(FixtureNonce, after, original, inverse);
+        var transport = transportPart?.CreateStageTransportInverse(confirmedTransport ??
+            throw new InvalidOperationException("Нет подтверждённого исходного транспорта этапа."), inverse);
+        return new(FixtureNonce, after, original, inverse, transport);
     }
 }

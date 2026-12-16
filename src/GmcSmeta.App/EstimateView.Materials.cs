@@ -2143,18 +2143,35 @@ public partial class EstimateView
                 Customer: original.Value(SqlTotalsArticle.TransportAmount).Value is double sale
                     ? Convert.ToDecimal(sale) : 0m,
                 Note: note.Value as string ?? "");
+            var stageTransport = original.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount) &&
+                _scopedFeedKinds?.Contains(SqlStageTargetCommand.FixtureKind) == true &&
+                _scopedFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true;
             var dialog = new CostTransportDialog(current, suppliers, original.Locked.Value is true,
-                original.StageGroup ? "Сумма клиента определяется денежным расчётом этапов." : null)
+                original.StageGroup && !stageTransport ? "Сумма клиента определяется денежным расчётом этапов." : null)
             { Owner = Window.GetWindow(this) };
             if (dialog.ShowDialog() != true) return;
             input = $"Себестоимость: {dialog.OurCost}; клиенту: {dialog.CustomerAmount}; расчёт: {dialog.CalculationNote}";
             if (!Current()) throw new SqlWriteDependencyException("Контекст транспорта изменился.");
-            var command = SqlTotalsArticleCommand.CreateOwnedTransport(nonce, original,
-                Guid.NewGuid(), _scopedSession, dialog.OurCost, dialog.CustomerAmount,
-                dialog.CalculationNote, suppliers, Guid.NewGuid(), dialog.PreserveCalculationNote);
+            SqlWritePreparedCommand prepared;
+            if (stageTransport && dialog.CustomerAmount != current.Customer)
+            {
+                var stage = await SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,
+                    original.LegalOwner!.StageOf!.Value, contract);
+                if (!Current()) throw new SqlWriteDependencyException("Контекст транспорта этапа изменился.");
+                var grouped = SqlStageTargetCommand.CreateTransportOwnedSchema32(nonce, stage, original,
+                    dialog.OurCost, dialog.CustomerAmount, dialog.CalculationNote, suppliers,
+                    Guid.NewGuid(), _scopedSession, Guid.NewGuid(), dialog.PreserveCalculationNote);
+                prepared = SqlWriteExecutor.Prepare(grouped.Intent, grouped);
+            }
+            else
+            {
+                var command = SqlTotalsArticleCommand.CreateOwnedTransport(nonce, original,
+                    Guid.NewGuid(), _scopedSession, dialog.OurCost, dialog.CustomerAmount,
+                    dialog.CalculationNote, suppliers, Guid.NewGuid(), dialog.PreserveCalculationNote);
+                prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            }
             _materialsBusy = false;
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                "Транспорт в материалах", "transport", input);
+            await SubmitScopedEstimateAsync(prepared, "Транспорт в материалах", "transport", input);
         }
         catch (Exception ex)
         {
