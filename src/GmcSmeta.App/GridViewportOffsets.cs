@@ -59,19 +59,27 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
     internal void RestoreDeferred(DataGrid grid, Func<bool> isCurrent)
     {
         var source = grid.ItemsSource;
+        var template = grid.Template;
+        var viewer = FindScrollViewer(grid);
         grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
-            Restore(grid, () => isCurrent() && ReferenceEquals(grid.ItemsSource, source));
+            // A re-template can keep ItemsSource but replace the actual viewport.
+            // A first layout that had no template/viewer can still realize it.
+            RestoreCore(grid, () => isCurrent() && ReferenceEquals(grid.ItemsSource, source) &&
+                (template is null || ReferenceEquals(grid.Template, template)), viewer);
         }));
     }
 
-    internal void Restore(DataGrid grid, Func<bool>? isCurrent = null)
+    internal void Restore(DataGrid grid, Func<bool>? isCurrent = null) => RestoreCore(grid, isCurrent, null);
+
+    private void RestoreCore(DataGrid grid, Func<bool>? isCurrent, ScrollViewer? expectedViewer)
     {
         var source = grid.ItemsSource;
         bool CanRestore() => (isCurrent?.Invoke() ?? true) &&
             ReferenceEquals(grid.ItemsSource, source) &&
             !GridEditInteraction.HasLayoutBlockingEdit(grid);
-        if (!CanRestore() || FindScrollViewer(grid) is not { } scroll) return;
+        if (!CanRestore() || FindScrollViewer(grid) is not { } scroll ||
+            (expectedViewer is not null && !ReferenceEquals(scroll, expectedViewer))) return;
         scroll.ScrollToVerticalOffset(Vertical);
         // A scroll callback can synchronously rebind the view or begin an edit.
         if (!CanRestore() || !ReferenceEquals(FindScrollViewer(grid), scroll)) return;

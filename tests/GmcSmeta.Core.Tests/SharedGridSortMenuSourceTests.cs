@@ -132,7 +132,12 @@ public sealed class SharedGridSortMenuSourceTests
         var viewport = Read("GridViewportOffsets.cs");
         Assert.Contains("FindOuterViewer(grid)", viewport);
         Assert.Contains("if (child is DataGrid or DataGridRow or DataGridCell) continue;", viewport);
-        Assert.Contains("Restore(grid, () => isCurrent() && ReferenceEquals(grid.ItemsSource, source))", viewport);
+        var pending = viewport.IndexOf("var viewer = FindScrollViewer(grid);", StringComparison.Ordinal);
+        var dispatch = viewport.IndexOf("grid.Dispatcher.BeginInvoke", StringComparison.Ordinal);
+        Assert.True(pending >= 0 && dispatch > pending);
+        Assert.Contains("RestoreCore(grid, () => isCurrent() && ReferenceEquals(grid.ItemsSource, source)", viewport);
+        Assert.Contains("(template is null || ReferenceEquals(grid.Template, template)), viewer);", viewport);
+        Assert.Contains("(expectedViewer is not null && !ReferenceEquals(scroll, expectedViewer))", viewport);
         Assert.Contains("!GridEditInteraction.HasLayoutBlockingEdit(grid)", viewport);
         var vertical = viewport.IndexOf("scroll.ScrollToVerticalOffset(Vertical);", StringComparison.Ordinal);
         var horizontal = viewport.IndexOf("scroll.ScrollToHorizontalOffset(Horizontal);", StringComparison.Ordinal);
