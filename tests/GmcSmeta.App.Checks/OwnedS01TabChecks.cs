@@ -34,6 +34,7 @@ internal static class OwnedS01TabChecks
         Directory.CreateDirectory(output);
         var steps = new List<object>();
         var failure = "";
+        var unavailable = false;
         Application? app = null;
         MainWindow? window = null;
         using var guard = SqlStrictMetaRevGuard.BeginOwned(cs, nonce);
@@ -77,7 +78,11 @@ internal static class OwnedS01TabChecks
                 foreach (var tab in tabs)
                 {
                     var button = (RadioButton)page.FindName(tab + "ModeTab");
-                    if (button.Visibility != Visibility.Visible || !button.IsEnabled) throw new InvalidOperationException("Tab unavailable: " + tab);
+                    if (button.Visibility != Visibility.Visible || !button.IsEnabled)
+                    {
+                        unavailable = true;
+                        throw new InvalidOperationException("Tab unavailable: " + tab);
+                    }
                     button.IsChecked = true; // Same Checked handler used by a pointer click.
                     window.UpdateLayout();
                     bool Ready() => uiError is not null || tab switch
@@ -127,7 +132,8 @@ internal static class OwnedS01TabChecks
             if (blocked != 0 && failure.Length == 0) failure = "Strict SQL barrier recorded an error: " + guard.ReportPath;
             File.WriteAllText(Path.Combine(output, "tab-check.json"), JsonSerializer.Serialize(new
             {
-                Status = failure.Length == 0 ? "PASS" : "FAIL", Failure = failure, Steps = steps,
+                Status = blocked > 0 ? "META_REV_BLOCKED" : failure.Length == 0 ? "PASS" :
+                    unavailable ? "FUNCTION_UNAVAILABLE" : "OTHER_FAILURE", Failure = failure, Steps = steps,
                 Blocked = blocked, StrictReportPath = guard.ReportPath,
                 Scope = "Real WPF RadioButton.Checked navigation, read-only synthetic owned fixture, hidden desktop; not physical pointer/DPI or writer acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
