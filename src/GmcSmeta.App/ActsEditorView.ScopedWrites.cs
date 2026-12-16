@@ -79,7 +79,7 @@ public partial class ActsEditorView
 
     private async Task<SqlActExtraCommand.Original> ReadScopedExtraAsync(ActCommandTarget target,
         SqlServerActs.ActSheetData sheet,long systemId,long? linkedDeletionTarget=null,bool captureFormulaEffects=false,
-        string deletionInputFormula="",long? protectedEditTarget=null)
+        string deletionInputFormula="",long? protectedEditTarget=null,long? positiveQuantityTarget=null)
     {
         bool Ready()=>protectedEditTarget.HasValue?ScopedExtraEditCanSubmit:
             linkedDeletionTarget.HasValue?ScopedExtraDeleteCanSubmit:ScopedExtraCanSubmit;
@@ -91,7 +91,8 @@ public partial class ActsEditorView
             target.ContractId,target.ActId,systemId,sheet,target.ScopedCursor!.ProtocolEpoch,
             linkedDeletionTarget:linkedDeletionTarget,captureFormulaEffects:captureFormulaEffects,
             deletionInputFormula:deletionInputFormula,protectedEditTarget:protectedEditTarget,
-            expectedGrossAdjustmentCents:displayedExtraHeader?.Identity.GrossAdjustmentCents??0L);
+            expectedGrossAdjustmentCents:displayedExtraHeader?.Identity.GrossAdjustmentCents??0L,
+            positiveQuantityTarget:positiveQuantityTarget);
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
             !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
             protectedEditTarget.HasValue && !ReferenceEquals(_scopedInputs?.ExtraEditHeader,displayedExtraHeader))
@@ -402,7 +403,8 @@ public partial class ActsEditorView
             // their ordinary complete graph is admitted (R05.06).
             var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId,
                 parsed.Quantity<=0.000001m ? row.PositionId : null,captureFormulaEffects:parsed.Quantity<=0.000001m,
-                deletionInputFormula:parsed.Formula.Contains('@')?parsed.Formula:"");
+                deletionInputFormula:parsed.Formula.Contains('@')?parsed.Formula:"",
+                positiveQuantityTarget:parsed.Quantity>0.000001m ? row.PositionId : null);
             if(!ScopedExtraRowAvailable(row) || GridEditInteraction.HasPendingEdit(ActGrid) ||
                 ScopedChargeHasPendingInput())
                 throw new InvalidOperationException("Появился новый ввод; объём доппозиции не отправлен.");
