@@ -247,7 +247,7 @@ public partial class ActsEditorView
         SqlActPropertiesCommand.Native? properties=null;
         if(!details.Signed && enabled.Contains(SqlActPropertiesCommand.FixtureKind) &&
             acts.SingleOrDefault(a=>a.Id==actId) is { } propertiesAct)
-            try { properties=SqlActPropertiesCommand.ReadNative(conn,tx,contractId,actId,token,propertiesAct); }
+            try { properties=SqlActPropertiesCommand.ReadNative(conn,tx,contractId,actId,token,propertiesAct,sheet.Form); }
             catch(SqlWriteDependencyException) { /* unsupported properties scope */ }
         SqlActAdjustmentCommand.Original? adjustment=null;
         if(!details.Signed && details.SupportsAdjustment && enabled.Contains(SqlActAdjustmentCommand.FixtureKind))
