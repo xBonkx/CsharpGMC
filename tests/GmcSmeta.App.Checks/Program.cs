@@ -17,6 +17,14 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+#if S01_STRICT_TEST
+        // The downloadable diagnostic harness must not expose unrelated Pilot modes.
+        if (args is not ["--s01-owned-tab-check"])
+        {
+            Console.Error.WriteLine("S01 test package: only the owned strict tab check is allowed.");
+            return 2;
+        }
+#endif
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

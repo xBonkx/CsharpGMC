@@ -1,6 +1,7 @@
 ﻿[CmdletBinding()]
-param([switch]$CheckOnly, [switch]$Report)
+param([switch]$CheckOnly, [switch]$Report, [switch]$AutoTests)
 $ErrorActionPreference = 'Stop'
+if (([int]$CheckOnly.IsPresent + [int]$Report.IsPresent + [int]$AutoTests.IsPresent) -gt 1) { throw 'Choose one S01 mode' }
 # This launcher only binds an existing retained synthetic fixture. No creation,
 # migration, adapter enabling, update download or fallback to office settings.
 $fixture = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixture.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -78,6 +79,72 @@ AND EXISTS(SELECT 1 FROM dbo.gmc_write_protocol WHERE id=1 AND protocol_version=
         }
     } finally { if ($connection) { $connection.Dispose() } }
 } finally { $identityLock.Dispose() }
+if ($AutoTests) {
+    $testExe = Join-Path $PSScriptRoot 'checks/GmcSmeta.App.Checks.exe'
+    if (!(Test-Path -LiteralPath $testExe -PathType Leaf)) { throw 'Strict WPF checks are not installed' }
+    $reportRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('GMC-Smeta-Demo/CSharp/owned-s01-reports/' + $fixture.Nonce)
+    $runRoot = Join-Path $reportRoot ('auto-tests/' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+    New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
+    $rows = @()
+    foreach ($document in @(0,1)) {
+        foreach ($tab in @('Estimate','Materials','Summary','Totals')) {
+            $case = 'doc' + ($document + 1) + '-' + $tab
+            $output = Join-Path $runRoot $case
+            New-Item -ItemType Directory -Path $output -Force | Out-Null
+            $result = 'FAIL'
+            $detail = ''
+            $blocked = $null
+            $strictReport = ''
+            $process = $null
+            try {
+                $start = New-Object Diagnostics.ProcessStartInfo
+                $start.FileName = $testExe
+                $start.WorkingDirectory = Split-Path $testExe -Parent
+                $start.UseShellExecute = $false
+                $start.CreateNoWindow = $true
+                $start.RedirectStandardOutput = $true
+                $start.RedirectStandardError = $true
+                $start.Arguments = '--s01-owned-tab-check'
+                $start.EnvironmentVariables['GMC_SMETA_SQL_CONNECTION'] = "Data Source=(localdb)\$($fixture.Instance);Initial Catalog=$($fixture.Database);Integrated Security=True;Encrypt=False;Pooling=False"
+                $start.EnvironmentVariables['GMC_SMETA_NO_UPDATE'] = '1'
+                $start.EnvironmentVariables['GMC_SMETA_AUTO_RESTART'] = '0'
+                $start.EnvironmentVariables['GMC_S01_STRICT_META_REV'] = '1'
+                $start.EnvironmentVariables['GMC_S01_TAB_NONCE'] = [string]$fixture.Nonce
+                $start.EnvironmentVariables['GMC_S01_TAB_EPOCH'] = [string]$fixture.Epoch
+                $start.EnvironmentVariables['GMC_S01_TAB_OUTPUT'] = $output
+                $start.EnvironmentVariables['GMC_S01_TAB_ONLY'] = $tab
+                $start.EnvironmentVariables['GMC_S01_TAB_DOCUMENT_INDEX'] = [string]$document
+                $process = [Diagnostics.Process]::Start($start)
+                $stdout = $process.StandardOutput.ReadToEndAsync()
+                $stderr = $process.StandardError.ReadToEndAsync()
+                $timedOut = -not $process.WaitForExit(180000)
+                if ($timedOut) { $process.Kill(); $process.WaitForExit() }
+                $stdout.GetAwaiter().GetResult() | Set-Content -LiteralPath (Join-Path $output 'stdout.log') -Encoding UTF8
+                $stderr.GetAwaiter().GetResult() | Set-Content -LiteralPath (Join-Path $output 'stderr.log') -Encoding UTF8
+                if ($timedOut) { throw 'Read-only WPF check timed out' }
+                $evidencePath = Join-Path $output 'tab-check.json'
+                if (!(Test-Path -LiteralPath $evidencePath -PathType Leaf)) { throw "Missing test evidence, exit $($process.ExitCode)" }
+                $evidence = Get-Content -LiteralPath $evidencePath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $blocked = $evidence.Blocked
+                $strictReport = $evidence.StrictReportPath
+                $detail = $evidence.Failure
+                if ($process.ExitCode -eq 0 -and $evidence.Status -ceq 'PASS' -and
+                    $null -ne $blocked -and $blocked -eq 0 -and @($evidence.Steps).Count -eq 1 -and
+                    $evidence.Steps[0].Tab -ceq $tab -and $evidence.Steps[0].Result -ceq 'PASS') {
+                    $result = 'PASS'
+                } elseif ([string]::IsNullOrWhiteSpace($detail)) { $detail = "Failed or incomplete evidence, exit $($process.ExitCode)" }
+            } catch { $detail = $_.Exception.Message }
+            finally { if ($process) { $process.Dispose() } }
+            $rows += [pscustomobject]@{ Case=$case; Result=$result; Blocked=$blocked; Detail=$detail; StrictReport=$strictReport; Evidence=$output }
+            Write-Host "$result $case"
+        }
+    }
+    $rows | Export-Csv -LiteralPath (Join-Path $runRoot 'auto-tests.csv') -NoTypeInformation -Encoding UTF8
+    & $PSCommandPath -Report
+    Write-Host ('Automatic test report: ' + $runRoot)
+    if (@($rows | Where-Object Result -ne 'PASS').Count -ne 0) { exit 1 }
+    return
+}
 $start = New-Object Diagnostics.ProcessStartInfo
 $start.FileName = $exe
 $start.WorkingDirectory = Split-Path $exe -Parent

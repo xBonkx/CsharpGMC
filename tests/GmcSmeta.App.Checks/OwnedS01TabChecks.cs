@@ -21,6 +21,16 @@ internal static class OwnedS01TabChecks
         var epoch = Guid.ParseExact(Environment.GetEnvironmentVariable("GMC_S01_TAB_EPOCH") ?? "", "N");
         var output = Path.GetFullPath(Environment.GetEnvironmentVariable("GMC_S01_TAB_OUTPUT")
             ?? throw new InvalidOperationException("Explicit tab evidence directory required"));
+        var selectedTab = Environment.GetEnvironmentVariable("GMC_S01_TAB_ONLY");
+        var selectedDocument = Environment.GetEnvironmentVariable("GMC_S01_TAB_DOCUMENT_INDEX");
+        var tabs = new[] { "Estimate", "Materials", "Summary", "Totals", "Materials", "Summary", "Estimate" };
+        if (selectedTab is not null || selectedDocument is not null)
+        {
+            if (selectedTab is not ("Estimate" or "Materials" or "Summary" or "Totals") ||
+                selectedDocument is not ("0" or "1"))
+                throw new InvalidOperationException("Explicit known tab and document index required");
+            tabs = [selectedTab];
+        }
         Directory.CreateDirectory(output);
         var steps = new List<object>();
         var failure = "";
@@ -48,7 +58,7 @@ internal static class OwnedS01TabChecks
             var documents = window.RetentionDocumentIds();
             if (documents.Length != 2) throw new InvalidOperationException("Expected retained two-document fixture");
             var host = (ContentControl)window.FindName("PageHost");
-            foreach (var document in documents)
+            foreach (var document in selectedDocument is null ? documents : new[] { documents[int.Parse(selectedDocument)] })
             {
                 window.RetentionOpen(document);
                 Console.WriteLine("OPEN owned WPF document " + document);
@@ -61,7 +71,7 @@ internal static class OwnedS01TabChecks
                 if (uiError is not null) throw new InvalidOperationException("Unhandled UI open exception", uiError);
                 if (host.Content is not EstimateView page) throw new InvalidOperationException("No estimate page");
                 object? Field(string name) => typeof(EstimateView).GetField(name, Private)!.GetValue(page);
-                foreach (var tab in new[] { "Estimate", "Materials", "Summary", "Totals", "Materials", "Summary", "Estimate" })
+                foreach (var tab in tabs)
                 {
                     var button = (RadioButton)page.FindName(tab + "ModeTab");
                     if (button.Visibility != Visibility.Visible || !button.IsEnabled) throw new InvalidOperationException("Tab unavailable: " + tab);
@@ -80,7 +90,7 @@ internal static class OwnedS01TabChecks
                     var panel = (FrameworkElement)page.FindName(tab == "Estimate" ? "EstimateTablePanel" : tab + "Panel");
                     if (panel.Visibility != Visibility.Visible) throw new InvalidOperationException("Wrong visible tab: " + tab);
                     page.UpdateLayout();
-                    if (documents[0] == document)
+                    if (selectedDocument is not null || documents[0] == document)
                         ShipmentLiveSupport.Render((FrameworkElement)window.Content, Path.Combine(output, tab + ".png"));
                     steps.Add(new { Document = document, Tab = tab, Result = "PASS" });
                     Console.WriteLine("PASS owned WPF tab " + tab);
@@ -108,11 +118,14 @@ internal static class OwnedS01TabChecks
         }
         finally
         {
-            window?.Close();
-            app?.Shutdown();
+            try { window?.Close(); app?.Shutdown(); }
+            catch (Exception ex) { if (failure.Length == 0) failure = ex.GetType().Name + ": " + ex.Message; }
+            var blocked = File.Exists(guard.ReportPath) ? File.ReadLines(guard.ReportPath).Count() : 0;
+            if (blocked != 0 && failure.Length == 0) failure = "Strict SQL barrier recorded an error: " + guard.ReportPath;
             File.WriteAllText(Path.Combine(output, "tab-check.json"), JsonSerializer.Serialize(new
             {
                 Status = failure.Length == 0 ? "PASS" : "FAIL", Failure = failure, Steps = steps,
+                Blocked = blocked, StrictReportPath = guard.ReportPath,
                 Scope = "Real WPF RadioButton.Checked navigation, read-only synthetic owned fixture, hidden desktop; not physical pointer/DPI or writer acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
         }
