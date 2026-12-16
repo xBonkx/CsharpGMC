@@ -151,9 +151,10 @@ public sealed class ExcelImportSqlSafetyTests
         var apply = adapter.IndexOf("internal SqlWriteReceipt ApplyAndRecord(", StringComparison.Ordinal);
         var writeMarker = adapter.IndexOf("WriteMarker(conn, tx, sectionIds, digest);", apply, StringComparison.Ordinal);
         var journal = adapter.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", writeMarker, StringComparison.Ordinal);
-        var proof = adapter.IndexOf("ReadMarker(conn, tx, default, readProtectedProof: false)", journal, StringComparison.Ordinal);
-        var receipt = adapter.IndexOf("return receipt;", proof, StringComparison.Ordinal);
-        Assert.True(apply >= 0 && writeMarker > apply && journal > writeMarker && proof > journal && receipt > proof);
+        var proof = adapter.IndexOf("ReadMarker(conn, tx, default, readProtectedProof: original.RequiresProtectedGraph)", journal, StringComparison.Ordinal);
+        var receipt = adapter.IndexOf("return receipt;", journal, StringComparison.Ordinal);
+        Assert.True(apply >= 0 && writeMarker > apply && journal > writeMarker && proof > journal && receipt > proof,
+            "The protected graph stored by the journal must be rechecked before returning the receipt.");
         var owner = adapter.IndexOf("ReadIndependentIdentity(conn, tx, id, default, out _, probe: false) != original.Identity", writeMarker, StringComparison.Ordinal);
         Assert.True(owner > journal && owner < receipt, "Journal-side owner or admission drift must abort the receipt.");
         Assert.Contains("ReadIndependentIdentity(conn, tx, contractId, token, out var protectedGraph)", adapter[..apply]);

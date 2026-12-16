@@ -249,12 +249,13 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
             GeneratedIdentity = original.RequiresProtectedGraph ? EncodeProtectedGraph(addedIds, digest) : null
         };
         // The digest is provisional until the existing source and graph checks
-        // pass after the journal INSERT (including any trigger effects).
+        // pass after the journal INSERT. Check the stored payload too: the
+        // protected graph is the authority for later readback and own Undo.
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         SqlServerExcelPositionBatch.Verify(conn, tx, default);
         if (ReadIndependentIdentity(conn, tx, id, default, out _, probe: false) != original.Identity ||
             ExistingDigest(conn, tx, id, excludeAdded: true, default) != original.Digest ||
-            ReadMarker(conn, tx, default, readProtectedProof: false) != (sectionIds, digest) ||
+            ReadMarker(conn, tx, default, readProtectedProof: original.RequiresProtectedGraph) != (sectionIds, digest) ||
             ImportedDigest(conn, tx, id, sectionIds, default, original.RequiresProtectedGraph) != digest)
             throw new DBConcurrencyException("Добавление Excel изменило исходный документ или квитанцию.");
         return receipt;
