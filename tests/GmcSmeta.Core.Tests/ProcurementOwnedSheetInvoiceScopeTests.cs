@@ -109,12 +109,49 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
             Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(mixed with { Rows=[rows[0],invalid] }));
         Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
             mixed with { Targets=[targets[0],retained with { Replacement="" }] }));
-        // A READY row remains strictly invoice-only even if another field matches.
-        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(mixed with
+        // Other fields may match even on a READY row; only its invoice enters DML.
+        Assert.Equal("IN-11",Assert.Single(RequireOwnedInvoiceInputs(mixed with
         {
             Rows=[rows[0] with { Note="same" },row],
             Targets=[targets[0] with { Note="same" },retained]
-        }));
+        })).Value);
+    }
+
+    [Theory]
+    [InlineData("ordered","Поставщик","buy",true)]
+    [InlineData("shop_work","Поставщик","shop",true)]
+    [InlineData("shop_work","Поставщик","buy",false)]
+    [InlineData("ordered","Цех №1","shop",true)]
+    [InlineData("ordered","Цех №1","buy",false)]
+    [InlineData("ordered","Цех №1","SHOP",false)]
+    [InlineData("ordered","Цех №1",null,false)]
+    public void ReadyFullRowFillsOnlyInvoiceWhenOtherFieldsAndDerivedSourceAlreadyMatch(
+        string stage,string supplier,string? source,bool allowed)
+    {
+        var plan=Plan();
+        var due=new DateTime(2026,12,16);
+        var target=plan.Targets[0] with { SupplierId=7,Supplier=supplier,Stage=stage,
+            OrderRef="ORDER-11",CostPrice=12.34m,DueDate=due,Replacement="Valve",
+            Note=" Existing note ",NativeSource=source };
+        var row=plan.Rows[0] with { PositionId=null,Supplier=supplier.ToLowerInvariant(),
+            Stage=stage,OrderRef="order-11",CostPrice=12.34m,DueDate=due,
+            Replacement="valve",Note="existing NOTE" };
+        var decisions=PlanSheet([row],[target],false);
+        Assert.Equal("READY",Assert.Single(decisions).State);
+        var reviewed=plan with { Rows=[row],Targets=[target],Decisions=decisions };
+        if(!allowed)
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(reviewed));
+            return;
+        }
+        Assert.Equal("IN-11",Assert.Single(RequireOwnedInvoiceInputs(reviewed)).Value);
+        // A READY decision alone cannot prove that the invoice is its only edit.
+        foreach(var changed in new[]{row with { Note="new" },row with { CostPrice=15m },
+            row with { DueDate=due.AddDays(1) },row with { Supplier="other" },
+            row with { Stage="paid" },row with { OrderRef="new" }})
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(reviewed with { Rows=[changed] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(
+            reviewed with { Targets=[target with { Note="" }] }));
     }
 
     [Fact]
