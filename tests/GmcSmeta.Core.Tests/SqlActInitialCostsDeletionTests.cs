@@ -77,6 +77,54 @@ public sealed class SqlActInitialCostsDeletionTests
         else Assert.Throws<SqlWriteDependencyException>(Admit);
     }
 
+    [Theory]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    public void OrdinaryLinkedDopRetainsTheExactMainAndItsSignedHistory(bool wrongBase,bool admitted)
+    {
+        const string raw="""{"Year":2026,"StartNet":125.51,"YearNet":50.10}""";
+        var date=new DateTime(2026,1,1);
+        var selected=new SqlServerActs.ActInfo(51,"2",date,date,date,false,1,100m,42);
+        var documents=new SqlServerKsContractScope.Document[]
+        {
+            new(41,7,"main","MAIN","",null,"",20m,"","sum"),
+            new(42,7,"dop","DOP","",wrongBase?43:41,"",20m,"","sum")
+        };
+        var scope=new SqlServerKsContractScope.Scope(42,"MAIN",documents,
+            [selected,selected with { Id=52,ContractId=41,Signed=true }])
+        {
+            LegalAgreementId=31,
+            InitialCosts=new Ks3InitialCosts(2026,125.51m,50.10m),
+            Storage=new(null,null,raw)
+        };
+        var exact=SqlActChargeOriginal.ExtraFinancialStorageFingerprint(
+            new Dictionary<string,string?> { [SqlServerKsInitialCosts.Key(31)]=raw });
+        void Admit()=>SqlActLifecycleCommand.RequireInitialCostsDeletionScope(scope,31,42,51,exact);
+        if(admitted) Admit();
+        else Assert.Throws<SqlWriteDependencyException>(Admit);
+    }
+
+    [Fact]
+    public void LinkedSignatureKeepsBroadReviewedGraphButNeverDowngradesAnExactAcceptedWitness()
+    {
+        var signature=Source("src/GmcSmeta.Core/Db/SqlActSignatureCommand.cs");
+        var capture=signature.IndexOf("string? linkedOrdinaryInitialEvidence=null",StringComparison.Ordinal);
+        var fallback=signature.IndexOf("catch(SqlWriteDependencyException) { /* Keep the established linked signature proof. */ }",
+            capture,StringComparison.Ordinal);
+        var apply=signature.IndexOf("private SqlWriteReceipt ApplyCore",fallback,StringComparison.Ordinal);
+        var pre=signature.IndexOf("reviewedExact!=current.LinkedOrdinaryInitialEvidence",apply,StringComparison.Ordinal);
+        var dml=signature.IndexOf("SqlServerActs.ApplySignature",pre,StringComparison.Ordinal);
+        var journal=signature.IndexOf("SqlWriteReceiptStore.Record",dml,StringComparison.Ordinal);
+        var terminal=signature.IndexOf("exact!=SqlActLifecycleCommand.ReadLinkedOrdinaryInitialEvidence",journal,StringComparison.Ordinal);
+        Assert.True(capture>=0 && fallback>capture && apply>fallback && pre>apply && dml>pre && journal>dml && terminal>journal);
+        Assert.Contains("!SqlServerKsContractScope.MatchesGroupWrite(linked,currentLegal)",signature);
+        Assert.Contains("RequireLinkedSignatureAfter(conn,tx,linked,h,after,desired,expected.Discount)",signature);
+        Assert.DoesNotContain("catch(SqlWriteDependencyException)",signature[apply..terminal]);
+        var lifecycle=Source("src/GmcSmeta.Core/Db/SqlActLifecycleCommand.cs");
+        Assert.Contains("original.LinkedOrdinaryInitialEvidence is null ||",lifecycle);
+        Assert.Contains("!IsOrdinaryInitialOwnerScope(scope,contractId)",lifecycle);
+    }
+
     private static string Source(string file)
     {
         var root=new DirectoryInfo(AppContext.BaseDirectory);

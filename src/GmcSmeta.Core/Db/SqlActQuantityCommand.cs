@@ -416,6 +416,13 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.Contract,original.Header.Identity.ContractId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
                 new(new(SqlWriteEntity.Contract,original.Header.Identity.ContractId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
             })
+            .Concat(original.Header.Identity is { LinkedInitialNet:not null,BaseContractId:long linkedMain }
+                ? new SqlWriteScopeRequest[]
+                {
+                    new(new(SqlWriteEntity.Agreement,original.Header.Identity.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive),
+                    new(new(SqlWriteEntity.Contract,linkedMain,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)
+                }
+                : Array.Empty<SqlWriteScopeRequest>())
             .Concat(extraPlan is null ? Array.Empty<SqlWriteScopeRequest>() : new SqlWriteScopeRequest[]
             {
                 new(new(SqlWriteEntity.Contract,original.Header.Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
@@ -1248,7 +1255,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var initialOnly=header.Identity.LinkedInitialNet is { };
         if(initialOnly)
             SqlActChargeOriginal.RequireOrdinaryInitialStorage(conn,tx,header.Identity.AgreementId,
-                header.Identity.ObjectId,header.Identity.DocumentNumber,header.Identity.LinkedInitialNet,holdLock:true);
+                header.Identity.ObjectId,header.Identity.BaseNumber??header.Identity.DocumentNumber,header.Identity.LinkedInitialNet,holdLock:true);
         var current=Read(conn,tx,header.Identity.ContractId,header.ActId,ids,fullFormulaScope:original.FullFormulaScope,
             extraTargets:original.LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToArray(),
             captureUnselectedCharges:captureCharges,captureRestMoney:fullRest is not null,

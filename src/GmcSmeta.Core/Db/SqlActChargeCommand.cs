@@ -93,7 +93,7 @@ internal sealed class SqlActChargeOriginal
         if(Identity.LinkedInitialNet is null || Identity.Signed || AllowExtras)
             throw new SqlWriteDependencyException("Нет исходных реквизитов обычной КС-2 для подписанного соседа.");
         OrdinaryInitialSignedPeer=SqlActLifecycleCommand.ReadOrdinaryInitialSignedPeer(
-            conn,tx,Identity.ContractId,Identity.AgreementId,token);
+            conn,tx,Identity.ContractId,Identity.AgreementId,token,baseId:Identity.BaseContractId);
         return this;
     }
 
@@ -237,6 +237,43 @@ internal sealed class SqlActChargeOriginal
         AND NOT EXISTS(SELECT 1 FROM dbo.acts peer WHERE peer.contract_id=c.id
             AND (peer.signed IS NULL OR peer.gross_adjustment_cents<>0))
         """ + OrdinaryInitialSignedPeerEligibility;
+    // Existing legal ownership proves the selected annex and linked MAIN.
+    // Narrow this opt-in to their exact two-document, ordinary initial-only graph.
+    private static readonly string OrdinaryInitialLinkedBoundedLines = $$"""
+        SELECT TOP ({{MaxNativeActLines+1}}) l.position_id,peer.contract_id,DATALENGTH(l.qty_formula) formula_bytes
+        FROM dbo.act_lines l JOIN dbo.acts peer ON peer.id=l.act_id
+        WHERE peer.contract_id IN(c.id,b.id)
+        """;
+    internal static readonly string OrdinaryInitialLinkedActCount = $$"""
+        (SELECT COUNT(*) FROM (SELECT TOP ({{MaxNativePeerActs+1}}) a.id FROM dbo.acts a
+            WHERE a.contract_id IN(c.id,b.id)) bounded_acts)
+        """;
+    internal static readonly string OrdinaryInitialLinkedOwner = $$"""
+        AND c.kind COLLATE Latin1_General_100_BIN2=N'dop' AND DATALENGTH(c.kind)=DATALENGTH(N'dop')
+        AND b.kind COLLATE Latin1_General_100_BIN2=N'main' AND DATALENGTH(b.kind)=DATALENGTH(N'main')
+        AND DATALENGTH(c.form)=0 AND DATALENGTH(b.form)=0
+        AND c.smr_mode COLLATE Latin1_General_100_BIN2=N'sum' AND DATALENGTH(c.smr_mode)=DATALENGTH(N'sum')
+        AND b.smr_mode COLLATE Latin1_General_100_BIN2=N'sum' AND DATALENGTH(b.smr_mode)=DATALENGTH(N'sum')
+        AND DATALENGTH(b.number)<=@maxTextBytes AND DATALENGTH(c.number)<=@maxTextBytes
+        AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)<=@maxTextBytes)
+        AND (c.ks_site_part IS NULL OR DATALENGTH(c.ks_site_part)<=@maxTextBytes)
+        AND (b.ks_site_part IS NULL OR DATALENGTH(b.ks_site_part)<=@maxTextBytes)
+        AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
+            AND d.kind IN (N'main',N'dop') AND d.id NOT IN(c.id,b.id))
+        AND NOT EXISTS(SELECT 1 FROM dbo.acts peer WHERE peer.contract_id IN(c.id,b.id)
+            AND (peer.signed IS NULL OR peer.gross_adjustment_cents<>0 OR DATALENGTH(peer.note)>@maxTextBytes
+                OR DATALENGTH(peer.number)>@maxTextBytes OR DATALENGTH(peer.ds_no)>@maxTextBytes
+                OR DATALENGTH(peer.ds_date)>@maxTextBytes OR DATALENGTH(peer.ds_extra)>@maxTextBytes
+                OR DATALENGTH(peer.section_amounts_json)>@maxTextBytes))
+        AND {{OrdinaryInitialLinkedActCount}}<={{MaxNativePeerActs}}
+        AND (SELECT COUNT(*) FROM ({{OrdinaryInitialLinkedBoundedLines}}) bounded_lines)<={{MaxNativeActLines}}
+        AND NOT EXISTS(SELECT 1 FROM ({{OrdinaryInitialLinkedBoundedLines}}) l
+            LEFT JOIN dbo.positions p ON p.id=l.position_id LEFT JOIN dbo.systems sy ON sy.id=p.system_id
+            WHERE (sy.contract_id IS NULL OR sy.contract_id<>l.contract_id OR l.formula_bytes>@maxTextBytes
+                OR p.parent_id IS NOT NULL OR p.stage_src IS NOT NULL OR p.out_of_kp IS NULL OR p.out_of_kp<>0))
+        """;
+    internal static readonly string OrdinaryInitialWorkflowOwner =
+        " AND ((1=1 "+OrdinaryInitialOnlyOwner+") OR (1=1 "+OrdinaryInitialLinkedOwner+")) ";
     internal const string OrdinaryInitialValue = """
         initial_net.[value] IS NOT NULL AND DATALENGTH(initial_net.[value]) BETWEEN 2 AND @maxTextBytes
         """;
@@ -362,7 +399,7 @@ internal sealed class SqlActChargeOriginal
         // Existing-extra writers and their reviewed full-rest constituent
         // may read through KS-3 markers, which are not inputs to this DML.
         var eligibility=allowOrdinaryInitialOnly
-            ? DocumentOwnerEligibility + OrdinaryInitialOnlyOwner + " AND " + OrdinaryInitialValue +
+            ? DocumentOwnerEligibility + OrdinaryInitialWorkflowOwner + " AND " + OrdinaryInitialValue +
                 " AND DATALENGTH(a.section_amounts_json)=0 AND a.manual_total_cents=-1" +
                 " AND a.discount_override=0 AND a.smr_by_system=0 AND a.rows_exact=0"
             : allowExtraFinancialMetadata || captureSignatureLinkedFinancial
@@ -492,7 +529,7 @@ internal sealed class SqlActChargeOriginal
         if(allowOrdinaryInitialOnly)
         {
             var h=result[0].Identity;
-            RequireOrdinaryInitialStorage(conn,tx,h.AgreementId,h.ObjectId,h.DocumentNumber,
+            RequireOrdinaryInitialStorage(conn,tx,h.AgreementId,h.ObjectId,h.BaseNumber??h.DocumentNumber,
                 h.LinkedInitialNet,token);
         }
         // Check the existing legal membership projection without rereading
@@ -1083,6 +1120,13 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
 
     internal sealed record LinkedInitialNativeGraph(string LocalFinancialHeaders,string OwnLines,string PeerLinesAndHeaders);
 
+    internal const string LinkedInitialOwnerOperandsSql = """
+            SELECT id,object_id,agreement_id,kind,base_contract_id,stage_of,stage_rest,company_id,
+                number,annex_number,ks_site_part,form,vat_rate,smr_mode,smr_percent,smr_amount,
+                transport_amount,pnr_amount,discount_percent
+            FROM dbo.contracts WHERE id IN (@main,@annex) ORDER BY id;
+            """;
+
     internal static LinkedInitialNativeGraph ReadLinkedInitialNativeGraph(SqlConnection conn,SqlTransaction tx,
         SqlActChargeOriginal original,CancellationToken token=default)
     {
@@ -1101,11 +1145,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
                 CASE WHEN @smr=1 THEN pnr_amount END,rows_exact,gross_adjustment_cents,note,smr_by_system,
                 discount_percent,discount_override,manual_total_cents,section_amounts_json
             FROM dbo.acts WHERE id=@act AND contract_id=@annex;
-            SELECT id,object_id,agreement_id,kind,base_contract_id,stage_of,stage_rest,company_id,
-                number,annex_number,ks_site_part,form,vat_rate,smr_mode,smr_percent,smr_amount,
-                transport_amount,pnr_amount,discount_percent
-            FROM dbo.contracts WHERE id IN (@main,@annex) ORDER BY id;
-            """,conn,tx);
+            """+LinkedInitialOwnerOperandsSql,conn,tx);
         count.Parameters.Add("@smr",SqlDbType.Bit).Value=original.Field==SqlActChargeField.Smr;
         count.Parameters.Add("@lineLimit",SqlDbType.Int).Value=maxLines;
         count.Parameters.Add("@actLimit",SqlDbType.Int).Value=maxPeerActs;

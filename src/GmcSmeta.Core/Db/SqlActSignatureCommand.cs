@@ -23,6 +23,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         string? NativeLinesDigest=null,string? ReviewedContentDigest=null,long GrossAdjustmentCents=0,
         SqlServerKsContractScope.Scope? SignatureLegalScope=null)
     {
+        internal string? LinkedOrdinaryInitialEvidence { get; init; }
         internal bool RequiresEditableSpecialDraft =>
             GrossAdjustmentCents!=0 && Header.Identity.SpecialForm is not null;
     }
@@ -53,8 +54,11 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
                         h.UnselectedAmounts[index])))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_snapshot"),
                     SqlWriteValue.From(original.SignatureLegalScope is { } legal
-                        ? Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact,Legal=LegalDigest(legal),
-                            h.ExtraFinancialStorageDigest })
+                        ? original.LinkedOrdinaryInitialEvidence is { } exact
+                            ? Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact,Legal=LegalDigest(legal),
+                                h.ExtraFinancialStorageDigest,LinkedOrdinaryInitialEvidence=exact })
+                            : Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact,Legal=LegalDigest(legal),
+                                h.ExtraFinancialStorageDigest })
                         : Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact }))))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_native_lines"),
                     SqlWriteValue.From(original.NativeLinesDigest)))
@@ -127,9 +131,21 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
                 Ks3OrderGroup=null,Ks3OrderIndex=null })!=act)
                 throw new SqlWriteDependencyException("Просмотренные суммы КС-2 не совпадают со связанным составом КС-3.");
         }
+        // The linked signature reader already supports broader legal graphs.
+        // Narrow DOP lifecycle evidence is optional only while capturing a new
+        // signature baseline; the legacy financial and native target proofs above
+        // remain mandatory even when a foreign peer is outside the narrow scope.
+        string? linkedOrdinaryInitialEvidence=null;
+        if(signatureLegal is not null)
+            try { linkedOrdinaryInitialEvidence=SqlActLifecycleCommand.ReadLinkedOrdinaryInitialEvidence(
+                conn,tx,header,signatureLegal,token); }
+            catch(SqlWriteDependencyException) { /* Keep the established linked signature proof. */ }
         var original=new Original(header,digest,audit,act.Lines,legal,hasExtras,
             ReviewedContentDigest:ReviewedContentDigest(details,sheet),GrossAdjustmentCents:act.GrossAdjustmentCents,
-            SignatureLegalScope:signatureLegal);
+            SignatureLegalScope:signatureLegal)
+        {
+            LinkedOrdinaryInitialEvidence=linkedOrdinaryInitialEvidence
+        };
         if(original.RequiresEditableSpecialDraft && (!details.SupportsAdjustment ||
             header.Identity.SpecialForm!.Key=="dns"))
             throw new SqlWriteDependencyException("Нет допустимой корректировки черновика особой формы КС-2.");
@@ -343,6 +359,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Перед подписью нужен проверенный связанный состав КС-3.");
         if(linked is not null && (current.SignatureLegalScope is not { } currentLegal ||
             h.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest ||
+            original.LinkedOrdinaryInitialEvidence is { } reviewedExact &&
+                reviewedExact!=current.LinkedOrdinaryInitialEvidence ||
             !SqlServerKsContractScope.MatchesGroupWrite(linked,currentLegal)))
             throw new SqlWriteDependencyException("Связанные суммы КС-3 изменились после просмотра акта.");
         if(original.RequiresEditableSpecialDraft)
@@ -396,7 +414,13 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             throw new InvalidDataException("Signature changed reviewed content outside the intended fields.");
         if(ReadNativeFinancialSettings(conn,tx,h.Identity.ContractId,h.ActId)!=financialSettings)
             throw new InvalidDataException("Signature changed the native VAT rate or act rounding.");
-        if(linked is not null) RequireLinkedSignatureAfter(conn,tx,linked,h,after,desired,expected.Discount);
+        if(linked is not null)
+        {
+            RequireLinkedSignatureAfter(conn,tx,linked,h,after,desired,expected.Discount);
+            if(original.LinkedOrdinaryInitialEvidence is { } exact &&
+                exact!=SqlActLifecycleCommand.ReadLinkedOrdinaryInitialEvidence(conn,tx,after,linked))
+                throw new SqlWriteDependencyException("Подпись изменила точных владельцев или подписанных соседей КС приложения.");
+        }
         else if(HasHistoricalSignatureOpening(conn,tx,h.Identity))
             throw new InvalidDataException("После подписи появился начальный остаток КС-3.");
         if(!desired && original.RequiresEditableSpecialDraft)

@@ -1917,6 +1917,215 @@ internal static class SqlSchema32ActChargeChecks
             tx.Rollback();
         }
         Pass("s1_schema32_act_ordinary_initial_cost_create_edit_undo_sign_delete");
+        // Real two-owner rehearsal with different legal and annex numbers.
+        // Sign the historic MAIN through the same command, not by seeding its bit.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            void EnterDop(ISqlWriteAdapter adapter,SqlWriteIntent intent)
+            {
+                var prepared=SqlWriteExecutor.Prepare(intent,adapter);
+                Check(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "Linked initial-only workflow requires exact adapter admission.");
+                adapter.Validate(conn,tx,intent);
+            }
+            // Fixture-only setup belongs to an admitted, unrecorded operation.
+            // Recapture the real reopen after setup; no seed operation is journaled.
+            var seedDop=Signature(SqlActSignatureCommand.Read(conn,tx,linked[1],linked[4],
+                captureDeletion:false),false);
+            EnterDop(seedDop,seedDop.Intent);
+            using(var normal=new SqlCommand("""
+                UPDATE dbo.contracts SET smr_mode=N'sum',form=N'' WHERE id IN (@main,@dop);
+                UPDATE dbo.acts SET smr_by_system=0 WHERE contract_id IN (@main,@dop);
+                """,conn,tx))
+            {
+                normal.Parameters.Add("@main",SqlDbType.BigInt).Value=linked[0];
+                normal.Parameters.Add("@dop",SqlDbType.BigInt).Value=linked[1];
+                normal.ExecuteNonQuery();
+            }
+            void SignDop(long doc,long id,bool desired,bool initial)
+            {
+                var command=Signature(SqlActSignatureCommand.Read(conn,tx,doc,id,captureDeletion:false,
+                    captureSignatureLinkedFinancial:initial),desired);
+                EnterDop(command,command.Intent);
+                _=command.ApplyAndRecord(conn,tx,command.Intent);
+            }
+            SignDop(linked[1],linked[4],false,initial:false);
+            var baselineDop=SqlKsGroupCommand.Read(conn,tx,linked[1]);
+            var firstDop=KsWorkspaceProjection.Build(baselineDop.Scope.Acts).First().Key;
+            var priorDop=KsGroupReport.Calculate(baselineDop.Scope,firstDop);
+            var correctDop=SqlKsGroupCommand.CorrectInitialOwnedSchema32(nonce,baselineDop,firstDop,
+                decimal.Round(priorDop.SinceStartNet,2)+127m,decimal.Round(priorDop.YearNet,2)+127m,
+                Guid.NewGuid(),session);
+            EnterDop(correctDop,correctDop.Intent);
+            _=correctDop.ApplyAndRecord(conn,tx,correctDop.Intent);
+            SignDop(linked[0],linked[2],true,initial:true);
+
+            var dopBasis=SqlActLifecycleCommand.ReadCreation(conn,tx,linked[1]);
+            Check(dopBasis.LinkedInitialEvidence is not null && dopBasis.RequiresProtectedIdentity &&
+                dopBasis.Scope.Documents.Count==2 && dopBasis.Scope.Acts.Single(a=>a.Signed) is { Lines:>0 } dopHistoricMain &&
+                dopHistoricMain.ContractId==linked[0] && dopHistoricMain.Id==linked[2] &&
+                dopBasis.Scope.AgreementNumber!=dopBasis.Scope.Documents.Single(d=>d.Id==linked[1]).Number &&
+                SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,linked[1],default),
+                "Expected one real signed MAIN history, two owners and distinct legal/annex numbers.");
+            // The broad established signature remains available when a
+            // foreign peer is outside this new lifecycle's bounded native shape.
+            // A signature already reviewed with narrow proof may not downgrade.
+            var exactSignDopBasis=SqlActSignatureCommand.Read(conn,tx,linked[1],linked[3],
+                captureDeletion:false,captureSignatureLinkedFinancial:true);
+            Check(exactSignDopBasis.LinkedOrdinaryInitialEvidence is not null,
+                "The pre-drift DOP review must carry exact peer evidence.");
+            var exactSignDop=Signature(exactSignDopBasis,true);
+            tx.Save("s1_dop_signature_compat");
+            EnterDop(exactSignDop,exactSignDop.Intent);
+            using(var oversizedPeer=new SqlCommand("""
+                UPDATE dbo.acts SET note=REPLICATE(CONVERT(nvarchar(max),N'Ж'),@chars)
+                WHERE id=@main;
+                """,conn,tx))
+            {
+                oversizedPeer.Parameters.Add("@chars",SqlDbType.Int).Value=SqlWriteBinaryCodec.MaxTextLength+1;
+                oversizedPeer.Parameters.Add("@main",SqlDbType.BigInt).Value=linked[2];
+                Check(SqlDmlCount.Execute(oversizedPeer)==1,"Expected a native-only oversized MAIN peer note.");
+            }
+            Check(!SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,linked[1],default),
+                "A peer outside bounded native evidence must not advertise initial-only DOP creation.");
+            var exactRefusedDop=false;
+            try { _=exactSignDop.ApplyAndRecord(conn,tx,exactSignDop.Intent); }
+            catch(SqlWriteDependencyException ex) when(ex.Message=="Связанные суммы КС-3 изменились после просмотра акта.")
+            { exactRefusedDop=true; }
+            Check(exactRefusedDop,"An already reviewed exact DOP signature silently downgraded after peer drift.");
+            var broadDopBasis=SqlActSignatureCommand.Read(conn,tx,linked[1],linked[3],
+                captureDeletion:false,captureSignatureLinkedFinancial:true);
+            Check(broadDopBasis.SignatureLegalScope is not null && broadDopBasis.LinkedOrdinaryInitialEvidence is null,
+                "The broader pre-existing linked signature proof must survive out-of-scope peer evidence.");
+            var broadDopSignature=Signature(broadDopBasis,true);
+            EnterDop(broadDopSignature,broadDopSignature.Intent);
+            _=broadDopSignature.ApplyAndRecord(conn,tx,broadDopSignature.Intent);
+            Check(SqlServerActs.ActsOfVersion(conn,linked[1],tx,32).Single(a=>a.Id==linked[3]).Signed,
+                "Fresh broader linked review did not sign the actual DOP act.");
+            tx.Rollback("s1_dop_signature_compat");
+
+            var dopOpeningKey=SqlServerKsContractScope.OpeningKey(
+                dopBasis.Scope.Documents.Single(d=>d.Id==linked[0]).ObjectId,dopBasis.Scope.AgreementNumber);
+            var createDop=Create(dopBasis,session);
+            EnterDop(createDop,createDop.Intent);
+            SqlServerKsExplicitGroups.WriteMeta(conn,tx,dopOpeningKey,"");
+            Check(!SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,linked[1],default),
+                "A physical opening marker at the MAIN's number must block annex creation.");
+            SqlServerKsExplicitGroups.WriteMeta(conn,tx,dopOpeningKey,null);
+
+            (bool Journaled,bool Mutated) DopCheckpoints()
+            {
+                using var observed=new SqlCommand("""
+                    SELECT CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_operations WHERE operation_id=@op) THEN 1 ELSE 0 END),
+                        CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.acts WHERE id=@mainAct AND note=N'changed MAIN peer after journal') THEN 1 ELSE 0 END);
+                    """,conn,tx);
+                observed.Parameters.Add("@op",SqlDbType.UniqueIdentifier).Value=createDop.Intent.OperationId;
+                observed.Parameters.Add("@mainAct",SqlDbType.BigInt).Value=linked[2];
+                using var reader=observed.ExecuteReader();
+                Check(reader.Read(),"DOP fault checkpoint query produced no result.");
+                return (reader.GetBoolean(0),reader.GetBoolean(1));
+            }
+            void RefuseDop(string error,bool postJournal)
+            {
+                var refused=false;
+                try { _=createDop.ApplyAndRecordCreation(conn,tx,createDop.Intent); }
+                catch(SqlWriteDependencyException ex) when(ex.Message==error) { refused=true; }
+                Check(refused && DopCheckpoints()==(postJournal,postJournal),
+                    "DOP fault must reach the exact dependency refusal and expected journal checkpoint.");
+            }
+            tx.Save("s1_dop_native_owner_drift");
+            EnterDop(createDop,createDop.Intent);
+            using(var ownerDrift=new SqlCommand("UPDATE dbo.contracts SET vat_rate=vat_rate+0.0000001 WHERE id=@main;",conn,tx))
+            {
+                ownerDrift.Parameters.Add("@main",SqlDbType.BigInt).Value=linked[0];
+                Check(SqlDmlCount.Execute(ownerDrift)==1,"Expected native MAIN VAT drift without a display-level change.");
+            }
+            RefuseDop("Состав КС изменился после выбора периода.",postJournal:false);
+            tx.Rollback("s1_dop_native_owner_drift");
+
+            // Only the rollback-only fault disarms exactly the generated acts guard,
+            // after real admission. The fault has to mutate a MAIN peer after the
+            // operation INSERT; rollback restores the original guard before success.
+            string ActsGuardName()
+            {
+                using var id=new SqlCommand("SELECT OBJECT_ID(N'dbo.acts');",conn,tx);
+                return SqlWriteProtocolSchema.TriggerName(SqlInteger.RequireInt32(id.ExecuteScalar()));
+            }
+            var actsGuard=ActsGuardName();
+            bool ActsGuardEnabled()
+            {
+                using var checkGuard=new SqlCommand("""
+                    SELECT CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM sys.triggers
+                        WHERE name=@name AND parent_id=OBJECT_ID(N'dbo.acts') AND is_disabled=0) THEN 1 ELSE 0 END);
+                    """,conn,tx);
+                checkGuard.Parameters.Add("@name",SqlDbType.NVarChar,128).Value=actsGuard;
+                return checkGuard.ExecuteScalar() is true;
+            }
+            Check(ActsGuardEnabled(),"The exact business guard must be enabled before the deliberate journal fault.");
+            tx.Save("s1_dop_terminal_peer_drift");
+            EnterDop(createDop,createDop.Intent);
+            using(var disable=new SqlCommand($"DISABLE TRIGGER dbo.[{actsGuard}] ON dbo.acts;",conn,tx))
+                disable.ExecuteNonQuery();
+            Check(!ActsGuardEnabled(),"The rollback-only fault did not disarm the exact acts guard.");
+            using(var faultDop=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_dop_create_peer ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{createDop.Intent.OperationId:D}')
+                        UPDATE dbo.acts SET note=N'changed MAIN peer after journal' WHERE id={linked[2]};
+                END;
+                """,conn,tx))
+                faultDop.ExecuteNonQuery();
+            RefuseDop("Изменились точные владельцы или подписанные КС приложения.",postJournal:true);
+            tx.Rollback("s1_dop_terminal_peer_drift");
+            Check(ActsGuardEnabled() && DopCheckpoints()==(false,false),
+                "Rollback must restore the exact guard and clear the provisional journal and peer mutation.");
+            EnterDop(createDop,createDop.Intent);
+            var receiptDop=createDop.ApplyAndRecordCreation(conn,tx,createDop.Intent);
+            var draftDop=createDop.ReadReceiptCreatedId(conn,tx,default,receiptDop.GeneratedIdentity);
+            SignDop(linked[1],linked[4],true,initial:true);
+            string? NativeDop(long except=0)=>SqlActLifecycleCommand.ReadOrdinaryInitialSignedPeer(
+                conn,tx,linked[1],dopBasis.AgreementId,default,linked[0],except);
+            var bothBefore=NativeDop(draftDop);
+            Check(bothBefore is not null && bothBefore!=dopBasis.LinkedInitialEvidence,
+                "MAIN-only and two-owner signed histories must have different evidence.");
+
+            var graphDop=SqlActQuantityCommand.Read(conn,tx,linked[1],draftDop,[linked[5]],
+                fullFormulaScope:true,tryOrdinaryInitialOnly:true);
+            var rowDop=graphDop.Rows.Single();
+            var plainDop=new SqlActQuantityCommand.Original(graphDop.Header,[rowDop],graphDop.OtherLines);
+            var editDop=Quantity(plainDop,0.1m,session);
+            EnterDop(editDop,editDop.Intent);
+            var editAckDop=editDop.ApplyAndRecord(conn,tx,editDop.Intent);
+            Check(editAckDop.Changes.Single(c=>c.Target==rowDop.Target).After.MatchesNative(0.1d),
+                "Linked ordinary quantity did not reach its own confirmed target.");
+            var undoDop=editDop.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,editAckDop),Guid.NewGuid());
+            EnterDop(undoDop,undoDop.Intent);
+            Check(undoDop.ApplyAndRecord(conn,tx,undoDop.Intent).Changes.Single(c=>c.Target==rowDop.Target).After.Value is null,
+                "Linked quantity Undo must restore an absent line, not zero.");
+            var redoDop=Quantity(plainDop,0.1m,session);
+            EnterDop(redoDop,redoDop.Intent);
+            _=redoDop.ApplyAndRecord(conn,tx,redoDop.Intent);
+            SignDop(linked[1],draftDop,true,initial:true);
+            SignDop(linked[1],draftDop,false,initial:true);
+            var selectedDop=SqlServerActs.ActsOfVersion(conn,linked[1],tx,32).Single(a=>a.Id==draftDop);
+            var detailsDop=SqlServerActs.ReadDetails(conn,draftDop,transaction:tx,rehearsalSchema:32);
+            var sheetDop=SqlServerActs.ActSheet(conn,draftDop,linked[1],transaction:tx);
+            var deleteDopBasis=SqlActLifecycleCommand.CaptureInitialCostsDeletionEvidence(
+                conn,tx,linked[1],draftDop,selectedDop,detailsDop,sheetDop,default);
+            var deleteDop=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,deleteDopBasis,Guid.NewGuid(),session);
+            EnterDop(deleteDop,deleteDop.Intent);
+            _=deleteDop.ApplyAndRecordDeletion(conn,tx,deleteDop.Intent);
+            var afterDop=SqlServerKsContractScope.Read(conn,linked[1],32,transaction:tx,requireOverview:true);
+            Check(afterDop.Acts.All(a=>a.Id!=draftDop) && afterDop.Storage==dopBasis.Scope.Storage &&
+                afterDop.Documents.SequenceEqual(dopBasis.Scope.Documents) && NativeDop(draftDop)==bothBefore,
+                "Linked ordinary lifecycle changed owner or native historical financial evidence.");
+            tx.Rollback();
+        }
+        Pass("s1_schema32_act_linked_ordinary_initial_cost_create_edit_undo_sign_delete");
         // Initial net correction uses the same canonical cumulative report.
         // Explicitly reopen the fixture's earlier signed act, correct, reset
         // and restore its signature before exercising grouping.

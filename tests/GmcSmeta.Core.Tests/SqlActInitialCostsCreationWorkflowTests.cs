@@ -79,13 +79,16 @@ public sealed class SqlActInitialCostsCreationWorkflowTests
         Assert.Equal(scenario=="physical NULL" ? null : text,actual[key]);
     }
 
-    [Fact]
-    public void OrdinaryQuantityAndItsInverseKeepTheNativeInitialOperandAndTerminalDispatch()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OrdinaryQuantityAndItsInverseKeepTheNativeInitialOperandAndTerminalDispatch(bool linked)
     {
         const long act=51,doc=41,pos=61,system=71;
         var date=new DateTime(2026,1,1);
         var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),7,doc,Agreement,"0000000000000001",
-            "X","","1",date,date,date,"sum","main",null,"",null,false) { LinkedInitialNet=Raw };
+            linked?"DOP":"X","","1",date,date,date,"sum",linked?"dop":"main",linked?42L:null,
+            linked?"1":"",linked?"MAIN":null,false) { LinkedInitialNet=Raw };
         var constructor=typeof(SqlActChargeOriginal).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
         var header=(SqlActChargeOriginal)constructor.Invoke([scope,act,SqlActChargeField.Pnr,SqlWriteValue.From(0d),
             false,Array.Empty<SqlWriteValue>(),null,null]);
@@ -95,6 +98,18 @@ public sealed class SqlActInitialCostsCreationWorkflowTests
         var command=SqlActQuantityCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),
             new(header,[row],[]),Guid.NewGuid(),owner,new Dictionary<long,decimal> { [pos]=2m });
         Assert.True(command.RequiresTerminalGraph);
+        var plan=command.PrepareScope(command.Intent);
+        var aggregate=new SqlWriteScopeKey(SqlWriteEntity.Agreement,Agreement,SqlWriteScopeRole.Aggregate);
+        Assert.Equal(linked?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared,
+            Assert.Single(plan.Requests.Where(r=>r.Key==aggregate)).Mode);
+        if(linked)
+        {
+            var main=new SqlWriteScopeKey(SqlWriteEntity.Contract,42,SqlWriteScopeRole.State);
+            var mainWriter=new SqlWriteScopePlan([new(main,SqlWriteLockMode.Shared)]);
+            Assert.True(plan.ConflictsWith(mainWriter));
+            var otherAgreement=new SqlWriteScopeKey(SqlWriteEntity.Agreement,33,SqlWriteScopeRole.Aggregate);
+            Assert.False(plan.ConflictsWith(new SqlWriteScopePlan([new(otherAgreement,SqlWriteLockMode.Shared)])));
+        }
         var exact=Assert.Single(command.Intent.Expectations.Where(e=>e.Target.Field=="ks3_initial_net"));
         Assert.Equal(Agreement,exact.Target.Id);
         Assert.Equal(Raw,exact.Expected.Value);
@@ -104,6 +119,7 @@ public sealed class SqlActInitialCostsCreationWorkflowTests
             new SqlWriteReceipt(command.Intent,[new(changed.Target,changed.Expected,changed.Desired)]));
         var undo=command.CreateInverse(owner,confirmed,Guid.NewGuid());
         Assert.True(undo.RequiresTerminalGraph);
+        Assert.Equal(plan.Requests.ToArray(),undo.PrepareScope(undo.Intent).Requests.ToArray());
         Assert.Contains(exact,undo.Intent.Expectations);
         Assert.Null(Assert.Single(undo.Intent.Changes).Desired.Value);
     }
