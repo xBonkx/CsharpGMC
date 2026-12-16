@@ -20,6 +20,11 @@
 | GRID-UNIFY-01.12 | P1 | Точечные обновления и предварительные итоги, no-op/identity, SQL receipt/readback, замеры | PARTIAL |
 
 
+## 17.12, 07:15 — сравнение текста поиска без новых массивов (.05)
+
+- `GridSearchQuery.EquivalentQueries` сравнивает те же термины и регистр напрямую через `ReadOnlySpan<char>`; при другом порядке или повторах сохранено прежнее сравнение наборов. Штатные потребители — cache строк Материалов и временно свёрнутые разделы поиска. Результаты фильтра, worker, selection, SQL и запись не менялись. [Правка](https://github.com/xBonkx/CsharpGMC/commit/17c27ea1021e0b23c13a8e6cef7bef3a35be22eb).
+- RED: 960 000 байт на 2500 прогретых сравнений одного набора слов с изменением регистра и пробелов Unicode. GREEN: 0 байт на той же модели, 34/34 адресных xUnit; расширенная выборка 38/39, прежний source-тест `MaterialsRefreshDoesNotReviveAnAnchorMissingFromTheOldView` воспроизводится на неизменённых исходниках (ожидает `if (currentItem is not null)`). Windows-target App.Checks 100 предупреждений/0 ошибок; живые WPF/DPI/SQL и общий замер скорости не выполнялись. Код +27/−2, тесты +20/−0, 12 PARTIAL / 0 DONE.
+
 ## 17.12, 06:15 — меньше временных выделений при сверке строк (.12)
 
 - [75680c0b](https://github.com/xBonkx/CsharpGMC/commit/75680c0bad0fd57f9300c25257d31e702fb6a0f8): общий `GridPresentationPatch.Apply` больше не создаёт новый массив исходных значений на каждую строку Материалов, Сводной и Итогов. Берёт буфер только на вызов, возвращает с очисткой ссылок даже при ошибке; вложенный callback получает отдельный буфер. Сравнение точного порядка member ID, порядок setters/parent/computed notifications, входные guards, SQL/FIFO/Undo неизменны. [Контракт ArrayPool.Return](https://learn.microsoft.com/en-us/dotnet/api/system.buffers.arraypool-1.return?view=net-10.0).
