@@ -81,11 +81,17 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             {
                 new(new(SqlWriteEntity.Act,h.ActId,"exists"),SqlWriteValue.From(true),SqlWriteValue.From(false))
             };
+            var reviewDigest=delete.SignatureLegalScope is { } initialScope
+                ? SqlActSignatureCommand.Digest(new {
+                    delete.Digest,h.ExtraFinancialStorageDigest,
+                    VatRateBits=h.SignatureFinancialSettings?.VatRateBits,
+                    RowsExact=h.SignatureFinancialSettings?.RowsExact,initialScope.Documents,initialScope.Acts })
+                : delete.Digest;
             var dependencies=h.Dependencies(bindGrossAdjustment:true).Append(new(SqlActChargeCommand.Target(h),h.Value))
                 .Concat(SqlActChargeOriginal.UnselectedFields([h.Field]).Select((field,index)=>
                     new SqlWriteExpectation(new(SqlWriteEntity.Act,h.ActId,SqlActChargeOriginal.Column(field)),
                         h.UnselectedAmounts[index])))
-                .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_snapshot"),SqlWriteValue.From(delete.Digest)))
+                .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_snapshot"),SqlWriteValue.From(reviewDigest)))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"deletion_native_lines"),SqlWriteValue.From(delete.DeletionLinesDigest)));
             if(extraCascade is not null)
             {
@@ -136,7 +142,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     // the original therefore has no row-rounding bit to read from SQL.
     private static (Guid Epoch,long Agreement,string Version,double Discount,long? VatRateBits,
         SqlActChargeOriginal.FormEvidence? Form) ReadIdentity(SqlConnection conn,SqlTransaction tx,
-        long contractId,CancellationToken token,bool requireEnabled=false)
+        long contractId,CancellationToken token,bool requireEnabled=false,bool verifyInitialCostsDeletionOwner=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         using var cmd=new SqlCommand("""
@@ -145,7 +151,10 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 CASE WHEN DATALENGTH(ft.rules)<=@maxTextBytes THEN ft.rules END
             FROM dbo.contracts c
             """+" "+SqlActChargeOriginal.DocumentJoins+" "+CreationFormJoin+" WHERE c.id=@cid "+
-            SqlActChargeOriginal.DirectChargeEligibility+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+")"+
+            (verifyInitialCostsDeletionOwner
+                ? SqlActChargeOriginal.DocumentOwnerEligibility+" AND DATALENGTH(c.form)=0 "
+                : SqlActChargeOriginal.DirectChargeEligibility)+
+            " AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+")"+
             (requireEnabled ? " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@kind AND protocol_version=2 AND enabled=1)" : ""),conn,tx);
         if(requireEnabled) cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=FixtureKind;
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
@@ -394,12 +403,63 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             conn,tx,h.ActId,original.LineCount,token) };
     }
 
+    // A linked projection provides read evidence only; it is not permission
+    // to delete arbitrary linked forms, signed peers, or saved groups.
+    internal static SqlActSignatureCommand.Original CaptureInitialCostsDeletionEvidence(
+        SqlConnection conn,SqlTransaction tx,long contractId,long actId,SqlServerActs.ActInfo act,
+        SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,CancellationToken token)=>
+        CaptureDeletionEvidence(conn,tx,SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
+            act,details,sheet,token,includeAudit:false,captureDeletion:false,captureSignatureLinkedFinancial:true),token);
+
+    internal static void RequireInitialCostsDeletionScope(SqlServerKsContractScope.Scope scope,
+        long agreementId,long contractId,long actId,string? exactStorage)
+    {
+        if(scope.LegalAgreementId!=agreementId || scope.SelectedDocumentId!=contractId ||
+            scope.Documents.Count!=1 || scope.Documents[0].Id!=contractId ||
+            scope.Documents[0].Kind!="main" || scope.Documents[0].Form.Length!=0 ||
+            scope.Acts.Count(a=>a.Id==actId)!=1 ||
+            scope.Acts.Any(a=>a.Signed || a.ContractId!=contractId || a.GrossAdjustmentCents!=0) ||
+            scope.Opening is not null || scope.OptionalDeductionsActIds.Count!=0 ||
+            scope.Storage is not { Initial: { } raw, Ledger:null, Order:null, Opening:null, OptionalDeductions:null } ||
+            raw.Length>SqlWriteBinaryCodec.MaxTextLength || scope.InitialCosts is null ||
+            exactStorage!=SqlActChargeOriginal.ExtraFinancialStorageFingerprint(
+                new Dictionary<string,string?> { [SqlServerKsInitialCosts.Key(agreementId)]=raw }))
+            throw new SqlWriteDependencyException("Нет точного исходного состава КС-3 только с начальными стоимостями.");
+    }
+
+    private static void RequireInitialCostsDeletionStorage(SqlConnection conn,SqlTransaction tx,
+        SqlActSignatureCommand.Original original,bool holdLock)
+    {
+        if(original.SignatureLegalScope is null) return;
+        var h=original.Header;
+        if(h.ExtraFinancialStorageDigest!=SqlActChargeOriginal.ReadExtraFinancialStorage(
+                conn,tx,h.Identity,default,holdLock))
+            throw new SqlWriteDependencyException("Изменились точные исходные стоимости КС-3.");
+        if(holdLock) return;
+        // The target act is gone; the legal overview alone cannot prove
+        // native VAT/discount or the surviving active, unstaged owner.
+        var owner=ReadIdentity(conn,tx,h.Identity.ContractId,default,verifyInitialCostsDeletionOwner:true);
+        if(owner.Epoch!=h.Identity.Epoch || owner.Agreement!=h.Identity.AgreementId ||
+            owner.Version!=h.Identity.AgreementVersion ||
+            BitConverter.DoubleToInt64Bits(owner.Discount)!=BitConverter.DoubleToInt64Bits(h.Identity.ContractDiscount) ||
+            owner.VatRateBits!=h.SignatureFinancialSettings?.VatRateBits)
+            throw new SqlWriteDependencyException("Удаление изменило точного владельца или финансовые реквизиты договора.");
+    }
+
     private static void RequireDeletionEligibility(SqlActSignatureCommand.Original original)
     {
         var identity=original.Header.Identity;
         if(identity.Signed) throw new SqlWriteDependencyException("Подписанный акт удалить нельзя.");
         if(original.GrossAdjustmentCents!=identity.GrossAdjustmentCents)
             throw new SqlWriteDependencyException("Нет точной корректировки удаляемого акта.");
+        if(original.SignatureLegalScope is { } initial)
+        {
+            if(identity.Form.Length!=0 || identity.ExplicitGroup is not null || original.HasExtras ||
+                original.LegalScope is not null || original.Header.SignatureFinancialSettings is null)
+                throw new SqlWriteDependencyException("Удаление с начальными стоимостями допущено только для обычного черновика.");
+            RequireInitialCostsDeletionScope(initial,identity.AgreementId,identity.ContractId,original.Header.ActId,
+                original.Header.ExtraFinancialStorageDigest);
+        }
         if(identity.SpecialForm is { } form)
         {
             // Use the same exact tag/financial evidence already admitted by the
@@ -421,7 +481,12 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
             current.LineCount!=displayed.LineCount ||
             !current.Header.Value.Equals(h.Value) ||
             !current.Header.UnselectedAmounts.SequenceEqual(h.UnselectedAmounts) ||
-            current.Digest!=displayed.Digest || current.HasExtras!=displayed.HasExtras)
+            current.Digest!=displayed.Digest || current.HasExtras!=displayed.HasExtras ||
+            displayed.SignatureLegalScope is { } reviewed &&
+            (current.SignatureLegalScope is not { } native ||
+                !SqlServerKsContractScope.MatchesGroupWrite(reviewed,native) ||
+                h.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest ||
+                h.SignatureFinancialSettings!=current.Header.SignatureFinancialSettings))
             throw new SqlWriteDependencyException("КС изменилась после подтверждения удаления.");
     }
 
@@ -672,7 +737,10 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         else
         {
             var h=deletion!.Header;
-            var current=SqlActSignatureCommand.Read(conn,tx,h.Identity.ContractId,h.ActId,includeAudit:false);
+            var hasInitialCosts=deletion.SignatureLegalScope is not null;
+            RequireInitialCostsDeletionStorage(conn,tx,deletion,holdLock:true);
+            var current=SqlActSignatureCommand.Read(conn,tx,h.Identity.ContractId,h.ActId,includeAudit:false,
+                captureDeletion:!hasInitialCosts,captureSignatureLinkedFinancial:hasInitialCosts);
             RequireDeletionOriginal(deletion,current);
             if(deletion.DeletionLinesDigest!=ReadNativeDeletionLines(conn,tx,h.ActId,deletion.LineCount))
                 throw new SqlWriteDependencyException("Изменились точные исходные строки удаляемой КС-2.");
@@ -686,7 +754,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 if(plan.LedgerJson!=groupedDeletion.LedgerJson || plan.OrderAfter(h.ActId)!=groupedDeletion.OrderAfter(h.ActId))
                     throw new SqlWriteDependencyException("План удаления КС-2 изменился.");
             }
-            var before=plan?.Before ?? SqlServerKsContractScope.Read(conn,h.Identity.ContractId,32,transaction:tx,requireOverview:true);
+            var before=plan?.Before ?? current.SignatureLegalScope ?? SqlServerKsContractScope.Read(conn,h.Identity.ContractId,32,transaction:tx,requireOverview:true);
             if(plan is null && SqlServerKsExplicitGroups.ParseOrder(before.Storage?.Order).Values.Any(ids=>ids.Contains(h.ActId)))
                 throw new SqlWriteDependencyException("Изменился сохранённый порядок удаляемой КС-2.");
             var peerActRows=before.Acts.Where(a=>a.Id!=h.ActId).ToArray();
@@ -716,6 +784,7 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
                 extrasAfter=SqlActExtraCommand.ReadDeletionCascade(conn,tx,h.Identity.ContractId,h.ActId,extraCascade.Ids);
                 extraCascade.VerifyAfter(extrasAfter);
             }
+            RequireInitialCostsDeletionStorage(conn,tx,deletion,holdLock:false);
             var after=SqlServerKsContractScope.Read(conn,h.Identity.ContractId,32,transaction:tx,requireOverview:true);
             if(plan is not null) SqlServerKsExplicitGroups.VerifyDraftDeletion(plan,h.ActId,after);
             var expectedStorage=plan is null ? before.Storage : before.Storage! with {

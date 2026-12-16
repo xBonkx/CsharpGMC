@@ -12,6 +12,8 @@ public static class NumberText
 {
     public const decimal MaxNumber = 1_000_000_000_000m;   // триллион — как MAX_NUMBER в Python
 
+    internal const int MaxNormalizedLength = 40;
+
     private static readonly Regex Plain = new(@"^[+-]?(\d+\.?\d*|\.\d+)$", RegexOptions.CultureInvariant);
     private static readonly Regex Expression = new(@"^[0-9+\-*/().\s]+$", RegexOptions.CultureInvariant);
 
@@ -19,7 +21,7 @@ public static class NumberText
     public static decimal? Parse(string? text)
     {
         var t = Normalize(text);
-        if (t.Length == 0 || t.Length > 40 || t.Contains("**", StringComparison.Ordinal))
+        if (t.Length == 0 || t.Length > MaxNormalizedLength || t.Contains("**", StringComparison.Ordinal))
             return null;
 
         decimal value;
@@ -76,7 +78,7 @@ public static class NumberText
     {
         value = 0m;
         // Both NumberText and the KS-2 plain-arithmetic adapter use this bounded grammar.
-        if (text.Length == 0 || text.Length > 40 || text.Contains("**", StringComparison.Ordinal) ||
+        if (text.Length == 0 || text.Length > MaxNormalizedLength || text.Contains("**", StringComparison.Ordinal) ||
             !Expression.IsMatch(text)) return false;
         try
         {

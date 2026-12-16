@@ -1,0 +1,71 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Xunit;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlActInitialCostsDeletionTests
+{
+    [Fact]
+    public void ReusesDisplayedProjectionAndLocksOnlyTheReviewedMetadataThroughReceipt()
+    {
+        var ui=Source("src/GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        Assert.Contains("SqlActLifecycleCommand.CaptureInitialCostsDeletionEvidence",ui);
+        var adapter=Source("src/GmcSmeta.Core/Db/SqlActLifecycleCommand.cs");
+        var expected=adapter.IndexOf("RequireInitialCostsDeletionStorage(conn,tx,deletion,holdLock:true)",StringComparison.Ordinal);
+        var dml=adapter.IndexOf("SqlServerActs.ApplyDelete(",StringComparison.Ordinal);
+        var receipt=adapter.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt",dml,StringComparison.Ordinal);
+        var terminal=adapter.IndexOf("RequireInitialCostsDeletionStorage(conn,tx,deletion,holdLock:false)",StringComparison.Ordinal);
+        Assert.True(expected>=0 && expected<dml && dml<receipt && receipt<terminal);
+    }
+
+    [Theory]
+    [InlineData("ordinary",true)]
+    [InlineData("missing marker",false)]
+    [InlineData("physical NULL deductions",false)]
+    [InlineData("physical empty opening",false)]
+    [InlineData("same amount different bytes",false)]
+    [InlineData("wrong owner",false)]
+    [InlineData("signed peer",false)]
+    [InlineData("annex",false)]
+    [InlineData("saved order",false)]
+    public void InitialCostsOnlyUsesExactLiveStorageAndLegalScope(string scenario,bool admitted)
+    {
+        const long agreement=31, contract=41, act=51;
+        const string raw="""{"Year":2026,"StartNet":125.51,"YearNet":50.10}""";
+        var date=new DateTime(2026,1,1);
+        var selected=new SqlServerActs.ActInfo(act,"1",date,date,date,false,1,100m,contract);
+        var documents=new SqlServerKsContractScope.Document[] { new(contract,7,"main","X","",null,"",20m,"") };
+        var scope=new SqlServerKsContractScope.Scope(contract,"X",documents,[selected])
+        {
+            LegalAgreementId=agreement,
+            InitialCosts=new Ks3InitialCosts(2026,125.51m,50.10m),
+            Storage=new(null,null,raw)
+        };
+        var initial=SqlServerKsInitialCosts.Key(agreement);
+        var keys=new Dictionary<string,string?> { [initial]=raw };
+        switch(scenario)
+        {
+            case "missing marker": keys.Clear(); break;
+            case "physical NULL deductions": keys[SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement)]=null; break;
+            case "physical empty opening": keys[SqlServerKsContractScope.OpeningKey(7,"X")]=""; break;
+            case "same amount different bytes": keys[initial]=raw+" "; break;
+            case "wrong owner": scope=scope with { LegalAgreementId=99 }; break;
+            case "signed peer": scope=scope with { Acts=[selected,selected with { Id=52,Signed=true }] }; break;
+            case "annex": scope=scope with { Documents=[documents[0],documents[0] with { Id=42,Kind="dop" }] }; break;
+            case "saved order": scope=scope with { Storage=new(null,"{}",raw) }; break;
+        }
+        var exact=SqlActChargeOriginal.ExtraFinancialStorageFingerprint(keys);
+        void Admit()=>SqlActLifecycleCommand.RequireInitialCostsDeletionScope(scope,agreement,contract,act,exact);
+        if(admitted) Admit();
+        else Assert.Throws<SqlWriteDependencyException>(Admit);
+    }
+
+    private static string Source(string file)
+    {
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,file))) root=root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName,file));
+    }
+}

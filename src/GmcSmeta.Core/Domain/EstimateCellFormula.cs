@@ -8,6 +8,10 @@ namespace GmcSmeta.Core.Domain;
 /// <summary>Transient numbered picks are expanded to ordinary arithmetic before the existing SQL save.</summary>
 public static class EstimateCellFormula
 {
+    // A substituted pick contributes at least "(0)", even after normalization.
+    // Count occurrences, not unique IDs, because repeated picks also expand.
+    private const int MaxPickOccurrences = NumberText.MaxNormalizedLength / 3;
+
     private static readonly Regex Token = new(@"\[(\d+)\]", RegexOptions.CultureInvariant);
 
     public static string Read(string? json, string field)
@@ -29,8 +33,11 @@ public static class EstimateCellFormula
         if (string.IsNullOrEmpty(expression)) return Array.Empty<int>();
         List<int>? references = null;
         HashSet<int>? seen = null;
+        var count = 0;
         for (var match = Token.Match(expression); match.Success; match = match.NextMatch())
         {
+            // Do not hand the caller a partial dependency list.
+            if (++count > MaxPickOccurrences) return Array.Empty<int>();
             if (!int.TryParse(match.Groups[1].ValueSpan, out var n) || n <= 0) continue;
             seen ??= new HashSet<int>();
             if (!seen.Add(n)) continue;
@@ -46,8 +53,15 @@ public static class EstimateCellFormula
     private static string? Expand(string text, IReadOnlyDictionary<int, decimal> values, out decimal number)
     {
         number = default;
+        var first = Token.Match(text);
+        var count = 0;
+        for (var match = first; match.Success; match = match.NextMatch())
+        {
+            // Callers can expand without calling References; reject here too.
+            if (++count > MaxPickOccurrences) return null;
+        }
         var missing = false;
-        var result = Token.Replace(text, m =>
+        var result = !first.Success ? text : Token.Replace(text, m =>
         {
             if (!int.TryParse(m.Groups[1].Value, out var n) || !values.TryGetValue(n, out var value))
             {

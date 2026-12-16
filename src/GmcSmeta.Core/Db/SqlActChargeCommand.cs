@@ -507,11 +507,15 @@ internal sealed class SqlActChargeOriginal
     // Same exact persisted keys as the KS-3 report, including .NET Trim
     // of the legal number (SQL Server 2012 LTRIM/RTRIM trims only spaces).
     // Only the extra editor opts in; one bounded three-key read, no KS tree.
-    private static string? ReadExtraFinancialStorage(SqlConnection conn,SqlTransaction tx,Scope s,CancellationToken token)
+    internal static string? ReadExtraFinancialStorage(SqlConnection conn,SqlTransaction tx,Scope s,
+        CancellationToken token,bool holdLock=false)
     {
-        using var cmd=new SqlCommand("""
+        // Only irreversible deletion requests locks on the three indexed
+        // exact keys, including absent opening/deduction keys until COMMIT.
+        var table=holdLock ? "dbo.meta WITH (HOLDLOCK)" : "dbo.meta";
+        using var cmd=new SqlCommand($"""
             SELECT [key],CASE WHEN DATALENGTH([value])<=@maxBytes THEN [value] END,DATALENGTH([value])
-            FROM dbo.meta WHERE [key] IN (@initial,@deductions,@opening);
+            FROM {table} WHERE [key] IN (@initial,@deductions,@opening);
             """,conn,tx);
         var maxBytes=SqlWriteBinaryCodec.MaxTextLength*sizeof(char);
         cmd.Parameters.Add("@maxBytes",SqlDbType.Int).Value=maxBytes;

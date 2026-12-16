@@ -173,8 +173,16 @@ public partial class ActsEditorView
             }
             catch(SqlWriteDependencyException)
             {
-                // Older lifecycle admission remains the only deletion path.
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind)) signature=ReadSignature(null);
+                if(!details.Signed && sheet.Form.Length==0 && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
+                    try
+                    {
+                        deletion=SqlActLifecycleCommand.CaptureInitialCostsDeletionEvidence(conn,tx,contractId,actId,
+                            acts.Single(a=>a.Id==actId),details,sheet,token);
+                    }
+                    catch(Exception ex) when(ex is InvalidOperationException or System.IO.InvalidDataException or
+                        FormatException or OverflowException or System.Text.Json.JsonException or ArgumentException)
+                    { /* unreviewable collateral must not disable the editor */ }
             }
         if(!details.Signed && enabled.Contains(SqlActChargeCommand.FixtureKind))
         {
