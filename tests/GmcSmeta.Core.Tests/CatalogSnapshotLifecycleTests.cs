@@ -96,7 +96,8 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("using var request = _pageRequest.Begin();", catalog);
         Assert.Contains("using var request = _historyRequest.Begin();", catalog);
         Assert.Contains("request.IsCurrent &&", catalog);
-        Assert.Contains("revision == _revision && ReferenceEquals(cursor,_catalogCursor) && ReferenceEquals(Selected,entry)", catalog);
+        Assert.Contains("revision == _revision && ReferenceEquals(cursor,_catalogCursor)", catalog);
+        Assert.Contains("ReferenceEquals(observed,_catalogObservedCursor) && ReferenceEquals(Selected,entry)", catalog);
         Assert.Contains("generation != _request || revision != _revision", catalog);
         Assert.Contains("_writing = true;\n        InvalidatePage();", catalog.Replace("\r\n", "\n"));
         Assert.Contains("if (!_closed) await ReloadAsync();", catalog);
@@ -113,10 +114,26 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("current.Count!=1 || current[0]!=displayed",owned);
         Assert.Contains("ReadPriceHistory(conn,tx,displayed.Id,ct)",owned);
         Assert.DoesNotContain("Revision(",owned);
+        Assert.Contains("var actual=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,cursor);",owned);
+        Assert.Contains("return (ReadPriceHistory(conn,tx,displayed.Id,ct),actual);",owned);
         Assert.Contains("_writablePilot = ownedNonce is null",catalog);
         Assert.Contains("_catalogRouteCurrent=routeCurrent ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));", catalog);
         Assert.Contains("CatalogOwnedPageAsync(",catalog);
         Assert.Contains("CatalogOwnedHistoryAsync(",catalog);
+        Assert.Contains("var floor=_catalogObservedCursor ?? _catalogCursor;",catalog);
+        Assert.Contains("_connectionString,nonce,search,skip,201,floor,token",catalog);
+        Assert.Contains("_catalogObservedCursor=_catalogCursor=result.Cursor;",catalog);
+        var ownedHistory=catalog[catalog.IndexOf("private async Task LoadHistoryAsync()",StringComparison.Ordinal)..
+            catalog.IndexOf("private async Task RenameAsync()",StringComparison.Ordinal)];
+        Assert.Contains("var floor=observed ?? cursor;",ownedHistory);
+        Assert.Contains("_connectionString,nonce,entry,floor!,token",ownedHistory);
+        var guard=ownedHistory.IndexOf("if (!IsCurrent()) return;",StringComparison.Ordinal);
+        var pageProof=ownedHistory.IndexOf("!result.Cursor.IsCompletedContinuationOf(cursor!)",StringComparison.Ordinal);
+        var floorProof=ownedHistory.IndexOf("!result.Cursor.IsCompletedContinuationOf(floor!)",StringComparison.Ordinal);
+        var advance=ownedHistory.IndexOf("_catalogObservedCursor=result.Cursor;",StringComparison.Ordinal);
+        var publish=ownedHistory.IndexOf("_history.ItemsSource=result.Rows;",StringComparison.Ordinal);
+        Assert.True(guard>=0 && guard<pageProof && pageProof<floorProof && floorProof<advance && advance<publish);
+        Assert.DoesNotContain("_catalogCursor=",ownedHistory);
         Assert.Contains("_catalogRouteCurrent() && revision",catalog);
         var exact=SqlServerWorkspaceNavigation.CatalogPageSql([],true,exactItem:true);
         Assert.Contains("AND c.id=@catalog_id",exact);
