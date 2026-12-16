@@ -63,6 +63,8 @@
 
 ## 000–099. Обязательные механизмы — до переноса на стенд
 
+- 2026-12-16 20:11 UTC — В РАБОТЕ / CLAIM: R08.23, агент act_adjusted_requisites_2010, ветка codex/dot-act-adjusted-requisites-2010. Только уже поддержанные реквизиты неподписанного КС-2 с корректировкой итоговой суммы, SqlActPropertiesCommand.cs, ActsEditorView.ScopedWrites.cs и ActsEditorView.xaml.cs (только properties), профильный новый тест и раздел properties SqlSchema32ActChargeChecks.cs. Не менять central registration/queue и физический этап R07.
+
 - 2026-12-16 20:02 UTC — В РАБОТЕ / CLAIM: R44.20, агент excel_new_owned_2000, ветка codex/dot-excel-new-owned-2000. Файлы: MainWindow.ExcelImport.cs, MainWindow.xaml.cs (только owned контекстное меню объекта и Ctrl+I), SqlServerExcelImport.cs, отдельный SqlExcelCreateCommand.cs, SqlWriteExecutor.cs, SqlWriteProtocolFixtureInstaller.cs, SqlWriteScopePlan.cs, SqlWriteProtocolAdmission.cs, профильные тесты new Excel и manifest. Результат: подключить обычный Excel new estimate к прежнему caller-owned core, exact new owner/receipt; эксклюзивно по общему протоколу только для нового импорта.
 - 2026-12-16 20:08 UTC — В РАБОТЕ / CLAIM: R10.21, агент smr_bulk_terminal_2008, ветка codex/dot-smr-bulk-terminal-2008. Только существующий «СМР в смету» и его inverse; SqlSystemSmrTransferCommand.cs, SqlSystemSmrTransferTests.cs, SqlSystemSmrTransferChecks.cs. Координатор владеет только соответствующей веткой system transfer в SqlWriteExecutor.cs; Excel/attachment участки не пересекаются. Результат: перенести имеющуюся точную bulk-проверку после собственной квитанции до COMMIT без второго чтения; не добавить несуществующий picker percent↔systems.
 
