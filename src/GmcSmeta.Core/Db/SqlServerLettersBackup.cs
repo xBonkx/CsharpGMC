@@ -84,6 +84,19 @@ public static class SqlServerLettersBackup
         SqlServerWorkspace.RequirePilotDatabase(connectionString);
         // Constructor performs the pilot-only, idempotent migration first.
         _ = new SqlServerLetters(connectionString);
+        ValidateRestoreInputs(letters, releases);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        if (!conn.Database.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Восстановление допустимо только в GmcSmetaPilot_*.");
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
+        RestoreCore(conn, tx, letters, history, releases);
+        SqlServerLetters.CommitPreservingArchive(tx);
+    }
+
+    internal static void ValidateRestoreInputs(IReadOnlyList<LetterDocument> letters,
+        IReadOnlyList<ReleaseRecord> releases)
+    {
         if (letters.Select(d => d.Id).Distinct().Count() != letters.Count)
             throw new InvalidDataException("В архиве повторяются идентификаторы писем.");
         foreach (var doc in letters)
@@ -94,11 +107,14 @@ public static class SqlServerLettersBackup
             if (doc.Sent is not null && !doc.Releases.Contains(doc.Sent.Release))
                 throw new InvalidDataException("У отправленного письма отсутствует выпуск.");
         }
-        using var conn = SqlServerDatabase.Open(connectionString);
-        if (!conn.Database.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Восстановление допустимо только в GmcSmetaPilot_*.");
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
+    }
+
+    // Caller owns the validated Pilot connection, write admission, transaction and COMMIT.
+    // The create-only archive guard and every dependent INSERT must share that transaction.
+    internal static void RestoreCore(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<LetterDocument> letters, IReadOnlyList<HistoryRecord> history,
+        IReadOnlyList<ReleaseRecord> releases)
+    {
         // No deletion or overwrite; protects against interleaving with concurrent clients.
         using (var guard = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_letters WITH(TABLOCKX,HOLDLOCK)", conn, tx))
         {
@@ -180,6 +196,5 @@ public static class SqlServerLettersBackup
             cmd.Parameters.AddWithValue("@combined", rel.Combined);
             cmd.ExecuteNonQuery();
         }
-        SqlServerLetters.CommitPreservingArchive(tx);
     }
 }
