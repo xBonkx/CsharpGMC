@@ -115,10 +115,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             (original.ProtectedEditTarget!=positionId || action is not (Action.Edit or Action.Move or Action.UndoClone)))
             throw new SqlWriteDependencyException("Финансовая форма требует точного оригинала редактирования доппозиции.");
         if(original.Header.Identity.Form.Length!=0 &&
-            (original.Header.Identity.SpecialForm is null || original.ProtectedEditTarget!=positionId ||
-                original.SpecialRequisites is null ||
-                action is not (Action.Edit or Action.Move or Action.UndoClone)))
-            throw new SqlWriteDependencyException("Особая форма доппозиции требует точного оригинала редактирования.");
+            (original.Header.Identity.SpecialForm is null || original.SpecialRequisites is null ||
+                (original.ProtectedEditTarget!=positionId || action is not (Action.Edit or Action.Move or Action.UndoClone)) &&
+                (original.LinkedDeletionTarget!=positionId || action!=Action.Delete)))
+            throw new SqlWriteDependencyException("Особая форма доппозиции требует точного оригинала операции.");
         FixtureNonce=nonce; this.original=original; this.action=action; this.positionId=positionId;
         this.name=nativeInverse.HasValue?name:name.Trim(); this.unit=nativeInverse.HasValue?unit:unit.Trim();
         this.quantityFormula=quantityFormula;
@@ -710,7 +710,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         // already bind the exact gross, tag and financial header separately.
         var h=SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
             requireUnstaged:!protectedEditTarget.HasValue,
-            allowExtras:true,allowSpecialForms:protectedEditTarget.HasValue,
+            allowExtras:true,allowSpecialForms:protectedEditTarget.HasValue || linkedDeletionTarget.HasValue,
             expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:protectedEditTarget.HasValue && expectedGrossAdjustmentCents!=0,
             allowExtraFinancialMetadata:protectedEditTarget.HasValue).Single();
