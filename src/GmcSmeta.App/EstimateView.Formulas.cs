@@ -135,8 +135,8 @@ public partial class EstimateView
         var expectedGeneration = _formulaEditGeneration + 1;
         // For an owned cell, WPF must not apply the original input to a
         // text column before the selected cell and editor are verified.
-        if (!(nonce is null ? EstimateGrid.BeginEdit(e) : EstimateGrid.BeginEdit())) return;
         if (nonce is not null) e.Handled = true;
+        if (!(nonce is null ? EstimateGrid.BeginEdit(e) : EstimateGrid.BeginEdit())) return;
         var editor = _formulaEditor ?? _scopedFormulaEdit?.Editor;
         if (editor is null) return;
         bool TriggerCurrent() => nonce is null ? !_formulaWasScoped :

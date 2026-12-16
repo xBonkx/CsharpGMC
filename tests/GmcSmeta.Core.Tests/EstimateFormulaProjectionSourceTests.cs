@@ -99,6 +99,9 @@ public sealed class EstimateFormulaProjectionSourceTests
         var begin = activation.IndexOf("nonce is null ? EstimateGrid.BeginEdit(e) : EstimateGrid.BeginEdit()", StringComparison.Ordinal);
         var insert = activation.IndexOf("editor.Text = \"=\";", StringComparison.Ordinal);
         Assert.True(begin >= 0 && insert > begin);
+        // A declined owned BeginEdit must still stop the original event before the grid
+        // class handler can start a second edit using post-callback state.
+        Assert.Contains("if (nonce is not null) e.Handled = true;", activation[..begin]);
         Assert.Contains("var expectedGeneration = _formulaEditGeneration + 1;", activation[..begin]);
         Assert.Contains("var item = EstimateGrid.CurrentCell.Item;", activation[..begin]);
         Assert.Contains("if (!TriggerCurrent()) return;", activation[begin..insert]);
