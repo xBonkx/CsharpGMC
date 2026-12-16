@@ -15,12 +15,20 @@ public partial class ProcurementPane
     private readonly Guid _scopedBuySession = Guid.NewGuid();
     private readonly OrderedWriteGate _scopedBuyOrder = new();
     private sealed record ScopedBuyPending(SqlWritePreparedCommand Command, SqlWriteFeedCursor Cursor,
-        Window Owner, int Direction = 0, SqlWriteExecutionResult? Result = null, ScopedBuyHistory? HistorySource = null);
+        Window Owner, int Direction = 0, SqlWriteExecutionResult? Result = null, ScopedBuyHistory? HistorySource = null,
+        bool Inline = false);
     private sealed record ScopedBuyHistory(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result,
         SqlWriteFeedCursor Cursor);
     private readonly List<ScopedBuyHistory> _scopedBuyUndo = new();
     private readonly List<ScopedBuyHistory> _scopedBuyRedo = new();
     private ScopedBuyPending? _pendingScopedBuy;
+    // Keep at most one independent cell's original intent while the first
+    // write owns the SQL queue. It is not a second outstanding SQL operation.
+    private sealed record DeferredScopedBuyInline(SqlWritePreparedCommand Predecessor,
+        SqlProcurementFieldOriginal Original, SqlWritePreparedCommand Command, string Input, int Attachment, bool PredecessorVerified = false);
+    private DeferredScopedBuyInline? _deferredScopedBuyInline;
+    private SqlWritePreparedCommand? _scopedBuyInlineEditorAfter;
+    private bool _awaitingScopedBuyInlineAck;
     private IDisposable? _scopedBuyAncestorCloseGuard;
     internal bool HasPendingScopedBuyOutcome => _pendingScopedBuy is not null;
 
@@ -34,10 +42,31 @@ public partial class ProcurementPane
         _scopedBuySnapshot is { WriteScope: true, ProjectionAdmitted: true } &&
         !GridEditInteraction.HasPendingEdit(BuyGrid);
 
-    private bool TryGetScopedBuyOriginal(ProcurementPreviewRow row, string field, out SqlProcurementFieldOriginal? original)
+    private bool CanOpenDeferredScopedBuyInline => _awaitingScopedBuyInlineAck && _deferredScopedBuyInline is null &&
+        _pendingScopedBuy is { Inline: true } && IsLoaded && IsVisible && IsEnabled &&
+        !_buyFilterPending && !_needsReloadAfterAttach && _ordinaryReloadCancellation is null &&
+        _snapshotDay == DateTime.Today && _scopedBuySnapshot is { Originals.Count: > 0 };
+
+    private bool IsIndependentScopedBuyInline(long positionId, ScopedBuyPending pending) =>
+        pending.Inline && pending.Command.Adapter is SqlProcurementFieldCommand scalar &&
+        scalar.PositionIds.Count() == 1 && positionId != scalar.PositionIds.Single();
+
+    private bool CanCaptureDeferredScopedBuyInline(long positionId) =>
+        _pendingScopedBuy is { } pending && _deferredScopedBuyInline is null &&
+        IsIndependentScopedBuyInline(positionId, pending) &&
+        // Only a cell already admitted while ACK was in flight may finish
+        // capturing its draft after an unknown result. New edits stay fenced.
+        (CanOpenDeferredScopedBuyInline || ReferenceEquals(_scopedBuyInlineEditorAfter, pending.Command));
+
+    private bool TryGetScopedBuyOriginal(ProcurementPreviewRow row, string field, out SqlProcurementFieldOriginal? original,
+        bool allowDeferredInline = false)
     {
         original = null;
-        if (!CanStartScopedBuyCell || !CurrentBuyingRow(row) || _scopedBuySnapshot is not { } basis) return false;
+        var finishingDeferredEditor = allowDeferredInline &&
+            (CanCaptureDeferredScopedBuyInline(row.PositionId) ||
+             _pendingScopedBuy is null && _scopedBuyInlineEditorAfter is not null);
+        if (!(CanStartScopedBuyCell || finishingDeferredEditor) || !CurrentBuyingRow(row) ||
+            _scopedBuySnapshot is not { } basis) return false;
         SqlProcurementField? column = field switch
         {
             "cost_price" => SqlProcurementField.FactCost,
@@ -77,16 +106,36 @@ public partial class ProcurementPane
     {
         if (_scopedBuyNonce is not null)
         {
-            BuyGrid.IsReadOnly = _batchBusy || _pendingScopedBuy is not null ||
-                _scopedBuySnapshot is not ({ Originals.Count: > 0 } or { LinkedNoteOriginals.Count: > 0 });
+            BuyGrid.IsReadOnly = !CanOpenDeferredScopedBuyInline && _scopedBuyInlineEditorAfter is null &&
+                (_batchBusy || _pendingScopedBuy is not null ||
+                 _scopedBuySnapshot is not ({ Originals.Count: > 0 } or { LinkedNoteOriginals.Count: > 0 }));
             UpdateScopedSupplierButton();
             UpdateScopedBuyDetailControls();
         }
     }
 
-    private bool TrySubmitScopedBuyCell(SqlProcurementFieldOriginal original, string input)
+    private bool TrySubmitScopedBuyCell(SqlProcurementFieldOriginal original, string input) =>
+        TryPrepareScopedBuyCell(original, input, inline: true, predecessor: null);
+
+    private bool TryDeferScopedBuyInline(SqlProcurementFieldOriginal original, string input,
+        SqlWritePreparedCommand predecessor)
     {
-        if (!CanStartScopedBuyCell || _scopedBuySnapshot is not { } basis ||
+        if (!ReferenceEquals(predecessor, _scopedBuyInlineEditorAfter)) return false;
+        if (_pendingScopedBuy is not null)
+            return TryPrepareScopedBuyCell(original, input, inline: true, predecessor: predecessor);
+        // A terminal refusal can settle the first operation while WPF still
+        // has the successor open. Leave that cell as a copyable, unsent draft.
+        RecoverUnsentScopedBuyInline(original, input, "Первая запись завершилась до приёма второй правки.");
+        return true;
+    }
+
+    private bool TryPrepareScopedBuyCell(SqlProcurementFieldOriginal original, string input, bool inline,
+        SqlWritePreparedCommand? predecessor)
+    {
+        if (!(predecessor is null ? CanStartScopedBuyCell :
+                CanCaptureDeferredScopedBuyInline(original.PositionId) &&
+                ReferenceEquals(predecessor, _pendingScopedBuy?.Command)) ||
+            _scopedBuySnapshot is not { } basis ||
             !basis.Originals.TryGetValue((original.PositionId, original.Field), out var displayed) ||
             !ReferenceEquals(original, displayed) || basis.Cursor.ProtocolEpoch != original.ProtocolEpoch ||
             !IsLoaded) return false;
@@ -102,16 +151,26 @@ public partial class ProcurementPane
             }
             else command = SqlProcurementFieldCommand.CreateOwnedSchema32(_scopedBuyNonce!, original,
                 Guid.NewGuid(), _scopedBuySession, input, _snapshotDay);
-            return SubmitScopedBuyCommand(command, basis);
+            if (predecessor is null) return SubmitScopedBuyCommand(command, basis, inline: inline);
+            if (command.Intent.Changes.All(c => c.Expected.Equals(c.Desired))) return true;
+            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            if (prepared.DomainScope.ConflictsWith(predecessor.DomainScope))
+            {
+                SetStatus("Правка затрагивает те же данные. Дождитесь сверки первой записи.");
+                return false;
+            }
+            _deferredScopedBuyInline = new(predecessor, original, prepared, input, _attachmentGeneration);
+            return true;
         }
         catch (Exception ex) { SetStatus("Неверная правка: " + ex.Message); return false; }
     }
 
     private bool SubmitScopedBuyCommand(SqlProcurementFieldCommand command, SqlServerProcurement.ScopedBuySnapshot basis,
-        int direction = 0) => SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, direction);
+        int direction = 0, bool inline = false) =>
+        SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, direction, inline: inline);
 
     private bool SubmitScopedBuyPrepared(SqlWritePreparedCommand command, SqlServerProcurement.ScopedBuySnapshot basis,
-        int direction = 0, ScopedBuyHistory? historySource = null)
+        int direction = 0, ScopedBuyHistory? historySource = null, bool inline = false)
     {
         var structural = command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit;
         var linkedNote = command.Adapter is SqlServerProcurement.OwnedLinkedNoteCreate;
@@ -139,7 +198,8 @@ public partial class ProcurementPane
         }
         catch (Exception ex) { SetStatus("Запись не отправлена: " + ex.Message); return false; }
 
-        var pending = new ScopedBuyPending(command, basis.Cursor, owner, direction, HistorySource: historySource);
+        var pending = new ScopedBuyPending(command, basis.Cursor, owner, direction, HistorySource: historySource,
+            Inline: inline);
         _pendingScopedBuy = pending;
         owner.Closing += ScopedBuyOwnerClosing;
         _scopedBuyAncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(owner, ScopedBuyOwnerClosing);
@@ -171,6 +231,7 @@ public partial class ProcurementPane
             SetStatus(refusal.Error ?? "Запись не отправлена.");
             return false;
         }
+        _awaitingScopedBuyInlineAck = pending.Inline;
         _ = CompleteScopedBuyAsync(pending, FinishScopedBuyQueueAsync(queue, completion));
         return true;
     }
@@ -295,7 +356,7 @@ public partial class ProcurementPane
             }
             if (edits.Length == 1)
             {
-                if (!TrySubmitScopedBuyCell(edits[0].Original, edits[0].Input)) SetStatus("Контекст закупок изменился.");
+                if (!TryPrepareScopedBuyCell(edits[0].Original, edits[0].Input, inline: false, predecessor: null)) SetStatus("Контекст закупок изменился.");
                 return;
             }
             var mixed = SqlMixedCellWriteCommand.CreateOwnedSchema32(_scopedBuyNonce!, Guid.NewGuid(), _scopedBuySession,
@@ -330,7 +391,7 @@ public partial class ProcurementPane
         }
         // PromptDialog.Value is trimmed, including when the user simply accepts.
         if (dialog.Value == exact.InputText.Trim()) { SetStatus("Нет изменений."); return; }
-        if (!TrySubmitScopedBuyCell(exact, dialog.Value))
+        if (!TryPrepareScopedBuyCell(exact, dialog.Value, inline: false, predecessor: null))
             SetStatus("Выбор или данные изменились. Повторите ввод счёта.");
     }
 
@@ -482,6 +543,9 @@ public partial class ProcurementPane
         }
         if (!historyRetained || irreversible)
             ClearScopedBuyHistory();
+        if (continuation && matches && _deferredScopedBuyInline is { } deferred &&
+            ReferenceEquals(deferred.Predecessor, pending.Command))
+            _deferredScopedBuyInline = deferred with { PredecessorVerified = true };
         ClearScopedBuyPending();
         SetStatus(!continuation
             ? "SQL подтвердил запись в прежней истории. Загружены текущие закупки; не повторяйте запись автоматически."
@@ -494,6 +558,59 @@ public partial class ProcurementPane
                     : !historyRetained
                     ? "Запись подтверждена SQL. История отмены сброшена; не повторяйте ввод."
                     : "Запись закупок подтверждена SQL и сверкой данных.");
+    }
+
+    private void WakeScopedBuyAfterEditor()
+    {
+        if (_pendingScopedBuy is not { Inline: true }) return;
+        // CellEditEnding runs before WPF closes the editor. Do not attempt
+        // readback in it or force a live editor to commit.
+        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+        {
+            if (_buyEditSnapshot is not null || GridEditInteraction.EditingCellContent(BuyGrid) is not null) return;
+            if (_pendingScopedBuy is not { Inline: true } pending) return;
+            if (pending.Result is not null)
+                _ = RecoverScopedBuyAsync();
+            else if (!_awaitingScopedBuyInlineAck)
+                // Release only WPF's idle row transaction so the operator
+                // can explicitly reconcile an unknown first outcome.
+                GridEditInteraction.FinishIdleRowEdit(BuyGrid);
+        }));
+    }
+
+    private void AdvanceDeferredScopedBuyInline()
+    {
+        if (_pendingScopedBuy is not null) return;
+        if (_deferredScopedBuyInline is not { } deferred) return;
+        _deferredScopedBuyInline = null;
+        // No rebase, reparse or retry: the successor keeps the exact intent
+        // captured in the editor even when the first readback refreshed it.
+        try
+        {
+            if (deferred.PredecessorVerified && deferred.Attachment == _attachmentGeneration &&
+                _scopedBuySnapshot is { } basis && basis.ContractId == _contractId &&
+                basis.Originals.TryGetValue((deferred.Original.PositionId, deferred.Original.Field), out var current) &&
+                deferred.Original.SameEvidence(current) &&
+                SubmitScopedBuyPrepared(deferred.Command, basis, inline: true))
+                return;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or OverflowException)
+        {
+            RecoverDeferredScopedBuyInline(deferred, ex.Message);
+            return;
+        }
+        RecoverDeferredScopedBuyInline(deferred, "Данные, окно или результат первой записи изменились.");
+    }
+
+    private void RecoverDeferredScopedBuyInline(DeferredScopedBuyInline deferred, string reason)
+    {
+        RecoverUnsentScopedBuyInline(deferred.Original, deferred.Input, reason);
+    }
+
+    private void RecoverUnsentScopedBuyInline(SqlProcurementFieldOriginal original, string input, string reason)
+    {
+        SetStatus($"Вторая правка закупок не отправлена (позиция {original.PositionId}).");
+        QueueScopedBuyRecovery($"{original.PositionId} · {original.Field}: {input}", reason);
     }
 
     private void ScopedBuyOwnerClosing(object? sender, CancelEventArgs e)
@@ -577,6 +694,7 @@ public partial class ProcurementPane
             if (dispatch is not null)
             {
                 var ack = await dispatch;
+                _awaitingScopedBuyInlineAck = false;
                 result = ack.ScopedResult;
                 var unknown = ack.RequiresScopedReconciliation(_scopedBuySession, pending.Command.Intent);
                 if (!unknown && !ack.Saved && result is null)
@@ -596,6 +714,12 @@ public partial class ProcurementPane
             {
                 var confirmed = pending with { Result = result };
                 _pendingScopedBuy = confirmed;
+                if (ReferenceEquals(_scopedBuyInlineEditorAfter, confirmed.Command) &&
+                    GridEditInteraction.EditingCellContent(BuyGrid) is not null)
+                {
+                    SetStatus("Первая правка подтверждена SQL. Завершите текущий ввод для сверки.");
+                    return;
+                }
                 var beforePatch = _scopedBuySnapshot;
                 var published = false;
                 try { published = await TryPatchScopedBuyRowsAsync(confirmed); }
@@ -630,6 +754,7 @@ public partial class ProcurementPane
         }
         catch (Exception ex)
         {
+            if (dispatch is not null) _awaitingScopedBuyInlineAck = false;
             SetStatus(_pendingScopedBuy is { Result: not null }
                 ? "SQL подтвердил запись. Не повторяйте ввод; используйте «Сверить запись закупок»: " + ex.Message
                 : ex.Message + (_pendingScopedBuy is not null ? " Используйте «Сверить запись закупок»." : ""));
@@ -637,6 +762,7 @@ public partial class ProcurementPane
         finally
         {
             _batchBusy = false;
+            AdvanceDeferredScopedBuyInline();
             UpdateScopedBuyGrid();
             UpdateHistoryButtons();
             if (_categoryRefreshPending && _pendingScopedBuy is null) RequestBuyFilter();

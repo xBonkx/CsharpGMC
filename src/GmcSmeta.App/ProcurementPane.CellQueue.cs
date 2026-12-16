@@ -105,7 +105,8 @@ public partial class ProcurementPane
 
     private void CaptureUnfinishedBuyEditor()
     {
-        if (_buyCellSession is not { } session || _buyEditSnapshot is not { } original) return;
+        if ((_buyCellSession is null && _scopedBuyInlineEditorAfter is null) ||
+            _buyEditSnapshot is not { } original) return;
         var value = _buyEditorElement switch
         {
             TextBox box => box.Text,
@@ -114,8 +115,19 @@ public partial class ProcurementPane
                 ?? FindVisualChild<TextBox>(presenter)?.Text,
             _ => null
         };
-        if (value is not null)
-            session.UnfinishedInput = $"{original.Row.PositionId} · {original.Row.BuyName} · {original.Column.Header}: {value}";
+        if (value is null) return;
+        var input = $"{original.Row.PositionId} · {original.Row.BuyName} · {original.Column.Header}: {value}";
+        if (_buyCellSession is { } session) session.UnfinishedInput = input;
+        else QueueScopedBuyRecovery(input, "Редактор закрыт до отправки второй правки.");
+    }
+
+    private void QueueScopedBuyRecovery(string input, string reason)
+    {
+        var owner = Window.GetWindow(this);
+        var text = $"Договор ID {_contractId}\nВторая правка не отправлена. {reason}\n" +
+            $"Сверьте данные перед повторным вводом.\n\n{input}";
+        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+            new Action(() => ShowBuyRecoveryText(owner, text)));
     }
 
     private async Task DrainBuyCellsAsync(BuyCellSession session)
@@ -365,12 +377,17 @@ public partial class ProcurementPane
                     (session.Rejected.TryGetValue(x.index, out var reason) ? " · " + reason :
                         unknown && x.index == session.Processed ? " · Исход записи неизвестен" : " · Не отправлена"))) +
             (session.UnfinishedInput is { } input ? "\nНезавершённая ячейка: " + input : "");
+        ShowBuyRecoveryText(session.Owner, text);
+    }
+
+    private static void ShowBuyRecoveryText(Window? owner, string text)
+    {
         var dialog = new Window
         {
             Title = "Закупки — неподтверждённый ввод", Width = 700, Height = 420,
             WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowInTaskbar = false
         };
-        if (session.Owner is { IsLoaded: true } owner) dialog.Owner = owner;
+        if (owner is { IsLoaded: true }) dialog.Owner = owner;
         var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutSmallPickerInset") };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var copy = new Button { Content = "Копировать", Padding = LayoutSpacing.Get("LayoutRecoveryActionPadding") };
