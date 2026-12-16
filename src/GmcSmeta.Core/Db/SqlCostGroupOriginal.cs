@@ -551,7 +551,7 @@ public sealed class SqlCostGroupOriginal
                         SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
                     !Matches(row.Identity.SystemId, row.Identity.Name.Value as string, row.Identity.Unit.Value as string,
                         IsOwnedSummarySupplierWorkCost ? Supplier : "") ||
-                    IsOwnedSummarySupplierWorkCost && (row.Field != SqlPositionNumericField.WorkCost ||
+                    IsOwnedSummarySupplierWorkCost && (row.Field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) ||
                         !summarySupplierMembers!.ContainsKey(row.PositionId))) ||
                 (rows[0].Field == SqlPositionNumericField.Quantity && (Mode != SqlCostGroupMode.Same || rows.Count != 1)) ||
                 RequiresUnsigned != (IsOwnedSummarySupplierWorkCost || rows.Any(row => SqlPositionNumericPolicy.RequiresUnsigned(row.Field))))

@@ -82,12 +82,12 @@ public sealed class CostSummaryCommandScopeSourceTests
     }
 
     [Fact]
-    public void ProcurementBackedSupplierWorkCostKeepsExactMembersAcrossCaptureWriteAndReadback()
+    public void ProcurementBackedSupplierWorkScalarsKeepExactMembersAcrossCaptureWriteAndReadback()
     {
         var feed = Source("EstimateView.ScopedSummaryFeed.cs");
         Assert.Contains("summary.Rows.Where(row => !string.IsNullOrEmpty(row.Supplier))", feed);
         Assert.Contains("group.All(row => !row.Fact && !row.Kids && suppliers.ContainsKey(row.Id))", feed);
-        Assert.Contains("ReadSummarySupplierWorkCosts(conn, tx, keys, token", feed);
+        Assert.Contains("ReadSummarySupplierWork(conn, tx, keys, token", feed);
         var ui = Source("EstimateView.CostSummary.cs");
         Assert.Contains("FromOwnedSummarySupplierWorkCost(rows, row.SupplierGroupKey!, supplierMembers)", ui);
         Assert.Contains("row.MemberIds.All(full.ContainsKey)", ui);
@@ -99,7 +99,7 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("!reader.IsDBNull(9)", proof);
         var writer = Source("Db/SqlPurchasePriceKeyCommand.cs", "GmcSmeta.Core");
         Assert.Contains("displayGroup?.SummarySupplierScopes()", writer);
-        Assert.Contains("IsOwnedSummarySupplierWorkCost ? ReadCurrentSummarySupplierWorkCosts", writer);
+        Assert.Contains("IsOwnedSummarySupplierWorkCost ? ReadCurrentSummarySupplierWork", writer);
         Assert.Contains("|| IsOwnedSummarySupplierWorkCost ? displayGroup", writer);
         Assert.Contains("ApplyAndRecordOwnedSummarySupplier(conn, tx, intent)", Source("Db/SqlWriteExecutor.cs", "GmcSmeta.Core"));
         var sql = Source("Db/SqlPurchasePriceWriteSql.cs", "GmcSmeta.Core");
@@ -107,6 +107,28 @@ public sealed class CostSummaryCommandScopeSourceTests
         var journal = sql.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
         Assert.True(journal >= 0 && sql.IndexOf("finalRead + terminalGroup!.BindCurrent(cmd)", StringComparison.Ordinal) > journal);
         Assert.Contains("MatchesSummarySupplierWorkCostReadback", Source("EstimateView.ScopedDiscount.cs"));
+    }
+
+    [Fact]
+    public void MountedSupplierWorkSellSharesTheScalarProofWithoutAdmittingMarkup()
+    {
+        var feed = Source("EstimateView.ScopedSummaryFeed.cs");
+        Assert.Contains("SqlPositionNumericPolicy.Column(row.Field)", feed);
+        var ui = Source("EstimateView.CostSummary.cs");
+        Assert.Contains("column is not (\"w_ucost\" or \"w_usell\")", ui);
+        Assert.Contains("ScopedSummaryNumericField(column)!), out var number", ui);
+        Assert.Contains("ids.Any(suppliers.ContainsKey)", ui);
+        var read = Source("Db/SqlPlainPositionRead.cs", "GmcSmeta.Core");
+        Assert.Contains("Read(11, SqlPositionNumericField.WorkSell)", read);
+        Assert.Contains("reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal)", read);
+        var proof = Source("Db/SqlCostGroupOriginal.cs", "GmcSmeta.Core");
+        Assert.Contains("row.Field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell)", proof);
+        var writer = Source("Db/SqlPurchasePriceKeyCommand.cs", "GmcSmeta.Core");
+        Assert.Contains("token, new SqlFeedProjectionBudget(), Field", writer);
+        Assert.Contains("row => (row.PositionId, SqlPositionNumericPolicy.Column(row.Field))", writer);
+        Assert.Contains("Supplier group markup requires separate native cost proof", writer);
+        var sql = Source("Db/SqlPurchasePriceWriteSql.cs", "GmcSmeta.Core");
+        Assert.Contains("field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?", sql);
     }
 
     [Fact]

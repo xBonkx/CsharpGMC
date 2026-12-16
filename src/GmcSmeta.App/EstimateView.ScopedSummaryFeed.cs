@@ -36,7 +36,7 @@ public partial class EstimateView
                 summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), fields, token,
                 expectedEpoch: cursor.ProtocolEpoch, maxRows: EstimateDragPlan.MaxPositions)
             : null;
-        // This narrow projection is opt-in. Track native work_cost only for
+        // This narrow projection is opt-in. Track native work_cost and work_sell only for
         // standalone supplier groups, and only from this owned display Snapshot.
         if (!locked && suppliers is { Count: > 0 } && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
         {
@@ -48,14 +48,14 @@ public partial class EstimateView
                 .Take(SqlNoteWriteBaseline.MaxRefreshPositions + 1).ToArray();
             if (keys.Length > 0 && keys.Length <= SqlNoteWriteBaseline.MaxRefreshPositions)
             {
-                var native = SqlPlainPositionRead.ReadSummarySupplierWorkCosts(conn, tx, keys, token,
+                var native = SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx, keys, token,
                     new SqlFeedProjectionBudget(), allowIneligible: true);
                 if (native.Any(row => row.ProtocolEpoch != cursor.ProtocolEpoch))
                     throw new SqlWriteDependencyException("Summary supplier numeric epoch changed.");
                 numbers ??= new(new Dictionary<long, SqlNoteWriteBaseline>(),
                     new Dictionary<(long, string), SqlScopedNumericCell>(), new Dictionary<(long, string), SqlNoteWriteBaseline>());
                 numbers = numbers with { Numbers = numbers.Numbers.Concat(native.Select(row =>
-                    KeyValuePair.Create((row.PositionId, "work_cost"), SqlScopedNumericCell.From(row))))
+                    KeyValuePair.Create((row.PositionId, SqlPositionNumericPolicy.Column(row.Field)), SqlScopedNumericCell.From(row))))
                     .ToDictionary(pair => pair.Key, pair => pair.Value) };
             }
         }

@@ -950,10 +950,10 @@ public partial class EstimateView
         originals.Numbers.TryGetValue((id, field), out var number) &&
         number.Identity.ProtocolEpoch == summary.ProtocolEpoch;
 
-    private IReadOnlyDictionary<long, SqlCostGroupOriginal.SummarySupplierMember>? ScopedSummarySupplierWorkCostMembers(
+    private IReadOnlyDictionary<long, SqlCostGroupOriginal.SummarySupplierMember>? ScopedSummarySupplierWorkMembers(
         SummaryRow row, string column, ScopedCells originals)
     {
-        if (column != "w_ucost" || _summaryMode != "sup" || row.Kind != "system" ||
+        if (column is not ("w_ucost" or "w_usell") || _summaryMode != "sup" || row.Kind != "system" ||
             row.SupplierGroupKey is not { Length: > 0 } supplier || _scopedSummarySuppliers is not { } native)
             return null;
         var entries = SummaryRecs.Where(entry => string.Equals(entry.Supplier, supplier, StringComparison.Ordinal))
@@ -962,7 +962,7 @@ public partial class EstimateView
         var full = new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>(entries.Length);
         foreach (var entry in entries)
         {
-            if (entry.Fact || entry.Kids || !originals.Numbers.TryGetValue((entry.Id, "work_cost"), out var number) ||
+            if (entry.Fact || entry.Kids || !originals.Numbers.TryGetValue((entry.Id, ScopedSummaryNumericField(column)!), out var number) ||
                 !native.TryGetValue(entry.Id, out var witness) || witness.SupplierId is not long supplierId ||
                 !string.Equals(witness.SupplierName, supplier, StringComparison.Ordinal) ||
                 witness.SystemId != number.Identity.SystemId || witness.ObjectId != number.Identity.ObjectId ||
@@ -989,8 +989,8 @@ public partial class EstimateView
                 (column != "markup" || ScopedSummaryHasNumber(id, "work_cost", summary, originals)))) return false;
         // Supplier-backed originals belong only to the scoped supplier group.
         if (row.SupplierGroupKey is { Length: > 0 })
-            return !estimate.Locked && ScopedSummarySupplierWorkCostMembers(row, column, originals) is not null;
-        if (column == "w_ucost" && _scopedSummarySuppliers is { } suppliers &&
+            return !estimate.Locked && ScopedSummarySupplierWorkMembers(row, column, originals) is not null;
+        if (column is ("w_ucost" or "w_usell" or "markup") && _scopedSummarySuppliers is { } suppliers &&
             row.MemberIds.Any(suppliers.ContainsKey)) return false;
         // A merged row, even a singleton in "same" mode, represents a selector.
         // A filtered selector writes only displayed IDs, with separate evidence
@@ -1018,7 +1018,7 @@ public partial class EstimateView
             throw new SqlWriteDependencyException("Недоступны точные исходные данные сводной S-01.");
         var rows = row.MemberIds.Select(id => originals.Numbers[(id, field)]).ToArray();
         var operation = Guid.NewGuid();
-        var supplierMembers = ScopedSummarySupplierWorkCostMembers(row, column, originals);
+        var supplierMembers = ScopedSummarySupplierWorkMembers(row, column, originals);
         SqlCostGroupOriginal? group = supplierMembers is not null
             ? SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(rows, row.SupplierGroupKey!, supplierMembers)
             : row.Kind == "system"
@@ -1636,6 +1636,7 @@ public partial class EstimateView
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             ids.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
             ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count ||
+            (_scopedSummarySuppliers is { } suppliers && ids.Any(suppliers.ContainsKey)) ||
             !ids.All(id => ScopedSummaryHasNumber(id, "work_sell", cursor, originals) &&
                 ScopedSummaryHasNumber(id, "work_cost", cursor, originals))) return false;
         return new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds());

@@ -54,10 +54,10 @@ internal static class SqlPurchasePriceWriteSql
             throw new ArgumentException("Exact homogeneous markup cost evidence required.");
         if (terminalGroup is not null && (!logicalKey ||
             !markup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
-            !(field == SqlPositionNumericField.WorkCost && terminalGroup.IsOwnedSummarySupplierWorkCost)))
+            !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
         if (recordTerminalGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
-            !(field == SqlPositionNumericField.WorkCost && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
+            !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
             throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
             "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";
