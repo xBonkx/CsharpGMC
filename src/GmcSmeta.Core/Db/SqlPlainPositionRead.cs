@@ -560,8 +560,9 @@ internal static class SqlPlainPositionRead
                 (SqlProcurementFieldPolicy.CompanionColumn(field) is string companion ? "pr.[" + companion + "]" : "CAST(NULL AS nvarchar(16))") +
                 (field == SqlProcurementField.Supplier ? ",(SELECT s.name FROM dbo.suppliers s WHERE s.id=pr.supplier_id)" :
                     schema32Fixture ? ",CAST(NULL AS nvarchar(255))" : "") +
-                (schema32Fixture ? ProcurementOwnerColumns + ProcurementBaseColumns : ""))
-            .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
+                (schema32Fixture ? ProcurementOwnerColumns + ProcurementBaseColumns : "") +
+                (materialSupplier ? ",c.locked,c.locked_by,c.locked_at" : ""))
+            .Replace("{{lockPredicate}}", materialSupplier ? "AND ISNULL(p.out_of_kp,0)=0" : "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         return ReadCore(conn, tx, targets, template, project, null);
     }
 
@@ -648,7 +649,10 @@ internal static class SqlPlainPositionRead
     private static readonly string OwnedProcurementTemplate = BuildOwnedProcurementTemplate(PlainPositionEligibility);
     // Supplier clear is scalar metadata. Reuse the ordinary direct-child/root
     // ownership predicate, preserving the existing absence and legal guards.
-    private static readonly string OwnedMaterialSupplierTemplate = BuildOwnedProcurementTemplate(EstimateColorPositionEligibility);
+    // Supplier (unlike assignment/other fields) is cleared on signed documents;
+    // the original carries exact locked/locked_by/locked_at evidence.
+    private static readonly string OwnedMaterialSupplierTemplate = BuildOwnedProcurementTemplate(EstimateColorPositionEligibility)
+        .Replace("AND c.locked=0 AND p.stage_src IS NULL", "AND c.locked IN (0,1) AND p.stage_src IS NULL", StringComparison.Ordinal);
     // Same owned supplier eligibility without an existing procurement row.
     // The LEFT JOIN plus pr.id IS NULL proves absence without inserting a row.
     private static readonly string OwnedMaterialSupplierAbsenceTemplate = OwnedMaterialSupplierTemplate
@@ -683,10 +687,10 @@ internal static class SqlPlainPositionRead
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         var template = OwnedMaterialSupplierAbsenceTemplate
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))", StringComparison.Ordinal)
-            .Replace("{{extra}}", projectFirstAssignment
-                ? ",p.parent_id,CASE WHEN 1=1 " + MaterialSupplierCreateOwner + " THEN c.form ELSE NULL END"
-                : ",p.parent_id", StringComparison.Ordinal)
-            .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
+            .Replace("{{extra}}", ",p.parent_id," + (projectFirstAssignment
+                ? "CASE WHEN 1=1 " + MaterialSupplierCreateOwner + " THEN c.form ELSE NULL END"
+                : "CAST(NULL AS nvarchar(32))") + ",c.locked,c.locked_by,c.locked_at", StringComparison.Ordinal)
+            .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
         return ReadCore(conn, tx, positions.Select(id => (contractId, id)).ToArray(), template,
             (reader, contract, position) =>
             {
@@ -696,7 +700,10 @@ internal static class SqlPlainPositionRead
                 return new SqlMaterialSupplierAbsence(contract, position, reader.GetGuid(0),
                     SqlInteger.ReadInt64(reader, 1), SqlInteger.ReadInt64(reader, 2),
                     reader.IsDBNull(11) ? null : SqlInteger.ReadInt64(reader, 11),
-                    reader.GetString(3), reader.GetString(4))
+                    reader.GetString(3), reader.GetString(4),
+                    !reader.IsDBNull(13) && SqlFlag.Read(reader, 13),
+                    reader.IsDBNull(14) ? null : reader.GetString(14),
+                    reader.IsDBNull(15) ? null : reader.GetDateTime(15))
                     { OrdinaryRootForm = !projectFirstAssignment || reader.IsDBNull(12) ? null : reader.GetString(12) };
             }, null, token, allowIneligible: true);
     }
@@ -746,8 +753,8 @@ internal static class SqlPlainPositionRead
                 (materialMarkup ? """
                 ,CASE WHEN (admitted.mask & 128)<>0 AND pr.cost_price<>0 THEN p.price END
                 ,CASE WHEN (admitted.mask & 128)<>0 AND pr.cost_price<>0 THEN p.formulas END
-                """ : ""))
-            .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
+                """ : "") + (materialSupplier ? ",c.locked,c.locked_by,c.locked_at" : ""))
+            .Replace("{{lockPredicate}}", materialSupplier ? "AND ISNULL(p.out_of_kp,0)=0" : "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         if (materialInvoiceFact) template = WithScopedMaterialInvoiceFactMask(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token, allowIneligible);

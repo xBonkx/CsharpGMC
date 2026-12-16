@@ -61,24 +61,66 @@ internal static class SqlSchema32AbsentSupplierChecks
                 position = SqlInteger.ReadInt64(reader, 1);
                 Check(!reader.Read(), "Ambiguous absent material supplier fixture.");
             }
-            using var material = new SqlCommand("""
+            var ids = new List<long>();
+            long materialDoc = 0;
+            using (var material = new SqlCommand("""
                 SELECT c.id,p.id FROM dbo.contracts c JOIN dbo.systems sy ON sy.contract_id=c.id
                 JOIN dbo.positions p ON p.system_id=sy.id
                 WHERE c.name=N'S1 material clear KP' ORDER BY p.id;
-                """, conn, tx);
-            using var materials = material.ExecuteReader();
-            var ids = new List<long>();
-            long materialDoc = 0;
-            while (materials.Read())
+                """, conn, tx))
+            using (var materials = material.ExecuteReader())
             {
-                var doc = SqlInteger.ReadInt64(materials, 0);
-                Check(materialDoc == 0 || materialDoc == doc, "Material clear fixture has multiple owners.");
-                materialDoc = doc;
-                ids.Add(SqlInteger.ReadInt64(materials, 1));
+                while (materials.Read())
+                {
+                    var doc = SqlInteger.ReadInt64(materials, 0);
+                    Check(materialDoc == 0 || materialDoc == doc, "Material clear fixture has multiple owners.");
+                    materialDoc = doc;
+                    ids.Add(SqlInteger.ReadInt64(materials, 1));
+                }
             }
             Check(ids.Count == 3, "Missing material clear root/component fixture.");
+            long lockedDoc = 0, lockedAbsent = 0;
+            var lockedIds = new List<long>();
+            using (var locked = new SqlCommand("""
+                SELECT c.id,p.id,p.name FROM dbo.contracts c JOIN dbo.systems sy ON sy.contract_id=c.id
+                JOIN dbo.positions p ON p.system_id=sy.id
+                WHERE c.name=N'S1 locked material clear KP' ORDER BY p.id;
+                """, conn, tx))
+            using (var reader = locked.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    lockedDoc = SqlInteger.ReadInt64(reader, 0);
+                    var id = SqlInteger.ReadInt64(reader, 1);
+                    if (reader.GetString(2) == "S1 locked absent material clear") lockedAbsent = id;
+                    else lockedIds.Add(id);
+                }
+            }
+            Check(lockedDoc > 0 && lockedIds.Count == 3 && lockedAbsent > 0,
+                "Missing locked material supplier fixture.");
+            long lockedLegalDoc = 0, lockedLegalRoot = 0, lockedLegalComponent = 0;
+            using (var lockedLegal = new SqlCommand("""
+                SELECT c.id,p.id,p.name FROM dbo.contracts c JOIN dbo.systems sy ON sy.contract_id=c.id
+                JOIN dbo.positions p ON p.system_id=sy.id
+                WHERE c.name=N'S1 locked procurement main' ORDER BY p.id;
+                """, conn, tx))
+            using (var reader = lockedLegal.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    lockedLegalDoc = SqlInteger.ReadInt64(reader, 0);
+                    var id = SqlInteger.ReadInt64(reader, 1);
+                    if (reader.GetString(2) == "Locked procurement legal component") lockedLegalComponent = id;
+                    else lockedLegalRoot = id;
+                }
+            }
+            Check(lockedLegalDoc > 0 && lockedLegalRoot > 0 && lockedLegalComponent > 0,
+                "Missing locked legal material supplier fixture.");
             return (Document: checked((int)document), Position: position,
-                MaterialDocument: checked((int)materialDoc), MaterialIds: ids.ToArray());
+                MaterialDocument: checked((int)materialDoc), MaterialIds: ids.ToArray(),
+                LockedDocument: checked((int)lockedDoc), LockedIds: lockedIds.ToArray(), LockedAbsent: lockedAbsent,
+                LockedLegalDocument: checked((int)lockedLegalDoc), LockedLegalRoot: lockedLegalRoot,
+                LockedLegalComponent: lockedLegalComponent);
         }, default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
 
         var materialBefore = MaterialSuppliers(fixture.MaterialDocument, fixture.MaterialIds);
@@ -87,9 +129,12 @@ internal static class SqlSchema32AbsentSupplierChecks
         Check(materialBefore.Length == 3 && materialRoots.Length == 2 &&
             materialRoots.Any(o => o.PositionId == materialChild.NativeParentId) &&
             materialBefore.All(o => Equals(o.Value.Value, choice.Id)), "Material supplier fixture lost exact ownership.");
-        SqlProcurementFieldCommand ClearMaterials(SqlProcurementFieldOriginal[] originals, Guid owner, bool group) =>
-            SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce, originals, Guid.NewGuid(), owner, null,
-                Guid.NewGuid(), group ? new[] { ("S1 clear material", "шт") } : []);
+        SqlProcurementFieldCommand ClearMaterials(SqlProcurementFieldOriginal[] originals, Guid owner, bool group)
+        {
+            var root = group ? originals.First(o => o.NativeParentId is null) : null;
+            return SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce, originals, Guid.NewGuid(), owner, null,
+                Guid.NewGuid(), root is null ? [] : new[] { ((string)root.Identity.Name.Value!, (string)root.Identity.Unit.Value!) });
+        }
 
         long Counter(SqlConnection conn, SqlTransaction tx, string sql)
         {
@@ -178,6 +223,106 @@ internal static class SqlSchema32AbsentSupplierChecks
         Check(MaterialSuppliers(fixture.MaterialDocument, [materialRoots[0].PositionId]).Single().SameEvidence(nullRootTarget),
             "Concurrent-supplier check did not restore the original root.");
         Pass("s1_schema32_material_supplier_absent_clear_noop_and_peer_protection");
+
+        // A supplier-keyed root group plus an explicit component share one
+        // atomic clear; the component stays outside the root transition proof.
+        var mixedTransition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(materialRoots,
+            materialRoots.Select(o => o.PositionId).ToHashSet(), null);
+        var mixedClear = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce, materialBefore,
+            Guid.NewGuid(), session, null, Guid.NewGuid(), [], mixedTransition);
+        var mixedAck = Save(mixedClear);
+        Check(MaterialSuppliers(fixture.MaterialDocument, fixture.MaterialIds).All(o => o.Value.Value is null),
+            "Mixed group/component clear did not clear every selected row.");
+        Save(mixedClear.CreateInverse(session, mixedAck, Guid.NewGuid()));
+        Check(materialBefore.All(o => o.SameEvidence(MaterialSuppliers(fixture.MaterialDocument, [o.PositionId]).Single())),
+            "Mixed group/component clear inverse lost exact native evidence.");
+        Pass("s1_schema32_material_supplier_mixed_group_component_clear");
+
+        // Signed/locked documents keep the legacy supplier-clear capability.
+        // The owned route proves the exact native lock/locked_by/locked_at
+        // lifecycle and never permits assignment on a locked document.
+        var lockedBy = "S1 signer";
+        var lockedAt = new DateTime(2026, 12, 16, 10, 0, 0);
+        var lockedBefore = MaterialSuppliers(fixture.LockedDocument, fixture.LockedIds);
+        Check(lockedBefore.Length == 3 && lockedBefore.All(o => o.DocumentLocked &&
+            o.DocumentLockedBy == lockedBy && o.DocumentLockedAt == lockedAt),
+            "Locked supplier original lost exact signature lifecycle evidence.");
+        var lockedRoot = lockedBefore.First(o => o.NativeParentId is null);
+        var lockedChild = lockedBefore.Single(o => o.NativeParentId is not null);
+        var lockedRootClear = ClearMaterials([lockedRoot], session, false);
+        var lockedRootAck = Save(lockedRootClear);
+        var lockedRootAfter = MaterialSuppliers(fixture.LockedDocument, [lockedRoot.PositionId]).Single();
+        Check(lockedRootAfter.Value.Value is null && lockedRootAfter.DocumentLocked &&
+            lockedRootAfter.DocumentLockedBy == lockedBy && lockedRootAfter.DocumentLockedAt == lockedAt &&
+            Equals(lockedRootAfter.Companion, lockedRoot.Companion),
+            "Locked root clear lost NULL, source or signature lifecycle.");
+        Save(lockedRootClear.CreateInverse(session, lockedRootAck, Guid.NewGuid()));
+        Check(lockedRoot.SameEvidence(MaterialSuppliers(fixture.LockedDocument, [lockedRoot.PositionId]).Single()),
+            "Locked root clear inverse lost exact native evidence.");
+        var lockedChildClear = ClearMaterials([lockedChild], session, false);
+        var lockedChildAck = Save(lockedChildClear);
+        Check(MaterialSuppliers(fixture.LockedDocument, [lockedChild.PositionId]).Single().Value.Value is null,
+            "Locked component clear did not preserve NULL.");
+        Save(lockedChildClear.CreateInverse(session, lockedChildAck, Guid.NewGuid()));
+        Check(lockedChild.SameEvidence(MaterialSuppliers(fixture.LockedDocument, [lockedChild.PositionId]).Single()),
+            "Locked component clear inverse lost exact native evidence.");
+        var lockedRoots = lockedBefore.Where(o => o.NativeParentId is null).ToArray();
+        var lockedGroupClear = ClearMaterials(lockedRoots, session, true);
+        var lockedGroupAck = Save(lockedGroupClear);
+        Check(MaterialSuppliers(fixture.LockedDocument, lockedRoots.Select(o => o.PositionId).ToArray())
+            .All(o => o.Value.Value is null && o.DocumentLocked),
+            "Locked group clear did not preserve NULL or signature lifecycle.");
+        Save(lockedGroupClear.CreateInverse(session, lockedGroupAck, Guid.NewGuid()));
+        Check(lockedRoots.All(o => o.SameEvidence(MaterialSuppliers(fixture.LockedDocument, [o.PositionId]).Single())),
+            "Locked group clear inverse lost exact native evidence.");
+        var lockedTransition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(lockedRoots,
+            lockedRoots.Select(o => o.PositionId).ToHashSet(), null);
+        var lockedMixedClear = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce, lockedBefore,
+            Guid.NewGuid(), session, null, Guid.NewGuid(), [], lockedTransition);
+        var lockedMixedAck = Save(lockedMixedClear);
+        Check(MaterialSuppliers(fixture.LockedDocument, fixture.LockedIds).All(o => o.Value.Value is null),
+            "Locked mixed group/component clear did not clear every selected row.");
+        Save(lockedMixedClear.CreateInverse(session, lockedMixedAck, Guid.NewGuid()));
+        Check(lockedBefore.All(o => o.SameEvidence(MaterialSuppliers(fixture.LockedDocument, [o.PositionId]).Single())),
+            "Locked mixed group/component clear inverse lost exact native evidence.");
+        Refuse<SqlWriteDependencyException>(() => SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
+            [lockedRoot], Guid.NewGuid(), session, choice, Guid.NewGuid(), []));
+        var lockedAbsent = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            var captured = SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(conn, tx,
+                fixture.LockedDocument, [fixture.LockedAbsent], ct);
+            Check(captured.Count == 1 && captured[0].Locked && captured[0].LockedBy == lockedBy &&
+                captured[0].LockedAt == lockedAt, "Locked absent supplier proof lost signature lifecycle.");
+            SqlProcurementFieldOriginal.RequireUnchangedAbsentMaterialSupplier(conn, tx, fixture.LockedDocument,
+                [], captured, ct);
+            return captured[0];
+        }, default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        Check(lockedAbsent.Locked && lockedAbsent.LockedBy == lockedBy && lockedAbsent.LockedAt == lockedAt,
+            "Locked absent no-op changed signature lifecycle.");
+        var lockedLegalBefore = MaterialSuppliers(fixture.LockedLegalDocument,
+            [fixture.LockedLegalRoot, fixture.LockedLegalComponent]);
+        Check(lockedLegalBefore.Length == 2 && lockedLegalBefore.All(o => o.DocumentLocked &&
+            o.DocumentLockedBy == lockedBy && o.DocumentLockedAt == lockedAt && o.LegalOwner is not null),
+            "Locked legal supplier original lost exact signature or legal ownership.");
+        var lockedLegalRootOriginal = lockedLegalBefore.Single(o => o.NativeParentId is null);
+        var lockedLegalComponentOriginal = lockedLegalBefore.Single(o => o.NativeParentId is not null);
+        var lockedLegalClear = ClearMaterials([lockedLegalComponentOriginal], session, false);
+        var lockedLegalAck = Save(lockedLegalClear);
+        Check(MaterialSuppliers(fixture.LockedLegalDocument, [fixture.LockedLegalComponent]).Single()
+            .Value.Value is null, "Locked legal component clear did not preserve NULL.");
+        Save(lockedLegalClear.CreateInverse(session, lockedLegalAck, Guid.NewGuid()));
+        Check(lockedLegalComponentOriginal.SameEvidence(MaterialSuppliers(fixture.LockedLegalDocument,
+            [fixture.LockedLegalComponent]).Single()), "Locked legal component inverse lost exact evidence.");
+        var lockedLegalRootClear = ClearMaterials([lockedLegalRootOriginal], session, false);
+        var lockedLegalRootAck = Save(lockedLegalRootClear);
+        Check(MaterialSuppliers(fixture.LockedLegalDocument, [fixture.LockedLegalRoot]).Single()
+            .Value.Value is null, "Locked legal root clear did not preserve NULL.");
+        Save(lockedLegalRootClear.CreateInverse(session, lockedLegalRootAck, Guid.NewGuid()));
+        Check(lockedLegalRootOriginal.SameEvidence(MaterialSuppliers(fixture.LockedLegalDocument,
+            [fixture.LockedLegalRoot]).Single()), "Locked legal root inverse lost exact evidence.");
+        Refuse<SqlWriteDependencyException>(() => SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
+            [lockedLegalRootOriginal], Guid.NewGuid(), session, choice, Guid.NewGuid(), []));
+        Pass("s1_schema32_material_supplier_locked_clear_lifecycle_and_no_assignment");
         return outcomes.ToArray();
     }
 }

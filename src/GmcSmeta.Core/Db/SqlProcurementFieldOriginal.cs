@@ -6,7 +6,8 @@ namespace GmcSmeta.Core.Db;
 /// <summary>Exact displayed absence of a material supplier procurement row.
 /// The position identity belongs to the same owned snapshot that omitted the row.</summary>
 internal sealed record SqlMaterialSupplierAbsence(long ContractId, long PositionId, Guid ProtocolEpoch,
-    long SystemId, long ObjectId, long? ParentId, string Name, string Unit)
+    long SystemId, long ObjectId, long? ParentId, string Name, string Unit,
+    bool Locked, string? LockedBy, DateTime? LockedAt)
 {
     internal string? OrdinaryRootForm { get; init; }
 }
@@ -19,8 +20,12 @@ public sealed class SqlProcurementFieldOriginal
     internal SqlSectionIdentity? LegalOwner { get; }
     internal long? NativeParentId { get; }
     internal bool? LegalOutOfKp { get; }
+    internal bool DocumentLocked { get; }
+    internal string? DocumentLockedBy { get; }
+    internal DateTime? DocumentLockedAt { get; }
     internal sealed record BaseEvidence(string Kind, long? AgreementId, long? CompanyId);
     internal BaseEvidence? LegalBase { get; }
+    private readonly bool materialSupplier;
     public long PositionId => Identity.PositionId;
     public long ContractId => Identity.ContractId;
     public Guid ProtocolEpoch => Identity.ProtocolEpoch;
@@ -47,7 +52,9 @@ public sealed class SqlProcurementFieldOriginal
         Field == other.Field && ProcurementId == other.ProcurementId &&
         SqlPlainPositionRead.SameIdentity(Identity, other.Identity) &&
         Equals(LegalOwner, other.LegalOwner) && Equals(LegalBase, other.LegalBase) &&
-        NativeParentId == other.NativeParentId && LegalOutOfKp == other.LegalOutOfKp;
+        NativeParentId == other.NativeParentId && LegalOutOfKp == other.LegalOutOfKp &&
+        DocumentLocked == other.DocumentLocked && DocumentLockedBy == other.DocumentLockedBy &&
+        DocumentLockedAt == other.DocumentLockedAt;
 
     internal bool SameEvidence(SqlProcurementFieldOriginal other) =>
         SameOwnership(other) && Value.Equals(other.Value) && Equals(Companion, other.Companion) &&
@@ -56,7 +63,8 @@ public sealed class SqlProcurementFieldOriginal
     internal SqlProcurementFieldOriginal(SqlNoteWriteBaseline identity, long procurementId,
         SqlProcurementField field, SqlWriteValue value, SqlWriteValue? companion, string? supplierName = null,
         SqlSectionIdentity? legalOwner = null, long? nativeParentId = null, bool? legalOutOfKp = null,
-        BaseEvidence? legalBase = null, bool materialSupplier = false)
+        BaseEvidence? legalBase = null, bool materialSupplier = false,
+        bool documentLocked = false, string? documentLockedBy = null, DateTime? documentLockedAt = null)
     {
         if (materialSupplier && (!identity.Schema32Fixture || field != SqlProcurementField.Supplier) ||
             legalOwner is null && (nativeParentId is not null && !materialSupplier || legalOutOfKp is not null) ||
@@ -65,12 +73,16 @@ public sealed class SqlProcurementFieldOriginal
             throw new InvalidDataException("Invalid legal procurement row ownership.");
         if (legalOwner is not null && (!identity.Schema32Fixture || legalOwner.ContractId != identity.ContractId ||
             legalOwner.ObjectId != identity.ObjectId || legalOwner.ProtocolEpoch != identity.ProtocolEpoch ||
-            legalOwner.Locked || legalOwner.Kind is not ("main" or "dop") ||
+            legalOwner.Locked && (!materialSupplier || !documentLocked) ||
+            materialSupplier && legalOwner.Locked != documentLocked ||
+            legalOwner.Kind is not ("main" or "dop") ||
             legalBase is not null && (legalBase.Kind is not ("main" or "kp") ||
                 legalBase.AgreementId != legalOwner.AgreementId &&
                 !(legalBase.Kind == "kp" && legalBase.AgreementId is null))))
             throw new InvalidDataException("Invalid legal procurement ownership.");
         LegalOwner = legalOwner; NativeParentId = nativeParentId; LegalOutOfKp = legalOutOfKp; LegalBase = legalBase;
+        DocumentLocked = documentLocked; DocumentLockedBy = documentLockedBy; DocumentLockedAt = documentLockedAt;
+        this.materialSupplier = materialSupplier;
         if (SqlProcurementFieldPolicy.IsScreenDetail(field) && !identity.Schema32Fixture)
             throw new InvalidDataException("Details require owned procurement admission.");
         if (procurementId <= 0) throw new InvalidDataException("Missing procurement identity.");
@@ -152,15 +164,20 @@ public sealed class SqlProcurementFieldOriginal
                 if (SqlProcurementFieldPolicy.Storage(field).Type == SqlDbType.NVarChar) budget.Charge(reader, 12);
                 if (SqlProcurementFieldPolicy.HasCompanion(field)) budget.Charge(reader, 13);
                 if (field == SqlProcurementField.Supplier) budget.Charge(reader, 14);
+                if (materialSupplier) budget.Charge(reader, 29);
             }
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
-            var owner = schema32Fixture ? ReadLegalOwner(reader, identity, 15, budget) : null;
+            var documentLocked = materialSupplier && !reader.IsDBNull(28) && SqlFlag.Read(reader, 28);
+            var documentLockedBy = materialSupplier && !reader.IsDBNull(29) ? reader.GetString(29) : null;
+            DateTime? documentLockedAt = materialSupplier && !reader.IsDBNull(30) ? reader.GetDateTime(30) : null;
+            var owner = schema32Fixture ? ReadLegalOwner(reader, identity, 15, budget, documentLocked) : null;
             var (parent, outside) = ReadNativePosition(reader, 23, owner, materialSupplier);
             var baseOwner = ReadLegalBase(reader, 25, owner, budget);
             return new(identity, SqlInteger.ReadInt64(reader, 11),
                 field, SqlWriteValue.From(reader.IsDBNull(12) ? null : reader.GetValue(12)),
                 SqlProcurementFieldPolicy.HasCompanion(field) ? SqlWriteValue.From(reader.GetString(13)) : null,
-                field == SqlProcurementField.Supplier && !reader.IsDBNull(14) ? reader.GetString(14) : null, owner, parent, outside, baseOwner, materialSupplier);
+                field == SqlProcurementField.Supplier && !reader.IsDBNull(14) ? reader.GetString(14) : null, owner, parent, outside, baseOwner, materialSupplier,
+                documentLocked, documentLockedBy, documentLockedAt);
         }
         IReadOnlyList<SqlProcurementFieldOriginal> ReadBatch(IReadOnlyList<(long ContractId, long PositionId)> batch) =>
             SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, batch, field, Project, schema32Fixture, materialSupplier);
@@ -232,7 +249,7 @@ public sealed class SqlProcurementFieldOriginal
     // Reuse the already shared document identity/dependency/lock type, not
     // the structural writer's eligibility or its exclusive document lock.
     internal static SqlSectionIdentity? ReadLegalOwner(SqlDataReader reader, SqlNoteWriteBaseline identity,
-        int offset, SqlFeedProjectionBudget? budget)
+        int offset, SqlFeedProjectionBudget? budget, bool documentLocked = false)
     {
         var kind = reader.GetString(offset);
         if (kind == "kp") return null;
@@ -244,7 +261,7 @@ public sealed class SqlProcurementFieldOriginal
             return reader.IsDBNull(offset+i) ? null : reader.GetString(offset+i);
         }
         var owner = new SqlSectionIdentity(identity.ContractId, identity.ObjectId, identity.ProtocolEpoch,
-            (string)identity.Form.Value!, kind, Id(1), Id(2), Id(3), Text(4)!, Text(5), Text(6), Text(7), false, true);
+            (string)identity.Form.Value!, kind, Id(1), Id(2), Id(3), Text(4)!, Text(5), Text(6), Text(7), documentLocked, true);
         if (owner.AgreementId is null || owner.AgreementVersion is null ||
             owner.AnnexNumber is null || owner.Number is null ||
             kind == "main" && owner.BaseContractId is not null ||
@@ -275,7 +292,8 @@ public sealed class SqlProcurementFieldOriginal
     internal IEnumerable<SqlWriteExpectation> Dependencies()
     {
         foreach (var dependency in Identity.Dependencies())
-            if ((LegalOwner is null || dependency.Target.Entity is not (SqlWriteEntity.Contract or SqlWriteEntity.Object)) &&
+            if (!(materialSupplier && dependency.Target == new SqlWriteTarget(SqlWriteEntity.Contract, ContractId, "locked")) &&
+                (LegalOwner is null || dependency.Target.Entity is not (SqlWriteEntity.Contract or SqlWriteEntity.Object)) &&
                 (LegalOwner is null && NativeParentId is null ||
                  !(dependency.Target.Entity == SqlWriteEntity.Position && dependency.Target.Field == "parent_id")))
                 yield return dependency;
@@ -293,7 +311,14 @@ public sealed class SqlProcurementFieldOriginal
                 yield return new(new(SqlWriteEntity.Contract, baseId, "kind"), SqlWriteValue.From(baseOwner.Kind));
                 yield return new(new(SqlWriteEntity.Contract, baseId, "company_id"), SqlWriteValue.From(baseOwner.CompanyId));
             }
-            yield return new(new(SqlWriteEntity.Contract, ContractId, "locked"), SqlWriteValue.From(false));
+            if (!materialSupplier)
+                yield return new(new(SqlWriteEntity.Contract, ContractId, "locked"), SqlWriteValue.From(false));
+        }
+        if (materialSupplier)
+        {
+            yield return new(new(SqlWriteEntity.Contract, ContractId, "locked"), SqlWriteValue.From(DocumentLocked));
+            yield return new(new(SqlWriteEntity.Contract, ContractId, "locked_by"), SqlWriteValue.From(DocumentLockedBy));
+            yield return new(new(SqlWriteEntity.Contract, ContractId, "locked_at"), SqlWriteValue.From(DocumentLockedAt));
         }
         if (LegalOwner is not null || NativeParentId is not null)
             yield return new(new(SqlWriteEntity.Position, PositionId, "parent_id"), SqlWriteValue.From(NativeParentId));
@@ -305,5 +330,6 @@ public sealed class SqlProcurementFieldOriginal
 
     internal SqlProcurementFieldOriginal WithConfirmed(SqlWriteValue value, SqlWriteValue? companion, string? supplierName = null) =>
         new(Identity, ProcurementId, Field, value, companion, supplierName, LegalOwner, NativeParentId, LegalOutOfKp, LegalBase,
-            materialSupplier: LegalOwner is null && NativeParentId is not null);
+            materialSupplier: materialSupplier,
+            documentLocked: DocumentLocked, documentLockedBy: DocumentLockedBy, documentLockedAt: DocumentLockedAt);
 }

@@ -306,6 +306,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         if (supplierAssignment != (field == SqlProcurementField.Supplier) ||
             desiredSupplier is not null && desiredSupplier.ProtocolEpoch != rows[0].ProtocolEpoch)
             throw new ArgumentException("Supplier choice does not match the captured protocol.");
+        if (materialSupplier && desiredSupplier is not null && rows.Any(o => o.DocumentLocked))
+            throw new SqlWriteDependencyException("Подписанный документ: назначение поставщика недоступно, только очистка.");
         var choices = new Dictionary<long, SqlSupplierChoice>();
         void AddChoice(SqlSupplierChoice choice)
         {

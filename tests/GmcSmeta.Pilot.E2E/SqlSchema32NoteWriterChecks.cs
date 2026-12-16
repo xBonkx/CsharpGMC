@@ -316,6 +316,32 @@ internal static class SqlSchema32NoteWriterChecks
                     VALUES(@procSystem,N'Procurement legal extra',1,3,0,2,1);
                 DECLARE @extra bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.procurement(position_id,stage) VALUES(@component,N'plan'),(@extra,N'plan');
+                -- Dedicated signed legal main fixture with a root and component.
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                    archived,form,works_start)
+                    VALUES(N'S1 locked legal object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+                DECLARE @lockedLegalObj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.agreements(object_id,number) VALUES(@lockedLegalObj,N'S1-PROC-LEGAL-LOCKED');
+                DECLARE @lockedAgreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,locked_at,agreement_id,annex_number)
+                    VALUES(@lockedLegalObj,N'main',N'S1 locked procurement main',N'',N'S1-PROC-LEGAL-LOCKED',N'14.12.2026',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',1,N'S1 signer',CONVERT(datetime2(7),'2026-12-16T10:00:00'),@lockedAgreement,N'');
+                DECLARE @lockedLegalMain bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@lockedLegalMain,N'Locked procurement main system',0,N'',N'');
+                DECLARE @lockedLegalSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order])
+                    VALUES(@lockedLegalSys,N'Locked procurement legal equipment',4,10,0,0);
+                DECLARE @lockedLegalRoot bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,qty,price,work_price,[order],parent_id)
+                    VALUES(@lockedLegalSys,N'Locked procurement legal component',1,2,0,1,@lockedLegalRoot);
+                INSERT dbo.procurement(position_id,supplier_id,source,stage)
+                    SELECT p.id,s.id,N'buy',N'plan' FROM dbo.positions p CROSS JOIN dbo.suppliers s
+                    WHERE p.system_id=@lockedLegalSys AND s.name=N'S1 fixture supplier';
+                IF @@ROWCOUNT<>2 THROW 51007,'Missing locked legal procurement fixture',1;
                 """,tx);
             // Dedicated ordinary KP supplier-clear fixture. The two roots
             // and explicit component share a group key but only roots are
@@ -364,6 +390,34 @@ internal static class SqlSchema32NoteWriterChecks
                 DECLARE @absentSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
                 INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order])
                     VALUES(@absentSys,N'S1 absent material clear',N'шт',1,10,0,0);
+                -- Dedicated signed/locked supplier-clear fixture with roots,
+                -- a component and an absent procurement row.
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                    archived,form,works_start)
+                    VALUES(N'S1 locked material supplier object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+                DECLARE @lockedObj bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,locked_at)
+                    VALUES(@lockedObj,N'kp',N'S1 locked material clear KP',N'',N'',N'',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',1,N'S1 signer',CONVERT(datetime2(7),'2026-12-16T10:00:00'));
+                DECLARE @lockedDoc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@lockedDoc,N'S1 locked material clear section',0,N'',N'');
+                DECLARE @lockedSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order])
+                    VALUES(@lockedSys,N'S1 locked clear material',N'шт',1,10,0,0);
+                DECLARE @lockedRoot bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order],parent_id)
+                    VALUES(@lockedSys,N'S1 locked clear material',N'шт',1,2,0,1,@lockedRoot),
+                          (@lockedSys,N'S1 locked clear material',N'шт',1,10,0,2,NULL),
+                          (@lockedSys,N'S1 locked absent material clear',N'шт',1,10,0,3,NULL);
+                INSERT dbo.procurement(position_id,supplier_id,source,stage)
+                    SELECT p.id,s.id,CASE WHEN p.parent_id IS NULL THEN N'buy' ELSE N'shop' END,N'plan'
+                    FROM dbo.positions p CROSS JOIN dbo.suppliers s
+                    WHERE p.system_id=@lockedSys AND p.name=N'S1 locked clear material' AND s.name=N'S1 fixture supplier';
+                IF @@ROWCOUNT<>3 THROW 51007,'Missing exact locked material supplier fixture',1;
                 """,tx);
             // A legal procurement source may have ordinary/rest stage copies.
             // Separate from the unstaged legal financial/act fixtures.

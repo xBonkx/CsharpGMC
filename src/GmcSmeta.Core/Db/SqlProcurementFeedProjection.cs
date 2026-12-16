@@ -116,8 +116,19 @@ internal static class SqlProcurementFeedProjection
                 textBudget.Charge(reader, 32);
                 textBudget.Charge(reader, 33);
             }
+            var lockedOrdinal = (allowIneligible ? 36 : 32) + (schema32Fixture ? 3 : 0) + (materialMarkup is not null ? 2 : 0);
+            var documentLocked = false;
+            string? documentLockedBy = null;
+            DateTime? documentLockedAt = null;
+            if (materialSupplier)
+            {
+                textBudget.Charge(reader, lockedOrdinal + 1);
+                documentLocked = !reader.IsDBNull(lockedOrdinal) && SqlFlag.Read(reader, lockedOrdinal);
+                documentLockedBy = reader.IsDBNull(lockedOrdinal + 1) ? null : reader.GetString(lockedOrdinal + 1);
+                documentLockedAt = reader.IsDBNull(lockedOrdinal + 2) ? null : reader.GetDateTime(lockedOrdinal + 2);
+            }
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
-            var owner = schema32Fixture ? SqlProcurementFieldOriginal.ReadLegalOwner(reader, identity, 22, textBudget) : null;
+            var owner = schema32Fixture ? SqlProcurementFieldOriginal.ReadLegalOwner(reader, identity, 22, textBudget, documentLocked) : null;
             var (parent, outside) = SqlProcurementFieldOriginal.ReadNativePosition(reader, 30, owner, materialSupplier);
             var baseOwner = SqlProcurementFieldOriginal.ReadLegalBase(reader, allowIneligible ? 36 : 32, owner, textBudget);
             SqlWriteValue? stage = null, source = null;
@@ -132,7 +143,8 @@ internal static class SqlProcurementFeedProjection
                 if ((fields & group) != 0)
                     originals.Add(new(identity, id, field, Value(ordinal), companion < 0 ? null : Value(companion),
                         field == SqlProcurementField.Supplier && !reader.IsDBNull(21) ? reader.GetString(21) : null,
-                        owner, parent, outside, baseOwner, materialSupplier && field == SqlProcurementField.Supplier));
+                        owner, parent, outside, baseOwner, materialSupplier && field == SqlProcurementField.Supplier,
+                        documentLocked, documentLockedBy, documentLockedAt));
             // The invoice-fact mask already proves the standalone Materials
             // owner; sale-price/formula are opt-in tail columns of the same row.
             if (materialMarkup is { } markup && (fields & SqlPositionFeedFields.FactCost) != 0 &&

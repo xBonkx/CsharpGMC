@@ -12,7 +12,7 @@ public partial class EstimateView
     private sealed record ScopedMaterialsSupplierBasis(SqlWriteFeedCursor Cursor,
         IReadOnlyDictionary<long, SqlProcurementFieldOriginal> Originals,
         IReadOnlyDictionary<long, SqlMaterialSupplierAbsence> Absent,
-        IReadOnlyList<SqlSupplierChoice>? Directory, ScopedMaterialsInvoiceFactBasis? InvoiceFact)
+        IReadOnlyList<SqlSupplierChoice>? Directory, ScopedMaterialsInvoiceFactBasis? InvoiceFact, bool Locked)
     {
         internal bool CanCreateSupplierRow { get; init; }
     }
@@ -21,7 +21,7 @@ public partial class EstimateView
         SqlConnection conn, SqlTransaction tx, int contract, CostMaterialsData data,
         SqlWriteFeedCursor cursor, IReadOnlySet<string> enabledKinds, CancellationToken token)
     {
-        if (data.Locked || !enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)) return null;
+        if (!enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)) return null;
         var eligible = data.Positions.Where(p => p.NativeProcurementId is > 0 && !p.Work && !p.IsAreaSummary);
         var ids = eligible.Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
         // Keep the existing root route usable if the component-inclusive
@@ -40,7 +40,7 @@ public partial class EstimateView
             absentIds = absentEligible.Where(p => p.ParentId is null).Select(p => p.Id)
                 .Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
         var absentCandidates = absentIds.Length is >= 1 and <= SqlFeedSnapshot.MaxLargeRows ? absentIds : [];
-        const SqlPositionFeedFields fields = SqlPositionFeedFields.Supplier | SqlPositionFeedFields.FactCost;
+        var fields = data.Locked ? SqlPositionFeedFields.Supplier : SqlPositionFeedFields.Supplier | SqlPositionFeedFields.FactCost;
         if (existingIds.Length == 0 && absentCandidates.Length == 0 ||
             !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)) return null;
         try
@@ -50,7 +50,7 @@ public partial class EstimateView
             var invoiceFacts = new Dictionary<long, SqlProcurementFieldOriginal>();
             var absent = new Dictionary<long, SqlMaterialSupplierAbsence>();
             (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget)? markup =
-                !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                !data.Locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 eligible.Any(row => row.ParentId is null && row.Fact is decimal fact && fact != 0m)
                     ? (new(), new()) : null;
             foreach (var batch in existingIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
@@ -83,7 +83,7 @@ public partial class EstimateView
                 absent.Values.Any(item => item.OrdinaryRootForm is not null);
             return new(cursor, originals, absent,
                 originals.Count == 0 && !canCreate ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token),
-                invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts) { MarkupSales = markup?.Sales })
+                invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts) { MarkupSales = markup?.Sales }, data.Locked)
                 { CanCreateSupplierRow = canCreate };
         }
         catch (SqlWriteDependencyException) { return null; }
@@ -149,6 +149,8 @@ public partial class EstimateView
     {
         if (_scopedMaterialsSupplier is not { } basis || !ReferenceEquals(basis.Cursor, _scopedMaterialsCursor))
             throw new SqlWriteDependencyException("Недоступны исходные значения поставщика.");
+        if (basis.Locked && input.Trim().Length != 0)
+            throw new InvalidOperationException("Подписанный документ: назначение поставщика недоступно, только очистка.");
         if (ids.Any(id => !basis.Originals.ContainsKey(id)))
             throw new SqlWriteDependencyException(ids.Any(basis.Absent.ContainsKey)
                 ? "Назначение поставщика строке без закупки недоступно. Используйте очистку."
@@ -177,6 +179,7 @@ public partial class EstimateView
                 basis.Originals[id] is not { NativeParentId: null, LegalOwner: null }))
                 throw new SqlWriteDependencyException("Не подтверждён владелец выбранных отдельных строк.");
             var selectedRows = ids.Select(id => _materialsById[id]).ToArray();
+            var rootTargets = targets.Where(id => _materialsById[id].ParentId is null).ToHashSet();
             foreach (var sourceGroup in selectedRows.GroupBy(row => row.Supplier, StringComparer.Ordinal))
             {
                 var source = sourceGroup.Key;
@@ -202,7 +205,7 @@ public partial class EstimateView
                         throw new SqlWriteDependencyException("Не подтверждены точные исходные строки затронутых групп.");
                     return original;
                 }).ToArray();
-            transition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, targets, choice);
+            transition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, rootTargets, choice);
         }
         IEnumerable<(string Name, string Unit)> keys = transition is null ? groups.Select(group => (group.Name, group.Unit)) : [];
         var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
@@ -245,7 +248,7 @@ public partial class EstimateView
         if (ScopedMaterialsSelection("supplier", ids) is not { } rows) return null;
         // Keep batches containing components on the existing column clear.
         // Independent root groups share one exact transition proof.
-        if (rows.Length != 1 && rows.Any(row => row.IsSub))
+        if (rows.Length != 1 && rows.Any(row => row.IsSub) && _scopedMaterialsSupplier?.Locked != true)
             return null;
         return rows;
     }
@@ -256,7 +259,7 @@ public partial class EstimateView
             ? absent : null;
 
     private static bool ScopedMaterialsSupplierClearOnly(ScopedMaterialsSupplierBasis basis, long[] ids) =>
-        ids.Length == 1 && (basis.Absent.ContainsKey(ids[0]) && ScopedMaterialsSupplierFirstAssignment(basis, ids) is null ||
+        basis.Locked || ids.Length == 1 && (basis.Absent.ContainsKey(ids[0]) && ScopedMaterialsSupplierFirstAssignment(basis, ids) is null ||
             basis.Originals.TryGetValue(ids[0], out var original) &&
             original is { NativeParentId: not null, LegalOwner: not null });
 

@@ -162,7 +162,7 @@ public partial class EstimateView
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
-            (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color")) ||
+            (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color" or "supplier")) ||
             _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
             _materialsSearchDirty || _materialsViewProjection.IsPending ||
             _materialsSearchProjection.IsPending || _materialsProjection.IsPending ||

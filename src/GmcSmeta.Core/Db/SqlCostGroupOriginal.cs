@@ -250,17 +250,18 @@ public sealed class SqlCostGroupOriginal
             long? SupplierId, string Supplier);
         private readonly long contract, owner;
         private readonly Guid epoch;
+        private readonly bool locked;
         private readonly Dictionary<(string Name, string Unit), HashSet<string>> groups;
         private readonly HashSet<string> suppliers;
         private readonly Member[] before, after;
         private readonly HashSet<long> targets;
         internal SqlWriteExpectation Evidence { get; }
 
-        private SupplierTransition(long contract, long owner, Guid epoch,
+        private SupplierTransition(long contract, long owner, Guid epoch, bool locked,
             Dictionary<(string Name, string Unit), HashSet<string>> groups,
             Member[] before, Member[] after, HashSet<long> targets)
         {
-            this.contract = contract; this.owner = owner; this.epoch = epoch; this.groups = groups;
+            this.contract = contract; this.owner = owner; this.epoch = epoch; this.locked = locked; this.groups = groups;
             suppliers = groups.Values.SelectMany(values => values).ToHashSet(StringComparer.Ordinal);
             this.before = before; this.after = after; this.targets = targets;
             // Keep the existing single-key journal evidence shape. The multi-key
@@ -286,7 +287,7 @@ public sealed class SqlCostGroupOriginal
             var first = rows[0];
             var members = ReadMembers(rows);
             return Create(first.ContractId, first.Identity.ObjectId, first.ProtocolEpoch, members, changed, source, desired,
-                allowPartialSource);
+                allowPartialSource, first.DocumentLocked);
         }
 
         private static Member[] ReadMembers(IReadOnlyList<SqlProcurementFieldOriginal> rows)
@@ -310,12 +311,14 @@ public sealed class SqlCostGroupOriginal
             if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
                 throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
             var first = rows[0];
+            if (rows.Any(r => r.DocumentLocked != first.DocumentLocked))
+                throw new SqlWriteDependencyException("Неоднозначное состояние подписи группы поставщиков.");
             return CreateMultiple(first.ContractId, first.Identity.ObjectId, first.ProtocolEpoch,
-                ReadMembers(rows), changed, desired);
+                ReadMembers(rows), changed, desired, first.DocumentLocked);
         }
 
         internal static SupplierTransition CreateMultiple(long contract, long owner, Guid epoch, Member[] rows,
-            IReadOnlySet<long> changed, SqlSupplierChoice? desired)
+            IReadOnlySet<long> changed, SqlSupplierChoice? desired, bool locked = false)
         {
             if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions || changed.Count == 0)
                 throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
@@ -323,11 +326,11 @@ public sealed class SqlCostGroupOriginal
             var groups = rows.Where(r => changed.Contains(r.Id))
                 .GroupBy(r => MaterialsMerge.IdentityKey(r.Name, r.Unit))
                 .ToDictionary(g => g.Key, g => g.Select(r => r.Supplier).Append(target).ToHashSet(StringComparer.Ordinal));
-            return CreateCore(contract, owner, epoch, rows, changed, desired, groups);
+            return CreateCore(contract, owner, epoch, locked, rows, changed, desired, groups);
         }
 
         internal static SupplierTransition Create(long contract, long owner, Guid epoch, Member[] rows,
-            IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired, bool allowPartialSource = false)
+            IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired, bool allowPartialSource = false, bool locked = false)
         {
             if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
                 rows.Any(r => changed.Contains(r.Id) ? r.Supplier != source :
@@ -338,10 +341,10 @@ public sealed class SqlCostGroupOriginal
             {
                 [key] = new([source, desired?.Name ?? ""], StringComparer.Ordinal)
             };
-            return CreateCore(contract, owner, epoch, rows, changed, desired, groups);
+            return CreateCore(contract, owner, epoch, locked, rows, changed, desired, groups);
         }
 
-        private static SupplierTransition CreateCore(long contract, long owner, Guid epoch, Member[] rows,
+        private static SupplierTransition CreateCore(long contract, long owner, Guid epoch, bool locked, Member[] rows,
             IReadOnlySet<long> changed, SqlSupplierChoice? desired,
             Dictionary<(string Name, string Unit), HashSet<string>> groups)
         {
@@ -363,10 +366,10 @@ public sealed class SqlCostGroupOriginal
             var before = rows.OrderBy(r => r.Id).ToArray();
             var after = before.Select(r => changed.Contains(r.Id)
                 ? r with { SupplierId = desired?.Id, Supplier = target } : r).ToArray();
-            return new(contract, owner, epoch, groups, before, after, changed.ToHashSet());
+            return new(contract, owner, epoch, locked, groups, before, after, changed.ToHashSet());
         }
 
-        internal SupplierTransition Reverse() => new(contract, owner, epoch, groups, after, before, targets);
+        internal SupplierTransition Reverse() => new(contract, owner, epoch, locked, groups, after, before, targets);
 
         // The projection and originals must have been read inside the same
         // admitted Snapshot. No separate SQL read can certify published rows.
@@ -374,7 +377,7 @@ public sealed class SqlCostGroupOriginal
             IReadOnlyDictionary<long, SqlProcurementFieldOriginal> originals, Guid protocolEpoch,
             CancellationToken token)
         {
-            if (data.Locked || protocolEpoch != epoch) return false;
+            if (data.Locked != locked || protocolEpoch != epoch) return false;
             var seen = new HashSet<long>();
             var expected = this.after.ToDictionary(member => member.Id);
             foreach (var row in data.Positions)
@@ -400,11 +403,13 @@ public sealed class SqlCostGroupOriginal
 
         internal void RequireTargets(IReadOnlyList<SqlProcurementFieldOriginal> rows, SqlSupplierChoice? desired)
         {
-            if (rows.Count != targets.Count || !targets.SetEquals(rows.Select(r => r.PositionId)) ||
-                rows.Any(r => r.ContractId != contract || r.Identity.ObjectId != owner || r.ProtocolEpoch != epoch ||
-                    !before.Contains(new Member(r.PositionId, r.Identity.SystemId, r.ProcurementId,
-                        r.Identity.Name.Value as string ?? "", r.Identity.Unit.Value as string ?? "",
-                        r.Value.Value is long id ? id : null, r.SupplierName ?? ""))) ||
+            var rootRows = rows.Where(r => r.NativeParentId is null).ToArray();
+            if (rows.Any(r => r.ContractId != contract || r.Identity.ObjectId != owner || r.ProtocolEpoch != epoch ||
+                    r.DocumentLocked != locked) ||
+                rootRows.Length != targets.Count || !targets.SetEquals(rootRows.Select(r => r.PositionId)) ||
+                rootRows.Any(r => !before.Contains(new Member(r.PositionId, r.Identity.SystemId, r.ProcurementId,
+                    r.Identity.Name.Value as string ?? "", r.Identity.Unit.Value as string ?? "",
+                    r.Value.Value is long id ? id : null, r.SupplierName ?? ""))) ||
                 after.Where(r => targets.Contains(r.Id)).Any(r => r.SupplierId != desired?.Id || r.Supplier != (desired?.Name ?? "")))
                 throw new SqlWriteDependencyException("Изменился исходный состав изменения поставщика.");
         }
@@ -431,12 +436,13 @@ public sealed class SqlCostGroupOriginal
                 LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
                 LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id
                 CROSS JOIN dbo.gmc_write_protocol pm
-                WHERE pm.id=1 AND pm.protocol_version=2 AND c.id=@contract AND c.locked=0
+                WHERE pm.id=1 AND pm.protocol_version=2 AND c.id=@contract AND c.locked=@locked
                   AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0
                   AND (sup.name IN ({string.Join(",", parameters)}) OR (@includeUnassigned=1 AND sup.name IS NULL))
                 ORDER BY p.id;
                 """, conn, tx);
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
+            cmd.Parameters.Add("@locked", SqlDbType.Bit).Value = locked;
             cmd.Parameters.Add("@maxBytes", SqlDbType.Int).Value = MaxKeyChars * 2;
             cmd.Parameters.Add("@scanLimit", SqlDbType.Int).Value = MaxScannedRows + 1;
             for (var index = 0; index < candidates.Length; index++)
@@ -500,7 +506,8 @@ public sealed class SqlCostGroupOriginal
         // The displayed group contains roots only. Explicit components have
         // their own native procurement CAS, never membership in a root group.
         var identities = rows.Where(row => row.NativeParentId is null).Select(row => row.Identity).ToArray();
-        var result = FromOwnedMaterialSelection(identities, groups, requiresUnsigned: true);
+        var requiresUnsigned = rows.Any(row => !row.DocumentLocked);
+        var result = FromOwnedMaterialSelection(identities, groups, requiresUnsigned);
         result.RequireOwnedMaterialIdentities(identities);
         return result;
     }

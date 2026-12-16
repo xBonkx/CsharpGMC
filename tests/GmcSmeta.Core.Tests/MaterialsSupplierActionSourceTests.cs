@@ -121,7 +121,8 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("supplierTransition?.RequireCurrent(connection, transaction, after: true", writer);
         Assert.Contains("supplierTransition?.Reverse()", writer);
         Assert.Contains("_materialsTop.Where", owned);
-        Assert.Contains("SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, targets, choice)", owned);
+        Assert.Contains("SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, rootTargets, choice)", owned);
+        Assert.Contains("var rootTargets = targets.Where(id => _materialsById[id].ParentId is null).ToHashSet()", owned);
         Assert.Contains("explicitRoots", owned);
         Assert.Contains("NativeParentId: null, LegalOwner: null", owned);
         Assert.Contains("ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null })", owned);
@@ -135,7 +136,7 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("!Includes(row.Name, row.Unit, row.Supplier)", core);
         Assert.Contains("!Includes(name, unit, supplier)", core);
         Assert.Contains("cmd.Parameters.Add(parameters[index], SqlDbType.NVarChar, MaxKeyChars).Value = candidates[index]", core);
-        Assert.Contains("new(contract, owner, epoch, groups, after, before, targets)", core);
+        Assert.Contains("new(contract, owner, epoch, locked, groups, after, before, targets)", core);
     }
     [Fact]
     public void SupplierSameTransitionUsesThePublishedMaterialsSnapshotNotAnEstimateSideRead()
@@ -372,5 +373,44 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("input.Trim().Length == 0", submit[..noOp]);
         Assert.DoesNotContain("meta.rev", submit);
         Assert.Contains("field == \"supplier\" && input.Trim().Length == 0 && editor.Input.Trim().Length == 0", view);
+    }
+
+    [Fact]
+    public void MaterialSupplierLockedClearUsesExactLifecycleAndRefusesAssignment()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(root!.FullName, Path.Combine(parts)));
+        var plain = Read("src", "GmcSmeta.Core", "Db", "SqlPlainPositionRead.cs");
+        var original = Read("src", "GmcSmeta.Core", "Db", "SqlProcurementFieldOriginal.cs");
+        var projection = Read("src", "GmcSmeta.Core", "Db", "SqlProcurementFeedProjection.cs");
+        var command = Read("src", "GmcSmeta.Core", "Db", "SqlProcurementFieldCommand.cs");
+        var group = Read("src", "GmcSmeta.Core", "Db", "SqlCostGroupOriginal.cs");
+        var supplier = Read("src", "GmcSmeta.App", "EstimateView.Materials.Supplier.cs");
+        var view = Read("src", "GmcSmeta.App", "EstimateView.Materials.cs");
+
+        Assert.Contains("AND c.locked IN (0,1) AND p.stage_src IS NULL", plain);
+        Assert.Contains("materialSupplier ? \"AND ISNULL(p.out_of_kp,0)=0\" : \"AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0\"", plain);
+        Assert.Contains(",c.locked,c.locked_by,c.locked_at", plain);
+        Assert.Contains("bool Locked, string? LockedBy, DateTime? LockedAt", original);
+        Assert.Contains("DocumentLockedBy", original);
+        Assert.Contains("SqlWriteEntity.Contract, ContractId, \"locked_by\"", original);
+        Assert.Contains("SqlWriteEntity.Contract, ContractId, \"locked_at\"", original);
+        Assert.Contains("documentLocked = !reader.IsDBNull(lockedOrdinal) && SqlFlag.Read(reader, lockedOrdinal)", projection);
+        Assert.Contains("materialSupplier && desiredSupplier is not null && rows.Any(o => o.DocumentLocked)", command);
+        Assert.Contains("Подписанный документ: назначение поставщика недоступно, только очистка.", command);
+        Assert.Contains("private readonly bool locked;", group);
+        Assert.Contains("c.locked=@locked", group);
+        Assert.Contains("data.Locked != locked", group);
+        Assert.Contains("var rootRows = rows.Where(r => r.NativeParentId is null).ToArray()", group);
+        Assert.Contains("bool Locked)", supplier);
+        Assert.Contains("basis.Locked || ids.Length == 1", supplier);
+        Assert.Contains("basis.Locked && input.Trim().Length != 0", supplier);
+        Assert.Contains("var fields = data.Locked ? SqlPositionFeedFields.Supplier : SqlPositionFeedFields.Supplier | SqlPositionFeedFields.FactCost", supplier);
+        Assert.Contains("var rootTargets = targets.Where(id => _materialsById[id].ParentId is null).ToHashSet()", supplier);
+        Assert.Contains("_scopedMaterialsSupplier?.Locked != true", supplier);
+        Assert.Contains("\"purchase_price\" or \"cost_note\" or \"cost_color\" or \"supplier\"", view);
     }
 }
