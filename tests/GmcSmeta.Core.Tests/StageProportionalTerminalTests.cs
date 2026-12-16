@@ -210,6 +210,9 @@ public sealed class StageProportionalTerminalTests
         var totals = File.ReadAllText(Path.Combine(db, "SqlTotalsArticleCommand.ParentGroup.cs"));
         Assert.Contains("StageGroup && !StageGroupAllocated && !StageHasTarget && !LegalHasActs", totals);
         Assert.Contains("parentArticlePart: true", totals);
+        Assert.Contains("CreateParentTransportPart", totals);
+        Assert.Contains("part.CreateStageTransportInverse(after.Articles, inverse)", source);
+        Assert.Contains("ParentReceiptValue(current.Articles, c.Target)", source);
         var dispatcher = File.ReadAllText(Path.Combine(db, "SqlStageTargetCommand.cs"));
         Assert.Contains("parentArticlePlan.Apply(conn, tx, intent, recordTerminal)", dispatcher);
         Assert.Contains("parentArticlePlan.ReadReceiptValues(conn, tx, token)", dispatcher);

@@ -2143,26 +2143,41 @@ public partial class EstimateView
                 Customer: original.Value(SqlTotalsArticle.TransportAmount).Value is double sale
                     ? Convert.ToDecimal(sale) : 0m,
                 Note: note.Value as string ?? "");
-            var stageTransport = original.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount) &&
-                _scopedFeedKinds?.Contains(SqlStageTargetCommand.FixtureKind) == true &&
+            var groupKinds = _scopedFeedKinds?.Contains(SqlStageTargetCommand.FixtureKind) == true &&
                 _scopedFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true;
+            var stageTransport = groupKinds && original.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount);
+            var parentTransport = groupKinds && original.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount);
+            var groupTransport = stageTransport || parentTransport;
             var dialog = new CostTransportDialog(current, suppliers, original.Locked.Value is true,
-                original.StageGroup && !stageTransport ? "Сумма клиента определяется денежным расчётом этапов." : null)
+                original.StageGroup && !groupTransport ? "Сумма клиента определяется денежным расчётом этапов." : null)
             { Owner = Window.GetWindow(this) };
             if (dialog.ShowDialog() != true) return;
             input = $"Себестоимость: {dialog.OurCost}; клиенту: {dialog.CustomerAmount}; расчёт: {dialog.CalculationNote}";
             if (!Current()) throw new SqlWriteDependencyException("Контекст транспорта изменился.");
             SqlWritePreparedCommand prepared;
-            if (stageTransport && dialog.CustomerAmount != current.Customer &&
+            if (groupTransport && dialog.CustomerAmount != current.Customer &&
                 !original.Value(SqlTotalsArticle.TransportAmount).Equals(
                     SqlTotalsArticlePolicy.Prepare(SqlTotalsArticle.TransportAmount, dialog.CustomerAmount)))
             {
-                var stage = await SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,
-                    original.LegalOwner!.StageOf!.Value, contract);
-                if (!Current()) throw new SqlWriteDependencyException("Контекст транспорта этапа изменился.");
-                var grouped = SqlStageTargetCommand.CreateTransportOwnedSchema32(nonce, stage, original,
-                    dialog.OurCost, dialog.CustomerAmount, dialog.CalculationNote, suppliers,
-                    Guid.NewGuid(), _scopedSession, Guid.NewGuid(), dialog.PreserveCalculationNote);
+                SqlStageTargetCommand grouped;
+                if (parentTransport)
+                {
+                    var parent = await SqlStageTargetCommand.CaptureOwnedParentMoneyAsync(connection, nonce,
+                        contract, SqlTotalsArticle.TransportAmount);
+                    if (!Current()) throw new SqlWriteDependencyException("Контекст транспорта полного КП изменился.");
+                    grouped = SqlStageTargetCommand.CreateParentTransportOwnedSchema32(nonce, parent, original,
+                        dialog.OurCost, dialog.CustomerAmount, dialog.CalculationNote, suppliers,
+                        Guid.NewGuid(), _scopedSession, Guid.NewGuid(), dialog.PreserveCalculationNote);
+                }
+                else
+                {
+                    var stage = await SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,
+                        original.LegalOwner!.StageOf!.Value, contract);
+                    if (!Current()) throw new SqlWriteDependencyException("Контекст транспорта этапа изменился.");
+                    grouped = SqlStageTargetCommand.CreateTransportOwnedSchema32(nonce, stage, original,
+                        dialog.OurCost, dialog.CustomerAmount, dialog.CalculationNote, suppliers,
+                        Guid.NewGuid(), _scopedSession, Guid.NewGuid(), dialog.PreserveCalculationNote);
+                }
                 prepared = SqlWriteExecutor.Prepare(grouped.Intent, grouped);
             }
             else

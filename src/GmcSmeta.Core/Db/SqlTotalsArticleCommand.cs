@@ -564,7 +564,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     private static SqlTotalsArticleCommand CreateTransportCore(string nonce, SqlTotalsArticleOriginal original,
         Guid operationId, Guid session, decimal? cost, decimal customer, string calculationNote,
         IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, Guid atomicGroupId,
-        bool preserveCalculationNote, bool stageTransportPart)
+        bool preserveCalculationNote, bool stageTransportPart, bool parentArticlePart = false)
     {
         ArgumentNullException.ThrowIfNull(original);
         ArgumentNullException.ThrowIfNull(calculationNote);
@@ -584,10 +584,11 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
             desiredCost = beforeCost;
         if (customer == (beforeSale.Value is double rawSale ? Convert.ToDecimal(rawSale) : 0m))
             desiredSale = beforeSale;
-        if (stageTransportPart)
+        if (stageTransportPart || parentArticlePart)
         {
-            if (beforeSale.Equals(desiredSale) || !original.CanUseStageMoneyArticle(saleArticle))
-                throw new SqlWriteDependencyException("Изменение транспорта этапа требует независимого денежного режима.");
+            if (beforeSale.Equals(desiredSale) || !(stageTransportPart
+                ? original.CanUseStageMoneyArticle(saleArticle) : original.CanUseParentMoneyArticle(saleArticle)))
+                throw new SqlWriteDependencyException("Изменение транспорта требует допустимого денежного режима группы этапов.");
             original.RequireEditable([costArticle]);
         }
         else if (!beforeSale.Equals(desiredSale)) original.RequireEditable([saleArticle]);
@@ -603,15 +604,16 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
             [new(original.Target(costArticle), beforeCost, desiredCost),
              new(original.Target(saleArticle), beforeSale, desiredSale),
              new(original.TransportNoteTarget, note, desiredNote)],
-            dependencies, atomicGroupId, original.ProtocolEpoch), nonce, stageTransportPart);
+            dependencies, atomicGroupId, original.ProtocolEpoch), nonce, stageTransportPart, parentArticlePart);
     }
 
     // Only the combined receipt supplies the exact native inverse.
     internal SqlTotalsArticleCommand CreateStageTransportInverse(SqlTotalsArticleOriginal current, SqlWriteIntent inverse)
     {
-        if (!stageTransportPart || !original.SameIdentity(current) ||
-            !current.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount))
-            throw new InvalidOperationException("Нет обратимого подтверждённого транспорта этапа.");
+        if ((!stageTransportPart && !parentArticlePart) || !original.SameIdentity(current) ||
+            !(stageTransportPart ? current.CanUseStageMoneyArticle(SqlTotalsArticle.TransportAmount) :
+                current.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount)))
+            throw new InvalidOperationException("Нет обратимого подтверждённого транспорта группы этапов.");
         var cost = current.Target(SqlTotalsArticle.TransportCost);
         var sale = current.Target(SqlTotalsArticle.TransportAmount);
         var note = current.TransportNoteTarget;
@@ -623,7 +625,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
             throw new InvalidOperationException("Нет точных исходных значений транспорта этапа.");
         return new(current, new(inverse.OperationId, inverse.ClientSessionId, FixtureKind, changes,
             current.Dependencies([SqlTotalsArticle.TransportCost, SqlTotalsArticle.TransportAmount]),
-            inverse.AtomicGroupId, current.ProtocolEpoch), FixtureNonce, stageTransportPart: true);
+            inverse.AtomicGroupId, current.ProtocolEpoch), FixtureNonce, stageTransportPart, parentArticlePart);
     }
 
     private static SqlTotalsArticleCommand CreateCore(SqlTotalsArticleOriginal original, Guid operationId, Guid session,
@@ -748,7 +750,13 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         }
         else if (parentArticlePart)
         {
-            if (note is not null || articles.Length != 1 || !current.CanUseParentMoneyArticle(articles[0]))
+            if (transportGroup)
+            {
+                if (!current.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount))
+                    throw new SqlWriteDependencyException("Денежный режим полного КП изменился.");
+                current.RequireEditable([SqlTotalsArticle.TransportCost]);
+            }
+            else if (note is not null || articles.Length != 1 || !current.CanUseParentMoneyArticle(articles[0]))
                 throw new SqlWriteDependencyException("Денежный режим полного КП изменился.");
         }
         else
@@ -1005,7 +1013,9 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
             !before.SmrMode.Equals(after.SmrMode) || !Equals(before.TransportNote, after.TransportNote) ||
             !written.Discount.Equals(observed.Discount) ||
             SqlTotalsArticlePolicy.Articles.Any(article => !before.Value(article).Equals(after.Value(article))))
-            throw new SqlWriteDependencyException("Транспорт этапа или его финансовые данные изменились после записи полного КП.");
+            throw new SqlWriteDependencyException(parentArticlePart
+                ? "Статьи полного КП изменились после записи пропорциональных сумм."
+                : "Транспорт этапа или его финансовые данные изменились после записи полного КП.");
         VerifyTransportSupplierBasis(conn, tx);
         return after;
     }

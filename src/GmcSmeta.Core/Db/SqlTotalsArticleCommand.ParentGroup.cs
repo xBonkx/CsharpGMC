@@ -32,6 +32,12 @@ public sealed partial class SqlTotalsArticleCommand
             original.Dependencies([article]), atomicGroup, original.ProtocolEpoch), nonce, parentArticlePart: true);
     }
 
+    internal static SqlTotalsArticleCommand CreateParentTransportPart(string nonce, SqlTotalsArticleOriginal original,
+        Guid operation, Guid session, decimal? cost, decimal customer, string calculationNote,
+        IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, Guid group, bool preserveCalculationNote) =>
+        CreateTransportCore(nonce, original, operation, session, cost, customer, calculationNote, suppliers,
+            group, preserveCalculationNote, stageTransportPart: false, parentArticlePart: true);
+
     // Reuse the guarded scalar DML, business audit and exact article postimage.
     // The part cannot dispatch or record its own operation.
     internal StageTransportPostimage ApplyParentArticlePart(SqlConnection conn, SqlTransaction tx)

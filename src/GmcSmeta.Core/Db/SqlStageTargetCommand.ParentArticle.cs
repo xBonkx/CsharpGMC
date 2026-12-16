@@ -33,13 +33,35 @@ internal sealed partial class SqlStageTargetCommand
     internal static SqlStageTargetCommand CreateParentArticleOwnedSchema32(string nonce, ParentArticleOriginal original,
         SqlTotalsArticleOriginal displayed, SqlTotalsArticle article, decimal? amount, Guid operation, Guid session)
     {
+        RequireDisplayedParentArticle(original, displayed, article);
+        return new(new ParentArticlePlan(nonce, original, article, SqlTotalsArticlePolicy.Prepare(article, amount),
+            operation, session, Guid.NewGuid()));
+    }
+
+    internal static SqlStageTargetCommand CreateParentTransportOwnedSchema32(string nonce, ParentArticleOriginal original,
+        SqlTotalsArticleOriginal displayed, decimal? cost, decimal customer, string calculationNote,
+        IReadOnlyList<SqlServerCostOperations.SupplierCost> suppliers, Guid operation, Guid session,
+        Guid atomicGroup, bool preserveCalculationNote)
+    {
+        const SqlTotalsArticle article = SqlTotalsArticle.TransportAmount;
+        RequireDisplayedParentArticle(original, displayed, article);
+        if (!displayed.SameTransportEvidence(original.Articles))
+            throw new SqlWriteDependencyException("Показанный транспорт полного КП изменился.");
+        var transport = SqlTotalsArticleCommand.CreateParentTransportPart(nonce, displayed, operation, session,
+            cost, customer, calculationNote, suppliers, atomicGroup, preserveCalculationNote);
+        var sale = transport.Intent.Changes.Single(c => c.Target == displayed.Target(article));
+        return new(new ParentArticlePlan(nonce, original, article, sale.Desired, operation, session,
+            atomicGroup, groupPart: transport));
+    }
+
+    private static void RequireDisplayedParentArticle(ParentArticleOriginal original,
+        SqlTotalsArticleOriginal displayed, SqlTotalsArticle article)
+    {
         if (!displayed.CanUseParentMoneyArticle(article) || !displayed.SameIdentity(original.Articles) ||
             !displayed.SameStageEditability(original.Articles) ||
             !displayed.SmrMode.Equals(original.Articles.SmrMode) ||
             !displayed.Value(article).Equals(original.Articles.Value(article)))
             throw new SqlWriteDependencyException("Показанная статья полного КП изменилась.");
-        return new(new ParentArticlePlan(nonce, original, article, SqlTotalsArticlePolicy.Prepare(article, amount),
-            operation, session, Guid.NewGuid()));
     }
 
     private static ParentArticleOriginal ReadParentArticleOriginal(SqlConnection conn, SqlTransaction tx, long fullId,
@@ -146,7 +168,7 @@ internal sealed partial class SqlStageTargetCommand
     private static NativeMoney ProjectParentNative(NativeMoney current, long fullId,
         SqlTotalsArticle article, IReadOnlyList<SqlWriteChange> changes)
     {
-        var parent = changes.Single(c => c.Target.Id == fullId);
+        var parent = changes.Single(c => c.Target == Target(fullId, SqlTotalsArticlePolicy.Column(article)));
         var planned = changes.Where(c => c.Target.Id != fullId).ToDictionary(c => c.Target.Id, c => c.Desired);
         return SetParentSourceValue(current, article, parent.Desired) with
         {
@@ -170,23 +192,29 @@ internal sealed partial class SqlStageTargetCommand
         internal SqlWriteScopePlan Scope { get; }
 
         internal ParentArticlePlan(string nonce, ParentArticleOriginal original, SqlTotalsArticle article,
-            SqlWriteValue desired, Guid operation, Guid session, Guid group, IReadOnlyList<SqlWriteChange>? inverse = null)
+            SqlWriteValue desired, Guid operation, Guid session, Guid group, IReadOnlyList<SqlWriteChange>? inverse = null,
+            SqlTotalsArticleCommand? groupPart = null)
         {
             Nonce = nonce;
             this.original = original;
             this.article = article;
-            part = SqlTotalsArticleCommand.CreateParentArticlePart(nonce, original.Articles, article, desired,
+            part = groupPart ?? SqlTotalsArticleCommand.CreateParentArticlePart(nonce, original.Articles, article, desired,
                 operation, session, group);
-            var parent = part.Intent.Changes.Single();
             var fullId = original.Articles.ContractId;
+            var parent = part.Intent.Changes.Single(c => c.Target == original.Articles.Target(article));
+            if (part.Intent.OperationId != operation || part.Intent.ClientSessionId != session ||
+                part.Intent.AtomicGroupId != group || part.Intent.ProtocolEpoch != original.Articles.ProtocolEpoch ||
+                !parent.Expected.Equals(original.Articles.Value(article)) || !parent.Desired.Equals(desired) ||
+                part.Intent.Changes.Any(c => c.Target.Entity != SqlWriteEntity.Contract || c.Target.Id != fullId))
+                throw new InvalidOperationException("Нет точной части денежной группы полного КП.");
             var materials = original.Materials.ToDictionary(m => m.Id, m => m.Amount);
             var members = original.Money.Stages.Where(s => EligibleParentShare(s, article)).ToArray();
             var inverseByTarget = inverse?.ToDictionary(c => c.Target);
             if (inverseByTarget is not null &&
-                (inverseByTarget.Count != members.Length + 1 ||
-                 !inverseByTarget.TryGetValue(parent.Target, out var parentInverse) || parentInverse != parent))
+                (inverseByTarget.Count != members.Length + part.Intent.Changes.Count ||
+                 part.Intent.Changes.Any(c => !inverseByTarget.TryGetValue(c.Target, out var actual) || actual != c)))
                 throw new InvalidOperationException("Нет точного обратного состава статьи полного КП.");
-            var changes = new List<SqlWriteChange> { parent };
+            var changes = new List<SqlWriteChange>(part.Intent.Changes);
             var planned = new Dictionary<long, SqlWriteValue>();
             foreach (var member in members)
             {
@@ -275,9 +303,18 @@ internal sealed partial class SqlStageTargetCommand
             var fullId = current.Articles.ContractId;
             var rows = current.Money.Stages.ToDictionary(s => s.Id);
             return Intent.Changes.ToDictionary(c => c.Target, c => c.Target.Id == fullId
-                ? current.Articles.Value(article)
+                ? ParentReceiptValue(current.Articles, c.Target)
                 : rows.TryGetValue(c.Target.Id, out var row) ? ParentStageValue(row, article)
                     : throw new SqlWriteDependencyException("Этап исчез при сверке статьи полного КП."));
+        }
+
+        private static SqlWriteValue ParentReceiptValue(SqlTotalsArticleOriginal articles, SqlWriteTarget target)
+        {
+            if (target == articles.TransportNoteTarget)
+                return articles.TransportNote ?? throw new SqlWriteDependencyException("Нет точного примечания транспорта.");
+            if (!SqlTotalsArticlePolicy.TryFind(target.Field, out var selected) || target != articles.Target(selected))
+                throw new InvalidOperationException("Неверная статья квитанции полного КП.");
+            return articles.Value(selected);
         }
 
         internal ParentArticlePlan CreateInverse(SqlWriteIntent inverse)
@@ -287,9 +324,10 @@ internal sealed partial class SqlStageTargetCommand
             var parent = inverse.Changes.Single(c => c.Target == target);
             // Restore confirmed native values, including historical NULL or
             // pre-existing unequal shares. Never calculate Undo from new inputs.
+            var transport = part.Intent.Changes.Count > 1 ? part.CreateStageTransportInverse(after.Articles, inverse) : null;
             return new(Nonce, after, article, parent.Desired, inverse.OperationId, inverse.ClientSessionId,
                 inverse.AtomicGroupId ?? throw new InvalidOperationException("Нет идентификатора денежной группы."),
-                inverse.Changes);
+                inverse.Changes, transport);
         }
     }
 

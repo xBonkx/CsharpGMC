@@ -730,6 +730,12 @@ internal static class SqlSchema32StructuralChecks
             "Stage target aggregate scope not local to the parent group.");
         var targetAck=Applied(assignTarget.Intent,assignTarget);
         var afterTarget=StageTargetBasis(1);
+        var allocatedParent=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,stages[0].Full,"kp",ct,
+                stageGroupHint:true),default));
+        Check(!allocatedParent.CanUseParentMoneyArticle(SqlTotalsArticle.SmrAmount) &&
+            !allocatedParent.CanUseParentMoneyArticle(SqlTotalsArticle.TransportAmount),
+            "Derived allocated full KP acquired a source article capability.");
         Check(targetAck.Receipt?.Changes.Count==4 && afterTarget.Money.Mode.Equals(SqlWriteValue.From("sum")) &&
             afterTarget.Money.Smr.Equals(SqlWriteValue.From(100d)) && afterTarget.Money.Transport.Equals(SqlWriteValue.From(14d)) &&
             afterTarget.Money.Stages.Single(s=>s.Id==stages[0].Stage).Target.Equals(SqlWriteValue.From(123d)) &&
@@ -1514,6 +1520,38 @@ internal static class SqlSchema32StructuralChecks
         Applied(peerPnrUndo.Intent,peerPnrUndo);
         Check(ParentArticleBasis(SqlTotalsArticle.PnrAmount).Digest==sourcePnr.Digest,
             "Peer PNR inverse did not restore source.");
+        var parentCalculatorBefore=ParentArticleBasis(SqlTotalsArticle.TransportAmount);
+        const string parentCalculatorNote="{\"percent\":5,\"total\":19.25}";
+        var parentCalculatorSuppliers=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>SqlServerCostOperations.ReadSupplierCosts(conn,tx,creationParent,false,ct),default));
+        var parentCalculator=SqlStageTargetCommand.CreateParentTransportOwnedSchema32(nonce,parentCalculatorBefore,
+            parentCalculatorBefore.Articles,19.25m,50m,parentCalculatorNote,parentCalculatorSuppliers,
+            Guid.NewGuid(),session,Guid.NewGuid(),false);
+        var parentCalculatorAck=Applied(parentCalculator.Intent,parentCalculator);
+        var parentCalculatorAfter=ParentArticleBasis(SqlTotalsArticle.TransportAmount);
+        Check(parentCalculatorAfter.Articles.Value(SqlTotalsArticle.TransportCost).Equals(SqlWriteValue.From(19.25d)) &&
+            parentCalculatorAfter.Articles.Value(SqlTotalsArticle.TransportAmount).Equals(SqlWriteValue.From(50d)) &&
+            parentCalculatorAfter.Articles.TransportNote!.Equals(SqlWriteValue.From(parentCalculatorNote)) &&
+            parentCalculatorAfter.Money.Stages.Single(s=>s.Id==createdId).Transport.Equals(SqlWriteValue.From(15d)),
+            "Parent transport calculator did not confirm cost/note and proportional shares.");
+        var parentCalculatorReadback=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
+            (conn,tx,ct)=>parentCalculator.ReadReceiptValues(conn,tx,ct),default));
+        Check(parentCalculatorAck.Receipt!.Changes.All(c=>parentCalculatorReadback.TryGetValue(c.Target,out var v)&&v.Equals(c.After)),
+            "Parent transport calculator receipt lost a native field.");
+        var parentCalculatorUndo=parentCalculator.CreateInverse(session,parentCalculatorAck,Guid.NewGuid());
+        var parentCalculatorUndoAck=Applied(parentCalculatorUndo.Intent,parentCalculatorUndo);
+        var parentCalculatorUndone=ParentArticleBasis(SqlTotalsArticle.TransportAmount);
+        Check(parentCalculatorUndone.Digest==parentCalculatorBefore.Digest &&
+            parentCalculatorUndone.Articles.SameTransportEvidence(parentCalculatorBefore.Articles),
+            "Parent calculator inverse did not restore native cost/note and shares.");
+        var parentCalculatorRedo=parentCalculatorUndo.CreateInverse(session,parentCalculatorUndoAck,Guid.NewGuid());
+        var parentCalculatorRedoAck=Applied(parentCalculatorRedo.Intent,parentCalculatorRedo);
+        Check(ParentArticleBasis(SqlTotalsArticle.TransportAmount).Articles.SameTransportEvidence(parentCalculatorAfter.Articles),
+            "Parent calculator redo did not restore native cost/note.");
+        var parentCalculatorReset=parentCalculatorRedo.CreateInverse(session,parentCalculatorRedoAck,Guid.NewGuid());
+        Applied(parentCalculatorReset.Intent,parentCalculatorReset);
+        Check(ParentArticleBasis(SqlTotalsArticle.TransportAmount).Digest==parentCalculatorBefore.Digest,
+            "Parent calculator reset did not restore shares.");
         var parentFaultBasis=ParentArticleBasis(SqlTotalsArticle.TransportAmount);
         var parentFault=ParentArticle(SqlTotalsArticle.TransportAmount,50m,session);
         var parentPrepared=SqlWriteExecutor.Prepare(parentFault.Intent,parentFault);
