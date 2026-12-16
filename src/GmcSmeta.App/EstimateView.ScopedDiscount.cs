@@ -456,6 +456,7 @@ public partial class EstimateView
                 SqlSectionOrderCommand sections => PrepareInverse(sections.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPositionOrderCommand positions => PrepareInverse(positions.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPositionIndentCommand indent => PrepareInverse(indent.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlServerExcelExistingUpdate.OwnedExistingCommand excelUpdate => PrepareInverse(excelUpdate.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPositionTransferCommand positionTransfer => PrepareInverse(positionTransfer.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlStageRenameCommand stageName => PrepareInverse(stageName.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlStageAllocationCommand allocation => PrepareInverse(allocation.CreateInverse(_scopedSession, previous.Result, operation)),
@@ -481,6 +482,7 @@ public partial class EstimateView
             SqlSectionOrderCommand sections => SqlWriteExecutor.Prepare(sections.Intent, sections),
             SqlPositionOrderCommand positions => SqlWriteExecutor.Prepare(positions.Intent, positions),
             SqlPositionIndentCommand indent => SqlWriteExecutor.Prepare(indent.Intent, indent),
+            SqlServerExcelExistingUpdate.OwnedExistingCommand excelUpdate => SqlWriteExecutor.Prepare(excelUpdate.Intent, excelUpdate),
             SqlPositionTransferCommand positionTransfer => SqlWriteExecutor.Prepare(positionTransfer.Intent, positionTransfer),
             SqlStageRenameCommand stageName => SqlWriteExecutor.Prepare(stageName.Intent, stageName),
             SqlStageAllocationCommand allocation => SqlWriteExecutor.Prepare(allocation.Intent, allocation),
@@ -527,7 +529,7 @@ public partial class EstimateView
         // reconciliation. Test the inverse factory in BOTH directions before
         // moving a step to another stack; an acknowledged write is still saved.
         if (!(prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
-                ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
+                ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlServerExcelExistingUpdate.OwnedExistingCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
                 CanReverseScopedStage(prepared, confirmed)))
         {
             ClearScopedEstimateHistory();
@@ -856,7 +858,7 @@ public partial class EstimateView
                 return loaded.ContractHeaderReadbackOperation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is SqlServerWorkspace.SqlContractLockCommand)
                 return MatchesScopedStructuralChange(loaded, change);
-            if (pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
+            if (pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlServerExcelExistingUpdate.OwnedExistingCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||

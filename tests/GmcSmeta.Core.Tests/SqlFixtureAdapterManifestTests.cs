@@ -51,7 +51,7 @@ public sealed class SqlFixtureAdapterManifestTests
         var sortedPrior = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", prior.Order(StringComparer.Ordinal)));
         Assert.Equal("c4342f9785a6ffaaa49f20b0a1531b17c720273adf9572f7c06f70f6db37255d",
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sortedPrior)));
-        Assert.Equal(47, command.Parameters.Count); // 43 keys, one count, three named extensions
+        Assert.Equal(48, command.Parameters.Count); // 43 keys, one count, four named extensions
         var extensionParameter = command.Parameters["@manifestLinkedNoteKind"];
         Assert.Equal(System.Data.SqlDbType.NVarChar, extensionParameter.SqlDbType);
         Assert.Equal(64, extensionParameter.Size);
@@ -64,7 +64,9 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.Contains("THEN CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestContractHeaderKind)", sql);
         Assert.Equal(SqlSectionCreateCommand.FixtureKind, command.Parameters["@manifestSystemCreateKind"].Value);
         Assert.Contains("THEN CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestSystemCreateKind)", sql);
-        Assert.Contains("THEN 3 ELSE 2 END ELSE 1 END ELSE 0 END)", sql);
+        Assert.Equal(SqlServerExcelExistingUpdate.OwnedExistingCommand.FixtureKind, command.Parameters["@manifestExcelExistingKind"].Value);
+        Assert.Contains("DATALENGTH(@manifestExcelExistingKind)", sql);
+        Assert.Contains("THEN 4 ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END)", sql);
         Assert.Contains("expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind)", sql);
         Assert.DoesNotContain("enabled=0", sql);
     }
@@ -77,6 +79,7 @@ public sealed class SqlFixtureAdapterManifestTests
         var installSql = SqlWriteProtocolAdmission.BindAdapterManifest(installer, kinds, requireDisabled: true);
         Assert.Equal(44, installer.Parameters["@manifestKindCount"].Value);
         Assert.DoesNotContain(SqlSectionCreateCommand.FixtureKind, kinds);
+        Assert.DoesNotContain(SqlServerExcelExistingUpdate.OwnedExistingCommand.FixtureKind, kinds);
         Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(SqlSectionCreateCommand.FixtureKind));
         Assert.EndsWith("WHERE protocol_version=2 AND enabled=0)", installSql);
         Assert.DoesNotContain("@manifestLinkedNoteKind", installSql);

@@ -105,6 +105,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(fact.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlProcurementFieldCommand { IsMaterialSupplier: true } materialSupplier)
                 return (SqlWriteJournalResult.Recorded(materialSupplier.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerExcelExistingUpdate.OwnedExistingCommand excelUpdate)
+                return (SqlWriteJournalResult.Recorded(excelUpdate.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlExcelAppendCommand append)
                 return (SqlWriteJournalResult.Recorded(append.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActSignatureCommand signature)

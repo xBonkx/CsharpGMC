@@ -37,6 +37,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     private readonly string _connectionString;
     private readonly string _filePath;
     private readonly string _parsedFingerprint;
+    private readonly Func<long, ExcelImportBlock, CancellationToken, SqlServerExcelExistingUpdate.OwnedPreview>? _prepareOwned;
+    internal SqlServerExcelExistingUpdate.OwnedPreview? OwnedPreview { get; private set; }
     private readonly bool _hasMissingFormulaCache;
     private readonly ComboBox _contracts = new() { MinWidth = 300 };
     private readonly ComboBox _blocks = new() { MinWidth = 300 };
@@ -65,12 +67,14 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     public ExcelExistingUpdatePlan? Plan { get; private set; }
 
     public ExcelExistingUpdatePreviewWindow(Window owner, ExcelImportResult imported,
-        IEnumerable<DocRow> docs, long? objectId, string connectionString, string filePath, string parsedFingerprint)
+        IEnumerable<DocRow> docs, long? objectId, string connectionString, string filePath, string parsedFingerprint,
+        Func<long, ExcelImportBlock, CancellationToken, SqlServerExcelExistingUpdate.OwnedPreview>? prepareOwned = null)
     {
         Owner = owner;
         _connectionString = connectionString;
         _filePath = filePath;
         _parsedFingerprint = parsedFingerprint;
+        _prepareOwned = prepareOwned;
         _hasMissingFormulaCache = HasMissingFormulaCache(imported);
         Title = "Безопасное обновление существующей сметы из Excel";
         Width = 1330;
@@ -238,18 +242,20 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             {
                 var result = await Task.Run(() =>
                 {
-                    var plan = SqlServerExcelExistingUpdate.Prepare(
+                    var owned = _prepareOwned?.Invoke(contract.Id, block.Block, token);
+                    var plan = _prepareOwned is not null ? owned!.Plan : SqlServerExcelExistingUpdate.Prepare(
                         _connectionString, contract.Id, _filePath, new[] { block.Block }, token);
                     if (!string.Equals(plan.FileSha256, _parsedFingerprint, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("Файл Excel изменён после первоначального разбора.");
                     var groups = plan.Differences.GroupBy(x => x.Kind)
                         .Select(g => g.Key + ": " + g.Count());
-                    return (Plan: plan, Summary: string.Join("  |  ", groups),
+                    return (Plan: plan, Owned: owned, Summary: string.Join("  |  ", groups),
                         HasSafe: plan.Differences.Any(x => x.SafeToApply));
                 }, token);
                 if (_closed || token.IsCancellationRequested ||
                     !ReferenceEquals(_contracts.SelectedItem, contract) ||
                     !ReferenceEquals(_blocks.SelectedItem, block)) return;
+                OwnedPreview = result.Owned;
                 PublishPlan(result.Plan, result.HasSafe);
                 _summary.Text = result.Summary +
                     ". Отсутствующие в Excel строки останутся на месте. " +
@@ -288,7 +294,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     {
         _busy = busy;
         _compare.IsEnabled = _contracts.IsEnabled = _blocks.IsEnabled = _grid.IsEnabled = !busy;
-        _resolve.IsEnabled = !busy && Plan is not null;
+        _resolve.IsEnabled = _prepareOwned is null && !busy && Plan is not null;
         _confirm.IsEnabled = !busy && _hasSafeChanges && !_hasMissingFormulaCache;
     }
 
@@ -303,6 +309,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     private void ResetPlan()
     {
         Plan = null;
+        OwnedPreview = null;
         _hasSafeChanges = false;
         _grid.ItemsSource = null;
         _confirm.IsEnabled = false;
@@ -319,7 +326,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     private async void ResolveAmbiguous(object sender, RoutedEventArgs e)
     {
         if (_closed || _busy) return;
-        if (Plan is not { } plan || _grid.SelectedItem is not ExcelExistingDifference target ||
+        if (_prepareOwned is not null || Plan is not { } plan || _grid.SelectedItem is not ExcelExistingDifference target ||
             !target.CanMap || target.Source is null)
         {
             MessageBox.Show(this, "Выбери новую, неоднозначную или старую строку без исходной маркировки.",
@@ -481,7 +488,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         var changed = false;
         foreach (var row in plan.Differences)
         {
-            var apply = selected && row.SafeForBulk;
+            var apply = selected && _prepareOwned is null && row.SafeForBulk;
             if (row.Apply == apply) continue;
             row.Apply = apply;
             changed = true;
@@ -499,6 +506,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         {
             var selected = plan.Selected();
             if (selected.Any(x => !x.SafeToApply)) throw new InvalidOperationException("Есть неразрешённый конфликт.");
+            if (_prepareOwned is not null && (selected.Count != 1 || selected[0].Action != ExcelExistingAction.ApplyQuantity))
+                throw new InvalidOperationException("Выберите ровно одну существующую позицию.");
             var confirmed = MessageBox.Show(this,
                 "Применить " + selected.Count + " изменений в существующее КП?\n" +
                 "Цены, поставщики и примечания существующих строк не изменятся. " +
