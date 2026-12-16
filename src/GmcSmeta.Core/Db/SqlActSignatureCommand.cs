@@ -33,6 +33,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     {
         FixtureNonce=nonce; this.original=original; this.desired=desired;
         var h=original.Header;
+        var settings=h.SignatureFinancialSettings ??
+            throw new ArgumentException("Exact reviewed signature financial settings required.",nameof(original));
         var changes=new List<SqlWriteChange>
         {
             new(Target(h.ActId),SqlWriteValue.From(h.Identity.Signed),SqlWriteValue.From(desired))
@@ -47,7 +49,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
                     new SqlWriteExpectation(new(SqlWriteEntity.Act,h.ActId,SqlActChargeOriginal.Column(field)),
                         h.UnselectedAmounts[index])))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_snapshot"),
-                    SqlWriteValue.From(original.Digest)))
+                    SqlWriteValue.From(Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact }))))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_native_lines"),
                     SqlWriteValue.From(original.NativeLinesDigest)))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_reviewed_content"),
@@ -116,7 +118,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         long actId,bool signed,bool hasExtras,long grossAdjustmentCents,CancellationToken token=default)=>
         SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
             requireUnstaged:true,expectedSigned:signed,allowExtras:hasExtras,captureUnselected:true,
-            allowSpecialForms:true,expectedGrossAdjustmentCents:grossAdjustmentCents,allowAdjustedSpecialForms:true).Single();
+            allowSpecialForms:true,expectedGrossAdjustmentCents:grossAdjustmentCents,allowAdjustedSpecialForms:true,
+            captureSignatureFinancialSettings:true).Single();
 
     internal static string ProjectionDigest(SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,
         SqlServerActs.ActSheetData sheet)
@@ -179,15 +182,22 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
 
     internal static (long? VatRateBits,bool? RowsExact) DecodeNativeFinancialSettings(DbDataReader reader)
     {
-        if(reader.FieldCount!=2 || reader.GetName(0)!="vat_rate" || reader.GetName(1)!="rows_exact" ||
-            reader.GetFieldType(0)!=typeof(double) || reader.GetFieldType(1)!=typeof(bool) || !reader.Read())
+        if(reader.FieldCount!=2 || !reader.Read())
             throw new InvalidDataException("Missing native signature financial settings.");
-        (long? VatRateBits,bool? RowsExact) result=(
-            reader.IsDBNull(0)?null:BitConverter.DoubleToInt64Bits(reader.GetDouble(0)),
-            reader.IsDBNull(1)?null:reader.GetBoolean(1));
+        var result=ReadNativeFinancialSettingsValues(reader,0);
         if(reader.Read() || reader.NextResult())
             throw new InvalidDataException("Ambiguous native signature financial settings.");
         return result;
+    }
+
+    internal static (long? VatRateBits,bool? RowsExact) ReadNativeFinancialSettingsValues(DbDataReader reader,int vat)
+    {
+        var rows=vat+1;
+        if(rows>=reader.FieldCount || reader.GetName(vat)!="vat_rate" || reader.GetName(rows)!="rows_exact" ||
+            reader.GetFieldType(vat)!=typeof(double) || reader.GetFieldType(rows)!=typeof(bool))
+            throw new InvalidDataException("Missing native signature financial settings.");
+        return (reader.IsDBNull(vat)?null:BitConverter.DoubleToInt64Bits(reader.GetDouble(vat)),
+            reader.IsDBNull(rows)?null:reader.GetBoolean(rows));
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -231,6 +241,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
                 RequireEditableDraft(SqlActAdjustmentCommand.Read(conn,tx,h.Identity.ContractId,h.ActId),h.Identity);
         }
         var financialSettings=ReadNativeFinancialSettings(conn,tx,h.Identity.ContractId,h.ActId);
+        if(h.SignatureFinancialSettings is not { } reviewedSettings || financialSettings!=reviewedSettings)
+            throw new SqlWriteDependencyException("Изменились НДС или округление КС-2. Обновите акт и подтвердите подпись заново.");
         if(SqlServerActs.ApplySignature(conn,tx,h.ActId,h.Identity.ContractId,h.Identity.ActNumber,
             h.Identity.Signed,desired,schema31:true,verifyNativeAudit:true) is { } error)
             throw new SqlWriteDependencyException(error);
