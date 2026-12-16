@@ -1022,8 +1022,8 @@ public partial class ShipmentsPane : UserControl
         if (_shipmentExportBusy || Current is not { } current) return;
         var revision = _revision;
         var nonce = _scopedNonce;
+        var displayed = _objectSnapshot?.Cursor;
         var basis = _objectSnapshot;
-        var displayed = basis?.Cursor;
         if (nonce is not null && displayed is not { IsPartial: false }) return;
         var attachment = _attachmentGeneration;
         var load = _loadGeneration;
