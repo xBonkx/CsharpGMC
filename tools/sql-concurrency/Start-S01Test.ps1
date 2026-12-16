@@ -1,9 +1,9 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([switch]$CheckOnly, [switch]$Report)
 $ErrorActionPreference = 'Stop'
 # This launcher only binds an existing retained synthetic fixture. No creation,
 # migration, adapter enabling, update download or fallback to office settings.
-$fixture = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixture.json') -Raw | ConvertFrom-Json
+$fixture = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixture.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($fixture.Instance -cnotmatch '^GmcSqlConcur_[0-9a-f]{8}$' -or
     $fixture.Nonce -cnotmatch '^[0-9a-f]{32}$' -or
     $fixture.Epoch -cnotmatch '^[0-9a-f]{32}$' -or
@@ -13,7 +13,7 @@ if ($fixture.Instance -cnotmatch '^GmcSqlConcur_[0-9a-f]{8}$' -or
 if ($Report) {
     $reportRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('GMC-Smeta-Demo/CSharp/owned-s01-reports/' + $fixture.Nonce)
     $events = @(Get-ChildItem -LiteralPath $reportRoot -Filter '*.jsonl' -ErrorAction SilentlyContinue |
-        ForEach-Object { Get-Content -LiteralPath $_.FullName | ForEach-Object { $_ | ConvertFrom-Json } })
+        ForEach-Object { Get-Content -LiteralPath $_.FullName -Encoding UTF8 | ForEach-Object { $_ | ConvertFrom-Json } })
     $rows = @($events | Group-Object Id | ForEach-Object {
         $ordered = @($_.Group | Sort-Object TimeUtc)
         $category = if (($ordered[0].Stack -join ' ') -match 'SqlStrictMetaRevChecks') { 'Контроль режима' } else { 'Приложение / требует разбора' }
@@ -46,7 +46,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot start retained S01 LocalDB' }
 # never change application data, protocol admission, or a foreign marker.
 $identityLock = [IO.File]::Open((Join-Path $PSScriptRoot 'fixture.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
-    $fixture = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixture.json') -Raw | ConvertFrom-Json
+    $fixture = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixture.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($fixture.Status -cne 'PASS' -or [string]::IsNullOrWhiteSpace($fixture.ServerIdentity)) {
         throw 'Successful retained fixture with captured server identity required'
     }
