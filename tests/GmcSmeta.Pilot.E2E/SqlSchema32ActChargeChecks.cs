@@ -2590,8 +2590,11 @@ internal static class SqlSchema32ActChargeChecks
                         if(rest.Metadata)
                         {
                             Check(restCharges.All(c=>c.FullRestOnly),"Grouped original leaked into direct charge editor.");
-                            Refuse(()=>SqlActChargeCommand.CreateOwnedSchema32(nonce,restCharges[0],
-                                Guid.NewGuid(),session,1m));
+                            var directRefused=false;
+                            try { _=SqlActChargeCommand.CreateOwnedSchema32(nonce,restCharges[0],
+                                Guid.NewGuid(),session,1m); }
+                            catch(ArgumentException) { directRefused=true; }
+                            Check(directRefused,"Full-rest-only original admitted by direct charge constructor.");
                         }
                         Check(restGraph.Header.Identity.SmrBySystem==rest.BySystem &&
                             restGraph.Header.Identity.DiscountOverride==(rest.Manual>=0) &&
