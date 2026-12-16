@@ -35,8 +35,33 @@ public static class GridSearchQuery
         return true;
     }
 
-    public static bool EquivalentQueries(string? left, string? right) =>
-        string.Equals(left, right, StringComparison.Ordinal) || EquivalentWords(Words(left), Words(right));
+    public static bool EquivalentQueries(string? left, string? right)
+    {
+        if (string.Equals(left, right, StringComparison.Ordinal)) return true;
+
+        // A casing or spacing edit need not allocate two word lists merely
+        // to retain the current visible-row cache and disclosure state.
+        var leftTail = left.AsSpan();
+        var rightTail = right.AsSpan();
+        while (true)
+        {
+            var a = TakeWord(ref leftTail);
+            var b = TakeWord(ref rightTail);
+            if (!a.Equals(b, StringComparison.OrdinalIgnoreCase))
+                return EquivalentWords(Words(left), Words(right));
+            if (a.IsEmpty) return true;
+        }
+    }
+
+    private static ReadOnlySpan<char> TakeWord(ref ReadOnlySpan<char> tail)
+    {
+        tail = tail.TrimStart();
+        var length = 0;
+        while (length < tail.Length && !char.IsWhiteSpace(tail[length])) length++;
+        var word = tail[..length];
+        tail = tail[length..];
+        return word;
+    }
 
     public static bool MatchesAll(IReadOnlyList<string> words, string name, string? system = null,
         string? supplier = null, string? orderRef = null, string? invoiceRef = null,

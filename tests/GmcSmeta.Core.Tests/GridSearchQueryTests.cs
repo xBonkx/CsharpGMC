@@ -76,6 +76,26 @@ public sealed class GridSearchQueryTests
     }
 
     [Fact]
+    public void DisplayOnlyChangesCanReuseSearchWithoutRetokenizing()
+    {
+        const string left = "Клапан\u00a0П1\u2003Север";
+        const string right = "\tКЛАПАН  п1\u0085север\r\n";
+        // Pre-warm before measuring the actual helper. Use the accumulated
+        // result, not xUnit assertions, inside the allocation measurement.
+        var matches = 0;
+        for (var i = 0; i < 2_500; i++)
+            if (GridSearchQuery.EquivalentQueries(left, right)) matches++;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 2_500; i++)
+            if (GridSearchQuery.EquivalentQueries(left, right)) matches++;
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(5_000, matches);
+        Assert.Equal(0, allocated);
+        Assert.False(GridSearchQuery.EquivalentQueries("П1 П2", "П1\u200bП2"));
+    }
+
+    [Fact]
     public void EquivalentLongQueriesUseTheSameSetSemantics()
     {
         var terms = Enumerable.Range(1, 25).Select(i => "Система" + i).ToArray();
