@@ -78,11 +78,19 @@ public partial class MainWindow
                 if (_sqlConnectionString is not { } connection || !LegacyReferenceCurrent(connection)) return;
                 new CompanyWindow(connection, () => LegacyReferenceCurrent(connection)) { Owner = this }.ShowDialog();
             }, "File", writes: true));
-            top.Items.Add(Item("Теги заказчиков (правила)…", () =>
+            // The tag window already has its own nonce-bound snapshot, writer,
+            // receipt and recovery route. Do not hide it behind legacy admission.
+            var tags = Item("Теги заказчиков (правила)…", () =>
             {
-                if (_sqlConnectionString is not { } connection || !LegacyReferenceCurrent(connection)) return;
-                new TagsWindow(connection, null, () => LegacyReferenceCurrent(connection)) { Owner = this }.ShowDialog();
-            }, "Layers", writes: true));
+                var nonce = ScopedShellNonce;
+                if (_sqlConnectionString is not { } connection ||
+                    (nonce is null && !LegacyReferenceCurrent(connection))) return;
+                if (nonce is not null) _ = RequireScopedShellCursor();
+                new TagsWindow(connection, nonce, () => LegacyReferenceCurrent(connection)) { Owner = this }.ShowDialog();
+            }, "Layers");
+            tags.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
+            top.Items.Add(tags);
+            top.SubmenuOpened += (_, _) => tags.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(Item("Люди и автомобили (для допуска)…", OpenPeopleWorkspace, "Users", writes: true));
             top.Items.Add(Item("Журнал изменений…", () => OpenHistory(null), "History"));
             var trash = Item("Корзина (удалённые карточки и документы)…", OpenTrash, "Trash");
