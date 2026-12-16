@@ -92,6 +92,10 @@ public partial class AgreementCardView
         if (CardVisitCurrent(visit)) await LoadCard(0);
     }
 
+    private bool HasUnsavedOwnedSubject(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
+        _scopedNonce is not null && snapshot.OwnedSubjectBasis is { } basis &&
+        !StringComparer.Ordinal.Equals(LegalSubjectBox.Text, basis.Subject);
+
     private async void LegalPdf_Add(object sender, RoutedEventArgs e)
     {
         var visit = _cardVisit;
@@ -100,12 +104,13 @@ public partial class AgreementCardView
             _snapshot is not { SelectedLegal: { } legal } snapshot)
         { StatusText.Text = "Сначала сохраните договор."; return; }
         if (_scopedNonce is not null && snapshot.ScopedPdfHistory is null) return;
-        if (_scopedNonce is null && HasUnsavedChanges()) { StatusText.Text = "Сначала сохраните реквизиты и папку документов."; return; }
+        if (_scopedNonce is null && HasUnsavedChanges() || HasUnsavedOwnedSubject(snapshot))
+        { StatusText.Text = "Сначала сохраните реквизиты и папку документов."; return; }
         var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "PDF (*.pdf)|*.pdf", Title = "Подписанный договор" };
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
         if (!CardSnapshotCurrent(visit, snapshot) || _saving || _loadingCard || _pendingPdf is not null || _ownedLegalCreatePending is not null ||
             _ownedLegalCreateDraft ||
-            (_scopedNonce is null && HasUnsavedChanges())) return;
+            (_scopedNonce is null && HasUnsavedChanges()) || HasUnsavedOwnedSubject(snapshot)) return;
         var source = dialog.FileName;
         _saving = true;
         try

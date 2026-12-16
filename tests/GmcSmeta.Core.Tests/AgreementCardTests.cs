@@ -94,10 +94,12 @@ public sealed class AgreementCardTests
         Assert.Contains("return savedLegalId;", write);
         var page = File.ReadAllText(Path.Combine(app, "AgreementCardView.xaml.cs"));
         Assert.Contains("await LoadCard(savedLegalId)", page);
-        Assert.Contains("SaveButton.IsEnabled = LegacyCardCurrent() && !snapshot.RequiresLegalSelection;", page);
+        Assert.Contains("(LegacyCardCurrent() || CanEditOwnedSubject(snapshot));", page);
+        Assert.Contains("snapshot.OwnedSubjectBasis is", page);
+        Assert.Contains("LegalSubjectBox.IsReadOnly = _snapshot is not", page);
         Assert.Contains("_legacyAdmission?.Invoke() == true", page);
-        Assert.Contains("if (!LegacyCardCurrent() || _saving || _loadingCard", page);
-        Assert.Contains("if (!LegacyCardCurrent() || !ReferenceEquals(snapshot, _snapshot)) return;", page);
+        Assert.Contains("if (!CardVisitCurrent(visit) || _saving || _loadingCard", page);
+        Assert.Contains("if (!CardVisitCurrent(visit) || !ReferenceEquals(snapshot, _snapshot)) return;", page);
         var shell = File.ReadAllText(Path.Combine(app, "MainWindow.AgreementCard.cs"));
         Assert.Contains("legacyAdmission: () =>", shell);
         Assert.Contains("!_startupClosed && SqlWritesEnabled && _sqlConnectionString == connection", shell);

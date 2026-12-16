@@ -21,6 +21,7 @@ public static partial class SqlServerWorkspace
         public IReadOnlyList<AgreementCardDocument> Documents { get; init; } = Array.Empty<AgreementCardDocument>();
         internal SqlWriteFeedCursor? ScopedCursor { get; init; }
         internal SqlOwnedEmptyAgreementCreate.Original? OwnedLegalCreateBasis { get; init; }
+        internal SqlOwnedAgreementSubjectCommand.Original? OwnedSubjectBasis { get; init; }
         internal SqlServerAgreementFiles.ScopedHistory? ScopedPdfHistory { get; init; }
     }
 
@@ -58,6 +59,8 @@ public static partial class SqlServerWorkspace
             if (legalId is null && card.LegalEnabled && !card.RequiresLegalSelection &&
                 card.LegalCards.Count == 0 && card.Documents.Count == 0)
                 card = card with { OwnedLegalCreateBasis = SqlOwnedEmptyAgreementCreate.CaptureForCard(conn, tx, objectId, cursor, ct) };
+            else if (card.SelectedLegal is not null)
+                card = card with { OwnedSubjectBasis = SqlOwnedAgreementSubjectCommand.CaptureForCard(conn, tx, card, cursor, ct) };
             return card;
         }, token);
 
@@ -232,6 +235,10 @@ public static partial class SqlServerWorkspace
         tx.Commit();
         return savedLegalId;
     }
+
+    internal static WorkspaceAuditEvidence LogOwnedAgreementSubject(SqlConnection conn, SqlTransaction tx, long objectId) =>
+        Log(conn, tx, "object", objectId, "ks_requisites", "Обновлены общие реквизиты карточки договора",
+            null, objectId, captureExact: true) ?? throw new DBConcurrencyException("Не получена запись аудита.");
 
     public static void ValidateSharedPrint(long objectId, SqlServerKsRequisites.Values print)
     {

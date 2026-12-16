@@ -13,6 +13,12 @@ internal static class SqlSchema32NoteWriterChecks
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         const string historicalKpMarker = "2026-12-01 historical archive marker with padding ";
+        var agreementSubjectFixture = SqlSchema32AgreementSubjectChecks.Enabled;
+        SqlSchema32AgreementSubjectChecks.Fixture? agreementSubjectObject = null;
+        if (agreementSubjectFixture && (SqlSchema32ContractHeaderChecks.Enabled || SqlSchema32SystemCreateChecks.Enabled ||
+            SqlSchema32MaterialSupplierCreateChecks.Enabled || noteObservationRow is not null ||
+            Environment.GetEnvironmentVariable("GMC_S01_KP_ARCHIVE_FIXTURE") == "1"))
+            throw new InvalidOperationException("Run the agreement subject fixture profile by itself.");
         var kpArchiveFixture = Environment.GetEnvironmentVariable("GMC_S01_KP_ARCHIVE_FIXTURE") == "1";
         if (kpArchiveFixture && (SqlSchema32ContractHeaderChecks.Enabled || SqlSchema32SystemCreateChecks.Enabled ||
             SqlSchema32MaterialSupplierCreateChecks.Enabled || noteObservationRow is not null ||
@@ -58,6 +64,7 @@ internal static class SqlSchema32NoteWriterChecks
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
             Exec(SqlSchema32ReviewChecks.SyntheticShapeDdl, tx);
+            if (agreementSubjectFixture) agreementSubjectObject = SqlSchema32AgreementSubjectChecks.Seed(conn, tx, nonce);
             filesFixture.SeedAgreements(conn,tx);
             SqlSchema32EmptyAgreementCreateChecks.SeedBeforeGuards(conn,tx,nonce);
             SqlSchema32RootPositionInsertChecks.SeedBeforeGuards(conn,tx,nonce);
@@ -657,6 +664,8 @@ internal static class SqlSchema32NoteWriterChecks
                 expected = expected.Append(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind);
             Check(actual.SetEquals(expected), "Installed fixture kind set does not match executor admission.");
         }
+        if (agreementSubjectObject is { } subjectObject)
+            return [SqlSchema32AgreementSubjectChecks.Run(cs, nonce, conn, subjectObject)];
         var legacyRefused = false;
         try { SqlWriteClientAdmission.RequireLegacyWorkspace(conn); }
         catch (InvalidOperationException) { legacyRefused = true; }

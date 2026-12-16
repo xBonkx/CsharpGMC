@@ -240,6 +240,11 @@ public sealed class SqlSchema32NoteAdmissionTests
     {
         var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
         Assert.Equal(44, kinds.Length);
+        Assert.DoesNotContain(SqlOwnedAgreementSubjectCommand.FixtureKind, kinds);
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(SqlOwnedAgreementSubjectCommand.FixtureKind));
+        Assert.Throws<ArgumentException>(() => SqlWriteExecutor.Prepare(
+            Intent(SqlOwnedAgreementSubjectCommand.FixtureKind), new WrongAdapter(SqlOwnedAgreementSubjectCommand.FixtureKind)));
+
         Assert.Contains(SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind, kinds);
         Assert.Contains(SqlPositionTransferCommand.FixtureKind, kinds);
         Assert.Contains(SqlPositionIndentCommand.FixtureKind, kinds);

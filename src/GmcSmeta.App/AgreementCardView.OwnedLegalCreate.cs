@@ -5,7 +5,13 @@ namespace GmcSmeta.App;
 
 public partial class AgreementCardView
 {
-    private sealed record PendingLegalCreation(SqlOwnedEmptyAgreementCreate Command);
+    private sealed record PendingLegalCreation(SqlOwnedEmptyAgreementCreate? Command, SqlOwnedAgreementSubjectCommand? Subject)
+    {
+        internal SqlWriteIntent Intent => Command?.Intent ?? Subject!.Intent;
+        internal Task<SqlServerWorkspace.AgreementCardSnapshot> ReadConfirmedCardAsync(string cs, Guid owner,
+            SqlWriteExecutionResult result, SqlWriteFeedCursor? cursor) =>
+            Command!.ReadConfirmedCardAsync(cs,owner,result,cursor);
+    }
     private readonly Guid _legalCreateSession=Guid.NewGuid();
     private readonly OrderedWriteGate _legalCreateOrder=new();
     private SqlOwnedEmptyAgreementCreate.Original? _ownedLegalCreateBasis;
@@ -49,22 +55,45 @@ public partial class AgreementCardView
                 await ResolveOwnedLegalCreationAsync(nonce,pending,visit);
                 return; // a recovery click is never a new DML attempt
             }
-            if(!_ownedLegalCreateDraft || snapshot is null || !CardSnapshotCurrent(visit,snapshot) || _ownedLegalCreateBasis is not { } basis ||
-                !ReferenceEquals(snapshot.OwnedLegalCreateBasis,basis) || basis.ObjectId!=_objectId ||
-                snapshot.LegalCards.Count!=0 || snapshot.Documents.Count!=0) return;
-            if(string.IsNullOrWhiteSpace(AgreementNumberBox.Text))
-                throw new ArgumentException("Введите номер договора.");
-            var input=ReadLegal(ReadPrint(snapshot.Print)) ??
-                throw new SqlWriteDependencyException("Изменился исходный снимок карточки.");
-            var command=new SqlOwnedEmptyAgreementCreate(nonce,basis,SqlServerAgreements.Validate(input),Guid.NewGuid(),_legalCreateSession);
-            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            if(snapshot is null || !CardSnapshotCurrent(visit,snapshot)) return;
+            var creating = _ownedLegalCreateDraft;
+            var basis = _ownedLegalCreateBasis;
+            ISqlWriteAdapter adapter;
+            PendingLegalCreation attempt;
+            Guid epoch;
+            if(creating)
+            {
+                if(basis is null || !ReferenceEquals(snapshot.OwnedLegalCreateBasis,basis) ||
+                    basis.ObjectId!=_objectId || snapshot.LegalCards.Count!=0 || snapshot.Documents.Count!=0) return;
+                if(string.IsNullOrWhiteSpace(AgreementNumberBox.Text))
+                    throw new ArgumentException("Введите номер договора.");
+                var input=ReadLegal(ReadPrint(snapshot.Print)) ??
+                    throw new SqlWriteDependencyException("Изменился исходный снимок карточки.");
+                var creation=new SqlOwnedEmptyAgreementCreate(nonce,basis,SqlServerAgreements.Validate(input),Guid.NewGuid(),_legalCreateSession);
+                adapter=creation;
+                attempt=new(creation,null);
+                epoch=basis.Epoch;
+            }
+            else
+            {
+                if(!SaveButton.IsEnabled || LegalSubjectBox.IsReadOnly || snapshot.OwnedSubjectBasis is not { } subject ||
+                    snapshot.SelectedLegal?.Id!=subject.AgreementId || subject.ObjectId!=_objectId) return;
+                var text=LegalSubjectBox.Text;
+                if(StringComparer.Ordinal.Equals(text,subject.Subject)) return;
+                var subjectEdit=new SqlOwnedAgreementSubjectCommand(nonce,subject,text,Guid.NewGuid(),_legalCreateSession);
+                adapter=subjectEdit;
+                attempt=new(null,subjectEdit);
+                epoch=subject.Epoch;
+            }
+            var command=attempt;
+            var prepared=SqlWriteExecutor.Prepare(command.Intent,adapter);
             void RestoreUnsubmittedDraft()
             {
                 _ownedLegalCreatePending=null;
-                if(!CardSnapshotCurrent(visit,snapshot) ||
-                    !ReferenceEquals(basis,_ownedLegalCreateBasis)) return;
-                _ownedLegalCreateDraft=true;
-                AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=false;
+                if(!CardSnapshotCurrent(visit,snapshot)) return;
+                _ownedLegalCreateDraft=creating;
+                AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=!creating;
+                LegalSubjectBox.IsReadOnly=false;
                 if(!CardSnapshotCurrent(visit,snapshot)) { _ownedLegalCreateDraft=false; return; }
                 SaveButton.IsEnabled=true;
             }
@@ -72,9 +101,9 @@ public partial class AgreementCardView
             SaveButton.IsEnabled=false;
             AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=true;
             if(!CardSnapshotCurrent(visit,snapshot) || !ReferenceEquals(basis,_ownedLegalCreateBasis)) return;
-            var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(_legalCreateSession,basis.Epoch,
+            var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(_legalCreateSession,epoch,
                 c=>Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connection,c))));
-            pending=new PendingLegalCreation(command);
+            pending=attempt;
             _ownedLegalCreatePending=pending; // immutable intent retained before the worker can write
             ContractCellSaveQueue.Receipt ack;
             OrderedWriteGate.Ticket? reservation=null;
@@ -101,9 +130,9 @@ public partial class AgreementCardView
         catch(Exception ex)
         {
             if(CardVisitCurrent(visit)) StatusText.Text=OwnedLegalCreateUnresolved?
-                "Исход записи неизвестен. Нажмите «Сверить создание…»; повторной записи не будет.":
+                "Исход записи неизвестен. Нажмите кнопку сверки; повторной записи не будет.":
                 _ownedLegalCreateResult is not null?
-                    "Создание подтверждено, но карточка не перечитана: "+ex.Message : ex.Message;
+                    "Запись подтверждена, но карточка не перечитана: "+ex.Message : ex.Message;
         }
         finally
         {
@@ -115,6 +144,8 @@ public partial class AgreementCardView
             {
                 RecoverLegalCreateButton.Visibility=_ownedLegalCreatePending is null?Visibility.Collapsed:Visibility.Visible;
                 RecoverLegalCreateButton.IsEnabled=_ownedLegalCreatePending is not null;
+                RecoverLegalCreateButton.Content=_ownedLegalCreatePending?.Subject is not null
+                    ? "Сверить сохранение…" : "Сверить создание…";
             }
         }
     }
@@ -122,7 +153,7 @@ public partial class AgreementCardView
     private async Task ResolveOwnedLegalCreationAsync(string nonce,PendingLegalCreation pending,long visit,
         SqlWriteExecutionResult? result=null)
     {
-        var command=pending.Command;
+        var command=pending;
         if(!ReferenceEquals(_ownedLegalCreatePending,pending)) return;
         result??=_ownedLegalCreateResult;
         var queriedJournal=!SqlWriteReceipt.IsConfirmed(_legalCreateSession,command.Intent,result) &&
@@ -137,6 +168,11 @@ public partial class AgreementCardView
             _ownedLegalCreateBasis=null;
             _ownedLegalCreateResult=null;
             if(!CardVisitCurrent(visit)) return;
+            if(pending.Subject is not null)
+            {
+                StatusText.Text="Предмет не сохранён. Введённый текст оставлен на экране. Откройте карточку заново.";
+                return;
+            }
             await LoadCard(null);
             if(CardVisitCurrent(visit)) StatusText.Text="Создание не записано. Проверьте карточку перед новой попыткой.";
             return;
@@ -145,6 +181,24 @@ public partial class AgreementCardView
         _=SqlWriteReceipt.RequireConfirmed(_legalCreateSession,command.Intent,result);
         _ownedLegalCreateResult=result; // retain confirmed result even if the visit has changed
         if(!CardVisitCurrent(visit)) return;
+        if(pending.Subject is not null)
+        {
+            var legalId=command.Intent.Changes.Single().Target.Id;
+            // Do not publish the submitted string over a later peer edit.
+            // A confirmed receipt remains final even if the card since vanished.
+            _ownedLegalCreatePending=null;
+            _ownedLegalCreateResult=null;
+            if(await LoadCard(legalId, fresh =>
+            {
+                if(fresh.ScopedCursor is not { IsPartial:false } cursor || cursor.ProtocolEpoch!=command.Intent.ProtocolEpoch ||
+                    fresh.SelectedLegal?.Id!=legalId || fresh.SelectedLegal.ObjectId!=_objectId)
+                    throw new SqlWriteDependencyException("Изменился владелец подтверждённой карточки.");
+            }) && CardVisitCurrent(visit))
+                StatusText.Text="Предмет договора сохранён. Показаны актуальные реквизиты.";
+            else if(CardVisitCurrent(visit))
+                StatusText.Text="Предмет сохранён, но карточка не перечитана. Откройте её заново.";
+            return;
+        }
         if(await LoadCard(null, fresh =>
         {
             if(!ReferenceEquals(_ownedLegalCreatePending,pending) ||

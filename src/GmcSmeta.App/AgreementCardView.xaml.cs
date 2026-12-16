@@ -62,7 +62,8 @@ public partial class AgreementCardView : UserControl
             if (page.HasPendingOwnedCardOutcome)
             {
                 e.Cancel = true;
-                page.StatusText.Text = page.OwnedLegalCreateUnresolved ? "Сначала сверьте создание договора." :
+                page.StatusText.Text = page._ownedLegalCreatePending?.Subject is not null ? "Сначала сверьте сохранение предмета договора." :
+                    page.OwnedLegalCreateUnresolved ? "Сначала сверьте создание договора." :
                     page._ownedLegalCreatePending is not null ? "Создание подтверждено. Завершите сверку карточки." :
                     "Сначала дождитесь или сверьте запись PDF.";
             }
@@ -160,12 +161,14 @@ public partial class AgreementCardView : UserControl
             if (!Current()) return false;
             Fields.IsEnabled = true;
             if (!Current()) return false;
-            SaveButton.IsEnabled = LegacyCardCurrent() && !snapshot.RequiresLegalSelection;
+            SaveButton.IsEnabled = !snapshot.RequiresLegalSelection &&
+                (LegacyCardCurrent() || CanEditOwnedSubject(snapshot));
             if (!Current()) return false;
             StatusText.Text = snapshot.RequiresLegalSelection
                 ? "Выберите юридический договор или явно создайте новый. Сохранение пока недоступно."
                 : _scopedNonce is not null ? (_ownedLegalCreateBasis is not null
                     ? "Тестовый режим S-01: можно создать первый юридический договор."
+                    : CanEditOwnedSubject(snapshot) ? "Можно изменить предмет договора."
                     : "Тестовый режим S-01: регистрация и открытие PDF; реквизиты только для чтения.")
                 : "Изменения вступят в силу после сохранения. Переход на другую карточку отменяет несохранённые правки.";
             published = Current();
@@ -198,6 +201,12 @@ public partial class AgreementCardView : UserControl
         }
     }
 
+    private bool CanEditOwnedSubject(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
+        _scopedNonce is not null && CardVisitCurrent(_cardVisit) && !_ownedLegalCreateDraft &&
+        _ownedLegalCreatePending is null && _pendingPdf is null && !snapshot.RequiresLegalSelection &&
+        snapshot.OwnedSubjectBasis is { } subject && subject.ObjectId == _objectId &&
+        snapshot.SelectedLegal?.Id == subject.AgreementId;
+
     private void SetSelectionOnly(bool selectionOnly)
     {
         // Keep the existing selector accessible, but do not allow edits that
@@ -220,6 +229,7 @@ public partial class AgreementCardView : UserControl
                 LegalCustomerAddressBox, LegalContractorFullBox, LegalContractorPostBox,
                 LegalContractorNameBox, LegalWorksEndBox })
                 field.IsReadOnly = true;
+            LegalSubjectBox.IsReadOnly = _snapshot is not { } snapshot || !CanEditOwnedSubject(snapshot);
         }
         if (selectionOnly)
         {
@@ -244,7 +254,9 @@ public partial class AgreementCardView : UserControl
     {
         if (_scopedNonce is not null)
         {
-            if (_ownedLegalCreateDraft && _ownedLegalCreatePending is null) await RunOwnedLegalCreateAsync();
+            if (_ownedLegalCreatePending is null &&
+                (_ownedLegalCreateDraft || _snapshot is { } scoped && CanEditOwnedSubject(scoped)))
+                await RunOwnedLegalCreateAsync();
             return;
         }
         var visit = _cardVisit;
