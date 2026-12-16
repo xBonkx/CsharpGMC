@@ -54,15 +54,19 @@ public partial class ProcurementPane
     private bool CanCaptureDeferredScopedBuyInline(long positionId) =>
         _pendingScopedBuy is { } pending && _deferredScopedBuyInline is null &&
         IsIndependentScopedBuyInline(positionId, pending) &&
-        (CanOpenDeferredScopedBuyInline ||
-            pending.Result is not null && ReferenceEquals(_scopedBuyInlineEditorAfter, pending.Command));
+        // Only a cell already admitted while ACK was in flight may finish
+        // capturing its draft after an unknown result. New edits stay fenced.
+        (CanOpenDeferredScopedBuyInline || ReferenceEquals(_scopedBuyInlineEditorAfter, pending.Command));
 
     private bool TryGetScopedBuyOriginal(ProcurementPreviewRow row, string field, out SqlProcurementFieldOriginal? original,
         bool allowDeferredInline = false)
     {
         original = null;
-        if (!(CanStartScopedBuyCell || allowDeferredInline && CanCaptureDeferredScopedBuyInline(row.PositionId)) ||
-            !CurrentBuyingRow(row) || _scopedBuySnapshot is not { } basis) return false;
+        var finishingDeferredEditor = allowDeferredInline &&
+            (CanCaptureDeferredScopedBuyInline(row.PositionId) ||
+             _pendingScopedBuy is null && _scopedBuyInlineEditorAfter is not null);
+        if (!(CanStartScopedBuyCell || finishingDeferredEditor) || !CurrentBuyingRow(row) ||
+            _scopedBuySnapshot is not { } basis) return false;
         SqlProcurementField? column = field switch
         {
             "cost_price" => SqlProcurementField.FactCost,
@@ -114,7 +118,16 @@ public partial class ProcurementPane
         TryPrepareScopedBuyCell(original, input, inline: true, predecessor: null);
 
     private bool TryDeferScopedBuyInline(SqlProcurementFieldOriginal original, string input,
-        SqlWritePreparedCommand predecessor) => TryPrepareScopedBuyCell(original, input, inline: true, predecessor: predecessor);
+        SqlWritePreparedCommand predecessor)
+    {
+        if (!ReferenceEquals(predecessor, _scopedBuyInlineEditorAfter)) return false;
+        if (_pendingScopedBuy is not null)
+            return TryPrepareScopedBuyCell(original, input, inline: true, predecessor: predecessor);
+        // A terminal refusal can settle the first operation while WPF still
+        // has the successor open. Leave that cell as a copyable, unsent draft.
+        RecoverUnsentScopedBuyInline(original, input, "Первая запись завершилась до приёма второй правки.");
+        return true;
+    }
 
     private bool TryPrepareScopedBuyCell(SqlProcurementFieldOriginal original, string input, bool inline,
         SqlWritePreparedCommand? predecessor)
@@ -555,8 +568,13 @@ public partial class ProcurementPane
         _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
         {
             if (_buyEditSnapshot is not null || GridEditInteraction.EditingCellContent(BuyGrid) is not null) return;
-            if (_pendingScopedBuy is { Inline: true } pending && pending.Result is not null)
+            if (_pendingScopedBuy is not { Inline: true } pending) return;
+            if (pending.Result is not null)
                 _ = RecoverScopedBuyAsync();
+            else if (!_awaitingScopedBuyInlineAck)
+                // Release only WPF's idle row transaction so the operator
+                // can explicitly reconcile an unknown first outcome.
+                GridEditInteraction.FinishIdleRowEdit(BuyGrid);
         }));
     }
 
@@ -586,8 +604,13 @@ public partial class ProcurementPane
 
     private void RecoverDeferredScopedBuyInline(DeferredScopedBuyInline deferred, string reason)
     {
-        SetStatus($"Вторая правка закупок не отправлена (позиция {deferred.Original.PositionId}).");
-        QueueScopedBuyRecovery($"{deferred.Original.PositionId} · {deferred.Original.Field}: {deferred.Input}", reason);
+        RecoverUnsentScopedBuyInline(deferred.Original, deferred.Input, reason);
+    }
+
+    private void RecoverUnsentScopedBuyInline(SqlProcurementFieldOriginal original, string input, string reason)
+    {
+        SetStatus($"Вторая правка закупок не отправлена (позиция {original.PositionId}).");
+        QueueScopedBuyRecovery($"{original.PositionId} · {original.Field}: {input}", reason);
     }
 
     private void ScopedBuyOwnerClosing(object? sender, CancelEventArgs e)

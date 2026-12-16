@@ -114,6 +114,29 @@ public sealed class ProcurementInlineEditScopeSourceTests
         Assert.Contains("deferred.Input", scoped);
     }
 
+
+    [Fact]
+    public void OpenInlineEditorCanExitAfterUnknownOrRejectedPredecessorWithoutSendingSql()
+    {
+        var scoped = ScopedCells();
+        var capture = scoped.IndexOf("private bool CanCaptureDeferredScopedBuyInline", StringComparison.Ordinal);
+        var original = scoped.IndexOf("private bool TryGetScopedBuyOriginal", capture, StringComparison.Ordinal);
+        Assert.True(original > capture);
+        Assert.Contains("ReferenceEquals(_scopedBuyInlineEditorAfter, pending.Command)", scoped[capture..original]);
+        Assert.DoesNotContain("pending.Result is not null", scoped[capture..original]);
+
+        var defer = scoped.IndexOf("private bool TryDeferScopedBuyInline", StringComparison.Ordinal);
+        var prepare = scoped.IndexOf("private bool TryPrepareScopedBuyCell", defer, StringComparison.Ordinal);
+        Assert.True(prepare > defer);
+        var segment = scoped[defer..prepare];
+        Assert.Contains("ReferenceEquals(predecessor, _scopedBuyInlineEditorAfter)", segment);
+        Assert.Contains("if (_pendingScopedBuy is not null)", segment);
+        Assert.Contains("RecoverUnsentScopedBuyInline(original, input", segment);
+        Assert.DoesNotContain("SubmitScopedBuy", segment);
+        Assert.Contains("CanOpenDeferredScopedBuyInline => _awaitingScopedBuyInlineAck", scoped);
+        Assert.Contains("GridEditInteraction.FinishIdleRowEdit(BuyGrid)", scoped);
+    }
+
     private static string ScopedCells()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
