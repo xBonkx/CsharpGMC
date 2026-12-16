@@ -247,8 +247,8 @@ internal sealed class SqlActChargeOriginal
         if(fullRestGraph is not null)
         {
             var h=fullRestGraph.Header;
-            if(!fullRestGraph.FullFormulaScope || !fullRestGraph.AllowExtraFinancialMetadata || fullRestGraph.AllowChildStage ||
-                fullRestGraph.FixedExtras.Count==0 || h.Identity.SectionJson.Length!=0 || !requireUnstaged ||
+            if(!fullRestGraph.FullFormulaScope || !fullRestGraph.AllowExtraFinancialMetadata ||
+                fullRestGraph.FixedExtras.Count==0 || h.Identity.SectionJson.Length!=0 || requireUnstaged==fullRestGraph.AllowChildStage ||
                 h.ActId!=actId || h.Identity.ContractId!=contractId ||
                 !selection.Order().SequenceEqual(SqlActQuantityCommand.FullRestFields(fullRestGraph)))
                 throw new SqlWriteDependencyException("Exact full-rest metadata graph required.");
@@ -710,7 +710,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
 
         var current=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
             originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),allowSpecialForms:allowSpecialForms || fullRestGraph is not null,
-            captureNativeLineCount:allowSpecialForms,captureUnselected:linkedInitialNet,requireUnstaged:grossAdjustment!=0 || fullRestGraph is not null,
+            captureNativeLineCount:allowSpecialForms,captureUnselected:linkedInitialNet,requireUnstaged:fullRestGraph is null ? grossAdjustment!=0 : !fullRestGraph.AllowChildStage,
             expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,allowLinkedInitialNet:linkedInitialNet,
             fullRestGraph:fullRestGraph);
         if(current.Any(o=>!o.Identity.SameNative(original.Identity)))
@@ -829,7 +829,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         record?.Invoke(actual);
         var persisted=SqlActChargeOriginal.ReadGroup(conn,tx,original.Identity.ContractId,original.ActId,
             originals.Select(o=>o.Field),allowExtras:originals.All(o=>o.AllowExtras),captureUnselected:true,
-            allowSpecialForms:allowSpecialForms || fullRestGraph is not null,requireUnstaged:grossAdjustment!=0 || fullRestGraph is not null,
+            allowSpecialForms:allowSpecialForms || fullRestGraph is not null,requireUnstaged:fullRestGraph is null ? grossAdjustment!=0 : !fullRestGraph.AllowChildStage,
             expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,allowLinkedInitialNet:linkedInitialNet,
             fullRestGraph:fullRestGraph);
         foreach(var row in persisted)
