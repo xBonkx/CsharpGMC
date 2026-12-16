@@ -175,7 +175,7 @@ public partial class ActsEditorView
         SqlActQuantityCommand.Original? graph=null;
         var hasExistingExtra=sheet.Positions.Any(row=>row.OutOfKp && row.LineId.HasValue);
         // Only extend the complete graph for existing extras in a reviewed
-        // adjusted special form. The full-rest and deletion routes stay separate.
+        // adjusted special form. Full-rest separately requires an exact charge balance.
         var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!="pos" && hasExistingExtra;
         var manualSmr=SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,details.SmrMode);
         if(!details.Signed && enabled.Contains(SqlActQuantityCommand.FixtureKind) && (manualSmr || details.SmrMode=="pos"))
@@ -213,7 +213,7 @@ public partial class ActsEditorView
                 catch(SqlWriteDependencyException) { /* unsupported header stays read-only */ }
         }
         SqlActQuantityCommand.FullRestOriginal? fullRest=null;
-        if(graph is {Rows.Length:>0} && charges.Count>0 && !adjustedExtraGraph)
+        if(graph is {Rows.Length:>0} && charges.Count>0)
             try { fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values); }
             catch(SqlWriteDependencyException) { /* incomplete balance: do not enable full-rest */ }
         SqlActPropertiesCommand.Native? properties=null;

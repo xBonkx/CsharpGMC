@@ -2536,6 +2536,61 @@ internal static class SqlSchema32ActChargeChecks
                             DeleteBasis().SpecialRequisites==deleteBefore.SpecialRequisites,
                             "Special deletion rehearsal escaped rollback.");
                     }
+                    // Adjusted special full-rest must reuse the exact same
+                    // quantity/charge transaction even if its linked extra
+                    // reaches zero while closing an ordinary source.
+                    foreach(var mode in new[]{"sum","percent","systems"})
+                    {
+                        tx.Save("r04_adjusted_rest");
+                        using(var seedRest=new SqlCommand("""
+                            UPDATE dbo.contracts SET smr_mode=@mode,smr_amount=12,smr_percent=10,
+                                transport_amount=5,pnr_amount=7 WHERE id=@doc;
+                            UPDATE dbo.acts SET gross_adjustment_cents=137 WHERE id=@act;
+                            INSERT dbo.act_lines(act_id,position_id,qty,qty_formula,price,work_price)
+                                VALUES(@act,@root,0.5,N'',1,0);
+                            UPDATE dbo.positions SET qty=2 WHERE id=@extra;
+                            UPDATE dbo.act_lines SET qty=2,qty_formula=@formula WHERE act_id=@act AND position_id=@extra;
+                            """,conn,tx))
+                        {
+                            seedRest.Parameters.Add("@mode",SqlDbType.NVarChar,16).Value=mode;
+                            seedRest.Parameters.Add("@doc",SqlDbType.BigInt).Value=historyIds[0];
+                            seedRest.Parameters.Add("@act",SqlDbType.BigInt).Value=historyIds[1];
+                            seedRest.Parameters.Add("@root",SqlDbType.BigInt).Value=anchor.Id;
+                            seedRest.Parameters.Add("@extra",SqlDbType.BigInt).Value=historyIds[3];
+                            seedRest.Parameters.Add("@formula",SqlDbType.NVarChar,1024).Value=$"4-@{anchor.Id}*4";
+                            seedRest.ExecuteNonQuery();
+                        }
+                        var graph=SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
+                            [anchor.Id],fullFormulaScope:true,extraTargets:[historyIds[3]],expectedGrossAdjustmentCents:137);
+                        var (totals,_)=GmcSmeta.Core.Domain.Totals.ReadOneWithRules(conn,checked((int)historyIds[0]),default,tx,32);
+                        var acts=SqlServerActs.ActsOfVersion(conn,historyIds[0],tx,32);
+                        var charges=SqlActChargeOriginal.ReadEditable(conn,tx,historyIds[0],historyIds[1],
+                            Enum.GetValues<SqlActChargeField>(),expectedGrossAdjustmentCents:137);
+                        var balance=SqlActQuantityCommand.CaptureFullRest(graph,totals!,acts,charges);
+                        var rest=SqlActQuantityCommand.CreateFullRestOwnedSchema32(nonce,graph,balance,
+                            Guid.NewGuid(),session,Guid.NewGuid());
+                        var prepared=SqlWriteExecutor.Prepare(rest.Intent,rest);
+                        Check(rest.IsStructural && rest.RequiresTerminalGraph &&
+                            SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                                admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                            "Adjusted special full-rest did not admit its exact structural graph.");
+                        var result=rest.ApplyAndRecord(conn,tx,rest.Intent);
+                        var restAfter=SqlActQuantityCommand.Read(conn,tx,historyIds[0],historyIds[1],
+                            [anchor.Id],fullFormulaScope:true,expectedGrossAdjustmentCents:137);
+                        Check(restAfter.Rows.Single().Quantity.Equals(SqlWriteValue.From(1d)) &&
+                            restAfter.FixedExtras.Count==0 && restAfter.Header.Identity.SameNative(graph.Header.Identity) &&
+                            restAfter.SpecialWork==graph.SpecialWork &&
+                            result.Changes.Any(change=>change.Target.Id==historyIds[3] &&
+                                change.Target.Entity==SqlWriteEntity.Position && change.Target.Field=="extra_exists" &&
+                                change.After.Equals(SqlWriteValue.From(false))) &&
+                            result.Changes.All(change=>rest.Intent.Changes.Any(expected=>
+                                expected.Target==change.Target && expected.Desired.Equals(change.After))),
+                            "Adjusted special full-rest lost the exact native cascade or charge receipt.");
+                        tx.Rollback("r04_adjusted_rest");
+                        Check(DeleteBasis().Digest==deleteBefore.Digest &&
+                            DeleteBasis().SpecialRequisites==deleteBefore.SpecialRequisites,
+                            "Adjusted special full-rest escaped rollback.");
+                    }
                 }
                 if(stageId is long child)
                 {
@@ -3980,6 +4035,33 @@ internal static class SqlSchema32ActChargeChecks
             wholeCascade.PeerLines.Single(p=>p.Line.PositionId==sharedId).Line.Formula==wholePeerFormula,
             "Whole-act deletion lost exact linked formula evidence.");
         wholeDelete=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,wholeBasis,Guid.NewGuid(),session,wholeCascade);
+        // The journal itself is part of the transaction. Rehearse late
+        // changes to both a retained purchase and the signed peer, then
+        // prove rollback restored the exact reviewed cascade before retry.
+        var wholePrepared=SqlWriteExecutor.Prepare(wholeDelete.Intent,wholeDelete);
+        foreach(var mutation in new[]{
+            $"UPDATE dbo.procurement SET note=N'whole journal collateral' WHERE position_id={wholeProtectedId}",
+            $"UPDATE dbo.act_lines SET price=price+1 WHERE act_id={linked[4]} AND position_id={sharedId}"})
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            Check(SqlWritePreparation.Read(conn,fault,wholePrepared.ExecutionScope,wholePrepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                "Whole deletion journal fault requires exact admission.");
+            using var trigger=new SqlCommand(
+                "CREATE TRIGGER dbo.s1_fixture_whole_delete_journal ON dbo.gmc_write_operations AFTER INSERT AS "+
+                "BEGIN SET NOCOUNT ON; "+mutation+"; END;",conn,fault);
+            trigger.ExecuteNonQuery();
+            var rejected=false;
+            try { _=wholeDelete.ApplyAndRecordDeletion(conn,fault,wholeDelete.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Удаление КС изменило связанные доппозиции или чужие строки.")
+            { rejected=true; }
+            finally { fault.Rollback(); }
+            Check(rejected,"Whole deletion accepted late journal collateral.");
+            Check(Await(SqlActLifecycleCommand.CaptureDeletionExtrasAsync(cs,nonce,wholeBasis)).Digest==wholeCascade.Digest,
+                "Whole deletion rollback did not restore reviewed draft and cascade.");
+        }
         var wholeDeleteAck=Lifecycle(wholeDelete);
         Check(MatchesActReceipt(wholeDelete,wholeDelete.Intent,wholeDeleteAck,linked[1],extraActId),
             "Whole-act deletion receipt mismatch.");

@@ -106,7 +106,9 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         var scoped=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
         Assert.Contains("var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!=\"pos\" && hasExistingExtra",scoped);
         Assert.Contains("expectedGrossAdjustmentCents:details.SmrMode==\"pos\" || adjustedExtraGraph ? grossAdjustment : 0L",scoped);
-        Assert.Contains("if(graph is {Rows.Length:>0} && charges.Count>0 && !adjustedExtraGraph)",scoped);
+        Assert.Contains("if(graph is {Rows.Length:>0} && charges.Count>0)",scoped);
+        Assert.DoesNotContain("charges.Count>0 && !adjustedExtraGraph",scoped);
+        Assert.Contains("SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values)",scoped);
         Assert.Contains("_scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L}",scoped);
         Assert.Contains("_scopedInputs?.FormulaGraph is {HasManualFinancialSettings:true,FixedExtras.Count:>0}",scoped);
         Assert.Contains("!(positional && fullFormulaScope)",quantity);
@@ -173,11 +175,11 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("linkedDeletionTarget.HasValue && displayedGraph is {Header.Identity.GrossAdjustmentCents:not 0L}",scoped);
         Assert.Contains("expectedGrossAdjustmentCents:displayedExtraHeader?.Identity.GrossAdjustmentCents??0L",scoped);
         var quantity=Read("GmcSmeta.Core/Db/SqlActQuantityCommand.cs");
-        Assert.Contains("original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!=\"pos\"",quantity);
+        Assert.DoesNotContain("original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!=\"pos\"",quantity);
         Assert.DoesNotContain("selectedClears",quantity);
         Assert.Contains("ActCommandPolicy.PlanFormulaUpdates(",quantity);
         Assert.Contains("SqlActExtraCommand.BuildFormulaPlan(",quantity);
-        Assert.Contains("if(allowEmpty && (original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage ||",quantity);
+        Assert.Contains("if(allowEmpty && (original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage) &&",quantity);
         Assert.Contains("plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true",quantity);
         Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof",quantity);
     }

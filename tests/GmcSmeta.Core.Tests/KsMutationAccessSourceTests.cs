@@ -216,7 +216,7 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token)",lifecycle);
         Assert.Contains("ks_creation_protected_identity",lifecycle);
         Assert.Contains("current.RequiresProtectedIdentity!=creation.RequiresProtectedIdentity",lifecycle);
-        var journal=lifecycle.IndexOf("if(recordCreation) SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",insert,StringComparison.Ordinal);
+        var journal=lifecycle.IndexOf("if(recordReceipt) SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",insert,StringComparison.Ordinal);
         Assert.True(journal>insert && peerAfter>journal);
         Assert.Contains("SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[id])",lifecycle[insert..journal]);
         Assert.Contains("!current.Forms.SequenceEqual(creation.Forms)",lifecycle);
