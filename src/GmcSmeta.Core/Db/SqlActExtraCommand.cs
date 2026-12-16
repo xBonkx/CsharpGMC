@@ -63,6 +63,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
     private readonly Original original;
+    internal bool IsMoveInverse { get; }
     private readonly Action action;
     private readonly long positionId;
     private readonly string name,unit,quantityFormula;
@@ -249,6 +250,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 var ids=inverseOrder is null ? KsExtraOrdering.Plan(rows,positionId,direction,anchorId,before) : null;
                 if(ids is not null && roots.Select(p=>p.Id).SequenceEqual(ids))
                     throw new ArgumentException("Порядок не изменился.");
+                IsMoveInverse=inverseOrder is not null;
                 var planned=inverseOrder ?? ids!.Select((id,i)=>(id,i)).ToDictionary(x=>x.id,x=>x.i);
                 var rootIds=roots.Select(p=>p.Id).ToHashSet();
                 if(planned.Keys.Any(id=>!rootIds.Contains(id)))
