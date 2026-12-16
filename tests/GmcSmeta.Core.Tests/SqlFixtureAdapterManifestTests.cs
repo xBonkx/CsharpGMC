@@ -38,7 +38,7 @@ public sealed class SqlFixtureAdapterManifestTests
     }
 
     [Fact]
-    public void RuntimeBindsPreviousKeysAndOnlyFiveReviewedSuccessorSets()
+    public void RuntimeBindsPreviousKeysAndIndependentOptionalArchive()
     {
         using var command = new SqlCommand();
         var sql = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command);
@@ -51,7 +51,7 @@ public sealed class SqlFixtureAdapterManifestTests
         var sortedPrior = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", prior.Order(StringComparer.Ordinal)));
         Assert.Equal("c4342f9785a6ffaaa49f20b0a1531b17c720273adf9572f7c06f70f6db37255d",
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sortedPrior)));
-        Assert.Equal(49, command.Parameters.Count); // 43 keys, one count, five named extensions
+        Assert.Equal(50, command.Parameters.Count); // 43 keys, one count, six named extensions
         var extensionParameter = command.Parameters["@manifestLinkedNoteKind"];
         Assert.Equal(System.Data.SqlDbType.NVarChar, extensionParameter.SqlDbType);
         Assert.Equal(64, extensionParameter.Size);
@@ -68,7 +68,9 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.Contains("THEN CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestMaterialSupplierCreateKind)", sql);
         Assert.Equal(SqlExcelCreateCommand.FixtureKind, command.Parameters["@manifestExcelCreateKind"].Value);
         Assert.Contains("THEN CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestExcelCreateKind)", sql);
-        Assert.Contains("THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END)", sql);
+        Assert.Contains("THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN", sql);
+        Assert.Equal(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind, command.Parameters["@manifestKpArchiveKind"].Value);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestKpArchiveKind)", sql);
         Assert.Contains("expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind)", sql);
         Assert.DoesNotContain("enabled=0", sql);
     }
@@ -83,6 +85,8 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.DoesNotContain(SqlSectionCreateCommand.FixtureKind, kinds);
         Assert.DoesNotContain(SqlMaterialSupplierCreateCommand.FixtureKind, kinds);
         Assert.DoesNotContain(SqlExcelCreateCommand.FixtureKind, kinds);
+        Assert.DoesNotContain(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind, kinds);
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind));
         Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(SqlExcelCreateCommand.FixtureKind));
         Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(SqlMaterialSupplierCreateCommand.FixtureKind));
         Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(SqlSectionCreateCommand.FixtureKind));

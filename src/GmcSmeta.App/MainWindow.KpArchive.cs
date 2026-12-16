@@ -10,6 +10,186 @@ namespace GmcSmeta.App;
 
 public partial class MainWindow
 {
+    private readonly Guid _kpArchiveSession = Guid.NewGuid();
+    private bool _kpArchiveBusy;
+    private bool _kpArchiveCloseGuardInstalled;
+    private PendingKpArchive? _kpArchivePending;
+    private sealed record PendingKpArchive(string Connection, string Nonce,
+        SqlServerWorkspace.SqlKpArchiveCommand Command, SqlWriteExecutionResult? Confirmed = null);
+
+    private async void RunOwnedKpArchive(DocRow doc, string nonce)
+    {
+        if (_kpArchiveBusy || _kpArchivePending is not null || ArchiveSharesBusyShell() || _startupClosed ||
+            nonce != ScopedShellNonce || _sqlConnectionString is not { } connection ||
+            doc.IsKpArchived || !DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)) return;
+        _kpArchiveBusy = true;
+        if (!_kpArchiveCloseGuardInstalled)
+        {
+            Closing += (_, args) =>
+            {
+                if (!_kpArchiveBusy && _kpArchivePending is null) return;
+                args.Cancel = true;
+                StatusText.Text = "Завершите запись или сверьте архивирование КП через F5 перед закрытием.";
+            };
+            _kpArchiveCloseGuardInstalled = true;
+        }
+        var enabled = RootLayout.IsEnabled;
+        var generation = _estimateOpenGeneration;
+        var dataGeneration = _navigationDataGeneration;
+        var page = PageHost.Content;
+        bool CurrentOwner() => !_startupClosed && connection == _sqlConnectionString && nonce == ScopedShellNonce &&
+            generation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration &&
+            ReferenceEquals(PageHost.Content, page) && DocumentLocallyCurrent(doc) && !ArchiveSharesBusyShell();
+        bool Current() => CurrentOwner() && CanStartDocumentMutation(doc);
+        try
+        {
+            var command = await SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(connection, nonce,
+                RequireScopedShellCursor(), doc, Guid.NewGuid(), _kpArchiveSession);
+            if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
+            if (MessageBox.Show(this,
+                    $"Перенести только КП «{doc.NavigationName}» в архив?\n\nПапка и остальные документы останутся в работе. Все данные КП сохранятся.",
+                    "Архивирование КП", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                throw new SqlWriteDependencyException("КП изменилось после подтверждения. Обновите список.");
+            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            CancelNavigationRefresh();
+            RootLayout.IsEnabled = false;
+            var pending = new PendingKpArchive(connection, nonce, command);
+            var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_kpArchiveSession, command.Cursor.ProtocolEpoch,
+                input => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, input))));
+            OrderedWriteGate.Ticket? ticket = null;
+            ContractCellSaveQueue.Receipt ack;
+            try
+            {
+                if (!CurrentOwner() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                    throw new SqlWriteDependencyException("Владелец КП сменился перед отправкой.");
+                _kpArchivePending = pending;
+                ticket = _shellTrashOrder.Reserve();
+                var completion = queue.EnqueueScoped(prepared, ticket);
+                if (_openDocumentId == doc.Id) ShowEmptyPage();
+                _estimateCache.Remove(doc.Id);
+                _estimateCacheOrder.Remove(doc.Id);
+                ack = await completion;
+            }
+            catch
+            {
+                ticket?.DiscardIfUnused();
+                if (ticket is null || !ticket.HasQueueAdmission) _kpArchivePending = null;
+                throw;
+            }
+            finally { await queue.SealScopedAndDrainAsync(); }
+            if (!ack.RequiresScopedReconciliation(_kpArchiveSession, command.Intent) && !ack.Saved)
+            {
+                _kpArchivePending = null;
+                throw new SqlWriteDependencyException(ack.Error ?? "Архивирование КП отклонено.");
+            }
+            if (SqlWriteReceipt.IsConfirmed(_kpArchiveSession, command.Intent, ack.ScopedResult))
+                _kpArchivePending = pending with { Confirmed = ack.ScopedResult };
+            await FinishOwnedKpArchiveAsync();
+        }
+        catch (Exception ex) { ReportOwnedKpArchiveError(ex); }
+        finally
+        {
+            if (!_startupClosed) RootLayout.IsEnabled = enabled;
+            _kpArchiveBusy = false;
+        }
+    }
+
+    private bool ArchiveSharesBusyShell() => _shellTrashBusy || _shellTrashPending is not null ||
+        _excelCreateBusy || _excelCreatePending is not null;
+
+    private async Task RecoverOwnedKpArchiveAsync()
+    {
+        if (_kpArchiveBusy || _kpArchivePending is null) return;
+        _kpArchiveBusy = true;
+        try { await FinishOwnedKpArchiveAsync(); }
+        catch (Exception ex) { ReportOwnedKpArchiveError(ex); }
+        finally { _kpArchiveBusy = false; }
+    }
+
+    private void ReportOwnedKpArchiveError(Exception ex)
+    {
+        LogError(ex);
+        if (!_startupClosed) StatusText.Text = _kpArchivePending is null ? ex.Message :
+            "Результат архивирования не опубликован. Нажмите F5 для сверки; не повторяйте запись. " + ex.Message;
+    }
+
+    private async Task FinishOwnedKpArchiveAsync()
+    {
+        var pending = _kpArchivePending!;
+        bool SameShell() => !_startupClosed && pending.Connection == _sqlConnectionString && pending.Nonce == ScopedShellNonce;
+        if (!SameShell()) throw new SqlWriteDependencyException("Вернитесь в исходное подключение S-01.");
+        var command = pending.Command;
+        var result = pending.Confirmed ?? await Task.Run(() =>
+            SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent));
+        if (SqlWriteReceipt.IsConfirmedNonApplication(_kpArchiveSession, command.Intent, result, journalOnly: true))
+        {
+            _kpArchivePending = null;
+            if (SameShell()) StatusText.Text = "Архивирование не выполнено. Отложенная запись отменена.";
+            return;
+        }
+        _ = SqlWriteReceipt.RequireConfirmed(_kpArchiveSession, command.Intent, result);
+        _kpArchivePending = pending with { Confirmed = result };
+        if (!SameShell()) throw new SqlWriteDependencyException("Вернитесь в исходное подключение для чтения результата.");
+        var generation = _estimateOpenGeneration;
+        var dataGeneration = _navigationDataGeneration;
+        var mode = CurrentMode;
+        var ownerCard = ReferenceEquals(PageHost.Content, ObjectPage) && _selectedObject?.Id == command.ObjectId;
+        var displayed = RequireScopedShellCursor();
+        var loaded = await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection, pending.Nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            if (!cursor.IsCompletedContinuationOf(command.Cursor))
+                throw new SqlWriteDependencyException("Изменилось поколение истории архивирования.");
+            Workspace.ScopedObjectNavigation? owner;
+            try
+            {
+                owner = Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)command.ObjectId), null, cursor, ct, mode);
+            }
+            catch (SqlWriteDependencyException)
+            {
+                // A concurrent removal can leave no owner to reload by ID.
+                // Publish the current list, not the archived row from the receipt.
+                owner = null;
+            }
+            if (owner is not null)
+            {
+                var actual = owner.Documents.SingleOrDefault(d => d.Id == command.DocumentId);
+                var matches = command.IsPublishedMarker(conn, tx, actual, _kpArchiveSession, result, ct);
+                return (Cursor: cursor, Owner: owner, All: ((List<ObjectRow> Objects, List<DocRow> Documents)?)null, Matches: matches);
+            }
+            var navigation = Workspace.ReadOwnedNavigationProjection(conn, tx, ct);
+            var current = navigation.Documents.SingleOrDefault(d => d.Id == command.DocumentId);
+            return (Cursor: cursor, Owner: (Workspace.ScopedObjectNavigation?)null,
+                All: ((List<ObjectRow> Objects, List<DocRow> Documents)?)navigation,
+                Matches: command.IsPublishedMarker(conn, tx, current, _kpArchiveSession, result, ct));
+        }, default);
+        if (!SameShell() || generation != _estimateOpenGeneration || dataGeneration != _navigationDataGeneration ||
+            mode != CurrentMode || !loaded.Cursor.IsCompletedContinuationOf(ScopedShellCursor) ||
+            _openDocumentId == command.DocumentId && PageHost.Content is EstimateView { CanTransferDocument: false })
+            throw new SqlWriteDependencyException("Владелец навигации изменился во время чтения.");
+        if (_openDocumentId == command.DocumentId) ShowEmptyPage();
+        _estimateCache.Remove(command.DocumentId);
+        _estimateCacheOrder.Remove(command.DocumentId);
+        if (loaded.Owner is { } fresh)
+        {
+            PublishScopedObjectRows(fresh);
+            if (ownerCard) ShowObject(fresh.Object, fresh);
+        }
+        else if (loaded.All is { } navigation)
+        {
+            if (ownerCard) ShowEmptyPage();
+            RetainScopedNavigationCursor(loaded.Cursor);
+            ++_navigationDataGeneration;
+            ApplyNavigationData(navigation.Objects, navigation.Documents);
+        }
+        RefreshNavigation();
+        _kpArchivePending = null;
+        StatusText.Text = loaded.Matches ? "КП перенесено в архив" :
+            "Операция подтверждена журналом, но текущее состояние КП уже изменилось.";
+    }
+
     private void ToggleKpArchive(DocRow doc)
     {
         // This is the legacy writer; an owned shell must never fall back to it.
@@ -65,8 +245,16 @@ public partial class MainWindow
     // no edit controls, undo, write queues or cost mutation paths are attached.
     private async Task ShowArchivedKpAsync(DocRow doc)
     {
-        if (ScopedShellNonce is not null || PageHost.Content is EstimateView { ScopedNonce: not null } ||
-            _sqlConnectionString is not { } connection || !CanStartDocumentMutation(doc)) return;
+        var nonce = ScopedShellNonce;
+        if (_sqlConnectionString is not { } connection || !DocumentLocallyCurrent(doc) ||
+            !CanStartDocumentMutation(doc) || PageHost.Content is EstimateView { CanTransferDocument: false }) return;
+        var displayed = ScopedShellCursor;
+        if (nonce is not null && displayed is null)
+        {
+            StatusText.Text = "Не удалось подтвердить снимок архива. Нажмите F5.";
+            return;
+        }
+        ActivateDocumentsWorkspace();
         ResetPageSelection();
         var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutAuxTabPageMargin") };
         var header = new StackPanel { Margin = LayoutSpacing.Get("LayoutCompactSectionGap") };
@@ -74,7 +262,7 @@ public partial class MainWindow
             FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         var caption = new TextBlock { Text = "КП в архиве · загрузка…", Margin = LayoutSpacing.Get("LayoutFormStackedFieldGap") };
         header.Children.Add(caption);
-        if (SqlWritesEnabled && _objects.Any(o => o.Id == doc.ObjectId && !o.Archived))
+        if (nonce is null && SqlWritesEnabled && _objects.Any(o => o.Id == doc.ObjectId && !o.Archived))
         {
             var restore = new Button { Content = "Вернуть КП в работу…",
                 Style = (Style)FindResource("PythonToolbarButton"), HorizontalAlignment = HorizontalAlignment.Left };
@@ -113,18 +301,28 @@ public partial class MainWindow
         _openDocumentId = doc.Id;
         SynchronizeNavigation(doc);
         var generation = _estimateOpenGeneration;
-        bool Current() => !_startupClosed && ScopedShellNonce is null && connection == _sqlConnectionString &&
+        bool Current() => !_startupClosed && ScopedShellNonce == nonce && connection == _sqlConnectionString &&
             generation == _estimateOpenGeneration && _openDocumentId == doc.Id &&
             DocumentLocallyCurrent(doc) && ReferenceEquals(PageHost.Content, panel);
         try
         {
-            var estimate = await Task.Run(async () =>
+            SqlWriteFeedCursor? resultCursor = null;
+            var estimate = nonce is not null
+                ? await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+                {
+                    resultCursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+                    var metadata = Workspace.ReadDocumentMetadata(conn, doc.Id, ct, tx);
+                    RequireArchivedKpPreview(metadata, doc);
+                    return EstimateReader.LoadSqlAsync(conn, doc.Id, ct, tx, includeDiscount: true)
+                        .GetAwaiter().GetResult();
+                }, default)
+                : await Task.Run(async () =>
             {
                 using var conn = await SqlServerDatabase.OpenAsync(connection, CancellationToken.None);
                 var revision = SqlServerDatabase.Revision(conn);
                 var metadata = Workspace.ReadDocumentMetadata(conn, doc.Id);
-                if (metadata is null || !metadata.IsKpArchived || metadata.ObjectId != doc.ObjectId ||
-                    metadata.KpArchivedOn != doc.KpArchivedOn || string.IsNullOrWhiteSpace(revision))
+                RequireArchivedKpPreview(metadata, doc);
+                if (string.IsNullOrWhiteSpace(revision))
                     throw new InvalidOperationException("Состояние КП изменилось. Нажмите F5.");
                 var data = await EstimateReader.LoadSqlAsync(conn, doc.Id, CancellationToken.None);
                 if (revision != SqlServerDatabase.Revision(conn))
@@ -132,6 +330,9 @@ public partial class MainWindow
                 return data;
             });
             if (!Current()) return;
+            if (nonce is not null && (resultCursor is not { } cursor || ScopedShellCursor is not { } required ||
+                !cursor.IsCompletedContinuationOf(required)))
+                throw new SqlWriteDependencyException("Изменился снимок архива. Нажмите F5.");
             grid.ItemsSource = estimate.Rows;
             caption.Text = $"КП в архиве · только просмотр · итог {Money.Format(estimate.Totals.Total)} ₽";
         }
@@ -140,5 +341,12 @@ public partial class MainWindow
             LogError(ex);
             if (Current()) caption.Text = "Не удалось открыть КП: " + ex.Message;
         }
+    }
+    private static void RequireArchivedKpPreview(DocRow? current, DocRow displayed)
+    {
+        if (current is not { IsKpArchived: true } || current.Id != displayed.Id ||
+            current.ObjectId != displayed.ObjectId || current.StageOf != displayed.StageOf ||
+            current.StageRest != displayed.StageRest || current.KpArchivedOn != displayed.KpArchivedOn)
+            throw new SqlWriteDependencyException("Состояние КП изменилось. Нажмите F5.");
     }
 }

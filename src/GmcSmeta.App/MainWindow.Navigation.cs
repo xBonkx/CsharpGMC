@@ -342,7 +342,12 @@ public partial class MainWindow
     // synchronous post-write reload path, and never publish an obsolete result.
     private async void RefreshWorkspaceNavigation()
     {
-        if (_shellTrashBusy) return;
+        if (_kpArchiveBusy || _shellTrashBusy) return;
+        if (_kpArchivePending is not null)
+        {
+            await RecoverOwnedKpArchiveAsync();
+            return;
+        }
         if (_shellTrashPending is not null)
         {
             if (ScopedShellNonce is { } recoveryNonce)

@@ -12,6 +12,11 @@ internal static class SqlSchema32NoteWriterChecks
         long? noteObservationRow=null, Action<SqlR66NoteObservation.Series>? reportNoteObservation=null, Action<string?>? setNoteTracePhase=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
+        var kpArchiveFixture = Environment.GetEnvironmentVariable("GMC_S01_KP_ARCHIVE_FIXTURE") == "1";
+        if (kpArchiveFixture && (SqlSchema32ContractHeaderChecks.Enabled || SqlSchema32SystemCreateChecks.Enabled ||
+            SqlSchema32MaterialSupplierCreateChecks.Enabled || noteObservationRow is not null ||
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
+            throw new InvalidOperationException("Run the KP archive fixture profile by itself.");
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
         var results = new List<string>();
         void Pass(string name) { results.Add(name); Console.WriteLine("PASS " + name); }
@@ -553,7 +558,9 @@ internal static class SqlSchema32NoteWriterChecks
         var materialSupplierFixture = SqlSchema32MaterialSupplierCreateChecks.Enabled;
         var systemCreateFixture = materialSupplierFixture || SqlSchema32SystemCreateChecks.Enabled;
         var contractHeaderFixture = SqlSchema32ContractHeaderChecks.Enabled;
-        var epoch = materialSupplierFixture
+        var epoch = kpArchiveFixture
+            ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32KpArchiveFixture(cs, nonce)
+            : materialSupplierFixture
             ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32MaterialSupplierCreateFixture(cs, nonce)
             : systemCreateFixture
                 ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32SystemCreateFixture(cs, nonce)
@@ -574,6 +581,8 @@ internal static class SqlSchema32NoteWriterChecks
                 expected = expected.Append(SqlSectionCreateCommand.FixtureKind);
             if (materialSupplierFixture)
                 expected = expected.Append(SqlMaterialSupplierCreateCommand.FixtureKind);
+            if (kpArchiveFixture)
+                expected = expected.Append(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind);
             Check(actual.SetEquals(expected), "Installed fixture kind set does not match executor admission.");
         }
         var legacyRefused = false;
@@ -597,6 +606,46 @@ internal static class SqlSchema32NoteWriterChecks
         }
         catch (SqlException ex) when (ex.Number == 51005) { }
         Pass("s1_schema32_note_fixture_installs_disabled_and_refuses_legacy_startup_and_dml");
+
+        if (kpArchiveFixture)
+        {
+            var owner = Guid.NewGuid();
+            var staleWriterSession = Guid.NewGuid();
+            var archiveOriginal = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
+            {
+                var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(c, t, token);
+                var document = GmcSmeta.Core.Domain.Workspace.ReadDocumentMetadata(c, contract, token, t)
+                    ?? throw new InvalidOperationException("Missing ordinary KP fixture.");
+                return (Cursor: cursor, Document: document);
+            }, default).GetAwaiter().GetResult();
+            var basis = SqlSchema32NoteCommand.CaptureOwned(cs, nonce, [(contract, row)])[0];
+            var note = SqlSchema32NoteCommand.Create(nonce, basis, Guid.NewGuid(), staleWriterSession, "Must not edit archived KP");
+            Exec("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind IN(N'" +
+                SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind + "',N'" + SqlSchema32NoteCommand.CommandKind + "');");
+            try
+            {
+                var archive = SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(cs, nonce, archiveOriginal.Cursor,
+                    archiveOriginal.Document, Guid.NewGuid(), owner).GetAwaiter().GetResult();
+                var result = SqlWriteExecutor.Execute(cs, archive.Intent, archive);
+                _ = SqlWriteReceipt.RequireConfirmed(owner, archive.Intent, result);
+                var exactMarker = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
+                    archive.IsPublishedMarker(c, t, GmcSmeta.Core.Domain.Workspace.ReadDocumentMetadata(c, contract, token, t),
+                        owner, result, token), default).GetAwaiter().GetResult();
+                Check(exactMarker, "Archived KP marker did not read back exactly.");
+                Check(SqlWriteExecutor.Execute(cs, note.Intent, note).State == SqlWriteExecutionState.Rejected,
+                    "A prepared peer note wrote to an archived KP.");
+                Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, archive.Intent).AlreadyRecorded,
+                    "Archive confirmation did not reconcile by journal.");
+                Check(SqlServerDatabase.Revision(conn) == rev, "Archive changed the global revision.");
+                Pass("s1_schema32_kp_archive_exact_marker_receipt_and_stale_peer_refusal");
+            }
+            finally
+            {
+                Exec("UPDATE dbo.gmc_write_adapters SET enabled=0 WHERE kind IN(N'" +
+                    SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind + "',N'" + SqlSchema32NoteCommand.CommandKind + "');");
+            }
+            return results.ToArray();
+        }
 
         if (materialSupplierFixture)
         {

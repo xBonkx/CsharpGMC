@@ -101,12 +101,12 @@ public static partial class SqlServerWorkspace
         bool? Locked, bool MarkerExists, string? Marker, SqlWriteValue[] Header);
 
     private static KpArchiveState ReadKpArchiveState(SqlConnection conn, SqlTransaction tx,
-        long documentId, string key, bool archive, bool legalEnabled)
+        long documentId, string key, bool archive, bool legalEnabled, bool snapshot = false)
     {
         // Read the marker and owner together, preserving an absent key vs a
         // physical row with NULL. Only archive needs the dependent range fence;
         // restoration deliberately permits existing dependencies.
-        using var cmd = new SqlCommand(
+        var sql =
             @"SELECT c.object_id,c.name,c.kind,c.stage_of,c.stage_rest,c.base_contract_id,o.archived,
                      km.[key],km.[value],c.locked"
             + (archive
@@ -122,7 +122,10 @@ public static partial class SqlServerWorkspace
             + @" FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK)
                  JOIN dbo.objects o WITH (UPDLOCK,HOLDLOCK) ON o.id=c.object_id
                  LEFT JOIN dbo.meta km WITH (UPDLOCK,HOLDLOCK) ON km.[key]=@key
-                 WHERE c.id=@id", conn, tx);
+                 WHERE c.id=@id";
+        if (snapshot)
+            sql = sql.Replace(" WITH (UPDLOCK,HOLDLOCK)", "", StringComparison.Ordinal);
+        using var cmd = new SqlCommand(sql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = documentId;
         cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = key;
         using var r = cmd.ExecuteReader();

@@ -1307,8 +1307,12 @@ public partial class MainWindow : Window
             if (compactKp && parent is { Archived: false })
             {
                 var archive = ContextMenuIcons.Create(doc.IsKpArchived ? "Вернуть КП в работу…" : "Перенести КП в архив…",
-                    "Check", SqlWritesEnabled);
-                archive.Click += (_, _) => RunDocumentWrite(() => ToggleKpArchive(doc));
+                    "Check", menuNonce is null ? SqlWritesEnabled : !doc.IsKpArchived && _kpArchivePending is null && !_kpArchiveBusy);
+                archive.Click += (_, _) =>
+                {
+                    if (menuNonce is null) RunDocumentWrite(() => ToggleKpArchive(doc));
+                    else if (ValidDocumentTarget() && MenuCurrent()) RunOwnedKpArchive(doc, menuNonce);
+                };
                 menu.Items.Add(archive);
             }
             if (doc.Kind == "kp" && !doc.IsKpArchived)
@@ -1533,6 +1537,17 @@ public partial class MainWindow : Window
         bool showActs = false)
     {
         if (_startupClosed || _serverConn is null || _sqlConnectionString is null) return;
+        if (_kpArchivePending is { } archivePending && archivePending.Command.DocumentId == contractId &&
+            archivePending.Nonce == ScopedShellNonce && archivePending.Connection == _sqlConnectionString)
+        {
+            StatusText.Text = "Сначала сверьте архивирование этого КП через F5.";
+            return;
+        }
+        if (_docs.FirstOrDefault(d => d.Id == contractId && d.IsKpArchived) is { } archivedKp)
+        {
+            await ShowArchivedKpAsync(archivedKp);
+            return;
+        }
         if (ScopedShellNonce is { } nonce)
         {
             if (ScopedShellCursor is null)
@@ -1557,11 +1572,6 @@ public partial class MainWindow : Window
             return;
         }
         ActivateDocumentsWorkspace();
-        if (_docs.FirstOrDefault(d => d.Id == contractId && d.IsKpArchived) is { } archivedKp)
-        {
-            await ShowArchivedKpAsync(archivedKp);
-            return;
-        }
         if (_openDocumentId == contractId)
         {
             if (showStages && PageHost.Content is EstimateView stagePage)

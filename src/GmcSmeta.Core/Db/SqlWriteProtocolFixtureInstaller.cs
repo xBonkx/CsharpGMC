@@ -31,8 +31,12 @@ internal static class SqlWriteProtocolFixtureInstaller
         InstallCore(connectionString, nonce, schema32: true, includeContractHeader: true,
             includeSystemCreate: true, includeSupplierCreate: true, includeExcelCreate: true);
 
+    internal static Guid InstallOwnedSchema32KpArchiveFixture(string connectionString, string nonce) =>
+        InstallCore(connectionString, nonce, schema32: true, includeKpArchive: true);
+
     private static Guid InstallCore(string connectionString, string nonce, bool schema32,
-        bool includeContractHeader = false, bool includeSystemCreate = false, bool includeSupplierCreate = false, bool includeExcelCreate = false)
+        bool includeContractHeader = false, bool includeSystemCreate = false, bool includeSupplierCreate = false, bool includeExcelCreate = false,
+        bool includeKpArchive = false)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
         using var conn = schema32 ? SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce) :
@@ -97,6 +101,7 @@ internal static class SqlWriteProtocolFixtureInstaller
         if (includeSystemCreate) kinds = kinds.Append(SqlSectionCreateCommand.FixtureKind).ToArray();
         if (includeSupplierCreate) kinds = kinds.Append(SqlMaterialSupplierCreateCommand.FixtureKind).ToArray();
         if (includeExcelCreate) kinds = kinds.Append(SqlExcelCreateCommand.FixtureKind).ToArray();
+        if (includeKpArchive) kinds = kinds.Append(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind).ToArray();
         using (var marker = new SqlCommand("""
             INSERT dbo.gmc_write_protocol SELECT 1,2,@epoch,object_id,begin_version
                 FROM sys.change_tracking_tables WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations');

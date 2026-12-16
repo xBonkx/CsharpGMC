@@ -123,6 +123,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(properties.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActAdjustmentCommand adjustment)
                 return (SqlWriteJournalResult.Recorded(adjustment.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerWorkspace.SqlKpArchiveCommand kpArchive)
+                return (SqlWriteJournalResult.Recorded(kpArchive.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlContractHeaderCommand header)
                 return (SqlWriteJournalResult.Recorded(header.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActChargeCommand { RequiresTerminalGraph: true } charge)

@@ -100,6 +100,61 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.False(before.SequenceEqual(Header(null, null, false, 0.125d, "old")));
     }
 
+    [Fact]
+    public void OwnedArchiveSharesMarkerWriteAndChecksAfterRecordingReceipt()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerWorkspace.KpArchive.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.GetDirectoryName(Path.Combine(root!.FullName, relative))!;
+        var file = Path.Combine(db, "SqlKpArchiveCommand.cs");
+        Assert.True(File.Exists(file), "The owned archive adapter is not yet present.");
+        var body = File.ReadAllText(file);
+        var apply = body.IndexOf("ApplyKpArchiveMarker(", StringComparison.Ordinal);
+        var journal = body.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
+        var terminal = body.IndexOf("ReadKpArchiveState(", journal, StringComparison.Ordinal);
+        Assert.True(apply >= 0 && apply < journal && journal < terminal);
+        Assert.DoesNotContain("BumpRevision", body);
+        Assert.DoesNotContain(".Commit(", body);
+        Assert.Contains("before.MarkerExists", body);
+        Assert.Contains("before.Marker is not null", body);
+    }
+
+    [Fact]
+    public void OwnedArchiveRecoveryDoesNotResendAndGuardsOnlyThePendingOwner()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/MainWindow.KpArchive.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src/GmcSmeta.App");
+        var body = File.ReadAllText(Path.Combine(root.FullName, relative));
+        var recovery = body[body.IndexOf("private async Task FinishOwnedKpArchiveAsync()", StringComparison.Ordinal)..];
+        var disable = body.IndexOf("RootLayout.IsEnabled = false", StringComparison.Ordinal);
+        var owner = body.IndexOf("if (!CurrentOwner() ||", disable, StringComparison.Ordinal);
+        var reserve = body.IndexOf("_shellTrashOrder.Reserve()", owner, StringComparison.Ordinal);
+        var enqueue = body.IndexOf("queue.EnqueueScoped(prepared, ticket)", reserve, StringComparison.Ordinal);
+        var detach = body.IndexOf("ShowEmptyPage()", enqueue, StringComparison.Ordinal);
+        Assert.True(disable >= 0 && disable < owner && owner < reserve && reserve < enqueue && enqueue < detach);
+        Assert.Contains("if (!_kpArchiveBusy && _kpArchivePending is null) return;", body);
+        Assert.Contains("args.Cancel = true;", body);
+        Assert.Contains("PublishScopedObjectRows(fresh);", recovery);
+        Assert.Contains("if (ownerCard) ShowObject(fresh.Object, fresh);", recovery);
+        Assert.Contains("cursor.IsCompletedContinuationOf(command.Cursor)", recovery);
+        Assert.Contains("pending.Confirmed ?? await Task.Run", recovery);
+        Assert.Contains("ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent)", recovery);
+        Assert.DoesNotContain("ExecutePrepared", recovery);
+        var shell = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
+        var entry = shell[shell.IndexOf("private async void OpenEstimate(", StringComparison.Ordinal)..];
+        Assert.Contains("archivePending.Command.DocumentId == contractId", entry);
+        Assert.Contains("archivePending.Nonce == ScopedShellNonce && archivePending.Connection == _sqlConnectionString", entry);
+        Assert.True(entry.IndexOf("await ShowArchivedKpAsync(archivedKp)", StringComparison.Ordinal) <
+            entry.IndexOf("OpenScopedEstimate(target", StringComparison.Ordinal));
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce", body);
+        Assert.Contains("EstimateReader.LoadSqlAsync(conn, doc.Id, ct, tx", body);
+    }
+
     private static SqlWriteValue[] Header(long? agreementId,string? annex,bool legal=true, double? declaredTotal=null, string? lockedBy=null)
     {
         using var table=new DataTable();
