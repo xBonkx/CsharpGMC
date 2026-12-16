@@ -389,9 +389,9 @@ public partial class ActsEditorView
         SqlWriteFeedCursor? acceptedCursor = null;
         bool? publishedTargetsMatch = null;
         var linked = _ownedLinkedAct;
-        bool SameLoadOwner() => contractId == _contractId &&
-            connectionString == _connectionString && scopedNonce == _scopedReadNonce &&
-            scopedEditable == _scopedEditable && ReferenceEquals(linked, _ownedLinkedAct);
+        bool SameLoadOwner() => !(contractId != _contractId ||
+            connectionString != _connectionString || scopedNonce != _scopedReadNonce ||
+            scopedEditable != _scopedEditable || !ReferenceEquals(linked, _ownedLinkedAct));
         bool LoadOwnerCurrent() => !(token.IsCancellationRequested || generation != _actLoadGeneration) && SameLoadOwner();
         ScopedReadCursor = null;
         _scopedInputs = null;
