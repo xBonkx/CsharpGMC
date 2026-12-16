@@ -193,6 +193,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // Opt-in is a route capability, not a financial storage CAS operand.
         // Keep it through recapture and inverse even if the three keys disappear.
         internal bool AllowExtraFinancialMetadata { get; init; }
+        // Child-stage admission is limited to the complete existing-extra graph.
+        internal bool AllowChildStage { get; init; }
         internal IEnumerable<FixedExtra> EvidenceExtras
         {
             get
@@ -251,7 +253,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var selected=charges.Take(expected.Length+1).OrderBy(c=>c.Field).ToArray();
         if(!graph.FullFormulaScope || h.Identity.SectionJson.Length!=0 || totals.Id!=h.Identity.ContractId ||
             (graph.HasManualFinancialSettings && graph.LinkedExtraEvidence is not null) ||
-            graph.AllowExtraFinancialMetadata ||
+            graph.AllowExtraFinancialMetadata || graph.AllowChildStage ||
             acts.Count>MaxFullRestActRates || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
             acts.Select(a=>a.Id).Distinct().Count()!=acts.Count || acts.Count(a=>a.Id==h.ActId)!=1 ||
             !selected.Select(c=>c.Field).SequenceEqual(expected) ||
@@ -335,6 +337,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                     throw new SqlWriteDependencyException("Exact dependent extra changes required.");
             }
         }
+
+        if(original.AllowChildStage && (!original.FullFormulaScope || original.FixedExtras.Count==0 ||
+            fullRest is not null || extraPlan?.Edits.Any(edit=>edit.AfterLine is null || edit.Position.Unsafe)==true))
+            throw new SqlWriteDependencyException("Stage-linked or structural quantity changes require a separate reviewed scope.");
 
         // A whole graph already depends on every ordinary root and its
         // peers. For large graphs use the existing legal contract fence
@@ -474,7 +480,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             var ids=displayed.Positions.Where(p=>!p.OutOfKp).Select(p=>p.PositionId).ToArray();
             var current=Read(conn,tx,contractId,actId,ids,ct,fullFormulaScope:true,
                 expectedGrossAdjustmentCents:displayedGraph.Header.Identity.GrossAdjustmentCents,
-                allowExtraFinancialMetadata:displayedGraph.AllowExtraFinancialMetadata);
+                allowExtraFinancialMetadata:displayedGraph.AllowExtraFinancialMetadata,
+                allowChildStage:displayedGraph.AllowChildStage);
             RequireDisplayedGraph(displayedGraph,current);
             // The already captured linked evidence is sufficient when all
             // selected extras belong to it. Otherwise extend that evidence
@@ -488,6 +495,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     {
         if(!displayed.FullFormulaScope || !current.FullFormulaScope ||
             displayed.AllowExtraFinancialMetadata!=current.AllowExtraFinancialMetadata ||
+            displayed.AllowChildStage!=current.AllowChildStage ||
             displayed.Header.ActId!=current.Header.ActId || !displayed.Header.Identity.SameNative(current.Header.Identity) ||
             !SameNativeRows(displayed.Rows,current.Rows) ||
             !displayed.OtherLines.SequenceEqual(current.OtherLines) ||
@@ -571,28 +579,39 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         long[] ids, CancellationToken token = default,bool fullFormulaScope=false,IReadOnlyCollection<long>? extraTargets=null,
         bool captureUnselectedCharges=false,bool captureRestMoney=false,long expectedGrossAdjustmentCents=0,
-        bool allowExtraFinancialMetadata=false,bool tryExtraFinancialMetadata=false)
+        bool allowExtraFinancialMetadata=false,bool tryExtraFinancialMetadata=false,bool allowChildStage=false)
     {
         // Only a graph write holding the exclusive legal fence needs the
         // extra charge witness. Ordinary independent edits keep their scope.
         // Material in a special form is derived from the same quantity graph.
         // Admit it only with exact native form/tag/rules/rounding evidence in
         // the header; the same evidence is fenced and compared before/after DML.
-        if((allowExtraFinancialMetadata || tryExtraFinancialMetadata) && !fullFormulaScope)
-            throw new SqlWriteDependencyException("Extra financial metadata requires a complete quantity graph.");
-        SqlActChargeOriginal ReadHeader(bool includeMetadata)=>SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,
-            [SqlActChargeField.Pnr],token,requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges,
+        if((allowExtraFinancialMetadata || tryExtraFinancialMetadata || allowChildStage) && !fullFormulaScope ||
+            allowChildStage && captureRestMoney)
+            throw new SqlWriteDependencyException("Extra financial metadata or child stage requires a complete non-rest quantity graph.");
+        SqlActChargeOriginal ReadHeader(bool includeMetadata,bool childStage)=>SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,
+            [SqlActChargeField.Pnr],token,requireUnstaged:!childStage,allowExtras:true,captureUnselected:captureUnselectedCharges,
             allowSpecialForms:true,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0,allowExtraFinancialMetadata:includeMetadata).Single();
         SqlActChargeOriginal header;
-        try { header=ReadHeader(allowExtraFinancialMetadata); }
-        catch(SqlWriteDependencyException) when(tryExtraFinancialMetadata && !allowExtraFinancialMetadata)
+        try { header=ReadHeader(allowExtraFinancialMetadata,allowChildStage); }
+        catch(SqlWriteDependencyException) when(tryExtraFinancialMetadata && !allowExtraFinancialMetadata && !allowChildStage)
         {
-            // Only retry the header, never the full graph. The ordinary
-            // successful route still performs exactly its existing reads.
-            header=ReadHeader(true);
-            if(header.ExtraFinancialStorageDigest is null) throw;
-            allowExtraFinancialMetadata=true;
+            // The existing-extra opt-in may retry only the header. First
+            // preserve the narrower KS-3 metadata admission; then allow a
+            // child stage (not a physical stage or stage_src target).
+            try
+            {
+                header=ReadHeader(true,false);
+                if(header.ExtraFinancialStorageDigest is null) throw;
+                allowExtraFinancialMetadata=true;
+            }
+            catch(SqlWriteDependencyException)
+            {
+                header=ReadHeader(true,true);
+                allowChildStage=true;
+                allowExtraFinancialMetadata=header.ExtraFinancialStorageDigest is not null;
+            }
         }
         // The complete graph binds the exact financial settings and gross,
         // independent of the stored SMR mode or allocation policy.
@@ -600,9 +619,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             (!fullFormulaScope || header.Identity.SpecialForm is null))
             throw new SqlWriteDependencyException("Корректировка требует полного проверенного графа особой формы.");
         var graph=ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney);
-        if(allowExtraFinancialMetadata && graph.FixedExtras.Count==0)
-            throw new SqlWriteDependencyException("Extra financial metadata requires an existing extra.");
-        return graph with { AllowExtraFinancialMetadata=allowExtraFinancialMetadata };
+        if((allowExtraFinancialMetadata || allowChildStage) && graph.FixedExtras.Count==0)
+            throw new SqlWriteDependencyException("Extra financial metadata or child stage requires an existing extra.");
+        return graph with { AllowExtraFinancialMetadata=allowExtraFinancialMetadata,AllowChildStage=allowChildStage };
     }
 
     // Large formula-free sheets use one reviewed header on the same owned
@@ -1076,7 +1095,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             original.LinkedExtraEvidence??throw new SqlWriteDependencyException("Missing linked extra evidence."));
         // Preserve the structural boundary of the previously admitted scopes:
         // a source edit deleting an extra would need R04's ID restoration.
-        if((original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata ||
+        if((original.HasManualFinancialSettings || original.AllowExtraFinancialMetadata || original.AllowChildStage ||
                 original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!="pos") &&
             plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
             throw new SqlWriteDependencyException("Удаление доппозиции при корректировке требует отдельного структурного маршрута.");
@@ -1158,9 +1177,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     private bool RequiresSpecialWorkProof=>original.Header.Identity.SpecialForm is not null &&
         (original.Header.Identity.SmrMode=="pos" || original.LinkedExtraEvidence is not null ||
             original.FullFormulaScope && original.Header.Identity.GrossAdjustmentCents!=0 || RequiresManualExtraProof ||
-            original.AllowExtraFinancialMetadata);
+            original.AllowExtraFinancialMetadata || original.AllowChildStage);
     internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof ||
-        original.AllowExtraFinancialMetadata;
+        original.AllowExtraFinancialMetadata || original.AllowChildStage;
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
         ApplyCore(conn,tx,intent,recordReceipt:false);
@@ -1182,7 +1201,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             extraTargets:original.LinkedExtraEvidence?.Positions.Select(p=>p.Id).ToArray(),
             captureUnselectedCharges:captureCharges,captureRestMoney:fullRest is not null,
             expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents,
-            allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata);
+            allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata,allowChildStage:original.AllowChildStage);
         if(!current.Header.Identity.SameNative(header.Identity) || !current.OtherLines.SequenceEqual(original.OtherLines) ||
             !current.FixedExtras.SequenceEqual(original.FixedExtras) ||
             !SqlActExtraCommand.SameFormulaEvidence(current.LinkedExtraEvidence,original.LinkedExtraEvidence) ||
@@ -1300,7 +1319,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // fence. Recheck native header/target group without reading every
         // peer act header again while holding this act's SQL write locks.
         var afterHeader=SqlActChargeOriginal.ReadGroup(conn,tx,header.Identity.ContractId,header.ActId,
-            [SqlActChargeField.Pnr],requireUnstaged:true,currentInTransaction:current.Header,
+            [SqlActChargeField.Pnr],requireUnstaged:!original.AllowChildStage,currentInTransaction:current.Header,
             allowExtras:true,captureUnselected:captureCharges,allowSpecialForms:true,
             expectedGrossAdjustmentCents:header.Identity.GrossAdjustmentCents,
             allowAdjustedSpecialForms:header.Identity.GrossAdjustmentCents!=0,
