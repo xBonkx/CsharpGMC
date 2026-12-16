@@ -217,10 +217,10 @@ public partial class ActsEditorView
             try
             {
                 // The grouped metadata originals never enable individual charge inputs.
-                if(graph.AllowExtraFinancialMetadata && !graph.AllowChildStage && graph.Header.Identity.SectionJson.Length==0)
+                if(graph.AllowExtraFinancialMetadata && graph.Header.Identity.SectionJson.Length==0)
                     fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,
                         SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,SqlActQuantityCommand.FullRestFields(graph),token,
-                            requireUnstaged:true,allowExtras:true,allowSpecialForms:true,
+                            requireUnstaged:!graph.AllowChildStage,allowExtras:true,allowSpecialForms:true,
                             expectedGrossAdjustmentCents:grossAdjustment,allowAdjustedSpecialForms:grossAdjustment!=0,fullRestGraph:graph));
                 else if(charges.Count>0)
                     fullRest=SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values);
