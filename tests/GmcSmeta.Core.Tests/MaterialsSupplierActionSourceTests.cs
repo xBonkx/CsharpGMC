@@ -154,7 +154,7 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches)", load);
         Assert.Contains("MaterialSupplierTransition: not null } } ? null", history);
         Assert.Contains("_materialsSupplierPublication = new(procurement, receipt)", history);
-        Assert.Contains("_materialsSupplierPublication is not null &&\n            adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null }", history);
+        Assert.Contains($"_materialsSupplierPublication is not null &&{Environment.NewLine}            adapter is SqlProcurementFieldCommand {{ MaterialSupplierTransition: not null }}", history);
         var idle = feed[feed.IndexOf("if (_materialsSupplierPublication is { } pending)", StringComparison.Ordinal)..
             feed.IndexOf("if (!CanPollScopedMaterials()", StringComparison.Ordinal)];
         Assert.Contains("!_materialsLoading && !_materialsBusy && _costTabSavingMode is null", idle);
@@ -326,5 +326,51 @@ public sealed class MaterialsSupplierActionSourceTests
         transition.Reverse().RequireMembers(undoBefore, after: false);
         using var undoAfter = old.CreateDataReader();
         transition.Reverse().RequireMembers(undoAfter, after: true);
+    }
+
+    [Fact]
+    public void MaterialSupplierClearWithoutProcurementRowUsesExactAbsenceAndNoOpVerification()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(root!.FullName, Path.Combine(parts)));
+        var plain = Read("src", "GmcSmeta.Core", "Db", "SqlPlainPositionRead.cs");
+        var original = Read("src", "GmcSmeta.Core", "Db", "SqlProcurementFieldOriginal.cs");
+        var supplier = Read("src", "GmcSmeta.App", "EstimateView.Materials.Supplier.cs");
+        var view = Read("src", "GmcSmeta.App", "EstimateView.Materials.cs");
+
+        Assert.Contains("OwnedMaterialSupplierAbsenceTemplate = OwnedMaterialSupplierTemplate", plain);
+        Assert.Contains("LEFT JOIN dbo.procurement pr ON pr.position_id=p.id", plain);
+        Assert.Contains("WHERE pr.id IS NULL AND c.id=requested.contract_id", plain);
+        Assert.Contains("ReadMaterialSupplierAbsence(SqlConnection conn, SqlTransaction tx,", plain);
+        Assert.Contains("allowIneligible: true", plain);
+        Assert.Contains("RequireUnchangedAbsentMaterialSupplier(SqlConnection conn, SqlTransaction tx,", original);
+        Assert.Contains("MatchesUnchangedAbsentMaterialSupplier(SqlProcurementFieldOriginal current)", original);
+        Assert.Contains("SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, token)", original);
+        Assert.Contains("Строка закупки или поставщик изменились. Обновите «Материалы».", original);
+        Assert.Contains("Поставщик уже назначен или изменён. Обновите «Материалы».", original);
+        Assert.DoesNotContain("meta.rev", plain);
+        Assert.DoesNotContain("meta.rev", original);
+
+        Assert.Contains("IReadOnlyDictionary<long, SqlMaterialSupplierAbsence> Absent", supplier);
+        Assert.Contains("p.NativeProcurementId is null", supplier);
+        Assert.Contains("p.Supplier.Length == 0", supplier);
+        Assert.Contains("SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(", supplier);
+        Assert.Contains("basis.Absent.ContainsKey(ids[0])", supplier);
+        Assert.Contains("RequireUnchangedAbsentMaterialSupplier(", supplier);
+        Assert.Contains("Поставщик уже отсутствует.", supplier);
+        Assert.Contains("Назначение поставщика строке без закупки недоступно. Используйте очистку.", supplier);
+        Assert.DoesNotContain("meta.rev", supplier);
+
+        var submit = view[view.IndexOf("private async Task SubmitScopedMaterialsSelectionAsync", StringComparison.Ordinal)..
+            view.IndexOf("private static ScopedCells? ReadScopedMaterialsCells", StringComparison.Ordinal)];
+        var noOp = submit.IndexOf("SubmitScopedMaterialSupplierAbsentClearAsync(supplierBasis, ids)", StringComparison.Ordinal);
+        var prepare = submit.IndexOf("PrepareScopedMaterialsEdit(_scopedMaterialsCells, nonce, field, ids, input,", StringComparison.Ordinal);
+        Assert.True(noOp >= 0 && prepare > noOp);
+        Assert.Contains("input.Trim().Length == 0", submit[..noOp]);
+        Assert.DoesNotContain("meta.rev", submit);
+        Assert.Contains("field == \"supplier\" && input.Trim().Length == 0 && editor.Input.Trim().Length == 0", view);
     }
 }

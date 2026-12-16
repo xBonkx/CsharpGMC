@@ -313,7 +313,8 @@ public partial class EstimateView
         var originals = editor.Originals;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
-        if (input == editor.Input || field == "cost_price" && input.Trim() == editor.Input) return true;
+        if (input == editor.Input || field == "cost_price" && input.Trim() == editor.Input ||
+            field == "supplier" && input.Trim().Length == 0 && editor.Input.Trim().Length == 0) return true;
         var validation = MaterialsEditPolicy.Validate(column.Header?.ToString() ?? "", input);
         if (!validation.Handled || !validation.Allowed)
         {
@@ -405,6 +406,14 @@ public partial class EstimateView
         {
             if (_scopedReadNonce is not { } nonce)
                 throw new SqlWriteDependencyException("Недоступны точные исходные значения материалов.");
+            if (field == "supplier" && input.Trim().Length == 0 &&
+                _scopedMaterialsSupplier is { } supplierBasis &&
+                ReferenceEquals(supplierBasis.Cursor, _scopedMaterialsCursor) &&
+                ids.All(id => ScopedMaterialsSupplierAlreadyAbsent(supplierBasis, id)))
+            {
+                await SubmitScopedMaterialSupplierAbsentClearAsync(supplierBasis, ids);
+                return;
+            }
             var prepared = PrepareScopedMaterialsEdit(_scopedMaterialsCells, nonce, field, ids, input,
                 selection.Where(row => row.IsGroup).ToArray());
             await SubmitScopedCellAsync(prepared, ids, caption, field, input);

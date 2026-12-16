@@ -904,6 +904,7 @@ internal static class SqlSchema32FinancialFieldsChecks
         Check(legalSupplierBefore.SameEvidence(P(component.PositionId,SqlProcurementField.Supplier,legal[0].Document)),
             "Legal component supplier fixture did not restore the original state.");
         Pass("s1_schema32_material_supplier_clear_component_group_and_native_parent_inverse");
+        outcomes.AddRange(SqlSchema32AbsentSupplierChecks.Run(cs,nonce,session,peer));
         var supplier=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[P(id,SqlProcurementField.Supplier)],
             Guid.NewGuid(),session,choice,Guid.NewGuid());
         var supplierAck=SaveP(supplier);

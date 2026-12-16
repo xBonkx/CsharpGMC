@@ -3,6 +3,11 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
+/// <summary>Exact displayed absence of a material supplier procurement row.
+/// The position identity belongs to the same owned snapshot that omitted the row.</summary>
+internal sealed record SqlMaterialSupplierAbsence(long ContractId, long PositionId, Guid ProtocolEpoch,
+    long SystemId, long ObjectId, long? ParentId, string Name, string Unit);
+
 /// <summary>Exact displayed original of one field in an existing procurement row.
 /// Does not create records, resolve suppliers or infer a missing row from a default.</summary>
 public sealed class SqlProcurementFieldOriginal
@@ -163,6 +168,61 @@ public sealed class SqlProcurementFieldOriginal
         foreach (var batch in targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
             result.AddRange(ReadBatch(batch));
         return result.AsReadOnly();
+    }
+
+    internal static IReadOnlyList<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsence(SqlConnection conn, SqlTransaction tx,
+        long contractId, IReadOnlyList<long> positions, CancellationToken token = default,
+        SqlFeedProjectionBudget? budget = null) =>
+        SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn, tx, contractId, positions, token, budget);
+
+    internal bool MatchesUnchangedAbsentMaterialSupplier(SqlProcurementFieldOriginal current) =>
+        SameOwnership(current) && Value.Value is null && current.Value.Value is null &&
+        Equals(Companion, current.Companion);
+
+    // Read-only exact proof for an already-empty supplier clear: no procurement
+    // row may appear, and an existing NULL row must keep its native ownership.
+    internal static void RequireUnchangedAbsentMaterialSupplier(SqlConnection conn, SqlTransaction tx,
+        int contractId, IReadOnlyList<SqlProcurementFieldOriginal> originals,
+        IReadOnlyList<SqlMaterialSupplierAbsence> absent, CancellationToken token)
+    {
+        if (contractId <= 0 || originals.Count + absent.Count == 0 ||
+            originals.Count > SqlProcurementFieldCommand.MaxOwnedPositions ||
+            absent.Count > SqlProcurementFieldCommand.MaxOwnedPositions)
+            throw new ArgumentException("Exact bounded absent supplier clear required.");
+        var originalIds = originals.Select(o => o.PositionId).ToHashSet();
+        var absentIds = absent.Select(a => a.PositionId).ToHashSet();
+        if (originalIds.Count != originals.Count || absentIds.Count != absent.Count ||
+            originalIds.Overlaps(absentIds) ||
+            originals.Any(o => o.ContractId != contractId || o.Field != SqlProcurementField.Supplier ||
+                o.Value.Value is not null || o.Identity.ParentId is not null) ||
+            absent.Any(a => a.ContractId != contractId || a.PositionId <= 0))
+            throw new ArgumentException("Exact unchanged absent supplier originals required.");
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
+            throw new InvalidOperationException("Material supplier absence requires active Snapshot.");
+        if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, token))
+            throw new SqlWriteDependencyException("Изменился допуск поставщика S-01.");
+        if (absent.Count > 0)
+        {
+            var expected = absent.ToDictionary(a => a.PositionId);
+            var found = new Dictionary<long, SqlMaterialSupplierAbsence>();
+            var budget = new SqlFeedProjectionBudget();
+            foreach (var batch in absentIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                foreach (var current in ReadMaterialSupplierAbsence(conn, tx, contractId, batch, token, budget))
+                    if (!found.TryAdd(current.PositionId, current))
+                        throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
+            if (found.Count != expected.Count ||
+                expected.Any(pair => !found.TryGetValue(pair.Key, out var now) || !pair.Value.Equals(now)))
+                throw new SqlWriteDependencyException("Строка закупки или поставщик изменились. Обновите «Материалы».");
+        }
+        if (originals.Count > 0)
+        {
+            var current = ReadCurrent(conn, tx, originals.Select(o => (o.ContractId, o.PositionId)).ToArray(),
+                SqlProcurementField.Supplier, schema32Fixture: true, materialSupplier: true);
+            if (current.Count != originals.Count ||
+                Enumerable.Range(0, originals.Count).Any(index =>
+                    !originals[index].MatchesUnchangedAbsentMaterialSupplier(current[index])))
+                throw new SqlWriteDependencyException("Поставщик уже назначен или изменён. Обновите «Материалы».");
+        }
     }
 
     // Reuse the already shared document identity/dependency/lock type, not
