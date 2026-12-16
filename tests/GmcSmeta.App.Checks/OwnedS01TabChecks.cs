@@ -23,11 +23,15 @@ internal static class OwnedS01TabChecks
             ?? throw new InvalidOperationException("Explicit tab evidence directory required"));
         var selectedTab = Environment.GetEnvironmentVariable("GMC_S01_TAB_ONLY");
         var selectedDocument = Environment.GetEnvironmentVariable("GMC_S01_TAB_DOCUMENT_INDEX");
+        var contractCase = selectedDocument == "contract";
         var tabs = new[] { "Estimate", "Materials", "Summary", "Totals", "Materials", "Summary", "Estimate" };
         if (selectedTab is not null || selectedDocument is not null)
         {
-            if (selectedTab is not ("Estimate" or "Materials" or "Summary" or "Totals") ||
-                selectedDocument is not ("0" or "1"))
+            if (contractCase
+                ? selectedTab is not ("ContractEstimate" or "ContractMaterials" or "ContractSummary" or "ContractTotals"
+                    or "ContractProcurement" or "ContractShipments" or "ContractActs" or "ContractKsProgress")
+                : selectedTab is not ("Estimate" or "Materials" or "Summary" or "Totals") ||
+                    selectedDocument is not ("0" or "1"))
                 throw new InvalidOperationException("Explicit known tab and document index required");
             tabs = [selectedTab];
         }
@@ -48,7 +52,7 @@ internal static class OwnedS01TabChecks
             app = Program.CreateApplication();
             Exception? uiError = null;
             app.DispatcherUnhandledException += (_, e) => { uiError = e.Exception; e.Handled = true; };
-            window = new MainWindow(lease) { WindowState = WindowState.Normal, ShowActivated = false,
+            window = new MainWindow(lease) { WindowState = WindowState.Normal, ShowActivated = contractCase,
                 ShowInTaskbar = false, Width = 1280, Height = 820 };
             window.InitializeWorkspaceNavigation();
             window.Show();
@@ -56,13 +60,17 @@ internal static class OwnedS01TabChecks
             Program.PumpUntil(() => init.IsCompleted || uiError is not null, "owned tab workspace");
             if (uiError is not null) throw new InvalidOperationException("Unhandled UI startup exception", uiError);
             if (!init.GetAwaiter().GetResult()) throw new InvalidOperationException("Owned workspace failed");
-            var documents = selectedDocument is null ? window.RetentionDocumentIds() :
-                lease.Documents.Where(d => d.Kind == "kp" && !d.IsStage && !d.StageRest &&
-                    d.Number is "R66 isolated draft 0" or "R66 isolated draft 1")
-                    .OrderBy(d => d.Number, StringComparer.Ordinal).Select(d => d.Id).ToArray();
-            if (documents.Length != 2) throw new InvalidOperationException("Expected retained two-document fixture");
+            var documents = contractCase
+                ? lease.Documents.Where(d => d.Kind == "main" && !d.IsStage && !d.StageRest &&
+                    d.Number == "S01-DIAG-1").Select(d => d.Id).ToArray()
+                : selectedDocument is null ? window.RetentionDocumentIds() :
+                    lease.Documents.Where(d => d.Kind == "kp" && !d.IsStage && !d.StageRest &&
+                        d.Number is "R66 isolated draft 0" or "R66 isolated draft 1")
+                        .OrderBy(d => d.Number, StringComparer.Ordinal).Select(d => d.Id).ToArray();
+            if (documents.Length != (contractCase ? 1 : 2))
+                throw new InvalidOperationException("Expected exact diagnostic document selection");
             var host = (ContentControl)window.FindName("PageHost");
-            foreach (var document in selectedDocument is null ? documents : new[] { documents[int.Parse(selectedDocument)] })
+            foreach (var document in contractCase || selectedDocument is null ? documents : new[] { documents[int.Parse(selectedDocument)] })
             {
                 window.RetentionOpen(document);
                 Console.WriteLine("OPEN owned WPF document " + document);
@@ -77,6 +85,14 @@ internal static class OwnedS01TabChecks
                 object? Field(string name) => typeof(EstimateView).GetField(name, Private)!.GetValue(page);
                 foreach (var tab in tabs)
                 {
+                    if (contractCase)
+                    {
+                        CheckContractTab(window, page, tab, () => uiError, () => unavailable = true);
+                        ShipmentLiveSupport.Render((FrameworkElement)window.Content, Path.Combine(output, tab + ".png"));
+                        steps.Add(new { Document = document, Tab = tab, Result = "PASS" });
+                        Console.WriteLine("PASS owned WPF contract tab " + tab);
+                        continue;
+                    }
                     var button = (RadioButton)page.FindName(tab + "ModeTab");
                     if (button.Visibility != Visibility.Visible || !button.IsEnabled)
                     {
@@ -140,4 +156,91 @@ internal static class OwnedS01TabChecks
         }
         return failure.Length == 0 ? 0 : 1;
     }
+    // Use real tab Checked handlers and wait for accepted scoped projections.
+    // Visibility alone is not sufficient evidence that the workspace loaded.
+    private static void CheckContractTab(MainWindow window, EstimateView page, string tab,
+        Func<Exception?> getError, Action markUnavailable)
+    {
+        object? Field(object owner, string name) =>
+            (owner.GetType().GetField(name, Private) ?? throw new InvalidOperationException("Missing diagnostic field: " + name))
+                .GetValue(owner);
+        bool Rows(object? value, int minimum) => value is System.Collections.ICollection rows && rows.Count >= minimum;
+        void Wait(Func<bool> ready, string step)
+        {
+            Program.PumpUntil(() => getError() is not null || ready(), "owned WPF contract " + step);
+            if (getError() is { } error) throw new InvalidOperationException("Unhandled WPF contract error", error);
+        }
+        void Select(FrameworkElement owner, string control)
+        {
+            if (owner.FindName(control) is not RadioButton button || !button.IsVisible || !button.IsEnabled)
+            {
+                markUnavailable();
+                throw new InvalidOperationException("Contract tab unavailable: " + control);
+            }
+            button.IsChecked = true;
+            window.UpdateLayout();
+        }
+        bool Visible(string name) => page.FindName(name) is FrameworkElement element && element.IsVisible;
+        switch (tab)
+        {
+            case "ContractEstimate":
+                Select(page, "ContractEstimateTab");
+                Wait(() => Visible("EstimateTablePanel") && !page.CacheReadOrWriteInProgress &&
+                    page.FindName("EstimateGrid") is DataGrid grid && grid.Items.Count >= 3, tab);
+                break;
+            case "ContractMaterials":
+            case "ContractSummary":
+            case "ContractTotals":
+                Select(page, "ContractCostsTab");
+                var mode = tab["Contract".Length..];
+                Select(page, "Contract" + mode + "ModeTab");
+                Wait(() => Visible(mode + "Panel") && (mode switch
+                {
+                    "Materials" => Field(page, "_materialsLoading") is false && Field(page, "_materialsData") is not null,
+                    "Summary" => Field(page, "_summaryLoading") is false && Field(page, "_costSummaryData") is not null,
+                    "Totals" => Field(page, "_totalsLoading") is false && Field(page, "_costTotalsData") is not null,
+                    _ => false
+                }), tab);
+                break;
+            case "ContractProcurement":
+                Select(page, "ContractProcurementTab");
+                Wait(() => Visible("ContractProcurementPanel") &&
+                    Field(page, "_contractProcurementPane") is ProcurementPane pane &&
+                    pane.IsLoaded && !pane.HasCacheActivity &&
+                    Field(pane, "_scopedBuyFullCursor") is SqlWriteFeedCursor { IsPartial: false } &&
+                    Rows(Field(pane, "_allRows"), 3), tab);
+                break;
+            case "ContractShipments":
+                Select(page, "ContractShipmentsTab");
+                Wait(() => Visible("ContractShipmentsPanel") &&
+                    Field(page, "_contractShipmentsPane") is ShipmentsPane pane &&
+                    pane.IsLoaded && !pane.HasCacheActivity && Field(pane, "_objectSnapshot") is not null &&
+                    Field(pane, "_scopedShipmentCursor") is SqlWriteFeedCursor { IsPartial: false } &&
+                    Rows(Field(pane, "_rows"), 3), tab);
+                break;
+            case "ContractActs":
+            case "ContractKsProgress":
+                Select(page, "ContractActsTab");
+                ContractActsWorkspace? acts = null;
+                Wait(() => Visible("ContractActsPanel") &&
+                    page.FindName("ContractActsPanel") is Border { Child: ContractActsWorkspace workspace } &&
+                    (acts = workspace) is not null &&
+                    Field(workspace, "_allActs") is AllContractActsWindow overview &&
+                    !overview.IsBusy && Field(overview, "_scope") is SqlServerKsContractScope.Scope scope &&
+                    scope.Acts.Count == 2, tab);
+                if (tab == "ContractKsProgress")
+                {
+                    window.Activate();
+                    Select(acts!, "ProgressMode");
+                    Wait(() => acts!.FindName("SummaryPage") is FrameworkElement { IsVisible: true } &&
+                        Field(acts, "_ownedProgressCursor") is SqlWriteFeedCursor { IsPartial: false } &&
+                        Field(acts, "_summary") is SqlServerActs.SummaryData summary &&
+                        summary.Acts.Count == 2 && summary.Positions.Count == 3, tab);
+                }
+                break;
+            default:
+                throw new InvalidOperationException("Unknown contract tab: " + tab);
+        }
+    }
+
 }
