@@ -563,7 +563,9 @@ public static partial class SqlServerExcelExistingUpdate
             evidence.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
                 JsonSerializer.Serialize(snapshot);
             if (hasAreaMoves) evidence.CommandTimeout = 180;
-            if (SqlDmlCount.Execute(evidence, hasAreaMoves ? VerifyAreaAdditionsSql : "") != 1)
+            var terminalProof = hasAreaMoves ? VerifyAreaAdditionsSql :
+                areaMode.Length == 0 && adds.Length > 0 ? VerifyOrdinaryAdditionsSql : "";
+            if (SqlDmlCount.Execute(evidence, terminalProof) != 1)
                 throw new DBConcurrencyException("Снимок отката Excel не записан.");
         }
         if (hasExistingPreservedTargets)
@@ -711,6 +713,37 @@ public static partial class SqlServerExcelExistingUpdate
           source_row INT NOT NULL, extra_json NVARCHAR(MAX) NOT NULL);
         CREATE TABLE #excel_new_ids(idx INT NOT NULL PRIMARY KEY,id BIGINT NOT NULL UNIQUE,
           source_order INT NOT NULL,catalog_id BIGINT NOT NULL);
+        """;
+
+    // Execute after the caller's last journal DML, before COMMIT. MERGE OUTPUT
+    // describes the pre-trigger image, not the value that another client will read.
+    internal const string VerifyOrdinaryAdditionsSql = """
+        IF EXISTS (
+            SELECT 1
+            FROM #excel_new n
+            LEFT JOIN #excel_new_ids ids ON ids.idx=n.idx
+            LEFT JOIN dbo.positions p ON p.id=ids.id
+            LEFT JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@contract
+            LEFT JOIN dbo.catalog_items ci ON ci.id=p.catalog_item_id AND ci.[key]=n.[key]
+            WHERE ids.id IS NULL OR p.id IS NULL OR sy.id IS NULL OR ci.id IS NULL OR EXISTS (
+                SELECT p.system_id,p.parent_id,p.[order],p.catalog_item_id,p.source_row,
+                       CONVERT(binary(8),p.qty),CONVERT(binary(8),p.price),
+                       CONVERT(binary(8),p.purchase_price),CONVERT(binary(8),p.work_price),
+                       DATALENGTH(p.extra_json),CONVERT(varbinary(max),p.extra_json),
+                       DATALENGTH(p.name),CONVERT(varbinary(max),p.name),DATALENGTH(p.unit),CONVERT(varbinary(max),p.unit),
+                       DATALENGTH(p.num),CONVERT(varbinary(max),p.num),DATALENGTH(p.basis),CONVERT(varbinary(max),p.basis),
+                       DATALENGTH(p.note),CONVERT(varbinary(max),p.note),p.out_of_kp,p.stage_src,p.area_manual,
+                       DATALENGTH(p.formulas),DATALENGTH(p.cost_note),DATALENGTH(p.cost_color),p.work_sell,p.work_cost
+                EXCEPT
+                SELECT n.sy,NULL,ids.source_order,ids.catalog_id,n.source_row,
+                       CONVERT(binary(8),n.qty),CONVERT(binary(8),n.price),
+                       CONVERT(binary(8),n.purchase_price),CONVERT(binary(8),n.work_price),
+                       DATALENGTH(n.extra_json),CONVERT(varbinary(max),n.extra_json),
+                       DATALENGTH(n.name),CONVERT(varbinary(max),n.name),DATALENGTH(n.unit),CONVERT(varbinary(max),n.unit),
+                       DATALENGTH(n.num),CONVERT(varbinary(max),n.num),DATALENGTH(n.basis),CONVERT(varbinary(max),n.basis),
+                       DATALENGTH(n.note),CONVERT(varbinary(max),n.note),0,NULL,NULL,0,0,0,NULL,NULL
+            )
+        ) THROW 51007,'Ordinary Excel addition differs after final audit',1;
         """;
 
     private static Dictionary<int, (long Home, string Key, long? SummaryId)> AreaAdditionTargets(

@@ -538,4 +538,24 @@ public sealed class ExcelExistingUpdateTests
         Assert.DoesNotContain("tx.Commit", core);
     }
 
+    [Fact]
+    public void OrdinaryAdditionConfirmsExactPostimageAfterFinalAuditInSameTransaction()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db",
+            "SqlServerExcelExistingUpdate.cs"));
+        Assert.Contains("areaMode.Length == 0 && adds.Length > 0 ? VerifyOrdinaryAdditionsSql", sql);
+        var proof = sql[sql.IndexOf("internal const string VerifyOrdinaryAdditionsSql", StringComparison.Ordinal)..];
+        Assert.Contains("LEFT JOIN #excel_new_ids ids ON ids.idx=n.idx", proof);
+        Assert.Contains("LEFT JOIN dbo.positions p ON p.id=ids.id", proof);
+        Assert.Contains("sy.contract_id=@contract", proof);
+        Assert.Contains("ids.source_order,ids.catalog_id,n.source_row", proof);
+        Assert.Contains("CONVERT(binary(8),p.purchase_price)", proof);
+        Assert.Contains("CONVERT(varbinary(max),p.extra_json)", proof);
+        Assert.Contains("EXCEPT", proof);
+        Assert.Contains("THROW 51007", proof);
+    }
 }
