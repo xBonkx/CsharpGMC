@@ -6,7 +6,10 @@ namespace GmcSmeta.Core.Db;
 /// <summary>Exact displayed absence of a material supplier procurement row.
 /// The position identity belongs to the same owned snapshot that omitted the row.</summary>
 internal sealed record SqlMaterialSupplierAbsence(long ContractId, long PositionId, Guid ProtocolEpoch,
-    long SystemId, long ObjectId, long? ParentId, string Name, string Unit);
+    long SystemId, long ObjectId, long? ParentId, string Name, string Unit)
+{
+    internal string? OrdinaryRootForm { get; init; }
+}
 
 /// <summary>Exact displayed original of one field in an existing procurement row.
 /// Does not create records, resolve suppliers or infer a missing row from a default.</summary>

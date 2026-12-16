@@ -69,13 +69,7 @@ public static partial class SqlServerCostOperations
                 "JOIN dbo.systems sy ON sy.id=p.system_id " +
                 "WHERE sy.contract_id=@cid AND pr.position_id IN (" + csv + ") " +
                 "AND (ISNULL(pr.supplier_id,-1)<>ISNULL(@supplier,-1)); " +
-                "INSERT dbo.procurement (position_id,supplier_id,source,stage,order_ref,invoice_ref," +
-                "responsible,replacement,direct_to_site,note,buy_name,updated_at,updated_by) " +
-                "SELECT p.id,@supplier,N'buy',N'plan',N'',N'',N'',N'',0,N'',p.name,SYSDATETIME(),@user " +
-                "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "WHERE sy.contract_id=@cid AND p.id IN (" + csv + ") " +
-                "AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WITH(UPDLOCK,HOLDLOCK) " +
-                "WHERE pr.position_id=p.id);";
+                MaterialSupplierInsertSql(csv, "");
             cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
             // SQL row counts of a multi-statement command include both update and insert.
             changed += cmd.ExecuteNonQuery();
@@ -90,6 +84,22 @@ public static partial class SqlServerCostOperations
         tx.Commit();
         return new BatchResult(changed, 0, rev) { WriteReceipt = receipt };
     }
+
+    // Both protocols insert the same legacy defaults. The owned caller
+    // supplies only a fixed parameter name and its exact OUTPUT INTO clause.
+    internal static string MaterialSupplierInsertSql(string positions, string output) =>
+        "INSERT dbo.procurement (position_id,supplier_id,source,stage,order_ref,invoice_ref," +
+        "responsible,replacement,direct_to_site,note,buy_name,updated_at,updated_by) " + output +
+        "SELECT p.id,@supplier,N'buy',N'plan',N'',N'',N'',N'',0,N'',p.name,SYSDATETIME(),@user " +
+        "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+        "WHERE sy.contract_id=@cid AND p.id IN (" + positions + ") " +
+        "AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WITH(UPDLOCK,HOLDLOCK) " +
+        "WHERE pr.position_id=p.id);";
+
+    internal static void LogMaterialSupplierChange(SqlConnection conn, SqlTransaction tx,
+        long contractId, string supplier, bool undo) => Log(conn, tx, contractId, "contract", contractId, "update",
+            undo ? "Отмена первого назначения поставщика «" + supplier + "»" :
+                "Поставщик «" + supplier + "» → 1 поз.");
 
     /// <summary>
     /// Clear selected cells in the material cost tab. Restricts to the same
