@@ -120,16 +120,33 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("_catalogRouteCurrent=routeCurrent ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));", catalog);
         Assert.Contains("CatalogOwnedPageAsync(",catalog);
         Assert.Contains("CatalogOwnedHistoryAsync(",catalog);
-        Assert.Contains("var floor=_catalogObservedCursor ?? _catalogCursor;",catalog);
+        Assert.Contains("var floor=RequireCatalogReadFloor(_catalogObservedCursor ?? _catalogCursor);",catalog);
+        Assert.Contains("if (ownedNonce is not null && liveCatalogCursor is null)",catalog);
+        Assert.Contains("var live = _liveCatalogCursor?.Invoke();",catalog);
+        Assert.Contains("if (retained is null || live is null)",catalog);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(retained,live)",catalog);
+        var page=catalog[catalog.IndexOf("private async Task ReloadAsync()",StringComparison.Ordinal)..
+            catalog.IndexOf("private async Task LoadHistoryAsync()",StringComparison.Ordinal)];
+        var pageFloor=page.IndexOf("var floor=RequireCatalogReadFloor(",StringComparison.Ordinal);
+        var pageRead=page.IndexOf("await SqlServerWorkspaceNavigation.CatalogOwnedPageAsync(",StringComparison.Ordinal);
+        var pageLiveProof=page.IndexOf("!result.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor))",StringComparison.Ordinal);
+        var pagePublish=page.IndexOf("_catalogObservedCursor=_catalogCursor=result.Cursor;",StringComparison.Ordinal);
+        Assert.True(pageFloor>=0 && pageFloor<pageRead && pageRead<pageLiveProof && pageLiveProof<pagePublish);
+        var shell=File.ReadAllText(Path.Combine(app,"MainWindow.Navigation.cs"));
+        Assert.Contains("new CatalogWindow(connection,nonce,Current,nonce is null ? null : RequireScopedShellCursor(),",shell);
+        Assert.Contains("() => Current() ? ScopedShellCursor : null) { Owner=this }.ShowDialog();",shell);
         Assert.Contains("_connectionString,nonce,search,skip,201,floor,token",catalog);
         Assert.Contains("_catalogObservedCursor=_catalogCursor=result.Cursor;",catalog);
         var ownedHistory=catalog[catalog.IndexOf("private async Task LoadHistoryAsync()",StringComparison.Ordinal)..
             catalog.IndexOf("private async Task RenameAsync()",StringComparison.Ordinal)];
         Assert.Contains("var floor=observed ?? cursor;",ownedHistory);
-        Assert.Contains("_connectionString,nonce,entry,floor!,token",ownedHistory);
+        Assert.Contains("_connectionString,nonce,entry,floor,token",ownedHistory);
+        var historyFloor=ownedHistory.IndexOf("floor=RequireCatalogReadFloor(floor);",StringComparison.Ordinal);
+        var historyRead=ownedHistory.IndexOf("await SqlServerWorkspaceNavigation.CatalogOwnedHistoryAsync(",StringComparison.Ordinal);
+        Assert.True(historyFloor>=0 && historyFloor<historyRead);
         var guard=ownedHistory.IndexOf("if (!IsCurrent()) return;",StringComparison.Ordinal);
         var pageProof=ownedHistory.IndexOf("!result.Cursor.IsCompletedContinuationOf(cursor!)",StringComparison.Ordinal);
-        var floorProof=ownedHistory.IndexOf("!result.Cursor.IsCompletedContinuationOf(floor!)",StringComparison.Ordinal);
+        var floorProof=ownedHistory.IndexOf("!result.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor))",StringComparison.Ordinal);
         var advance=ownedHistory.IndexOf("_catalogObservedCursor=result.Cursor;",StringComparison.Ordinal);
         var publish=ownedHistory.IndexOf("_history.ItemsSource=result.Rows;",StringComparison.Ordinal);
         Assert.True(guard>=0 && guard<pageProof && pageProof<floorProof && floorProof<advance && advance<publish);
