@@ -190,4 +190,48 @@ public sealed class SqlServerAttachmentIsolationTests
             Assert.Equal(nulls.Changes.Single().Desired, changed.Changes.Single().Desired);
         }
     }
+    [Fact]
+    public void OwnedAttachmentMutationUsesArchiveMarkerWithoutChangingLegacyContext()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        string Source(string file) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file));
+        var helper = Source("SqlServerAttachments.cs");
+        Assert.Contains("SqlServerWorkspace.KpArchiveExistsForContractSql", helper);
+        Assert.Contains("ContextSql(hint, ownedMutation)", helper);
+        Assert.Contains("ownedMutation = false", helper);
+        var register = Source("SqlAttachmentRegisterCommand.cs");
+        Assert.Contains("requireGeneratedIdentity: true, ownedMutation: true", register);
+        Assert.Contains("var finalContext = SqlServerAttachments.ReadContext(conn, tx, contractId, ownedMutation: true)", register);
+        var metadata = Source("SqlAttachmentMetadataCommand.cs");
+        Assert.Contains("var context = SqlServerAttachments.ReadContext(conn, tx, contractId, ownedMutation: true)", metadata);
+        Assert.Contains("var finalContext = SqlServerAttachments.ReadContext(conn, tx, contractId, ownedMutation: true)", metadata);
+        Assert.DoesNotContain("        RequireActiveOwnerAfterWrite(conn, tx);", register);
+        Assert.DoesNotContain("        RequireActiveOwnerAfterWrite(conn, tx);", metadata);
+    }
+
+    [Fact]
+    public void ExecutorChecksAttachmentArchiveAfterJournalOnlyForNewWrites()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlWriteExecutor.cs"));
+        int At(string value)
+        {
+            var index = source.IndexOf(value, StringComparison.Ordinal);
+            Assert.True(index >= 0, value);
+            return index;
+        }
+        var prior = At("return (prior, prior.State == SqlWriteJournalState.Recorded);");
+        var validate = At("adapter.Validate(conn, tx, intent);");
+        var journal = At("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);");
+        var terminal = At("return (SqlWriteJournalResult.Recorded(receipt), false);");
+        Assert.True(prior < validate && validate < journal);
+        var register = At("attachmentRegister.RequireActiveOwnerAfterWrite(conn, tx);");
+        var metadata = At("attachmentMetadata.RequireActiveOwnerAfterWrite(conn, tx);");
+        Assert.True(journal < register && register < terminal);
+        Assert.True(journal < metadata && metadata < terminal);
+    }
 }

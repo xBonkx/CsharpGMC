@@ -161,6 +161,10 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(createSupplier.ApplyAndRecord(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            if (adapter is SqlAttachmentRegisterCommand attachmentRegister)
+                attachmentRegister.RequireActiveOwnerAfterWrite(conn, tx);
+            if (adapter is SqlAttachmentMetadataCommand attachmentMetadata)
+                attachmentMetadata.RequireActiveOwnerAfterWrite(conn, tx);
             if (adapter is SqlProcurementFieldCommand procurement)
                 procurement.VerifyTerminalOwnedFields(conn, tx);
             if (adapter is SqlMixedCellWriteCommand mixedProcurement)

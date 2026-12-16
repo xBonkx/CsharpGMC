@@ -125,7 +125,7 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var context = SqlServerAttachments.ReadContext(conn, tx, contractId, requireGeneratedIdentity: true);
+        var context = SqlServerAttachments.ReadContext(conn, tx, contractId, requireGeneratedIdentity: true, ownedMutation: true);
         if (context.Archived || context.ObjectId != objectId ||
             !string.Equals(context.Folder, objectFolder, StringComparison.Ordinal))
             throw new SqlWriteDependencyException("Карточка, владелец или папка вложений изменились.");
@@ -170,10 +170,6 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
             if (offsets.Count != 0 || reader.NextResult())
                 throw new InvalidDataException("Неполная регистрация вложений.");
         }
-        var finalContext = SqlServerAttachments.ReadContext(conn, tx, contractId);
-        if (finalContext.Archived || finalContext.ObjectId != objectId ||
-            !string.Equals(finalContext.Folder, objectFolder, StringComparison.Ordinal))
-            throw new SqlWriteDependencyException("Карточка, владелец или папка вложений изменились после записи.");
         if (!actual.SequenceEqual(expected))
             throw new InvalidDataException("SQL не подтвердил точные данные вложений.");
         if (signed)
@@ -190,5 +186,13 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
         return new(intent, [new(change.Target, SqlWriteValue.From(null),
             SqlWriteValue.From(SqlActSignatureCommand.Digest(actual)))])
         { GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, ids) };
+    }
+
+    internal void RequireActiveOwnerAfterWrite(SqlConnection conn, SqlTransaction tx)
+    {
+        var finalContext = SqlServerAttachments.ReadContext(conn, tx, contractId, ownedMutation: true);
+        if (finalContext.Archived || finalContext.ObjectId != objectId ||
+            !string.Equals(finalContext.Folder, objectFolder, StringComparison.Ordinal))
+            throw new SqlWriteDependencyException("Карточка, владелец или папка вложений изменились после записи.");
     }
 }

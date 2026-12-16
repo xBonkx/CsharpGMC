@@ -8,14 +8,17 @@ public partial class EstimateView
 {
     private bool _scopedLockOpening;
 
-    private bool ScopedContractLockCurrent(EstimateDocument snapshot) =>
+    private bool ScopedContractLockLifecycleCurrent(EstimateDocument snapshot) =>
+        !_detached && IsLoaded && IsVisible && IsEnabled &&
         _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } cursor &&
         _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
         _scopedFeedKinds?.Contains(SqlServerWorkspace.SqlContractLockCommand.FixtureKind) == true &&
-        ScopedEstimateReady(snapshot) && CanTransferDocument &&
         !_doc.StageRest && !_doc.IsKpArchived && _doc.Kind is ("main" or "dop" or "kp") &&
         (!_isKp || snapshot.Locked) && _visibleEstimateMode == "estimate" &&
         Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this);
+
+    private bool ScopedContractLockCurrent(EstimateDocument snapshot) =>
+        ScopedContractLockLifecycleCurrent(snapshot) && ScopedEstimateReady(snapshot) && CanTransferDocument;
 
     private bool CanStartScopedContractLock(EstimateDocument snapshot) =>
         !_scopedLockOpening && ScopedContractLockCurrent(snapshot);
@@ -23,7 +26,7 @@ public partial class EstimateView
     private async Task ToggleScopedContractLockAsync(EstimateDocument snapshot)
     {
         if (!CanStartScopedContractLock(snapshot) || _scopedReadNonce is not { } nonce ||
-            _scopedCursor is not { } cursor)
+            _scopedCursor is not { } cursor || Window.GetWindow(this) is not MainWindow main)
         {
             SetStatus("Блокировка: документ изменился или занят сохранением. Откройте меню заново.", true);
             return;
@@ -32,6 +35,7 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var session = _scopedSession;
         var contract = _contractId;
+        var objectId = _objectId;
         var desired = !snapshot.Locked;
         using var cancellation = new CancellationTokenSource();
         void LostPage(object sender, RoutedEventArgs e) => cancellation.Cancel();
@@ -39,10 +43,15 @@ public partial class EstimateView
         {
             if (e.NewValue is false) cancellation.Cancel();
         }
-        bool Current() => !cancellation.IsCancellationRequested && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc) &&
-            ReferenceEquals(cursor, _scopedCursor) && _scopedReadNonce == nonce &&
-            _sqlConnectionString == connection && _scopedSession == session && _contractId == contract &&
-            ScopedContractLockCurrent(snapshot);
+        // FIFO handoff can synchronously change WPF state while publishing
+        // "Saving…". Recheck the reviewed owner there, without reapplying the
+        // idle guards (the handoff has already counted this very write).
+        bool OwnerCurrent() => !cancellation.IsCancellationRequested &&
+            ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc) &&
+            ReferenceEquals(main, Window.GetWindow(this)) && ReferenceEquals(cursor, _scopedCursor) &&
+            _scopedReadNonce == nonce && _sqlConnectionString == connection && _scopedSession == session &&
+            _contractId == contract && _objectId == objectId && ScopedContractLockLifecycleCurrent(snapshot);
+        bool Current() => OwnerCurrent() && ScopedEstimateReady(snapshot) && CanTransferDocument;
         _scopedLockOpening = true;
         Unloaded += LostPage;
         EstimateTablePanel.IsVisibleChanged += LostEstimate;
@@ -61,7 +70,7 @@ public partial class EstimateView
             // Signing/unlocking is an explicit lifecycle barrier, not a cell
             // inverse. The existing receipt/history owner handles that policy.
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                "Блокировка сметы", "locked", desired ? "1" : "0");
+                "Блокировка сметы", "locked", desired ? "1" : "0", ownerBeforeAdmission: OwnerCurrent);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex) { if (IsLoaded && !_detached && !cancellation.IsCancellationRequested) SetStatus(ex.Message, true); }

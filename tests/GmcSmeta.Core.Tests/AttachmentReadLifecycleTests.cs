@@ -263,7 +263,7 @@ public sealed class AttachmentReadLifecycleTests
         var preflight = sql[sql.IndexOf("internal static Task PreflightRegistrationOwnedSchema32Async", StringComparison.Ordinal)..
             sql.IndexOf("    // Narrow, read-only projection", StringComparison.Ordinal)];
         Assert.Contains("ct, original.Cursor", preflight);
-        Assert.Contains("ContextSql(\"\") + (signed ?", preflight);
+        Assert.Contains("ContextSql(\"\", ownedMutation: true) + (signed ?", preflight);
         Assert.Contains("SELECT id FROM dbo.attachments", preflight);
         Assert.DoesNotContain("ReadProjection", preflight);
         Assert.Contains("if (pending?.Result is not null) _pendingWrite = null;", source);

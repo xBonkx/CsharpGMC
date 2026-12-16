@@ -52,7 +52,7 @@ public static class SqlServerAttachments
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, original.Cursor);
-            using var cmd = new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql + ContextSql("") + (signed ? "; " + SignedPrimaryIdsSql("") : ""), conn, tx);
+            using var cmd = new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql + ContextSql("", ownedMutation: true) + (signed ? "; " + SignedPrimaryIdsSql("") : ""), conn, tx);
             cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = original.ContractId;
             using var registration = SqlReadCancellation.Register(cmd, ct);
             using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
@@ -223,11 +223,11 @@ public static class SqlServerAttachments
     }
 
     internal static (string Folder, bool Archived, long ObjectId) ReadContext(SqlConnection conn, SqlTransaction? tx,
-        long contractId, CancellationToken token = default, bool requireGeneratedIdentity = false)
+        long contractId, CancellationToken token = default, bool requireGeneratedIdentity = false, bool ownedMutation = false)
     {
         var hint = tx is null ? "" : " WITH (HOLDLOCK)";
         using var cmd = new SqlCommand((requireGeneratedIdentity ? SqlWriteGeneratedIds.RequireFixtureColumnSql : "") +
-            ContextSql(hint), conn, tx);
+            ContextSql(hint, ownedMutation), conn, tx);
         cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
         token.ThrowIfCancellationRequested();
         using var registration = SqlReadCancellation.Register(cmd, token);
@@ -237,8 +237,17 @@ public static class SqlServerAttachments
         return ReadContextRow(reader);
     }
 
-    private static string ContextSql(string hint) =>
-        "SELECT COALESCE(o.folder,N''),o.archived,c.object_id FROM dbo.contracts c" + hint +
+    private static string ContextSql(string hint, bool ownedMutation = false) =>
+        "SELECT COALESCE(o.folder,N'')," +
+        (ownedMutation
+            ? "CASE WHEN " + (hint.Length != 0
+                ? SqlServerWorkspace.KpArchiveExistsForContractSql
+                // Preflight runs in a read-only snapshot before file staging; only writes take marker range locks.
+                : "EXISTS (SELECT 1 FROM dbo.meta AS km " +
+                    "WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)") +
+                " THEN CONVERT(bit,1) ELSE o.archived END"
+            : "o.archived") +
+        ",c.object_id FROM dbo.contracts c" + hint +
         " JOIN dbo.objects o" + hint + " ON o.id=c.object_id WHERE c.id=@c";
 
     private static (string Folder, bool Archived, long ObjectId) ReadContextRow(DbDataReader reader) =>

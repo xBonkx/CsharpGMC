@@ -1,0 +1,29 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ContractSignatureAdmissionSourceTests
+{
+    [Fact]
+    public void ConfirmedSignatureRechecksItsReviewedOwnerAtFifoAdmission()
+    {
+        var path = Path.Combine("src", "GmcSmeta.App", "EstimateView.ScopedContractLock.cs");
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, path));
+        var start = source.IndexOf("bool OwnerCurrent()", StringComparison.Ordinal);
+        Assert.True(start >= 0, "A separate owner check must survive the shared handoff's own pending state.");
+        var end = source.IndexOf("bool Current()", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var owner = source[start..end];
+        foreach (var fence in new[] { "cancellation.IsCancellationRequested", "ReferenceEquals(snapshot, _estimate)",
+            "ReferenceEquals(document, _doc)", "ReferenceEquals(cursor, _scopedCursor)",
+            "ReferenceEquals(main, Window.GetWindow(this))", "_scopedReadNonce == nonce",
+            "_scopedSession == session", "_objectId == objectId", "_contractId == contract",
+            "ScopedContractLockLifecycleCurrent(snapshot)" })
+            Assert.Contains(fence, owner);
+        Assert.DoesNotContain("ScopedEstimateReady", owner);
+        Assert.DoesNotContain("CanTransferDocument", owner);
+        Assert.Contains("ownerBeforeAdmission: OwnerCurrent", source);
+    }
+}
