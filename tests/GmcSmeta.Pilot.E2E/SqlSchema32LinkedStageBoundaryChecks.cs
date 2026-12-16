@@ -230,7 +230,7 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                     var stale=Command(Basis(),4m,Guid.NewGuid());
                     if(!edit.RequiresTerminalEditMove || edit.IsStructural)
                         throw new InvalidOperationException("Positive retained proof lost reversible terminal dispatch.");
-                    var ack=Apply(edit);
+                    var retainedAck=Apply(edit);
                     var after=Basis();
                     if(after.Lines.Single(l=>l.Id==line) is not {Qty:3d,Formula:"=1+2",Price:10d} ||
                         after.Positions.Single(p=>p.Id==extra).Qty!=(shared?6d:3d) ||
@@ -239,17 +239,42 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
                     var conflict=SqlWriteExecutor.Execute(cs,stale.Intent,stale);
                     if(conflict.State!=SqlWriteExecutionState.Rejected || conflict.Receipt is not null)
                         throw new InvalidOperationException("Stale retained quantity was accepted.");
-                    var undo=edit.CreateInverse(session,ack,Guid.NewGuid());
-                    var undoAck=Apply(undo);
+                    var retainedUndo=edit.CreateInverse(session,retainedAck,Guid.NewGuid());
+                    var retainedUndoAck=Apply(retainedUndo);
                     if(Basis().Digest!=before.Digest)
                         throw new InvalidOperationException("Retained quantity inverse lost exact original.");
-                    var redo=undo.CreateInverse(session,undoAck,Guid.NewGuid());
-                    var redoAck=Apply(redo);
+                    var retainedRedo=retainedUndo.CreateInverse(session,retainedUndoAck,Guid.NewGuid());
+                    var retainedRedoAck=Apply(retainedRedo);
                     if(Basis().Digest!=after.Digest)
                         throw new InvalidOperationException("Retained quantity redo lost exact postimage.");
-                    _=Apply(redo.CreateInverse(session,redoAck,Guid.NewGuid()));
+                    _=Apply(retainedRedo.CreateInverse(session,retainedRedoAck,Guid.NewGuid()));
                     if(Basis().Digest!=before.Digest)
                         throw new InvalidOperationException("Retained quantity redo inverse lost original.");
+
+                    // The linked-formula path uses the same native evidence
+                    // and terminal dispatch, rather than the narrow writer.
+                    var graph=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                        SqlActQuantityCommand.Read(conn,tx,annex,act,[position],ct,fullFormulaScope:true,
+                            extraTargets:[extra]),default).GetAwaiter().GetResult();
+                    var formula=$"@{position}*3";
+                    var graphEdit=SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,graph,Guid.NewGuid(),session,
+                        [new SqlServerActs.ActQuantityEdit(extra,3m,formula,false)],Guid.NewGuid());
+                    if(!graphEdit.RequiresTerminalGraph || graphEdit.IsStructural)
+                        throw new InvalidOperationException("Retained linked formula lost terminal graph dispatch.");
+                    var graphAck=SqlWriteExecutor.Execute(cs,graphEdit.Intent,graphEdit);
+                    if(!SqlWriteReceipt.IsConfirmed(session,graphEdit.Intent,graphAck))
+                        throw new InvalidOperationException("Retained linked formula not confirmed.");
+                    var graphAfter=Basis();
+                    if(graphAfter.Lines.Single(l=>l.Id==line).Formula!=formula ||
+                        graphAfter.Lines.Single(l=>l.Id==line).Qty!=3d ||
+                        graphAfter.ProtectedDeletion!=before.ProtectedDeletion ||
+                        !graphAfter.PeerLines.SequenceEqual(before.PeerLines))
+                        throw new InvalidOperationException("Retained linked formula changed protected or peer rows.");
+                    var graphUndo=graphEdit.CreateInverse(session,graphAck,Guid.NewGuid());
+                    if(!SqlWriteReceipt.IsConfirmed(session,graphUndo.Intent,
+                            SqlWriteExecutor.Execute(cs,graphUndo.Intent,graphUndo)) ||
+                        Basis().Digest!=before.Digest)
+                        throw new InvalidOperationException("Retained linked formula inverse lost original.");
                 }
                 finally
                 {

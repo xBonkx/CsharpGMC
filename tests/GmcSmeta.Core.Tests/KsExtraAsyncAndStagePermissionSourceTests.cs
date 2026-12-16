@@ -102,7 +102,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("original.LinkedDeletionTarget!=positionId || original.DeletionInputFormula!=formula", extra);
         Assert.Contains("ActQuantityInput.MatchesIndependentFormula(formula,(double)qty)", extra);
         Assert.Contains("ActQuantityInput.MatchesIndependentFormula(line.Formula,line.Qty)", extra);
-        Assert.Contains("RequireExactDeletionQuantity(p,line,peers,linkedReferencesVerified:true)", extra);
+        Assert.Contains("RequireExactDeletionQuantity(p,line,peers,linkedReferencesVerified:true,", extra);
         Assert.Contains("expectedPositionQty=(double)newTotal", extra);
         Assert.Contains("nativeInverseAggregate is double native && native!=expectedPositionQty", extra);
         Assert.Contains("SqlServerActs.SetExtraQuantityCore(conn,tx,h.ActId,id,h.Identity.ContractId,requestedQty,quantityFormula,", extra);
@@ -151,7 +151,8 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("var command=SqlActExtraCommand.SetQuantity(target.ScopedNonce!,basis,row.PositionId,", method);
         var extra = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
         Assert.Contains("var peers=original.PeerLines.Where(peer=>peer.Line.PositionId==positionId).ToArray();", extra);
-        Assert.Contains("RequireExactDeletionQuantity(p,line,peers,linkedReferencesVerified:true);", extra);
+        Assert.Contains("RequireExactDeletionQuantity(p,line,peers,linkedReferencesVerified:true,", extra);
+        Assert.Contains("retainProtectedReferences:p.RetainOnDelete",extra);
         Assert.Contains("var newTotal=RoundNativeTotal(peers.Select(peer=>peer.Line.Qty).Append(this.qty));", extra);
         Assert.Contains("if(shared || peers.Length!=0 || native!=this.qty)", extra);
         Assert.Contains("!SameNativeSequence(current.PeerLines,original.PeerLines,SameNative) ||", extra);
