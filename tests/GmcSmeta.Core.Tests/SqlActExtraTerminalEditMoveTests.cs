@@ -66,7 +66,10 @@ public sealed class SqlActExtraTerminalEditMoveTests
         Assert.DoesNotContain("(double)row.LinePrice",proof);
         Assert.DoesNotContain("(double)row.LineWorkPrice",proof);
         var ui=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
-        Assert.Contains("if(extraAdapter && !extras && (extraGrossAdjustment==0 || sheet.Form.Length!=0)",ui);
+        Assert.Contains("if(extraAdapter && (extraGrossAdjustment==0 || sheet.Form.Length!=0)",ui);
+        Assert.Contains("(!extras && hasExistingExtra || graph is null && (extraDeletion || hasExistingExtra))",ui);
+        Assert.Contains("if(header.ExtraFinancialStorageDigest is not null)",ui);
+        Assert.Contains("extras=extraDeletion=false;",ui);
         Assert.Contains("extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader",ui);
         Assert.Contains("SqlActQuantityCommand.RequireDisplayedExtraLines(displayedGraph,sheet,basis)",ui);
         var command=Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
@@ -165,6 +168,71 @@ public sealed class SqlActExtraTerminalEditMoveTests
         var digest=code[code.IndexOf("internal string Digest =>",StringComparison.Ordinal)..
             code.IndexOf("internal string FixtureNonce",StringComparison.Ordinal)];
         Assert.DoesNotContain("SpecialRequisites",digest);
+        Assert.DoesNotContain("ExtraFinancialStorageDigest",digest);
+    }
+
+    [Fact]
+    public void ExtraFinancialStorageKeepsExactRawValuesAndKeyPresence()
+    {
+        var markers=new Dictionary<string,string?>
+        {
+            ["initial"]="  {\"Year\":2026,\"StartNet\":1,\"YearNet\":0}  ",
+            ["deductions"]="[1,2]",
+            ["opening"]=null
+        };
+        var original=SqlActChargeOriginal.ExtraFinancialStorageFingerprint(markers);
+        Assert.NotNull(original);
+        Assert.Equal(original,SqlActChargeOriginal.ExtraFinancialStorageFingerprint(
+            markers.Reverse().ToDictionary(p=>p.Key,p=>p.Value)));
+        Assert.Null(SqlActChargeOriginal.ExtraFinancialStorageFingerprint(new Dictionary<string,string?>()));
+        markers.Remove("opening");
+        Assert.NotEqual(original,SqlActChargeOriginal.ExtraFinancialStorageFingerprint(markers));
+        markers["opening"]="";
+        Assert.NotEqual(original,SqlActChargeOriginal.ExtraFinancialStorageFingerprint(markers));
+        markers["opening"]=null;
+        markers["initial"]=markers["initial"]!.Trim();
+        Assert.NotEqual(original,SqlActChargeOriginal.ExtraFinancialStorageFingerprint(markers));
+    }
+
+    [Fact]
+    public void BoundedKsStorageReadDoesNotConfuseOversizedWithNull()
+    {
+        using var rows=new System.Data.DataTable();
+        rows.Columns.Add("key",typeof(string));
+        rows.Columns.Add("value",typeof(string));
+        rows.Columns.Add("bytes",typeof(long));
+        rows.Rows.Add("initial",DBNull.Value,DBNull.Value);
+        rows.Rows.Add("deductions","",0L);
+        using(var reader=rows.CreateDataReader())
+        {
+            var values=SqlServerKsContractScope.ReadStorageValues(reader,default,16);
+            Assert.Null(values["initial"]);
+            Assert.Equal("",values["deductions"]);
+        }
+        rows.Rows.Add("opening",DBNull.Value,18L);
+        using var oversized=rows.CreateDataReader();
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlServerKsContractScope.ReadStorageValues(oversized,default,16));
+    }
+
+    [Fact]
+    public void ExtraFinancialMetadataOptInDoesNotWidenOtherWritersOrUndo()
+    {
+        var charge=SqlActAdjustedSignatureAdmissionTests.Source("SqlActChargeCommand");
+        var extra=SqlActAdjustedSignatureAdmissionTests.Source("SqlActExtraCommand");
+        Assert.Contains("bool allowExtraFinancialMetadata=false",charge);
+        Assert.Contains(": allowSpecialForms ? DirectChargeEligibility : DocumentEligibility;",charge);
+        Assert.Contains("allowExtraFinancialMetadata:protectedEditTarget.HasValue",extra);
+        Assert.Contains("SqlServerKsContractScope.OpeningKey(s.ObjectId,(s.BaseNumber??s.DocumentNumber).Trim())",charge);
+        Assert.Contains("SqlServerKsContractScope.ReadStorageValues(reader,token,maxBytes)",charge);
+        Assert.Contains("SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(pair.Value))",charge);
+        Assert.Contains("SqlWriteEntity.Agreement,s.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Shared",charge);
+        Assert.Contains("SqlWriteEntity.Agreement,s.AgreementId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared",charge);
+        var apply=extra[extra.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..];
+        Assert.True(apply.IndexOf("SqlWriteReceiptStore.Record",StringComparison.Ordinal)<
+            apply.IndexOf("after.Header.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest",StringComparison.Ordinal));
+        var dependencies=charge[charge.IndexOf("internal IEnumerable<SqlWriteExpectation> Dependencies(",StringComparison.Ordinal)..];
+        Assert.DoesNotContain("ExtraFinancialStorageDigest",dependencies);
     }
 
     [Theory]
