@@ -54,6 +54,7 @@ public sealed class AttachmentWindow : Window
     private readonly Func<bool>? _legacyAdmission;
     private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
     private SqlServerAttachments.ScopedSnapshot? _scopedBasis;
+    private SqlWriteFeedCursor? _scopedObservedCursor;
     private readonly Guid _writeSession = Guid.NewGuid();
     private readonly OrderedWriteGate _writeOrder = new();
     private sealed record PendingAttachmentWrite(SqlWritePreparedCommand Command, SqlServerAttachments.NewFile[] Files,
@@ -260,6 +261,11 @@ public sealed class AttachmentWindow : Window
         UpdateCommands();
         try
         {
+            // A failed ordinary refresh revokes the writable basis, not the last accepted cursor.
+            // Confirmed receipt recovery keeps its existing launch/history classification.
+            var readFloor = _scopedNonce is not null && pending is null
+                ? SqlFeedSnapshot.RequireRecoveryBasis(_scopedLaunchCursor, _scopedObservedCursor)
+                : _scopedLaunchCursor;
             var snapshot = await Task.Run(async () =>
             {
                 SqlServerAttachments.ScopedSnapshot? scoped = _scopedNonce is { } nonce
@@ -269,7 +275,7 @@ public sealed class AttachmentWindow : Window
                         : pending is { Command.Adapter: SqlAttachmentMetadataCommand { IsDelete: true } deletion, Result: { } deleted }
                             ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId,
                                 token, _scopedLaunchCursor, deletion: (deletion, deleted))
-                            : await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)
+                            : await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor)
                     : null;
                 var data = scoped is null ? SqlServerAttachments.Read(_connectionString, _contractId, token) : null;
                 var entries = scoped?.Entries ?? data!.Entries;
@@ -283,6 +289,10 @@ public sealed class AttachmentWindow : Window
                     Revision: data?.Revision ?? "", Archived: scoped?.Archived ?? data!.Archived, Scoped: scoped);
             }, token);
             if (_closed || token.IsCancellationRequested) return;
+            if (_scopedNonce is not null && pending is null &&
+                (snapshot.Scoped?.Cursor is not { IsPartial: false } currentCursor ||
+                    readFloor is not null && !currentCursor.IsCompletedContinuationOf(readFloor)))
+                throw new SqlWriteDependencyException("Снимок вложений устарел. Откройте список заново.");
             // A confirmed old receipt cannot certify a different journal
             // generation, but it must not prevent a fresh standalone list.
             var relation = AttachmentReadbackOwner.Relation.SameHistory;
@@ -326,6 +336,7 @@ public sealed class AttachmentWindow : Window
             _archived = snapshot.Archived;
             _revision = snapshot.Revision;
             _scopedBasis = snapshot.Scoped;
+            _scopedObservedCursor = snapshot.Scoped?.Cursor;
             if (pending?.Result is not null) _pendingWrite = null;
             if (!pendingContinuation)
                 MessageBox.Show(this, "Операция подтверждена в прежней истории SQL. Загружен текущий список; не повторяйте запись автоматически." +

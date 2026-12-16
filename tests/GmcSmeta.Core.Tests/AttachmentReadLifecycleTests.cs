@@ -33,7 +33,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.DoesNotContain("foreach (var row in rows) _rows.Add(row)", source);
         Assert.Contains("finally { await ReloadAsync(); }", source);
         Assert.Contains("private bool CanWrite => _scopedNonce is null ? CanWriteLegacy", source);
-        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)", source);
+        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor)", source);
         Assert.Contains("ReferenceEquals(original, _scopedBasis)", source);
         Assert.Contains("SqlAttachmentRegisterCommand.CreateOwnedSchema32", source);
         Assert.Contains("reservation = _writeOrder.Reserve();", source);
@@ -188,7 +188,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("if (id is null) return (Row: (AttachmentRow?)null, ObjectId: original?.ObjectId, Cursor: original?.Cursor);", open);
         Assert.Contains("expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed", open);
         Assert.Contains("contractId, null, null, true, token, displayed)", open);
-        Assert.Contains("CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, _scopedLaunchCursor)", source);
+        Assert.Contains("CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor)", source);
         Assert.Contains("_openedObjectId = expectedObjectId;", source);
         Assert.Contains("expected != scopedOwner.ObjectId", source);
     }
@@ -271,6 +271,17 @@ public sealed class AttachmentReadLifecycleTests
         var refresh = source[source.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal)..source.IndexOf("private static AttachmentRow ToRow", StringComparison.Ordinal)];
         Assert.True(refresh.IndexOf("_scopedBasis = snapshot.Scoped;", StringComparison.Ordinal) <
             refresh.IndexOf("if (pending?.Result is not null) _pendingWrite = null;", StringComparison.Ordinal));
+        var floor = refresh.IndexOf("SqlFeedSnapshot.RequireRecoveryBasis(_scopedLaunchCursor, _scopedObservedCursor)", StringComparison.Ordinal);
+        var read = refresh.IndexOf("token, readFloor)", StringComparison.Ordinal);
+        var reject = refresh.IndexOf("!currentCursor.IsCompletedContinuationOf(readFloor)", StringComparison.Ordinal);
+        var owner = refresh.IndexOf("_openedObjectId ??= scopedOwner.ObjectId;", StringComparison.Ordinal);
+        var publish = refresh.IndexOf("_scopedObservedCursor = snapshot.Scoped?.Cursor;", StringComparison.Ordinal);
+        var clearPending = refresh.IndexOf("if (pending?.Result is not null) _pendingWrite = null;", StringComparison.Ordinal);
+        Assert.True(floor >= 0 && floor < read && read < reject && reject < owner && owner < publish && publish < clearPending);
+        Assert.Contains("_scopedNonce is not null && pending is null", refresh);
+        Assert.Contains("token, _scopedLaunchCursor, (registration, confirmed)", refresh);
+        Assert.Contains("token, _scopedLaunchCursor, deletion: (deletion, deleted)", refresh);
+        Assert.DoesNotContain("_scopedObservedCursor = null", source);
     }
     [Theory]
     [InlineData("", true)]
