@@ -337,11 +337,18 @@ public sealed class KsActReadLifecycleSourceTests
         var scoped = File.ReadAllText(Path.Combine(app, "ActsEditorView.ScopedWrites.cs"));
         var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
         Assert.Contains("if(!ScopedPendingDocumentCurrent(pending)) return;", scoped);
-        Assert.Contains("await WaitForConfirmedActAttachmentAsync(confirmed.Pending)", loader);
+        Assert.Contains("await WaitForConfirmedActAttachmentAsync(confirmed.Pending.Owner, SameReadbackSelection)", loader);
         Assert.Contains("attachment == _exportAttachmentGeneration", loader);
         Assert.Contains("if (ConfirmedAttachmentCurrent()) break;", loader);
-        Assert.Contains("pending.Owner.Closed -= OwnerClosed;", loader);
-        Assert.Contains("_confirmedActAttachmentWait?.TrySetResult(true);", loader);
+        Assert.Contains("owner.Closed -= OwnerClosed;", loader);
+        Assert.Contains("if (IsLoaded) _confirmedActAttachmentWait?.TrySetResult(true);", loader);
+        Assert.Contains("if (Window.GetWindow(this) is { } host && !ReferenceEquals(host, owner))", loader);
+        Assert.Contains("bool SameReadbackSelection() => LogicalLoadCurrent() && _actId == readbackActId;", loader);
+        Assert.Contains("_actId = readbackActId = loaded.ActId;", loader);
+        var publication = loader[loader.IndexOf("acceptedCursor = loaded.ScopedCursor;", StringComparison.Ordinal)..];
+        foreach (var hook in new[] { "ClearActSheetState();", "ApplyActSnapshot(loaded);",
+            "ApplyScopedInputAccess();", "EndActLoadingPresentation();", "RestoreActViewport(generation);" })
+            Assert.Contains(hook + "\n            if (RetryAttachmentOnly()) goto ReadAttached;", publication);
         Assert.Contains("if(applied && matches==false)", scoped);
     }
 

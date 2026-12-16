@@ -293,24 +293,31 @@ public partial class ActsEditorView
     private long? _resumeActId;
     private TaskCompletionSource<bool>? _confirmedActAttachmentWait;
 
-    private async Task<bool> WaitForConfirmedActAttachmentAsync(ScopedPending pending)
+    private async Task<bool> WaitForConfirmedActAttachmentAsync(Window owner, Func<bool> sameOwner)
     {
-        while (ScopedPendingDocumentCurrent(pending))
+        while (sameOwner())
         {
-            if (Window.GetWindow(this) is { } host && !ReferenceEquals(host, pending.Owner))
+            if (Window.GetWindow(this) is { } host && !ReferenceEquals(host, owner))
                 return false;
-            if (ScopedPendingOwnerCurrent(pending) && IsVisible) return true;
+            if (IsLoaded && IsVisible && owner.IsLoaded && ReferenceEquals(Window.GetWindow(this), owner)) return true;
             var wait = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _confirmedActAttachmentWait = wait;
-            void OwnerClosed(object? sender, EventArgs args) => wait.TrySetResult(false);
-            pending.Owner.Closed += OwnerClosed;
+            var ownerClosed = false;
+            void OwnerClosed(object? sender, EventArgs args)
+            {
+                ownerClosed = true;
+                wait.TrySetResult(false);
+            }
+            owner.Closed += OwnerClosed;
             try
             {
-                if (!await wait.Task) return false;
+                // A Loaded notification can already have queued the
+                // continuation when the owner closes on the same Dispatcher.
+                if (!await wait.Task || ownerClosed) return false;
             }
             finally
             {
-                pending.Owner.Closed -= OwnerClosed;
+                owner.Closed -= OwnerClosed;
                 _confirmedActAttachmentWait = null;
             }
         }
@@ -320,7 +327,7 @@ public partial class ActsEditorView
     private void UpdateActReadVisibility()
     {
         UpdateScopedActPolling();
-        if (IsLoaded && IsVisible) _confirmedActAttachmentWait?.TrySetResult(true);
+        if (IsLoaded) _confirmedActAttachmentWait?.TrySetResult(true);
         if (!IsLoaded || !IsVisible)
         {
             _actExportCancellation?.Cancel();
@@ -418,11 +425,27 @@ public partial class ActsEditorView
             connectionString != _connectionString || scopedNonce != _scopedReadNonce ||
             scopedEditable != _scopedEditable || !ReferenceEquals(linked, _ownedLinkedAct));
         var attachment = _exportAttachmentGeneration;
+        var readbackActId = _actId;
         bool LogicalLoadCurrent() => !(token.IsCancellationRequested || generation != _actLoadGeneration) && SameLoadOwner();
         bool ConfirmedAttachmentCurrent() => confirmedReadback is null ||
             attachment == _exportAttachmentGeneration && IsLoaded && IsVisible &&
             ReferenceEquals(confirmedReadback.Pending.Owner, Window.GetWindow(this));
         bool LoadOwnerCurrent() => LogicalLoadCurrent() && ConfirmedAttachmentCurrent();
+        bool SameReadbackSelection() => LogicalLoadCurrent() && _actId == readbackActId;
+        bool RetryAttachmentOnly()
+        {
+            if (confirmedReadback is null || !SameReadbackSelection() || ConfirmedAttachmentCurrent())
+                return false;
+            if (ScopedReadCursor is { } current)
+            {
+                // Publication reached the cursor before a synchronous hook
+                // detached the view. Carry that valid observation into the
+                // new read, but revoke admission while waiting.
+                ownerCursor = observedCursor = publishedCursor = current;
+                ScopedReadCursor = null;
+            }
+            return true;
+        }
         ScopedReadCursor = null;
         _scopedInputs = null;
         _scopedCreationEnabled=false;
@@ -437,13 +460,15 @@ public partial class ActsEditorView
 
         try
         {
+        ReadAttached:
             ActLoadSnapshot loaded;
             do
             {
                 if (!LogicalLoadCurrent()) return null;
                 if (confirmedReadback is { } confirmed)
                 {
-                    if (!await WaitForConfirmedActAttachmentAsync(confirmed.Pending) || !LogicalLoadCurrent())
+                    if (!await WaitForConfirmedActAttachmentAsync(confirmed.Pending.Owner, SameReadbackSelection) ||
+                        !SameReadbackSelection())
                         return null;
                     attachment = _exportAttachmentGeneration;
                 }
@@ -490,6 +515,7 @@ public partial class ActsEditorView
             acceptedCursor = loaded.ScopedCursor;
             _building = true;
             ClearActSheetState();
+            if (RetryAttachmentOnly()) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
             _acts = loaded.Acts;
 
@@ -497,11 +523,12 @@ public partial class ActsEditorView
                 loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedHistoryCursor)!=true ||
                 _scopedActFeedCursor is not null && !loaded.ScopedCursor!.IsCompletedContinuationOf(_scopedActFeedCursor)))
                 ResetScopedActHistory();
-            _actId = loaded.ActId;
+            _actId = readbackActId = loaded.ActId;
             _exactOverviewActId = null;
             _actsRevision = loaded.Revision;
             _revision = loaded.Revision;
             ApplyActSnapshot(loaded);
+            if (RetryAttachmentOnly()) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
             ScopedReadCursor = loaded.ScopedCursor;
             _scopedHistoryCursor = loaded.ScopedCursor;
@@ -515,13 +542,16 @@ public partial class ActsEditorView
                 _scopedUndo.Clear(); _scopedRedo.Clear();
             }
             ApplyScopedInputAccess();
+            if (RetryAttachmentOnly()) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
             RememberReadContext(loaded);
             _publishedActId = loaded.ActId;
             _publishedActRevision = loaded.Revision;
             EndActLoadingPresentation();
+            if (RetryAttachmentOnly()) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
             RestoreActViewport(generation);
+            if (RetryAttachmentOnly()) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
             publishedTargetsMatch = loaded.ConfirmedTargetsMatch;
         }
@@ -531,6 +561,15 @@ public partial class ActsEditorView
         }
         catch (Exception ex)
         {
+            if (confirmedReadback is { } confirmed && RetryAttachmentOnly())
+            {
+                // A proven epoch/dependency failure must not trigger another
+                // read. Deliver it only when its original window is back.
+                if (!await WaitForConfirmedActAttachmentAsync(confirmed.Pending.Owner, SameReadbackSelection) ||
+                    !SameReadbackSelection())
+                    return null;
+                attachment = _exportAttachmentGeneration;
+            }
             if (!LoadOwnerCurrent()) return null;
             _building = true;
             _revision = "";

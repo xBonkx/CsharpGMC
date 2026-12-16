@@ -92,7 +92,7 @@ public sealed class ActsEditorScopedHistorySourceTests
         var reconcile = core.IndexOf("result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32", StringComparison.Ordinal);
         var pendingGate = core.IndexOf("if(!ReferenceEquals(_scopedPending,pending)) return;", reconcile, StringComparison.Ordinal);
         var retire = core.IndexOf("_scopedPending=null;", reconcile, StringComparison.Ordinal);
-        var ownerGate = core.IndexOf("if(!ScopedPendingOwnerCurrent(pending)) return;", retire, StringComparison.Ordinal);
+        var ownerGate = core.IndexOf("if(!ScopedPendingDocumentCurrent(pending)) return;", retire, StringComparison.Ordinal);
         var firstHistoryMutation = core.IndexOf("_scopedUndo.Clear(); _scopedRedo.Clear();", retire, StringComparison.Ordinal);
         Assert.True(pendingGate > reconcile && retire > pendingGate);
         Assert.True(ownerGate > retire && ownerGate < firstHistoryMutation);
