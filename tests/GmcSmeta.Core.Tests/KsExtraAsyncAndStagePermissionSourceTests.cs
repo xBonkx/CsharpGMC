@@ -133,13 +133,13 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("ScopedExtraQuantityRowAvailable(scopedRow)",Read("GmcSmeta.App/ActsEditorView.xaml.cs"));
         Assert.Contains("if(!ScopedExtraQuantityRowAvailable(row) || CaptureScopedReadTarget()",scoped);
         Assert.Contains("ScopedExtraQuantityRowAvailable(KsRowVm row) => ScopedExtraRowAvailable(row) ||",scoped);
-        Assert.Contains("FormulaGraph is {FullFormulaScope:true,SpecialWork:not null} graph",scoped);
-        Assert.Contains("graph.Header.Identity.SpecialForm is not null &&",scoped);
+        Assert.Contains("FormulaGraph is {FullFormulaScope:true} graph",scoped);
+        Assert.Contains("graph.Header.Identity.SpecialForm is not null ? graph.SpecialWork is not null : graph.HasManualFinancialSettings",scoped);
         var quantityGate=scoped[scoped.IndexOf("private bool ScopedExtraQuantityRowAvailable",StringComparison.Ordinal)..
             scoped.IndexOf("private bool ScopedExtraEditRowAvailable",StringComparison.Ordinal)];
         Assert.DoesNotContain("SmrMode==\"pos\"",quantityGate);
-        Assert.Contains("graph.Header.Identity.SectionJson.Length==0 && !graph.Header.Identity.SmrBySystem",scoped);
-        Assert.Contains("graph.Header.Identity.ManualTotalCents==-1",scoped);
+        Assert.DoesNotContain("graph.Header.Identity.SectionJson.Length==0",quantityGate);
+        Assert.DoesNotContain("graph.Header.Identity.ManualTotalCents==-1",quantityGate);
         Assert.Contains("graph.FixedExtras.Any(line=>line.PositionId==row.PositionId)",scoped);
         Assert.Contains("ScopedExtraRowAvailable(KsRowVm row) => ScopedExtraDeleteCanSubmit &&",scoped);
         Assert.Contains("sheet.Positions.Any(p=>p.LineFormula?.Contains('@')==true);", method);

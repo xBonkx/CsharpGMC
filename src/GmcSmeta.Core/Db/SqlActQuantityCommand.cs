@@ -187,6 +187,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // CAS or Undo dependencies. Preserve exact NULL and ordinal text.
         internal SpecialWorkWitness? SpecialWork { get; init; }
         internal IReadOnlyList<FixedExtra> FixedExtras=>ExtraLines??Array.Empty<FixedExtra>();
+        // These are already exact header dependencies, not quantity outputs.
+        internal bool HasManualFinancialSettings=>Header.Identity.SectionJson.Length!=0 ||
+            Header.Identity.SmrBySystem || Header.Identity.ManualTotalCents!=-1;
         internal IEnumerable<FixedExtra> EvidenceExtras
         {
             get
@@ -244,6 +247,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             : new[]{SqlActChargeField.Pnr,SqlActChargeField.Transport,SqlActChargeField.Smr};
         var selected=charges.Take(expected.Length+1).OrderBy(c=>c.Field).ToArray();
         if(!graph.FullFormulaScope || h.Identity.SectionJson.Length!=0 || totals.Id!=h.Identity.ContractId ||
+            (graph.HasManualFinancialSettings && graph.LinkedExtraEvidence is not null) ||
             acts.Count>MaxFullRestActRates || acts.Any(a=>a.ContractId!=h.Identity.ContractId) ||
             acts.Select(a=>a.Id).Distinct().Count()!=acts.Count || acts.Count(a=>a.Id==h.ActId)!=1 ||
             !selected.Select(c=>c.Field).SequenceEqual(expected) ||
@@ -534,8 +538,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             original.FixedExtras.Where(l=>l.Formula.Contains('@') || requested?.Contains(l.PositionId)==true))
             .Select(l=>l.NativeLine).ToArray();
         if(linked.Length==0) return original;
-        if(header.Identity.SectionJson.Length!=0 || header.Identity.SmrBySystem || header.Identity.ManualTotalCents!=-1)
-            throw new SqlWriteDependencyException("Linked extra graph requires ordinary legal financial scope.");
+        // The quantity DML leaves the exact manual financial header intact;
+        // the normal projection resolves allocations from the resulting lines.
         var sources=ids.ToHashSet();
         var evidence=SqlActExtraCommand.ReadFormulaEvidence(conn,tx,header,linked,
             priorExtraGraph?.LinkedExtraEvidence?.Positions.ToDictionary(p=>p.Id,p=>p.SystemId),token,sources);
@@ -571,12 +575,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             requireUnstaged:true,allowExtras:true,captureUnselected:captureUnselectedCharges,
             allowSpecialForms:true,expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,
             allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0).Single();
-        // A non-pos adjusted extra uses the same full native line graph.
-        // Manual financial allocations remain outside this reviewed route.
+        // The complete graph binds the exact financial settings and gross,
+        // independent of the stored SMR mode or allocation policy.
         if(expectedGrossAdjustmentCents!=0 &&
-            (!fullFormulaScope || header.Identity.SpecialForm is null ||
-                (header.Identity.SmrMode!="pos" && (header.Identity.SectionJson.Length!=0 ||
-                    header.Identity.SmrBySystem || header.Identity.ManualTotalCents!=-1))))
+            (!fullFormulaScope || header.Identity.SpecialForm is null))
             throw new SqlWriteDependencyException("Корректировка требует полного проверенного графа особой формы.");
         return ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney);
     }
@@ -1050,9 +1052,10 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var plannedExtras=extraUpdates.Length==0 ? null : SqlActExtraCommand.BuildFormulaPlan(
             original.EvidenceExtras.Select(l=>l.NativeLine).ToArray(),sources,extraUpdates,
             original.LinkedExtraEvidence??throw new SqlWriteDependencyException("Missing linked extra evidence."));
-        // The newly admitted adjusted non-pos graph is reversible; a source
-        // edit that deletes an extra would need the separate R04 structural route.
-        if(original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!="pos" &&
+        // Preserve the structural boundary of the previously admitted scopes:
+        // a source edit deleting an extra would need R04's ID restoration.
+        if((original.HasManualFinancialSettings ||
+                original.Header.Identity.GrossAdjustmentCents!=0 && original.Header.Identity.SmrMode!="pos") &&
             plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true)
             throw new SqlWriteDependencyException("Удаление доппозиции при корректировке требует отдельного структурного маршрута.");
         if(plannedExtras is not null) changes.AddRange(plannedExtras.Changes());
@@ -1126,10 +1129,14 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
+    // The existing terminal graph checks the exact allocation header and
+    // stored amounts after the provisional journal, including ordinary forms.
+    private bool RequiresManualExtraProof=>original.FullFormulaScope &&
+        original.FixedExtras.Count!=0 && original.HasManualFinancialSettings;
     private bool RequiresSpecialWorkProof=>original.Header.Identity.SpecialForm is not null &&
         (original.Header.Identity.SmrMode=="pos" || original.LinkedExtraEvidence is not null ||
-            original.FullFormulaScope && original.Header.Identity.GrossAdjustmentCents!=0);
-    internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof;
+            original.FullFormulaScope && original.Header.Identity.GrossAdjustmentCents!=0 || RequiresManualExtraProof);
+    internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof;
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
         ApplyCore(conn,tx,intent,recordReceipt:false);
@@ -1137,7 +1144,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         if(!RequiresTerminalGraph)
-            throw new InvalidOperationException("The terminal graph requires extra deletion or special-form quantity evidence.");
+            throw new InvalidOperationException("The terminal graph requires structural or protected financial quantity evidence.");
         return ApplyCore(conn,tx,intent,recordReceipt:true);
     }
 

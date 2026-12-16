@@ -69,10 +69,8 @@ public partial class ActsEditorView
     // grant the narrow extra add/delete writer merely to edit a quantity.
     private bool ScopedExtraQuantityRowAvailable(KsRowVm row) => ScopedExtraRowAvailable(row) ||
         ScopedExtraEditCanSubmit && row.OutOfKp && row.InAct && !row.IsSection &&
-        _scopedInputs?.FormulaGraph is {FullFormulaScope:true,SpecialWork:not null} graph &&
-        graph.Header.Identity.SpecialForm is not null &&
-        graph.Header.Identity.SectionJson.Length==0 && !graph.Header.Identity.SmrBySystem &&
-        graph.Header.Identity.ManualTotalCents==-1 &&
+        _scopedInputs?.FormulaGraph is {FullFormulaScope:true} graph &&
+        (graph.Header.Identity.SpecialForm is not null ? graph.SpecialWork is not null : graph.HasManualFinancialSettings) &&
         graph.FixedExtras.Any(line=>line.PositionId==row.PositionId);
 
     private bool ScopedExtraEditRowAvailable(KsRowVm row) => ScopedExtraEditCanSubmit &&
@@ -172,8 +170,7 @@ public partial class ActsEditorView
         var hasExistingExtra=sheet.Positions.Any(row=>row.OutOfKp && row.LineId.HasValue);
         // Only extend the complete graph for existing extras in a reviewed
         // adjusted special form. The full-rest and deletion routes stay separate.
-        var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!="pos" && hasExistingExtra &&
-            !details.SmrBySystem && details.ManualTotalCents==-1 && string.IsNullOrEmpty(details.SectionAmountsJson);
+        var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!="pos" && hasExistingExtra;
         var manualSmr=SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,details.SmrMode);
         if(!details.Signed && enabled.Contains(SqlActQuantityCommand.FixtureKind) && (manualSmr || details.SmrMode=="pos"))
         {
@@ -424,7 +421,9 @@ public partial class ActsEditorView
     {
         if(!ScopedCanSubmit || edits.Count==0)
             throw new InvalidOperationException("S-01: контекст изменился; ничего не сохранено.");
-        if(_details?.SmrMode=="pos" || _scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L} || edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
+        if(_details?.SmrMode=="pos" || _scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L} ||
+            _scopedInputs?.FormulaGraph is {HasManualFinancialSettings:true,FixedExtras.Count:>0} ||
+            edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
             edits.Any(edit=>edit.Formula.Length!=0) ||
             _sheet?.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula))==true)
         {

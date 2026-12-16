@@ -95,15 +95,20 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("double? stored=positional ? reader.GetDouble(0) : null;",quantity);
         Assert.Contains("if(stored is double nativeSmr)",quantity);
         Assert.Contains("(original.Header.Identity.SmrMode==\"pos\" || original.LinkedExtraEvidence is not null ||",quantity);
-        Assert.Contains("original.FullFormulaScope && original.Header.Identity.GrossAdjustmentCents!=0);",quantity);
-        Assert.Contains("(!fullFormulaScope || header.Identity.SpecialForm is null ||",quantity);
-        Assert.Contains("header.Identity.SmrBySystem || header.Identity.ManualTotalCents!=-1",quantity);
+        Assert.Contains("original.FullFormulaScope && original.Header.Identity.GrossAdjustmentCents!=0 || RequiresManualExtraProof",quantity);
+        Assert.Contains("(!fullFormulaScope || header.Identity.SpecialForm is null))",quantity);
+        Assert.Contains("Header.Identity.SmrBySystem || Header.Identity.ManualTotalCents!=-1",quantity);
+        Assert.Contains("original.FixedExtras.Count!=0 && original.HasManualFinancialSettings",quantity);
+        Assert.Contains("(graph.HasManualFinancialSettings && graph.LinkedExtraEvidence is not null)",quantity);
+        Assert.Contains("if((original.HasManualFinancialSettings ||",quantity);
+        Assert.DoesNotContain("Linked extra graph requires ordinary legal financial scope.",quantity);
         Assert.Contains("plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true",quantity);
         var scoped=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
         Assert.Contains("var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!=\"pos\" && hasExistingExtra",scoped);
         Assert.Contains("expectedGrossAdjustmentCents:details.SmrMode==\"pos\" || adjustedExtraGraph ? grossAdjustment : 0L",scoped);
         Assert.Contains("if(graph is {Rows.Length:>0} && charges.Count>0 && !adjustedExtraGraph)",scoped);
         Assert.Contains("_scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L}",scoped);
+        Assert.Contains("_scopedInputs?.FormulaGraph is {HasManualFinancialSettings:true,FixedExtras.Count:>0}",scoped);
         Assert.Contains("!(positional && fullFormulaScope)",quantity);
         Assert.Contains("SELECT COUNT_BIG(*) FROM dbo.act_lines nl WHERE nl.act_id=a.id",quantity);
         Assert.Contains("SqlInteger.ReadInt64(reader,4)!=rows.Count(row=>row.Quantity.Value is not null)+extras.Count",quantity);
@@ -121,7 +126,9 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("wholeContractScope || RequiresTerminalGraph",apply);
         // R04 mixed deletion shares this terminal graph without requiring
         // special-form DS evidence for an ordinary act.
-        Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof;",quantity);
+        Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof;",quantity);
+        Assert.Contains("!after.Header.Identity.SameNative(header.Identity)",apply);
+        Assert.Contains("!afterHeader.UnselectedAmounts.SequenceEqual",apply);
         Assert.Contains("if(RequiresSpecialWorkProof && (current.SpecialWork is null",apply);
         Assert.Contains("extraPlan.RequireAfter(after.LinkedExtraEvidence",apply);
         Assert.Contains("&& !recordReceipt)",apply);
