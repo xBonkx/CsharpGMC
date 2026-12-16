@@ -525,11 +525,11 @@ public partial class ActsEditorView
                 ResetScopedActHistory();
             _actId = readbackActId = loaded.ActId;
             _exactOverviewActId = null;
+            var applied = ApplyActSnapshot(loaded, LoadOwnerCurrent);
+            if (RetryAttachmentOnly()) goto ReadAttached;
+            if (!LoadOwnerCurrent() || !applied) return null;
             _actsRevision = loaded.Revision;
             _revision = loaded.Revision;
-            ApplyActSnapshot(loaded);
-            if (RetryAttachmentOnly()) goto ReadAttached;
-            if (!LoadOwnerCurrent()) return null;
             ScopedReadCursor = loaded.ScopedCursor;
             _scopedHistoryCursor = loaded.ScopedCursor;
             _scopedActFeedCursor = loaded.ScopedCursor;

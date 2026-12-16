@@ -194,7 +194,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         var readResult = source.IndexOf("loaded = prefetched ??", StringComparison.Ordinal);
         var exactOriginal = source.IndexOf("loaded.Acts.SingleOrDefault(a => a.Id == linked.ExpectedAct.Id) != linked.ExpectedAct",
             StringComparison.Ordinal);
-        var publish = source.IndexOf("ApplyActSnapshot(loaded);", StringComparison.Ordinal);
+        var publish = source.IndexOf("ApplyActSnapshot(loaded, LoadOwnerCurrent);", StringComparison.Ordinal);
         Assert.True(readResult >= 0 && exactOriginal > readResult && publish > exactOriginal);
         Assert.Contains("if (linked is not null && _publishedActId == 0)", source[readResult..publish]);
         Assert.Contains("(expectedAct.ExplicitKs3Group, expectedAct.ExplicitKs3Date)", admission);

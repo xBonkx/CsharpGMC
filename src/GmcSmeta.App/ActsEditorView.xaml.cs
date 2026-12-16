@@ -418,7 +418,7 @@ public partial class ActsEditorView : UserControl
     // when the left-hand list requests another ID, and it may be hidden.
     private SqlServerActs.ActInfo? Current => _acts.FirstOrDefault(a => a.Id == _actId);
 
-    private void ApplyActSnapshot(ActLoadSnapshot loaded)
+    private bool ApplyActSnapshot(ActLoadSnapshot loaded, Func<bool> isCurrent)
     {
             _contractLocked = !loaded.ContractCanWrite || (loaded.Details?.ContractLocked ?? false) ||
                 SqlSchemaCompatibility.IsPreviewDatabase(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(_connectionString).InitialCatalog);
@@ -428,10 +428,11 @@ public partial class ActsEditorView : UserControl
                 : "КС открыта только для просмотра: запись недоступна для этого подключения или документа.";
             var current = Current;
             SyncActSelector();
+            if (!isCurrent()) return false;
             if (current is null)
             {
                 ShowActUnavailable(null);
-                return;
+                return isCurrent();
             }
             _sheet = loaded.Sheet ?? throw new InvalidOperationException("Нет строк КС-2.");
             _sharedExtraIds = loaded.SharedExtraIds;
@@ -484,13 +485,15 @@ public partial class ActsEditorView : UserControl
             ActDiscountMenuItem.IsEnabled=SectionAmountsMenuItem.IsEnabled=adjustmentAvailable&&!_signed&&!_contractLocked;
             RestAllMenuItem.IsEnabled=!_signed&&!_contractLocked&&!manualSections;
 
-            BuildGrid();
+            if (!BuildGrid(isCurrent)) return false;
             FillTiles();
+            if (!isCurrent()) return false;
             // The complete header, rows and totals are prepared before reveal.
             EmptyPanel.Visibility = Visibility.Collapsed;
             EditorRoot.Visibility = Visibility.Visible;
             SetStatus(loaded.ScopedCursor is null ? $"Открыта КС-2 № {current.Number}" :
                 $"КС-2 № {current.Number} · S-01");
+            return isCurrent();
     }
 
     private void ClearActSheetState()
@@ -529,8 +532,12 @@ public partial class ActsEditorView : UserControl
 
     private ObservableCollection<KsRowVm>? _rows;
 
-    private void BuildGrid()
+    private void BuildGrid() => BuildGrid(null);
+
+    private bool BuildGrid(Func<bool>? isCurrent)
     {
+        if (isCurrent is not null && (!isCurrent() || GridEditInteraction.HasLayoutBlockingEdit(ActGrid)))
+            return false;
         DetachQuantityEditor();
         var items = new ObservableCollection<KsRowVm>();
         var sheet = _sheet;
@@ -554,8 +561,15 @@ public partial class ActsEditorView : UserControl
         }
         _rows = items;
         _referenceHighlights = null;
+        // ItemsSource and Filter each raise synchronous WPF notifications.
+        // Never filter the new owner's collection from an abandoned load.
+        bool CurrentGrid() => isCurrent is null || isCurrent() &&
+            ReferenceEquals(_rows, items) && ReferenceEquals(ActGrid.ItemsSource, items) &&
+            !GridEditInteraction.HasLayoutBlockingEdit(ActGrid);
         ActGrid.ItemsSource = items;
-        FilterRows();
+        if (!CurrentGrid()) return false;
+        FilterRows(isCurrent is null ? null : CurrentGrid);
+        return CurrentGrid();
     }
 
     private KsRowVm PositionRow(SqlServerActs.ActSheetRow p)
@@ -606,12 +620,13 @@ public partial class ActsEditorView : UserControl
         };
     }
 
-    private void FilterRows()
+    private void FilterRows(Func<bool>? isCurrent = null)
     {
         if (_rows is null) return;
         var view = CollectionViewSource.GetDefaultView(ActGrid.ItemsSource);
         if (view is null) return;
         view.Filter = BuildActRowFilter();
+        if (isCurrent?.Invoke() == false) return;
         UpdateSelectionQty();
     }
 

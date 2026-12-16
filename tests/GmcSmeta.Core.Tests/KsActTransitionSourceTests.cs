@@ -14,7 +14,7 @@ public sealed class KsActTransitionSourceTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
         var editor = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs"));
-        var begin = loader.IndexOf("private async Task ReloadAsync(", StringComparison.Ordinal);
+        var begin = loader.IndexOf("private async Task<bool?> ReloadAsync(", StringComparison.Ordinal);
         var read = loader.IndexOf("await Task.Run", begin, StringComparison.Ordinal);
         Assert.True(begin >= 0 && read > begin);
         var pending = loader[begin..read];
@@ -23,19 +23,38 @@ public sealed class KsActTransitionSourceTests
         Assert.DoesNotContain("ClearActSheetState();", pending);
         Assert.DoesNotContain("_actId = requested", pending);
         var publish = loader[read..];
-        Assert.True(publish.IndexOf("token.IsCancellationRequested || generation != _actLoadGeneration", StringComparison.Ordinal) <
-            publish.IndexOf("ClearActSheetState();", StringComparison.Ordinal));
-        Assert.True(publish.IndexOf("ApplyActSnapshot(loaded);", StringComparison.Ordinal) <
+        var current = loader.IndexOf("token.IsCancellationRequested || generation != _actLoadGeneration", begin, StringComparison.Ordinal);
+        Assert.True(current >= begin && current < loader.IndexOf("ClearActSheetState();", read, StringComparison.Ordinal));
+        Assert.True(publish.IndexOf("ApplyActSnapshot(loaded, LoadOwnerCurrent);", StringComparison.Ordinal) <
             publish.IndexOf("EndActLoadingPresentation();", StringComparison.Ordinal));
         Assert.Contains("EditorRoot.IsEnabled = false;", loader);
         Assert.Contains("EditorRoot.IsEnabled = true;", loader);
         Assert.Contains("_actId = requested; // Retry the requested act", loader);
         Assert.Contains("public long SelectedActId => _resumeActId ?? (_loadingAct ? _activeReadActId : _actId);", editor);
         Assert.Contains("if (_building || _loadingAct || _loadFailed || string.IsNullOrEmpty(_revision)", editor);
-        var apply = editor[editor.IndexOf("private void ApplyActSnapshot", StringComparison.Ordinal)..
+        var apply = editor[editor.IndexOf("private bool ApplyActSnapshot", StringComparison.Ordinal)..
             editor.IndexOf("private void ClearActSheetState", StringComparison.Ordinal)];
-        Assert.True(apply.IndexOf("BuildGrid();", StringComparison.Ordinal) <
+        Assert.True(apply.IndexOf("if (!BuildGrid(isCurrent)) return false;", StringComparison.Ordinal) <
             apply.IndexOf("EditorRoot.Visibility = Visibility.Visible;", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FullActPublicationRechecksOwnerInsideSynchronousGridRebind()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
+        var editor = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs"));
+        Assert.Contains("ApplyActSnapshot(loaded, LoadOwnerCurrent);", loader);
+        Assert.Contains("if (!BuildGrid(isCurrent)) return false;", editor);
+        Assert.Contains("if (!LoadOwnerCurrent() || !applied) return null;\n            _actsRevision = loaded.Revision;\n            _revision = loaded.Revision;\n            ScopedReadCursor = loaded.ScopedCursor;", loader);
+        Assert.Contains("if (isCurrent is not null && (!isCurrent() || GridEditInteraction.HasLayoutBlockingEdit(ActGrid)))", editor);
+        Assert.Contains("ActGrid.ItemsSource = items;\n        if (!CurrentGrid()) return false;", editor);
+        Assert.Contains("FilterRows(isCurrent is null ? null : CurrentGrid);\n        return CurrentGrid();", editor);
+        Assert.Contains("view.Filter = BuildActRowFilter();\n        if (isCurrent?.Invoke() == false) return;", editor);
     }
 
     [Fact]

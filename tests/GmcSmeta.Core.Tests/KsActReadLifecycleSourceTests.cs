@@ -347,7 +347,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("bool SameReadbackSelection() => LogicalLoadCurrent() && _actId == readbackActId;", loader);
         Assert.Contains("_actId = readbackActId = loaded.ActId;", loader);
         var publication = loader[loader.IndexOf("acceptedCursor = loaded.ScopedCursor;", StringComparison.Ordinal)..];
-        foreach (var hook in new[] { "ClearActSheetState();", "ApplyActSnapshot(loaded);",
+        foreach (var hook in new[] { "ClearActSheetState();", "ApplyActSnapshot(loaded, LoadOwnerCurrent);",
             "ApplyScopedInputAccess();", "EndActLoadingPresentation();", "RestoreActViewport(generation);" })
             Assert.Contains(hook + "\n            if (RetryAttachmentOnly()) goto ReadAttached;", publication);
         Assert.Contains("if(applied && matches==false)", scoped);

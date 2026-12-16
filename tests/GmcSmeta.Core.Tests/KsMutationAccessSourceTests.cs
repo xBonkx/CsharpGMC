@@ -69,7 +69,7 @@ public sealed class KsMutationAccessSourceTests
     public void LockedContractAndPreviewCannotCreateActsEvenWithoutExistingActs()
     {
         var source = Source("ActsEditorView.xaml.cs");
-        var start = source.IndexOf("private void ApplyActSnapshot", StringComparison.Ordinal);
+        var start = source.IndexOf("private bool ApplyActSnapshot", StringComparison.Ordinal);
         var access = source.IndexOf("_contractLocked = !loaded.ContractCanWrite", start, StringComparison.Ordinal);
         var empty = source.IndexOf("if (current is null)", start, StringComparison.Ordinal);
         Assert.True(access > start && empty > access);
