@@ -13,6 +13,8 @@ public partial class AgreementCardView : UserControl
     private readonly long? _initialLegalId;
     private readonly string? _scopedNonce;
     private readonly SqlWriteFeedCursor? _scopedLaunchCursor;
+    private readonly Func<SqlWriteFeedCursor?>? _scopedShellFloor;
+    private SqlWriteFeedCursor? _lastPublishedCardCursor;
     private readonly Func<bool>? _legacyAdmission;
     private bool LegacyCardCurrent() => _scopedNonce is null && IsLoaded && _legacyAdmission?.Invoke() == true;
     private SqlServerWorkspace.AgreementCardSnapshot? _snapshot;
@@ -33,11 +35,12 @@ public partial class AgreementCardView : UserControl
         : this(connection, objectId, legalId, scopedNonce: null, legacyAdmission: legacyAdmission) { }
 
     private AgreementCardView(string connection, int objectId, long? legalId, string? scopedNonce,
-        SqlWriteFeedCursor? displayed = null, Func<bool>? legacyAdmission = null)
+        SqlWriteFeedCursor? displayed = null, Func<bool>? legacyAdmission = null, Func<SqlWriteFeedCursor?>? shellFloor = null)
     {
         if (scopedNonce is not null) SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, scopedNonce);
         _scopedNonce = scopedNonce;
         _scopedLaunchCursor = displayed;
+        _scopedShellFloor = shellFloor;
         _legacyAdmission = legacyAdmission;
         _connection = connection;
         _objectId = objectId;
@@ -49,9 +52,9 @@ public partial class AgreementCardView : UserControl
 
     // Isolated fixture entry until the ordinary card writer/startup is ported.
     // The existing card is hosted modally so navigation cannot discard a pending PDF.
-    internal static void ShowOwnedPdfCard(Window owner, string connection, string nonce, int objectId, long? legalId = null, SqlWriteFeedCursor? displayed = null)
+    internal static void ShowOwnedPdfCard(Window owner, string connection, string nonce, int objectId, long? legalId, SqlWriteFeedCursor? displayed, Func<SqlWriteFeedCursor?> shellFloor)
     {
-        var page = new AgreementCardView(connection, objectId, legalId, nonce, displayed);
+        var page = new AgreementCardView(connection, objectId, legalId, nonce, displayed, shellFloor: shellFloor);
         var host = new Window
         {
             Owner = owner, Content = page, Title = "Реквизиты договора", Width = 1065, Height = 780,
@@ -97,7 +100,15 @@ public partial class AgreementCardView : UserControl
         _loadingCard = true;
         _ordinaryScopedCardRead = ordinaryRead;
         var readToken = ordinaryRead?.Token ?? CancellationToken.None;
-        bool Current() => !readToken.IsCancellationRequested && CardVisitCurrent(visit);
+        var expectedSelection = ordinaryScopedRead ? LegalSelector.SelectedValue : null;
+        var readFloor = _scopedLaunchCursor;
+        SqlWriteFeedCursor? candidate = null;
+        bool Current() => !readToken.IsCancellationRequested && CardVisitCurrent(visit) &&
+            (!ordinaryScopedRead || Equals(LegalSelector.SelectedValue, expectedSelection) &&
+                _scopedShellFloor?.Invoke() is { IsPartial: false } live &&
+                (candidate is null || candidate.IsCompletedContinuationOf(live)));
+        var prior = ordinaryScopedRead ? _snapshot : null;
+        var bindingStarted = false;
         var published = false;
         try
         {
@@ -106,15 +117,23 @@ public partial class AgreementCardView : UserControl
             Fields.IsEnabled = SaveButton.IsEnabled = false;
             StatusText.Text = "Загрузка реквизитов…";
             if (!Current()) return false;
+            if (ordinaryScopedRead)
+            {
+                if (_scopedShellFloor?.Invoke() is not { IsPartial: false } live) return false;
+                readFloor = SqlFeedSnapshot.RequireRecoveryBasis(_lastPublishedCardCursor ?? _scopedLaunchCursor, live);
+            }
             readToken.ThrowIfCancellationRequested();
             var snapshot = _scopedNonce is { } nonce
                 ? (readScopedCard is null
-                    ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId, token: readToken, displayed: _scopedLaunchCursor)
+                    ? await SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(_connection, nonce, _objectId, legalId, token: readToken, displayed: readFloor)
                     : await readScopedCard())
                 : await Task.Run(() => SqlServerWorkspace.ReadAgreementCard(_connection, _objectId, legalId));
+            if (ordinaryScopedRead && ((candidate = snapshot.ScopedCursor) is null ||
+                !candidate.IsCompletedContinuationOf(readFloor))) return false;
             if (!Current()) return false;
             validateReadback?.Invoke(snapshot);
             if (!Current()) return false;
+            bindingStarted = true;
             _ownedLegalCreateBasis = snapshot.OwnedLegalCreateBasis;
             _ownedLegalCreateDraft = false;
             _snapshot = snapshot;
@@ -154,6 +173,8 @@ public partial class AgreementCardView : UserControl
             WorkTitleBox.Text = v.WorkTitle;
             WorksStartBox.Text = v.WorksStart;
             if (!Current()) return false;
+            // The picker intentionally binds the SQL-selected identity on first open.
+            expectedSelection = snapshot.SelectedLegal?.Id;
             InitializeLegal(snapshot);
             if (!Current()) return false;
             // Bind the read-only policy before the page can accept input again.
@@ -172,6 +193,7 @@ public partial class AgreementCardView : UserControl
                     : "Тестовый режим S-01: регистрация и открытие PDF; реквизиты только для чтения.")
                 : "Изменения вступят в силу после сохранения. Переход на другую карточку отменяет несохранённые правки.";
             published = Current();
+            if (published && snapshot.ScopedCursor is { } accepted) _lastPublishedCardCursor = accepted;
             return published;
         }
         catch (OperationCanceledException) when (readToken.IsCancellationRequested) { return false; }
@@ -191,6 +213,16 @@ public partial class AgreementCardView : UserControl
                     _snapshot = null;
                     _ownedLegalCreateBasis = null;
                     Fields.IsEnabled = SaveButton.IsEnabled = false;
+                    if (ordinaryScopedRead && CardVisitCurrent(visit) && !Current())
+                        StatusText.Text = "Контекст карточки изменился. Откройте реквизиты заново.";
+                    // The prior fields still describe this exact selection only before any new bind.
+                    // Keep them for display, never re-enable edits on an unsuccessful read.
+                    if (!bindingStarted && prior?.ScopedCursor is { } priorCursor &&
+                        ReferenceEquals(priorCursor, _lastPublishedCardCursor) && CardVisitCurrent(visit) &&
+                        (legalId is null || legalId == prior.SelectedLegal?.Id) &&
+                        Equals(LegalSelector.SelectedValue, prior.SelectedLegal?.Id) &&
+                        priorCursor.IsCompletedContinuationOf(_scopedShellFloor?.Invoke()))
+                        _snapshot = prior;
                 }
             }
             finally

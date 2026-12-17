@@ -71,7 +71,7 @@ public static partial class SqlServerDatabase
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var rows = ReadCollapsePositions(conn, tx, contractId);
+        var rows = ReadCollapsePositions(conn, tx, contractId, excelWitness is not null, out var orders);
         var modeName = Area.CollapseMode(wholeContract, rectangularOnly);
         var summaries = ExistingAreaSummaries(conn, tx, contractId);
         if (excelWitness is not null && summaries.Count != 0)
@@ -91,7 +91,7 @@ public static partial class SqlServerDatabase
             return new AreaTransformResult(true, 0, 0, plan.Excluded, plan.NoArea, null, revision)
                 { ModeChanged = modeChanged };
 
-        var target = wholeContract ? FindOrCreateAreaSystem(conn, tx, contractId, excelWitness) : 0;
+        var target = wholeContract ? FindOrCreateAreaSystem(conn, tx, contractId, excelWitness, orders) : 0;
         var rowsById = rows.ToDictionary(row => row.Id);
         var groupsChanged = 0;
         var rowsChanged = 0;
@@ -107,6 +107,8 @@ public static partial class SqlServerDatabase
                     AreaCollapsePlan.PricePerSquareMeter(group.Money, group.Area),
                     group.Purchase == 0m ? null :
                         AreaCollapsePlan.PricePerSquareMeter(group.Purchase, group.Area));
+                if (orders is not null && newSummary.Order != orders.NextSummary(destination))
+                    throw new DBConcurrencyException("Изменился исходный порядок позиций нового раздела Excel.");
                 summaries.Add(key, newSummary);
                 summary = newSummary;
             }
@@ -126,7 +128,8 @@ public static partial class SqlServerDatabase
                     original.ExtraJson, child.SystemId, child.Order);
                 using var move = new SqlCommand(
                     "UPDATE dbo.positions SET system_id=@system,parent_id=@parent," +
-                    "extra_json=@extra WHERE id=@id AND parent_id IS NULL", conn, tx);
+                    "extra_json=@extra WHERE id=@id AND parent_id IS NULL" +
+                    (excelWitness is null ? "" : SqlExcelAreaWitness.MoveGuard), conn, tx);
                 move.Parameters.Add("@system", SqlDbType.BigInt).Value = destination;
                 move.Parameters.Add("@parent", SqlDbType.BigInt).Value = summary.Id;
                 move.Parameters.Add("@extra", SqlDbType.NVarChar, -1).Value = extras;
@@ -134,6 +137,7 @@ public static partial class SqlServerDatabase
                 if (SqlDmlCount.Execute(move) != 1)
                     throw new DBConcurrencyException("Состав исходных позиций изменился.");
                 excelWitness?.RecordMove(child.Id, child.SystemId, child.Order, destination, summary.Id, extras);
+                orders?.Moved(destination, child.Order);
                 rowsChanged++;
             }
 
@@ -141,6 +145,8 @@ public static partial class SqlServerDatabase
             // Incremental weighted totals can compound two-decimal rounding
             // errors across repeated collapses and edits.
             var merged = ReadAreaSummaryTotals(conn, tx, summary.Id);
+            if (excelWitness is not null)
+                SqlExcelAreaWitness.VerifySummary(group, rowsById, merged);
             using (var update = new SqlCommand(
                 "UPDATE dbo.positions SET qty=@qty,price=@price,purchase_price=@purchase " +
                 "WHERE id=@id", conn, tx))
@@ -436,11 +442,11 @@ public static partial class SqlServerDatabase
     }
 
     private static List<AreaCollapsePlan.Position> ReadCollapsePositions(
-        SqlConnection conn, SqlTransaction tx, long contractId)
+        SqlConnection conn, SqlTransaction tx, long contractId, bool fromExcel, out SqlExcelAreaWitness.Orders? orders)
     {
         var rows = new List<AreaCollapsePlan.Position>();
         using var cmd = new SqlCommand(
-            @"SELECT p.id,p.system_id,sy.name,p.name,p.unit,p.qty,p.price,p.purchase_price,
+            fromExcel ? SqlExcelAreaWitness.StagedPositions : @"SELECT p.id,p.system_id,sy.name,p.name,p.unit,p.qty,p.price,p.purchase_price,
                  p.area_manual,p.[order],p.extra_json,p.out_of_kp,
                  CASE WHEN EXISTS (SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)
                       THEN 1 ELSE 0 END AS has_child,
@@ -454,6 +460,7 @@ public static partial class SqlServerDatabase
               WHERE sy.contract_id=@contract AND p.parent_id IS NULL
               ORDER BY sy.[order],sy.id,p.[order],p.id", conn, tx);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        if (fromExcel) cmd.Parameters.Add("@all", SqlDbType.NVarChar, 255).Value = Area.AllSystems;
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
@@ -462,6 +469,9 @@ public static partial class SqlServerDatabase
             decimal Dec(int i) => r.IsDBNull(i) ? 0m :
                 Convert.ToDecimal(r.GetValue(i), CultureInfo.InvariantCulture);
             string Str(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
+            var referenced = SqlFlag.Read(r, 13);
+            if (fromExcel && referenced)
+                throw new DBConcurrencyException("Появилась внешняя ссылка на новую позицию Excel.");
             rows.Add(new AreaCollapsePlan.Position(
                 id, sid, Str(2), Str(3), Str(4), Dec(5), Dec(6),
                 r.IsDBNull(7) ? null : Dec(7),
@@ -470,13 +480,14 @@ public static partial class SqlServerDatabase
                 SqlInteger.ReadInt32(r, 9), Str(10),
                 !r.IsDBNull(11) && SqlFlag.Read(r, 11),
                 SqlFlag.Read(r, 12),
-                SqlFlag.Read(r, 13)));
+                referenced));
         }
+        orders = fromExcel ? SqlExcelAreaWitness.ReadOrders(r) : null;
         return rows;
     }
 
     internal static long FindOrCreateAreaSystem(SqlConnection conn, SqlTransaction tx,
-        long contractId, SqlExcelAreaWitness? excelWitness = null)
+        long contractId, SqlExcelAreaWitness? excelWitness = null, SqlExcelAreaWitness.Orders? orders = null)
     {
         using (var find = new SqlCommand(
             "SELECT TOP(1) id FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) " +
@@ -485,8 +496,10 @@ public static partial class SqlServerDatabase
             find.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             find.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = Area.AllSystems;
             var id = find.ExecuteScalar();
-            if (id is not null && id is not DBNull)
-                return Convert.ToInt64(id, CultureInfo.InvariantCulture);
+            long? existing = id is null or DBNull ? null : Convert.ToInt64(id, CultureInfo.InvariantCulture);
+            if (orders is not null && existing != orders.AllSystem)
+                throw new DBConcurrencyException("Изменился исходный раздел свёртки Excel.");
+            if (existing is long found) return found;
         }
         using var insert = new SqlCommand(
             "DECLARE @made TABLE(id bigint NOT NULL PRIMARY KEY,[order] bigint NOT NULL); " +
@@ -497,6 +510,12 @@ public static partial class SqlServerDatabase
         insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = Area.AllSystems;
         var made = ReadAreaCreatedIdentity(insert);
+        if (orders is not null)
+        {
+            if (made.Order != checked(orders.HighestSection + 1))
+                throw new DBConcurrencyException("Изменился исходный порядок разделов Excel.");
+            orders.AddSection(made.Id, made.Order, -1, true);
+        }
         excelWitness?.RecordSystem(made.Id, contractId, made.Order, Area.AllSystems);
         return made.Id;
     }

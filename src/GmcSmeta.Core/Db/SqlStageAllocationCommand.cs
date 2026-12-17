@@ -77,7 +77,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
 
     private SqlStageAllocationCommand(string nonce, Original original, IEnumerable<Input> requested,
         Guid operation, Guid session, IReadOnlyList<OwnedSectionRemoval>? prune = null,
-        bool preserveClearMembership = false, bool selectedReturn = false)
+        bool preserveClearMembership = false, bool selectedReturn = false, bool inlineTerminal = false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _))
             throw new ArgumentException("Exact owned fixture nonce required.", nameof(nonce));
@@ -99,6 +99,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         if (inputs.Length == 0 || inputs.Select(x => (x.StageId, x.SourceId)).Distinct().Count() != inputs.Length ||
             inputs.Any(x => !rows.ContainsKey(x.SourceId) || !original.TargetStages.Contains(x.StageId)))
             throw new ArgumentException("Exact selected allocation originals required.");
+        RequiresInlineTerminalProof = inlineTerminal;
         this.preserveClearMembership = preserveClearMembership ||
             original.WholeDocument && original.TargetStages.Count == 1 &&
             pruneSections.Length == 0 && inputs.All(x => !x.Inline && Removes(x));
@@ -386,7 +387,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     }
 
     internal static SqlStageAllocationCommand CreateOwnedSchema32(string nonce, Original original,
-        IEnumerable<Input> inputs, Guid operation, Guid session) => new(nonce, original, inputs, operation, session);
+        IEnumerable<Input> inputs, Guid operation, Guid session) => new(nonce, original, inputs, operation, session, inlineTerminal: true);
 
     // Shared planner used by the normal inline bulk preview. No separate
     // arithmetic or per-stage writer: all proposed changes become one intent.
@@ -838,6 +839,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
     internal bool RequiresSelectedReturnTerminalProof { get; }
+    internal bool RequiresInlineTerminalProof { get; }
+
+    internal SqlWriteReceipt ApplyAndRecordInline(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        RequiresInlineTerminalProof ? ApplyCore(conn, tx, intent, recordBeforeTerminalProof: true)
+            : throw new InvalidOperationException("Требуется исходная команда редактирования распределения.");
 
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
         ApplyCore(conn, tx, intent, recordBeforeTerminalProof: false);
@@ -877,14 +883,23 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // the display baseline; they must merely survive our own DML.
         var clearBefore = preserveClearMembership ? ReadClearMembership(conn, tx, original.TargetStages[0]) : null;
         var restoredPhysicalIds = clearBefore is null ? null : new List<long>();
-        var createdPhysicalIds = clearBefore is null ? null : new Dictionary<(long Stage, long Source), long>();
+        var createdPhysicalIds = clearBefore is null && !RequiresInlineTerminalProof
+            ? null : new Dictionary<(long Stage, long Source), long>();
+        // Record only after all business, audit and derived writes. A journal trigger may
+        // change even a no-op; the existing rest, money and native allocation checks must see it.
+        Func<bool>? recordInlineReceipt = recordBeforeTerminalProof && RequiresInlineTerminalProof ? () =>
+        {
+            SqlWriteReceiptStore.Record(conn, tx, intent, new SqlWriteReceipt(intent,
+                intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+            return true;
+        } : null;
         var moneyPlans = SqlServerStages.ApplyScopedAllocations(conn, tx, g.FullId,
             inputs.Select(x => new Edit(currentRows[x.SourceId], x)).ToArray(), pruneSections,
             createdPhysicalIds is null ? null : (stage, source, physical) =>
             {
                 if (!createdPhysicalIds.TryAdd((stage, source), physical))
                     throw new SqlWriteDependencyException("Неоднозначный ID восстановленной строки этапа.");
-            });
+            }, recordInlineReceipt);
         var afterMoney = new List<SqlStageTargetCommand.StageMoney>();
         var after = Read(conn, tx, g.FullId, original.TargetStages, original.WholeDocument ? null : ids,
             allocationMoney: afterMoney);
@@ -928,7 +943,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                     if (previous is null && next is not null && createdPhysicalIds is not null)
                     {
                         RequireCreatedIdentity(createdPhysicalIds, input.StageId, node.Id, next.Id);
-                        restoredPhysicalIds!.Add(next.Id);
+                        restoredPhysicalIds?.Add(next.Id);
                     }
                     applied.Add(new(Target(input.StageId, node.Id, "qty"), previous?.Quantity ?? SqlWriteValue.From(null),
                         next?.Quantity ?? SqlWriteValue.From(null)));
@@ -941,7 +956,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         SqlWriteReceipt? provisionalReceipt = null;
         // Keep the existing final physical proof after the last write (including
         // receipt INSERT triggers), without repeating the absence queries.
-        if (recordBeforeTerminalProof)
+        if (recordBeforeTerminalProof && !RequiresInlineTerminalProof)
         {
             provisionalReceipt = new SqlWriteReceipt(intent, applied);
             SqlWriteReceiptStore.Record(conn, tx, intent, provisionalReceipt);
@@ -1262,7 +1277,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var touchedRows = request.Select(x => x.SourceId).ToHashSet();
         var command = new SqlStageAllocationCommand(FixtureNonce,
             after with { Rows = after.Rows.Where(r => touchedRows.Contains(r.Id)).ToArray(), WholeDocument = false },
-            request, operation, owner, prune, preserveClearMembership: preserveClearMembership);
+            request, operation, owner, prune, preserveClearMembership: preserveClearMembership,
+            inlineTerminal: RequiresInlineTerminalProof);
         if (!command.Intent.Changes.SequenceEqual(inverse.Changes))
             throw new InvalidOperationException("Точное обратное распределение не подтверждено.");
         return command;

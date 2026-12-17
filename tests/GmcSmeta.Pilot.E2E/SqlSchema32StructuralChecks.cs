@@ -1412,6 +1412,45 @@ internal static partial class SqlSchema32StructuralChecks
         Check(Execute(staleAllocation.Intent,staleAllocation).State==SqlWriteExecutionState.Rejected,
             "Stale stage allocation applied.");
 
+        // A journal trigger clears only the stage formula after the ordinary writer.
+        // Keep quantity and all financial values identical: totals alone cannot detect it.
+        var inlineFault=Allocation(3m,"=2+1",session);
+        var inlinePlan=SqlWriteExecutor.Prepare(inlineFault.Intent,inlineFault);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            var prior=SqlWritePreparation.Read(conn,tx,inlinePlan.ExecutionScope,inlineFault.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce);
+            Check(prior.State==SqlWriteJournalState.NotRecorded,"Inline journal fault requires a fresh intent.");
+            using var trigger=new SqlCommand($"""
+                CREATE TRIGGER dbo.s1_fixture_inline_stage_formula_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE p SET formulas=N'' FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE sy.contract_id={createdId.ToString(System.Globalization.CultureInfo.InvariantCulture)}
+                      AND p.stage_src={allocationSource.ToString(System.Globalization.CultureInfo.InvariantCulture)}
+                      AND p.parent_id IS NULL;
+                    IF @@ROWCOUNT<>1 THROW 51007,'Missing inline fixture target',1;
+                END;
+                """,conn,tx);
+            trigger.ExecuteNonQuery();
+            var refused=false;
+            try { _=inlineFault.ApplyAndRecordInline(conn,tx,inlineFault.Intent); }
+            catch(InvalidOperationException ex) when(ex.Message=="Actual receipt does not match the exact submitted command.")
+            {
+                refused=SqlWriteReceiptStore.Lookup(conn,tx,inlineFault.Intent).State==SqlWriteJournalState.Recorded;
+            }
+            finally { tx.Rollback(); }
+            Check(refused,"Inline allocation acknowledged a changed native formula after the journal INSERT.");
+        }
+        var rolledBackInline=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
+        Check(rolledBackInline.Rows.Single().StageFormulas.Single()=="=1+2" &&
+            rolledBackInline.Rows.Single().PerStage.Single()==3m && rolledBackInline.Rows.Single().Rest==7m &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,inlineFault.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Faulted inline formula or provisional receipt escaped rollback.");
+        Pass("s1_schema32_inline_allocation_formula_journal_trigger_rollback");
+
         // A note on the full KP is the existing scalar business operation.
         // Allocation holds an exclusive state fence for the full document;
         // it must not copy a racing source note into stage/rest.

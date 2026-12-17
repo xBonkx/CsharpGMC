@@ -312,6 +312,9 @@
                         </Style>
                     </TextBlock.Style>
                 </TextBlock>
+                <Button x:Name="PrepareScopedBuyRowsButton" Content="Подготовить строки к правке" Visibility="Collapsed"
+                        Style="{StaticResource PythonToolbarButton}" Margin="0,0,2,4" Click="PrepareScopedBuyRows_Click"
+                        ToolTip="Обновить данные выбранных строк перед вводом. Само действие ничего не записывает."/>
                 <Button x:Name="ProcurementSupplierButton" Content="Поставщик…" ContentTemplate="{StaticResource IconLabelBuilding}" Style="{StaticResource PythonToolbarButton}"
                         Margin="0,0,2,4" Click="ProcurementBulkSupplier_Click" IsEnabled="False"/>
                 <Button x:Name="ProcurementStatusButton" Content="Статус…" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource PythonToolbarButton}"

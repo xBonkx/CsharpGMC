@@ -345,6 +345,46 @@ public static partial class SqlServerProcurement
         throw new InvalidOperationException("Данные изменились при чтении закупок. Обновите таблицу.");
     }
 
+    // A pin identifies the rows the operator chose, never their editable values.
+    // Rebuild every native original from the same authoritative Snapshot as the visible list.
+    internal sealed class BuyEditScope
+    {
+        private readonly Dictionary<long,(long Id,BuyRowStructure Structure,bool Extra)> rows = new();
+        private BuyEditScope() { }
+        internal static BuyEditScope? For(IEnumerable<BuyRow?> selected)
+        {
+            var scope = new BuyEditScope();
+            foreach (var row in selected)
+                if (scope.rows.Count == SqlNoteWriteBaseline.MaxRefreshPositions ||
+                    row is not { PositionId: > 0, ProcurementId: > 0, Work: false } ||
+                    !scope.rows.TryAdd(row.PositionId,(row.ProcurementId.Value,row.Structure,row.OutOfKp)))
+                    return null;
+            return scope.rows.Count == 0 ? null : scope;
+        }
+        internal IEnumerable<long> Ids => rows.Keys;
+        internal bool Includes(long id,long procurement) => rows.TryGetValue(id,out var row) && row.Id == procurement;
+        internal BuyEditScope? Retain(Func<long,long,bool> accept)
+        {
+            var next = new BuyEditScope();
+            foreach (var item in rows)
+                if (accept(item.Key,item.Value.Id)) next.rows.Add(item.Key,item.Value);
+            return next.rows.Count == 0 ? null : next.rows.Count == rows.Count ? this : next;
+        }
+        internal BuyEditScope? OnScreen(IReadOnlyList<BuyRow> displayed)
+        {
+            var seen = new HashSet<long>();
+            var matching = new HashSet<long>();
+            foreach (var row in displayed)
+                if (rows.TryGetValue(row.PositionId,out var expected))
+                {
+                    if (!seen.Add(row.PositionId)) return null;
+                    if (!row.Work && row.ProcurementId == expected.Id && row.Structure == expected.Structure &&
+                        row.OutOfKp == expected.Extra) matching.Add(row.PositionId);
+                }
+            return Retain((id,_) => matching.Contains(id));
+        }
+    }
+
     internal sealed record ScopedBuySnapshot(BuySnapshot Snapshot, SqlWriteFeedCursor Cursor,
         ImmutableDictionary<(long PositionId, SqlProcurementField Field), SqlProcurementFieldOriginal> Originals,
         IReadOnlyList<SqlSupplierChoice>? Suppliers, int ContractId, bool WriteScope, bool ProjectionAdmitted)
@@ -352,6 +392,7 @@ public static partial class SqlServerProcurement
         internal (Guid OperationId, long? PositionId)? ConfirmedExtraCreation { get; init; }
         internal (Guid OperationId, bool NativeAbsent)? ConfirmedExtraDeletion { get; init; }
         internal bool HistoryLost { get; init; }
+        internal BuyEditScope? ReviewedRows { get; init; }
         internal ImmutableDictionary<long, LinkedNoteOriginal> LinkedNoteOriginals { get; init; } =
             ImmutableDictionary<long, LinkedNoteOriginal>.Empty;
         internal Guid? ConfirmedLinkedNoteCreation { get; init; }
@@ -361,16 +402,16 @@ public static partial class SqlServerProcurement
     // one read-only transaction. No legacy revision or complete undo image.
     internal static Task<ScopedBuySnapshot> ReadBuySnapshotOwnedSchema32Async(string cs, string nonce,
         int contractId, CancellationToken token = default, SqlWriteFeedCursor? displayed = null,
-        SqlWriteFeedCursor? historyBasis = null)
+        SqlWriteFeedCursor? historyBasis = null, BuyEditScope? reviewedRows = null)
     {
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
-            CaptureOwnedBuySnapshot(conn, tx, contractId, ct, displayed, historyBasis), token);
+            CaptureOwnedBuySnapshot(conn, tx, contractId, ct, displayed, historyBasis, reviewedRows), token);
     }
 
     private static ScopedBuySnapshot CaptureOwnedBuySnapshot(SqlConnection conn, SqlTransaction tx,
         int contractId, CancellationToken ct, SqlWriteFeedCursor? displayed = null,
-        SqlWriteFeedCursor? historyBasis = null)
+        SqlWriteFeedCursor? historyBasis = null, BuyEditScope? reviewedRows = null)
     {
         var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(displayed, historyBasis);
         var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, recoveryBasis, out var minimum);
@@ -381,11 +422,15 @@ public static partial class SqlServerProcurement
         var originals = ImmutableDictionary.CreateBuilder<(long PositionId, SqlProcurementField Field), SqlProcurementFieldOriginal>();
         // Keep the full visible list, even if an adapter cannot edit its
         // linked/locked/extra rows. A large view never gets guessed originals.
-        var projectionAdmitted = snapshot.CanWrite && snapshot.Rows.Count <= SqlFeedSnapshot.MaxLargeRows &&
+        var overflow = snapshot.Rows.Count > SqlFeedSnapshot.MaxLargeRows;
+        reviewedRows = snapshot.CanWrite && overflow ? reviewedRows?.OnScreen(snapshot.Rows) : null;
+        var selected = reviewedRows?.Ids.ToArray() ?? [];
+        var nativeAdmitted = snapshot.CanWrite && (!overflow || selected.Length > 0) &&
             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct);
-        if (projectionAdmitted)
+        var projectionAdmitted = nativeAdmitted && !overflow; // not structural/bulk admission
+        if (nativeAdmitted)
         {
-            var ids = snapshot.Rows.Where(row => !row.Work)
+            var ids = overflow ? selected : snapshot.Rows.Where(row => !row.Work)
                 .Select(row => row.PositionId).ToArray();
             var budget = new SqlFeedProjectionBudget();
             // This query projects all fields of each physical row once. Its
@@ -397,10 +442,25 @@ public static partial class SqlServerProcurement
                 foreach (var original in eligible)
                 {
                     if (original.ContractId != contractId || original.ProtocolEpoch != cursor.ProtocolEpoch ||
+                        reviewedRows is not null && !reviewedRows.Includes(original.PositionId,original.ProcurementId) ||
                         !originals.TryAdd((original.PositionId, original.Field), original))
                         throw new SqlWriteDependencyException("Некорректный исходный снимок закупок.");
                 }
             }
+        }
+        // A recovered receipt may still match A when unrelated selected B vanished.
+        // Keep only proved physical identities. Explicit preparation also requires the
+        // returned scope to be the very same object, so it never admits a partial choice.
+        if (reviewedRows is not null)
+        {
+            var confirmed = reviewedRows.Retain((id,procurement) => originals.TryGetValue(
+                (id, SqlProcurementField.Note), out var original) && original.ProcurementId == procurement);
+            if (!ReferenceEquals(reviewedRows,confirmed))
+            {
+                var kept = confirmed?.Ids.ToHashSet() ?? [];
+                foreach (var key in originals.Keys.Where(k => !kept.Contains(k.PositionId)).ToArray()) originals.Remove(key);
+            }
+            reviewedRows = confirmed;
         }
         var linkedNotes = projectionAdmitted && snapshot.LinkedNoteNonce is { } nonce
             ? ReadLinkedNoteOriginals(conn, tx, contractId, cursor, snapshot.Rows, nonce, ct)
@@ -411,7 +471,7 @@ public static partial class SqlServerProcurement
             throw new SqlWriteDependencyException("Дата изменилась во время загрузки закупок.");
         return new ScopedBuySnapshot(snapshot with { CanWrite = originals.Count != 0 || linkedNotes.Count != 0, Rows = snapshot.Rows.ToImmutableList() },
             cursor, originals.ToImmutable(), suppliers, contractId, snapshot.CanWrite, projectionAdmitted)
-            { HistoryLost = historyLost, LinkedNoteOriginals = linkedNotes };
+            { HistoryLost = historyLost, LinkedNoteOriginals = linkedNotes, ReviewedRows = overflow ? reviewedRows : null };
     }
 
     internal sealed record ScopedBuyDelta(IReadOnlyList<BuyRow> Rows,
@@ -530,7 +590,8 @@ public static partial class SqlServerProcurement
             // silently replace the last observed journal with another one.
             ScopedBuyRefresh Full(bool historyLost = false)
             {
-                var snapshot = CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed, basis.Cursor);
+                var snapshot = basis.ReviewedRows is null ? CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed, basis.Cursor) :
+                    CaptureOwnedBuySnapshot(conn, tx, contractId, ct, observed, basis.Cursor, basis.ReviewedRows);
                 return new(historyLost ? snapshot with { HistoryLost = true } : snapshot, null);
             }
             if (basis.Snapshot.Day != DateTime.Today)
@@ -553,7 +614,9 @@ public static partial class SqlServerProcurement
             var admitted = basis.WriteScope && basis.Snapshot.Rows.Count <= SqlFeedSnapshot.MaxLargeRows &&
                 SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct);
             if (admitted != basis.ProjectionAdmitted ||
-                !admitted && !SqlFeedSnapshot.IsSchema32ReadAdmitted(conn, tx, ct))
+                (basis.ReviewedRows is not null
+                    ? !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct)
+                    : !admitted && !SqlFeedSnapshot.IsSchema32ReadAdmitted(conn, tx, ct)))
                 return Full();
             var delta = ids.Length == 0 ? new ScopedBuyDelta([], [], page.Cursor) :
                 ReadOwnedBuyDelta(conn, tx, contractId, ids, page.Cursor, basis.Snapshot.Day, ct);

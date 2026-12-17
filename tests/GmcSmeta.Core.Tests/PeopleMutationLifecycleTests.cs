@@ -225,6 +225,44 @@ public sealed class PeopleMutationLifecycleTests
                 GmcSmeta.Core.Db.SqlServerPeopleAccess.ReadMatchingExportReceipt(reader, 7L, "order", "A", "snapshot"));
     }
 
+    [Theory]
+    [InlineData(true, 4294967301L, true)]
+    [InlineData(true, 5L, false)]
+    [InlineData(false, 4294967301L, false)]
+    public void ExportTerminalProofRequiresTheGeneratedBigintEvenWhenPayloadMatches(
+        bool exists, long expectedId, bool matches)
+    {
+        using var table = new System.Data.DataTable();
+        foreach (var column in new[] { "id", "owner" }) table.Columns.Add(column, typeof(long));
+        foreach (var column in new[] { "kind", "file", "payload" }) table.Columns.Add(column, typeof(string));
+        if (exists) table.Rows.Add(4294967301L, 7L, "list", "A", "snapshot");
+        using var reader = table.CreateDataReader();
+        long? Verify() => GmcSmeta.Core.Db.SqlServerPeopleAccess.ReadMatchingExportReceipt(
+            reader, 7L, "list", "A", "snapshot", expectedId);
+        if (matches) Assert.Equal(expectedId, Verify());
+        else Assert.Throws<System.Data.DBConcurrencyException>(() => Verify());
+    }
+
+    [Fact]
+    public void PreparedOrderRejectsMismatchedOperationAndAbsentWordFileBeforeDatabaseWork()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var word = Path.Combine(dir.FullName, "one.docx");
+            File.WriteAllText(word, "test");
+            var op = Guid.NewGuid();
+            var payload = System.Text.Json.JsonSerializer.Serialize(new { OperationId = op, Files = new[] { word } });
+            GmcSmeta.Core.Db.SqlServerPeopleAccess.ExportRegistration Prepare(Guid token) =>
+                new(7L, "order", dir.FullName, payload, token, null);
+            Assert.NotNull(Prepare(op));
+            Assert.Throws<ArgumentException>(() => Prepare(Guid.NewGuid()));
+            File.Delete(word);
+            Assert.Throws<IOException>(() => Prepare(op));
+        }
+        finally { dir.Delete(true); }
+    }
+
     [Fact]
     public void PeopleSqlMutationGuardRejectsBlankRevisionAndChecksReceiptBeforeInsert()
     {
@@ -276,12 +314,20 @@ public sealed class PeopleMutationLifecycleTests
 
         var register = sql[sql.IndexOf("public (long Id, string Revision) RegisterExport(", StringComparison.Ordinal)..];
         var revision = register.IndexOf("CheckRevision(conn, tx, expectedRevision)", StringComparison.Ordinal);
-        var receipt = register.IndexOf("FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId)", StringComparison.Ordinal);
-        var insert = register.IndexOf("INSERT dbo.access_lists", StringComparison.Ordinal);
-        var bump = register.IndexOf("var rev = Bump(conn, tx);", insert, StringComparison.Ordinal);
-        var proof = register.IndexOf("FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId) != id", bump, StringComparison.Ordinal);
+        var apply = register.IndexOf("registration.Apply(conn, tx)", StringComparison.Ordinal);
+        var replay = register.IndexOf("if (existing)", StringComparison.Ordinal);
+        var bump = register.IndexOf("var rev = Bump(conn, tx);", StringComparison.Ordinal);
+        var proof = register.IndexOf("registration.RequireRegisteredExport(conn, tx, id)", StringComparison.Ordinal);
         var commit = register.IndexOf("tx.Commit();", StringComparison.Ordinal);
-        Assert.True(revision >= 0 && revision < receipt && receipt < insert && insert < bump && bump < proof && proof < commit);
+        Assert.True(revision >= 0 && revision < apply && apply < replay && replay < bump && bump < proof && proof < commit);
+        var body = sql[sql.IndexOf("internal (long Id, bool Existing) Apply(", StringComparison.Ordinal)..];
+        body = body[..body.IndexOf("internal void RequireRegisteredExport(", StringComparison.Ordinal)];
+        var receipt = body.IndexOf("FindExportReceipt(", StringComparison.Ordinal);
+        var insert = body.IndexOf("INSERT dbo.access_lists", StringComparison.Ordinal);
+        Assert.True(receipt >= 0 && receipt < body.IndexOf("UPDATE dbo.objects", StringComparison.Ordinal) && receipt < insert);
+        Assert.Contains("OUTPUT INSERTED.id INTO @made(id)", body);
+        Assert.DoesNotContain("Bump(", body);
+        Assert.DoesNotContain("Commit(", body);
         Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", sql);
         Assert.Contains("WITH (READCOMMITTEDLOCK)", sql);
         Assert.Contains("WHERE object_id=@oid AND kind=@kind", sql);

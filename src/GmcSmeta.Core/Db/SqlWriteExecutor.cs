@@ -179,6 +179,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(subject.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlAgreementPdfRegisterCommand agreementPdf)
                 return (SqlWriteJournalResult.Recorded(agreementPdf.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlStageAllocationCommand { RequiresInlineTerminalProof: true } inlineAllocation)
+                return (SqlWriteJournalResult.Recorded(inlineAllocation.ApplyAndRecordInline(conn, tx, intent)), false);
             if (adapter is SqlStageAllocationCommand { RequiresSelectedReturnTerminalProof: true } selectedReturn)
                 return (SqlWriteJournalResult.Recorded(selectedReturn.ApplyAndRecordSelectedReturn(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);

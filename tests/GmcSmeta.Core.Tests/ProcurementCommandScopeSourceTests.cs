@@ -196,7 +196,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("HistorySource: historySource", owner);
         Assert.Contains("!ReferenceEquals(source[^1], pending.HistorySource)", owner);
         Assert.Contains("!observed.IsCompletedContinuationOf(pending.Cursor)", owner);
-        Assert.Contains("new ScopedBuyHistory(pending.Command, result, observed)", owner);
+        Assert.Contains("new ScopedBuyHistory(pending.Command, result, observed, historyRows)", owner);
         Assert.Contains("SubmitScopedBuyPrepared(inverse, basis, undo ? -1 : 1, previous)", owner);
         var run = owner.IndexOf("private void RunScopedBuyHistory", StringComparison.Ordinal);
         var prepare = owner.IndexOf("command.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid())", run, StringComparison.Ordinal);
@@ -283,7 +283,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("var fullCursor = _scopedBuyFullCursor;", fullRead);
         Assert.Contains("var displayed = observed ?? _scopedBuyLaunchCursor;", fullRead);
         Assert.Contains("ReferenceEquals(fullCursor, _scopedBuyFullCursor)", fullRead);
-        Assert.Contains("token, displayed: displayed, historyBasis: fullCursor)", fullRead);
+        Assert.Contains("token, displayed: displayed, historyBasis: fullCursor, reviewedRows: reviewedRows)", fullRead);
         Assert.Contains("scoped!.Cursor.IsCompletedContinuationOf(pending.Cursor)", fullRead);
         Assert.Contains("if (scoped is not null && (!scopedContinuation || scoped.HistoryLost))", fullRead);
         Assert.Contains("CompleteScopedBuyReadback(pending, pendingContinuation && !scoped!.HistoryLost, matches);", fullRead);

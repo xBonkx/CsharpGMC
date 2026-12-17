@@ -83,7 +83,7 @@ public partial class ProcurementPane
     {
         originals = [];
         if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
-            _scopedBuySnapshot is not { } basis ||
+            _scopedBuySnapshot is not { ReviewedRows: null } basis ||
             selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             !CurrentBuyingSelection(selected)) return false;
         var found = new SqlProcurementFieldOriginal[selected.Length];

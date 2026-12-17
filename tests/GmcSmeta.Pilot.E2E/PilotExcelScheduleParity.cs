@@ -87,6 +87,7 @@ internal static class PilotExcelScheduleParity
             [new(priced, "kp", "", "", "QA priced")], p.Revision());
         PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.price=123 AND p.purchase_price=45", ("@id", pricedSaved.ContractIds.Single())) == 1,
             "Explicit Excel prices were altered");
+        CheckCrossSheetArea(conn, pricedSaved.ObjectId);
         CheckMappedBatch(p, conn, pricedSaved.ContractIds.Single());
         CheckRecreatedEmptySection(p, conn, pricedSaved.ContractIds.Single());
         var count = PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.contracts");
@@ -136,6 +137,78 @@ internal static class PilotExcelScheduleParity
                 p.Revision() == oldRevision, "Rejected final area graph left a partial Excel import");
         }
         finally { PilotRunner.Execute(conn, "DROP TRIGGER dbo.qa_excel_area_after_image"); }
+    }
+
+    // Transactional seam only; neither attempt commits or simulates an owned ACK.
+    private static void CheckCrossSheetArea(SqlConnection conn, long objectId)
+    {
+        const string file = "qa-r44-cross-sheet.xlsx";
+        ExcelImportChoice Sheet(string name, string mode)
+        {
+            var block = new ExcelImportBlock { Sheet = name };
+            var system = new ExcelImportSection { Name = "QA П1" };
+            var row = new ExcelImportPosition { Name = "Воздуховод 200x100", Unit = "м",
+                Quantity = 2m, Price = 12.30m, PurchasePrice = null, SourceRow = 5 };
+            row.Extra["probe"] = name + " ";
+            system.Positions.Add(row); block.Sections.Add(system);
+            return new(block, "kp", "", "", name) { M2Mode = mode };
+        }
+        ExcelImportChoice[] choices = [Sheet("QA-A", "sys"), Sheet("QA-B", "all")];
+        SqlServerExcelImport.ValidateInput(objectId, "", file, choices, default);
+        foreach (bool corrupt in new[] { false, true })
+        {
+            using var tx = conn.BeginTransaction(System.Data.IsolationLevel.Serializable);
+            try
+            {
+                if (corrupt)
+                {
+                    using var install = new SqlCommand("""
+                        CREATE TRIGGER dbo.qa_r44_cross_sheet ON dbo.positions AFTER UPDATE AS
+                        BEGIN
+                          SET NOCOUNT ON;
+                          IF NOT UPDATE(parent_id) RETURN;
+                          UPDATE nextRow SET extra_json=N'{"probe":"foreign"}'
+                          FROM inserted i JOIN deleted d ON d.id=i.id
+                          JOIN dbo.systems a ON a.id=i.system_id JOIN dbo.contracts ca ON ca.id=a.contract_id
+                          JOIN dbo.contracts cb ON cb.object_id=ca.object_id AND cb.source_file=ca.source_file
+                          JOIN dbo.systems b ON b.contract_id=cb.id JOIN dbo.positions nextRow ON nextRow.system_id=b.id
+                          WHERE ca.source_file=N'qa-r44-cross-sheet.xlsx' AND ca.source_sheet=N'QA-A'
+                            AND cb.source_sheet=N'QA-B' AND i.parent_id IS NOT NULL AND d.parent_id IS NULL;
+                        END
+                        """, conn, tx);
+                    install.ExecuteNonQuery();
+                }
+
+                var applied = SqlServerExcelImport.ApplyInTransaction(conn, tx, objectId, "", file, choices, default);
+                SqlServerExcelPositionBatch.Verify(conn, tx, default, completeContracts: true);
+                SqlServerExcelImport.VerifyApplied(conn, tx, applied, default);
+                PilotRunner.Check(!corrupt && applied.ContractIds.Count == 2, "Cross-sheet metadata drift accepted");
+                for (int i = 0; i < choices.Length; i++)
+                {
+                    using var cmd = new SqlCommand("""
+                        SELECT p.extra_json,src.id,p.[order],s.qty,s.price,s.purchase_price
+                        FROM dbo.positions p JOIN dbo.positions s ON s.id=p.parent_id
+                        JOIN dbo.systems dst ON dst.id=s.system_id JOIN dbo.systems src ON src.contract_id=dst.contract_id
+                        WHERE src.name=N'QA П1' AND dst.contract_id=@id AND p.source_row=5
+                        """, conn, tx);
+                    cmd.Parameters.Add("@id", System.Data.SqlDbType.BigInt).Value = applied.ContractIds[i];
+                    using var reader = cmd.ExecuteReader();
+                    PilotRunner.Check(reader.Read(), "Missing cross-sheet detail");
+                    var json = reader.GetString(0);
+                    using var meta = System.Text.Json.JsonDocument.Parse(json);
+                    PilotRunner.Check(meta.RootElement.GetProperty("probe").GetString() == choices[i].Block.Sheet + " " &&
+                        AreaCollapsePlan.OriginalLocation(json) == (SqlInteger.ReadInt64(reader, 1), 0) &&
+                        SqlInteger.ReadInt32(reader, 2) == 0 && Convert.ToDecimal(reader.GetValue(3)) == 1.2m &&
+                        Convert.ToDecimal(reader.GetValue(4)) == 20.5m && reader.IsDBNull(5) && !reader.Read(),
+                        "Cross-sheet source metadata, physical order or summary financials changed");
+                }
+            }
+            catch (System.Data.DBConcurrencyException ex) when (corrupt &&
+                ex.Message.Contains("Состав исходных позиций изменился.", StringComparison.Ordinal)) { }
+            finally { tx.Rollback(); }
+            PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.contracts WHERE object_id=@id AND source_file=@f",
+                ("@id", objectId), ("@f", file)) == 0, "Cross-sheet fixture leaked documents");
+        }
     }
 
     private static void CheckRecreatedEmptySection(PilotRunner p, SqlConnection conn, long contract)

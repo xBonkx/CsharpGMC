@@ -14,7 +14,7 @@ public static partial class SqlServerStages
     internal static IReadOnlyList<StageMoneyRefresh> ApplyScopedAllocations(SqlConnection conn, SqlTransaction tx,
         long fullId, IReadOnlyList<SqlStageAllocationCommand.Edit> edits,
         IReadOnlyList<SqlStageAllocationCommand.OwnedSectionRemoval>? prune = null,
-        Action<long, long, long>? onCreated = null)
+        Action<long, long, long>? onCreated = null, Func<bool>? afterFinalWrite = null)
     {
         var stages = edits.Select(edit => edit.Input.StageId).Distinct().OrderBy(id => id).ToArray();
         foreach (var stage in stages)
@@ -76,7 +76,8 @@ public static partial class SqlServerStages
         if (prune is { Count: > 0 })
             PruneOwnedAllocationSections(conn, tx, fullId, prune);
         var moneyPlans = new List<StageMoneyRefresh>();
-        RefreshAllocationMoneyAndRest(conn, tx, fullId, stages, verify: true, allocationPlans: moneyPlans);
+        RefreshAllocationMoneyAndRest(conn, tx, fullId, stages, verify: true, allocationPlans: moneyPlans,
+            afterFinalWrite: afterFinalWrite);
         return moneyPlans;
     }
 

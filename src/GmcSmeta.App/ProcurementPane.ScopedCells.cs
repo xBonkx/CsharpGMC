@@ -13,14 +13,16 @@ public partial class ProcurementPane
     // Keep only the last observed watermark across detach/failed refresh;
     // the full projection cursor must not advance after a sparse ACK.
     private SqlWriteFeedCursor? _scopedBuyHistoryCursor;
+    private SqlServerProcurement.BuyEditScope? _lastBuyEditScope;
+    private bool _preparingSparseBuy;
     private readonly Guid _scopedBuySession = Guid.NewGuid();
     private readonly OrderedWriteGate _scopedBuyOrder = new();
     private sealed record ScopedBuyPending(SqlWritePreparedCommand Command, SqlWriteFeedCursor Cursor,
         Window Owner, int Direction = 0, SqlWriteExecutionResult? Result = null, ScopedBuyHistory? HistorySource = null,
         bool Inline = false, int InlineVisit = 0, bool JournalRecovery = false,
-        long SelectionVersion = 0, DataGridCellInfo SelectionAnchor = default);
+        long SelectionVersion = 0, DataGridCellInfo SelectionAnchor = default, SqlServerProcurement.BuyEditScope? ReviewedRows = null);
     private sealed record ScopedBuyHistory(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result,
-        SqlWriteFeedCursor Cursor);
+        SqlWriteFeedCursor Cursor, SqlServerProcurement.BuyEditScope? ReviewedRows);
     private readonly List<ScopedBuyHistory> _scopedBuyUndo = new();
     private readonly List<ScopedBuyHistory> _scopedBuyRedo = new();
     private ScopedBuyPending? _pendingScopedBuy;
@@ -159,7 +161,7 @@ public partial class ProcurementPane
             }
             else command = SqlProcurementFieldCommand.CreateOwnedSchema32(_scopedBuyNonce!, original,
                 Guid.NewGuid(), _scopedBuySession, input, _snapshotDay);
-            if (predecessor is null) return SubmitScopedBuyCommand(command, basis, inline: inline);
+            if (predecessor is null) return SubmitScopedBuyCommand(command, basis, inline: inline, reviewedEdit: true);
             if (command.Intent.Changes.All(c => c.Expected.Equals(c.Desired))) return true;
             var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             if (prepared.DomainScope.ConflictsWith(predecessor.DomainScope))
@@ -175,12 +177,20 @@ public partial class ProcurementPane
     }
 
     private bool SubmitScopedBuyCommand(SqlProcurementFieldCommand command, SqlServerProcurement.ScopedBuySnapshot basis,
-        int direction = 0, bool inline = false) =>
-        SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, direction, inline: inline);
+        int direction = 0, bool inline = false, bool reviewedEdit = false) =>
+        SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, direction, inline: inline, reviewedEdit: reviewedEdit);
+
+    private static HashSet<long> ScopedBuyEditIds(ISqlWriteAdapter adapter) => adapter switch
+    {
+        SqlProcurementFieldCommand scalar => scalar.PositionIds.ToHashSet(),
+        SqlMixedCellWriteCommand mixed => mixed.OwnedLogicalKeys().Select(k => k.Id).ToHashSet(),
+        _ => []
+    };
 
     private bool SubmitScopedBuyPrepared(SqlWritePreparedCommand command, SqlServerProcurement.ScopedBuySnapshot basis,
-        int direction = 0, ScopedBuyHistory? historySource = null, bool inline = false)
+        int direction = 0, ScopedBuyHistory? historySource = null, bool inline = false, bool reviewedEdit = false)
     {
+        if (basis.ReviewedRows is not null && !reviewedEdit && historySource?.ReviewedRows is null) return false;
         var structural = command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit;
         var linkedNote = command.Adapter is SqlServerProcurement.OwnedLinkedNoteCreate;
         if (!(structural ? CanStartScopedExtraDeletion : linkedNote ? CanStartLinkedNoteCell : CanStartScopedBuyCell) || !ReferenceEquals(basis, _scopedBuySnapshot) ||
@@ -207,9 +217,18 @@ public partial class ProcurementPane
         }
         catch (Exception ex) { SetStatus("Запись не отправлена: " + ex.Message); return false; }
 
+        // A small screen can cross the overflow threshold before its COMMIT is reconciled.
+        // Retain identities, not reparsed values, for that same immutable input.
+        var reviewedRows = historySource?.ReviewedRows ?? basis.ReviewedRows;
+        if (reviewedRows is null && (reviewedEdit || inline))
+        {
+            var ids = ScopedBuyEditIds(command.Adapter);
+            reviewedRows = SqlServerProcurement.BuyEditScope.For(basis.Snapshot.Rows.Where(r => ids.Contains(r.PositionId)));
+        }
         var pending = new ScopedBuyPending(command, basis.Cursor, owner, direction, HistorySource: historySource,
             Inline: inline, InlineVisit: _controlExportVisibilityGeneration,
-            SelectionVersion: _scopedBuySelectionVersion, SelectionAnchor: BuyGrid.CurrentCell);
+            SelectionVersion: _scopedBuySelectionVersion, SelectionAnchor: BuyGrid.CurrentCell,
+            ReviewedRows: reviewedRows);
         _pendingScopedBuy = pending;
         owner.Closing += ScopedBuyOwnerClosing;
         _scopedBuyAncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(owner, ScopedBuyOwnerClosing);
@@ -261,7 +280,7 @@ public partial class ProcurementPane
     {
         originals = [];
         if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
-            _scopedBuySnapshot is not { } basis ||
+            _scopedBuySnapshot is not { } basis || basis.ReviewedRows is not null && selected.Length != 1 ||
             selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             !CurrentBuyingSelection(selected)) return false;
         var found = new List<SqlProcurementFieldOriginal>(selected.Length);
@@ -274,10 +293,87 @@ public partial class ProcurementPane
         return true;
     }
 
+    private async void PrepareScopedBuyRows_Click(object sender, RoutedEventArgs e)
+    {
+        if (_preparingSparseBuy || _scopedBuyNonce is not { } nonce ||
+            _scopedBuySnapshot is not { WriteScope: true } basis ||
+            basis.Snapshot.Rows.Count <= SqlFeedSnapshot.MaxLargeRows) return;
+        var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
+        var scope = SqlServerProcurement.BuyEditScope.For(selected.Select(r => r.SnapshotRow));
+        var owner = Window.GetWindow(this);
+        var visit = _controlExportVisibilityGeneration;
+        var selection = _scopedBuySelectionVersion;
+        var generation = _reloadGeneration;
+        var attachment = _attachmentGeneration;
+        var observed = _scopedBuyHistoryCursor;
+        bool Current() => CanStartScopedBuyAction && !_categoryRefreshPending && !_controlExportBusy && !_ownedSheetPreviewBusy &&
+            !HasUnsubmittedBuyDetails() && !GridEditInteraction.HasLayoutBlockingEdit(BuyGrid) &&
+            owner is { IsLoaded: true, IsActive: true } && ReferenceEquals(owner, Window.GetWindow(this)) &&
+            _buyCellSession is null && _buyEditSnapshot is null && visit == _controlExportVisibilityGeneration &&
+            selection == _scopedBuySelectionVersion && generation == _reloadGeneration &&
+            attachment == _attachmentGeneration && ReferenceEquals(basis, _scopedBuySnapshot) &&
+            ReferenceEquals(observed, _scopedBuyHistoryCursor) && CurrentBuyingSelection(selected);
+        if (scope is null || observed is null || !Current()) return;
+        _preparingSparseBuy = true;
+        _scopedBuyPollCancellation?.Cancel();
+        try
+        {
+            var fresh = await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce,
+                _contractId, displayed: observed, historyBasis: basis.Cursor, reviewedRows: scope);
+            if (!Current()) return;
+            RequireBuyLaunchContinuation(fresh.Cursor);
+            if (!ReferenceEquals(scope, fresh.ReviewedRows))
+            { SetStatus("Выбранные строки изменились или недоступны. Обновите закупки и выберите строки снова."); return; }
+            var rows = await Task.Run(() => PrepareBuyRows(fresh.Snapshot, CancellationToken.None));
+            if (!Current()) return;
+            // The rebind can legitimately remove and restore the requested cells. A foreign
+            // selection during a synchronous callback must not disappear as an unnoticed A→B→A.
+            var anchor = GridSelectionScope.CaptureState<ProcurementPreviewRow>(BuyGrid, row => row.PositionId);
+            var cells = anchor.Cells.ToHashSet();
+            bool escaped = false;
+            void ObserveSelection(object? _, SelectedCellsChangedEventArgs change)
+            {
+                if (change.AddedCells.Any(cell => cell.Item is not ProcurementPreviewRow row ||
+                    !cells.Contains((row.PositionId,cell.Column)))) escaped = true;
+            }
+            bool ReviewCurrent(bool settled)
+            {
+                if (escaped || !IsLoaded || !IsVisible || !IsEnabled || owner is not { IsLoaded: true, IsActive: true } ||
+                    !ReferenceEquals(owner,Window.GetWindow(this)) || visit != _controlExportVisibilityGeneration ||
+                    attachment != _attachmentGeneration || _pendingScopedBuy is not null || !BuyReadAdmissionCurrent) return false;
+                if (!settled) return true;
+                var after = GridSelectionScope.CaptureState<ProcurementPreviewRow>(BuyGrid, row => row.PositionId);
+                return after.CurrentId == anchor.CurrentId && ReferenceEquals(after.Column,anchor.Column) &&
+                    cells.Count != 0 && cells.SetEquals(after.Cells);
+            }
+            // Publish first. No BeginEdit, key replay or write from pre-refresh input.
+            BuyGrid.SelectedCellsChanged += ObserveSelection;
+            try
+            {
+                if (await ReloadAsync(preserveStatus: true, requiredReadback: false,
+                    prefetched: new(fresh, null), preparedRows: rows, reviewGuard: ReviewCurrent))
+                    SetStatus("Данные обновлены. Проверьте значения и редактируйте подготовленные строки.");
+                else if (IsLoaded && visit == _controlExportVisibilityGeneration)
+                    SetStatus("Выбор или окно изменились. Подготовьте нужные строки заново.");
+            }
+            finally { BuyGrid.SelectedCellsChanged -= ObserveSelection; }
+        }
+        catch (Exception ex) { if (Current()) SetStatus("Не удалось подготовить строки: " + ex.Message); }
+        finally { _preparingSparseBuy = false; UpdateScopedSupplierButton(); }
+    }
+
     private void UpdateScopedSupplierButton()
     {
         if (_scopedBuyNonce is null) return;
         var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
+        if (PrepareScopedBuyRowsButton is { } prepare)
+        {
+            var overflow = _scopedBuySnapshot is { WriteScope: true } b && b.Snapshot.Rows.Count > SqlFeedSnapshot.MaxLargeRows;
+            prepare.Visibility = overflow ? Visibility.Visible : Visibility.Collapsed;
+            prepare.IsEnabled = overflow && !_preparingSparseBuy && CanStartScopedBuyAction &&
+                selected.Length is > 0 and <= SqlNoteWriteBaseline.MaxRefreshPositions &&
+                selected.All(r => r.SnapshotRow is { Work: false, ProcurementId: > 0 });
+        }
         if (ProcurementSupplierButton is not null)
             ProcurementSupplierButton.IsEnabled = TryGetScopedSupplierSelection(selected, out _);
         if (ProcurementStatusButton is not null)
@@ -310,7 +406,7 @@ public partial class ProcurementPane
                 throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
             var command = SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(_scopedBuyNonce!, originals,
                 Guid.NewGuid(), _scopedBuySession, choice, Guid.NewGuid());
-            if (!SubmitScopedBuyCommand(command, basis)) SetStatus("Контекст закупок изменился.");
+            if (!SubmitScopedBuyCommand(command, basis, reviewedEdit: true)) SetStatus("Контекст закупок изменился.");
         }
         catch (Exception ex) { SetStatus(ex.Message); }
     }
@@ -371,7 +467,7 @@ public partial class ProcurementPane
             }
             var mixed = SqlMixedCellWriteCommand.CreateOwnedSchema32(_scopedBuyNonce!, Guid.NewGuid(), _scopedBuySession,
                 Guid.NewGuid(), procurements: edits, inputDay: _snapshotDay);
-            if (!SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(mixed.Intent, mixed), basis))
+            if (!SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(mixed.Intent, mixed), basis, reviewedEdit: true))
                 SetStatus("Контекст закупок изменился.");
         }
         catch (Exception ex) { SetStatus(ex.Message); }
@@ -515,7 +611,9 @@ public partial class ProcurementPane
         }
         if (_scopedBuyHistoryCursor is not { } observed || !observed.IsCompletedContinuationOf(pending.Cursor))
             throw new InvalidOperationException("Поколение истории закупок изменилось.");
-        var entry = new ScopedBuyHistory(pending.Command, result, observed);
+        var ids = pending.ReviewedRows is null ? null : ScopedBuyEditIds(pending.Command.Adapter);
+        var historyRows = pending.ReviewedRows?.Retain((id,_) => ids!.Contains(id));
+        var entry = new ScopedBuyHistory(pending.Command, result, observed, historyRows);
         if (pending.Direction == 0)
         {
             _scopedBuyRedo.Clear();
@@ -609,7 +707,7 @@ public partial class ProcurementPane
                 _scopedBuySnapshot is { } basis && basis.ContractId == _contractId &&
                 basis.Originals.TryGetValue((deferred.Original.PositionId, deferred.Original.Field), out var current) &&
                 deferred.Original.SameEvidence(current) &&
-                SubmitScopedBuyPrepared(deferred.Command, basis, inline: true))
+                SubmitScopedBuyPrepared(deferred.Command, basis, inline: true, reviewedEdit: true))
                 return;
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or OverflowException)

@@ -180,14 +180,14 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         CancellationToken token = default) => CaptureAsync(cs, nonce, trashId, null, null, null, token);
 
     internal static Task<Original> CaptureOwnedEntryAsync(string cs, string nonce,
-        SqlServerTrash.TrashEntry entry, long fullId, Guid epoch, CancellationToken token = default) =>
-        CaptureAsync(cs, nonce, entry.Id, entry, fullId, epoch, token);
+        SqlServerTrash.TrashEntry entry, long fullId, Guid epoch, CancellationToken token = default, SqlWriteFeedCursor? shown = null) =>
+        CaptureAsync(cs, nonce, entry.Id, entry, fullId, epoch, token, shown);
 
     private static Task<Original> CaptureAsync(string cs, string nonce, long trashId,
-        SqlServerTrash.TrashEntry? displayed, long? fullId, Guid? epoch, CancellationToken token) =>
+        SqlServerTrash.TrashEntry? displayed, long? fullId, Guid? epoch, CancellationToken token, SqlWriteFeedCursor? shown = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, shown);
             if (epoch is Guid expectedEpoch && cursor.ProtocolEpoch != expectedEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
             using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, trashId, token: ct);

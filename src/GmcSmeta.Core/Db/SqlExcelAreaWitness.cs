@@ -1,4 +1,5 @@
 using System.Data;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -34,6 +35,80 @@ internal sealed class SqlExcelAreaWitness(
         foreach (var column in columns) table.Columns.Add(column.Name, column.Type);
         table.PrimaryKey = new[] { table.Columns[0] };
         return table;
+    }
+
+    // All projection columns match ReadCollapsePositions. Only the import
+    // staging tables define plan inputs: an earlier sheet's triggers must
+    // never become this sheet's source metadata or financial operands.
+    internal const string StagedPositions = """
+        SELECT root.id,r.system_id,sy.name,r.name,r.unit,r.qty,r.price,r.purchase_price,
+               CAST(NULL AS FLOAT),r.row_order,r.extra_json,0,
+               CASE WHEN EXISTS(SELECT 1 FROM #excel_rows child WHERE child.parent_idx=r.idx)
+                    THEN 1 ELSE 0 END,
+               CASE WHEN EXISTS(SELECT 1 FROM dbo.movements WHERE position_id=root.id)
+                      OR EXISTS(SELECT 1 FROM dbo.shipment_lines WHERE position_id=root.id)
+                      OR EXISTS(SELECT 1 FROM dbo.act_lines WHERE position_id=root.id)
+                      OR EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id=root.id)
+                    THEN 1 ELSE 0 END
+        FROM #excel_sections sy JOIN #excel_rows r ON r.system_id=sy.id
+        JOIN #excel_ids root ON root.idx=r.idx
+        WHERE sy.contract_id=@contract AND r.parent_idx IS NULL;
+        SELECT s.id,s.row_order,ISNULL(MAX(r.row_order),-1),
+            CASE WHEN s.name COLLATE DATABASE_DEFAULT=@all THEN 1 ELSE 0 END
+        FROM #excel_sections s LEFT JOIN #excel_rows r ON r.system_id=s.id
+        WHERE s.contract_id=@contract GROUP BY s.id,s.row_order,s.name;
+        """;
+
+    // Match the native before-image *in the existing UPDATE*, before fields
+    // are overwritten. Staged NULL, empty text and trailing spaces differ.
+    internal const string MoveGuard = """
+         AND EXISTS (SELECT 1 FROM #excel_ids root JOIN #excel_rows r ON r.idx=root.idx
+           WHERE root.id=@id AND r.system_id=dbo.positions.system_id
+             AND r.row_order=dbo.positions.[order] AND r.qty=dbo.positions.qty
+             AND r.price=dbo.positions.price
+             AND NOT EXISTS(SELECT r.purchase_price EXCEPT SELECT dbo.positions.purchase_price)
+             AND dbo.positions.area_manual IS NULL AND dbo.positions.out_of_kp=0
+             AND DATALENGTH(r.extra_json)=DATALENGTH(CONVERT(nvarchar(max),dbo.positions.extra_json))
+             AND CONVERT(varbinary(max),r.extra_json)=CONVERT(varbinary(max),CONVERT(nvarchar(max),dbo.positions.extra_json)))
+        """;
+
+    // Same append order as the legacy MAX+1, including kit rows and children
+    // already moved into a whole-document section. Never trust a MAX changed
+    // by a trigger on the preceding sheet. Scope is one new contract only.
+    internal sealed class Orders
+    {
+        private readonly Dictionary<long, int> highest = new();
+        internal long? AllSystem { get; private set; }
+        internal int HighestSection { get; private set; } = -1;
+        internal void AddSection(long id, int order, int lastRow, bool all)
+        {
+            highest.Add(id, lastRow);
+            HighestSection = Math.Max(HighestSection, order);
+            if (all && (AllSystem is null || id < AllSystem)) AllSystem = id;
+        }
+        internal int NextSummary(long system) => highest[system] = checked(highest[system] + 1);
+        internal void Moved(long system, int order) => highest[system] = Math.Max(highest[system], order);
+    }
+
+    internal static Orders ReadOrders(SqlDataReader reader)
+    {
+        if (!reader.NextResult() || reader.FieldCount != 4)
+            throw new DBConcurrencyException("Нет исходных порядков разделов Excel.");
+        var orders = new Orders();
+        while (reader.Read()) orders.AddSection(SqlInteger.ReadInt64(reader, 0), reader.GetInt32(1),
+            reader.GetInt32(2), SqlFlag.Read(reader, 3));
+        if (reader.NextResult()) throw new DBConcurrencyException("Лишний результат исходных порядков Excel.");
+        return orders;
+    }
+
+    internal static void VerifySummary(AreaCollapsePlan.Group group,
+        IReadOnlyDictionary<long, AreaCollapsePlan.Position> staged, AreaCollapsePlan.SummaryValues observed)
+    {
+        var expected = AreaCollapsePlan.SumSourceRows(group.Rows.OrderBy(x => x.Order).ThenBy(x => x.Id)
+            .Select(x => staged[x.Id]).Select(x => new AreaCollapsePlan.SummaryComponent(
+                x.Name, x.Unit, x.Qty, x.Price, x.Purchase, x.Manual)).ToArray());
+        if (expected != observed)
+            throw new DBConcurrencyException("Итог свёртки м² не совпадает с исходными строками Excel.");
     }
 
     internal void RecordMove(long id, long sourceSystem, int sourceOrder, long targetSystem,

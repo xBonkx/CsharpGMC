@@ -188,7 +188,7 @@ public sealed class StageMoneyAllocationTests
         Assert.Contains("StageMoneyRefreshFrom + names", source);
         var stages = Source("SqlServerStages.cs");
         var refresh = stages.IndexOf("private static void RefreshAllocationMoneyAndRest", StringComparison.Ordinal);
-        var rest = stages.IndexOf("SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify, deferredMoney: deferred);", refresh, StringComparison.Ordinal);
+        var rest = stages.IndexOf("SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify, afterRestMoney: afterFinalWrite, deferredMoney: deferred);", refresh, StringComparison.Ordinal);
         var verify = stages.IndexOf("VerifyRefreshedStageMoney(conn, tx, fullId, chunk);", refresh, StringComparison.Ordinal);
         Assert.True(refresh >= 0 && rest > refresh && verify > rest);
         var allocation = Source("SqlStageAllocationCommand.cs");

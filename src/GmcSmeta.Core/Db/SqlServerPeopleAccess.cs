@@ -597,9 +597,9 @@ public sealed partial class SqlServerPeopleAccess
 
     // The same exact receipt contract is used for replay, terminal proof and recovery.
     internal static long? ReadMatchingExportReceipt(IDataReader reader, long objectId, string kind,
-        string file, string payloadJson)
+        string file, string payloadJson, long? expectedId = null)
     {
-        if (!reader.Read()) return null;
+        if (!reader.Read()) return MatchExpectedId(null);
         var id = SqlInteger.ReadInt64(reader, 0);
         if (id <= 0 || reader.IsDBNull(1) || reader.IsDBNull(2) ||
             SqlInteger.ReadInt64(reader, 1) != objectId ||
@@ -609,11 +609,18 @@ public sealed partial class SqlServerPeopleAccess
             throw new InvalidOperationException("Идентификатор экспорта относится к другому файлу или снимку. Повтор запрещён.");
         if (reader.Read() || reader.NextResult())
             throw new InvalidOperationException("Обнаружены дубли записи экспорта. Проверьте историю.");
-        return id;
+        return MatchExpectedId(id);
+
+        long? MatchExpectedId(long? actual)
+        {
+            if (expectedId.HasValue && actual != expectedId)
+                throw new DBConcurrencyException("Не подтверждена точная запись экспорта.");
+            return actual;
+        }
     }
 
     private static long? FindExportReceipt(SqlConnection conn, SqlTransaction? tx, long objectId,
-        string kind, string file, string payloadJson, Guid operationId)
+        string kind, string file, string payloadJson, Guid operationId, long? expectedId = null)
     {
         var hints = tx is null ? "WITH (READCOMMITTEDLOCK)" : "WITH (UPDLOCK,HOLDLOCK)";
         using var cmd = Command(conn, tx, $$"""
@@ -622,7 +629,7 @@ public sealed partial class SqlServerPeopleAccess
             JSON_VALUE(CASE WHEN ISJSON([data])=1 THEN [data] ELSE N'{}' END, '$.OperationId')=@operation
             """, ("@oid", objectId), ("@kind", kind), ("@operation", operationId.ToString()));
         using var reader = cmd.ExecuteReader();
-        return ReadMatchingExportReceipt(reader, objectId, kind, file, payloadJson);
+        return ReadMatchingExportReceipt(reader, objectId, kind, file, payloadJson, expectedId);
     }
 
     /// <summary>
@@ -632,60 +639,90 @@ public sealed partial class SqlServerPeopleAccess
     public (long Id, string Revision) RegisterExport(long objectId, string kind, string file,
         string payloadJson, Guid operationId, string expectedRevision, string? rememberSite = null)
     {
-        if (kind is not ("list" or "order") || operationId == Guid.Empty)
-            throw new ArgumentException("Неизвестный тип экспорта или пустой идентификатор операции.");
-        if (kind == "list" && !File.Exists(file))
-            throw new IOException("Файл списка не создан; запись в историю запрещена.");
-        if (kind == "order" && !Directory.Exists(file))
-            throw new IOException("Папка приказов отсутствует; запись в историю запрещена.");
-        using var doc = JsonDocument.Parse(payloadJson);
-        if (kind == "order")
-        {
-            if (!doc.RootElement.TryGetProperty("Files", out var files) ||
-                files.ValueKind != JsonValueKind.Array || files.GetArrayLength() == 0)
-                throw new ArgumentException("В документе приказов отсутствует перечень файлов.");
-            foreach (var name in files.EnumerateArray())
-            {
-                var generated = name.GetString();
-                if (string.IsNullOrWhiteSpace(generated) || !File.Exists(generated) ||
-                    !string.Equals(Path.GetExtension(generated), ".docx", StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("Не все Word-файлы созданы; журнал приказов не изменён.");
-            }
-        }
-        if (!doc.RootElement.TryGetProperty("OperationId", out var op) ||
-            !Guid.TryParse(op.GetString(), out var parsed) || parsed != operationId)
-            throw new ArgumentException("Операция не соответствует неизменяемому snapshot.");
+        var registration = new ExportRegistration(objectId, kind, file, payloadJson, operationId, rememberSite);
         using var conn = Open();
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
         CheckRevision(conn, tx, expectedRevision);
-        CheckObject(conn, tx, objectId);
-        var existingId = FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId);
-        if (existingId.HasValue)
-            return (existingId.Value, expectedRevision);
-        if (kind == "order" && !string.IsNullOrWhiteSpace(rememberSite))
-        {
-            var siteName = PeopleRules.Clean(rememberSite);
-            if (siteName.Length > 4000)
-                throw new ArgumentException("Полное название стройки слишком длинное.");
-            Execute(conn, tx, """
-                UPDATE dbo.objects SET site_full=@site
-                WHERE id=@id AND NULLIF(LTRIM(RTRIM(site_full)),N'') IS NULL
-                """, ("@site", siteName), ("@id", objectId));
-        }
-        using var insert = Command(conn, tx, """
-            INSERT dbo.access_lists(object_id,kind,created_at,[user],[file],[data])
-            OUTPUT INSERTED.id VALUES(@oid,@kind,SYSUTCDATETIME(),@user,@path,@json)
-            """, ("@oid", objectId), ("@kind", kind), ("@user", Environment.UserName),
-            ("@path", file), ("@json", payloadJson));
-        var id = SqlInteger.RequireInt64(insert.ExecuteScalar());
+        var (id, existing) = registration.Apply(conn, tx);
+        if (existing) return (id, expectedRevision);
         var rev = Bump(conn, tx);
-        // OUTPUT precedes triggers. Confirm one exact receipt, including its physical ID,
-        // after the last write in the same transaction.
-        if (FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId) != id)
-            throw new DBConcurrencyException("Не подтверждена точная запись экспорта.");
+        registration.RequireRegisteredExport(conn, tx, id);
         tx.Commit();
         return (id, rev);
+    }
+
+    // One prepared command for both kinds; caller owns admission, transaction and final proof.
+    internal sealed class ExportRegistration
+    {
+        private readonly long objectId;
+        private readonly string kind, file, payloadJson;
+        private readonly Guid operationId;
+        private readonly string? rememberSite;
+
+        internal ExportRegistration(long objectId, string kind, string file, string payloadJson,
+            Guid operationId, string? rememberSite)
+        {
+            if (kind is not ("list" or "order") || operationId == Guid.Empty)
+                throw new ArgumentException("Неизвестный тип экспорта или пустой идентификатор операции.");
+            if (kind == "list" && !File.Exists(file))
+                throw new IOException("Файл списка не создан; запись в историю запрещена.");
+            if (kind == "order" && !Directory.Exists(file))
+                throw new IOException("Папка приказов отсутствует; запись в историю запрещена.");
+            using var doc = JsonDocument.Parse(payloadJson);
+            if (kind == "order")
+            {
+                if (!doc.RootElement.TryGetProperty("Files", out var files) ||
+                    files.ValueKind != JsonValueKind.Array || files.GetArrayLength() == 0)
+                    throw new ArgumentException("В документе приказов отсутствует перечень файлов.");
+                foreach (var name in files.EnumerateArray())
+                {
+                    var generated = name.GetString();
+                    if (string.IsNullOrWhiteSpace(generated) || !File.Exists(generated) ||
+                        !string.Equals(Path.GetExtension(generated), ".docx", StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("Не все Word-файлы созданы; журнал приказов не изменён.");
+                }
+            }
+            if (!doc.RootElement.TryGetProperty("OperationId", out var op) ||
+                !Guid.TryParse(op.GetString(), out var parsed) || parsed != operationId)
+                throw new ArgumentException("Операция не соответствует неизменяемому snapshot.");
+            (this.objectId, this.kind, this.file, this.payloadJson, this.operationId, this.rememberSite)
+                = (objectId, kind, file, payloadJson, operationId, rememberSite);
+        }
+
+        internal (long Id, bool Existing) Apply(SqlConnection conn, SqlTransaction tx)
+        {
+            CheckObject(conn, tx, objectId);
+            var existingId = FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId);
+            if (existingId.HasValue)
+                return (existingId.Value, true);
+            if (kind == "order" && !string.IsNullOrWhiteSpace(rememberSite))
+            {
+                var siteName = PeopleRules.Clean(rememberSite);
+                if (siteName.Length > 4000)
+                    throw new ArgumentException("Полное название стройки слишком длинное.");
+                Execute(conn, tx, """
+                    UPDATE dbo.objects SET site_full=@site
+                    WHERE id=@id AND NULLIF(LTRIM(RTRIM(site_full)),N'') IS NULL
+                    """, ("@site", siteName), ("@id", objectId));
+            }
+            using var insert = Command(conn, tx, """
+                DECLARE @made TABLE(id bigint NOT NULL);
+                INSERT dbo.access_lists(object_id,kind,created_at,[user],[file],[data])
+                OUTPUT INSERTED.id INTO @made(id)
+                VALUES(@oid,@kind,SYSUTCDATETIME(),@user,@path,@json);
+                SET @id = (SELECT id FROM @made);
+                """, ("@oid", objectId), ("@kind", kind), ("@user", Environment.UserName),
+                ("@path", file), ("@json", payloadJson));
+            var id = insert.Parameters.Add("@id", SqlDbType.BigInt);
+            id.Direction = ParameterDirection.Output;
+            insert.ExecuteNonQuery();
+            return (SqlInteger.RequireInt64(id.Value), false);
+        }
+
+        // OUTPUT is pre-trigger. Recheck the immutable receipt and generated identity after the caller's last DML.
+        internal void RequireRegisteredExport(SqlConnection conn, SqlTransaction tx, long id) =>
+            FindExportReceipt(conn, tx, objectId, kind, file, payloadJson, operationId, expectedId: id);
     }
 
     public bool WasRegistered(long objectId, string kind, string file, string payloadJson, Guid operationId) =>

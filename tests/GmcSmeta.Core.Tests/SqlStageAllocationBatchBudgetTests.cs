@@ -9,6 +9,31 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlStageAllocationBatchBudgetTests
 {
     [Fact]
+    public void InlineReceiptRunsAfterMoneyDmlAndBeforeProofIncludingInverse()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlStageAllocationCommand.cs")))
+            root = root.Parent;
+        var db = Path.Combine(root!.FullName, "src/GmcSmeta.Core/Db");
+        var cmd = File.ReadAllText(Path.Combine(db, "SqlStageAllocationCommand.cs"));
+        var executor = File.ReadAllText(Path.Combine(db, "SqlWriteExecutor.cs"));
+        Assert.Contains("RequiresInlineTerminalProof: true", executor[..executor.IndexOf("var receipt = adapter.Apply(", StringComparison.Ordinal)]);
+        Assert.Contains("inlineTerminal: RequiresInlineTerminalProof", cmd);
+        var apply = cmd[cmd.IndexOf("var moneyPlans = SqlServerStages.ApplyScopedAllocations", StringComparison.Ordinal)..];
+        Assert.Contains("recordInlineReceipt", apply[..apply.IndexOf("var after = Read(", StringComparison.Ordinal)]);
+        Assert.Contains("RequireCreatedIdentity(createdPhysicalIds, input.StageId, node.Id, next.Id)", apply);
+        var scoped = File.ReadAllText(Path.Combine(db, "SqlServerStages.ScopedAllocation.cs"));
+        Assert.Contains("afterFinalWrite: afterFinalWrite", scoped);
+        var stages = File.ReadAllText(Path.Combine(db, "SqlServerStages.cs"));
+        var refresh = stages[stages.IndexOf("private static void RefreshAllocationMoneyAndRest", StringComparison.Ordinal)..
+            stages.IndexOf("private static int SyncRestCore", StringComparison.Ordinal)];
+        var forward = refresh.IndexOf("afterRestMoney: afterFinalWrite", StringComparison.Ordinal);
+        var noRest = refresh.IndexOf("else afterFinalWrite?.Invoke()", StringComparison.Ordinal);
+        var verify = refresh.IndexOf("VerifyRefreshedStageMoney(", StringComparison.Ordinal);
+        Assert.True(forward >= 0 && noRest > forward && verify > noRest);
+    }
+
+    [Fact]
     public void RemovalProofRequiresExactSingleResult()
     {
         static DataTable Proof(string name = "gmc_stage_proof", Type? type = null, params object[] values)

@@ -94,10 +94,10 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     }
 
     internal static Task<Original> CaptureOwnedEntryAsync(string cs, string nonce,
-        SqlServerTrash.TrashEntry displayed, Guid epoch, CancellationToken token = default) =>
+        SqlServerTrash.TrashEntry displayed, Guid epoch, CancellationToken token = default, SqlWriteFeedCursor? shown = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
-            if (SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct).ProtocolEpoch != epoch)
+            if (SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, shown).ProtocolEpoch != epoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
             using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, displayed.Id, token: ct, allowObject: true);
             if (!SqlServerTrash.SameTrashMetadata(record.Entry, displayed))

@@ -44,7 +44,7 @@ public partial class ProcurementPane
     }
 
     private bool CanPollScopedBuy() =>
-        _scopedBuyNonce is not null && IsLoaded && IsVisible && IsEnabled &&
+        !_preparingSparseBuy && _scopedBuyNonce is not null && IsLoaded && IsVisible && IsEnabled &&
         Window.GetWindow(this) is { IsActive: true } &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
         System.Windows.Input.Mouse.LeftButton == System.Windows.Input.MouseButtonState.Released &&
@@ -101,7 +101,7 @@ public partial class ProcurementPane
                 // Incompatible local structure: fetch a full snapshot on the
                 // worker while editing remains available. Do not retry the same delta.
                 var full = await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
-                    _connectionString, _scopedBuyNonce!, _contractId, token, displayed: refresh.Snapshot.Cursor);
+                    _connectionString, _scopedBuyNonce!, _contractId, token, displayed: refresh.Snapshot.Cursor, historyBasis: basis.Cursor, reviewedRows: basis.ReviewedRows);
                 if (!CanPublish()) return;
                 RequireBuyLaunchContinuation(full.Cursor);
                 if (!full.Cursor.IsCompletedContinuationOf(refresh.Snapshot.Cursor))
@@ -203,7 +203,7 @@ public partial class ProcurementPane
     private async Task<bool> ReloadAsync(bool preserveStatus = false, bool allowUnchanged = false,
         bool requiredReadback = true, SqlServerProcurement.ScopedBuyRefresh? prefetched = null,
         List<ProcurementPreviewRow>? preparedRows = null,
-        List<(int Index, ProcurementPreviewRow Row)>? preparedReplacements = null)
+        List<(int Index, ProcurementPreviewRow Row)>? preparedReplacements = null, Func<bool,bool>? reviewGuard = null)
     {
         if (!BuyReadAdmissionCurrent || !IsLoaded || _pendingScopedBuy is { Result: null }) return false;
         if (_scopedBuyNonce is not null && _applyingBuySnapshot) return false;
@@ -230,6 +230,7 @@ public partial class ProcurementPane
         }
         if (prefetched is null) _scopedBuyPollCancellation?.Cancel();
         var pending = _pendingScopedBuy;
+        var reviewedRows = pending?.ReviewedRows ?? _lastBuyEditScope;
         if (!requiredReadback && !IsVisible)
         {
             _needsReloadAfterAttach = true;
@@ -269,12 +270,13 @@ public partial class ProcurementPane
             (_scopedBuyNonce is null || !token.IsCancellationRequested && generation == _reloadGeneration &&
                 attachment == _attachmentGeneration && IsLoaded && (requiredReadback || IsVisible) &&
                 ReferenceEquals(pending, _pendingScopedBuy) && RecoveryVisitCurrent());
-        bool CanPublishScopedReload() => ScopedReloadVisitCurrent() &&
+        bool CanPublishScopedReload() => ScopedReloadVisitCurrent() && reviewGuard?.Invoke(false) != false &&
             (_scopedBuyNonce is null || ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
                 ReferenceEquals(fullCursor, _scopedBuyFullCursor));
         _revision = "";
         _historyRevision = "";
         _scopedBuySnapshot = null;
+        if (reviewGuard is not null) _lastBuyEditScope = null; // interrupted explicit rebind must not re-arm an earlier scope
         if (_scopedBuyNonce is not null) UpdateScopedBuyGrid();
         _buySnapshotMayReuse = false;
         UpdateHistoryButtons();
@@ -297,7 +299,7 @@ public partial class ProcurementPane
                         : pending is { Command.Adapter: SqlServerProcurement.OwnedLinkedNoteCreate linked, Result: { } linkedResult }
                             ? await SqlServerProcurement.ReadOwnedLinkedNoteCreationAsync(_connectionString, nonce, _contractId, linked,
                                 linkedResult, token, displayed, fullCursor)
-                            : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed, historyBasis: fullCursor)
+                            : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed, historyBasis: fullCursor, reviewedRows: reviewedRows)
                 : null);
             if (!CanPublishScopedReload()) return false;
             if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
@@ -332,7 +334,7 @@ public partial class ProcurementPane
                 // A stale local row plan cannot accept even a valid server delta.
                 // Reuse the normal full publication path, without advancing cursor.
                 scoped = await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(
-                    _connectionString, _scopedBuyNonce!, _contractId, token, displayed: scoped!.Cursor);
+                    _connectionString, _scopedBuyNonce!, _contractId, token, displayed: scoped!.Cursor, historyBasis: fullCursor, reviewedRows: reviewedRows);
             }
             if (!CanPublishScopedReload()) return false;
             if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);
@@ -410,6 +412,7 @@ public partial class ProcurementPane
                 if (!CanPublishScopedReload()) return false;
                 ApplyProcurementFilters();
                 if (!CanPublishScopedReload()) return false;
+                if (reviewGuard?.Invoke(true) == false) return false;
                 _snapshotDay = accepted.Day;
                 _revision = accepted.Revision;
                 _buyWriteBaseline = accepted.WriteBaseline;
@@ -421,6 +424,7 @@ public partial class ProcurementPane
                     ClearScopedBuyHistory();
                 }
                 _scopedBuySnapshot = scoped;
+                _lastBuyEditScope = scoped?.ReviewedRows;
                 _scopedBuyFullCursor = _scopedBuyHistoryCursor = scoped?.Cursor;
             }
             finally { _applyingBuySnapshot = false; }

@@ -1139,7 +1139,8 @@ public static partial class SqlServerStages
 
     // All allocations and derived amounts/rest use the same caller transaction.
     private static void RefreshAllocationMoneyAndRest(SqlConnection conn, SqlTransaction tx,
-        long fullId, IEnumerable<long> stageIds, long? excludedRestId = null, bool verify = false, List<StageMoneyRefresh>? allocationPlans = null)
+        long fullId, IEnumerable<long> stageIds, long? excludedRestId = null, bool verify = false,
+        List<StageMoneyRefresh>? allocationPlans = null, Func<bool>? afterFinalWrite = null)
     {
         // Verify the exact plans only after every stage and remainder write.
         // Later DML (including trigger side effects) must not invalidate an
@@ -1148,7 +1149,8 @@ public static partial class SqlServerStages
         RefreshMoneyForStages(conn, tx, fullId, stageIds, verify, deferred);
         var rest = RestDoc(conn, tx, fullId);
         if (rest is long restId && restId != excludedRestId)
-            SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify, deferredMoney: deferred);
+            SyncRestCore(conn, tx, fullId, restId, verifyMoney: verify, afterRestMoney: afterFinalWrite, deferredMoney: deferred);
+        else afterFinalWrite?.Invoke();
         if (deferred is not null)
             foreach (var chunk in deferred.Chunk(250))
                 VerifyRefreshedStageMoney(conn, tx, fullId, chunk);

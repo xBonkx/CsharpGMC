@@ -115,10 +115,9 @@ internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
         // consume the same frozen values, not the live preview controls.
         (this.choices, var payload) = Freeze(choices);
         SqlServerExcelImport.ValidateInput(original.ObjectId, "", this.fileName, this.choices, default);
-        // The shared importer proves source rows once before any collapse.
-        // Another document's collapse triggers can rewrite a later document's
-        // metadata before its preimage is read. Keep multi-document area imports
-        // fenced until each move can prove its original staged metadata.
+        // Staged metadata and amounts are independent across sheets. Do not
+        // widen owned admission until cross-sheet external act/shipment links
+        // can also be excluded after the journal without broad table locks.
         if (this.choices.Length > 1 && this.choices.Any(c => c.M2Mode.Length != 0))
             throw new SqlWriteDependencyException("В S-01 выберите одну смету для импорта со свёрткой м².");
         var target = new SqlWriteTarget(SqlWriteEntity.Object, original.ObjectId, "excel_create_operation");

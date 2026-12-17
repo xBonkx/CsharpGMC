@@ -25,6 +25,7 @@ public partial class TrashWindow : Window
     private readonly Guid _scopedEpoch;
     private readonly Func<bool>? _scopedReadCurrent;
     private readonly SqlWriteFeedCursor? _scopedReadFloor;
+    private SqlWriteFeedCursor? _scopedDisplayedCursor;
     private bool ScopedReadCurrent => _scopedReadCurrent?.Invoke() ?? true;
     internal SqlStageRestoreCommand.Original? ScopedSelection { get; private set; }
     internal SqlTrashForgetCommand.Original? ScopedForgetSelection { get; private set; }
@@ -86,19 +87,24 @@ public partial class TrashWindow : Window
         var token = cancellation.Token;
         try
         {
+            var floor = _scopedDisplayedCursor ?? _scopedReadFloor;
             var snapshot = await Task.Run(async () =>
             {
-                var (entries, revision) = _scopedNonce is { } nonce
-                    ? (await SqlServerTrash.ReadOwnedStageEntriesAsync(_connectionString, nonce,
-                        _scopedFullId, _scopedEpoch, token, includeStandalone: true, displayed: _scopedReadFloor).ConfigureAwait(false), "")
-                    : SqlServerTrash.ReadSnapshot(_connectionString, token);
+                IReadOnlyList<SqlServerTrash.TrashEntry> entries;
+                var revision = "";
+                SqlWriteFeedCursor? cursor = null;
+                if (_scopedNonce is { } nonce)
+                    (entries, cursor) = await SqlServerTrash.ReadOwnedStageListAsync(_connectionString, nonce,
+                        _scopedFullId, _scopedEpoch, token, includeStandalone: true, displayed: floor).ConfigureAwait(false);
+                else
+                    (entries, revision) = SqlServerTrash.ReadSnapshot(_connectionString, token);
                 var rows = new List<Row>(entries.Count);
                 foreach (var entry in entries)
                 {
                     token.ThrowIfCancellationRequested();
                     rows.Add(new Row(entry));
                 }
-                return (Rows: rows, Revision: revision);
+                return (Rows: rows, Revision: revision, Cursor: cursor);
             }, token);
             if (token.IsCancellationRequested || !IsLoaded) return;
             if (_scopedNonce is null && !LegacyAdmissionCurrent) return;
@@ -117,6 +123,7 @@ public partial class TrashWindow : Window
             }
             if (!_commitUncertain && _canWrite && (_scopedNonce is not null || LegacyAdmissionCurrent))
             {
+                _scopedDisplayedCursor = snapshot.Cursor;
                 _revision = snapshot.Revision;
                 RestoreButton.IsEnabled = _scopedNonce is null && hasData;
                 ForgetButton.IsEnabled = _scopedNonce is null && hasData;
@@ -221,6 +228,7 @@ public partial class TrashWindow : Window
     private async Task SelectScopedStageAsync(string nonce, bool forget = false)
     {
         if (!_canWrite || !IsLoaded || !ScopedReadCurrent || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
+            _scopedDisplayedCursor is not { IsPartial: false } shown ||
             TrashGrid.SelectedItems.Count != 1 || TrashGrid.SelectedItem is not Row row ||
             (forget ? row.Entry.StageOf is not null : row.Entry.StageOf is long parent && _scopedFullId != 0 && parent != _scopedFullId)) return;
         using var cancellation = new CancellationTokenSource();
@@ -230,22 +238,25 @@ public partial class TrashWindow : Window
         TrashGrid.IsEnabled = false;
         EmptyText.Text = forget || row.Entry.StageOf is null ? "Проверка снимка корзины…" : "Проверка этапа и распределения…";
         EmptyText.Visibility = Visibility.Visible;
+        bool SameSelection() => !token.IsCancellationRequested && IsLoaded && ScopedReadCurrent &&
+            ReferenceEquals(TrashGrid.SelectedItem, row) && ReferenceEquals(_scopedDisplayedCursor, shown);
         var reload = false;
+        var accepted = false;
+        SqlStageRestoreCommand.Original? original = null;
+        SqlTrashForgetCommand.Original? discard = null;
+        SqlStandaloneTrashRestoreCommand.Original? standalone = null;
         try
         {
-            SqlStageRestoreCommand.Original? original = null;
-            SqlTrashForgetCommand.Original? discard = null;
-            SqlStandaloneTrashRestoreCommand.Original? standalone = null;
             if (forget)
                 discard = await SqlTrashForgetCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
-                    row.Entry, _scopedEpoch, token);
+                    row.Entry, _scopedEpoch, token, shown);
             else if (row.Entry.StageOf is null)
                 standalone = await SqlStandaloneTrashRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
-                    row.Entry, _scopedEpoch, token);
+                    row.Entry, _scopedEpoch, token, shown);
             else
                 original = await SqlStageRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
-                    row.Entry, row.Entry.StageOf!.Value, _scopedEpoch, token);
-            if (token.IsCancellationRequested || !IsLoaded || !ScopedReadCurrent || !ReferenceEquals(TrashGrid.SelectedItem, row)) return;
+                    row.Entry, row.Entry.StageOf!.Value, _scopedEpoch, token, shown);
+            if (!SameSelection()) return;
             var caption = forget ? "Удалить навсегда" : standalone is not null ? "Восстановление из корзины" : "Восстановление этапа";
             var details = forget
                 ? "Снимок будет удалён без возможности возврата. Связанные архивы и файлы проверяются на сервере."
@@ -259,13 +270,7 @@ public partial class TrashWindow : Window
                 details + " При изменении исходных данных операция будет отклонена.",
                 caption, MessageBoxButton.YesNo, forget ? MessageBoxImage.Warning : MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
-            if (!token.IsCancellationRequested && IsLoaded && ReferenceEquals(TrashGrid.SelectedItem, row))
-            {
-                if (!ScopedReadCurrent) return;
-                ScopedSelection = original;
-                ScopedForgetSelection = discard;
-                ScopedStandaloneSelection = standalone;
-            }
+            accepted = SameSelection();
         }
         catch (Exception ex)
         {
@@ -285,8 +290,13 @@ public partial class TrashWindow : Window
                 EmptyText.Visibility = Visibility.Collapsed;
             }
         }
-        if ((ScopedSelection is not null || ScopedForgetSelection is not null || ScopedStandaloneSelection is not null) &&
-            IsLoaded && ScopedReadCurrent) DialogResult = true;
+        if (accepted && SameSelection())
+        {
+            ScopedSelection = original;
+            ScopedForgetSelection = discard;
+            ScopedStandaloneSelection = standalone;
+            DialogResult = true;
+        }
         else if (reload && IsLoaded) await SafeReloadAsync();
     }
 

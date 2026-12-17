@@ -32,8 +32,11 @@ public partial class MainWindow
         if (route is null || !DocumentFileRouteCurrent(route)) return;
         if (route.Nonce is { } nonce)
         {
-            if (!_objects.Any(current => Equals(current, target))) return;
-            AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId, route.Cursor);
+            var pageAtOpen = PageHost.Content;
+            SqlWriteFeedCursor? LiveFloor() => DocumentFileRouteCurrent(route) && ReferenceEquals(pageAtOpen, PageHost.Content) &&
+                _objects.Any(current => Equals(current, target)) ? ScopedShellCursor : null;
+            if (LiveFloor() is null) return;
+            AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId, route.Cursor, LiveFloor);
             return;
         }
         if (!SqlWritesEnabled) return;

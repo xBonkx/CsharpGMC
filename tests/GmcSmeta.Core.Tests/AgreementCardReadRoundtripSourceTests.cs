@@ -12,6 +12,27 @@ public sealed class AgreementCardReadRoundtripSourceTests
     }
 
     [Fact]
+    public void OrdinaryLegalPickerReadsUseAcceptedAndLiveShellFloorBeforeAndAfterSql()
+    {
+        var shell = Source("MainWindow.AgreementCard.cs", "GmcSmeta.App");
+        var card = Source("AgreementCardView.xaml.cs", "GmcSmeta.App");
+        Assert.Contains("DocumentFileRouteCurrent(route) && ReferenceEquals(pageAtOpen, PageHost.Content)", shell);
+        Assert.Contains("_objects.Any(current => Equals(current, target)) ? ScopedShellCursor : null", shell);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(_lastPublishedCardCursor ?? _scopedLaunchCursor, live)", card);
+        Assert.Contains("snapshot.ScopedCursor", card);
+        Assert.Contains("candidate.IsCompletedContinuationOf(live)", card);
+        Assert.Contains("Equals(LegalSelector.SelectedValue, expectedSelection)", card);
+        Assert.Contains("if (published && snapshot.ScopedCursor is { } accepted) _lastPublishedCardCursor = accepted;", card);
+        var cleanup = card[card.IndexOf("if (!published)", StringComparison.Ordinal)..card.IndexOf("private bool CanEditOwnedSubject", StringComparison.Ordinal)];
+        Assert.Contains("Fields.IsEnabled = SaveButton.IsEnabled = false;", cleanup);
+        Assert.Contains("if (!bindingStarted && prior?.ScopedCursor is { } priorCursor", cleanup);
+        Assert.Contains("(legalId is null || legalId == prior.SelectedLegal?.Id)", cleanup);
+        Assert.Contains("Equals(LegalSelector.SelectedValue, prior.SelectedLegal?.Id)", cleanup);
+        Assert.Contains("priorCursor.IsCompletedContinuationOf(_scopedShellFloor?.Invoke())", cleanup);
+        Assert.DoesNotContain("IsEnabled = true", cleanup);
+    }
+
+    [Fact]
     public void ClosedModalCancelsOnlyOrdinaryScopedCardReads()
     {
         var card = Source("AgreementCardView.xaml.cs", "GmcSmeta.App");
@@ -24,7 +45,7 @@ public sealed class AgreementCardReadRoundtripSourceTests
         var load = card[card.IndexOf("private async Task<bool> LoadCard", StringComparison.Ordinal)..];
         Assert.True(load.IndexOf("try", StringComparison.Ordinal) < load.IndexOf("Fields.IsEnabled = SaveButton.IsEnabled = false;", StringComparison.Ordinal));
         Assert.Contains("_scopedNonce is not null && validateReadback is null && readScopedCard is null", card);
-        Assert.Contains("token: readToken, displayed: _scopedLaunchCursor", card);
+        Assert.Contains("token: readToken, displayed: readFloor", card);
         Assert.Contains("!readToken.IsCancellationRequested && CardVisitCurrent(visit)", card);
         Assert.Contains("catch (OperationCanceledException) when (readToken.IsCancellationRequested)", card);
         Assert.Contains("_ordinaryScopedCardRead = null;", card);
@@ -61,7 +82,8 @@ public sealed class AgreementCardReadRoundtripSourceTests
             "if (!Current()) return false;",
             "Fields.IsEnabled = true;",
             "if (!Current()) return false;",
-            "SaveButton.IsEnabled = LegacyCardCurrent()",
+            "SaveButton.IsEnabled = !snapshot.RequiresLegalSelection &&",
+            "(LegacyCardCurrent() || CanEditOwnedSubject(snapshot));",
             "if (!Current()) return false;",
             "published = Current();",
             "if (!published)",

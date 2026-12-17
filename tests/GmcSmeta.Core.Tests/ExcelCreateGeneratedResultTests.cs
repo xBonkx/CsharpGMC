@@ -46,6 +46,37 @@ public sealed class ExcelCreateGeneratedResultTests
     }
 
     [Fact]
+    public void AreaSummaryRejectsChangedSourceTotalsIncludingNullBecomingZero()
+    {
+        var row = new AreaCollapsePlan.Position(91, 13, "П1", "Воздуховод 200x100", "м",
+            2m, 12.30m, null, null, 0, "{}", false, false, false);
+        var grouped = Assert.Single(AreaCollapsePlan.Build([row], true).Groups);
+        var source = new Dictionary<long, AreaCollapsePlan.Position> { [row.Id] = row };
+        var original = new AreaCollapsePlan.SummaryValues(1.2m, 20.5m, null);
+        SqlExcelAreaWitness.VerifySummary(grouped, source, original);
+        foreach (var changed in new[] { original with { Qty = 0.6m }, original with { Price = 20.49m },
+                     original with { PurchasePrice = 0m } })
+            Assert.Throws<System.Data.DBConcurrencyException>(() =>
+                SqlExcelAreaWitness.VerifySummary(grouped, source, changed));
+    }
+
+    [Fact]
+    public void SummaryOrderUsesSheetLocalKitAndMovedOrdersAndLowestMatchingSyntheticId()
+    {
+        var orders = new SqlExcelAreaWitness.Orders();
+        orders.AddSection(21, 0, 7, false); // a kit child is last
+        orders.AddSection(33, 1, 0, true);
+        orders.AddSection(31, 2, -1, true);
+        Assert.Equal(31L, orders.AllSystem);
+        Assert.Equal(2, orders.HighestSection);
+        Assert.Equal(8, orders.NextSummary(21));
+        Assert.Equal(0, orders.NextSummary(31));
+        orders.Moved(31, 12); orders.Moved(31, 2);
+        Assert.Equal(13, orders.NextSummary(31));
+        Assert.Equal(9, orders.NextSummary(21));
+    }
+
+    [Fact]
     public void LastWpfSetterIsFollowedByStableOwnerAndCursorFenceBeforeFifo()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

@@ -4,6 +4,29 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class TrashReadLifecycleTests
 {
+    [Theory]
+    [InlineData("SqlStageRestoreCommand", "row.Entry, row.Entry.StageOf!.Value")]
+    [InlineData("SqlStandaloneTrashRestoreCommand", "row.Entry")]
+    [InlineData("SqlTrashForgetCommand", "row.Entry")]
+    public void ActualShownCursorFeedsEverySelectionSnapshot(string command, string entry)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "TrashWindow.xaml.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "TrashWindow.xaml.cs"));
+        var db = Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db");
+        var list = File.ReadAllText(Path.Combine(db, "SqlServerTrashRestore.cs"));
+        var reader = File.ReadAllText(Path.Combine(db, command + ".cs"));
+        Assert.Contains("return (List(conn, ct, tx, fullId, includeStandalone), cursor);", list);
+        Assert.Contains("_scopedDisplayedCursor = snapshot.Cursor;", app);
+        Assert.Contains("_scopedDisplayedCursor is not { IsPartial: false } shown", app);
+        Assert.Contains(command + ".CaptureOwnedEntryAsync(_connectionString, nonce,\n                    " +
+            entry + ", _scopedEpoch, token, shown)", app);
+        Assert.Contains("SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, shown)", reader);
+        Assert.Contains("ReferenceEquals(_scopedDisplayedCursor, shown)", app);
+    }
+
     [Fact]
     public void CancelledSnapshotDoesNotOpenSql()
     {
@@ -35,22 +58,32 @@ public sealed class TrashReadLifecycleTests
 
         var reload = dialog[dialog.IndexOf("private async Task SafeReloadAsync()", StringComparison.Ordinal)..
             dialog.IndexOf("private long? CurrentId()", StringComparison.Ordinal)];
-        Assert.Contains("includeStandalone: true, displayed: _scopedReadFloor", reload);
+        Assert.Contains("var floor = _scopedDisplayedCursor ?? _scopedReadFloor;", reload);
+        Assert.Contains("includeStandalone: true, displayed: floor", reload);
         Assert.Contains("if (!ScopedReadCurrent) return;\n            TrashGrid.ItemsSource", reload);
         Assert.Contains("if (hasData) TrashGrid.SelectedIndex = 0;\n            if (!ScopedReadCurrent)", reload);
         Assert.Contains("var ready = _canWrite && IsLoaded && ScopedReadCurrent", reload);
         var selection = dialog[dialog.IndexOf("private async Task SelectScopedStageAsync", StringComparison.Ordinal)..
             dialog.IndexOf("private async Task ForgetAsync", StringComparison.Ordinal)];
         Assert.Contains("!ScopedReadCurrent || _loadCancellation is not null", selection);
-        Assert.Contains("!ScopedReadCurrent || !ReferenceEquals(TrashGrid.SelectedItem, row)", selection);
-        Assert.Contains("if (!ScopedReadCurrent) return;\n                ScopedSelection = original;", selection);
+        Assert.Contains("IsLoaded && ScopedReadCurrent &&\n            ReferenceEquals(TrashGrid.SelectedItem, row)", selection);
+        var cleanup = selection.IndexOf("finally", StringComparison.Ordinal);
+        var handoff = selection.IndexOf("if (accepted && SameSelection())", StringComparison.Ordinal);
+        Assert.True(cleanup >= 0 && handoff > cleanup);
+        Assert.Contains("var accepted = false;", selection[..cleanup]);
+        Assert.Contains("accepted = SameSelection();", selection[..cleanup]);
+        Assert.DoesNotContain("ScopedSelection = original;", selection[..handoff]);
+        Assert.DoesNotContain("ScopedForgetSelection = discard;", selection[..handoff]);
+        Assert.DoesNotContain("ScopedStandaloneSelection = standalone;", selection[..handoff]);
+        Assert.DoesNotContain("await ", selection[handoff..selection.IndexOf("DialogResult = true;", StringComparison.Ordinal)]);
 
         var core = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerTrashRestore.cs"));
-        var scopedList = core[core.IndexOf("internal static Task<IReadOnlyList<TrashEntry>> ReadOwnedStageEntriesAsync", StringComparison.Ordinal)..
+        var scopedList = core[core.IndexOf("internal static async Task<IReadOnlyList<TrashEntry>> ReadOwnedStageEntriesAsync", StringComparison.Ordinal)..
             core.IndexOf("private static IReadOnlyList<TrashEntry> List", StringComparison.Ordinal)];
         Assert.Contains("RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>", scopedList);
-        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed).ProtocolEpoch != epoch", scopedList);
-        Assert.Contains("return List(conn, ct, tx, fullId, includeStandalone);", scopedList);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed);", scopedList);
+        Assert.Contains("if (cursor.ProtocolEpoch != epoch)", scopedList);
+        Assert.Contains("return (List(conn, ct, tx, fullId, includeStandalone), cursor);", scopedList);
     }
 
     [Fact]
@@ -123,7 +156,7 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("SqlServerTrash.Restore(_connectionString, id, revision)", source);
         Assert.Contains("SqlServerTrash.Forget(_connectionString, id, revision)", source);
         Assert.Contains("BlockUncertainCommit()", source);
-        Assert.Contains("ReadOwnedStageEntriesAsync", source);
+        Assert.Contains("ReadOwnedStageListAsync", source);
         Assert.Contains("await SelectScopedStageAsync(nonce);", source);
         Assert.Contains("await SelectScopedStageAsync(nonce, forget: true);", source);
         Assert.Contains("return; // no legacy fallback", source);
@@ -131,7 +164,7 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("SqlStageRestoreCommand.CaptureOwnedEntryAsync", source);
         Assert.Contains("ScopedSelection = original;", source);
         Assert.Contains("SqlStandaloneTrashRestoreCommand.CaptureOwnedEntryAsync", source);
-        Assert.Contains("IsLoaded && ScopedReadCurrent) DialogResult = true;", source);
+        Assert.Contains("if (accepted && SameSelection())", source);
         var main = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.xaml.cs"));
         Assert.Contains("PageHost.Content is EstimateView { ScopedNonce: not null } scoped", main);
         Assert.Contains("new TrashWindow(connection, LegacyTrashCurrent)", main);
