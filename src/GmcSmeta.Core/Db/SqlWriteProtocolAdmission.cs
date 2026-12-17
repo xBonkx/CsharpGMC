@@ -161,9 +161,12 @@ internal static class SqlWriteProtocolAdmission
     // and transport selection. A fixture kind never falls back to schema28.
     private static readonly Dictionary<string, Func<ISqlWriteAdapter, string?>> Fixture32 = new(StringComparer.Ordinal)
     {
-        { SqlSchema32NoteCommand.CommandKind, adapter => (adapter as SqlSchema32NoteCommand)?.Nonce },
+        { SqlSchema32NoteCommand.CommandKind, adapter => adapter switch
+            { SqlSchema32NoteCommand note => note.Nonce,
+              SqlEstimateIdentityCommand identity when identity.Kind == SqlSchema32NoteCommand.CommandKind => identity.Nonce, _ => null } },
         { SqlPurchasePriceKeyCommand.FixtureKind, adapter => adapter switch
-            { SqlPurchasePriceKeyCommand number => number.FixtureNonce, SqlFinancialGraphCommand financial => financial.FixtureNonce, _ => null } },
+            { SqlPurchasePriceKeyCommand number => number.FixtureNonce, SqlFinancialGraphCommand financial => financial.FixtureNonce,
+              SqlEstimateIdentityCommand identity when identity.Kind == SqlPurchasePriceKeyCommand.FixtureKind => identity.Nonce, _ => null } },
         { SqlProcurementFieldCommand.FixtureKind, adapter => (adapter as SqlProcurementFieldCommand)?.FixtureNonce },
         { SqlServerProcurement.OwnedExtraDelete.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedExtraDelete)?.FixtureNonce },
         { SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedLinkedNoteCreate)?.FixtureNonce },

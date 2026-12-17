@@ -23,7 +23,7 @@ public partial class EstimateView
     // original (or the legacy owner) if the scoped projection changes.
     private sealed record ScopedAreaEdit(EditableEstimateRow Row, DataGridColumn Column, TextBox? Editor,
         string Nonce, string Connection, int Contract, Guid Session, SqlWriteFeedCursor? Cursor,
-        SqlScopedNumericCell? Original, long Visit);
+        object? Original, long Visit);
     private ScopedAreaEdit? _scopedAreaEdit;
 
     // Text clearing uses the original shown at editor entry, including SQL
@@ -32,19 +32,31 @@ public partial class EstimateView
     // a still-open editor to overwrite it.
     private sealed record ScopedTextEdit(EditableEstimateRow Row, DataGridColumn Column, TextBox Editor,
         string Nonce, string Connection, int Contract, Guid Session, SqlWriteFeedCursor Cursor,
-        SqlNoteWriteBaseline Original, string InitialInput, bool PreserveUntouched);
+        object Original, string InitialInput, bool PreserveUntouched);
     private ScopedTextEdit? _scopedTextEdit;
     private bool _scopedTextEditStarted;
 
     private static bool IsEstimateTextField(string? field) => field is "note" or "basis" or "name" or "unit";
 
-    private SqlNoteWriteBaseline? DisplayedTextOriginal(long id, string field)
+    private object? DisplayedTextOriginal(long id, string field)
     {
+        if (field is "name" or "unit") return _scopedEstimateIdentity;
         if (_scopedCellBurst?.Text.GetValueOrDefault((id, field)) is { } own) return own;
         if (_scopedCells is not { } cells) return null;
         return field == "note" ? cells.Notes.GetValueOrDefault(id) :
             cells.AdditionalText.GetValueOrDefault((id, field));
     }
+
+    private object? DisplayedAreaOriginal(long id) =>
+        _scopedEstimateIdentity is { } identity && identity.Supports(id, "area_manual")
+            ? identity.Rows[id] : _scopedCells?.Numbers.GetValueOrDefault((id, "area_manual"));
+
+    private static string AreaOriginalText(object original) => original switch
+    {
+        SqlEstimateIdentityOriginal.Row row => SqlScopedNumericCell.DisplayEvidence(row.Manual, null),
+        SqlScopedNumericCell cell => cell.InputText,
+        _ => throw new InvalidOperationException("Missing native area original.")
+    };
 
     private void BeginScopedTextEdit(DataGridPreparingCellForEditEventArgs e)
     {
@@ -137,16 +149,14 @@ public partial class EstimateView
         if (_scopedReadNonce is { } areaNonce && Field(e.Column) == "area_manual" &&
             e.Row.Item is EditableEstimateRow { IsPendingInsert: false } areaRow)
         {
-            SqlScopedNumericCell? areaOriginal = null;
-            if (_scopedCells is { } areaCells)
-                areaCells.Numbers.TryGetValue((areaRow.Id, "area_manual"), out areaOriginal);
+            var areaOriginal = DisplayedAreaOriginal(areaRow.Id);
             var areaEditor = FindTextBox(e.EditingElement);
             _scopedAreaEdit = new(areaRow, e.Column, areaEditor, areaNonce, _sqlConnectionString,
                 _contractId, _scopedSession, _scopedCursor, areaOriginal, _scopedEstimateVisit);
             if (areaOriginal is not null)
             {
-                areaRow.AreaUnitEditText = areaOriginal.InputText;
-                areaEditor?.SetCurrentValue(TextBox.TextProperty, areaOriginal.InputText);
+                areaRow.AreaUnitEditText = AreaOriginalText(areaOriginal);
+                areaEditor?.SetCurrentValue(TextBox.TextProperty, AreaOriginalText(areaOriginal));
             }
         }
         // Every editable cell, including the Name/Price template columns,
@@ -204,9 +214,7 @@ public partial class EstimateView
               pinned.Contract != _contractId || pinned.Session != _scopedSession ||
               pinned.Cursor is not { IsPartial: false } || !ReferenceEquals(pinned.Cursor, _scopedCursor) ||
               pinned.Original is null ||
-              _scopedCells is not { } currentArea ||
-              !currentArea.Numbers.TryGetValue((row.Id, field), out var currentOriginal) ||
-              !ReferenceEquals(pinned.Original, currentOriginal));
+              !ReferenceEquals(pinned.Original, DisplayedAreaOriginal(row.Id)));
         if ((_scopedAreaEdit is not null || (_scopedReadNonce is not null && field == "area_manual" &&
                 row is { IsPendingInsert: false } && !_inlineStageColumns.Contains(e.Column))) && !AreaCommitCurrent())
         {
@@ -216,6 +224,14 @@ public partial class EstimateView
         }
         if (row is null || row.IsSystem) return;
         var formulaCommit = _scopedFormulaEdit;
+        var textCommit = _scopedTextEdit;
+        bool TextCommitCurrent() => textCommit is null ||
+            (ReferenceEquals(textCommit, _scopedTextEdit) && ReferenceEquals(textCommit.Editor, editor) &&
+             ReferenceEquals(textCommit.Row, row) && ReferenceEquals(textCommit.Column, e.Column) &&
+             textCommit.Nonce == _scopedReadNonce && textCommit.Session == _scopedSession &&
+             textCommit.Connection == _sqlConnectionString && textCommit.Contract == _contractId &&
+             ReferenceEquals(textCommit.Cursor, _scopedCursor) && field is not null &&
+             ReferenceEquals(textCommit.Original, DisplayedTextOriginal(row.Id, field)));
         bool FormulaCommitCurrent() => formulaCommit is null ||
             (ReferenceEquals(formulaCommit, _scopedFormulaEdit) &&
              formulaCommit.Nonce == _scopedReadNonce && formulaCommit.Connection == _sqlConnectionString &&
@@ -262,7 +278,7 @@ public partial class EstimateView
             // No mutation or history for an untouched native override. In
             // particular an old FLOAT need not round-trip through NumberText.
             if (field == "area_manual" && _scopedAreaEdit is { Original: { } areaOriginal } &&
-                string.Equals(input, areaOriginal.InputText, StringComparison.Ordinal))
+                string.Equals(input, AreaOriginalText(areaOriginal), StringComparison.Ordinal))
             {
                 _scopedAreaEdit = null;
                 return;
@@ -286,7 +302,9 @@ public partial class EstimateView
                 e.Cancel = !TrySubmitScopedCell(row, field, input, AreaClearOwnerCurrent) || areaClearRefused;
             }
             else
-                e.Cancel = !TrySubmitScopedCell(row, field, input);
+                e.Cancel = !TrySubmitScopedCell(row, field, input,
+                    CanEditIdentityCell(row, field) ? () => TextCommitCurrent() && FormulaCommitCurrent() &&
+                        (field != "area_manual" || AreaCommitCurrent()) : null);
             // The writer already admitted this intent. Reentrant UI updates
             // may replace the editor; do not touch the new edit or retry.
             if (!e.Cancel && scopedFormulaInput is not null)

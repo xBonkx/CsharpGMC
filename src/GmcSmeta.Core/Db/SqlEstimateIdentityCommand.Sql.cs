@@ -1,0 +1,273 @@
+using System.Buffers.Binary;
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+using Row = GmcSmeta.Core.Db.SqlEstimateIdentityOriginal.Row;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlEstimateIdentityCommand
+{
+    private int HeaderBytes => SqlWriteGeneratedIds.PayloadBytes(selected.Length);
+    private int ProofBytes => checked(HeaderBytes + selected.Length * 2 * sizeof(long));
+    internal sealed record CatalogDelta(long? Before, long? After);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        Require(intent);
+        using (var slot = new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql, conn, tx)) slot.ExecuteNonQuery();
+        var prior = previous is { } history ? ReadProof(conn, tx, history, default) : null;
+        var catalogKeys = new Dictionary<long, SqlWriteValue>();
+        var catalogs = selected.ToDictionary(id => id, id => prior is null
+            ? new CatalogDelta((long?)before[id].Catalog.Value, (long?)before[id].Catalog.Value)
+            : new CatalogDelta(prior[id].After, prior[id].Before));
+        RequireCurrent(conn, tx, before, catalogs.ToDictionary(p => p.Key, p => p.Value.Before), default);
+        RequireAreaProtection(conn, tx);
+        if (groupKey is not null) RequireGroup(conn, tx, terminal: false);
+        if (previous is not null)
+            Restore(conn, tx, catalogs);
+        else
+        {
+            var assigned = new Dictionary<long, long?>();
+            foreach (var id in selected)
+            {
+                if (OwnedFields(id).All(f => Value(before[id], f).Equals(Value(after[id], f)))) continue;
+                SqlServerDatabase.SaveResult saved;
+                if (field == "area_manual")
+                    saved = SqlServerDatabase.SaveSpecialCellCore(conn, tx, id, original.Owner.ContractId,
+                        field, "", after[id].Manual.Value is double m ? Convert.ToDecimal(m) : null, "", out _, out _,
+                        nativeManual: after[id].Manual.Value as double?, scoped: true);
+                else if (field == "qty")
+                {
+                    var input = after[id].Quantity.Value is double q ? q.ToString("R", System.Globalization.CultureInfo.InvariantCulture) : "";
+                    var error = SqlServerDatabase.ValidateCellInput(field, input, out var numeric, out var trimmed, out var number);
+                    if (error is not null) throw new SqlWriteDependencyException(error);
+                    saved = SqlServerDatabase.SaveCellCore(conn, tx, id, original.Owner.ContractId, field,
+                        input, numeric, trimmed, number, "", out _, scopedQuantity: (after[id].Quantity, Value(after[id], "formula_qty")));
+                }
+                else
+                {
+                    var input = after[id].Name.Value as string ?? "";
+                    if (field == "unit") input = after[id].Unit.Value as string ?? "";
+                    saved = SqlServerDatabase.SaveCellCore(conn, tx, id, original.Owner.ContractId, field,
+                        input, false, input, null, "", out _, assignedCatalogs: assigned, assignedCatalogKeys: catalogKeys);
+                }
+                if (!saved.Saved) throw new SqlWriteDependencyException(saved.Error ?? "Правка КП отклонена.");
+            }
+            foreach (var pair in assigned) catalogs[pair.Key] = catalogs[pair.Key] with { After = pair.Value };
+        }
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
+            { GeneratedIdentity = EncodeProof(catalogs) };
+        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+        RequireCurrent(conn, tx, after, catalogs.ToDictionary(p => p.Key, p => p.Value.After), default);
+        RequireAreaProtection(conn, tx);
+        if (groupKey is not null) RequireGroup(conn, tx, terminal: true);
+        RequireAssignments(conn, tx, catalogs, catalogKeys);
+        var proof = ReadProof(conn, tx, new(intent), default);
+        if (catalogs.Any(p => !proof.TryGetValue(p.Key, out var actual) || actual != p.Value))
+            throw new SqlWriteDependencyException("Изменена защищённая привязка каталога.");
+        return receipt;
+    }
+
+    private void RequireAreaProtection(SqlConnection conn, SqlTransaction tx)
+    {
+        foreach (var parent in summaryParents.Where(id => !before[id].Quantity.Equals(after[id].Quantity)).Order())
+            SqlServerDatabase.RequireAreaSummaryMutable(conn, tx, parent, original.Owner.ContractId, scoped: true);
+    }
+
+    private void RequireCurrent(SqlConnection conn, SqlTransaction tx, IReadOnlyDictionary<long, Row> expected,
+        IReadOnlyDictionary<long, long?> catalogs, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (SqlFinancialGraphOriginal.ReadIdentity(conn, tx, original.Owner.ContractId) != original.Owner)
+            throw new SqlWriteDependencyException("Изменился владелец редактируемого КП.");
+        var writing = tx.IsolationLevel == IsolationLevel.ReadCommitted;
+        var budget = new SqlFeedProjectionBudget();
+        foreach (var chunk in expected.Keys.Order().Chunk(128))
+        {
+            using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+            cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = original.Owner.ContractId;
+            var names = chunk.Select((id, i) =>
+            {
+                var name = "@id" + i;
+                cmd.Parameters.Add(name, SqlDbType.BigInt).Value = id;
+                return name;
+            });
+            cmd.CommandText = "SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp," +
+                "p.name,p.unit,p.catalog_item_id,p.qty,p.area_manual,p.extra_json,p.formulas," +
+                "(SELECT sy.contract_id FROM dbo.positions src JOIN dbo.systems sy ON sy.id=src.system_id WHERE src.id=p.stage_src) FROM dbo.positions p" +
+                (writing ? " WITH(UPDLOCK,HOLDLOCK,FORCESEEK)" : "") +
+                " JOIN dbo.systems targetSystem" + (writing ? " WITH(HOLDLOCK,FORCESEEK)" : "") +
+                " ON targetSystem.id=p.system_id WHERE targetSystem.contract_id=@owner AND p.id IN (" + string.Join(",", names) + ") ORDER BY p.id;";
+            using var cancellation = SqlReadCancellation.Register(cmd, token);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+            var index = 0;
+            while (reader.Read())
+            {
+                var actual = SqlEstimateIdentityOriginal.ReadRow(reader, budget);
+                if (index >= chunk.Length || actual.Id != chunk[index++]) throw new SqlWriteDependencyException("Изменён состав правки КП.");
+                var row = expected[actual.Id];
+                if (EvidenceFields(actual.Id).Any(f => !Value(actual, f).Equals(
+                        f == "catalog_item_id" && catalogs.TryGetValue(actual.Id, out var catalog)
+                            ? SqlWriteValue.From(catalog) : Value(row, f))))
+                    throw new SqlWriteDependencyException("Изменены исходные значения или зависимости правки КП.");
+            }
+            if (index != chunk.Length || reader.NextResult()) throw new SqlWriteDependencyException("Неполный состав правки КП.");
+        }
+        // Parent membership is a range, not just the previously known IDs.
+        // FORCESEEK refuses a missing usable index instead of taking a scan lock.
+        foreach (var parent in summaryParents.Order())
+        {
+            using var cmd = new SqlCommand("SELECT id FROM dbo.positions" +
+                (writing ? " WITH(HOLDLOCK,FORCESEEK)" : "") + " WHERE parent_id=@parent ORDER BY id;", conn, tx);
+            cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = parent;
+            using var cancellation = SqlReadCancellation.Register(cmd, token);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+            var ids = before.Values.Where(r => r.Parent == parent).Select(r => r.Id).Order().ToArray();
+            var index = 0;
+            while (reader.Read())
+                if (index >= ids.Length || SqlInteger.ReadInt64(reader, 0) != ids[index++])
+                    throw new SqlWriteDependencyException("Изменён состав сводной площади.");
+            if (index != ids.Length || reader.NextResult()) throw new SqlWriteDependencyException("Неполный состав сводной площади.");
+        }
+    }
+
+    private void RequireGroup(SqlConnection conn, SqlTransaction tx, bool terminal)
+    {
+        using var cmd = new SqlCommand("""
+            SELECT TOP(@limit) p.id,p.name,p.unit FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+            WHERE sy.contract_id=@owner AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0 ORDER BY p.id;
+            """, conn, tx);
+        cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = original.Owner.ContractId;
+        cmd.Parameters.Add("@limit", SqlDbType.Int).Value = EstimateDragPlan.MaxPositions + 1;
+        using var reader = cmd.ExecuteReader(); var ids = new List<long>(); var count = 0;
+        var budget = new SqlFeedProjectionBudget();
+        while (reader.Read())
+        {
+            if (++count > EstimateDragPlan.MaxPositions) throw new SqlWriteDependencyException("Группа КП слишком велика.");
+            budget.Charge(reader, 1); budget.Charge(reader, 2);
+            if (EstimateGroups.Key(reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)) == groupKey)
+                ids.Add(SqlInteger.ReadInt64(reader, 0));
+        }
+        var expected = terminal ? selected.Where(id =>
+            EstimateGroups.Key(after[id].Name.Value as string, after[id].Unit.Value as string) == groupKey) : selected;
+        if (!ids.SequenceEqual(expected) || reader.NextResult()) throw new SqlWriteDependencyException("Изменился состав группы КП.");
+    }
+
+    private void Restore(SqlConnection conn, SqlTransaction tx, IReadOnlyDictionary<long, CatalogDelta> catalogs)
+    {
+        foreach (var id in before.Keys.Order())
+        {
+            var changes = OwnedFields(id).Where(f => !Value(before[id], f).Equals(Value(after[id], f))).ToArray();
+            if (changes.Length == 0) continue;
+            using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+            var set = changes.Where(f => f != "formula_qty").Select(f =>
+            {
+                var parameter = f is "name" or "unit" ? cmd.Parameters.Add("@" + f, SqlDbType.NVarChar, f == "unit" ? 32 : -1)
+                    : cmd.Parameters.Add("@" + f, SqlDbType.Float);
+                parameter.Value = Value(after[id], f).Value ?? DBNull.Value;
+                return "[" + f + "]=@" + f;
+            }).ToList();
+            if (changes.Contains("formula_qty"))
+            {
+                using var read = new SqlCommand("SELECT formulas FROM dbo.positions WITH(UPDLOCK,HOLDLOCK,FORCESEEK) WHERE id=@id;", conn, tx);
+                read.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+                using var reader = read.ExecuteReader();
+                var budget = new SqlFeedProjectionBudget();
+                if (!reader.Read()) throw new SqlWriteDependencyException("Исчезла карта формул собственной отмены.");
+                budget.Charge(reader, 0);
+                var map = SqlWriteValue.From(reader.IsDBNull(0) ? null : reader.GetString(0));
+                if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous formula map.");
+                var patched = SqlFormulaKeyEvidence.Patch(map, "qty", Value(before[id], "formula_qty"), Value(after[id], "formula_qty"));
+                set.Add("formulas=@map");
+                cmd.Parameters.Add("@map", SqlDbType.NVarChar, -1).Value = patched.Value ?? DBNull.Value;
+            }
+            if (selectedIds.Contains(id) && field is ("name" or "unit"))
+            {
+                set.Add("catalog_item_id=@catalog");
+                cmd.Parameters.Add("@catalog", SqlDbType.BigInt).Value = (object?)catalogs[id].After ?? DBNull.Value;
+            }
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            cmd.CommandText = "UPDATE dbo.positions SET " + string.Join(",", set) + " WHERE id=@id;";
+            if (SqlDmlCount.Execute(cmd) != 1) throw new SqlWriteDependencyException("Исчезла строка собственной отмены.");
+        }
+        SqlServerDatabase.WriteFinancialRestoreAudit(conn, tx, original.Owner.ContractId, original.Owner.ObjectId,
+            Intent.Changes.Where(c => !c.Expected.Equals(c.Desired)).ToArray());
+    }
+
+    private void RequireAssignments(SqlConnection conn, SqlTransaction tx, IReadOnlyDictionary<long, CatalogDelta> catalogs,
+        IReadOnlyDictionary<long, SqlWriteValue> catalogKeys)
+    {
+        if (field is not ("name" or "unit") || previous is not null) return;
+        foreach (var id in selected.Where(id => !Value(before[id], field).Equals(Value(after[id], field))))
+        {
+            var row = after[id]; var name = row.Name.Value as string ?? ""; var unit = row.Unit.Value as string ?? "";
+            var catalog = catalogs[id].After;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                if (catalog is not null) throw new SqlWriteDependencyException("Пустому имени назначен каталог.");
+                continue;
+            }
+            if (catalog is null || !catalogKeys.ContainsKey(catalog.Value)) throw new SqlWriteDependencyException("Нет исходного ключа каталога.");
+        }
+        foreach (var pair in catalogKeys)
+        {
+            using var cmd = new SqlCommand("SELECT [key] FROM dbo.catalog_items WITH(HOLDLOCK,FORCESEEK) WHERE id=@id;", conn, tx);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = pair.Key;
+            using var reader = cmd.ExecuteReader(); var witness = new SqlNativeValueWitness();
+            // Legacy resolves by normalized key; the existing dictionary's
+            // spelling can differ from the current input and must survive.
+            if (!reader.Read() || !witness.Matches(reader, 0, pair.Value) || reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Не подтверждён назначенный ключ каталога.");
+        }
+    }
+
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(SqlConnection conn, SqlTransaction tx,
+        long contract, CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        if (contract != original.Owner.ContractId) return null;
+        var proof = ReadProof(conn, tx, new(Intent), token);
+        RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
+        return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
+    }
+
+    internal byte[] EncodeProof(IReadOnlyDictionary<long, CatalogDelta> catalogs)
+    {
+        var payload = new byte[ProofBytes];
+        SqlWriteGeneratedIds.Encode(Intent, Nonce, selected).CopyTo(payload, 0);
+        for (var i = 0; i < selected.Length; i++)
+        {
+            var delta = catalogs[selected[i]];
+            if (delta.Before is <= 0 || delta.After is <= 0) throw new InvalidDataException("Invalid catalog identity.");
+            BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(HeaderBytes + i * 16), delta.Before ?? 0);
+            BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(HeaderBytes + i * 16 + 8), delta.After ?? 0);
+        }
+        return payload;
+    }
+
+    internal IReadOnlyDictionary<long, CatalogDelta> DecodeProof(byte[] payload, SqlWriteGeneratedIds.RequestIdentity identity)
+    {
+        if (payload.Length != ProofBytes || !SqlWriteGeneratedIds.Decode(payload[..HeaderBytes], identity, Nonce, selected.Length).SequenceEqual(selected))
+            throw new InvalidDataException("Wrong estimate catalog artifact.");
+        long? Id(int offset)
+        {
+            var id = BinaryPrimitives.ReadInt64LittleEndian(payload.AsSpan(offset));
+            return id switch { < 0 => throw new InvalidDataException("Invalid catalog identity."), 0 => null, _ => id };
+        }
+        return selected.Select((id, i) => (id, delta: new CatalogDelta(Id(HeaderBytes + i * 16), Id(HeaderBytes + i * 16 + 8))))
+            .ToDictionary(p => p.id, p => p.delta);
+    }
+
+    private IReadOnlyDictionary<long, CatalogDelta> ReadProof(SqlConnection conn, SqlTransaction tx,
+        SqlWriteGeneratedIds.RequestIdentity identity, CancellationToken token)
+    {
+        using var cmd = new SqlCommand(SqlWriteGeneratedIds.ReadPayloadSql, conn, tx);
+        SqlWriteGeneratedIds.BindPayloadRead(cmd, identity, ProofBytes);
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var payload = SqlWriteGeneratedIds.DecodePayloadRow(reader, ProofBytes);
+        if (payload is null || reader.NextResult()) throw new InvalidDataException("Missing estimate catalog artifact.");
+        return DecodeProof(payload, identity);
+    }
+}

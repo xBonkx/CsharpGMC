@@ -124,7 +124,7 @@ public sealed class EstimateFormulaProjectionSourceTests
         var commit = code[code.IndexOf("private void EstimateGrid_CellEditEnding(", StringComparison.Ordinal)..
             code.IndexOf("private static string? Field(", StringComparison.Ordinal)];
         var resolve = commit.IndexOf("ResolveEstimateFormulaEdit(e,", StringComparison.Ordinal);
-        var submit = commit.IndexOf("e.Cancel = !TrySubmitScopedCell(row, field, input);", StringComparison.Ordinal);
+        var submit = commit.IndexOf("e.Cancel = !TrySubmitScopedCell(row, field, input,", StringComparison.Ordinal);
         var rewrite = commit.IndexOf("editor.SetCurrentValue(TextBox.TextProperty, scopedFormulaInput);", StringComparison.Ordinal);
         Assert.True(resolve >= 0 && submit > resolve && rewrite > submit);
         Assert.Contains("var formulaCommit = _scopedFormulaEdit;", commit[..resolve]);

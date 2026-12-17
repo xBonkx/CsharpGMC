@@ -82,7 +82,7 @@ public static class SqlWriteExecutor
         var estimateColorSelection = adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true } &&
             fixtureNonce is not null && intent.Changes.All(change => change.Target.Entity == SqlWriteEntity.Position &&
                 change.Target.Field == "cost_color");
-        var financialSelection = (adapter is SqlPurchasePriceKeyCommand { IsOwnedFinancialSelection: true } or SqlFinancialGraphCommand or
+        var financialSelection = (adapter is SqlPurchasePriceKeyCommand { IsOwnedFinancialSelection: true } or SqlFinancialGraphCommand or SqlEstimateIdentityCommand or
             SqlProcurementFieldCommand { IsOwnedLargeMaterialSupplier: true }) && fixtureNonce is not null;
         SqlWriteScopeLocks.RequireDomainBudget(domain, estimateColorSelection, financialSelection);
         var plan = domain.WithExecutorPrefix(intent.OperationId);
@@ -99,6 +99,8 @@ public static class SqlWriteExecutor
             if (prior.State != SqlWriteJournalState.NotRecorded)
                 return (prior, prior.State == SqlWriteJournalState.Recorded);
             adapter.Validate(conn, tx, intent);
+            if (adapter is SqlEstimateIdentityCommand identity)
+                return (SqlWriteJournalResult.Recorded(identity.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlFinancialGraphCommand financial)
                 return (SqlWriteJournalResult.Recorded(financial.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlSectionCreateCommand creation)

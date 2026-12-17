@@ -349,9 +349,12 @@ public static partial class SqlServerDatabase
     internal static SaveResult SaveCellCore(SqlConnection conn, SqlTransaction tx,
         long positionId, long? expectedContractId, string field, string input,
         bool numeric, string trimmed, decimal? value, string currentRev, out bool changed,
-        ICollection<long>? linkedPriceSources = null)
+        ICollection<long>? linkedPriceSources = null, IDictionary<long, long?>? assignedCatalogs = null,
+        (SqlWriteValue Value, SqlWriteValue Formula)? scopedQuantity = null,
+        IDictionary<long, SqlWriteValue>? assignedCatalogKeys = null)
     {
         changed = false;
+        if (scopedQuantity is not null && field != "qty") throw new ArgumentException("Quantity override requires qty.");
         using var read = new SqlCommand(
             "SELECT p.qty, p.price, p.purchase_price, p.formulas, c.locked, c.id, c.object_id, " +
             "       c.name, sy.name, p.name, p.unit, p.note, p.work_price, c.smr_mode, " +
@@ -408,6 +411,9 @@ public static partial class SqlServerDatabase
             if (formulaText is null) formulas.Remove(field);
             else formulas[field] = formulaText;
             newFormulas = formulas.ToJsonString(FormulaOptions);
+            if (scopedQuantity is { } quantity)
+                newFormulas = (string?)SqlFormulaKeyEvidence.Patch(SqlWriteValue.From(oldFormulas), "qty",
+                    SqlFormulaKeyEvidence.Read(SqlWriteValue.From(oldFormulas), "qty"), quantity.Formula).Value;
             if (oldNumber == value && JsonEquivalent(oldFormulas, newFormulas))
             {
                 return new SaveResult(true, null, currentRev);
@@ -428,7 +434,8 @@ public static partial class SqlServerDatabase
                 var key = Catalog.Key(newName, newUnit);
                 if (key.Length > 600)
                     return SaveResult.Fail("Слишком длинное название для справочника.", currentRev);
-                catalogId = ResolveCellCatalog(conn, tx, key, newName, newUnit);
+                catalogId = ResolveCellCatalog(conn, tx, key, newName, newUnit, owned: assignedCatalogs is not null,
+                    resolvedKeys: assignedCatalogKeys);
             }
         }
 
@@ -442,8 +449,9 @@ public static partial class SqlServerDatabase
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
             if (numeric)
             {
-                update.Parameters.Add("@v", SqlDbType.Float).Value =
-                    value is null ? DBNull.Value : (object)(double)value.Value;
+                update.Parameters.Add("@v", SqlDbType.Float).Value = scopedQuantity is { } nativeQuantity
+                    ? nativeQuantity.Value.Value ?? DBNull.Value
+                    : value is null ? DBNull.Value : (object)(double)value.Value;
                 update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value = newFormulas!;
             }
             else
@@ -456,6 +464,9 @@ public static partial class SqlServerDatabase
             if (update.ExecuteNonQuery() != 1)
                 throw new DBConcurrencyException("Позиция исчезла во время записи.");
         }
+
+        if (field is "name" or "unit" && assignedCatalogs is not null)
+            assignedCatalogs.Add(positionId, catalogId);
 
         if (field == "price")
         {
@@ -476,7 +487,7 @@ public static partial class SqlServerDatabase
 
         if (field is "qty" or "name" or "unit")
             RefreshAreaParent(conn, tx, positionId, contractId, objectId,
-                title, systemName);
+                title, systemName, scoped: assignedCatalogs is not null || scopedQuantity is not null);
 
         if (field == "work_price")
         {
@@ -512,7 +523,7 @@ public static partial class SqlServerDatabase
     // lookup-or-insert; scoped requires an exact unique leading key and uses
     // OUTPUT INTO, which remains valid for a guarded business table.
     internal static long ResolveCellCatalog(SqlConnection conn, SqlTransaction tx, string key, string name, string unit,
-        bool owned = false)
+        bool owned = false, IDictionary<long, SqlWriteValue>? resolvedKeys = null)
     {
         const string RequireUniqueKeySql = """
             IF NOT EXISTS(SELECT 1 FROM sys.indexes i
@@ -527,7 +538,7 @@ public static partial class SqlServerDatabase
                THROW 51006,'Native unique catalog key required',1;
             """;
         using (var catalog = new SqlCommand((owned ? RequireUniqueKeySql : "") +
-            "SELECT id FROM dbo.catalog_items WITH (UPDLOCK,HOLDLOCK" +
+            "SELECT id" + (resolvedKeys is null ? "" : ",[key]") + " FROM dbo.catalog_items WITH (UPDLOCK,HOLDLOCK" +
             (owned ? ",FORCESEEK" : "") + ") WHERE [key]=@key;", conn, tx))
         {
             catalog.Parameters.Add("@key", SqlDbType.NVarChar, 600).Value = key;
@@ -535,9 +546,14 @@ public static partial class SqlServerDatabase
             {
                 using var reader = catalog.ExecuteReader();
                 var found = reader.Read() ? SqlInteger.ReadInt64(reader, 0) : (long?)null;
+                var nativeKey = found.HasValue && resolvedKeys is not null ? SqlWriteValue.From(reader.GetString(1)) : null;
                 if (found is <= 0 || found.HasValue && reader.Read() || reader.NextResult())
                     throw new InvalidDataException("Ambiguous native catalog key.");
-                if (found is long id) return id;
+                if (found is long id)
+                {
+                    RememberKey(id, nativeKey);
+                    return id;
+                }
             }
             else if (catalog.ExecuteScalar() is { } found && found is not DBNull)
                 return Convert.ToInt64(found, CultureInfo.InvariantCulture);
@@ -556,7 +572,16 @@ public static partial class SqlServerDatabase
         var result = created.Read() ? SqlInteger.ReadInt64(created, 0) : 0L;
         if (result <= 0 || created.Read() || created.NextResult())
             throw new InvalidDataException("Missing exact catalog identity.");
+        RememberKey(result, SqlWriteValue.From(key));
         return result;
+
+        void RememberKey(long id, SqlWriteValue? nativeKey)
+        {
+            if (resolvedKeys is null || nativeKey is null) return;
+            if (resolvedKeys.TryGetValue(id, out var previous) && !previous.Equals(nativeKey))
+                throw new DBConcurrencyException("Изменился выбранный ключ каталога.");
+            resolvedKeys[id] = nativeKey;
+        }
     }
 
     /// <summary>Неподписанные акты, содержащие строку (для пересчёта СМР «по поз.»).</summary>

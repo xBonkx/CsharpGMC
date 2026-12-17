@@ -83,7 +83,7 @@ public partial class EstimateView
         Guid? ContractHeaderReadbackOperation = null, Guid? MaterialFactMarkupReadbackOperation = null,
         SqlSectionCreateCommand.Original? SystemCreateOriginal = null, (Guid Operation, long Id)? CreatedSystem = null,
         Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null,
-        ScopedFinancialBasis? Financial = null);
+        ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -150,6 +150,12 @@ public partial class EstimateView
             if ((metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest && !document.Locked)
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct, renameAndOrder: true); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
+            SqlEstimateIdentityOriginal? identityCells = null;
+            if (structureIdentity is not null && !cursor.IsPartial &&
+                (enabled.Contains(SqlSchema32NoteCommand.CommandKind) || enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) &&
+                SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct))
+                try { identityCells = SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, structureIdentity, ct); }
+                catch (SqlWriteDependencyException) { /* incomplete native identity remains read-only */ }
             SqlSectionCreateCommand.Original? systemCreateOriginal = null;
             if (enabled.Contains(SqlSectionCreateCommand.FixtureKind) && !cursor.IsPartial &&
                 structureIdentity is { } systemOwner && SqlSectionCreateCommand.Supports(systemOwner))
@@ -204,7 +210,9 @@ public partial class EstimateView
             }
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
             long? createdPosition = null;
-            var structural = pending?.Adapter is SqlMaterialComponentUnitCommand unit
+            var structural = pending?.Adapter is SqlEstimateIdentityCommand identity
+                ? identity.ReadReceiptValues(conn, tx, _contractId, ct)
+                : pending?.Adapter is SqlMaterialComponentUnitCommand unit
                 ? unit.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending?.Adapter is SqlMaterialSupplierCreateCommand supplierCreate
                 ? supplierCreate.ReadReceiptValues(conn, tx, _contractId, ct)
@@ -283,7 +291,7 @@ public partial class EstimateView
                 PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
-                Financial: ReadScopedFinancialBasis(conn, tx, nonce, _contractId, cursor, enabled, ct));
+                Financial: ReadScopedFinancialBasis(conn, tx, nonce, _contractId, cursor, enabled, ct), IdentityCells: identityCells);
         }, token);
     }
 
@@ -471,6 +479,7 @@ public partial class EstimateView
                 SqlSchema32NoteCommand note => PrepareInverse(note.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPurchasePriceKeyCommand number => PrepareInverse(number.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlFinancialGraphCommand financial => PrepareInverse(financial.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlEstimateIdentityCommand identity => PrepareInverse(identity.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlProcurementFieldCommand procurement => PrepareInverse(procurement.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlMaterialComponentUnitCommand unit => PrepareInverse(unit.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlMaterialSupplierCreateCommand supplier => PrepareInverse(supplier.CreateInverse(_scopedSession, previous.Result, operation)),
@@ -499,6 +508,7 @@ public partial class EstimateView
             SqlSchema32NoteCommand note => SqlWriteExecutor.Prepare(note.Intent, note),
             SqlPurchasePriceKeyCommand number => SqlWriteExecutor.Prepare(number.Intent, number),
             SqlFinancialGraphCommand financial => SqlWriteExecutor.Prepare(financial.Intent, financial),
+            SqlEstimateIdentityCommand identity => SqlWriteExecutor.Prepare(identity.Intent, identity),
             SqlProcurementFieldCommand procurement => SqlWriteExecutor.Prepare(procurement.Intent, procurement),
             SqlMaterialComponentUnitCommand unit => SqlWriteExecutor.Prepare(unit.Intent, unit),
             SqlMaterialSupplierCreateCommand supplier => SqlWriteExecutor.Prepare(supplier.Intent, supplier),
@@ -555,7 +565,7 @@ public partial class EstimateView
         // An Undo/Redo can itself lose the transaction-local postimage on journal
         // reconciliation. Test the inverse factory in BOTH directions before
         // moving a step to another stack; an acknowledged write is still saved.
-        if (!(prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
+        if (!(prepared.Adapter is SqlEstimateIdentityCommand or SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
                 ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
                 CanReverseScopedStage(prepared, confirmed)))
         {
@@ -893,7 +903,7 @@ public partial class EstimateView
                 return loaded.ContractHeaderReadbackOperation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is SqlServerWorkspace.SqlContractLockCommand)
                 return MatchesScopedStructuralChange(loaded, change);
-            if (pending.Command.Adapter is SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
+            if (pending.Command.Adapter is SqlEstimateIdentityCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||

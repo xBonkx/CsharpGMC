@@ -51,7 +51,26 @@ public static partial class SqlServerDatabase
         }
         catch (DBConcurrencyException ex) { return SaveResult.Fail(ex.Message, current); }
 
-        long contractId, objectId;
+        var savedCore = SaveSpecialCellCore(conn, tx, positionId, expectedContractId, field,
+            trimmed, manual, current, out var changed, out var contractId);
+        if (!savedCore.Saved) return savedCore;
+        var newRevision = changed ? BumpPositionRevision(conn, tx) : current;
+        var saved = DocumentWriteReceipt(conn, tx, checked((int)contractId),
+            expectedRevision, current, newRevision, documentBefore);
+        tx.Commit();
+        return saved;
+    }
+
+    // Both protocols call this same business core in the caller's transaction.
+    // No revision read, journal, COMMIT or second transaction belongs here.
+    internal static SaveResult SaveSpecialCellCore(SqlConnection conn, SqlTransaction tx,
+        long positionId, long? expectedContractId, string field, string trimmed, decimal? manual,
+        string current, out bool changed, out long contractId, double? nativeManual = null, bool scoped = false)
+    {
+        changed = false;
+        contractId = 0;
+        if (field is not ("basis" or "area_manual")) throw new ArgumentOutOfRangeException(nameof(field));
+        long objectId;
         string contractName, systemName, rowName, oldBasis, form, tagRules, extra;
         double? oldManual;
         bool locked;
@@ -101,10 +120,7 @@ public static partial class SqlServerDatabase
             !string.Equals(oldBasis, trimmed, StringComparison.Ordinal);
         if (!change)
         {
-            var receipt = DocumentWriteReceipt(conn, tx, checked((int)contractId),
-                expectedRevision, current, current, documentBefore);
-            tx.Commit();
-            return receipt;
+            return new SaveResult(true, null, current);
         }
 
         using (var update = new SqlCommand(field == "basis"
@@ -116,14 +132,14 @@ public static partial class SqlServerDatabase
                 update.Parameters.Add("@value", SqlDbType.NVarChar, 64).Value = trimmed;
             else
                 update.Parameters.Add("@value", SqlDbType.Float).Value =
-                    manual is decimal v ? (object)(double)v : DBNull.Value;
+                    nativeManual is double native ? native : manual is decimal v ? (object)(double)v : DBNull.Value;
             if (update.ExecuteNonQuery() != 1)
                 throw new DBConcurrencyException("Позиция исчезла при записи площади.");
         }
 
         if (field == "area_manual")
             RefreshAreaParent(conn, tx, positionId, contractId, objectId,
-                contractName, systemName);
+                contractName, systemName, scoped);
 
         var before = field == "basis" ? oldBasis :
             oldManual?.ToString("0.########", CultureInfo.InvariantCulture) ?? "";
@@ -132,11 +148,8 @@ public static partial class SqlServerDatabase
         LogPositionChange(conn, tx, positionId, contractId, objectId, "update",
             $"{contractName} / {systemName} / {rowName}: {field}: «{before}» → «{after}»");
 
-        var newRevision = BumpPositionRevision(conn, tx);
-        var saved = DocumentWriteReceipt(conn, tx, checked((int)contractId),
-            expectedRevision, current, newRevision, documentBefore);
-        tx.Commit();
-        return saved;
+        changed = true;
+        return new SaveResult(true, null, current);
     }
 
     internal static string NormalizeBasis(string input)
@@ -158,6 +171,53 @@ public static partial class SqlServerDatabase
         catch (JsonException) { return false; }
     }
 
+    // Shared forward/inverse protection. Scoped callers hold exact native
+    // position ranges as well as the existing logical parent scopes.
+    internal static void RequireAreaSummaryMutable(SqlConnection conn, SqlTransaction tx,
+        long summaryId, long contractId, bool scoped = false)
+    {
+        // Updating an m² summary's quantity changes the parent KP money.
+        // Refuse when that row is used in signed acts, fixed shipments,
+        // recorded issues or assigned stages: no silent downstream drift.
+        using (var protectedActs = new SqlCommand(
+            "SELECT TOP (1) al.position_id FROM dbo.act_lines al" + (scoped ? " WITH(HOLDLOCK,FORCESEEK) " : " ") +
+            "JOIN dbo.acts a" + (scoped ? " WITH(HOLDLOCK,FORCESEEK) " : " ") + "ON a.id=al.act_id " +
+            "WHERE al.position_id=@id AND a.signed=1", conn, tx))
+        {
+            protectedActs.Parameters.Add("@id", SqlDbType.BigInt).Value = summaryId;
+            if (protectedActs.ExecuteScalar() is not null)
+                throw new InvalidOperationException("Сводная строка м² используется в подписанной КС-2.");
+        }
+        using (var fixedShip = new SqlCommand(
+            "SELECT TOP (1) sl.position_id FROM dbo.shipment_lines sl" + (scoped ? " WITH(HOLDLOCK,FORCESEEK) " : " ") +
+            "JOIN dbo.shipments sh" + (scoped ? " WITH(HOLDLOCK,FORCESEEK) " : " ") + "ON sh.id=sl.shipment_id " +
+            "WHERE sl.position_id=@id AND sh.fixed=1", conn, tx))
+        {
+            fixedShip.Parameters.Add("@id", SqlDbType.BigInt).Value = summaryId;
+            if (fixedShip.ExecuteScalar() is not null)
+                throw new InvalidOperationException("Сводная строка м² используется в закреплённой ведомости.");
+        }
+        using (var issued = new SqlCommand(
+            "SELECT TOP (1) position_id FROM dbo.movements" + (scoped ? " WITH(HOLDLOCK,FORCESEEK) " : " ") +
+            "WHERE position_id=@id AND shipment_id IS NOT NULL", conn, tx))
+        {
+            issued.Parameters.Add("@id", SqlDbType.BigInt).Value = summaryId;
+            if (issued.ExecuteScalar() is not null)
+                throw new InvalidOperationException("Для сводной строки м² есть проведённая выдача.");
+        }
+        using (var stages = new SqlCommand(
+            "SELECT TOP(1) p.id FROM dbo.positions p" + (scoped ? " WITH(HOLDLOCK,FORCESEEK) " : " ") + "JOIN dbo.systems sy ON sy.id=p.system_id " +
+            "JOIN dbo.contracts c ON c.id=sy.contract_id " +
+            "WHERE p.stage_src=@id AND c.stage_of=@full", conn, tx))
+        {
+            stages.Parameters.Add("@id", SqlDbType.BigInt).Value = summaryId;
+            stages.Parameters.Add("@full", SqlDbType.BigInt).Value = contractId;
+            if (stages.ExecuteScalar() is not null)
+                throw new InvalidOperationException("Сводная строка м² уже распределена по этапам.");
+        }
+
+    }
+
     /// <summary>
     /// Python area.refresh_summary: when a child changes its name, unit,
     /// quantity or manual m², recalculate its summary's qty. This also runs
@@ -165,7 +225,7 @@ public static partial class SqlServerDatabase
     /// </summary>
     private static void RefreshAreaParent(SqlConnection conn, SqlTransaction tx,
         long positionId, long contractId, long objectId,
-        string contractName, string systemName)
+        string contractName, string systemName, bool scoped = false)
     {
         long summaryId, summarySystem;
         decimal oldQty;
@@ -195,7 +255,7 @@ public static partial class SqlServerDatabase
         var editedChildFound = false;
         using (var children = new SqlCommand(
             "SELECT name,unit,qty,area_manual,id,system_id FROM dbo.positions WITH (UPDLOCK,HOLDLOCK) " +
-            "WHERE parent_id=@id", conn, tx))
+            "WHERE parent_id=@id ORDER BY id", conn, tx))
         {
             children.Parameters.Add("@id", SqlDbType.BigInt).Value = summaryId;
             using var r = children.ExecuteReader();
@@ -218,45 +278,7 @@ public static partial class SqlServerDatabase
         var next = AreaCellPresentation.SummaryQuantity(values);
         if (Math.Abs(oldQty - next) <= 0.0000005m) return;
 
-        // Updating an m² summary's quantity changes the parent KP money.
-        // Refuse when that row is used in signed acts, fixed shipments,
-        // recorded issues or assigned stages: no silent downstream drift.
-        using (var protectedActs = new SqlCommand(
-            "SELECT TOP (1) al.position_id FROM dbo.act_lines al " +
-            "JOIN dbo.acts a ON a.id=al.act_id " +
-            "WHERE al.position_id=@id AND a.signed=1", conn, tx))
-        {
-            protectedActs.Parameters.Add("@id", SqlDbType.BigInt).Value = summaryId;
-            if (protectedActs.ExecuteScalar() is not null)
-                throw new InvalidOperationException("Сводная строка м² используется в подписанной КС-2.");
-        }
-        using (var fixedShip = new SqlCommand(
-            "SELECT TOP (1) sl.position_id FROM dbo.shipment_lines sl " +
-            "JOIN dbo.shipments sh ON sh.id=sl.shipment_id " +
-            "WHERE sl.position_id=@id AND sh.fixed=1", conn, tx))
-        {
-            fixedShip.Parameters.Add("@id", SqlDbType.BigInt).Value = summaryId;
-            if (fixedShip.ExecuteScalar() is not null)
-                throw new InvalidOperationException("Сводная строка м² используется в закреплённой ведомости.");
-        }
-        using (var issued = new SqlCommand(
-            "SELECT TOP (1) position_id FROM dbo.movements " +
-            "WHERE position_id=@id AND shipment_id IS NOT NULL", conn, tx))
-        {
-            issued.Parameters.Add("@id", SqlDbType.BigInt).Value = summaryId;
-            if (issued.ExecuteScalar() is not null)
-                throw new InvalidOperationException("Для сводной строки м² есть проведённая выдача.");
-        }
-        using (var stages = new SqlCommand(
-            "SELECT TOP(1) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "JOIN dbo.contracts c ON c.id=sy.contract_id " +
-            "WHERE p.stage_src=@id AND c.stage_of=@full", conn, tx))
-        {
-            stages.Parameters.Add("@id", SqlDbType.BigInt).Value = summaryId;
-            stages.Parameters.Add("@full", SqlDbType.BigInt).Value = contractId;
-            if (stages.ExecuteScalar() is not null)
-                throw new InvalidOperationException("Сводная строка м² уже распределена по этапам.");
-        }
+        RequireAreaSummaryMutable(conn, tx, summaryId, contractId, scoped);
 
         using (var update = new SqlCommand(
             "UPDATE dbo.positions SET qty=@qty WHERE id=@id AND system_id=@system", conn, tx))

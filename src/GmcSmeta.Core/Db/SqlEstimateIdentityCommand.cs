@@ -1,0 +1,180 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+using Row = GmcSmeta.Core.Db.SqlEstimateIdentityOriginal.Row;
+
+namespace GmcSmeta.Core.Db;
+
+// Name/unit own the catalog assignment, never the dictionary entry. Area
+// writes also own the changed summary quantity, rather than a document copy.
+internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
+{
+    public string Kind => this.field is "qty" or "area_manual" ? SqlPurchasePriceKeyCommand.FixtureKind : SqlSchema32NoteCommand.CommandKind;
+    internal string Nonce => original.Nonce;
+    internal SqlWriteIntent Intent { get; }
+    private readonly SqlEstimateIdentityOriginal original;
+    private readonly string field;
+    private readonly long[] selected;
+    private readonly HashSet<long> selectedIds;
+    private readonly HashSet<long> summaryParents;
+    private readonly IReadOnlyDictionary<long, Row> before;
+    private readonly IReadOnlyDictionary<long, Row> after;
+    private readonly string? groupKey;
+    private readonly SqlWriteGeneratedIds.RequestIdentity? previous;
+
+    private SqlEstimateIdentityCommand(SqlEstimateIdentityOriginal original, string field, long[] selected,
+        IReadOnlyDictionary<long, Row> before, IReadOnlyDictionary<long, Row> after, string? groupKey,
+        Guid operation, Guid session, SqlWriteGeneratedIds.RequestIdentity? previous = null)
+    {
+        this.original = original; this.field = field; this.selected = selected;
+        this.before = before; this.after = after; this.groupKey = groupKey; this.previous = previous;
+        selectedIds = selected.ToHashSet();
+        summaryParents = selected.Select(id => before[id].Parent).OfType<long>()
+            .Where(id => SqlEstimateIdentityOriginal.Summary(before[id])).ToHashSet();
+        var changes = before.Values.SelectMany(row => OwnedFields(row.Id).Select(f =>
+            new SqlWriteChange(Target(row.Id, f), Value(row, f), Value(after[row.Id], f)))).ToArray();
+        var dependencies = original.Owner.Dependencies().Concat(before.Values.SelectMany(row =>
+            EvidenceFields(row.Id).Where(f => !OwnedFields(row.Id).Contains(f) &&
+                !(f == "catalog_item_id" && previous is not null && selectedIds.Contains(row.Id)))
+                .Select(f => new SqlWriteExpectation(Target(row.Id, f), Value(row, f)))));
+        if (previous is { } history)
+            dependencies = dependencies.Append(new(Target(selected[0], "identity_history_operation"), SqlWriteValue.From(history.OperationId.ToString("N"))))
+                .Append(new(Target(selected[0], "identity_history_fingerprint"), SqlWriteValue.From(history.RequestFingerprint)));
+        Intent = new(operation, session, Kind, changes, dependencies,
+            selected.Length > 1 ? Guid.NewGuid() : null, original.Owner.ProtocolEpoch);
+    }
+
+    private static SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Position, id, field);
+    private static SqlWriteValue Value(Row row, string field) => field switch
+    {
+        "name" => row.Name, "unit" => row.Unit, "catalog_item_id" => row.Catalog,
+        "qty" => row.Quantity, "area_manual" => row.Manual, "extra_json" => row.Extra,
+        "formula_qty" => SqlFormulaKeyEvidence.Read(row.Formulas, "qty"),
+        "system_id" => SqlWriteValue.From(row.System), "parent_id" => SqlWriteValue.From(row.Parent),
+        "stage_src" => SqlWriteValue.From(row.StageSource), "out_of_kp" => SqlWriteValue.From(row.Outside),
+        "stage_source_owner" => SqlWriteValue.From(row.SourceOwner),
+        _ => throw new ArgumentOutOfRangeException(nameof(field))
+    };
+
+    private IEnumerable<string> OwnedFields(long id)
+    {
+        if (selectedIds.Contains(id)) yield return field;
+        if (selectedIds.Contains(id) && field == "qty") yield return "formula_qty";
+        if (!(selectedIds.Contains(id) && field == "qty") && !before[id].Quantity.Equals(after[id].Quantity)) yield return "qty";
+    }
+
+    private IEnumerable<string> EvidenceFields(long id)
+    {
+        foreach (var f in new[] { "system_id", "parent_id", "stage_src", "stage_source_owner", "out_of_kp", "name", "unit", "extra_json" })
+            yield return f;
+        if (selectedIds.Contains(id) && field is ("name" or "unit")) yield return "catalog_item_id";
+        // Only a summary calculation depends on sibling quantities/overrides.
+        if (before[id].Parent is long parent && summaryParents.Contains(parent) || summaryParents.Contains(id))
+        {
+            yield return "qty"; yield return "area_manual";
+        }
+        else if (selectedIds.Contains(id) && field == "area_manual") yield return "area_manual";
+        if (selectedIds.Contains(id) && field == "qty") { yield return "qty"; yield return "formula_qty"; }
+    }
+
+    internal static SqlEstimateIdentityCommand Create(SqlEstimateIdentityOriginal original, string field,
+        IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey = null)
+    {
+        var selected = targets.Take(EstimateDragPlan.MaxPositions + 1).Order().ToArray();
+        if (selected.Length is < 1 or > EstimateDragPlan.MaxPositions || selected.Distinct().Count() != selected.Length ||
+            selected.Any(id => !original.Supports(id, field)) || field is ("area_manual" or "qty") && selected.Length != 1)
+            throw new SqlWriteDependencyException("Недоступен полный исходный состав правки КП.");
+        if (groupKey is not null && !original.Group(groupKey).SequenceEqual(selected))
+            throw new SqlWriteDependencyException("Изменился состав отображённой группы КП.");
+        if (selected.Length > 1 && groupKey is null)
+            throw new SqlWriteDependencyException("Групповой ввод требует точную отображённую группу.");
+        var rows = selected.ToDictionary(id => id, id => original.Rows[id]);
+        foreach (var parent in selected.Select(id => original.Rows[id].Parent).OfType<long>().Distinct())
+        {
+            rows.TryAdd(parent, original.Rows[parent]);
+            if (SqlEstimateIdentityOriginal.Summary(original.Rows[parent]))
+                foreach (var child in original.Rows.Values.Where(r => r.Parent == parent)) rows.TryAdd(child.Id, child);
+        }
+        var next = rows.ToDictionary(p => p.Key, p => p.Value);
+        foreach (var id in selected)
+        {
+            var row = rows[id];
+            if (field == "qty")
+            {
+                var previousKey = SqlFormulaKeyEvidence.Read(row.Formulas, "qty");
+                var desired = SqlPositionNumericPolicy.Prepare(SqlPositionNumericField.Quantity, row.Quantity, previousKey, input);
+                next[id] = row with { Quantity = desired.Value,
+                    Formulas = SqlFormulaKeyEvidence.Patch(row.Formulas, "qty", previousKey, desired.Formula) };
+            }
+            else if (field == "area_manual")
+            {
+                if (!AreaCellPresentation.TryParseManual(input, out var manual)) throw new ArgumentException("Некорректная площадь м².");
+                // Match SaveSpecialCell's explicit clear and epsilon no-op.
+                var desired = SqlWriteValue.From(manual is decimal m ? (double)m : null);
+                var changed = row.Manual.Value is null != (desired.Value is null) ||
+                    row.Manual.Value is double old && desired.Value is double value && Math.Abs(old - value) > 1e-9;
+                next[id] = changed ? row with { Manual = desired } : row;
+            }
+            else
+            {
+                var error = SqlServerDatabase.ValidateCellInput(field, input, out _, out var trimmed, out _);
+                if (error is not null) throw new ArgumentException(error);
+                var old = field == "name" ? row.Name : row.Unit;
+                var desired = (old.Value as string ?? "") == trimmed ? old : SqlWriteValue.From(trimmed);
+                var changed = field == "name" ? row with { Name = desired } : row with { Unit = desired };
+                if (Catalog.Key(changed.Name.Value as string ?? "", changed.Unit.Value as string ?? "").Length > 600)
+                    throw new ArgumentException("Слишком длинное название для справочника.");
+                next[id] = changed;
+            }
+        }
+        foreach (var parent in selected.Select(id => rows[id].Parent).OfType<long>().Distinct())
+        {
+            var summary = rows[parent];
+            if (!SqlEstimateIdentityOriginal.Summary(summary) ||
+                selected.All(id => Value(rows[id], field).Equals(Value(next[id], field)) &&
+                    (field != "qty" || Value(rows[id], "formula_qty").Equals(Value(next[id], "formula_qty"))))) continue;
+            var quantity = AreaCellPresentation.SummaryQuantity(next.Values.Where(r => r.Parent == parent).OrderBy(r => r.Id)
+                .Select(r => (r.Name.Value as string ?? "", r.Unit.Value as string ?? "",
+                    r.Quantity.Value as double? ?? 0d, r.Manual.Value as double?)));
+            var old = summary.Quantity.Value is null ? 0m : Convert.ToDecimal(summary.Quantity.Value, System.Globalization.CultureInfo.InvariantCulture);
+            if (Math.Abs(old - quantity) > 0.0000005m)
+                next[parent] = next[parent] with { Quantity = SqlWriteValue.From((double)quantity) };
+        }
+        return new(original, field, selected, rows, next, groupKey, operation, session);
+    }
+
+    internal SqlEstimateIdentityCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation)
+    {
+        _ = SqlWriteUndoStep.FromConfirmed(session, Intent, result);
+        // Group membership was an input to the forward gesture. Undo owns
+        // its exact former members; it must never pick up the destination group.
+        return new(original, field, selected, after, before, null, operation, session, new(Intent));
+    }
+
+    private void Require(SqlWriteIntent intent)
+    {
+        if (intent.RequestFingerprint != Intent.RequestFingerprint) throw new ArgumentException("Exact identity command required.");
+    }
+
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+    {
+        Require(intent);
+        var fields = before.Values.SelectMany(row => EvidenceFields(row.Id).Select(f =>
+            SqlPlainPositionRead.FieldScope(Target(row.Id, f),
+                OwnedFields(row.Id).Contains(f) || selectedIds.Contains(row.Id) && field is ("name" or "unit") && f == "catalog_item_id"
+                    ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared)));
+        var membership = field is "name" or "unit" ? new[] { new SqlWriteScopeRequest(
+            new(SqlWriteEntity.Contract, original.Owner.ContractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive) } : [];
+        var formulaLocks = field == "qty" ? selected.Select(id =>
+            SqlPlainPositionRead.FieldScope(Target(id, "formulas"), SqlWriteLockMode.Exclusive)) : [];
+        return new(original.Owner.IdentityScopes(false).Concat(fields).Concat(membership).Concat(formulaLocks).Concat(
+            before.Keys.SelectMany(id => new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership }
+                .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Position, id, role),
+                    selectedIds.Contains(id) && field is ("name" or "unit") && role is (SqlWriteScopeRole.Identity or SqlWriteScopeRole.Membership)
+                        ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared)))), false, financialSelection: true);
+    }
+
+    public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => Require(intent);
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        throw new InvalidOperationException("Identity/area requires terminal journal proof.");
+}

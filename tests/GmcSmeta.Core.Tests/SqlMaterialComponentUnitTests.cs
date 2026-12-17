@@ -13,13 +13,13 @@ public sealed class SqlMaterialComponentUnitTests
     {
         var source = Source("SqlServerDatabase.cs");
         var save = source[source.IndexOf("internal static SaveResult SaveCellCore(", StringComparison.Ordinal)..];
-        var resolve = save.IndexOf("catalogId = ResolveCellCatalog(conn, tx, key, newName, newUnit);", StringComparison.Ordinal);
+        var resolve = save.IndexOf("catalogId = ResolveCellCatalog(conn, tx, key, newName, newUnit, owned: assignedCatalogs is not null,", StringComparison.Ordinal);
         var write = save.IndexOf("SET [{field}]=@v, catalog_item_id=@catalog", StringComparison.Ordinal);
         var refresh = save.IndexOf("RefreshAreaParent(conn, tx, positionId", StringComparison.Ordinal);
         var helper = save.IndexOf("internal static long ResolveCellCatalog(", StringComparison.Ordinal);
         Assert.True(resolve >= 0 && write > resolve && refresh > write && helper > refresh);
         var catalog = save[helper..];
-        var lookup = catalog.IndexOf("SELECT id FROM dbo.catalog_items WITH (UPDLOCK,HOLDLOCK", StringComparison.Ordinal);
+        var lookup = catalog.IndexOf("FROM dbo.catalog_items WITH (UPDLOCK,HOLDLOCK", StringComparison.Ordinal);
         var scalar = catalog.IndexOf("catalog.ExecuteScalar()", StringComparison.Ordinal);
         var insert = catalog.IndexOf("INSERT INTO dbo.catalog_items", StringComparison.Ordinal);
         Assert.True(lookup >= 0 && scalar > lookup && insert > scalar);

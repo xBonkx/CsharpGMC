@@ -1287,6 +1287,8 @@ public partial class EstimateView : UserControl
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;
                     _scopedEstimateFinancial = loaded.Financial;
+                    _scopedEstimateIdentity = loaded.IdentityCells;
+                    _scopedIdentityCursor = loaded.ScopedCursor;
                     ResetScopedQueue();
                 }
                 // A remote revision must never become a new local Undo step.

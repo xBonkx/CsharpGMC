@@ -63,17 +63,19 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             field is (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice);
         // The EstimateSame editor writes arithmetic for the entire displayed
         // WorkPrice group; its receipt must prove every member and the group.
-        var ownedEstimateWorkGroup = fixtureNonce is not null && field == SqlPositionNumericField.WorkPrice &&
+        var ownedEstimateFormulaGroup = fixtureNonce is not null &&
+            field is (SqlPositionNumericField.WorkPrice or SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
             intent.AtomicGroupId is not null && displayGroup is { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false } &&
             originals.Length >= 2 && originals.All(o => o.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false }) &&
             !markup && !materialsSaleClear;
-        bool WritesFormula(int i) => Changes(i).Formula?.Desired.Value is string and not "null";
+        bool EditsFormula(int i) => Changes(i).Formula is { } formula &&
+            (formula.Expected.Value is not null || formula.Desired.Value is string and not "null");
         RequiresOwnedFormulaCreationJournalProof = RequiresInEstimate &&
             (directOwnedRoot && SqlPositionNumericPolicy.HasFormula(field) &&
-                (formulaCreationHistory || formulaCreationFromEstimateEditor && WritesFormula(0)) ||
+                (formulaCreationHistory || formulaCreationFromEstimateEditor && EditsFormula(0)) ||
              directOwnedComponentFormula ||
-             ownedEstimateWorkGroup && (formulaCreationHistory || formulaCreationFromEstimateEditor &&
-                Enumerable.Range(0, originals.Length).All(WritesFormula)));
+             ownedEstimateFormulaGroup && (formulaCreationHistory || formulaCreationFromEstimateEditor &&
+                Enumerable.Range(0, originals.Length).Any(EditsFormula)));
         // Classify only direct commands by their value transition. The inverse
         // of a normal area entry can also look like a clear, but is not ours.
         RequiresOwnedAreaClearJournalProof = (directOwnedRoot || directOwnedComponent) && field == SqlPositionNumericField.ManualArea &&

@@ -37,7 +37,7 @@ public partial class EstimateView
             field == "qty" && (row.IsGroup || row.Source.ParentPositionId is not null) ||
             !FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) || !ScopedEstimateReady(estimate) ||
             _scopedCellBurst is not null || _inlineStagesOn || _visibleEstimateMode != "estimate" ||
-            row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp ||
+            row.IsSystem || row.IsSub && field != "purchase_price" || row.IsAreaSummary && field == "qty" || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos", estimate.BasisAllowed,

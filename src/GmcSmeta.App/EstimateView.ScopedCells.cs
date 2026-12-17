@@ -84,7 +84,7 @@ public partial class EstimateView
         Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0);
 
     private bool ScopedCellInputReady(EstimateDocument estimate, EditableEstimateRow row, string? field) =>
-        (!_inlineStagesOn || field == "note" && ScopedInlineNoteReady) &&
+        (!_inlineStagesOn || field is ("note" or "basis") && ScopedInlineNoteReady) &&
         (_scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst) && !row.IsGroup && IsScopedBurstField(field) &&
                 burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
@@ -650,7 +650,8 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field)
     {
-        if (CanEditFinancialCell(row, field)) return true;
+        if (field is "name" or "unit") return CanEditIdentityCell(row, field);
+        if (CanEditIdentityCell(row, field) || CanEditFinancialCell(row, field)) return true;
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||
             _visibleEstimateMode != "estimate" || _scopedCells is not { } originals ||
@@ -753,6 +754,11 @@ public partial class EstimateView
         {
             if (EstimateEditorPolicy.IsMixedPricePlaceholder(row.IsGroup, field, input)) return true;
             var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
+            if (CanEditIdentityCell(row, field))
+            {
+                _ = SubmitIdentityInputAsync(row, field, input, ownerBeforeAdmission);
+                return true;
+            }
             if (NeedsFinancialEditorGraph(ids, field))
             {
                 _ = SubmitFinancialInputAsync(row, field, input, ids, ownerBeforeAdmission);
@@ -775,7 +781,7 @@ public partial class EstimateView
             else
             {
                 prepared = PrepareScopedNumeric(field, ids.ToDictionary(id => id, _ => input),
-                    row.IsGroup ? row.GroupKey : null, formulaCreationFromEstimateEditor: !row.IsGroup || field == "work_price");
+                    row.IsGroup ? row.GroupKey : null, formulaCreationFromEstimateEditor: true);
             }
             if (prepared.Adapter is not SqlFinancialGraphCommand && !row.IsGroup && IsScopedBurstField(field))
                 return AcceptScopedCellBurst(row, field, input, prepared);

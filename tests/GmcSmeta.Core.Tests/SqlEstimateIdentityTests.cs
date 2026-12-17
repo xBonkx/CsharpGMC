@@ -1,0 +1,183 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Row = GmcSmeta.Core.Db.SqlEstimateIdentityOriginal.Row;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlEstimateIdentityTests
+{
+    private const string Nonce = "abcdef0123456789abcdef0123456789";
+    private static SqlWriteValue V(object? value) => SqlWriteValue.From(value);
+    private static Row R(long id, string? name = "Воздуховод 200x100", string? unit = "м",
+        long? parent = null, double quantity = 5, double? manual = null, string? extra = null,
+        long? catalog = 71, string? formulas = null, long system = 11) =>
+        new(id, system, parent, null, false, V(name), V(unit), V(catalog), V(quantity), V(manual), V(extra), V(formulas));
+    private static SqlSectionIdentity Owner(string kind = "kp", bool stage = false) =>
+        new(12, 14, Guid.NewGuid(), "general", kind, kind == "kp" ? null : 70,
+            kind == "kp" ? null : 80, kind == "dop" ? 90 : null, "", null, "1", "0", false, true,
+            stage ? 13 : null, stage ? kind : null);
+    private static SqlEstimateIdentityOriginal Original(params Row[] rows) => new(Nonce, Owner(), rows);
+    private static SqlWriteChange Change(SqlEstimateIdentityCommand command, long id, string field) =>
+        command.Intent.Changes.Single(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, id, field));
+    private static SqlWriteExecutionResult Confirm(SqlEstimateIdentityCommand step) => new(SqlWriteExecutionState.ConfirmedApplied,
+        new SqlWriteReceipt(step.Intent, step.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+
+    [Theory]
+    [InlineData("name", "Воздуховод 400x100", 5d)]
+    [InlineData("unit", "шт", 0d)]
+    [InlineData("area_manual", "0.25", 1.25d)]
+    [InlineData("qty", "=2+1", 1.8d)]
+    public void ChildEditUsesExistingAreaCalculationAndOwnHistory(string field, string input, double summary)
+    {
+        var source = Original(R(1, "Сводная", "м²", quantity: 3, extra: "{\"m2\":true}"), R(2, parent: 1));
+        var session = Guid.NewGuid();
+        var command = SqlEstimateIdentityCommand.Create(source, field, [2], input, Guid.NewGuid(), session);
+        Assert.Equal(summary, Change(command, 1, "qty").Desired.Value);
+        Assert.DoesNotContain(command.Intent.Changes, c => c.Target.Field is "price" or "purchase_price" or "note");
+        var undo = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.Equal(3d, Change(undo, 1, "qty").Desired.Value);
+        Assert.Equal(command.Intent.Changes, redo.Intent.Changes);
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), Confirm(command), Guid.NewGuid()));
+        foreach (var step in new[] { command, undo, redo })
+        {
+            var prepared = SqlWriteExecutor.Prepare(step.Intent, step);
+            Assert.Equal(Nonce, prepared.FixtureNonce);
+            Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Position, 1, SqlWriteScopeRole.Field, "qty"), SqlWriteLockMode.Exclusive),
+                prepared.DomainScope.Requests);
+            Assert.Throws<InvalidOperationException>(() => step.Apply(null!, null!, step.Intent));
+        }
+        var correctKind = field is "qty" or "area_manual" ? SqlPurchasePriceKeyCommand.FixtureKind : SqlSchema32NoteCommand.CommandKind;
+        var wrongKind = correctKind == SqlPurchasePriceKeyCommand.FixtureKind ? SqlSchema32NoteCommand.CommandKind : SqlPurchasePriceKeyCommand.FixtureKind;
+        Assert.Equal(correctKind, command.Kind);
+        Assert.Throws<ArgumentException>(() => SqlWriteProtocolAdmission.RequireFixtureNonce(wrongKind, command));
+    }
+
+    [Theory]
+    [InlineData("name")]
+    [InlineData("unit")]
+    [InlineData("area_manual")]
+    public void NoOpRetainsNativeNullAndAddsNoBusinessHistory(string field)
+    {
+        var original = Original(R(1, null, null, catalog: null));
+        var session = Guid.NewGuid();
+        var command = SqlEstimateIdentityCommand.Create(original, field, [1], " ", Guid.NewGuid(), session);
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Null(change.Expected.Value); Assert.Null(change.Desired.Value);
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(session, Confirm(command), Guid.NewGuid()));
+    }
+
+    [Theory]
+    [InlineData("kp", false)]
+    [InlineData("main", false)]
+    [InlineData("dop", false)]
+    [InlineData("kp", true)]
+    [InlineData("main", true)]
+    [InlineData("dop", true)]
+    public void SameIdentityCoreUsesExactLegalAndPhysicalStageOwner(string kind, bool stage)
+    {
+        var owner = Owner(kind, stage);
+        var original = new SqlEstimateIdentityOriginal(Nonce, owner, [R(1), R(2, parent: 1)]);
+        foreach (var field in new[] { "name", "unit", "qty", "area_manual" })
+        {
+            var command = SqlEstimateIdentityCommand.Create(original, field, [2], field == "name" ? "Деталь" : "1", Guid.NewGuid(), Guid.NewGuid());
+            Assert.Equal(owner.ProtocolEpoch, command.Intent.ProtocolEpoch);
+            Assert.Contains(owner.Dependencies().First(), command.Intent.Expectations);
+            Assert.DoesNotContain(command.Intent.Expectations, e => e.Target.Field == "meta.rev");
+        }
+    }
+
+    [Fact]
+    public void IdentityGroupsOwnExactlyFormerMembersAndNeverDestinationPeers()
+    {
+        var original = Original(R(1), R(2), R(3, "Другой"));
+        var key = EstimateGroups.Key("Воздуховод 200x100", "м");
+        var session = Guid.NewGuid();
+        var command = SqlEstimateIdentityCommand.Create(original, "name", [2, 1], "Другой", Guid.NewGuid(), session, key);
+        Assert.Equal(new long[] { 1, 2 }, command.Intent.Changes.Select(c => c.Target.Id));
+        var inverse = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        Assert.Equal(new long[] { 1, 2 }, inverse.Intent.Changes.Select(c => c.Target.Id));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlEstimateIdentityCommand.Create(original, "name", [1], "x", Guid.NewGuid(), session, key));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlEstimateIdentityCommand.Create(original, "name", [1, 3], "x", Guid.NewGuid(), session, key));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlEstimateIdentityCommand.Create(original, "name", [1, 1], "x", Guid.NewGuid(), session, key));
+    }
+
+    [Theory]
+    [InlineData(null, 72L)]
+    [InlineData(71L, 72L)]
+    [InlineData(71L, null)]
+    [InlineData(71L, 71L)]
+    public void DurableCatalogProofRejectsForeignOperationAndCorruptIdentities(long? before, long? after)
+    {
+        var original = Original(R(1, catalog: before));
+        var session = Guid.NewGuid();
+        var command = SqlEstimateIdentityCommand.Create(original, "unit", [1], "шт", Guid.NewGuid(), session);
+        var map = new Dictionary<long, SqlEstimateIdentityCommand.CatalogDelta> { [1] = new(before, after) };
+        var payload = command.EncodeProof(map);
+        Assert.Equal(map[1], command.DecodeProof(payload, new(command.Intent))[1]);
+        var foreign = SqlEstimateIdentityCommand.Create(original, "unit", [1], "шт", Guid.NewGuid(), session);
+        Assert.Throws<InvalidDataException>(() => foreign.DecodeProof(payload, new(foreign.Intent)));
+        payload[^1] = 255;
+        Assert.Throws<InvalidDataException>(() => command.DecodeProof(payload, new(command.Intent)));
+        Assert.Throws<InvalidDataException>(() => command.EncodeProof(new Dictionary<long, SqlEstimateIdentityCommand.CatalogDelta> { [1] = new(-1, after) }));
+    }
+
+    [Fact]
+    public void QuantityFormulaClearRetainsNativeFloatAndOtherKeysThroughOwnInverse()
+    {
+        var raw = 0.12345678901234567;
+        var original = Original(R(1, quantity: raw, formulas: "{\"qty\":\"=1/8\",\"price\":\"=7*2\"}"));
+        var session = Guid.NewGuid();
+        var command = SqlEstimateIdentityCommand.Create(original, "qty", [1], "0.123456789012346", Guid.NewGuid(), session);
+        Assert.Equal(raw, Change(command, 1, "qty").Desired.Value);
+        Assert.Null(Change(command, 1, "formula_qty").Desired.Value);
+        Assert.DoesNotContain(command.Intent.Changes, c => c.Target.Field == "formulas");
+        var undo = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        Assert.Equal(Change(command, 1, "formula_qty").Expected, Change(undo, 1, "formula_qty").Desired);
+        var scope = command.PrepareScope(command.Intent).Requests;
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Position, 1, SqlWriteScopeRole.Field, "formulas"), SqlWriteLockMode.Exclusive), scope);
+    }
+
+    [Fact]
+    public void LinkedIdentityAndAreaDoNotDependOnUnrelatedPricesNotesOrSiblingCatalogs()
+    {
+        var original = Original(R(1, "Сводная", "м²", quantity: 3, extra: "{\"m2\":true}"), R(2, parent: 1), R(3, parent: 1));
+        var command = SqlEstimateIdentityCommand.Create(original, "area_manual", [2], "0.5", Guid.NewGuid(), Guid.NewGuid());
+        Assert.DoesNotContain(command.Intent.Expectations, e => e.Target.Field is "price" or "purchase_price" or "note" or "catalog_item_id");
+        Assert.Contains(command.Intent.Expectations, e => e.Target.Id == 3 && e.Target.Field == "qty");
+        Assert.DoesNotContain(command.Intent.Changes, e => e.Target.Id == 3);
+        var signed = new SqlEstimateIdentityOriginal(Nonce, original.Owner with { Locked = true }, original.Rows.Values);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlEstimateIdentityCommand.Create(signed, "unit", [2], "шт", Guid.NewGuid(), Guid.NewGuid()));
+        var malformed = Original(R(1, system: 11), R(2, parent: 1, system: 12));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlEstimateIdentityCommand.Create(malformed, "name", [2], "x", Guid.NewGuid(), Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void FullExistingEstimateLimitIsOneAtomicGroupAndOneDurableIdentityMap()
+    {
+        var rows = Enumerable.Range(1, EstimateDragPlan.MaxPositions).Select(i => R(i)).ToArray();
+        var original = Original(rows);
+        var key = EstimateGroups.Key("Воздуховод 200x100", "м");
+        var command = SqlEstimateIdentityCommand.Create(original, "unit", rows.Select(r => r.Id), "шт", Guid.NewGuid(), Guid.NewGuid(), key);
+        Assert.Equal(EstimateDragPlan.MaxPositions, command.Intent.Changes.Count);
+        Assert.NotNull(command.Intent.AtomicGroupId);
+        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.Equal(2 + prepared.DomainScope.Requests.Count, prepared.ExecutionScope.Requests.Count);
+        var map = rows.ToDictionary(r => r.Id, _ => new SqlEstimateIdentityCommand.CatalogDelta(71, 72));
+        var payload = command.EncodeProof(map);
+        Assert.Equal(rows.Length, command.DecodeProof(payload, new(command.Intent)).Count);
+        Assert.Throws<SqlWriteDependencyException>(() => Original(rows.Append(R(10001)).ToArray()));
+    }
+
+    [Fact]
+    public void InvalidQuantityFormulaDoesNotOpenTheEditorButStillAllowsIdentityAndManualArea()
+    {
+        var original = Original(R(1, formulas: "{broken"));
+        Assert.False(original.Supports(1, "qty"));
+        Assert.True(original.Supports(1, "name"));
+        Assert.True(original.Supports(1, "area_manual"));
+        var foreignSource = new SqlEstimateIdentityOriginal(Nonce, Owner("kp", stage: true),
+            [R(1) with { StageSource = 2, SourceOwner = 77 }]);
+        Assert.False(foreignSource.Supports(1, "name"));
+    }
+}

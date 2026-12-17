@@ -62,6 +62,13 @@ public partial class EstimateView
         out ScopedFormulaOriginal original)
     {
         original = default;
+        if (field == "qty" && NeedsIdentityQuantity(id) && _scopedEstimateIdentity is { } identity &&
+            identity.Rows.TryGetValue(id, out var identityRow))
+        {
+            var formula = SqlFormulaKeyEvidence.Read(identityRow.Formulas, field);
+            original = new(identity, SqlScopedNumericCell.DisplayEvidence(identityRow.Quantity, formula));
+            return true;
+        }
         if (financial is not null)
         {
             if (!TryGetFinancialFormulaOriginal(financial, id, field, out var text)) return false;

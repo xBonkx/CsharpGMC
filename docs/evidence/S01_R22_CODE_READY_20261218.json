@@ -1,0 +1,171 @@
+{
+  "date": "2026-12-18",
+  "task": "S-01 #013 / R22",
+  "status": "CODE DONE / CODE READY, acceptance open",
+  "acceptance": 655,
+  "base_main": "50a49b987544e56a032fe90f32fbfc35e460eb6a",
+  "version": "v1.35.31",
+  "source_sha256_lf": {
+    "src/GmcSmeta.App/EstimateView.Cells.cs": "8f866181b3068cba8999866b82fa87b90a02beaf73d4d05f272e092e89384466",
+    "src/GmcSmeta.App/EstimateView.FinancialGraph.cs": "8ab63349e356f0b89a77f3591176129cb92cc12723d1828b6c8a909dbccc5372",
+    "src/GmcSmeta.App/EstimateView.Formulas.cs": "0823f6d640e0bfc287740e7882bb30594572e5f0fff5eb392b5f62fa16c1d3f0",
+    "src/GmcSmeta.App/EstimateView.ScopedCells.cs": "82e7aba695e7285b55a8061c1c1384b3fc2d39171d0e2a4a9d0074193b8539e4",
+    "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs": "6b8eb3367bc5b0880e2adabc4d61c58c42991fe83aae12d3d668f21638fa8df0",
+    "src/GmcSmeta.App/EstimateView.xaml.cs": "66b336206de853e52459caf67ccf4c23ea0e0d59d07ebc0b703adb852361fdde",
+    "src/GmcSmeta.Core/Db/SqlPurchasePriceKeyCommand.cs": "73808b7f8b14e309714207e7f53ffc8115b028b16729f66fefd37c7ec89bc670",
+    "src/GmcSmeta.Core/Db/SqlServerDatabase.SpecialColumns.cs": "3408e04fac3e59423a08b4fa8492a10e225ccd50df8bdc87d6f1bce8ccdc3681",
+    "src/GmcSmeta.Core/Db/SqlServerDatabase.cs": "f05f15f5d3655ba719b3d05d3a44f1200b24144995038b70900aa219bcdd7b0b",
+    "src/GmcSmeta.Core/Db/SqlWriteExecutor.cs": "162ca4dd31a05bfbc41033f6efc14ee4c697fee7a2e3b7cd24df2b656d95220b",
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolAdmission.cs": "404d7353ea33a6dffb27945fa20d85f989f0700683d4f3e57e780d99282a2ddc",
+    "tests/GmcSmeta.Core.Tests/EstimateFormulaProjectionSourceTests.cs": "aa531522c975b0693147db52234ebde786db59a8157dc26b909ca336fb17b702",
+    "tests/GmcSmeta.Core.Tests/SqlMaterialComponentUnitTests.cs": "5ca95ce36d5b19e39518d39bb8f8f5ef74d1cd9076753c113356fbdaa291e77e",
+    "tests/GmcSmeta.Core.Tests/SqlScopedFormulaPostJournalTests.cs": "7b14c35c8ce5f899fe1b7e870915fe364dff99a51f8f860063e0ff23a0d8633f",
+    "src/GmcSmeta.App/EstimateView.IdentityCells.cs": "45e3aa4b0da241775e013e52cf5f340bbd92d5f10524596c964db296cddc3f51",
+    "src/GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs": "23108b00b46b3eee0f0a73452b93a1863790ea47746f8b249e5caa154f44062a",
+    "src/GmcSmeta.Core/Db/SqlEstimateIdentityCommand.cs": "39244c3f663720a13af1c9fb9d20f0ff0f2baacf8927993a4665eb40d05011b3",
+    "src/GmcSmeta.Core/Db/SqlEstimateIdentityOriginal.cs": "434d14fa9715aa32dfce980d40fe2e723b2c8f994f501476ee67ecfb374f4281",
+    "tests/GmcSmeta.Core.Tests/SqlEstimateIdentityTests.cs": "27cbfc5b639afb17ffacb53928d2b48111e316d2e2a8974feb4c07f0667bed1f"
+  },
+  "source_line_counts": {
+    "src/GmcSmeta.App/EstimateView.Cells.cs": {
+      "before": 528,
+      "after": 546
+    },
+    "src/GmcSmeta.App/EstimateView.FinancialGraph.cs": {
+      "before": 151,
+      "after": 151
+    },
+    "src/GmcSmeta.App/EstimateView.Formulas.cs": {
+      "before": 478,
+      "after": 485
+    },
+    "src/GmcSmeta.App/EstimateView.ScopedCells.cs": {
+      "before": 877,
+      "after": 883
+    },
+    "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs": {
+      "before": 964,
+      "after": 974
+    },
+    "src/GmcSmeta.App/EstimateView.xaml.cs": {
+      "before": 1778,
+      "after": 1780
+    },
+    "src/GmcSmeta.Core/Db/SqlPurchasePriceKeyCommand.cs": {
+      "before": 811,
+      "after": 813
+    },
+    "src/GmcSmeta.Core/Db/SqlServerDatabase.SpecialColumns.cs": {
+      "before": 287,
+      "after": 309
+    },
+    "src/GmcSmeta.Core/Db/SqlServerDatabase.cs": {
+      "before": 832,
+      "after": 857
+    },
+    "src/GmcSmeta.Core/Db/SqlWriteExecutor.cs": {
+      "before": 355,
+      "after": 357
+    },
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolAdmission.cs": {
+      "before": 379,
+      "after": 382
+    },
+    "tests/GmcSmeta.Core.Tests/EstimateFormulaProjectionSourceTests.cs": {
+      "before": 153,
+      "after": 153
+    },
+    "tests/GmcSmeta.Core.Tests/SqlMaterialComponentUnitTests.cs": {
+      "before": 174,
+      "after": 174
+    },
+    "tests/GmcSmeta.Core.Tests/SqlScopedFormulaPostJournalTests.cs": {
+      "before": 368,
+      "after": 371
+    },
+    "src/GmcSmeta.App/EstimateView.IdentityCells.cs": {
+      "before": 0,
+      "after": 77
+    },
+    "src/GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs": {
+      "before": 0,
+      "after": 273
+    },
+    "src/GmcSmeta.Core/Db/SqlEstimateIdentityCommand.cs": {
+      "before": 0,
+      "after": 180
+    },
+    "src/GmcSmeta.Core/Db/SqlEstimateIdentityOriginal.cs": {
+      "before": 0,
+      "after": 88
+    },
+    "tests/GmcSmeta.Core.Tests/SqlEstimateIdentityTests.cs": {
+      "before": 0,
+      "after": 183
+    }
+  },
+  "checks": {
+    "targeted_xunit": {
+      "total": "140",
+      "executed": "140",
+      "passed": "140",
+      "failed": "0",
+      "error": "0",
+      "timeout": "0",
+      "aborted": "0",
+      "inconclusive": "0",
+      "passedButRunAborted": "0",
+      "notRunnable": "0",
+      "notExecuted": "0",
+      "disconnected": "0",
+      "warning": "0",
+      "completed": "0",
+      "inProgress": "0",
+      "pending": "0"
+    },
+    "app_checks_release_build": {
+      "warnings": 92,
+      "errors": 0,
+      "application_started": false
+    },
+    "baseline_source_failures_reproduced_on_base_main": [
+      "StageInlineAndBulkReuseOneAllocationMutationAndPreserveLegacyDifferences",
+      "KsCopyAndMoveCheckOriginalMenuSnapshotWithoutDisablingSignedCopy",
+      "OrdinaryNumericOnlySnapshotDoesNotRequireOrPublishNoteCapability"
+    ],
+    "baseline_vstest": {
+      "failed": 3,
+      "passed": 0,
+      "mode": "offline copied HEAD sources and same built test binaries"
+    },
+    "diff_check": "PASS"
+  },
+  "not_run": [
+    "live SQL",
+    "WPF",
+    "COMMIT/rollback on SQL",
+    "two clients",
+    "late trigger SQL probes",
+    "journal-only recovery on SQL",
+    "native seek/range-lock plans",
+    "performance/load/memory",
+    "exports",
+    "Pilot",
+    "full suite"
+  ],
+  "counts_from_actual_rows": {
+    "required_parent_rows": 34,
+    "required_parent_implementation": 33,
+    "required_micro_rows": 137,
+    "acceptance_cards": 156,
+    "count_rule": "parent implementation excludes already CODE READY R25 in 000-099; micro counts literal open rows as the existing queue did; acceptance counts unique numbered bold cards in 500-999"
+  },
+  "publication": {
+    "release": false,
+    "installed": false,
+    "database_access": false,
+    "schema_or_rights_changes": false,
+    "full_suite_deferred_to_separately_authorized_release": true
+  },
+  "details": "docs/S1_FORMULA_KEYS_20261213.md#s01-r22-code-ready-1812"
+}
