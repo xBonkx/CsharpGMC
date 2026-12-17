@@ -554,7 +554,7 @@ public partial class EstimateView
                 var kind = _doc.Kind;
                 var visit = _materialsFeedVisit;
                 if (_scopedReadNonce != nonce || owner is not { IsPartial: false } || displayed is null) return;
-                var stageGroupHint = _doc.IsStage || displayed.MoneyFromStages;
+                var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
                     // A no-op observation advances the forward floor, but does not refresh

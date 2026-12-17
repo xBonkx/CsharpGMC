@@ -158,8 +158,12 @@ public partial class ShipmentsPane
         IReadOnlyDictionary<long, string> DocumentTitles, SqlWriteFeedCursor? Cursor = null,
         IReadOnlySet<string>? EnabledKinds = null, DateTime? Day = null);
 
+    private IReadOnlyList<SqlServerShipmentPrintData.NativeLine>? _scopedPublishedPrintLines;
     private sealed record ShipmentSnapshot(ObjectSnapshot Object, long ShipmentId,
-        List<ShipmentPreviewRow> Rows, int LineCount, ShipmentSummaryCounts Counts, bool ReusePublished = false);
+        List<ShipmentPreviewRow> Rows, int LineCount, ShipmentSummaryCounts Counts, bool ReusePublished = false)
+    {
+        public IReadOnlyList<SqlServerShipmentPrintData.NativeLine>? PrintLines { get; init; }
+    }
 
     // Only plain data leaves the worker. No WPF objects or control state is
     // read there; the displayed revision is assigned only after publishing.
@@ -243,15 +247,17 @@ public partial class ShipmentsPane
             { Cursor = checkpoint.Cursor, EnabledKinds = checkpoint.EnabledKinds, Day = day };
             var current = obj.Shipments.FirstOrDefault(s => s.Id == requestedId) ?? obj.Shipments.LastOrDefault();
             var unchanged = reuse && allowUnchanged && (current?.Id ?? 0) == requestedId;
+            var printLines = unchanged ? null : new List<SqlServerShipmentPrintData.NativeLine>();
             var lines = unchanged ? null : current is null ? new List<SqlServerShipments.ShipmentLineRow>() :
-                SqlServerShipments.LinesOf(conn, current.Id, token: ct, transaction: tx);
+                SqlServerShipments.LinesOf(conn, current.Id, positionIds: null, token: ct, transaction: tx,
+                    printEvidence: printLines);
             if (DateTime.Today != day)
                 throw new InvalidOperationException("Дата изменилась во время загрузки ведомости.");
-            return (Object: obj, Current: current, Lines: lines);
+            return (Object: obj, Current: current, Lines: lines, PrintLines: printLines?.AsReadOnly());
         }, token);
         return data.Lines is null
             ? new ShipmentSnapshot(data.Object, requestedId, [], 0, default, ReusePublished: true)
-            : BuildShipmentSnapshot(data.Object, data.Current, data.Lines, 0, token);
+            : BuildShipmentSnapshot(data.Object, data.Current, data.Lines, 0, token) with { PrintLines = data.PrintLines };
     }
 
     private static ShipmentSnapshot BuildShipmentSnapshot(ObjectSnapshot obj,
@@ -586,6 +592,7 @@ public partial class ShipmentsPane
         NewShipmentButton.IsEnabled = _snapshotCanWrite;
         if (!CurrentBind()) return false;
         _objectSnapshot = snapshot.Object;
+        if (!snapshot.ReusePublished) _scopedPublishedPrintLines = snapshot.PrintLines;
         if (snapshot.Object.Cursor is { } cursor) _scopedShipmentCursor = cursor;
         _revision = snapshot.Object.Revision;
         _shipmentSnapshotMayReuse = true;

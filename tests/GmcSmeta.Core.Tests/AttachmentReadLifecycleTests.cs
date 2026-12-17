@@ -33,7 +33,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.DoesNotContain("foreach (var row in rows) _rows.Add(row)", source);
         Assert.Contains("finally { await ReloadAsync(); }", source);
         Assert.Contains("private bool CanWrite => _scopedNonce is null ? CanWriteLegacy", source);
-        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor)", source);
+        Assert.Contains("SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor,", source);
         Assert.Contains("ReferenceEquals(original, _scopedBasis)", source);
         Assert.Contains("SqlAttachmentRegisterCommand.CreateOwnedSchema32", source);
         Assert.Contains("reservation = _writeOrder.Reserve();", source);
@@ -206,7 +206,7 @@ public sealed class AttachmentReadLifecycleTests
         Assert.True(show > reopen);
         Assert.Contains("ownedSchema32Nonce is not null && (!CanPublish() || !CoversLiveFloor())", open[reopen..show]);
         Assert.Contains("chooser.Close();", open[reopen..show]);
-        Assert.Contains("CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor)", source);
+        Assert.Contains("CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor,", source);
         Assert.Contains("_openedObjectId = expectedObjectId;", source);
         Assert.Contains("expected != scopedOwner.ObjectId", source);
     }
@@ -226,7 +226,9 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("revision != Revision()", sql);
         Assert.Contains("ReadContext(conn, tx, contractId)", sql);
         Assert.Contains(" WITH (HOLDLOCK)", sql);
-        Assert.Contains("ReadProjection(conn, tx, contractId, ct)", sql);
+        Assert.Contains("ReadProjectionCore(conn, tx, contractId, ct, inspectAbsentOwner: inspectAbsentOwner)", sql);
+        Assert.Contains("""inspectAbsentOwner ? " LEFT JOIN dbo.objects o" : " JOIN dbo.objects o" """.TrimEnd(), sql);
+        Assert.Contains("reader.IsDBNull(3) || SqlInteger.ReadInt64(reader, 3) != SqlInteger.ReadInt64(reader, 2)", sql);
         Assert.Contains("CaptureOpenSelectionOwnedSchema32Async", sql);
         Assert.Contains("original?.Cursor", sql);
         Assert.Contains("AND id=@entry", sql);
@@ -240,6 +242,60 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("SqlWriteReceipt Apply", scoped);
         Assert.DoesNotContain("LockRevision", scoped);
         Assert.DoesNotContain("BumpPositionRevision", scoped);
+    }
+
+    [Theory]
+    [InlineData("missing", true)]
+    [InlineData("orphan-entries", false)]
+    [InlineData("no-entry-result", false)]
+    [InlineData("extra-result", false)]
+    [InlineData("wrong-entry-shape", false)]
+    public void OnlyCompleteEmptyOwnerAndEntryResultsProveUnavailableOwner(string shape, bool matches)
+    {
+        using var owner = new System.Data.DataTable();
+        owner.Columns.Add("folder", typeof(string));
+        owner.Columns.Add("archived", typeof(bool));
+        owner.Columns.Add("object_id", typeof(long));
+        owner.Columns.Add("physical_object_id", typeof(long));
+        using var entries = new System.Data.DataTable();
+        foreach (var column in new[] { "id", "name", "path", "size", "added_by", "added_at", "note", "role", "is_primary" })
+            entries.Columns.Add(shape == "wrong-entry-shape" && column == "id" ? "unrelated" : column);
+        if (shape == "orphan-entries") entries.Rows.Add("123", "test");
+        using var reader = new System.Data.DataTableReader(shape switch
+        {
+            "no-entry-result" => [owner],
+            "extra-result" => [owner, entries, owner],
+            _ => [owner, entries]
+        });
+        Assert.False(reader.Read());
+        Assert.Equal(matches, GmcSmeta.Core.Db.SqlServerAttachments.IsCompleteUnavailableOwnerProjection(reader));
+    }
+
+    [Fact]
+    public void OnlyExactConfirmedReceiptMayReleaseAnUnavailableAttachmentOwner()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "AttachmentWindow.cs"));
+        var start = source.IndexOf("catch (SqlServerAttachments.ConfirmedOwnerUnavailable unavailable)", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = source.IndexOf("catch (Exception ex)", start, StringComparison.Ordinal);
+        var retiring = source[start..end];
+        Assert.Contains("pending is { Result: not null }", retiring);
+        Assert.Contains("unavailable.ContractId == _contractId", retiring);
+        Assert.Contains("unavailable.Cursor.IsCompletedContinuationOf(pending.Owner.Cursor)", retiring);
+        Assert.Contains("!ReferenceEquals(_pendingWrite, pending)", retiring);
+        var receipt = retiring.IndexOf("SqlWriteReceipt.RequireConfirmed", StringComparison.Ordinal);
+        var revoke = retiring.IndexOf("RevokeAttachmentOwner();", StringComparison.Ordinal);
+        var release = retiring.IndexOf("_pendingWrite = null;", StringComparison.Ordinal);
+        Assert.True(receipt >= 0 && revoke > receipt && release > revoke);
+        Assert.Contains("RetainedAttachmentPaths(pending)", retiring);
+        Assert.DoesNotContain("ReconcileOwnedSchema32", retiring);
+        Assert.DoesNotContain("File.Delete", retiring);
+        Assert.DoesNotContain("_scopedBasis =", retiring);
+        Assert.Contains("if (_pendingWrite is not null) e.Cancel = true;", source);
+        Assert.Contains("if (pending is { Result: null })", source);
     }
 
     [Fact]
@@ -290,13 +346,14 @@ public sealed class AttachmentReadLifecycleTests
         Assert.True(refresh.IndexOf("_scopedBasis = snapshot.Scoped;", StringComparison.Ordinal) <
             refresh.IndexOf("if (pending?.Result is not null) _pendingWrite = null;", StringComparison.Ordinal));
         var floor = refresh.IndexOf("SqlFeedSnapshot.RequireRecoveryBasis(_scopedLaunchCursor, _scopedObservedCursor)", StringComparison.Ordinal);
-        var read = refresh.IndexOf("token, readFloor)", StringComparison.Ordinal);
+        var read = refresh.IndexOf("token, readFloor,", StringComparison.Ordinal);
         var reject = refresh.IndexOf("!currentCursor.IsCompletedContinuationOf(readFloor)", StringComparison.Ordinal);
         var owner = refresh.IndexOf("_openedObjectId ??= scopedOwner.ObjectId;", StringComparison.Ordinal);
         var publish = refresh.IndexOf("_scopedObservedCursor = snapshot.Scoped?.Cursor;", StringComparison.Ordinal);
         var clearPending = refresh.IndexOf("if (pending?.Result is not null) _pendingWrite = null;", StringComparison.Ordinal);
         Assert.True(floor >= 0 && floor < read && read < reject && reject < owner && owner < publish && publish < clearPending);
         Assert.Contains("_scopedNonce is not null && pending is null", refresh);
+        Assert.Contains("inspectAbsentOwner: pending is { Result: not null }", refresh);
         Assert.Contains("token, _scopedLaunchCursor, (registration, confirmed)", refresh);
         Assert.Contains("token, _scopedLaunchCursor, deletion: (deletion, deleted)", refresh);
         Assert.DoesNotContain("_scopedObservedCursor = null", source);

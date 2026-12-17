@@ -525,8 +525,8 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("NativeExtraQuantity = r.FieldCount > 29", sql);
         Assert.Contains("quantity == displayedQuantity ? original.Values.Quantity", edit);
         Assert.Contains("new ExtraEditOriginal(displayed.Cursor, identity, position, row.SystemId, expected)", edit);
-        Assert.Contains("ReadExtraEditValues(conn, tx, contract, PositionId, original.SystemId, default) != original.Values", edit);
-        Assert.Contains("ReadExtraEditValues(conn, tx, contract, PositionId, original.SystemId, default) != desired", edit);
+        Assert.Contains("before.Values != original.Values || before.Side is null", edit);
+        Assert.Contains("after.Values != desired || after.Side != before", edit);
         Assert.Contains("ApplyEditExtra(conn, tx, contract, PositionId", edit);
         Assert.Contains("original with { Values = desired }, original.Values", edit);
         Assert.Contains("SqlDmlCount.Execute(cmd) != 1", legacyCreate);

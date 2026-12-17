@@ -9,6 +9,12 @@ public readonly record struct MaterialsSelectionRow(bool IsSystemHeader, bool Is
 /// <summary>Pure edit planning. The view and SQL writers own context, revision, lock and transaction checks.</summary>
 public static class MaterialsEditPolicy
 {
+    // This only requests the existing native note proof. A full legal document
+    // may aggregate stage money without ceding ownership of its own cost_note.
+    // Physical stages and stage-money KP still cannot use the optional route.
+    internal static bool AllowsOwnedNoteSnapshot(string kind, bool isPhysicalStage, bool moneyFromStages) =>
+        !isPhysicalStage && ((kind is "main" or "dop") || kind == "kp" && !moneyFromStages);
+
     public static List<long> SelectedIds(IEnumerable<CostMaterialsPosition> top,
         IEnumerable<MaterialsSelectionRow> selection)
     {

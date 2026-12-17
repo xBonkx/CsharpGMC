@@ -1085,16 +1085,8 @@ public static partial class SqlServerWorkspace
             if (wasArchived == archived) return; // preserve the original archive date/year
         }
 
-        using (var update = new SqlCommand(
-            "UPDATE dbo.objects SET archived=@archived, archived_on=@on WHERE id=@id", conn, tx))
-        {
-            update.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
-            update.Parameters.Add("@archived", SqlDbType.Bit).Value = archived;
-            update.Parameters.Add("@on", SqlDbType.Date).Value =
-                archived ? DateTime.Today.Date : DBNull.Value;
-            if (update.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Объект был удалён.");
-        }
-        Log(conn, tx, "object", objectId, archived ? "archive" : "unarchive", name, null, objectId);
+        ApplyObjectArchiveCore(conn, tx, objectId, archived, archived ? DateTime.Today.Date : null,
+            archived ? "archive" : "unarchive", name);
         BumpRevision(conn, tx);
         tx.Commit();
     }
@@ -1121,18 +1113,8 @@ public static partial class SqlServerWorkspace
         if (!archived) throw new InvalidOperationException("Объект не в архиве.");
 
         var currentYear = archivedOn.Year;
-        DateOnly target;
-        try { target = new DateOnly(year, archivedOn.Month, archivedOn.Day); }
-        catch (ArgumentOutOfRangeException) { target = new DateOnly(year, 2, 28); }   // 29 февраля
-
-        using (var update = new SqlCommand(
-            "UPDATE dbo.objects SET archived_on=@on WHERE id=@id", conn, tx))
-        {
-            update.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
-            update.Parameters.Add("@on", SqlDbType.Date).Value = target.ToDateTime(TimeOnly.MinValue);
-            if (update.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Объект был удалён.");
-        }
-        Log(conn, tx, "object", objectId, "archive_year", $"{name}: {currentYear} → {year}", null, objectId);
+        var target = ObjectArchiveDateInYear(archivedOn, year);
+        ApplyObjectArchiveCore(conn, tx, objectId, null, target, "archive_year", $"{name}: {currentYear} → {year}");
         BumpRevision(conn, tx);
         tx.Commit();
     }

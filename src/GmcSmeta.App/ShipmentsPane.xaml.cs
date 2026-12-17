@@ -1026,35 +1026,55 @@ public partial class ShipmentsPane : UserControl
         var nonce = _scopedNonce;
         var displayed = _objectSnapshot?.Cursor;
         var basis = _objectSnapshot;
-        if (nonce is not null && displayed is not { IsPartial: false }) return;
+        var visibleLines = _scopedPublishedPrintLines;
+        if (nonce is not null && (displayed is not { IsPartial: false } || visibleLines is null ||
+            visibleLines.Count != current.Lines || basis?.EnabledKinds is null)) return;
+        var floor = displayed;
+        SqlWriteFeedCursor? verified = null;
         var attachment = _attachmentGeneration;
         var load = _loadGeneration;
         var visit = _receiptVisibilityGeneration;
         var selection = _shipmentSelectionGeneration;
         SqlServerShipmentPrintData.Snapshot? rendered = null;
-        var name = "Ведомость № " + current.Number + " — " +
-            CaptionText.Text.Replace("Выдача на объект: ", "");
+        const string prefix = "Выдача на объект: ";
+        var caption = CaptionText.Text;
+        var objectName = caption.StartsWith(prefix, StringComparison.Ordinal) ? caption[prefix.Length..] : caption;
+        var name = "Ведомость № " + current.Number + " — " + caption.Replace(prefix, "");
         SqlServerShipmentPrintData.Snapshot ReadPrint()
         {
             if (nonce is not null)
-                return rendered = SqlServerShipmentPrintData.ReadOwnedOnWorker(_connectionString, nonce, _objectId, current, displayed!);
+                return rendered = SqlServerShipmentPrintData.ReadOwnedOnWorker(_connectionString, nonce, _objectId, current,
+                    displayed!, floor!, objectName, visibleLines!, basis!.EnabledKinds!);
             using var conn = SqlServerDatabase.Open(_connectionString);
             SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
             return SqlServerShipmentPrintData.Read(conn, _objectId, current.Id, revision);
         }
 
-        Task RequireFresh(System.Threading.CancellationToken token) =>
-            SqlServerShipmentPrintData.RequireOwnedPrintCurrentAsync(_connectionString, nonce!,
-                rendered?.ReadCursor, rendered?.ReadKinds, token);
+        async Task RequireFresh(System.Threading.CancellationToken token) =>
+            verified = await SqlServerShipmentPrintData.RequireOwnedPrintCurrentAsync(_connectionString, nonce!,
+                _objectId, current.Id, rendered, token);
+
+        bool ExportFloorCurrent()
+        {
+            var live = _scopedLiveCursor is null ? _scopedShipmentCursor : _scopedLiveCursor();
+            if (live is not { IsPartial: false }) return false;
+            if (verified is not null) return verified.IsCompletedContinuationOf(live);
+            if (rendered?.ReadCursor is { } reading)
+                return reading.IsCompletedContinuationOf(live) || live.IsCompletedContinuationOf(reading);
+            if (live.IsCompletedContinuationOf(floor)) floor = live;
+            else if (floor?.IsCompletedContinuationOf(live) != true) return false;
+            return true;
+        }
 
         bool CurrentExport() => ReadAdmissionCurrent && IsLoaded && IsVisible &&
             attachment == _attachmentGeneration && load == _loadGeneration &&
             Equals(Current, current) &&
             (nonce is null || !_needsReloadAfterAttach && !_building &&
                 visit == _receiptVisibilityGeneration && selection == _shipmentSelectionGeneration &&
-                ReferenceEquals(basis, _objectSnapshot) &&
+                ReferenceEquals(basis, _objectSnapshot) && current.Id == _shipmentId &&
+                ReferenceEquals(visibleLines, _scopedPublishedPrintLines) && CaptionText.Text == caption &&
                 ReferenceEquals(displayed, _objectSnapshot?.Cursor) &&
-                ReferenceEquals(displayed, _scopedShipmentCursor));
+                ReferenceEquals(displayed, _scopedShipmentCursor) && ExportFloorCurrent());
 
         _shipmentExportBusy = true;
         _scopedShipmentPoll?.Cancel();

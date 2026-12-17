@@ -642,14 +642,15 @@ public partial class MainWindow : Window
         }
         AppendEmptyFolderMove(menu, obj, action => Run(action,writes:ScopedShellNonce is null));
         menu.Items.Add(new Separator());
-        var finish = ContextMenuIcons.Create(obj.Archived ? "Вернуть в работу" : "Архивировать папку…", "Check", SqlWritesEnabled);
-        finish.Click += (_, _) => Run(FinishSqlServerObject);
+        var finish = ContextMenuIcons.Create(obj.Archived ? "Вернуть в работу" : "Архивировать папку…", "Check",
+            SqlWritesEnabled || CanOfferOwnedObjectArchive(obj));
+        finish.Click += (_, _) => Run(FinishSqlServerObject, writes: ScopedShellNonce is null);
         menu.Items.Add(finish);
         // Python object_view.act_year is visible only for archived objects.
         if (obj.Archived)
         {
-            var year = ContextMenuIcons.Create("Изменить год в архиве…", "History", SqlWritesEnabled);
-            year.Click += (_, _) => Run(ChangeSqlServerObjectArchiveYear);
+            var year = ContextMenuIcons.Create("Изменить год в архиве…", "History", SqlWritesEnabled || CanOfferOwnedObjectArchive(obj));
+            year.Click += (_, _) => Run(ChangeSqlServerObjectArchiveYear, writes: ScopedShellNonce is null);
             menu.Items.Add(year);
         }
         menu.Items.Add(new Separator());
@@ -698,6 +699,7 @@ public partial class MainWindow : Window
     /// <summary>Завершить объект (в архив) или вернуть в работу — finish_object эталона.</summary>
     private void FinishSqlServerObject(ObjectRow obj)
     {
+        if (ScopedShellNonce is not null) { _ = RunOwnedObjectArchiveAsync(obj, changeYear: false); return; }
         if (!SqlWritesEnabled)
         {
             StatusText.Text = "Изменения разрешены только в GmcSmetaPilot_*.";
@@ -736,6 +738,7 @@ public partial class MainWindow : Window
     private void ChangeSqlServerObjectArchiveYear(ObjectRow obj)
     {
         if (!obj.Archived) return;
+        if (ScopedShellNonce is not null) { _ = RunOwnedObjectArchiveAsync(obj, changeYear: true); return; }
         if (!SqlWritesEnabled)
         {
             StatusText.Text = "Изменения разрешены только в GmcSmetaPilot_*.";
@@ -1243,10 +1246,10 @@ public partial class MainWindow : Window
             // Bind each command to the node under the cursor, never CommandObject()
             // or the previously opened object card.
             void AddObjectCommand(string title, Action<ObjectRow> action, string glyph, bool enabled = true, string shortcut = "", bool danger = false,
-                bool ownedHeader = false)
+                bool ownedHeader = false, bool ownedArchive = false)
             {
                 bool CanUseCommand()=>CanWriteMenu() || ownedHeader && MenuCurrent() && ScopedShellNonce is not null &&
-                    menuMode!=NavigationMode.Archive;
+                    menuMode!=NavigationMode.Archive || ownedArchive && MenuCurrent() && CanOfferOwnedObjectArchive(selected);
                 var item = ContextMenuIcons.Create(title, glyph, enabled && CanUseCommand(), shortcut, danger);
                 item.Click += (_, _) =>
                 {
@@ -1302,9 +1305,9 @@ public partial class MainWindow : Window
                 else StatusText.Text = "Объект изменился. Откройте меню заново.";
             });
             AddObjectCommand(selected.Archived ? "Вернуть в работу" : "Архивировать папку…",
-                FinishSqlServerObject, "Check");
+                FinishSqlServerObject, "Check", ownedArchive: true);
             if (selected.Archived)
-                AddObjectCommand("Изменить год в архиве…", ChangeSqlServerObjectArchiveYear, "History");
+                AddObjectCommand("Изменить год в архиве…", ChangeSqlServerObjectArchiveYear, "History", ownedArchive: true);
             menu.Items.Add(new Separator());
             AddObjectCommand("Удалить папку со всеми документами…", DeleteSqlServerObjectFlow, "Trash",
                 !selected.Archived && !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);

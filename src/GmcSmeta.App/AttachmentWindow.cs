@@ -271,11 +271,12 @@ public sealed class AttachmentWindow : Window
                 SqlServerAttachments.ScopedSnapshot? scoped = _scopedNonce is { } nonce
                     ? pending is { Command.Adapter: SqlAttachmentRegisterCommand registration, Result: { } confirmed }
                         ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId,
-                            token, _scopedLaunchCursor, (registration, confirmed))
+                            token, _scopedLaunchCursor, (registration, confirmed), inspectAbsentOwner: true)
                         : pending is { Command.Adapter: SqlAttachmentMetadataCommand { IsDelete: true } deletion, Result: { } deleted }
                             ? await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId,
-                                token, _scopedLaunchCursor, deletion: (deletion, deleted))
-                            : await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor)
+                                token, _scopedLaunchCursor, deletion: (deletion, deleted), inspectAbsentOwner: true)
+                            : await SqlServerAttachments.CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor,
+                                inspectAbsentOwner: pending is { Result: not null })
                     : null;
                 var data = scoped is null ? SqlServerAttachments.Read(_connectionString, _contractId, token) : null;
                 var entries = scoped?.Entries ?? data!.Entries;
@@ -346,6 +347,19 @@ public sealed class AttachmentWindow : Window
                 MessageBox.Show(this, "Запись подтверждена журналом SQL. Точное совпадение текущего списка с результатом записи не подтверждено. Повторная запись не выполнялась." +
                     RetainedAttachmentPaths(pending!),
                     Title, MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (SqlServerAttachments.ConfirmedOwnerUnavailable unavailable) when
+            (pending is { Result: not null } && unavailable.ContractId == _contractId &&
+             unavailable.ContractId == pending.Owner.ContractId &&
+             unavailable.Cursor.IsCompletedContinuationOf(pending.Owner.Cursor))
+        {
+            if (_closed || token.IsCancellationRequested || !ReferenceEquals(_pendingWrite, pending)) return;
+            SqlWriteReceipt.RequireConfirmed(_writeSession, pending.Command.Intent, pending.Result!);
+            RevokeAttachmentOwner();
+            _pendingWrite = null;
+            MessageBox.Show(this, "Запись подтверждена SQL, но прежний документ уже недоступен. " +
+                "Окно можно закрыть. Повторная запись не выполнялась." + RetainedAttachmentPaths(pending),
+                Title, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch (Exception ex)
         {

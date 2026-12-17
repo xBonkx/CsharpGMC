@@ -192,11 +192,16 @@ public static partial class SqlServerShipments
 
     /// <summary>Строки ведомости с данными позиций (для окна выдачи).</summary>
     public static List<ShipmentLineRow> LinesOf(SqlConnection conn, long shipmentId, IReadOnlyList<long>? positionIds = null,
-        CancellationToken token = default, SqlTransaction? transaction = null)
+        CancellationToken token = default, SqlTransaction? transaction = null) =>
+        LinesOf(conn, shipmentId, positionIds, token, transaction, printEvidence: null);
+
+    internal static List<ShipmentLineRow> LinesOf(SqlConnection conn, long shipmentId,
+        IReadOnlyList<long>? positionIds, CancellationToken token, SqlTransaction? transaction,
+        List<SqlServerShipmentPrintData.NativeLine>? printEvidence)
     {
         token.ThrowIfCancellationRequested();
         var list = new List<ShipmentLineRow>();
-        using var cmd = CreateLinesReadCommand(conn, shipmentId, positionIds);
+        using var cmd = CreateLinesReadCommand(conn, shipmentId, positionIds, includePrintEvidence: printEvidence is not null);
         cmd.Transaction = transaction;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -209,15 +214,26 @@ public static partial class SqlServerShipments
             var positionId = SqlInteger.ReadInt64(r, 1);
             var qtyByKp = r.IsDBNull(6) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(6), CultureInfo.InvariantCulture));
             var price = r.IsDBNull(7) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(7), CultureInfo.InvariantCulture));
-            list.Add(new ShipmentLineRow(
+            var nativeQty = Convert.ToDouble(r.GetValue(5), CultureInfo.InvariantCulture);
+            var line = new ShipmentLineRow(
                 SqlInteger.ReadInt64(r, 0),
                 positionId,
                 SqlInteger.ReadInt64(r, 2),
                 r.IsDBNull(3) ? "" : r.GetString(3),
                 r.IsDBNull(4) ? "" : r.GetString(4),
-                Money.FromDouble(Convert.ToDouble(r.GetValue(5), CultureInfo.InvariantCulture)),
+                Money.FromDouble(nativeQty),
                 price, qtyByKp, r.IsDBNull(8) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(8), CultureInfo.InvariantCulture)))
-                { ContractId = SqlInteger.ReadInt64(r, 9) });
+                { ContractId = SqlInteger.ReadInt64(r, 9) };
+            list.Add(line);
+            if (printEvidence is not null)
+            {
+                long? OptionalId(int ordinal) => r.IsDBNull(ordinal) ? null : SqlInteger.ReadInt64(r, ordinal);
+                string? OptionalText(int ordinal) => r.IsDBNull(ordinal) ? null : r.GetString(ordinal);
+                printEvidence.Add(new(line.LineId, line.PositionId, line.ContractId, SqlInteger.ReadInt64(r, 10),
+                    OptionalId(11), BitConverter.DoubleToInt64Bits(nativeQty), OptionalId(12), OptionalId(13),
+                    OptionalText(14), OptionalText(15), OptionalText(16), OptionalText(17), OptionalText(3),
+                    OptionalText(4), OptionalText(18)));
+            }
         }
         token.ThrowIfCancellationRequested();
         return list;
@@ -298,11 +314,17 @@ public static partial class SqlServerShipments
 
     // These factories are shared by production reads and opt-in actual-plan diagnostics.
     public static SqlCommand CreateLinesReadCommand(SqlConnection conn, long shipmentId,
-        IReadOnlyList<long>? positionIds = null)
+        IReadOnlyList<long>? positionIds = null) =>
+        CreateLinesReadCommand(conn, shipmentId, positionIds, includePrintEvidence: false);
+
+    private static SqlCommand CreateLinesReadCommand(SqlConnection conn, long shipmentId,
+        IReadOnlyList<long>? positionIds, bool includePrintEvidence)
     {
         var cmd = new SqlCommand(
             "WITH selected_lines AS (SELECT sl.id,sl.position_id,sl.shipment_id,p.name,p.unit,sl.qty AS line_qty," +
-            "p.qty,p.price,CASE WHEN c.object_id=sh.object_id THEN c.id END AS contract_id " +
+            "p.qty,p.price,CASE WHEN c.object_id=sh.object_id THEN c.id END AS contract_id" +
+            (includePrintEvidence ? ",sy.id AS system_id,p.parent_id,sy.[order] AS system_order,p.[order] AS position_order," +
+                "c.kind,c.number,c.name AS document_name,sy.name AS system_name,sl.note " : " ") +
             "FROM dbo.shipment_lines sl LEFT JOIN dbo.shipments sh ON sh.id=sl.shipment_id " +
             "LEFT JOIN dbo.positions p ON p.id=sl.position_id LEFT JOIN dbo.systems sy ON sy.id=p.system_id " +
             "LEFT JOIN dbo.contracts c ON c.id=sy.contract_id " +
@@ -312,7 +334,10 @@ public static partial class SqlServerShipments
             "WHERE m.kind IN (N'out',N'back') AND EXISTS (SELECT 1 FROM selected_lines sl WHERE sl.position_id=m.position_id) " +
             "GROUP BY m.position_id) " +
             "SELECT sl.id,sl.position_id,sl.shipment_id,sl.name,sl.unit,sl.line_qty,sl.qty,sl.price," +
-            "ISNULL(m.qty_out,0)-ISNULL(m.qty_back,0),sl.contract_id FROM selected_lines sl " +
+            "ISNULL(m.qty_out,0)-ISNULL(m.qty_back,0),sl.contract_id" +
+            (includePrintEvidence ? ",sl.system_id,sl.parent_id,sl.system_order,sl.position_order,sl.kind,sl.number," +
+                "sl.document_name,sl.system_name,sl.note " : " ") +
+            "FROM selected_lines sl " +
             "LEFT JOIN movement_totals m ON m.position_id=sl.position_id ORDER BY sl.id", conn);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
         AddPositionParameters(cmd, positionIds);

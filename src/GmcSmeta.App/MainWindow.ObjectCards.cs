@@ -308,7 +308,8 @@ public partial class MainWindow
         ObjectPropertiesButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive ||
             ScopedShellNonce is not null && (_objectHeaderPending is not null ||
                 !o.Archived && mode == NavigationMode.Kp);
-        ObjectMoreButton.IsEnabled = SqlWritesEnabled && (mode != NavigationMode.Archive || o.Archived);
+        ObjectMoreButton.IsEnabled = (SqlWritesEnabled || CanOfferOwnedObjectArchive(o)) &&
+            (mode != NavigationMode.Archive || o.Archived);
         ObjectRenameButton.IsEnabled = (SqlWritesEnabled || ScopedShellNonce is not null) &&
             !o.Archived && mode != NavigationMode.Archive;
         ObjectTitle.TextWrapping = TextWrapping.Wrap;

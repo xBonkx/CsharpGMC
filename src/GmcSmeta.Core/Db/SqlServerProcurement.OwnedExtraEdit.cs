@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -45,11 +46,29 @@ public static partial class SqlServerProcurement
         }, token);
     }
 
+    internal sealed record ExtraEditSideEvidence(SqlWriteValue Price, SqlWriteValue PurchasePrice,
+        SqlWriteValue WorkPrice, SqlWriteValue WorkSell, SqlWriteValue WorkCost,
+        SqlWriteValue CatalogId, SqlWriteValue Order);
+
+    internal static ExtraEditSideEvidence ReadExtraEditSideEvidence(System.Data.Common.DbDataReader reader, int ordinal)
+    {
+        if (reader.FieldCount != ordinal + 7) throw new InvalidDataException("Нет точных реквизитов закупки.");
+        SqlWriteValue Native(int offset) => SqlWriteValue.From(
+            reader.IsDBNull(ordinal + offset) ? null : reader.GetValue(ordinal + offset));
+        return new(Native(0), Native(1), Native(2), Native(3), Native(4), Native(5), Native(6));
+    }
+
     private static ExtraEditValues ReadExtraEditValues(SqlConnection conn, SqlTransaction tx, int contract,
-        long position, long system, CancellationToken token)
+        long position, long system, CancellationToken token) =>
+        ReadExtraEditRow(conn, tx, contract, position, system, token, captureSide: false).Values;
+
+    private static (ExtraEditValues Values, ExtraEditSideEvidence? Side) ReadExtraEditRow(
+        SqlConnection conn, SqlTransaction tx, int contract, long position, long system, CancellationToken token,
+        bool captureSide)
     {
         var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH(UPDLOCK,HOLDLOCK)";
-        using var cmd = new SqlCommand("SELECT p.name,p.unit,p.qty FROM dbo.positions p" + hint + " " + """
+        var columns = captureSide ? ",p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,p.catalog_item_id,p.[order]" : "";
+        using var cmd = new SqlCommand("SELECT p.name,p.unit,p.qty" + columns + " FROM dbo.positions p" + hint + " " + """
             JOIN dbo.systems sy ON sy.id=p.system_id
             WHERE p.id=@position AND p.system_id=@system AND sy.contract_id=@contract
               AND p.out_of_kp=1 AND p.parent_id IS NULL AND p.stage_src IS NULL
@@ -67,8 +86,9 @@ public static partial class SqlServerProcurement
             reader.GetValue(2) is not double quantity || !double.IsFinite(quantity))
             throw new SqlWriteDependencyException("Докупленная строка отсутствует, связана с КС/этапом или не имеет точных исходных данных.");
         var values = new ExtraEditValues(reader.GetString(0), reader.GetString(1), SqlWriteValue.From(quantity));
+        var side = captureSide ? ReadExtraEditSideEvidence(reader, 3) : null;
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначная исходная строка закупок.");
-        return values;
+        return (values, side);
     }
 
     internal sealed class OwnedExtraEdit : ISqlWriteAdapter
@@ -80,6 +100,10 @@ public static partial class SqlServerProcurement
         internal long PositionId => original.PositionId;
         private readonly ExtraEditOriginal original;
         private readonly ExtraEditValues desired;
+        // This is a witness of the transaction's surviving fields, not part
+        // of the UI intent. The journal check consumes it once for that same
+        // transaction; rollback must not retain its connection in Undo history.
+        private readonly ConditionalWeakTable<SqlTransaction, ExtraEditSideEvidence> _sideEvidence = new();
 
         internal static OwnedExtraEdit Create(string nonce, ExtraEditOriginal original,
             string name, string unit, decimal quantity, decimal displayedQuantity, Guid operation, Guid session)
@@ -159,9 +183,12 @@ public static partial class SqlServerProcurement
         {
             RequireIntent(intent);
             var contract = checked((int)original.Identity.ContractId);
-            if (ReadExtraDeleteOwner(conn, tx, contract, default) != original.Identity ||
-                ReadExtraEditValues(conn, tx, contract, PositionId, original.SystemId, default) != original.Values)
+            if (ReadExtraDeleteOwner(conn, tx, contract, default) != original.Identity)
                 throw new SqlWriteDependencyException("Исходные значения или принадлежность закупки изменились.");
+            var before = ReadExtraEditRow(conn, tx, contract, PositionId, original.SystemId, default, captureSide: true);
+            if (before.Values != original.Values || before.Side is null)
+                throw new SqlWriteDependencyException("Исходные значения или принадлежность закупки изменились.");
+            _sideEvidence.Add(tx, before.Side);
             var changed = intent.Changes.Where(c => !c.Expected.Equals(c.Desired)).Select(c => c.Target.Field).ToHashSet();
             if (changed.Count != 0 && !ApplyEditExtra(conn, tx, contract, PositionId, desired.Name, desired.Unit,
                 (double)desired.Quantity.Value!, ((double)desired.Quantity.Value!).ToString("R", CultureInfo.InvariantCulture), changed))
@@ -173,8 +200,11 @@ public static partial class SqlServerProcurement
         // its own triggers. A mismatch must roll back both the edit and receipt.
         internal void VerifyTerminalEdit(SqlConnection conn, SqlTransaction tx)
         {
+            if (!_sideEvidence.Remove(tx, out var before))
+                throw new InvalidDataException("Нет исходных реквизитов той же транзакции.");
             var contract = checked((int)original.Identity.ContractId);
-            if (ReadExtraEditValues(conn, tx, contract, PositionId, original.SystemId, default) != desired ||
+            var after = ReadExtraEditRow(conn, tx, contract, PositionId, original.SystemId, default, captureSide: true);
+            if (after.Values != desired || after.Side != before ||
                 ReadExtraDeleteOwner(conn, tx, contract, default) != original.Identity)
                 throw new InvalidDataException("Фактические значения изменённой закупки не подтверждены.");
         }

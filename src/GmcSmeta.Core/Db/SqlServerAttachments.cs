@@ -30,22 +30,38 @@ public static class SqlServerAttachments
         internal Guid? AbsentDeleteOperation { get; init; }
     }
 
-    internal static Task<ScopedSnapshot> CaptureOwnedSchema32Async(string cs, string nonce, long contractId,
+    // This is observation of a completed owned Snapshot, not a failed SQL
+    // request. Only an already-confirmed receipt may use it to release a window.
+    internal sealed class ConfirmedOwnerUnavailable(long contractId, SqlWriteFeedCursor cursor)
+        : InvalidOperationException("Документ вложений недоступен.")
+    {
+        internal long ContractId { get; } = contractId;
+        internal SqlWriteFeedCursor Cursor { get; } = cursor;
+    }
+
+    internal static async Task<ScopedSnapshot> CaptureOwnedSchema32Async(string cs, string nonce, long contractId,
         CancellationToken token = default, SqlWriteFeedCursor? displayed = null,
         (SqlAttachmentRegisterCommand Command, SqlWriteExecutionResult Result)? registration = null,
-        (SqlAttachmentMetadataCommand Command, SqlWriteExecutionResult Result)? deletion = null) =>
-        SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        (SqlAttachmentMetadataCommand Command, SqlWriteExecutionResult Result)? deletion = null,
+        bool inspectAbsentOwner = false)
+    {
+        var captured = await SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            var (context, entries) = ReadProjection(conn, tx, contractId, ct);
-            var snapshot = new ScopedSnapshot(contractId, context.ObjectId, context.Folder, context.Archived, entries, cursor);
-            return registration is { } proof
+            var (context, entries) = ReadProjectionCore(conn, tx, contractId, ct, inspectAbsentOwner: inspectAbsentOwner);
+            if (context is not { } joined) return (Snapshot: (ScopedSnapshot?)null, Cursor: cursor);
+            var snapshot = new ScopedSnapshot(contractId, joined.ObjectId, joined.Folder, joined.Archived, entries, cursor);
+            var proven = registration is { } proof
                 ? snapshot with { RegistrationIdentity = proof.Command.ReadConfirmedIdentity(conn, tx, nonce, snapshot, proof.Result, ct) }
                 : deletion is { } removal &&
                     removal.Command.ReadConfirmedDeleteAbsence(conn, tx, nonce, snapshot, removal.Result, ct)
                     ? snapshot with { AbsentDeleteOperation = removal.Command.Intent.OperationId }
                     : snapshot;
-        }, token);
+            return (Snapshot: (ScopedSnapshot?)proven, Cursor: cursor);
+        }, token).ConfigureAwait(false);
+        // Produce the special outcome only after the Snapshot has committed.
+        return captured.Snapshot ?? throw new ConfirmedOwnerUnavailable(contractId, captured.Cursor);
+    }
 
     internal static Task PreflightRegistrationOwnedSchema32Async(string cs, string nonce,
         ScopedSnapshot original, bool signed) =>
@@ -131,10 +147,18 @@ public static class SqlServerAttachments
         ReadProjection(SqlConnection conn, SqlTransaction? tx, long contractId, CancellationToken token,
             long? entryId = null, bool signedOnly = false)
     {
+        var (context, entries) = ReadProjectionCore(conn, tx, contractId, token, entryId, signedOnly);
+        return (context ?? throw new InvalidOperationException("Документ не найден."), entries);
+    }
+
+    private static ((string Folder, bool Archived, long ObjectId)? Context, IReadOnlyList<Entry> Entries)
+        ReadProjectionCore(SqlConnection conn, SqlTransaction? tx, long contractId, CancellationToken token,
+            long? entryId = null, bool signedOnly = false, bool inspectAbsentOwner = false)
+    {
         (string Folder, bool Archived, long ObjectId) context;
         var entries = new List<Entry>();
         using (var cmd = new SqlCommand(
-            ContextSql("") + "; " +
+            ContextSql("", inspectAbsentOwner: inspectAbsentOwner) + "; " +
             EntrySelect(legacy: tx is null) + " WHERE contract_id=@c" +
             (entryId.HasValue ? " AND id=@entry" : "") +
             (signedOnly ? " AND role=N'signed_contract'" : "") + " ORDER BY added_at,id", conn, tx))
@@ -143,7 +167,17 @@ public static class SqlServerAttachments
             if (entryId is long selected) cmd.Parameters.Add("@entry", SqlDbType.BigInt).Value = selected;
             using var registration = SqlReadCancellation.Register(cmd, token);
             using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-            if (!reader.Read()) throw new InvalidOperationException("Документ не найден.");
+            if (!reader.Read())
+            {
+                if (!inspectAbsentOwner) throw new InvalidOperationException("Документ не найден.");
+                if (!IsCompleteUnavailableOwnerProjection(reader))
+                    throw new InvalidDataException("SQL не подтвердил отсутствие владельца вложений.");
+                token.ThrowIfCancellationRequested();
+                return (null, Array.Empty<Entry>());
+            }
+            if (inspectAbsentOwner && (reader.FieldCount != 4 || reader.GetName(3) != "physical_object_id" ||
+                reader.IsDBNull(3) || SqlInteger.ReadInt64(reader, 3) != SqlInteger.ReadInt64(reader, 2)))
+                throw new InvalidDataException("SQL не подтвердил владельца документа.");
             context = ReadContextRow(reader);
             token.ThrowIfCancellationRequested();
             if (!reader.NextResult())
@@ -157,6 +191,13 @@ public static class SqlServerAttachments
         token.ThrowIfCancellationRequested();
         return (context, entries.AsReadOnly());
     }
+
+    // Called after the owner result is empty. Do not equate an
+    // incomplete response or ownerless attachment rows with proven absence.
+    internal static bool IsCompleteUnavailableOwnerProjection(DbDataReader reader) =>
+        reader.FieldCount == 4 && reader.GetName(2) == "object_id" && reader.GetName(3) == "physical_object_id" &&
+        reader.NextResult() && reader.FieldCount == 9 && reader.GetName(0) == "id" &&
+        !reader.Read() && !reader.NextResult();
 
     private static string EntrySelect(bool legacy = false, bool includeOwner = false) =>
         (legacy
@@ -237,7 +278,7 @@ public static class SqlServerAttachments
         return ReadContextRow(reader);
     }
 
-    private static string ContextSql(string hint, bool ownedMutation = false) =>
+    private static string ContextSql(string hint, bool ownedMutation = false, bool inspectAbsentOwner = false) =>
         "SELECT COALESCE(o.folder,N'')," +
         (ownedMutation
             ? "CASE WHEN " + (hint.Length != 0
@@ -247,8 +288,9 @@ public static class SqlServerAttachments
                     "WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)") +
                 " THEN CONVERT(bit,1) ELSE o.archived END"
             : "o.archived") +
-        ",c.object_id FROM dbo.contracts c" + hint +
-        " JOIN dbo.objects o" + hint + " ON o.id=c.object_id WHERE c.id=@c";
+        ",c.object_id" + (inspectAbsentOwner ? ",o.id AS physical_object_id" : "") +
+        " FROM dbo.contracts c" + hint + (inspectAbsentOwner ? " LEFT JOIN dbo.objects o" : " JOIN dbo.objects o") +
+        hint + " ON o.id=c.object_id WHERE c.id=@c";
 
     private static (string Folder, bool Archived, long ObjectId) ReadContextRow(DbDataReader reader) =>
         (reader.GetString(0), reader.IsDBNull(1) || Convert.ToBoolean(reader.GetValue(1)), SqlInteger.ReadInt64(reader, 2));

@@ -29,7 +29,7 @@ public partial class EstimateView
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, string kind, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
-        CancellationToken token, bool stageGroupHint = false)
+        CancellationToken token, (bool IsPhysicalStage, bool MoneyFromStages) stageGroupHint)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
@@ -38,10 +38,10 @@ public partial class EstimateView
                 enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind));
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
-            includeTransportNote: true, stageGroupHint: stageGroupHint); }
+            includeTransportNote: true, stageGroupHint: stageGroupHint.IsPhysicalStage || stageGroupHint.MoneyFromStages); }
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
-        var materialNoteFallback = (kind is "kp" or "main" or "dop") && !stageGroupHint && !cursor.IsPartial &&
-            enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind);
+        var materialNoteFallback = !cursor.IsPartial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) &&
+            MaterialsEditPolicy.AllowsOwnedNoteSnapshot(kind, stageGroupHint.IsPhysicalStage, stageGroupHint.MoneyFromStages);
         return new ScopedMaterialsSnapshot(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token,
             materialNoteFallback), articles, enabledKinds,
             ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost)
@@ -168,7 +168,7 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var contract = _contractId;
         var kind = _doc.Kind;
-        var stageGroupHint = _doc.IsStage || _estimate?.MoneyFromStages == true;
+        var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: _estimate?.MoneyFromStages == true);
         var version = _materialsLoadVersion;
         var visit = _materialsFeedVisit;
         var revision = _materialsRevision;

@@ -18,7 +18,7 @@ public sealed class ProcurementOwnedExtraEditTerminalSourceTests
         var edit = Source("SqlServerProcurement.OwnedExtraEdit.cs");
         var terminal = edit[edit.IndexOf("internal void VerifyTerminalEdit(", StringComparison.Ordinal)..
             edit.IndexOf("internal bool MatchesReadback(", StringComparison.Ordinal)];
-        Assert.Contains("ReadExtraEditValues(conn, tx, contract, PositionId, original.SystemId, default) != desired", terminal);
+        Assert.Contains("after.Values != desired || after.Side != before", terminal);
         Assert.Contains("ReadExtraDeleteOwner(conn, tx, contract, default) != original.Identity", terminal);
         Assert.Contains("throw new InvalidDataException", terminal);
         Assert.Contains("original with { Values = desired }, original.Values, operation, owner", edit);

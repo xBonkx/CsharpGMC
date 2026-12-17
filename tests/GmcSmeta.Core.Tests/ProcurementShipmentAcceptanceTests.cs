@@ -58,8 +58,8 @@ public sealed class ProcurementShipmentAcceptanceTests
         Assert.Contains("if (saved && CurrentExport())", shared);
         var owned = Slice(source, "internal static Snapshot ReadOwnedOnWorker", "private static Snapshot ReadCore");
         Assert.Contains("RunOwnedSchema32OnWorker", owned);
-        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", owned);
-        Assert.Contains("ReadCore(conn, objectId, expected.Id, tx, ct)", owned);
+        Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, requiredFloor, out var minimum)", owned);
+        Assert.Contains("ReadCore(conn, objectId, expected.Id, tx, ct, captureNative: true)", owned);
         Assert.Contains("snapshot.Lines.Count != expected.Lines", owned);
         Assert.DoesNotContain("SqlServerDatabase.Revision", owned);
     }

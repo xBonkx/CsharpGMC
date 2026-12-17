@@ -173,13 +173,36 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("materialNoteReadbackIds is not { Count: > 0 }", cells);
         Assert.Contains("materialNoteIds: includeCostNote ? materialNoteReadbackIds : null", cells);
         var feed = Read("src/GmcSmeta.App/EstimateView.ScopedMaterialsFeed.cs");
-        Assert.Contains("(kind is \"kp\" or \"main\" or \"dop\") && !stageGroupHint && !cursor.IsPartial", feed);
+        Assert.Contains("MaterialsEditPolicy.AllowsOwnedNoteSnapshot(kind, stageGroupHint.IsPhysicalStage, stageGroupHint.MoneyFromStages)", feed);
+        Assert.Contains("!cursor.IsPartial", feed);
+        Assert.Contains("includeTransportNote: true, stageGroupHint: stageGroupHint.IsPhysicalStage || stageGroupHint.MoneyFromStages", feed);
+        Assert.Contains("var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: _estimate?.MoneyFromStages == true);", feed);
+        Assert.Contains("ct, stageGroupHint)", feed);
+        var materials = Read("src/GmcSmeta.App/EstimateView.Materials.cs");
+        Assert.Contains("var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);", materials);
+        Assert.Contains("ct, stageGroupHint)", materials);
         var baseline = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBaseline.cs");
         Assert.Contains("Field == \"cost_note\" && owner.Locked", baseline);
         var adapter = Read("src/GmcSmeta.Core/Db/SqlNoteWriteBatchAdapter.cs");
         Assert.Contains("field: field, estimateScalarOnly: originals[0].EstimateScalarOnly", adapter);
         Assert.Contains("field == \"cost_note\" && displayGroup.IsOwnedMaterials", adapter);
     }
+
+    [Theory]
+    [InlineData("main", false, false, true)]
+    [InlineData("main", false, true, true)]
+    [InlineData("dop", false, false, true)]
+    [InlineData("dop", false, true, true)]
+    [InlineData("kp", false, false, true)]
+    [InlineData("kp", false, true, false)]
+    [InlineData("kp", true, false, false)]
+    [InlineData("kp", true, true, false)]
+    [InlineData("main", true, false, false)]
+    [InlineData("dop", true, true, false)]
+    [InlineData("unknown", false, false, false)]
+    public void OwnedNoteSnapshotDoesNotMistakeFullLegalStageMoneyForAPhysicalStage(
+        string kind, bool physicalStage, bool moneyFromStages, bool expected) =>
+        Assert.Equal(expected, GmcSmeta.Core.Domain.MaterialsEditPolicy.AllowsOwnedNoteSnapshot(kind, physicalStage, moneyFromStages));
 
     [Fact]
     public void LinkedMaterialNoteReceiptHasItsOwnEligibilityAndDoesNotGrantOtherFields()

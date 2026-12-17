@@ -24,6 +24,12 @@ internal static class SqlSchema32NoteWriterChecks
             SqlSchema32MaterialSupplierCreateChecks.Enabled || noteObservationRow is not null ||
             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
             throw new InvalidOperationException("Run the KP archive fixture profile by itself.");
+        var objectArchiveFixture = Environment.GetEnvironmentVariable("GMC_S01_OBJECT_ARCHIVE_FIXTURE") == "1";
+        if (objectArchiveFixture && (agreementSubjectFixture || kpArchiveFixture || SqlSchema32ContractHeaderChecks.Enabled ||
+            SqlSchema32SystemCreateChecks.Enabled || SqlSchema32MaterialSupplierCreateChecks.Enabled ||
+            noteObservationRow is not null || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
+            throw new InvalidOperationException("Run the object archive fixture profile by itself.");
+        SqlSchema32AgreementSubjectChecks.Fixture? objectArchiveSeed = null;
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
         var results = new List<string>();
         void Pass(string name) { results.Add(name); Console.WriteLine("PASS " + name); }
@@ -65,6 +71,21 @@ internal static class SqlSchema32NoteWriterChecks
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
             Exec(SqlSchema32ReviewChecks.SyntheticShapeDdl, tx);
             if (agreementSubjectFixture) agreementSubjectObject = SqlSchema32AgreementSubjectChecks.Seed(conn, tx, nonce);
+            if (objectArchiveFixture)
+            {
+                objectArchiveSeed = SqlSchema32AgreementSubjectChecks.Seed(conn, tx, nonce);
+                using var family = new SqlCommand("""
+                    UPDATE dbo.contracts SET locked=1 WHERE object_id=@owner AND kind=N'main';
+                    INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                        source_file,source_sheet,[order],created_at,company_id,base_contract_id,smr_mode,smr_percent,
+                        note,kp_phase,stage_rest,form,m2_mode,pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                    SELECT object_id,N'dop',N'QA child',N'',N'QA-DS',N'',vat_rate,0,0,
+                        N'',N'',2,SYSUTCDATETIME(),company_id,id,N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',agreement_id,N''
+                    FROM dbo.contracts WHERE object_id=@owner AND kind=N'main';
+                    """, conn, tx);
+                family.Parameters.Add("@owner", SqlDbType.BigInt).Value = objectArchiveSeed.ObjectId;
+                family.ExecuteNonQuery();
+            }
             filesFixture.SeedAgreements(conn,tx);
             SqlSchema32EmptyAgreementCreateChecks.SeedBeforeGuards(conn,tx,nonce);
             SqlSchema32RootPositionInsertChecks.SeedBeforeGuards(conn,tx,nonce);
@@ -762,7 +783,9 @@ internal static class SqlSchema32NoteWriterChecks
         var materialSupplierFixture = SqlSchema32MaterialSupplierCreateChecks.Enabled;
         var systemCreateFixture = materialSupplierFixture || SqlSchema32SystemCreateChecks.Enabled;
         var contractHeaderFixture = SqlSchema32ContractHeaderChecks.Enabled;
-        var epoch = kpArchiveFixture
+        var epoch = objectArchiveFixture
+            ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32ObjectArchiveFixture(cs, nonce)
+            : kpArchiveFixture
             ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32KpArchiveFixture(cs, nonce)
             : materialSupplierFixture
             ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32MaterialSupplierCreateFixture(cs, nonce)
@@ -787,6 +810,8 @@ internal static class SqlSchema32NoteWriterChecks
                 expected = expected.Append(SqlMaterialSupplierCreateCommand.FixtureKind);
             if (kpArchiveFixture)
                 expected = expected.Append(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind);
+            if (objectArchiveFixture)
+                expected = expected.Append(SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind);
             Check(actual.SetEquals(expected), "Installed fixture kind set does not match executor admission.");
         }
         if (agreementSubjectObject is { } subjectObject)
@@ -812,6 +837,64 @@ internal static class SqlSchema32NoteWriterChecks
         }
         catch (SqlException ex) when (ex.Number == 51005) { }
         Pass("s1_schema32_note_fixture_installs_disabled_and_refuses_legacy_startup_and_dml");
+
+        if (objectArchiveSeed is { } folder)
+        {
+            var owner = Guid.NewGuid();
+            var id = folder.ObjectId;
+            var kind = SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind;
+            (SqlWriteFeedCursor Cursor, GmcSmeta.Core.Domain.ObjectRow Object,
+                List<GmcSmeta.Core.Domain.DocRow> Documents) Read() =>
+                SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
+                {
+                    var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(c, t, token);
+                    var current = GmcSmeta.Core.Domain.Workspace.ReadOwnedNavigationProjection(c, t, token);
+                    return (Cursor: cursor, Object: current.Objects.Single(o => o.Id == id),
+                        Documents: current.Documents.Where(d => d.ObjectId == id).OrderBy(d => d.Id).ToList());
+                }, default).GetAwaiter().GetResult();
+
+            SqlServerWorkspace.SqlObjectArchiveCommand CaptureObjectArchive(SqlServerWorkspace.SqlObjectArchiveCommand.Action action, int? year = null)
+            {
+                var current = Read();
+                var basis = SqlServerWorkspace.SqlObjectArchiveCommand.CaptureAsync(cs, nonce, current.Cursor, current.Object)
+                    .GetAwaiter().GetResult();
+                return new(nonce, basis, action, year, Guid.NewGuid(), owner);
+            }
+
+            var before = Read();
+            Check(before.Documents.Any(d => d.Locked && d.Kind == "main") &&
+                before.Documents.Any(d => d.Kind == "dop" && d.BaseContractId.HasValue), "Missing signed/child fixture.");
+            Exec("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=N'" + kind + "';");
+            try
+            {
+                var archive = CaptureObjectArchive(SqlServerWorkspace.SqlObjectArchiveCommand.Action.Archive);
+                var staleObjectArchive = CaptureObjectArchive(SqlServerWorkspace.SqlObjectArchiveCommand.Action.Archive);
+                var archived = SqlWriteExecutor.Execute(cs, archive.Intent, archive);
+                _ = SqlWriteReceipt.RequireConfirmed(owner, archive.Intent, archived);
+                Check(Read().Object.Archived && Read().Documents.SequenceEqual(before.Documents),
+                    "Folder archive changed member data or failed to hide the owner.");
+                Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, archive.Intent).AlreadyRecorded &&
+                    SqlWriteExecutor.Execute(cs, staleObjectArchive.Intent, staleObjectArchive).State == SqlWriteExecutionState.Rejected,
+                    "Unknown-result journal proof or competing archive was not exact.");
+                var year = CaptureObjectArchive(SqlServerWorkspace.SqlObjectArchiveCommand.Action.Year, archive.PlannedDate!.Value.Year - 1);
+                _ = SqlWriteReceipt.RequireConfirmed(owner, year.Intent, SqlWriteExecutor.Execute(cs, year.Intent, year));
+                Check(Read().Object.ArchivedOn.StartsWith(year.PlannedDate!.Value.Year.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal), "Archive year was not published.");
+                var restore = CaptureObjectArchive(SqlServerWorkspace.SqlObjectArchiveCommand.Action.Restore);
+                var restoredAck = SqlWriteExecutor.Execute(cs, restore.Intent, restore);
+                _ = SqlWriteReceipt.RequireConfirmed(owner, restore.Intent, restoredAck);
+                Check(SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
+                    restore.IsPublished(c, t, owner, restoredAck, token), default).GetAwaiter().GetResult(),
+                    "Object archive restore did not prove native SQL NULL.");
+                var restoredObjectArchive = Read();
+                Check(!restoredObjectArchive.Object.Archived && restoredObjectArchive.Object.ArchivedOn == "" &&
+                    restoredObjectArchive.Documents.SequenceEqual(before.Documents) && SqlServerDatabase.Revision(conn) == rev,
+                    "Object restore changed document data or the legacy revision.");
+                Pass("s1_schema32_object_archive_year_restore_signed_child_and_journal");
+            }
+            finally { Exec("UPDATE dbo.gmc_write_adapters SET enabled=0 WHERE kind=N'" + kind + "';"); }
+            return results.ToArray();
+        }
 
         if (kpArchiveFixture)
         {

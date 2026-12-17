@@ -6,6 +6,17 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedExportSourceTests
 {
     [Fact]
+    public void ShipmentExportBindsPublishedNativeLinesAndFinalLiveOwner()
+    {
+        var ui = Source("ShipmentsPane.xaml.cs");
+        var load = Source("ShipmentsPane.Loading.cs");
+        Assert.Contains("ReferenceEquals(visibleLines, _scopedPublishedPrintLines)", ui);
+        Assert.Contains("verified.IsCompletedContinuationOf(live)", ui);
+        Assert.Contains("printEvidence: printLines", load);
+        Assert.Contains("_scopedPublishedPrintLines = snapshot.PrintLines", load);
+    }
+
+    [Fact]
     public void SummaryExportChecksExactSourceProjectionWhenNonTrashJournalMoves()
     {
         var source = Source("EstimateView.SummaryExcel.cs");
@@ -208,7 +219,7 @@ public sealed class ScopedExportSourceTests
         var source = Source("ShipmentsPane.xaml.cs");
         var export = source[source.IndexOf("private async Task ExportShipmentAsync", StringComparison.Ordinal)..];
         Assert.Contains("return rendered = SqlServerShipmentPrintData.ReadOwnedOnWorker", export);
-        Assert.Contains("rendered?.ReadCursor, rendered?.ReadKinds, token", export);
+        Assert.Contains("_objectId, current.Id, rendered, token", export);
         Assert.Contains("visit == _receiptVisibilityGeneration && selection == _shipmentSelectionGeneration", export);
         Assert.Contains("ReferenceEquals(basis, _objectSnapshot)", export);
         Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor)", export);
@@ -221,7 +232,7 @@ public sealed class ScopedExportSourceTests
     public async Task ShipmentFreshnessRequiresCompletePrintBasisBeforeConnecting()
     {
         await Assert.ThrowsAsync<SqlWriteDependencyException>(() =>
-            SqlServerShipmentPrintData.RequireOwnedPrintCurrentAsync("invalid", "invalid", null, null));
+            SqlServerShipmentPrintData.RequireOwnedPrintCurrentAsync("invalid", "invalid", 1, 2, null));
     }
 
     [Fact]

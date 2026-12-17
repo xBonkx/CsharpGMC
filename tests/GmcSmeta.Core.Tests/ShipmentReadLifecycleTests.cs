@@ -122,7 +122,7 @@ public sealed class ShipmentReadLifecycleTests
         Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(displayed)", owned);
         Assert.Contains("if (!checkpoint.Cursor.IsCompletedContinuationOf(displayed))", owned);
         Assert.Contains("ReadObjectSnapshot(conn, \"\", false, ct, tx)", owned);
-        Assert.Contains("LinesOf(conn, current.Id, token: ct, transaction: tx)", owned);
+        Assert.Contains("LinesOf(conn, current.Id, positionIds: null, token: ct, transaction: tx,\n                    printEvidence: printLines)", owned);
         Assert.Contains("DateTime.Today != day", owned);
         Assert.DoesNotContain("SqlServerDatabase.Revision", owned);
         Assert.True(owned.IndexOf("}, token);", StringComparison.Ordinal) <
