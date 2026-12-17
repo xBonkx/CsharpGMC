@@ -75,7 +75,7 @@ public static partial class SqlServerProcurement
         {
             using var find = new SqlCommand(
                 "SELECT TOP(1) id FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) " +
-                "WHERE contract_id=@id AND name=N'Вне КП' ORDER BY id", conn, tx);
+                "WHERE contract_id=@id AND " + DefaultExtraSystemNameSql + " ORDER BY id", conn, tx);
             find.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             var value = find.ExecuteScalar();
             if (value is not null and not DBNull)

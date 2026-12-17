@@ -350,6 +350,65 @@ public sealed class SqlServerSectionsTests
     }
 
     [Fact]
+    public void LegacyAddSectionReusesTheExactOwnerTitleProofBeforePublishingReceipt()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerSections.cs"));
+        var route = sql.Split("public static InsertSectionResult AddSection(", StringSplitOptions.None)[1]
+            .Split("internal sealed record SectionAuditTitleBasis(", StringSplitOptions.None)[0];
+        var capture = route.IndexOf("titleBasis = SectionAuditTitleBasis.ReadLegacy(r, start: 2)", StringComparison.Ordinal);
+        var insert = route.IndexOf("InsertSectionInTransaction(conn, tx", StringComparison.Ordinal);
+        var audit = route.IndexOf("InsertSectionAudit(conn, tx", StringComparison.Ordinal);
+        var revision = route.IndexOf("SqlDmlCount.Execute(update)", StringComparison.Ordinal);
+        var verify = route.IndexOf("titleBasis: titleBasis", StringComparison.Ordinal);
+        var receipt = route.IndexOf("DocumentWriteReceipt(conn, tx", StringComparison.Ordinal);
+        var commit = route.IndexOf("tx.Commit()", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && capture < insert && insert < audit && audit < revision &&
+            revision < verify && verify < receipt && receipt < commit);
+        Assert.Contains("var title = titleBasis.Display;", route);
+        var proof = sql.Split("internal static void VerifySectionInsertion(", StringSplitOptions.None)[1]
+            .Split("internal static SectionInsertionEvidence InsertSectionInTransaction(", StringSplitOptions.None)[0];
+        Assert.Contains("SELECT c.kind,c.number,c.[date],c.name FROM dbo.contracts", proof);
+        Assert.Contains("titleBasis.LegacyNativeDate is null", proof);
+        Assert.Contains("SectionAuditTitleBasis.Read(reader) : SectionAuditTitleBasis.ReadLegacy(reader)", proof);
+        Assert.Single(proof.Split("new SqlCommand(", StringSplitOptions.None).Skip(1));
+    }
+
+    [Fact]
+    public void LegacySectionAuditTitlePreservesDisplayedFormatButProvesExactSqlDateAndNullText()
+    {
+        var native = new DateTime(2026, 12, 17, 1, 2, 3).AddTicks(123);
+        var first = Read(2, "main", "01", native, "Договор");
+        Assert.Equal(first, Read(0, "main", "01", native, "Договор"));
+        Assert.Equal(Documents.ContractTitleText("main", "01",
+            Convert.ToString(native, System.Globalization.CultureInfo.InvariantCulture)!, "Договор"), first.Display);
+        var sameDisplay = Read(0, "main", "01", native.AddTicks(1), "Договор");
+        Assert.Equal(first.Display, sameDisplay.Display);
+        Assert.NotEqual(first, sameDisplay);
+        Assert.Equal(SqlWriteValue.From(native), first.LegacyNativeDate);
+        Assert.NotEqual(Read(0, "kp", "01", null, "Договор"), Read(0, "kp", "01", "", "Договор"));
+        Assert.NotEqual(Read(0, "kp", null, "", null), Read(0, "kp", "", "", ""));
+        Assert.NotEqual(Read(0, "kp", "01", " 17.12.2026 ", "Договор"), Read(0, "kp", "01", "17.12.2026", "Договор"));
+
+        static SqlServerDatabase.SectionAuditTitleBasis Read(int start, string? kind, string? number,
+            object? date, string? name)
+        {
+            using var table = new System.Data.DataTable();
+            for (var i = 0; i < start + 4; i++) table.Columns.Add($"c{i}", typeof(object));
+            var values = Enumerable.Repeat<object>(-1L, start).Concat(new[] {
+                (object?)kind ?? DBNull.Value, (object?)number ?? DBNull.Value,
+                date ?? DBNull.Value, (object?)name ?? DBNull.Value
+            }).ToArray();
+            table.Rows.Add(values);
+            using var reader = table.CreateDataReader();
+            Assert.True(reader.Read());
+            return SqlServerDatabase.SectionAuditTitleBasis.ReadLegacy(reader, start);
+        }
+    }
+
+    [Fact]
     public void SectionWritersUseOriginalDocumentAndOwnTransactionReceipt()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

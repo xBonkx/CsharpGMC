@@ -440,6 +440,18 @@ public sealed class SqlStageAllocationBatchBudgetTests
             SqlStageAllocationCommand.RequireCreatedIdentity(created, 2, 11, 102));
     }
 
+    private static SqlWriteExecutionResult ConfirmHistory(SqlStageAllocationCommand command, SqlStageAllocationCommand.Original image)
+    {
+        // Use the real codec, construction, receipt/owner checks and history
+        // machinery; the test supplies the already-verified database image.
+        typeof(SqlStageAllocationCommand).GetField("confirmedReadback",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(command, image);
+        var expected = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        return new(SqlWriteExecutionState.ConfirmedApplied,
+            SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(expected), command.Intent));
+    }
+
     [Theory]
     [InlineData(0d, "", true, false, false)]
     [InlineData(null, "", true, false, false)]
@@ -477,17 +489,6 @@ public sealed class SqlStageAllocationBatchBudgetTests
                     [(full, sourceSystem)] = new(sourceSystem, null, "source"),
                     [(stage, sourceSystem)] = new(targetSystem, null, "target")
                 });
-        static SqlWriteExecutionResult Confirm(SqlStageAllocationCommand command, SqlStageAllocationCommand.Original image)
-        {
-            // Use the real codec, construction, receipt/owner checks and history
-            // machinery; the test supplies the already-verified database image.
-            typeof(SqlStageAllocationCommand).GetField("confirmedReadback",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(command, image);
-            var expected = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c =>
-                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
-            return new(SqlWriteExecutionState.ConfirmedApplied,
-                SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(expected), command.Intent));
-        }
         var original = Image(destination, whole: clear, child: withChild ? destinationChild : null);
         var command = clear
             ? SqlStageAllocationCommand.CreateClearOwnedSchema32(nonce, original, stage, Guid.NewGuid(), session)!
@@ -503,7 +504,7 @@ public sealed class SqlStageAllocationBatchBudgetTests
         };
         var saved = clear ? null : ApplyIntent(destination);
         var savedChild = clear || !withChild ? null : ApplyIntent(destinationChild);
-        var ack = Confirm(command, Image(saved, whole: clear, child: savedChild));
+        var ack = ConfirmHistory(command, Image(saved, whole: clear, child: savedChild));
         Assert.Contains(ack.Receipt!.Changes, c => !c.Before.Equals(c.After));
         Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), ack, Guid.NewGuid()));
         var undo = command.CreateInverse(session, ack, Guid.NewGuid());
@@ -524,12 +525,88 @@ public sealed class SqlStageAllocationBatchBudgetTests
             Assert.Equal(destinationChild.Formulas, undo.Intent.Changes.Single(c =>
                 c.Target.Id == sourceChild.Id && c.Target.Field == "stage_2_formulas").Desired);
         }
-        var ownAck = Confirm(undo, Image(restored, child: restoredChild));
+        var ownAck = ConfirmHistory(undo, Image(restored, child: restoredChild));
         Assert.True(undo.DescribeSingleCellReadback(ownAck.Receipt!).Matches(Image(restored, child: restoredChild), requireNativeIdentity: true));
         Assert.False(undo.DescribeSingleCellReadback(ownAck.Receipt!).Matches(Image(null)));
         Assert.False(undo.DescribeSingleCellReadback(ownAck.Receipt!).Matches(Image(restored with { Id = 100 }, child: restoredChild)));
         var redo = undo.CreateInverse(session, ownAck, Guid.NewGuid());
         Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void InlineZeroRestoresCanonicalRowsAndExactNativeHistory(bool pruned, bool nullableChild)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        const long full = 1, stage = 2, source = 3, sourceSection = 4, targetSection = 5, physical = 6;
+        var session = Guid.NewGuid();
+        var group = new SqlStageCreationCommand.Original(Guid.NewGuid(), full, 1, null, "КП", "header",
+            [new(stage, 1, false, false, "Этап", false)], false, null);
+        var root = new SqlStageAllocationCommand.Node(source, null, null, sourceSection, null,
+            SqlWriteValue.From(10d), SqlWriteValue.From("{}"), "root fields", null);
+        var child = root with { Id = 13, ParentId = source, CopyDigest = "child fields" };
+        var originalRoot = root with { Id = physical, SourceId = source, SystemId = targetSection, SourceSystem = sourceSection,
+            Quantity = SqlWriteValue.From(Math.BitIncrement(7d)), Formulas = SqlWriteValue.From(" { \"qty\":\"=3+4\" } ") };
+        var originalChild = child with { Id = 16, SourceId = child.Id, ParentId = physical,
+            SystemId = targetSection, SourceSystem = sourceSection,
+            Quantity = SqlWriteValue.From(nullableChild ? (double?)null : Math.BitIncrement(2d)),
+            Formulas = SqlWriteValue.From(nullableChild ? null : "  {} ") };
+        SqlStageAllocationCommand.Original Image(long? section, params SqlStageAllocationCommand.Node[] nodes)
+        {
+            var sections = new Dictionary<(long, long), SqlStageAllocationCommand.Section>
+            {
+                [(full, sourceSection)] = new(sourceSection, null, "source") { CopyDigest = "canonical" }
+            };
+            if (section is long id)
+                sections[(stage, sourceSection)] = new(id, null, "dest")
+                    { CopyDigest = "canonical", EmptySourceNumber = true };
+            return new(group, [stage], [new(source, [root, child],
+                nodes.Length == 0 ? new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>() :
+                    new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>> { [stage] = nodes },
+                nodes.Length == 0 ? [] : [new(stage, nodes[0].Id, nodes[0].Quantity)])], false, sections);
+        }
+
+        var original = Image(targetSection, originalRoot, originalChild);
+        var removed = Image(pruned ? null : targetSection);
+        SqlStageAllocationCommand Clear(SqlStageAllocationCommand.Original basis) =>
+            SqlStageAllocationCommand.CreateOwnedSchema32(nonce, basis, [new(stage, source, 0m)], Guid.NewGuid(), session);
+        var noop = Clear(removed);
+        Assert.Equal(4, noop.Intent.Changes.Count);
+        Assert.All(noop.Intent.Changes, change => Assert.Equal(change.Expected, change.Desired));
+
+        var clear = Clear(original);
+        var ack = ConfirmHistory(clear, removed);
+        var presence = clear.Intent.Changes.Where(c => c.Target.Field.EndsWith("_present", StringComparison.Ordinal)).ToArray();
+        if (nullableChild)
+        {
+            var deleted = Assert.Single(presence);
+            Assert.Equal(child.Id, deleted.Target.Id);
+            Assert.Equal(SqlWriteValue.From(true), deleted.Expected);
+            Assert.Equal(SqlWriteValue.From(false), deleted.Desired);
+        }
+        else Assert.Empty(presence);
+
+        var undo = clear.CreateInverse(session, ack, Guid.NewGuid());
+        var recreatedSystem = pruned ? 25L : targetSection;
+        var restoredRoot = originalRoot with { Id = 30, SystemId = recreatedSystem };
+        var restoredChild = originalChild with { Id = 31, ParentId = restoredRoot.Id, SystemId = recreatedSystem };
+        var restored = Image(recreatedSystem, restoredRoot, restoredChild);
+        var undoAck = ConfirmHistory(undo, restored);
+        var proof = undo.DescribeSingleCellReadback(undoAck.Receipt!);
+        Assert.True(proof.Matches(restored, requireNativeIdentity: true));
+        Assert.False(proof.Matches(Image(recreatedSystem, restoredRoot), requireNativeIdentity: true));
+        Assert.False(proof.Matches(Image(recreatedSystem, restoredRoot, restoredChild with { Id = 32 }), requireNativeIdentity: true));
+        var redo = undo.CreateInverse(session, undoAck, Guid.NewGuid());
+        Assert.Equal(clear.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+        var redoAck = ConfirmHistory(redo, removed);
+        var redoProof = redo.DescribeSingleCellReadback(redoAck.Receipt!);
+        Assert.True(redoProof.Matches(removed, requireNativeIdentity: true));
+        Assert.False(redoProof.Matches(restored));
+        Assert.Equal(new[] { restoredRoot.Id, restoredChild.Id }, redoProof.RemovedPhysicalIds);
+        Assert.Equal(pruned ? new[] { recreatedSystem } : [], redoProof.RemovedPhysicalSectionIds);
     }
 
     [Fact]

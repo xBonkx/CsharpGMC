@@ -2155,6 +2155,34 @@ internal static partial class SqlSchema32StructuralChecks
             unrelatedSystem=SqlInteger.RequireInt64(seed.ExecuteScalar());
             tx.Commit();
         }
+        // An ordinary canonical row can carry legacy exact native values
+        // that are not round-trippable from the displayed quantity/formula.
+        const string zeroRootFormula=" { \"qty\":\"=2+3\" } ";
+        var zeroRootQty=Math.BitIncrement(5d);
+        var zeroChildQty=Math.BitIncrement(2d);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var seed=new SqlCommand("""
+                UPDATE dbo.positions SET qty=@rootQty,formulas=@formula WHERE id=@root;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing exact zero root',1;
+                UPDATE dbo.positions SET qty=@childQty WHERE id=@child AND parent_id=@root;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing exact zero child',1;
+                """,conn,tx);
+            seed.Parameters.Add("@root",SqlDbType.BigInt).Value=tinyRoot.Id;
+            seed.Parameters.Add("@child",SqlDbType.BigInt).Value=tinyChild.Id;
+            seed.Parameters.Add("@rootQty",SqlDbType.Float).Value=zeroRootQty;
+            seed.Parameters.Add("@childQty",SqlDbType.Float).Value=zeroChildQty;
+            seed.Parameters.Add("@formula",SqlDbType.NVarChar,-1).Value=zeroRootFormula;
+            seed.ExecuteNonQuery();
+            tx.Commit();
+        }
+        var zeroBefore=CaptureHistoryCells();
+        Check(zeroBefore.Length==2 && zeroBefore[0].Quantity.Equals(SqlWriteValue.From(zeroRootQty)) &&
+            zeroBefore[0].Formulas.Equals(SqlWriteValue.From(zeroRootFormula)) &&
+            zeroBefore[1].Quantity.Equals(SqlWriteValue.From(zeroChildQty)),
+            "Exact inline zero fixture did not persist.");
         var clearAllocation=Allocation(0m,null,session);
         var clearAck=Applied(clearAllocation.Intent,clearAllocation);
         var preservedSection=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -2175,11 +2203,15 @@ internal static partial class SqlSchema32StructuralChecks
         var restoredInline=Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(
             cs,nonce,creationParent,createdId,[allocationSource])).Rows.Single().Destination(createdId);
         Check(restoredInline.Count==2 && restoredInline[0].DisplayQuantity==5m &&
-            restoredInline[0].Id!=directStageRow &&
-            restoredInline[1].DisplayQuantity==2m,
+            restoredInline[0].Id!=directStageRow && restoredInline[1].Id!=zeroBefore[1].Id &&
+            restoredInline[1].ParentId==restoredInline[0].Id && restoredInline[1].DisplayQuantity==2m &&
+            restoredInline.Select(n=>(n.Quantity,n.Formulas)).SequenceEqual(zeroBefore.Select(n=>(n.Quantity,n.Formulas))),
             "Inline deletion inverse did not recreate the exact ordinary allocation/component.");
         var redoInlineClear=undoInlineClear.CreateInverse(session,undoInlineClearAck,Guid.NewGuid());
-        Applied(redoInlineClear.Intent,redoInlineClear);
+        var redoInlineClearAck=Applied(redoInlineClear.Intent,redoInlineClear);
+        Check(redoInlineClear.DescribeSingleCellReadback(redoInlineClearAck.Receipt!).RemovedPhysicalIds
+            .SequenceEqual(restoredInline.Select(n=>n.Id).OrderBy(id=>id)),
+            "Inline deletion redo did not prove each fresh physical ID gone.");
         var afterInlineRedo=Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent));
         Check(afterInlineRedo.Rows.Single().PerStage.Single()==0m &&
             afterInlineRedo.Rows.Single().Rest==10m &&

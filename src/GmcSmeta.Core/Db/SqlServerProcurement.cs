@@ -223,9 +223,14 @@ public static partial class SqlServerProcurement
     /// <summary>All systems of a contract, including empty parents. Read-only for SystemPicker.</summary>
     public sealed record SystemChoice(long Id, long? ParentId, string Name, int Order);
 
-    private const string SystemChoicesQuery =
-        "SELECT id, parent_id, name, [order] FROM dbo.systems " +
-        "WHERE contract_id=@id ORDER BY [order],id";
+    private const string DefaultExtraSystemNameSql = "name=N'Вне КП'";
+    private const string SystemChoicesColumns = "SELECT id, parent_id, name, [order]";
+    private const string SystemChoicesFrom = " FROM dbo.systems WHERE contract_id=@id ORDER BY [order],id";
+    private const string SystemChoicesQuery = SystemChoicesColumns + SystemChoicesFrom;
+    // Keep SQL's comparison (including its collation/padding) on the same
+    // displayed Snapshot. The writer uses the lowest matching physical ID.
+    private const string OwnedSystemChoicesQuery = SystemChoicesColumns + ", CONVERT(bit,CASE WHEN " +
+        DefaultExtraSystemNameSql + " THEN 1 ELSE 0 END) AS is_default_extra" + SystemChoicesFrom;
 
     public static IReadOnlyList<SystemChoice> SystemChoices(string connectionString, int contractId)
     {
@@ -233,7 +238,7 @@ public static partial class SqlServerProcurement
         using var cmd = new SqlCommand(SystemChoicesQuery, conn);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var reader = cmd.ExecuteReader();
-        return ReadSystemChoices(reader);
+        return ReadSystemChoices(reader, includeDefaultExtraSystem: false).Systems;
     }
 
     internal static IReadOnlyList<BuyRow> ReadBuyRows(IDataReader reader, DateTime today, CancellationToken token = default)
@@ -247,20 +252,29 @@ public static partial class SqlServerProcurement
         return rows;
     }
 
-    private static IReadOnlyList<SystemChoice> ReadSystemChoices(IDataReader reader, CancellationToken token = default)
+    internal static (IReadOnlyList<SystemChoice> Systems, long? DefaultExtraSystemId) ReadSystemChoices(
+        IDataReader reader, bool includeDefaultExtraSystem, CancellationToken token = default)
     {
+        if (includeDefaultExtraSystem && (reader.FieldCount != 5 || reader.GetName(4) != "is_default_extra" ||
+            reader.GetFieldType(4) != typeof(bool)))
+            throw new InvalidDataException("Нет точного исходного раздела закупок.");
         var systems = new List<SystemChoice>();
+        long? defaultExtraSystemId = null;
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
+            var id = SqlInteger.ReadInt64(reader, 0);
+            if (includeDefaultExtraSystem && reader.GetBoolean(4) &&
+                (defaultExtraSystemId is not long previous || id < previous))
+                defaultExtraSystemId = id;
             systems.Add(new SystemChoice(
-                SqlInteger.ReadInt64(reader, 0),
+                id,
                 reader.IsDBNull(1) ? null :
                     SqlInteger.ReadInt64(reader, 1),
                 reader.IsDBNull(2) ? "" : reader.GetString(2),
                 reader.IsDBNull(3) ? 0 : SqlInteger.ReadInt32(reader, 3)));
         }
-        return systems;
+        return (systems, defaultExtraSystemId);
     }
 
     public sealed record BuySnapshot(IReadOnlyList<BuyRow> Rows,
@@ -269,6 +283,7 @@ public static partial class SqlServerProcurement
         public bool CanWrite { get; init; }
         public CellWriteBaseline? WriteBaseline { get; init; }
         internal string? LinkedNoteNonce { get; init; }
+        internal long? DefaultExtraSystemId { get; init; }
     }
 
     /// <summary>
@@ -736,7 +751,9 @@ public static partial class SqlServerProcurement
         IReadOnlyList<SystemChoice> systems;
         bool editable;
         string? linkedNoteNonce;
-        using (var cmd = new SqlCommand(BuyRowsQuery(0, includeProcurementIdentity) + ";\n" + SystemChoicesQuery + ";\n" +
+        long? defaultExtraSystemId;
+        using (var cmd = new SqlCommand(BuyRowsQuery(0, includeProcurementIdentity) + ";\n" +
+            (includeProcurementIdentity ? OwnedSystemChoicesQuery : SystemChoicesQuery) + ";\n" +
             (includeProcurementIdentity ? OwnedBuyWriteScope : BuyWriteScope), conn, tx))
         {
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
@@ -746,7 +763,7 @@ public static partial class SqlServerProcurement
             token.ThrowIfCancellationRequested();
             if (!reader.NextResult())
                 throw new InvalidOperationException("Не получен список систем закупок.");
-            systems = ReadSystemChoices(reader, token);
+            (systems, defaultExtraSystemId) = ReadSystemChoices(reader, includeProcurementIdentity, token);
             token.ThrowIfCancellationRequested();
             if (!reader.NextResult() || !reader.Read())
                 throw new InvalidOperationException("Документ закупок не найден.");
@@ -755,7 +772,8 @@ public static partial class SqlServerProcurement
             if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначный снимок закупок.");
         }
         token.ThrowIfCancellationRequested();
-        return new BuySnapshot(rows, systems, "", day) { CanWrite = editable, LinkedNoteNonce = linkedNoteNonce };
+        return new BuySnapshot(rows, systems, "", day)
+        { CanWrite = editable, LinkedNoteNonce = linkedNoteNonce, DefaultExtraSystemId = defaultExtraSystemId };
     }
 
     private static string? ReadLinkedNoteNonce(IDataRecord reader)

@@ -33,25 +33,29 @@ public static partial class SqlServerProcurement
             if (identity.ProtocolEpoch != cursor.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола закупок.");
             var destination = ReadExtraDestination(conn, tx, displayed.ContractId, selectedSystem, ct);
-            var expected = selectedSystem is long id
-                ? displayed.Snapshot.Systems.SingleOrDefault(s => s.Id == id)
-                : displayed.Snapshot.Systems.Where(s => s.Name == "Вне КП").OrderBy(s => s.Id).FirstOrDefault();
-            if (destination.System != expected || selectedSystem.HasValue && expected is null)
-                throw new SqlWriteDependencyException("Выбранный раздел изменился. Обновите закупки.");
-            if (expected is not null)
-            {
-                var next = displayed.Snapshot.Rows.Where(r => r.SystemId == expected.Id)
-                    .Select(r => r.PositionOrder).Max() ?? -1L;
-                if (destination.NextPositionOrder != checked(next + 1))
-                    throw new SqlWriteDependencyException("Порядок раздела изменился. Обновите закупки.");
-            }
-            else if (destination.NewSystemOrder !=
-                checked((long)displayed.Snapshot.Systems.Select(s => (int?)s.Order).Max().GetValueOrDefault(-1) + 1))
-                throw new SqlWriteDependencyException("Состав разделов изменился. Обновите закупки.");
+            RequireDisplayedExtraDestination(displayed.Snapshot, selectedSystem, destination);
             return new OwnedExtraCreate(nonce, cursor, identity, selectedSystem, destination,
                 name, unit, quantity, cost, operation, session,
                 SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct));
         }, token);
+    }
+
+    internal static void RequireDisplayedExtraDestination(BuySnapshot displayed, long? selectedSystem,
+        ExtraDestination destination)
+    {
+        var expectedId = selectedSystem ?? displayed.DefaultExtraSystemId;
+        var expected = expectedId is long id ? displayed.Systems.SingleOrDefault(s => s.Id == id) : null;
+        if (destination.System != expected || expectedId.HasValue && expected is null)
+            throw new SqlWriteDependencyException("Выбранный раздел изменился. Обновите закупки.");
+        if (expected is not null)
+        {
+            var next = displayed.Rows.Where(r => r.SystemId == expected.Id).Select(r => r.PositionOrder).Max() ?? -1L;
+            if (destination.NextPositionOrder != checked(next + 1))
+                throw new SqlWriteDependencyException("Порядок раздела изменился. Обновите закупки.");
+        }
+        else if (destination.NewSystemOrder !=
+            checked((long)displayed.Systems.Select(s => (int?)s.Order).Max().GetValueOrDefault(-1) + 1))
+            throw new SqlWriteDependencyException("Состав разделов изменился. Обновите закупки.");
     }
 
     private static ExtraDestination ReadExtraDestination(SqlConnection conn, SqlTransaction tx, int contract,
@@ -63,7 +67,9 @@ public static partial class SqlServerProcurement
             SELECT TOP(1) @chosen=id FROM dbo.systems
             """ + hint + """
              WHERE contract_id=@id AND ((@system IS NOT NULL AND id=@system) OR
-                (@system IS NULL AND name=N'Вне КП')) ORDER BY id;
+                (@system IS NULL AND
+            """ + " " + DefaultExtraSystemNameSql + """
+            )) ORDER BY id;
             SELECT sy.id,sy.parent_id,sy.name,sy.[order],sy.stage_sys_src,
                 (SELECT COALESCE(MAX(CONVERT(bigint,p.[order])),-1)+1 FROM dbo.positions p
             """ + hint + """

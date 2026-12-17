@@ -47,6 +47,7 @@ public partial class AgreementCardView : UserControl
         _initialLegalId = legalId;
         InitializeComponent();
         Loaded += LoadOnce;
+        if (_scopedNonce is not null) Loaded += (_, _) => UpdatePdfRecovery();
         Unloaded += (_, _) => ++_cardVisit;
     }
 
@@ -233,9 +234,11 @@ public partial class AgreementCardView : UserControl
         }
     }
 
-    private bool CanEditOwnedSubject(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
+    private bool CanEditOwnedSubject(SqlServerWorkspace.AgreementCardSnapshot snapshot,
+        SqlAgreementPdfRegisterCommand? resolvedPdf = null) =>
         _scopedNonce is not null && CardVisitCurrent(_cardVisit) && !_ownedLegalCreateDraft &&
-        _ownedLegalCreatePending is null && _pendingPdf is null && !snapshot.RequiresLegalSelection &&
+        _ownedLegalCreatePending is null && !snapshot.RequiresLegalSelection &&
+        (resolvedPdf is null ? _pendingPdf is null : IsAcceptedPdfReadback(snapshot, resolvedPdf)) &&
         snapshot.OwnedSubjectBasis is { } subject && subject.ObjectId == _objectId &&
         snapshot.SelectedLegal?.Id == subject.AgreementId;
 

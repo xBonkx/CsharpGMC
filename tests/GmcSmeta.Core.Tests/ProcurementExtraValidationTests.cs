@@ -37,6 +37,67 @@ public sealed class ProcurementExtraValidationTests
     }
 
     [Fact]
+    public void OwnedExtraDestinationUsesNativeMatchAndRejectsReplacingReviewedChoice()
+    {
+        var table = new System.Data.DataTable();
+        table.Columns.Add("id", typeof(long));
+        table.Columns.Add("parent_id", typeof(long));
+        table.Columns.Add("name", typeof(string));
+        table.Columns.Add("order", typeof(int));
+        table.Columns.Add("is_default_extra", typeof(bool));
+        table.Rows.Add(80L, DBNull.Value, "Вне КП", 0, true);
+        table.Rows.Add(2L, DBNull.Value, "Раздел", 1, false);
+        table.Rows.Add(7L, DBNull.Value, "вне кп ", 2, true);
+        using var reader = table.CreateDataReader();
+        var (systems, defaultId) = SqlServerProcurement.ReadSystemChoices(reader, includeDefaultExtraSystem: true);
+        Assert.Equal(7L, defaultId);
+        Assert.Equal(new long[] { 80, 2, 7 }, systems.Select(s => s.Id));
+        Assert.Equal("вне кп ", systems[2].Name);
+        var displayed = new SqlServerProcurement.BuySnapshot([], systems, "", DateTime.Today)
+        { DefaultExtraSystemId = defaultId };
+        void Validate(long? selection, SqlServerProcurement.SystemChoice? chosen, long next, long? newOrder = null) =>
+            SqlServerProcurement.RequireDisplayedExtraDestination(displayed, selection, new(chosen, next, newOrder));
+
+        Validate(null, systems[2], 0);
+        Validate(2, systems[1], 0);
+        Assert.Throws<SqlWriteDependencyException>(() => Validate(null, systems[0], 0));
+        Assert.Throws<SqlWriteDependencyException>(() => Validate(null, systems[2] with { Name = "Вне КП" }, 0));
+        Assert.Throws<SqlWriteDependencyException>(() => Validate(null, systems[2], 1));
+        Assert.Throws<SqlWriteDependencyException>(() => Validate(null, null, 0, 3));
+        Assert.Throws<SqlWriteDependencyException>(() => Validate(77, null, 0, 3));
+    }
+
+    [Fact]
+    public void OwnedExtraDestinationWithoutNativeMatchKeepsNewSectionAndLegacyProjection()
+    {
+        var table = new System.Data.DataTable();
+        table.Columns.Add("id", typeof(long));
+        table.Columns.Add("parent_id", typeof(long));
+        table.Columns.Add("name", typeof(string));
+        table.Columns.Add("order", typeof(int));
+        table.Columns.Add("is_default_extra", typeof(bool));
+        table.Rows.Add(7L, DBNull.Value, "вне кп", 2, false);
+        using var reader = table.CreateDataReader();
+        var (systems, defaultId) = SqlServerProcurement.ReadSystemChoices(reader, includeDefaultExtraSystem: true);
+        Assert.Null(defaultId); // SQL, not the client, decides equality.
+        var displayed = new SqlServerProcurement.BuySnapshot([], systems, "", DateTime.Today);
+        SqlServerProcurement.RequireDisplayedExtraDestination(displayed, null, new(null, 0, 3));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlServerProcurement.RequireDisplayedExtraDestination(displayed, null, new(systems[0], 0, null)));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlServerProcurement.RequireDisplayedExtraDestination(displayed, null, new(null, 0, 4)));
+
+        table.Columns.Remove("is_default_extra");
+        using var legacy = table.CreateDataReader();
+        var old = SqlServerProcurement.ReadSystemChoices(legacy, includeDefaultExtraSystem: false);
+        Assert.Equal(systems, old.Systems);
+        Assert.Null(old.DefaultExtraSystemId);
+        using var invalidOwned = table.CreateDataReader();
+        Assert.Throws<InvalidDataException>(() =>
+            SqlServerProcurement.ReadSystemChoices(invalidOwned, includeDefaultExtraSystem: true));
+    }
+
+    [Fact]
     public void OwnedCreationBindsDestinationInputAndExactOperationReadback()
     {
         const string nonce = "abcdef0123456789abcdef0123456789";

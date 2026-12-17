@@ -208,6 +208,44 @@ public sealed class AgreementPdfHistorySourceTests
     }
 
     [Fact]
+    public void ReenteringThePdfCardRepaintsTheExistingRecoveryControlWithoutReplayOrReread()
+    {
+        var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
+        var ui=ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
+        Assert.Contains("if (_scopedNonce is not null) Loaded += (_, _) => UpdatePdfRecovery();", host);
+        var paint=ui[ui.IndexOf("private void UpdatePdfRecovery",StringComparison.Ordinal)..
+            ui.IndexOf("private async void RecoverPdf_Click",StringComparison.Ordinal)];
+        Assert.Contains("var visit = _cardVisit;",paint);
+        Assert.Contains("CardVisitCurrent(visit) && ReferenceEquals(_pendingPdf, pending)",paint);
+        Assert.True(paint.Split("if (!Current()) return;",StringSplitOptions.None).Length >= 4);
+        Assert.Contains("RecoverPdfButton.IsEnabled = !_saving && _pendingPdf is not null;",paint);
+        Assert.DoesNotContain("ReconcileOwnedSchema32",paint);
+        Assert.DoesNotContain("LoadCard(",paint);
+        Assert.DoesNotContain("EnqueueScoped",paint);
+    }
+
+    [Fact]
+    public void ConfirmedPdfReadbackRestoresIndependentSubjectAdmissionBeforeReleasingTheCurrentVisit()
+    {
+        var ui=ReadSource("src/GmcSmeta.App/AgreementCardView.Legal.cs");
+        var start=ui.IndexOf("private bool CompletePdfReadback",StringComparison.Ordinal);
+        Assert.True(start>=0,"PDF completion needs a common exact visit/readback release for both ACK paths.");
+        var settle=ui[start..ui.IndexOf("private static string ConfirmedPdfReadbackStatus",start,StringComparison.Ordinal)];
+        var admission=settle.IndexOf("SaveButton.IsEnabled",StringComparison.Ordinal);
+        var release=settle.IndexOf("ClearPendingPdf();",StringComparison.Ordinal);
+        Assert.Contains("CanEditOwnedSubject(snapshot, pending)",settle);
+        Assert.Contains("ReferenceEquals(_pendingPdf, pending)",settle);
+        Assert.Contains("CardSnapshotCurrent(visit, snapshot)",settle);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result)",settle);
+        Assert.Contains("ReferenceEquals(cursor, _lastPublishedCardCursor)",settle);
+        Assert.Contains("Equals(LegalSelector.SelectedValue, legal.Id)",settle);
+        Assert.True(admission>=0 && release>admission);
+        Assert.Contains("if (!Current()) return false;",settle[admission..release]);
+        Assert.Contains("CompletePdfReadback(visit, ownedPdf)",ui);
+        Assert.Contains("CompletePdfReadback(visit, pending)",ui);
+    }
+
+    [Fact]
     public void ConfirmedPdfIsRetainedUntilSuccessfulExactCardReadback()
     {
         var host=ReadSource("src/GmcSmeta.App/AgreementCardView.xaml.cs");
@@ -219,7 +257,7 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("_pendingPdfResult = result; // keep exact receipt until readback",ui);
         Assert.Contains("var result = _pendingPdfResult ?? await Task.Run",ui);
         Assert.Contains("if (await LoadCard(legalId, verify) && CardVisitCurrent(visit))",ui);
-        Assert.Contains("if (confirmed) ClearPendingPdf();",ui);
+        Assert.Contains("if (confirmed && !CompletePdfReadback(visit, pending)) return;",ui);
         Assert.Contains("ConfirmedPdfReadbackStatus(verdict, pending.Published.Path)",ui);
         Assert.Contains("PdfReadback.PhysicalIdentityUnproven",ui);
         Assert.Contains("PDF подтверждён журналом, но исходная строка файла не подтверждена.",ui);
@@ -245,7 +283,7 @@ public sealed class AgreementPdfHistorySourceTests
             "SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result)",
             "if (!CardVisitCurrent(visit)) return;",
             "await LoadCard(legal.Id, verify) && CardVisitCurrent(visit)",
-            "ClearPendingPdf();"
+            "CompletePdfReadback(visit, ownedPdf)"
         };
         var next=0;
         foreach(var stage in stages)

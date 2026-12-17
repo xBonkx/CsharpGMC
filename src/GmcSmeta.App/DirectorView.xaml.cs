@@ -155,14 +155,20 @@ public partial class DirectorView : UserControl
         var live = _currentOwnerCursor?.Invoke();
         if (!ReferenceEquals(recovery, _deferredOwnedRefresh) || _readCancellation is not null ||
             !CanStartOwnedIdleRead()) return;
-        if (recovery.Generation != _loadGeneration || recovery.Mode != SelectedDirectorMode() ||
-            live is { IsPartial: false } && !live.IsCompletedContinuationOf(recovery.Floor))
+        if (recovery.Generation != _loadGeneration || recovery.Mode != SelectedDirectorMode())
         {
             _deferredOwnedRefresh = null;
             return;
         }
         if (live is not { IsPartial: false }) return;
-        // A single re-read of this exact complete floor, via the existing read gate.
+        if (!live.IsCompletedContinuationOf(recovery.Floor))
+        {
+            // A reconnect may not yet have caught up to the deferred floor.
+            // Only a foreign generation invalidates this exact pending recovery.
+            if (!recovery.Floor.IsCompletedContinuationOf(live)) _deferredOwnedRefresh = null;
+            return;
+        }
+        // Read this complete floor via the existing gate, at most once per attained floor.
         await ReloadAsync(recovery: recovery);
     }
 
@@ -203,7 +209,7 @@ public partial class DirectorView : UserControl
         var selection = poll ? default : CaptureSelection(mode);
         var kp = mode == "kp";
         var entered = false;
-        SqlWriteFeedCursor? rejectedProjection = null;
+        SqlWriteFeedCursor? rejectedProjection = null, recoveryReadFloor = null;
         bool OwnsProspectiveProjection(SqlWriteFeedCursor? candidate)
         {
             if (OwnsCurrentProjection(candidate)) return true;
@@ -253,9 +259,12 @@ public partial class DirectorView : UserControl
             // advanced the shell. Its own observed cursor is an independent floor.
             var displayed = OwnedNonce is null ? null :
                 SqlFeedSnapshot.RequireRecoveryBasis(_ownedCursor, RequireCurrentOwnerCursor());
-            if (recovery is not null &&
-                (displayed?.IsCompletedContinuationOf(recovery.Floor) != true || !CanStartOwnedIdleRead()))
-                throw new SqlWriteDependencyException("Восстановление сводки прервано. Обновите сводку.");
+            if (recovery is not null)
+            {
+                if (displayed?.IsCompletedContinuationOf(recovery.Floor) != true || !CanStartOwnedIdleRead())
+                    throw new SqlWriteDependencyException("Восстановление сводки прервано. Обновите сводку.");
+                recoveryReadFloor = displayed;
+            }
             var data = await Task.Run(() => BuildSnapshot(_connectionString, mode, cached, token,
                 OwnedNonce, displayed), token);
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
@@ -345,10 +354,13 @@ public partial class DirectorView : UserControl
             LoadStatus.Text = "Не удалось загрузить сводку: " + ex.Message;
             LoadStatusPanel.Visibility = Visibility.Visible;
             RetryButton.Visibility = Visibility.Visible;
-            if (recovery is null && rejectedProjection is not null && OwnedNonce is not null)
+            if (rejectedProjection is not null && OwnedNonce is not null)
             {
                 var live = _currentOwnerCursor?.Invoke();
+                // A failed deferred attempt can move on only after really reaching its
+                // issued floor and observing a strictly newer, compatible live cursor.
                 if (SqlServerDirector.RequireDeferredViewFloor(rejectedProjection, live) is { } floor &&
+                    (recovery is null || rejectedProjection.IsCompletedContinuationOf(recoveryReadFloor)) &&
                     !token.IsCancellationRequested && generation == _loadGeneration && IsLoaded &&
                     mode == SelectedDirectorMode())
                     _deferredOwnedRefresh = new(mode, generation, floor);

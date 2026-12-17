@@ -28,11 +28,31 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("_snapshotCanWrite = _scopedBuyNonce is null && accepted.CanWrite;", load);
         Assert.Contains("BuyGrid.IsReadOnly = !_snapshotCanWrite;", load);
         var sql = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
-        Assert.Contains("SystemChoicesQuery + \";\\n\"", sql);
+        Assert.Contains("(includeProcurementIdentity ? OwnedSystemChoicesQuery : SystemChoicesQuery) + \";\\n\"", sql);
         Assert.Contains("(includeProcurementIdentity ? OwnedBuyWriteScope : BuyWriteScope), conn, tx)", sql);
         Assert.Contains("var canWrite = snapshot.CanWrite && SqlSchemaCompatibility.IsWritablePilot", sql);
         Assert.Contains("CanWrite = canWrite, WriteBaseline = baseline", sql);
         Assert.Contains("captureWriteBaseline: true", load);
+    }
+
+    [Fact]
+    public void OwnedExtraDefaultDestinationUsesOnlyTheNativeMatchInTheDisplayedSnapshot()
+    {
+        var projection = Source("GmcSmeta.Core/Db/SqlServerProcurement.cs");
+        var owned = Source("GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraCreate.cs");
+        var legacy = Source("GmcSmeta.Core/Db/SqlServerProcurement.Extras.cs");
+        Assert.Contains("DefaultExtraSystemNameSql = \"name=N'Вне КП'\"", projection);
+        Assert.Contains("CONVERT(bit,CASE WHEN ", projection);
+        Assert.Contains("DefaultExtraSystemNameSql + \" THEN 1 ELSE 0 END) AS is_default_extra\"", projection);
+        Assert.Contains("includeProcurementIdentity ? OwnedSystemChoicesQuery : SystemChoicesQuery", projection);
+        Assert.Contains("DefaultExtraSystemId = defaultExtraSystemId", projection);
+        Assert.Contains("RequireDisplayedExtraDestination(displayed.Snapshot, selectedSystem, destination);", owned);
+        Assert.Contains("selectedSystem ?? displayed.DefaultExtraSystemId", owned);
+        Assert.Contains("destination.System != expected || expectedId.HasValue && expected is null", owned);
+        Assert.Contains("DefaultExtraSystemNameSql", owned);
+        Assert.Contains("DefaultExtraSystemNameSql", legacy);
+        Assert.Contains("ApplyAddExtra(conn, tx, contract, destination.System?.Id,", owned);
+        Assert.DoesNotContain("s.Name == \"Вне КП\"", owned);
     }
 
     [Fact]

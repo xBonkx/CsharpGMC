@@ -16,7 +16,8 @@ public sealed class DirectorReadLifecycleTests
         Assert.Contains("await TickOwnedDirectorAsync()", code);
         Assert.Contains("await ReloadAsync(recovery: recovery)", code);
         Assert.Contains("SqlServerDirector.RequireDeferredViewFloor(rejectedProjection, live)", code);
-        Assert.Contains("if (recovery is null && rejectedProjection is not null", code);
+        Assert.Contains("if (rejectedProjection is not null && OwnedNonce is not null)", code);
+        Assert.Contains("recovery is null || rejectedProjection.IsCompletedContinuationOf(recoveryReadFloor)", code);
     }
 
     [Fact]
@@ -59,7 +60,8 @@ public sealed class DirectorReadLifecycleTests
         Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", idle);
         Assert.Contains("!ReferenceEquals(recovery, _deferredOwnedRefresh) || _readCancellation is not null", idle);
         Assert.Contains("recovery.Generation != _loadGeneration || recovery.Mode != SelectedDirectorMode()", idle);
-        Assert.Contains("live is { IsPartial: false } && !live.IsCompletedContinuationOf(recovery.Floor)", idle);
+        Assert.Contains("if (!live.IsCompletedContinuationOf(recovery.Floor))", idle);
+        Assert.Contains("if (!recovery.Floor.IsCompletedContinuationOf(live)) _deferredOwnedRefresh = null;", idle);
         Assert.Contains("if (live is not { IsPartial: false }) return;", idle);
 
         var reload = code[code.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal)..
@@ -72,10 +74,46 @@ public sealed class DirectorReadLifecycleTests
         Assert.Contains("displayed?.IsCompletedContinuationOf(recovery.Floor) != true", reload[..run]);
         Assert.Contains("if (recovery is not null && !CanStartOwnedIdleRead())", reload[run..publication]);
         Assert.Contains("(recovery is null || CanStartOwnedIdleRead())", reload[run..publication]);
-        Assert.Contains("if (recovery is null && rejectedProjection is not null", reload[catchStart..]);
+        Assert.Contains("if (rejectedProjection is not null && OwnedNonce is not null)", reload[catchStart..]);
+        Assert.Contains("recovery is null || rejectedProjection.IsCompletedContinuationOf(recoveryReadFloor)", reload[catchStart..]);
         Assert.DoesNotContain("await ReloadAsync", reload[catchStart..]);
         Assert.DoesNotContain("_ownedCursor = ", reload[catchStart..]);
         Assert.Contains("if (entered) _readGate.Release();", reload[catchStart..]);
+    }
+
+    [Fact]
+    public void DirectorReconnectKeepsTheDeferredFloorWhenTheSameGenerationIsTemporarilyBehind()
+    {
+        var code = DirectorSource();
+        var method = code[code.IndexOf("private async Task TickOwnedDirectorAsync()", StringComparison.Ordinal)..
+            code.IndexOf("private SqlWriteFeedCursor RequireCurrentOwnerCursor", StringComparison.Ordinal)];
+        var full = method.IndexOf("if (live is not { IsPartial: false }) return;", StringComparison.Ordinal);
+        var lag = method.IndexOf("if (!live.IsCompletedContinuationOf(recovery.Floor))", StringComparison.Ordinal);
+        var reset = method.IndexOf("if (!recovery.Floor.IsCompletedContinuationOf(live)) _deferredOwnedRefresh = null;", StringComparison.Ordinal);
+        var reload = method.IndexOf("await ReloadAsync(recovery: recovery);", StringComparison.Ordinal);
+        Assert.True(full >= 0 && full < lag && lag < reset && reset < reload);
+    }
+
+    [Fact]
+    public void DirectorFailedRecoveryCanRearmOnlyAfterItsActualIssuedFloorAndCompleteReturnedCursor()
+    {
+        var code = DirectorSource();
+        var read = code.IndexOf("recoveryReadFloor = displayed;", StringComparison.Ordinal);
+        var dispatch = code.IndexOf("var data = await Task.Run", StringComparison.Ordinal);
+        var catchStart = code.IndexOf("catch (Exception ex)", dispatch, StringComparison.Ordinal);
+        var newer = code.IndexOf("SqlServerDirector.RequireDeferredViewFloor(rejectedProjection, live)", catchStart, StringComparison.Ordinal);
+        var exactRead = code.IndexOf("rejectedProjection.IsCompletedContinuationOf(recoveryReadFloor)", catchStart, StringComparison.Ordinal);
+        var rearm = code.IndexOf("_deferredOwnedRefresh = new(mode, generation, floor);", catchStart, StringComparison.Ordinal);
+        Assert.True(read >= 0 && read < dispatch && dispatch < catchStart && catchStart < newer && newer < exactRead && exactRead < rearm);
+    }
+
+    private static string DirectorSource()
+    {
+        const string file = "src/GmcSmeta.App/DirectorView.xaml.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, file))) root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, file));
     }
 
     [Theory]

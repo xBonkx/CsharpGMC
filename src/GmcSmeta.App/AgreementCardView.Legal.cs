@@ -119,6 +119,7 @@ public partial class AgreementCardView
             if (!CardSnapshotCurrent(visit, snapshot)) return;
             Action<SqlServerWorkspace.AgreementCardSnapshot>? verify = null;
             SqlAgreementPdfRegisterCommand.PdfReadback? shownPdf = null;
+            SqlAgreementPdfRegisterCommand? ownedPdf = null;
             if (_scopedNonce is { } nonce)
             {
                 var history = snapshot.ScopedPdfHistory!;
@@ -128,6 +129,7 @@ public partial class AgreementCardView
                 if (_pendingPdf is not { } pending || _pendingPdfResult is not { } result ||
                     !SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result))
                     throw new InvalidOperationException("Нет подтверждённой квитанции PDF.");
+                ownedPdf = pending;
                 verify = fresh => { shownPdf = pending.AssessConfirmedReadback(fresh, result); };
             }
             else await Task.Run(() => SqlServerAgreementFiles.AddSignedPdf(_connection, legal.Id, source, snapshot.Revision));
@@ -135,8 +137,8 @@ public partial class AgreementCardView
             if (!CardVisitCurrent(visit)) return;
             if (await LoadCard(legal.Id, verify) && CardVisitCurrent(visit))
             {
-                var path = _pendingPdf?.Published.Path;
-                if (_scopedNonce is not null) ClearPendingPdf();
+                if (ownedPdf is not null && !CompletePdfReadback(visit, ownedPdf)) return;
+                var path = ownedPdf?.Published.Path;
                 StatusText.Text = shownPdf is { } verdict && verdict != SqlAgreementPdfRegisterCommand.PdfReadback.Exact
                     ? ConfirmedPdfReadbackStatus(verdict, path!)
                     : "Добавлен новый PDF. Ранее добавленные файлы сохранены.";
@@ -236,8 +238,21 @@ public partial class AgreementCardView
 
     private void UpdatePdfRecovery()
     {
-        if (!CardVisitCurrent(_cardVisit)) return;
-        RecoverPdfButton.Visibility = _pendingPdf is null ? Visibility.Collapsed : Visibility.Visible;
+        var visit = _cardVisit;
+        var pending = _pendingPdf;
+        bool Current() => CardVisitCurrent(visit) && ReferenceEquals(_pendingPdf, pending);
+        if (!Current()) return;
+        if (pending is not null)
+        {
+            // Re-entry after interrupted subject-control painting must still
+            // show the pending-write policy and never issue a retry.
+            LegalSubjectBox.IsReadOnly = true;
+            if (!Current()) return;
+            SaveButton.IsEnabled = false;
+            if (!Current()) return;
+        }
+        RecoverPdfButton.Visibility = pending is null ? Visibility.Collapsed : Visibility.Visible;
+        if (!Current()) return;
         RecoverPdfButton.IsEnabled = !_saving && _pendingPdf is not null;
     }
 
@@ -268,7 +283,7 @@ public partial class AgreementCardView
             if (!CardVisitCurrent(visit)) return;
             if (await LoadCard(legalId, verify) && CardVisitCurrent(visit))
             {
-                if (confirmed) ClearPendingPdf();
+                if (confirmed && !CompletePdfReadback(visit, pending)) return;
                 StatusText.Text = shownPdf is { } verdict && verdict != SqlAgreementPdfRegisterCommand.PdfReadback.Exact
                     ? ConfirmedPdfReadbackStatus(verdict, pending.Published.Path) : status;
             }
@@ -286,6 +301,29 @@ public partial class AgreementCardView
             UpdatePdfRecovery();
         }
     }
+
+    private bool CompletePdfReadback(long visit, SqlAgreementPdfRegisterCommand pending)
+    {
+        if (_snapshot is not { } snapshot) return false;
+        bool Current() => CardSnapshotCurrent(visit, snapshot) && IsAcceptedPdfReadback(snapshot, pending);
+        if (!Current()) return false;
+        // LoadCard keeps the subject readonly while the receipt is retained.
+        // Reapply its normal policy only for this accepted card, then retire.
+        LegalSubjectBox.IsReadOnly = !CanEditOwnedSubject(snapshot, pending);
+        if (!Current()) return false;
+        SaveButton.IsEnabled = CanEditOwnedSubject(snapshot, pending);
+        if (!Current()) return false;
+        ClearPendingPdf();
+        return true;
+    }
+
+    private bool IsAcceptedPdfReadback(SqlServerWorkspace.AgreementCardSnapshot snapshot,
+        SqlAgreementPdfRegisterCommand pending) =>
+        ReferenceEquals(_pendingPdf, pending) && _pendingPdfResult is { } result &&
+        SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result) &&
+        snapshot.ScopedCursor is { IsPartial: false } cursor && ReferenceEquals(cursor, _lastPublishedCardCursor) &&
+        snapshot.SelectedLegal is { } legal && Equals(LegalSelector.SelectedValue, legal.Id) &&
+        legal.Id == pending.Intent.Changes.Single().Target.Id;
 
     private static string ConfirmedPdfReadbackStatus(SqlAgreementPdfRegisterCommand.PdfReadback verdict, string path) =>
         (verdict == SqlAgreementPdfRegisterCommand.PdfReadback.DifferentHistory

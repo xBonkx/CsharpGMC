@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
@@ -122,7 +123,7 @@ public static partial class SqlServerDatabase
         catch (DBConcurrencyException ex) { return InsertSectionResult.Fail(ex.Message, currentRev); }
 
         long objectId;
-        string title;
+        SectionAuditTitleBasis titleBasis;
         using (var doc = new SqlCommand(
             "SELECT c.locked,c.object_id,c.kind,c.number,c.[date],c.name FROM dbo.contracts c WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id " +
@@ -135,11 +136,7 @@ public static partial class SqlServerDatabase
             if (SqlFlag.Read(r, 0))
                 return InsertSectionResult.Fail("Подписанную смету менять нельзя.", currentRev);
             objectId = SqlInteger.ReadInt64(r, 1);
-            title = Documents.ContractTitleText(
-                r.IsDBNull(2) ? "kp" : r.GetString(2),
-                r.IsDBNull(3) ? "" : r.GetString(3),
-                r.IsDBNull(4) ? "" : Convert.ToString(r.GetValue(4), CultureInfo.InvariantCulture) ?? "",
-                r.IsDBNull(5) ? "" : r.GetString(5));
+            titleBasis = SectionAuditTitleBasis.ReadLegacy(r, start: 2);
         }
 
         var original = new List<SectionEntry>();
@@ -160,6 +157,7 @@ public static partial class SqlServerDatabase
         var inserted = InsertSectionInTransaction(conn, tx, contractId, cleanName, plan);
         var id = inserted.Id;
 
+        var title = titleBasis.Display;
         var details = subsection ? $"{title}: {plan.ParentName} › {cleanName}" : $"{title}: {cleanName}";
         var auditId = InsertSectionAudit(conn, tx, contractId, objectId, id, details);
 
@@ -174,7 +172,8 @@ public static partial class SqlServerDatabase
         }
         // Audit/revision triggers run after the insertion kernel's own checks.
         // Confirm their final effect before making any receipt or COMMIT visible.
-        VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted, auditId, details);
+        VerifySectionInsertion(conn, tx, contractId, objectId, cleanName, original, inserted, auditId, details,
+            titleBasis: titleBasis);
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, currentRev, newRev, before);
         tx.Commit();
         return new InsertSectionResult(true, id, null, newRev) { WriteReceipt = receipt };
@@ -183,6 +182,17 @@ public static partial class SqlServerDatabase
     internal sealed record SectionAuditTitleBasis(string? Kind, string? Number, string? Date, string? Name)
     {
         internal string Display => Documents.ContractTitleText(Kind ?? "kp", Number ?? "", Date ?? "", Name ?? "");
+        internal SqlWriteValue? LegacyNativeDate { get; init; }
+
+        internal static SectionAuditTitleBasis ReadLegacy(DbDataReader reader, int start = 0)
+        {
+            string? Text(int i) => reader.IsDBNull(start + i) ? null : reader.GetString(start + i);
+            var nativeDate = reader.IsDBNull(start + 2) ? null : reader.GetValue(start + 2);
+            // Old audit labels formatted dates for display; their SQL witness must not round them.
+            return new(Text(0), Text(1), Convert.ToString(nativeDate, CultureInfo.InvariantCulture), Text(3))
+                { LegacyNativeDate = SqlWriteValue.From(nativeDate) };
+        }
+
         internal static SectionAuditTitleBasis Read(SqlDataReader reader)
         {
             string? Text(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
@@ -329,7 +339,8 @@ public static partial class SqlServerDatabase
             throw new DBConcurrencyException("SQL вернул лишние разделы при подтверждении создания.");
         RequireSectionAuditId(reader, auditId, "SQL не подтвердил точный аудит создания раздела.");
         if (titleBasis is not null && (!reader.NextResult() || !reader.Read() ||
-            SectionAuditTitleBasis.Read(reader) != titleBasis || reader.Read()))
+            (titleBasis.LegacyNativeDate is null ?
+                SectionAuditTitleBasis.Read(reader) : SectionAuditTitleBasis.ReadLegacy(reader)) != titleBasis || reader.Read()))
             throw new DBConcurrencyException("SQL не подтвердил нативные реквизиты заголовка создания системы.");
         if (reader.NextResult()) throw new DBConcurrencyException("SQL вернул неоднозначное подтверждение создания раздела.");
     }
