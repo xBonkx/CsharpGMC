@@ -134,9 +134,11 @@ public sealed class MaterialsViewMenuSourceTests
         // The reused row may be absent from Items before the filter and valid
         // after the swap: post-swap validation alone cannot prove its anchor.
         Assert.Contains("GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as MaterialsRow : null", source[start..swap]);
-        Assert.Contains("if (currentItem is not null)", source[swap..next]);
-        Assert.Contains("GridSelectionScope.RestoreCurrentCell(grid, currentItem, current.Column)", source[swap..next]);
-        Assert.DoesNotContain("if (current.Item is MaterialsRow", source[swap..next]);
+        var afterSwap = source[swap..next];
+        Assert.Contains("DataGridCellInfo? currentCell = currentItem is not null ? current : null;", afterSwap);
+        Assert.Contains("GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent, currentCell)", afterSwap);
+        Assert.DoesNotContain("current.Item is MaterialsRow", afterSwap);
+        Assert.DoesNotContain("GridSelectionScope.RestoreCurrentCell", afterSwap);
     }
 
     [Fact]
