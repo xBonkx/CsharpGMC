@@ -1688,7 +1688,8 @@ public partial class EstimateView : UserControl
 
     private void EstimateView_Unloaded(object sender, RoutedEventArgs e)
     {
-        ResetScopedQueue();
+        // A cached view can unload while its accepted burst still owns readback.
+        if (!HasUnsettledCacheWrites) ResetScopedQueue();
         SaveEstimateUiSettings();
     }
 

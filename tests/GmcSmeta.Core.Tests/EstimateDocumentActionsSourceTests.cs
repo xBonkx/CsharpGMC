@@ -135,6 +135,22 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void CachedEstimateUnloadRetainsUnsettledScopedBurstUntilSnapshotPublication()
+    {
+        var source = Source("EstimateView.xaml.cs");
+        var unload = source[source.IndexOf("private void EstimateView_Unloaded(", StringComparison.Ordinal)..
+            source.IndexOf("private void RestoreEstimateUiSettings(", StringComparison.Ordinal)];
+        Assert.Contains("if (!HasUnsettledCacheWrites) ResetScopedQueue();", unload);
+        Assert.Equal(1, unload.Split("ResetScopedQueue();").Length - 1);
+        Assert.Contains("SaveEstimateUiSettings();", unload);
+
+        var reload = source[source.IndexOf("private async Task ReloadDocumentAsync(", StringComparison.Ordinal)..
+            source.IndexOf("private void EstimateView_Unloaded(", StringComparison.Ordinal)];
+        Assert.Contains("if (_detached && !HasUnsettledCacheWrites)", reload);
+        Assert.Contains("_scopedCells = loaded.Cells;\n                    ResetScopedQueue();", reload.Replace("\r\n", "\n"));
+    }
+
+    [Fact]
     public void ScopedContractDiscountUsesOneOwnedSnapshotFifoAndReadback()
     {
         var scoped = Source("EstimateView.ScopedDiscount.cs");
